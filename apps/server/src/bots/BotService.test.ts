@@ -4,7 +4,14 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Queue from "effect/Queue";
 import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
-import { EventId, NodeId, ProviderDriverKind, TurnItemId } from "@t3tools/contracts";
+import {
+  EventId,
+  NodeId,
+  ProviderDriverKind,
+  ProviderSessionId,
+  RuntimeRequestId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as BotWake from "./BotWakeReactor.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
@@ -44,6 +51,8 @@ const milestone = (
     | {
         readonly threadId: string;
         readonly type?: "thread.run_settled" | "thread.needs_input";
+        readonly requestId?: RuntimeRequestId;
+        readonly kind?: "approval" | "user_input";
         /** The run whose agent step the thread is. */
         readonly stepOf?: string;
       }
@@ -80,8 +89,8 @@ const milestone = (
         ...thread,
         type: "thread.needs_input",
         threadId: ThreadId.make(fields.threadId),
-        requestId: `request:${id}` as never,
-        kind: "approval",
+        requestId: fields.requestId ?? (`request:${id}` as never),
+        kind: fields.kind ?? "approval",
       }
     : {
         ...thread,
@@ -1265,3 +1274,188 @@ it.effect("a refused batch goes out one wake at a time and holds back nothing", 
     assert.lengthOf(orchestration.sent, 2);
   }).pipe(provideBots(orchestration, 15_000));
 });
+
+it.effect(
+  "BotWakeReactor leaves Claude plugin ui.ask prompts live while still releasing model questions",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread("thread:plugin-ask-bot", { botConfig: bot });
+    return Effect.gen(function* () {
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const released: Array<RuntimeRequestId> = [];
+      const modelReleased = yield* Deferred.make<void>();
+      const pluginRequestId = RuntimeRequestId.make("req:plugin-secret-approval");
+      const modelRequestId = RuntimeRequestId.make("req:model-question");
+      const claudeDriver = ProviderDriverKind.make("claudeAgent");
+      const sessionId = ProviderSessionId.make("session:plugin-ask-bot");
+      const reactorLayer = BotWake.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            orchestration.layer,
+            MilestoneHub.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.fromQueue(events),
+              dispatch: (command) => {
+                if (command.type === "runtime-request.release-to-message") {
+                  released.push(command.requestId);
+                  if (command.requestId === modelRequestId) {
+                    return Deferred.succeed(modelReleased, undefined).pipe(
+                      Effect.as({ sequence: 1 } as never),
+                    );
+                  }
+                }
+                return Effect.succeed({ sequence: 1 } as never);
+              },
+            }),
+          ),
+        ),
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* (yield* BotWake.BotWakeReactor).start();
+          yield* TestClock.adjust(0);
+          const now = yield* DateTime.now;
+          const pluginRef = {
+            driver: claudeDriver,
+            nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+            strength: "strong" as const,
+          };
+          const modelRef = {
+            driver: claudeDriver,
+            nativeId: "toolu_01MGB3Mp4nLQYi5evyn7ax56",
+            strength: "strong" as const,
+          };
+          yield* Queue.offer(events, {
+            id: EventId.make("plugin-ask-req"),
+            type: "runtime-request.updated",
+            threadId: leader.id,
+            nodeId: NodeId.make("node:plugin-ask"),
+            driver: claudeDriver,
+            occurredAt: now,
+            payload: {
+              id: pluginRequestId,
+              nodeId: NodeId.make("node:plugin-ask"),
+              providerTurnId: null,
+              nativeRequestRef: pluginRef,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId: sessionId },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          });
+          yield* Queue.offer(events, {
+            id: EventId.make("plugin-ask-item"),
+            type: "turn-item.updated",
+            threadId: leader.id,
+            nodeId: NodeId.make("node:plugin-ask"),
+            driver: claudeDriver,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("item:plugin-ask"),
+              type: "user_input_request",
+              threadId: leader.id,
+              runId: null,
+              nodeId: NodeId.make("node:plugin-ask"),
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: pluginRef,
+              parentItemId: null,
+              ordinal: 1,
+              status: "waiting",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              requestId: pluginRequestId,
+              questions: [
+                {
+                  id: "Let Claude use ELEVENLABS_API_KEY for this?",
+                  header: "Secrets",
+                  question: "Let Claude use ELEVENLABS_API_KEY for this?",
+                  options: [
+                    { label: "Always allow", description: "Always allow" },
+                    { label: "Don't allow", description: "Don't allow" },
+                  ],
+                },
+              ],
+            },
+          });
+          yield* Queue.offer(events, {
+            id: EventId.make("model-ask-req"),
+            type: "runtime-request.updated",
+            threadId: leader.id,
+            nodeId: NodeId.make("node:model-ask"),
+            driver: claudeDriver,
+            occurredAt: now,
+            payload: {
+              id: modelRequestId,
+              nodeId: NodeId.make("node:model-ask"),
+              providerTurnId: null,
+              nativeRequestRef: modelRef,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "live", providerSessionId: sessionId },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          });
+          yield* Deferred.await(modelReleased);
+          assert.deepStrictEqual(released, [modelRequestId]);
+        }).pipe(Effect.provide(reactorLayer)),
+      );
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect(
+  "tells a Bot to have the user answer a local worker's Claude plugin prompt on its card",
+  () => {
+    const orchestration = makeOrchestration();
+    const bot = orchestration.addThread("thread:bot-plugin-worker", {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    const worker = orchestration.addThread("thread:worker-plugin-ask", {
+      lineage: { parentThreadId: bot.id },
+      groupedUnderThreadId: bot.id,
+    });
+    const requestId = RuntimeRequestId.make("req:worker-plugin");
+    const now = DateTime.nowUnsafe();
+    orchestration.runtimeRequests.set(`${worker.id}:${requestId}`, {
+      id: requestId,
+      nodeId: NodeId.make("node:worker-plugin"),
+      providerTurnId: null,
+      nativeRequestRef: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+        strength: "strong",
+      },
+      kind: "user_input",
+      status: "pending",
+      responseCapability: {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("session:worker"),
+      },
+      createdAt: now,
+      resolvedAt: null,
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.addWatch(bot.id, { threadId: worker.id, reason: "launched" });
+      yield* bots.handleMilestone(
+        milestone("worker-plugin-ask", {
+          threadId: worker.id,
+          type: "thread.needs_input",
+          requestId,
+          kind: "user_input",
+        }),
+      );
+      assert.lengthOf(orchestration.sent, 1);
+      const wakeText = orchestration.sent[0]?.text ?? "";
+      assert.include(wakeText, "user-only approval prompt");
+      assert.include(wakeText, "cannot answer it with t3_pending_request");
+      assert.include(wakeText, worker.id);
+      assert.notInclude(wakeText, "and answer it, or ask the user first");
+    }).pipe(provideBots(orchestration));
+  },
+);

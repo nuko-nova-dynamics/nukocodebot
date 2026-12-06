@@ -2,6 +2,7 @@ import { makeWorkerReplyCursor } from "./workerReplyPeerCompat.ts";
 import { workerReplyUpdate, type WorkerReply } from "./workerReplies.ts";
 import { guardLinkedWorkerWake, workerMoveStore } from "./workerMove/store.ts";
 import { NukoPeerWorkerApproval, pruneLinkedApprovalQuestions } from "./botApprovalTool.ts";
+import { nukoIsPluginUserInputItemId } from "./pluginUserInput.ts";
 import { LINKED_RETRY_LIMIT_MS, nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
   type EnvironmentId,
@@ -177,20 +178,26 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       }
       if (item.visibility !== "local" || (item.status !== "pending" && item.status !== "waiting"))
         continue;
+      const pluginPrompt =
+        item.type === "user_input_request" && nukoIsPluginUserInputItemId(item.itemId);
       const need =
         item.type === "approval_request"
           ? "an approval"
-          : item.type === "user_input_request"
-            ? "an answer"
-            : undefined;
+          : pluginPrompt
+            ? "a user-only approval"
+            : item.type === "user_input_request"
+              ? "an answer"
+              : undefined;
       if (need === undefined) continue;
       yield* wake(
         `input:${item.itemId}`,
         `Linked worker requested ${need}`,
         "updated",
-        item.type === "user_input_request"
-          ? "Use t3_pending_request with the same threadId and environmentId to check for an open question. Answer what you can and ask Julio for input when needed."
-          : "Use t3_bot_approval with the same threadId and environmentId to list open approvals. Answer what you can and hand Julio the ones that are his.",
+        pluginPrompt
+          ? "This prompt is for Julio to answer directly on that worker thread's card. You cannot answer it with t3_pending_request (action respond); tell Julio to answer it directly on the worker thread."
+          : item.type === "user_input_request"
+            ? "Use t3_pending_request with the same threadId and environmentId to check for an open question. Answer what you can and ask Julio for input when needed."
+            : "Use t3_bot_approval with the same threadId and environmentId to list open approvals. Answer what you can and hand Julio the ones that are his.",
         [],
         undefined,
         true,

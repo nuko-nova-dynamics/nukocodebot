@@ -1,4 +1,5 @@
 import { nukoQuestionDispatch } from "../../../nuko/botQuestionAnswer.ts"; // nuko:
+import { nukoMcpPendingQuestions } from "../../../nuko/pluginUserInput.ts"; // nuko:
 import { nukoKeepJulioWords } from "../../../nuko/julioMessage.ts"; // nuko:
 import {
   type CommandId,
@@ -277,8 +278,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
-        const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
-        return { requestId, questions: item.questions };
+        const { request, item } = yield* readQuestion({ threadId: input.threadId, requestId });
+        return { requestId, questions: nukoMcpPendingQuestions(request, item) }; // nuko:
       }),
     ),
     writesThread((input) =>

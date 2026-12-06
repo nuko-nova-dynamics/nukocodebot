@@ -1,3 +1,4 @@
+import { nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -1053,6 +1054,20 @@ export const make = Effect.gen(function* () {
       ).length;
       let retiredEffects: number;
       let cancelledEffectIds: ReadonlyArray<string> = [];
+      yield* nukoReconcilePluginUserInputs({
+        threadId: projection.thread.id,
+        fallbackProviderInstanceId: projection.thread.providerInstanceId,
+        pendingRequests,
+        questionItems,
+        nodes: projection.nodes,
+        closedRequests: requests,
+        events,
+        trigger,
+        now,
+        allocateEventId,
+        resolveProviderInstanceId: (item) =>
+          resolveStaleBackgroundItemProviderInstanceId(item, projection),
+      }); // nuko:
       if (events.length === 0) {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({

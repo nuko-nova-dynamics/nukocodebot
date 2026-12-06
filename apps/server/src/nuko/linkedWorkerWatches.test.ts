@@ -119,6 +119,48 @@ it.effect("wakes for open requests and skips requests already answered", () =>
   }),
 );
 
+it.effect("tells the Bot a linked worker's Claude plugin prompt is user-only", () =>
+  Effect.gen(function* () {
+    const wakes: BotWake[] = [];
+    const bots = {
+      wakeLinkedWorker: (wake: BotWake) =>
+        Effect.sync(() => {
+          wakes.push(wake);
+        }),
+    };
+    const pluginItemId = `turn-item:runtime-request:${encodeURIComponent(
+      "runtime-request:provider:claudeAgent:provider-turn:turn-1:native-request:toolu_plugin_567e1055accd42dd9abfff133be6a4d6:3df7d6c6-ef2e-4e73-aab6-49fe09a1471a",
+    )}`;
+    yield* followLinkedWorker(
+      {
+        readThread: () =>
+          Effect.succeed(
+            snapshot(
+              "waiting",
+              [
+                {
+                  itemId: pluginItemId,
+                  type: "user_input_request",
+                  visibility: "local",
+                  status: "waiting",
+                },
+              ],
+              1,
+            ),
+          ),
+      },
+      bots,
+      scope,
+      botThreadId,
+      target,
+    );
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.notification.summary).toBe("Linked worker requested a user-only approval");
+    expect(wakes[0]?.text).toContain("cannot answer it with t3_pending_request (action respond)");
+    expect(wakes[0]?.text).toContain("directly on the worker thread");
+  }),
+);
+
 it("ends gone targets and backs off transient read failures", () => {
   expect(
     linkedReadEnded(

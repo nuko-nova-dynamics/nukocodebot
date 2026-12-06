@@ -2,6 +2,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2AppThread,
   type OrchestrationV2TurnItem,
+  OrchestratorMcpFailure,
   MessageId,
   CommandId,
 } from "@t3tools/contracts";
@@ -11,6 +12,7 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { AnswerSender, nukoAnswerAllowsText } from "./questionAnswerPrompt.ts";
 import { nukoIncomingBotTurn } from "./botTurnNote.ts";
+import { nukoIsPluginUserInput } from "./pluginUserInput.ts";
 
 interface QuestionContext {
   readonly threads: ThreadManagement.ThreadManagementServiceShape;
@@ -22,14 +24,24 @@ interface QuestionContext {
 }
 
 export const nukoQuestionDispatch = <E, R>(read: Effect.Effect<QuestionContext, E, R>) =>
-  Effect.map(read, (context) => ({
-    ...context,
-    threads: {
-      ...context.threads,
-      dispatch: (command: Parameters<QuestionContext["threads"]["dispatch"]>[0]) =>
-        respondToBotQuestion(context, command),
-    },
-  }));
+  Effect.flatMap(read, (context) => {
+    if (nukoIsPluginUserInput(context.request.nativeRequestRef ?? context.item.nativeItemRef)) {
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "This prompt is for the user to answer directly, not an agent.",
+        }),
+      );
+    }
+    return Effect.succeed({
+      ...context,
+      threads: {
+        ...context.threads,
+        dispatch: (command: Parameters<QuestionContext["threads"]["dispatch"]>[0]) =>
+          respondToBotQuestion(context, command),
+      },
+    });
+  });
 
 const respondToBotQuestion = Effect.fn("Nuko.respondToBotQuestion")(function* (
   { threads, caller, projection: { thread }, request, item, scope }: QuestionContext,

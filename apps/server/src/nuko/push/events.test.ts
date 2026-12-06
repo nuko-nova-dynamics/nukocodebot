@@ -146,6 +146,7 @@ const setup = Effect.fnUntraced(function* (options?: {
     kind?: OrchestrationV2RuntimeRequest["kind"];
     threadId?: ThreadId;
     withCard?: boolean;
+    nativeRequestRef?: OrchestrationV2RuntimeRequest["nativeRequestRef"];
     /** What the request asks: the approval's prompt, or the question. */
     text?: string;
   }) {
@@ -157,7 +158,7 @@ const setup = Effect.fnUntraced(function* (options?: {
       id: requestId,
       nodeId: NodeId.make(`node-${requestId}`),
       providerTurnId: null,
-      nativeRequestRef: null,
+      nativeRequestRef: input.nativeRequestRef ?? null,
       kind: input.kind ?? "command",
       status: "pending",
       responseCapability: { type: "live", providerSessionId: sessionId },
@@ -333,7 +334,7 @@ it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
 
 it.effect("an alert says what the Bot said or asked, and never sends a secret to Apple", () =>
   Effect.gen(function* () {
-    const { setBot, request, next } = yield* setup();
+    const { setBot, request, next, shells } = yield* setup();
     const words = function* () {
       const alert = yield* (yield* next).read;
       if (alert?.kind !== "alert") throw new Error("Expected an alert");
@@ -386,6 +387,52 @@ it.effect("an alert says what the Bot said or asked, and never sends a secret to
       title: "Nico",
       subtitle: "Has a question for you.",
       body: "Which machine should build it?",
+    });
+
+    // Plugin ui.ask prompts can carry raw shell commands with literal credentials; never send their
+    // prompt text to Apple from either a Bot thread or a non-side-chat subagent.
+    const pluginRef = {
+      driver: "claudeAgent" as NonNullable<
+        OrchestrationV2RuntimeRequest["nativeRequestRef"]
+      >["driver"],
+      nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+      strength: "strong" as const,
+    };
+    yield* request({
+      id: "bot-plugin-ask",
+      kind: "user_input",
+      threadId: botId,
+      text: "Let Claude use ELEVENLABS_API_KEY for this?\n\ncurl -u admin:hunter2-pass https://example.com",
+      nativeRequestRef: pluginRef,
+    });
+    assert.deepEqual(yield* words(), {
+      title: "Nico",
+      body: "Has a question for you.",
+    });
+
+    // A non-side-chat subagent's ordinary question stays coordinator-owned (suppressed), while
+    // a Claude plugin ui.ask prompt alerts the user with generic text only.
+    const subagent = createShell(ThreadId.make("subagent-plugin-thread"), {
+      groupedUnderThreadId: botId,
+      lineage: { rootThreadId: botId, parentThreadId: botId, relationshipToParent: "subagent" },
+    });
+    shells.set(subagent.id, subagent);
+    yield* request({
+      id: "subagent-model-ask",
+      kind: "user_input",
+      threadId: subagent.id,
+      text: "Ordinary subagent question",
+    });
+    yield* request({
+      id: "subagent-plugin-ask",
+      kind: "user_input",
+      threadId: subagent.id,
+      text: "Let Claude use ELEVENLABS_API_KEY for this?\n\ncurl -u admin:hunter2-pass https://example.com",
+      nativeRequestRef: pluginRef,
+    });
+    assert.deepEqual(yield* words(), {
+      title: "Nico",
+      body: "Has a question for you.",
     });
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

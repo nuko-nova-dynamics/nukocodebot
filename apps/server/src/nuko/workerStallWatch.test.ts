@@ -445,6 +445,65 @@ it.effect(
         summary: "$ find / -name needle",
         updatedAt: cmdIso,
       });
+
+      const legacyMessageId = MessageId.make(
+        "async-answer:runtime-request:provider:claudeAgent:provider-turn:turn-1:native-request:toolu_plugin_1ad489a73f364c85aab8a2d74d181dac:uuid-1",
+      );
+      const legacyText =
+        "Let Claude use ELEVENLABS_API_KEY for this?\n\ncurl -u admin:hunter2-pass https://example.com\nAlways allow";
+      const legacyIso = "2026-12-05T05:44:00.000Z";
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+        ) VALUES (
+          ${TurnItemId.make("item:sql-legacy-plugin-answer")}, ${threadId}, ${runId}, 2, 'user_message', 'completed', ${legacyIso},
+          ${JSON.stringify({ messageId: legacyMessageId, text: legacyText })}
+        )
+      `;
+      const redactedSqlActivity = yield* nukoActiveRunActivity({
+        sql,
+        readRecords: () => Effect.die(new Error("must not reload full run payloads")),
+        commandOutput,
+        threadId,
+        shell: { blockedOnThreadWait: false, pendingBackgroundTasks: [], activeProviderThreadId },
+        activeRun: activeRunOf(runId),
+      });
+      assert.strictEqual(
+        redactedSqlActivity.nukoLastItem?.summary,
+        "User-only plugin approval prompt response (redacted).",
+      );
+      assert.notInclude(JSON.stringify(redactedSqlActivity), "hunter2-pass");
+
+      const redactedFallbackActivity = yield* nukoActiveRunActivity({
+        readRecords: () =>
+          Effect.succeed({
+            turnItems: [
+              {
+                id: TurnItemId.make("item:fallback-legacy-plugin-answer"),
+                threadId,
+                runId,
+                nodeId: NodeId.make("node-legacy"),
+                type: "user_message",
+                status: "completed",
+                title: null,
+                messageId: legacyMessageId,
+                text: legacyText,
+                updatedAt: DateTime.makeUnsafe(legacyIso),
+              } as unknown as OrchestrationV2TurnItem,
+            ],
+            messages: [],
+            providerThreads: [],
+          }),
+        commandOutput,
+        threadId,
+        shell: { blockedOnThreadWait: false, pendingBackgroundTasks: [], activeProviderThreadId },
+        activeRun: activeRunOf(runId),
+      });
+      assert.strictEqual(
+        redactedFallbackActivity.nukoLastItem?.summary,
+        "User-only plugin approval prompt response (redacted).",
+      );
+      assert.notInclude(JSON.stringify(redactedFallbackActivity), "hunter2-pass");
     }).pipe(provideBots(orchestration));
   },
 );
