@@ -329,7 +329,8 @@ await job(
       build(candidate);
       if (NodeFS.existsSync(databasePath(root))) {
         step("Test migration on a copy of the database");
-        await upgradeProbe(candidate, root, databasePath(root));
+        // A failed update switches back to the installed build, so it must open the result too.
+        await upgradeProbe(candidate, root, databasePath(root), active);
       } else if (action === "update" && !dryRun) {
         throw new Error("The installed database is missing.");
       }

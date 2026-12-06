@@ -17,6 +17,8 @@ export type SupervisorRequest =
       readonly outputFile: string;
       readonly timeoutMs?: number;
     }
+  /** Signals one group this process started, such as a server stopped mid-run. */
+  | { readonly type: "signal"; readonly pid: number; readonly signal: NodeJS.Signals }
   | { readonly type: "stop" };
 
 export type SupervisorEvent =
@@ -117,7 +119,8 @@ if (import.meta.main) {
     } else if (request.type === "spawn") {
       if (stopping) send({ type: "failed", id: request.id, reason: "The run is stopping." });
       else spawn(request);
-    } else stopAndExit(0);
+    } else if (request.type === "signal") signalGroup(request.pid, request.signal);
+    else stopAndExit(0);
   });
   // No throw may skip the stop: anything unexpected ends every group first.
   process.on("uncaughtException", () => stopAndExit(1));

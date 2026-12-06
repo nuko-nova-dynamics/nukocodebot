@@ -3,7 +3,7 @@ import * as NodeUtil from "node:util";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import { git, migrationFile, migrations, run, toolchain } from "./maintenance.ts";
+import { git, migrationFile, migrations, renamedMigration, run, toolchain } from "./maintenance.ts";
 
 export function ancestor(cwd: string, before: string, after: string) {
   const result = run(cwd, "git", ["merge-base", "--is-ancestor", before, after]);
@@ -81,7 +81,8 @@ export function verifyMigrations(cwd: string, parents: string[]) {
   for (const parent of parents) {
     const prior = manifest(git(cwd, "show", `${parent}:${migrationFile}`));
     for (const [id, name] of prior) {
-      if (merged.get(id) !== name)
+      // Upstream took Nuko's 127 and 128; the merge keeps upstream's at those two ids only.
+      if (merged.get(id) !== name && !renamedMigration(id, name, merged.get(id)))
         throw new Error(`Migration ${id} disagrees with a merge parent.`);
     }
   }
