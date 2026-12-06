@@ -81,6 +81,21 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         BUILD_MIGRATION_HEAD,
       );
 
+      // nuko: startup refuses an upstream name inside the shared history, so preflight must too.
+      db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
+        "ScheduledRunPromptIndex",
+        42,
+      );
+      const misplaced = preflight();
+      expect(misplaced.status).toBe("blocked");
+      expect(misplaced.status === "blocked" ? misplaced.reason : "").toContain(
+        "42_ScheduledRunPromptIndex",
+      );
+      db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
+        new Map(migrationManifest).get(42)!,
+        42,
+      );
+
       // Startup reconciles this V2 preview history, so it must not block an update.
       const preview = path.join(path.dirname(databasePath), "preview.sqlite");
       const previewDb = new NodeSqlite.DatabaseSync(preview);

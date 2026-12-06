@@ -4,12 +4,13 @@ Mechanical test hygiene (no jsdom, no real-time waits/polling/wall-clock deltas,
 
 ## What to test
 
-- Test behavior that can break: orchestration and event-sourcing, provider protocol translation, auth/permission guards, persistence/migrations, external-format parsing, race fixes, and logic changed by a bug fix. Skip tests for what types already guarantee, trivial logic, copy text, smoke runs, mock-call mirrors, callback wiring, and static markup.
-- Extend an existing test or table before adding a new `it`.
-- Test at the lowest layer that fails on `main`. Do not repeat the same case in wrapper tests or across web and mobile copies.
-- Write `*.browser.test.tsx` only for behavior needing a real browser (layout, scrolling, focus/pointer input, real workers, hook wiring). Put pure component logic in `*.logic.test.ts` (milliseconds vs seconds).
-- In review, ask for a missing test only when it catches a real regression; flag low-signal tests with a concrete fix (fold, delete, lower layer, or move to `*.logic.test.ts`).
-- Backend behavior changes ship with focused tests. Bug-fix proof: logic/data/state/protocol bugs get a minimal failing test first; purely visual bugs get before/after captures and no test; server-only fixes ship the test plus a short runtime transcript.
+- Proof is not a permanent test. Record every fix's proof in the PR's Verification section (repro command, temporary test, scenario run, runtime trace, or before/after captures). Delete temporary proof tests before committing unless they clear the keep bar. Zero new tests is a valid outcome for narrow fixes.
+- Keep bar: commit a new test (or table row) only when both hold: (1) it catches a realistic regression that types, schemas, lint, and existing tests miss; (2) normal users would hit it and we would hotfix it, or it guards a high-consequence area (security/permissions/secrets, data loss/corruption, stuck/lost runs, protocol correctness, migrations, git/worktree safety, a documented perf/budget guard).
+- Leave out: what types or schemas guarantee, trivial logic, smoke runs, mock-call mirrors, callback wiring, static markup, exotic edges (rare encodings, harmless symlink swaps or races), UI cosmetic/copy/ordering/threshold/focus/scroll-hide tweaks, one-off typo or null guards, dev/CI tooling scripts, and redundant `.each` rows taking a kept row's branch.
+- Backend changes to orchestration, persistence, auth, git/worktree safety, or provider protocol main flows ship with focused tests.
+- Extend an existing test or table before adding a new `it`; almost never add a standalone test file (especially `*.browser.test.*`) for one bug fix. Test at the lowest layer that fails on `main`; when a shared helper fixes several call sites, test one representative caller, not wrappers or web and mobile copies.
+- Write `*.browser.test.tsx` only when the behavior clears the keep bar and needs a real browser (real workers or a critical component wired to its hooks). Put logic a component calls in `*.logic.test.ts` (milliseconds vs seconds). Visual, layout, threshold, scroll-hide, or focus polish gets before/after captures and no test.
+- In review, a request for a test must name the realistic regression and why existing checks miss it; never request tests for exotic edges, cosmetic tweaks, or optional nits. Flag new tests that fail these rules with a concrete fix (delete, fold into an existing case or table, keep one layer, or move pure logic out of a browser test).
 
 ## Async work & browser tests
 

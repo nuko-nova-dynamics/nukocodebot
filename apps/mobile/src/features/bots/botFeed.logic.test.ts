@@ -2,7 +2,10 @@ import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts"
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ThreadFeedEntry, ThreadFeedLatestRun } from "../../lib/threadActivity";
+import type {
+  ThreadFeedEntry,
+  ThreadFeedLatestRun,
+} from "@t3tools/client-runtime/work-log/thread-feed";
 import { createBotFeedDeriver, nukoRoutineRunOf } from "./botFeed.logic";
 import { nukoFeedHoldsSentMessage, nukoIsSentMessage } from "../nuko/chat/sentMessageId";
 

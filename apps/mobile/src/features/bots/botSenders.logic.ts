@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import type { ThreadFeedEntry } from "../../lib/threadActivity";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 
 /** Who wrote a message, and the Bot its linked server said it is, for when no shell is here. */
 export type BotSenderRef = readonly [EnvironmentId, ThreadId, NukoBotIdentity | null];

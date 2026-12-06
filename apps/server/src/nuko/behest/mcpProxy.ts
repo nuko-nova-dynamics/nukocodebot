@@ -68,7 +68,9 @@ export const nukoProxyBehest = (
   bot: boolean,
   tools: McpProviderSessionTools,
   credential: { readonly endpoint: string; readonly authorizationHeader: string },
-): Pick<McpProviderSessionConfig, "tools" | "nukoBehestUpstream"> => {
+): Pick<McpProviderSessionConfig, "nukoBehestUpstream"> & {
+  readonly tools: McpProviderSessionTools;
+} => {
   const found = bot ? findBehestServer(tools.servers) : null;
   if (found === null) return { tools, nukoBehestUpstream: undefined };
   const upstream = {

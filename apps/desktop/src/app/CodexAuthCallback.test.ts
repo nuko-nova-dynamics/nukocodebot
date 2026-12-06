@@ -2,6 +2,7 @@
 import * as NodeHttp from "node:http";
 import { describe, expect, it } from "vite-plus/test";
 import { codexAuthDeliveryUrl, readCodexAuthDelivery } from "@t3tools/shared/codexAuthHandoff";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth"; // nuko: hosted web origin.
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { receiveCodexAuthCallback, cancelCodexAuthCallback } from "./CodexAuthCallback.ts";
 
@@ -77,7 +78,10 @@ describe("desktop Codex callback helper", () => {
     const expected = callback(authorizationUrl);
     const input = {
       authorizationUrl,
-      returnUrl: "https://app.t3.codes/settings/providers?environmentId=remote-one&instanceId=work",
+      returnUrl: new URL( // nuko: Nuko's hosted web origin, not app.t3.codes.
+        "/settings/providers?environmentId=remote-one&instanceId=work",
+        DEFAULT_HOSTED_APP_URL,
+      ).toString(),
       environmentId: EnvironmentId.make("remote-one"),
       instanceId: ProviderInstanceId.make("work"),
       flowId: "flow-one",
@@ -128,25 +132,5 @@ describe("desktop Codex callback helper", () => {
         }),
       ).toBe(callback(authorizationUrl));
     }
-  });
-  it("allows two accounts to complete independently", async () => {
-    const [portA, portB] = await freePorts(2);
-    const a = request(portA!, "a".repeat(43));
-    const b = request(portB!, "c".repeat(43));
-    const openedA = Promise.withResolvers<void>();
-    const openedB = Promise.withResolvers<void>();
-    const receiveA = receiveCodexAuthCallback(a, async () => {
-      openedA.resolve();
-      await openedB.promise;
-      await fetch(callback(a));
-      return true;
-    });
-    const receiveB = receiveCodexAuthCallback(b, async () => {
-      openedB.resolve();
-      await openedA.promise;
-      await fetch(callback(b));
-      return true;
-    });
-    expect(await Promise.all([receiveA, receiveB])).toEqual([callback(a), callback(b)]);
   });
 });

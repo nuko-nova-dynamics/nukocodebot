@@ -31,7 +31,7 @@ import {
   type ThreadFeedActivity,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
-} from "../../lib/threadActivity";
+} from "@t3tools/client-runtime/work-log/thread-feed";
 import { nukoMarkSentMessage, nukoSentMessageItemId } from "../nuko/chat/sentMessageId";
 
 /**

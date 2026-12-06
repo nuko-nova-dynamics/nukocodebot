@@ -4,10 +4,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import {
   messageSearchText,
   nonPlaceholderMessageCondition,
+  searchableThreadCondition,
 } from "../../orchestration-v2/messageSearchIndex.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { readLegacyTypedAnswers } from "../botChat/legacyAnswerEvidence.ts";
@@ -207,7 +209,7 @@ interface CandidateRow {
   readonly automated: number;
 }
 
-export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
+const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* (
   sql: SqlClient.SqlClient,
   input: {
     readonly botThreadId: ThreadId;
@@ -252,17 +254,24 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
     ? messageSearchText(sql)
     : sql.literal("json_extract(messages.payload_json, '$.text')");
 
+  // A worker of this Bot: a child by lineage, or grouped under it (create_threads, routines), and
+  // neither a Bot nor a subagent. Keep the expressions identical to Nuko's two parent indexes.
+  const isBotWorker = sql`(
+    json_valid(child.payload_json)
+    AND (
+      json_extract(child.payload_json, '$.lineage.parentThreadId') = ${input.botThreadId}
+      OR json_extract(child.payload_json, '$.groupedUnderThreadId') = ${input.botThreadId}
+    )
+    AND json_extract(child.payload_json, '$.botConfig') IS NULL
+    AND COALESCE(json_extract(child.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
+  )`;
   const threadFilter =
     scope === "own_threads"
       ? sql`(
           messages.thread_id = ${input.botThreadId}
           OR EXISTS (
             SELECT 1 FROM orchestration_v2_projection_threads AS child
-            WHERE child.thread_id = messages.thread_id
-              AND json_valid(child.payload_json)
-              AND json_extract(child.payload_json, '$.lineage.parentThreadId') = ${input.botThreadId}
-              AND json_extract(child.payload_json, '$.botConfig') IS NULL
-              AND COALESCE(json_extract(child.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
+            WHERE child.thread_id = messages.thread_id AND ${isBotWorker}
           )
         )`
       : sql`messages.thread_id = ${input.botThreadId}`;
@@ -413,60 +422,48 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
     }
   };
 
-  let scanCapped = false;
-  let cursorRowid: number | null = null;
-  let inspected = 0;
-  if (canUseFts) {
-    while (inspected < MAX_FTS_CANDIDATES) {
-      const remaining = Math.min(FTS_BATCH_SIZE, MAX_FTS_CANDIDATES - inspected);
-      // Keyset cursor and ORDER BY both use the FTS table's rowid so SQLite avoids rescanning
-      // and temporary sorting across pages.
-      const ftsCursorClause =
-        cursorRowid === null
-          ? sql`1 = 1`
-          : sql`orchestration_v2_message_search.rowid < ${cursorRowid}`;
-      const batch: ReadonlyArray<CandidateRow> = yield* sql<CandidateRow>`
-        SELECT
-          orchestration_v2_message_search.rowid AS rowid,
-          messages.message_id AS "messageId",
-          messages.thread_id AS "threadId",
-          messages.role AS role,
-          ${textExpr} AS text,
-          messages.created_at AS "createdAt",
-          ${automatedExpr} AS automated
-        FROM orchestration_v2_message_search
-        INNER JOIN orchestration_v2_projection_messages AS messages
-          ON messages.rowid = orchestration_v2_message_search.rowid
-        WHERE orchestration_v2_message_search MATCH ${ftsMatchExpr}
-          AND ${ftsCursorClause}
-          AND ${commonFilters}
-        ORDER BY orchestration_v2_message_search.rowid DESC
-        LIMIT ${remaining}
-      `;
-      if (batch.length === 0) break;
-      inspected += batch.length;
-      cursorRowid = batch.at(-1)!.rowid;
-      evaluateBatch(batch, yield* pageLegacyAnswers(batch));
-      if (batch.length < remaining) break;
-      if (inspected >= MAX_FTS_CANDIDATES) scanCapped = true;
-    }
-  } else {
-    // Walk each eligible thread individually with `messages.thread_id = ?` so both `this_bot` and
-    // `own_threads` use `(thread_id, created_at, message_id)` backward with zero temp sort.
-    const scopedThreadIds: Array<string> = [input.botThreadId];
-    if (scope === "own_threads") {
-      const children = yield* sql<{ readonly threadId: string }>`
-        SELECT child.thread_id AS "threadId"
-        FROM orchestration_v2_projection_threads AS child
-        WHERE json_valid(child.payload_json)
-          AND json_extract(child.payload_json, '$.lineage.parentThreadId') = ${input.botThreadId}
-          AND json_extract(child.payload_json, '$.botConfig') IS NULL
-          AND COALESCE(json_extract(child.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
-      `;
-      for (const child of children) {
-        if (child.threadId !== input.botThreadId) scopedThreadIds.push(child.threadId);
-      }
-    }
+  // Every live thread in scope (the Bot, plus its workers for own_threads), flagged with whether the
+  // message-search index holds it; FTS search scans the ones the index leaves out. Deleted threads
+  // stay out even when a fork keeps their rows, so Delete removes them from search.
+  const bot = yield* sql<{ readonly searchable: number }>`
+    SELECT CASE WHEN ${searchableThreadCondition(sql, "bot")} THEN 1 ELSE 0 END AS searchable
+    FROM orchestration_v2_projection_threads AS bot
+    WHERE bot.thread_id = ${input.botThreadId} AND bot.deleted_at IS NULL
+  `;
+  // One indexed lookup per owner field; SQLite won't split the OR in `isBotWorker` across them.
+  // The path is a literal so it matches the index expression.
+  const workersBy = (ownerField: "$.lineage.parentThreadId" | "$.groupedUnderThreadId") => sql`
+    SELECT
+      child.thread_id AS "threadId",
+      CASE WHEN ${searchableThreadCondition(sql, "child")} THEN 1 ELSE 0 END AS searchable
+    FROM orchestration_v2_projection_threads AS child
+    WHERE json_valid(child.payload_json)
+      AND json_extract(child.payload_json, ${sql.literal(`'${ownerField}'`)}) = ${input.botThreadId}
+      AND child.deleted_at IS NULL
+      AND ${isBotWorker}
+  `;
+  const children =
+    scope === "own_threads"
+      ? (yield* sql<{ readonly threadId: string; readonly searchable: number }>`
+          ${workersBy("$.lineage.parentThreadId")}
+          UNION
+          ${workersBy("$.groupedUnderThreadId")}
+        `).filter((child) => child.threadId !== input.botThreadId)
+      : [];
+  const scopedThreads = [
+    ...(bot[0] === undefined
+      ? []
+      : [{ threadId: input.botThreadId, searchable: bot[0].searchable }]),
+    ...children,
+  ];
+
+  // Walk each listed thread individually with `messages.thread_id = ?` so every scan uses
+  // `(thread_id, created_at, message_id)` backward with zero temp sort. Reads at most
+  // MAX_SCOPED_SCAN message bodies; returns whether eligible messages were left unread.
+  const scanThreadsNewestFirst = Effect.fn("Nuko.historySearchScanThreads")(function* (
+    scopedThreadIds: ReadonlyArray<string>,
+  ) {
+    let inspected = 0;
     // Lazy k-way merge across each eligible thread's reverse `(thread_id, created_at, message_id)`
     // stream: peek only `(created_at, message_id)` headers (no bodies) to order threads, then fetch
     // full `SCAN_BATCH_SIZE` pages only for threads that actually reach the front of the merge.
@@ -700,8 +697,64 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
           }
         }
       }
-      if (moreExist) scanCapped = true;
+      return moreExist;
     }
+    return false;
+  });
+
+  let scanCapped = false;
+  if (canUseFts) {
+    // Scanned threads stay out of the FTS read, so a message the index still holds for one (a
+    // thread inserted already archived, or a race with the exclusion trigger) is counted once.
+    const scannedThreadIds = scopedThreads
+      .filter((thread) => thread.searchable !== 1)
+      .map((thread) => thread.threadId);
+    const notScannedClause =
+      scannedThreadIds.length === 0
+        ? sql`1 = 1`
+        : sql`messages.thread_id NOT IN ${sql.in(scannedThreadIds)}`;
+    let cursorRowid: number | null = null;
+    let inspected = 0;
+    while (inspected < MAX_FTS_CANDIDATES) {
+      const remaining = Math.min(FTS_BATCH_SIZE, MAX_FTS_CANDIDATES - inspected);
+      // Keyset cursor and ORDER BY both use the FTS table's rowid so SQLite avoids rescanning
+      // and temporary sorting across pages.
+      const ftsCursorClause =
+        cursorRowid === null
+          ? sql`1 = 1`
+          : sql`orchestration_v2_message_search.rowid < ${cursorRowid}`;
+      const batch: ReadonlyArray<CandidateRow> = yield* sql<CandidateRow>`
+        SELECT
+          orchestration_v2_message_search.rowid AS rowid,
+          messages.message_id AS "messageId",
+          messages.thread_id AS "threadId",
+          messages.role AS role,
+          ${textExpr} AS text,
+          messages.created_at AS "createdAt",
+          ${automatedExpr} AS automated
+        FROM orchestration_v2_message_search
+        INNER JOIN orchestration_v2_projection_messages AS messages
+          ON messages.rowid = orchestration_v2_message_search.rowid
+        WHERE orchestration_v2_message_search MATCH ${ftsMatchExpr}
+          AND ${ftsCursorClause}
+          AND ${commonFilters}
+          AND ${notScannedClause}
+        ORDER BY orchestration_v2_message_search.rowid DESC
+        LIMIT ${remaining}
+      `;
+      if (batch.length === 0) break;
+      inspected += batch.length;
+      cursorRowid = batch.at(-1)!.rowid;
+      evaluateBatch(batch, yield* pageLegacyAnswers(batch));
+      if (batch.length < remaining) break;
+      if (inspected >= MAX_FTS_CANDIDATES) scanCapped = true;
+    }
+    // Hits from both reads go through the same evaluateBatch into one ranked top-`limit` list.
+    if (scannedThreadIds.length > 0 && (yield* scanThreadsNewestFirst(scannedThreadIds))) {
+      scanCapped = true;
+    }
+  } else {
+    scanCapped = yield* scanThreadsNewestFirst(scopedThreads.map((thread) => thread.threadId));
   }
 
   const hits: Array<HistoryHit> = [];
@@ -723,6 +776,15 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
 
   return { hits, truncated: truncated || scanCapped };
 });
+
+/**
+ * One read snapshot for the whole search: a thread that changes state mid-search is classified
+ * and read on the same side, so archiving a worker can't hide its messages from both reads.
+ */
+export const searchBotHistory = (
+  sql: SqlClient.SqlClient,
+  input: Parameters<typeof searchBotHistoryInSnapshot>[1],
+) => sql.withTransaction(searchBotHistoryInSnapshot(sql, input)).pipe(NodeSqliteClient.readOnly);
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

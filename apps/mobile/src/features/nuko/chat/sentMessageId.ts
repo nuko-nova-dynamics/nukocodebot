@@ -1,6 +1,6 @@
 import { MessageId, type ThreadId } from "@t3tools/contracts";
 
-import type { ThreadFeedEntry } from "../../../lib/threadActivity";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 
 /**
  * The tool item id of a `send_to_user` row (`sent-message:<visibility>:<thread>:<item>`), which

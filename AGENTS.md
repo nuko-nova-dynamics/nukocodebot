@@ -1,6 +1,6 @@
 # T3 Code / Nuko
 
-Monorepo: `apps/server` (package `t3`), `apps/web`, `apps/desktop`, `apps/mobile`, `packages/contracts`, `packages/shared`, `packages/client-runtime`.
+Monorepo: `apps/server` (package `t3`), `apps/web`, `apps/desktop`, `apps/mobile`, `apps/mobile-nitro`, `packages/contracts`, `packages/shared`, `packages/client-runtime`.
 
 ## Safety traps
 

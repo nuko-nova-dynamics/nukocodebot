@@ -31,17 +31,16 @@ function changeKindOf(tr: Transaction): ComposerChangeKind | null {
   if (tr.getMeta(CLIPBOARD_EDIT_META) != null) return "other";
   // IME input replaces its own range on each keystroke; it is still typing.
   if (tr.getMeta("composition") != null || tr.getMeta(COMPOSITION_REPLACE_META)) return "insert";
-  let kind: ComposerChangeKind | null = null;
-  for (const step of tr.steps) {
-    if (step instanceof DocAttrStep) continue;
-    if (!(step instanceof ReplaceStep)) return "other";
-    const inserts = step.slice.size > 0;
-    const deletes = step.to > step.from;
-    const stepKind = inserts && !deletes ? "insert" : deletes && !inserts ? "delete" : "other";
-    if (kind !== null && kind !== stepKind) return "other";
-    kind = stepKind;
-  }
-  return kind;
+  // nuko: a question card binding rides along as a DocAttrStep and is not a text edit.
+  const steps = tr.steps.filter((step) => !(step instanceof DocAttrStep));
+  if (steps.length === 0) return null;
+  // Multi-step edits (such as wrapping a selection) are distinct commands, not typing.
+  if (steps.length !== 1) return "other";
+  const [step] = steps;
+  if (!(step instanceof ReplaceStep)) return "other";
+  const inserts = step.slice.size > 0;
+  const deletes = step.to > step.from;
+  return inserts && !deletes ? "insert" : deletes && !inserts ? "delete" : "other";
 }
 
 /** Must run before the transaction is applied. */

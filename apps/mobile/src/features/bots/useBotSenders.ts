@@ -3,7 +3,7 @@ import { type EnvironmentId, type NukoBotIdentity, nukoSenderBot } from "@t3tool
 import { Atom } from "effect/reactivity";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import type { ThreadFeedEntry } from "../../lib/threadActivity";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import { environmentThreadShells } from "../../state/threads";
 import { type BotSenderRef, botSenderRefs } from "./botSenders.logic";
 
