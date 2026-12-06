@@ -399,7 +399,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   if (suffix.type === "mixed") {
     return yield* new Migrator.MigrationError({
       kind: "BadState",
-      message: `This database's migrations after ${SHARED_MIGRATION_HISTORY_THROUGH} mix Nuko's and upstream's histories: ${suffix.rows.map((row) => `${row.id}_${row.name}`).join(", ")}. No Nuko build writes this history. Report it so an upgrade path can be added.`,
+      message: `This database's migration history mixes Nuko's and upstream's migrations: ${suffix.rows.map((row) => `${row.id}_${row.name}`).join(", ")}. No Nuko build writes this history. Report it so an upgrade path can be added.`,
     });
   }
   const upstream = suffix.type === "upstream";

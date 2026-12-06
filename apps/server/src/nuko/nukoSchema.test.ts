@@ -160,9 +160,21 @@ describe("the bridge to the upstream catch-up's migrations", () => {
       "an upstream name at another id after Nuko's own rows",
       [...migrationManifest.slice(-2), [132, "PendingSettleScripts"]],
     ],
+    [
+      "an upstream name inside the shared history, then Nuko's rows",
+      [[42, "ScheduledRunPromptIndex"], ...migrationManifest.slice(-2)],
+    ],
+    [
+      "an upstream name inside the shared history, then upstream's 127",
+      [[42, "ScheduledRunPromptIndex"], upstream[0]!],
+    ],
   ])("refuses %s", ([, rows]) =>
     Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ toMigrationInclusive: 126 });
+      // A row inside the shared history is renamed in place; later rows are recorded.
+      for (const [id, name] of rows.filter(([id]) => id <= 126))
+        yield* sql`UPDATE effect_sql_migrations SET name = ${name} WHERE migration_id = ${id}`;
       yield* record(rows.filter(([id]) => id > 126));
       const before = yield* history;
 

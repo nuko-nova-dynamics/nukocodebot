@@ -44,11 +44,15 @@ export type MigrationSuffix =
   | { readonly type: "mixed"; readonly rows: ReadonlyArray<MigrationRow> };
 
 /**
- * Classifies the ledger rows after the shared history. Only an exact contiguous prefix of
- * upstream's suffix, starting at 127, is upstream's. Any other history that names an upstream
- * migration is mixed. Everything else takes the path this build always took.
+ * Classifies the whole ledger. Only an exact contiguous prefix of upstream's suffix, starting at
+ * 127, is upstream's. Any other history that names an upstream migration, at any id, is mixed.
+ * Everything else takes the path this build always took.
  */
 function classifyMigrationSuffix(history: ReadonlyArray<MigrationRow>): MigrationSuffix {
+  const misplaced = history.filter(
+    (row) => row.id <= SHARED_MIGRATION_HISTORY_THROUGH && isUpstreamRow(row),
+  );
+  if (misplaced.length > 0) return { type: "mixed", rows: misplaced };
   const later = history
     .filter((row) => row.id > SHARED_MIGRATION_HISTORY_THROUGH)
     .toSorted((a, b) => a.id - b.id);
@@ -58,19 +62,17 @@ function classifyMigrationSuffix(history: ReadonlyArray<MigrationRow>): Migratio
   return { type: "nuko" };
 }
 
-/** Reads and classifies the ledger rows after the shared history, without writing. */
+/** Reads and classifies the ledger, without writing. */
 export const readMigrationSuffix = Effect.fn("readMigrationSuffix")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
   if (tables.length === 0) return { type: "nuko" } satisfies MigrationSuffix;
-  const later = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-    SELECT migration_id, name FROM effect_sql_migrations
-    WHERE migration_id > ${SHARED_MIGRATION_HISTORY_THROUGH}
-    ORDER BY migration_id
+  const recorded = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+    SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
-  return classifyMigrationSuffix(later.map((row) => ({ id: row.migration_id, name: row.name })));
+  return classifyMigrationSuffix(recorded.map((row) => ({ id: row.migration_id, name: row.name })));
 });
 
 const MANUAL_CONTINUATION_INDEX = "orchestration_v2_projection_runs_manual_continuation_idx";
