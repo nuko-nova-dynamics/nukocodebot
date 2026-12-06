@@ -9,11 +9,15 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
-import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
+import {
+  reconciledV2PreviewHistory,
+  reconcileV2PreviewMigration,
+} from "./reconcileV2PreviewMigration.ts";
 import {
   ensureNukoSchema,
   nukoSchemaIsCurrent,
   releaseLegacyNukoMigrationIds,
+  withoutLegacyNukoMigrations,
 } from "../nuko/nukoSchema.ts"; // nuko:
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
@@ -355,7 +359,50 @@ export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* 
     FROM effect_sql_migrations
   `;
   const row = rows[0];
-  return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
+  return (
+    (row?.latestId ?? 0) < latestMigrationId ||
+    (row?.previewRows ?? 0) > 0 ||
+    // nuko: building Nuko's indexes is migration work the desktop must see started and finished.
+    !(yield* nukoSchemaIsCurrent())
+  );
+});
+
+// nuko: upstream's migrations after the history shared with Nuko main, by name.
+const upstreamSuffixNames = new Set<string>(
+  migrationEntries.filter(([id]) => id > 126).map(([, name]) => name),
+);
+
+// nuko: refuses a history before the preview reconcile, the release of Nuko's legacy rows, or any
+// migration writes, judged on the ledger as those steps would leave it. Site-local names below the
+// V2 ids stay allowed; an upstream name inside the shared history never is.
+const assertHistoryBeforeWrites = Effect.fn("assertHistoryBeforeWrites")(function* (
+  throughId?: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return;
+  const recorded = (yield* sql<{ readonly migration_id: number; readonly name: string }>`
+    SELECT migration_id, name FROM effect_sql_migrations
+  `).map((row) => ({ id: row.migration_id, name: row.name }));
+  // A preview history the reconcile rejects is refused there, inside its own transaction.
+  const reconciled = reconciledV2PreviewHistory(recorded);
+  if (reconciled === null) return;
+  const released = withoutLegacyNukoMigrations(reconciled);
+  const wrong = [
+    ...skippedV2Migrations(released, throughId),
+    ...released
+      .filter((row) => row.id <= 126 && upstreamSuffixNames.has(row.name))
+      .map(
+        (row) => `${row.id}_${row.name} (upstream's migration, recorded inside the shared history)`,
+      ),
+  ];
+  if (wrong.length === 0) return;
+  return yield* new Migrator.MigrationError({
+    kind: "BadState",
+    message: `This database's migration history does not match this build's: ${wrong.join(", ")}. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added. Nothing was changed.`,
+  });
 });
 
 const run = Migrator.make({});
@@ -390,6 +437,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
+  if (includesV2) yield* assertHistoryBeforeWrites(toMigrationInclusive); // nuko:
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
   const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
   if (includesV2 && hasPending) yield* releaseLegacyNukoMigrationIds(); // nuko:
@@ -442,7 +490,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   // nuko: a read-only check already confirmed the schema; it never writes, even if that changed.
   if (!readOnly && toMigrationInclusive === undefined) yield* ensureNukoSchema();
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
-  yield* migrations.length === 0
+  // nuko: a started line always gets its finished line, also when only Nuko's schema was built.
+  yield* migrations.length === 0 && !hasPending
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
 

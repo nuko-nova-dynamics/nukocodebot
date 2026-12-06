@@ -3,6 +3,11 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Logger from "effect/Logger";
+import {
+  DATABASE_MIGRATIONS_FINISHED_MESSAGE,
+  DATABASE_MIGRATIONS_STARTED_MESSAGE,
+} from "@t3tools/shared/databaseMigrationLog";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
@@ -79,6 +84,68 @@ describe("Nuko schema", () => {
       yield* runMigrations();
       yield* sql`PRAGMA query_only = ON`;
       assert.deepStrictEqual(yield* runMigrations({ readOnly: true }), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refuses a wrong V2 name before releasing Nuko's legacy rows", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 126 });
+      yield* sql`UPDATE effect_sql_migrations SET name = 'UnfamiliarMigration' WHERE migration_id = 60`;
+      yield* sql`
+        INSERT INTO effect_sql_migrations (migration_id, name)
+        VALUES (127, 'ManualContinuationLookup'), (128, 'DropUnusedNukoAuditTables')
+      `;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "(recorded: UnfamiliarMigration)");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refuses an upstream name inside the shared history before running 127 onward", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 126 });
+      yield* sql`UPDATE effect_sql_migrations SET name = 'ScheduledRunPromptIndex' WHERE migration_id = 42`;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "42_ScheduledRunPromptIndex");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("logs both migration lines when only Nuko's schema is missing", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      // As after a startup that died between migration 131 and Nuko's indexes.
+      yield* sql`DROP INDEX nuko_projection_threads_parent_idx`;
+      yield* sql`DROP INDEX nuko_projection_threads_group_idx`;
+      const messages: Array<string> = [];
+      const logger = Logger.make((options) => {
+        messages.push(String(options.message));
+      });
+
+      yield* runMigrations().pipe(
+        Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+      );
+
+      assert.include(messages, DATABASE_MIGRATIONS_STARTED_MESSAGE);
+      assert.include(messages, DATABASE_MIGRATIONS_FINISHED_MESSAGE);
+      const indexes = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE name LIKE 'nuko_projection_threads_%_idx' ORDER BY name
+      `;
+      assert.deepStrictEqual(
+        indexes.map((row) => row.name),
+        ["nuko_projection_threads_group_idx", "nuko_projection_threads_parent_idx"],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
