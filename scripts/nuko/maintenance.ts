@@ -1189,21 +1189,72 @@ export async function upgradeProbe(cwd: string, root: string, oldDatabase: strin
       throw new Error("Migrated database failed SQLite quick_check.");
     const actual = appliedMigrations(db);
     const manifest = migrations(NodeFS.readFileSync(NodePath.join(cwd, migrationFile), "utf8"));
+    const replaced = [...prior.migrations].filter(([id, name]) => actual.get(id) !== name);
     if (
       manifest.some(([id, name]) => actual.get(id) !== name) ||
-      [...prior.migrations].some(([id, name]) => actual.get(id) !== name)
+      replaced.some(([id, name]) => !retiredMigration(id, name))
     ) {
       throw new Error("The migrated database does not match the migration history.");
     }
     const threads = new Set(activeThreadIds(db));
     if (prior.threads.some((id) => !threads.has(id)))
       throw new Error("An existing thread was lost during migration.");
+    // The installed build checks the ids it recorded and refuses a database that renamed one.
+    return { rewritesHistory: replaced.length > 0 };
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });
   }
 }
 
 export const migrationFile = "apps/server/src/persistence/Migrations.ts";
+
+/**
+ * Nuko's migrations 127 and 128, whose ids upstream later took. A database that recorded them
+ * releases both ids at startup (apps/server/src/nuko/nukoSchema.ts) and runs upstream's instead,
+ * so a merged manifest or a migrated database may name upstream's migrations there.
+ */
+const retiredMigrations: ReadonlyMap<number, string> = new Map([
+  [127, "ManualContinuationLookup"],
+  [128, "DropUnusedNukoAuditTables"],
+]);
+export const retiredMigration = (id: number, name: string) => retiredMigrations.get(id) === name;
+
+const preUpdateCopy = (root: string) =>
+  NodePath.join(root, "userdata", "statev2.pre-update.sqlite");
+
+/** A consistent copy of the live database, taken with SQLite's online backup, for a rollback. */
+export async function snapshotDatabase(root: string) {
+  const copy = preUpdateCopy(root);
+  NodeFS.rmSync(copy, { force: true });
+  {
+    using db = new NodeSqlite.DatabaseSync(databasePath(root), { readOnly: true, timeout: 5_000 });
+    await NodeSqlite.backup(db, copy);
+  }
+  NodeFS.chmodSync(copy, 0o600);
+  return copy;
+}
+
+/**
+ * Writes the copy back through SQLite's online backup, which takes the database's locks, so a
+ * server process still holding it open sees the restored pages instead of corrupting them.
+ */
+export async function restoreDatabase(root: string, copy: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
+      await NodeSqlite.backup(db, databasePath(root));
+      return;
+    } catch (error) {
+      // A server shutting down can still hold a write lock for a moment.
+      if (attempt >= 20) throw error;
+      await NodeTimersPromises.setTimeout(500);
+    }
+  }
+}
+
+export function removeDatabaseSnapshot(root: string) {
+  NodeFS.rmSync(preUpdateCopy(root), { force: true });
+}
 export function migrations(text: string): Array<[number, string]> {
   const entries = Array.from(
     text.matchAll(/^\s*\[(\d+),\s*"([^"]+)"/gm),

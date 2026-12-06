@@ -33,11 +33,14 @@ import {
   releaseFile,
   releaseWindow,
   refreshMaintenance,
+  removeDatabaseSnapshot,
   removeWorktree,
+  restoreDatabase,
   resumeLaunches,
   returnRequest,
   run,
   requestWatch,
+  snapshotDatabase,
   worktree,
   upgradeProbe,
   waitForIdle,
@@ -327,9 +330,11 @@ await job(
     try {
       step("Build server and web app");
       build(candidate);
+      let rewritesHistory = false;
       if (NodeFS.existsSync(databasePath(root))) {
         step("Test migration on a copy of the database");
-        await upgradeProbe(candidate, root, databasePath(root));
+        rewritesHistory =
+          (await upgradeProbe(candidate, root, databasePath(root)))?.rewritesHistory === true;
       } else if (action === "update" && !dryRun) {
         throw new Error("The installed database is missing.");
       }
@@ -362,6 +367,12 @@ await job(
         ? runtimeIdentity(json<unknown>(stateFile))
         : undefined;
       const beforeRollback = new Set([originalRuntime]);
+      // The previous build refuses a database whose recorded migrations the candidate renamed, so
+      // a rollback first puts back the database as it was before the restart.
+      const snapshot =
+        rewritesHistory && active && sandbox === undefined
+          ? await snapshotDatabase(root)
+          : undefined;
       pointLink(current, candidate);
       keep = true;
       try {
@@ -381,6 +392,10 @@ await job(
           try {
             pointLink(current, active);
             keep = false;
+            if (snapshot !== undefined) {
+              step("Restore the database from before the update");
+              await restoreDatabase(root, snapshot);
+            }
             // A candidate may publish after its last poll. Snapshot the record before restarting
             // so an HTTP response from that generation cannot confirm the rollback.
             try {
@@ -409,6 +424,7 @@ await job(
         throw error;
       }
       NodeFS.writeFileSync(releaseFile(root), `${new Date().toISOString()}\n`, { mode: 0o600 });
+      if (snapshot !== undefined) removeDatabaseSnapshot(root);
       if (active) pointLink(previous, active);
       if (older && older !== active) removeWorktree(repo, older);
       if (action === "install" && options.values["catch-up"] && !sandbox)
