@@ -5,9 +5,7 @@ import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { BUILD_MIGRATION_HEAD, recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { skippedV2Migrations } from "../persistence/Migrations.ts";
-import { reconciledV2PreviewHistory } from "../persistence/reconcileV2PreviewMigration.ts";
-import { withoutLegacyNukoMigrations } from "../nuko/nukoSchema.ts"; // nuko:
+import { startupHistoryProblems } from "../persistence/Migrations.ts"; // nuko:
 import type * as ProcessRunner from "../processRunner.ts";
 import {
   pinnedRuntimeCommand,
@@ -79,10 +77,9 @@ export function runServicePreflight(input: {
     };
   }
 
-  // Startup reconciles V2 preview ids before it checks the history, so check what it will see.
-  const reconciled = reconciledV2PreviewHistory(withoutLegacyNukoMigrations(recorded)); // nuko:
-  const incompatible =
-    reconciled === null ? ["an unexpected V2 preview history"] : skippedV2Migrations(reconciled);
+  // nuko: the same check startup makes before writing, so preflight never approves a history
+  // the new build would refuse.
+  const incompatible = startupHistoryProblems(recorded) ?? ["an unexpected V2 preview history"];
   if (incompatible.length > 0) {
     return {
       status: "blocked",

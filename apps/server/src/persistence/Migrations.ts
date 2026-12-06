@@ -300,7 +300,7 @@ const makeMigrationLoader = (throughId?: number) =>
 
 const FIRST_V2_MIGRATION_ID = 55;
 
-export function skippedV2Migrations(
+function skippedV2Migrations(
   recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
   throughId?: number,
 ): string[] {
@@ -372,9 +372,31 @@ const upstreamSuffixNames = new Set<string>(
   migrationEntries.filter(([id]) => id > 126).map(([, name]) => name),
 );
 
+/**
+ * nuko: what startup refuses before writing anything, judged on the ledger as its V2 preview
+ * reconcile and the release of Nuko's legacy rows would leave it. Undefined for a preview history
+ * the reconcile itself rejects. Site-local names below the V2 ids stay allowed; an upstream name
+ * inside the shared history never is. Service preflight uses the same check.
+ */
+export function startupHistoryProblems(
+  recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
+  throughId?: number,
+): ReadonlyArray<string> | undefined {
+  const reconciled = reconciledV2PreviewHistory(recorded);
+  if (reconciled === null) return undefined;
+  const released = withoutLegacyNukoMigrations(reconciled);
+  return [
+    ...skippedV2Migrations(released, throughId),
+    ...released
+      .filter((row) => row.id <= 126 && upstreamSuffixNames.has(row.name))
+      .map(
+        (row) => `${row.id}_${row.name} (upstream's migration, recorded inside the shared history)`,
+      ),
+  ];
+}
+
 // nuko: refuses a history before the preview reconcile, the release of Nuko's legacy rows, or any
-// migration writes, judged on the ledger as those steps would leave it. Site-local names below the
-// V2 ids stay allowed; an upstream name inside the shared history never is.
+// migration writes. A preview history the reconcile rejects is refused there, in its transaction.
 const assertHistoryBeforeWrites = Effect.fn("assertHistoryBeforeWrites")(function* (
   throughId?: number,
 ) {
@@ -386,18 +408,7 @@ const assertHistoryBeforeWrites = Effect.fn("assertHistoryBeforeWrites")(functio
   const recorded = (yield* sql<{ readonly migration_id: number; readonly name: string }>`
     SELECT migration_id, name FROM effect_sql_migrations
   `).map((row) => ({ id: row.migration_id, name: row.name }));
-  // A preview history the reconcile rejects is refused there, inside its own transaction.
-  const reconciled = reconciledV2PreviewHistory(recorded);
-  if (reconciled === null) return;
-  const released = withoutLegacyNukoMigrations(reconciled);
-  const wrong = [
-    ...skippedV2Migrations(released, throughId),
-    ...released
-      .filter((row) => row.id <= 126 && upstreamSuffixNames.has(row.name))
-      .map(
-        (row) => `${row.id}_${row.name} (upstream's migration, recorded inside the shared history)`,
-      ),
-  ];
+  const wrong = startupHistoryProblems(recorded, throughId) ?? [];
   if (wrong.length === 0) return;
   return yield* new Migrator.MigrationError({
     kind: "BadState",
