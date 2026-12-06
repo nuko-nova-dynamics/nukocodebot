@@ -38,17 +38,17 @@ const respondToBotQuestion = Effect.fn("Nuko.respondToBotQuestion")(function* (
   const dispatch = threads.dispatch(command);
   if (command.type !== "runtime-request.respond") return yield* dispatch;
   const linkedSender = scope.client?.senderThread;
-  const { nukoBotTurnNote, linkedSender: verifiedSender } = yield* nukoIncomingBotTurn(
+  const { nukoBotTurn, linkedSender: verifiedSender } = yield* nukoIncomingBotTurn(
     threads,
     caller,
     linkedSender,
     thread,
   );
   const sender =
-    nukoBotTurnNote === undefined
+    nukoBotTurn === undefined
       ? undefined
       : {
-          nukoBotTurnNote,
+          nukoBotTurn,
           ...(caller === undefined ? {} : { senderThreadId: caller.id }),
           ...(verifiedSender === undefined ? {} : { linkedSender: verifiedSender }),
         };

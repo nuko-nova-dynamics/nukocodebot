@@ -178,9 +178,7 @@ const callTool = (
         : {
             "t3-sender-thread": options.sender ?? `env-home/${botThreadId}/Nico`,
             ...(options.sender === undefined
-              ? nukoPeerTurnHeader({
-                  nukoBotTurnNote: "This Bot's turn was not started by a message from the person.",
-                })
+              ? nukoPeerTurnHeader({ nukoBotTurn: { bot: "Bot" } }, "full-access")
               : {}),
           }),
       ...(options.limit === undefined ? {} : { "t3-mode-limit": options.limit }),

@@ -954,3 +954,14 @@ it.live(
       ]);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.live("adds no recalled memory to a slash command, whose whole text is its arguments", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const turnMemory = makeTurnMemory({ hindsight: hindsight.config }, { background: inline });
+    const command = "/unslop Fix the Acme launch copy";
+
+    expect(yield* turnMemory(threadId, julioSays(command), [], command)).toBe(command);
+    expect(hindsight.calls.filter(({ path }) => path.endsWith("/recall"))).toEqual([]);
+  }),
+);

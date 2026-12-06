@@ -295,6 +295,7 @@ const withSenderThread = (
         request.headers,
         invocation.client.access,
         invocation.client.peerEnvironmentId,
+        decodeURIComponent(title),
       ), // nuko:
     });
   } catch {

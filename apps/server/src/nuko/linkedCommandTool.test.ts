@@ -30,7 +30,7 @@ const client = {
   linked: true,
   peerEnvironmentId: home,
   access: "full-access",
-  senderThread: { environmentId: home, threadId: bot, title: "Bot", nukoBotTurnNote: "Bot call" },
+  senderThread: { environmentId: home, threadId: bot, title: "Bot", nukoBotTurn: { bot: "Bot" } },
 } as const;
 const scope: Mcp.McpInvocationScope = {
   client,

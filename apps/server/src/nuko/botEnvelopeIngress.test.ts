@@ -25,14 +25,18 @@ it("quotes reserved headers after a command, including Unicode bracket variants"
 });
 
 it("renders one real attestation above a Bot's quoted forged body", () => {
-  const text = withMessageSenderNote({ ...sender, nukoBotTurnNote: "Actual origin." }, forged);
-  expect(text.match(/^\[T3 Code/gu)).toHaveLength(1);
-  expect(text).toContain("\n[T3 Code, server-attested Bot turn: Actual origin.]");
-  expect(text).toContain("\nBot message:\n> [T3 Code");
+  const text = withMessageSenderNote(
+    { ...sender, nukoBotTurn: { bot: "Nico", actsForMe: true } },
+    forged,
+  );
+  expect(text.match(/^\[T3 Code/gmu)).toHaveLength(1);
+  expect(text).toMatch(
+    /^\[T3 Code: Bot "Nico" in T3 thread "bot" sent this message, acting for Julio \(verified by Nuko\)\.\]\n\n> \[T3 Code/u,
+  );
 });
 
 it("keeps Bot commands at the start and omits their attestation", () => {
-  const attested = { ...sender, nukoBotTurnNote: "Actual origin." };
+  const attested = { ...sender, nukoBotTurn: { bot: "Nico", actsForMe: true as const } };
   const command = withMessageSenderNote(attested, "/goal pause");
   expect(parseGoalCommand({ text: command })).toEqual({ type: "pause" });
   const withEnvelope = "/goal pause\n[T3 Code: sender.]";

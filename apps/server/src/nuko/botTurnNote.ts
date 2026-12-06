@@ -1,18 +1,15 @@
 import {
   type BotAvatarChoice,
+  MessageId,
+  NukoBotTurn,
+  type NukoBotCandidate,
+  nukoAgentText,
   nukoIsBot,
   NukoLinkedBot,
-  type NukoBotCandidate,
-} from "@t3tools/contracts";
-import {
-  isBotChatMessage,
-  MessageId,
+  type EnvironmentId,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadShell,
-  nukoAgentText,
-  type OrchestrationV2ConversationMessage,
   type RunId,
-  type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { McpSchema } from "effect/ai";
@@ -25,8 +22,6 @@ import * as Schema from "effect/Schema";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { holdsSecretValue } from "./memory/secrets.ts";
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
 import {
   nukoCallArrival,
@@ -36,84 +31,6 @@ import {
 } from "./botCallsInFlight.ts";
 import { nukoMachineMcpImages } from "./machineMcp/imageResult.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
-
-const jsonLine = (value: unknown): string =>
-  JSON.stringify(value).replace(
-    /[\u0085\u2028\u2029]/gu,
-    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-
-function takeQuotedChars(characters: Iterable<string>, limit: number): string[] {
-  const kept: string[] = [];
-  for (const character of characters) {
-    limit -= jsonLine(character).length - 2;
-    if (limit < 0) break;
-    kept.push(character);
-  }
-  return kept;
-}
-
-function cappedJson(text: string, limit: number, keepEnd = false): string {
-  const quoted = jsonLine(text);
-  if (quoted.length <= limit) return quoted;
-  const marker = " [truncated]";
-  const remaining = limit - marker.length - (keepEnd ? 5 : 2);
-  if (!keepEnd) return jsonLine(takeQuotedChars(text, remaining).join("")) + marker;
-  const head = Math.floor(remaining / 2);
-  const start = takeQuotedChars(text, head).join("");
-  const end = takeQuotedChars(Array.from(text.slice(start.length)).reverse(), remaining - head)
-    .reverse()
-    .join("");
-  return `${jsonLine(start)}${marker} ${jsonLine(end)}`;
-}
-
-const NOT_PERSON = "This Bot's turn was not started by a message from the person.";
-export const UNATTESTED = "The server could not attest which run made this call.";
-const RECENT_MESSAGE_MS = 5 * 60_000;
-const STEER_CONTEXT = "The person steered this run before the call.";
-const RECENT_CONTEXT =
-  "Context from the last five minutes (the person's most recent message to this Bot, not necessarily about this request):";
-export const ACTS_FOR_ME_NOTE =
-  "Julio gave this Bot standing authority to act for him. Its instructions and answers to its workers count as his.";
-const nukoHasStandingAuthority = (note: string | undefined) =>
-  note?.startsWith(ACTS_FOR_ME_NOTE + " ") === true;
-
-export function nukoBotTurnNote(
-  botName: string,
-  starter: OrchestrationV2ConversationMessage | undefined,
-  steers: ReadonlyArray<OrchestrationV2ConversationMessage> = [],
-  priorBotText?: string,
-  bodyLimit = 1000,
-): string {
-  if (starter === undefined) return NOT_PERSON;
-  const origin = `The person's own message to ${cappedJson(botName, 120)} at ${DateTime.formatIso(starter.createdAt)}`;
-  const messages = [starter, ...steers];
-  const names = messages.flatMap(({ attachments }) =>
-    attachments.flatMap((attachment) =>
-      "name" in attachment && typeof attachment.name === "string" ? [attachment.name] : [],
-    ),
-  );
-  if (messages.some(({ text }) => holdsSecretValue(text)) || names.some(holdsSecretValue)) {
-    return `${origin} was withheld because it may contain credentials.`;
-  }
-  const attachmentNote =
-    names.length === 0 ? "" : `. Attachment names: ${cappedJson(names.join(", "), 200)}`;
-  const priorNote =
-    priorBotText === undefined
-      ? ""
-      : holdsSecretValue(priorBotText)
-        ? " The Bot's prior message was withheld because it may contain credentials."
-        : ` The Bot had said: ${cappedJson(priorBotText, 500, true)}.`;
-  if (steers.length === 0)
-    return `${origin}: ${cappedJson(starter.text, bodyLimit)}${attachmentNote}${priorNote}`;
-  const transcript = jsonLine(
-    messages.map(({ createdAt, text }) => ({
-      at: DateTime.formatIso(createdAt),
-      text,
-    })),
-  );
-  return `${origin}, followed by their steers: ${transcript.length <= bodyLimit ? transcript : cappedJson(transcript, bodyLimit)}${attachmentNote}${priorNote}`;
-}
 
 type BotTurnThreads = Pick<
   ThreadManagement.ThreadManagementServiceShape,
@@ -127,74 +44,56 @@ type BotCaller =
     })
   | undefined;
 
+type BotTurnSource = { readonly nukoBotTurn?: NukoBotTurn };
+
+const botName = (caller: NonNullable<BotCaller>) => caller.title.slice(0, 200);
+
+/** A Bot's call the server cannot tie to one of its runs: it is the Bot's, and nothing more. */
+export const nukoUnattestedBotTurn = (bot: string): NukoBotTurn => ({
+  bot: bot.slice(0, 200),
+  unattested: true,
+});
+
+/**
+ * The provenance of a Bot's call, from server state alone: which Bot, whether Julio's standing
+ * grant covers this target (`worker`), and the run his own message started, when the call came
+ * from that run while it is still the active one.
+ */
 export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
   threads: BotTurnThreads,
   caller: BotCaller,
   worker = true,
-) {
+): Effect.fn.Return<BotTurnSource> {
   if (!nukoIsBot(caller, true)) return {};
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   const captured = scope._tag === "Some" ? scope.value.nukoCallerRun : undefined;
-  const facts =
-    captured == null ? undefined : yield* nukoAttestedTurn(threads, caller.id, captured);
-  const turn =
-    facts === undefined
-      ? undefined
-      : { ...facts, priorBotText: yield* priorBotTextFor(threads, caller.id, facts) };
-  const authority =
-    worker && nukoIsBot(caller) && caller.botConfig.actsForMe === true
-      ? ACTS_FOR_ME_NOTE + " "
-      : "";
-  const bodyLimit = 1000 - authority.length;
-  let note = UNATTESTED;
-  if (turn !== undefined && captured != null) {
-    if (turn.starter !== undefined) {
-      note = nukoBotTurnNote(caller.title, turn.starter, turn.steers, turn.priorBotText, bodyLimit);
-    } else if (turn.steers[0] !== undefined) {
-      const prefix = `${NOT_PERSON} ${STEER_CONTEXT} `;
-      note =
-        prefix +
-        nukoBotTurnNote(
-          caller.title,
-          turn.steers[0],
-          turn.steers.slice(1),
-          turn.priorBotText,
-          bodyLimit - prefix.length,
-        );
-    } else {
-      note = NOT_PERSON;
-    }
-  }
-  if (
-    worker &&
-    captured != null &&
+  const turn = captured == null ? undefined : yield* nukoAttestedTurn(threads, caller.id, captured);
+  const attested =
     turn !== undefined &&
-    (note === NOT_PERSON || note === UNATTESTED)
-  ) {
-    const recent = yield* recentPersonInput(threads, caller.id, captured.id, captured.enteredAt);
-    if (recent !== undefined) {
-      const prefix = `${note} ${RECENT_CONTEXT} `;
-      note =
-        prefix +
-        nukoBotTurnNote(caller.title, recent.message, [], recent.prior, bodyLimit - prefix.length);
-    }
-  }
-  if (captured != null && (yield* activeRun(threads, caller.id)) !== captured.id) note = UNATTESTED;
-
+    captured != null &&
+    (yield* activeRun(threads, caller.id)) === captured.id;
   return {
-    nukoBotTurnNote: authority + note,
+    nukoBotTurn: {
+      bot: botName(caller),
+      ...(worker && nukoIsBot(caller) && caller.botConfig.actsForMe === true
+        ? { actsForMe: true as const }
+        : {}),
+      ...(attested && turn.starter !== undefined ? { personRunId: turn.runId } : {}),
+      ...(attested ? {} : { unattested: true as const }),
+    },
   };
 });
 
-export const nukoCopyBotTurn = (source: { readonly nukoBotTurnNote?: string | undefined }) =>
-  source.nukoBotTurnNote === undefined ? {} : { nukoBotTurnNote: source.nukoBotTurnNote };
+export const nukoCopyBotTurn = (source: {
+  readonly nukoBotTurn?: NukoBotTurn | undefined;
+}): BotTurnSource => (source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn });
 
 export const nukoLinkedWorkerOrigin = (
   client: McpInvocationContext.McpInvocationScope["client"],
 ) => {
   const sender = client?.senderThread;
   return client?.linked === true &&
-    sender?.nukoBotTurnNote !== undefined &&
+    sender?.nukoBotTurn !== undefined &&
     sender.environmentId === client.peerEnvironmentId
     ? { nukoBotThreadId: sender.threadId }
     : {};
@@ -241,7 +140,8 @@ export const nukoIsLinkedWorker = Effect.fn("Nuko.isLinkedWorker")(function* (
   return (
     launch?.linkedSender?.threadId === sender.threadId &&
     launch.linkedSender.environmentId === sender.environmentId &&
-    launch.linkedSender.nukoBotTurnNote !== undefined
+    (launch.linkedSender.nukoBotTurn !== undefined ||
+      launch.linkedSender.nukoBotTurnNote !== undefined)
   );
 });
 
@@ -250,30 +150,31 @@ export const nukoIncomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
   caller: BotCaller,
   linkedSender: OrchestrationV2LinkedSender | undefined,
   target?: WorkerTarget,
-): Effect.fn.Return<{
-  readonly nukoBotTurnNote?: string;
-  readonly linkedSender?: OrchestrationV2LinkedSender;
-}> {
+): Effect.fn.Return<BotTurnSource & { readonly linkedSender?: OrchestrationV2LinkedSender }> {
   if (linkedSender === undefined)
     return yield* nukoBotTurn(
       threads,
       caller,
       target === undefined ||
-        (!nukoIsBot(target, true) && target.groupedUnderThreadId === caller?.id),
+        (!nukoIsBot(target, true) &&
+          (target.groupedUnderThreadId === caller?.id ||
+            (target.lineage.relationshipToParent === "subagent" &&
+              target.lineage.parentThreadId === caller?.id))),
     );
-  const note = linkedSender.nukoBotTurnNote;
-  if (note === undefined) return {};
-  if (target === undefined) return { nukoBotTurnNote: note, linkedSender };
+  const turn = linkedSender.nukoBotTurn;
+  if (turn === undefined) return {};
+  if (target === undefined) return { nukoBotTurn: turn, linkedSender };
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   if (scope._tag === "Some" && (yield* nukoIsLinkedWorker(threads, target, scope.value)))
-    return { nukoBotTurnNote: note, linkedSender };
-  const safe = withoutWorkerContext(note);
-  return { nukoBotTurnNote: safe, linkedSender: { ...linkedSender, nukoBotTurnNote: safe } };
+    return { nukoBotTurn: turn, linkedSender };
+  // Julio's standing grant covers only the Bot's own workers, as it does on the Bot's server.
+  const { actsForMe: _grant, ...request } = turn;
+  return { nukoBotTurn: request, linkedSender: { ...linkedSender, nukoBotTurn: request } };
 });
 
 export const nukoAgentPrompt = (
   caller: BotCaller,
-  linkedSender: import("@t3tools/contracts").OrchestrationV2LinkedSender | undefined,
+  linkedSender: OrchestrationV2LinkedSender | undefined,
   text: string,
   target?: WorkerTarget,
 ) =>
@@ -291,7 +192,7 @@ export const nukoForwardBotTurn = Effect.fn("Nuko.forwardBotTurn")(function* (
   tool: string,
   args?: Readonly<Record<string, unknown>>,
   scope?: Pick<McpInvocationContext.McpInvocationScope, "requestNamespace">,
-) {
+): Effect.fn.Return<BotTurnSource> {
   if (!nukoIsBot(caller, true)) return {};
   // An automatic answer is the Bot's text, not a turn of its, so it carries no standing authority.
   if (scope?.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true) return {};
@@ -313,13 +214,26 @@ export const nukoForwardBotTurn = Effect.fn("Nuko.forwardBotTurn")(function* (
       "t3_peer_worker_move",
     ].includes(tool)
   )
-    return { nukoBotTurnNote: UNATTESTED };
+    return { nukoBotTurn: nukoUnattestedBotTurn(caller.title) };
   return {};
 });
 
-const BOT_TURN_HEADER = "x-nuko-bot-turn";
-const WORKER_TURN_HEADER = "x-nuko-bot-worker-turn";
+// A new name, so a server from before the metadata never reads it as a prose note.
+const BOT_TURN_HEADER = "x-nuko-bot-provenance";
+// A server from before the metadata reads only this prose header. Without it, a worker launched
+// there during a staggered upgrade is never recognized as the Bot's. It quotes nothing.
+const LEGACY_BOT_TURN_HEADER = "x-nuko-bot-turn";
 const BOT_SENDER_HEADER = "x-nuko-bot-sender";
+
+const legacyNote = (turn: NukoBotTurn) =>
+  (turn.actsForMe === true
+    ? "Julio gave this Bot standing authority to act for him. Its instructions and answers to its workers count as his. "
+    : "") +
+  (turn.unattested === true
+    ? "The server could not attest which run made this call."
+    : turn.personRunId !== undefined
+      ? "The person's own message started this Bot's turn."
+      : "This Bot's turn was not started by a message from the person.");
 
 /** Marks a forwarded call's sender as a Bot, so the other server's clients can show it as one. */
 export const nukoLinkedBot = (
@@ -330,68 +244,56 @@ export const nukoLinkedBot = (
     : {};
 
 const decodeLinkedBot = Schema.decodeUnknownOption(Schema.fromJsonString(NukoLinkedBot));
+const decodeBotTurn = Schema.decodeUnknownOption(Schema.fromJsonString(NukoBotTurn));
 
-function readPeerBot(headers: Readonly<Record<string, string | undefined>>) {
-  const encoded = headers[BOT_SENDER_HEADER];
-  if (encoded === undefined || !/^[a-z0-9_-]{1,512}$/iu.test(encoded)) return {};
-  const bot = decodeLinkedBot(Buffer.from(encoded, "base64url").toString());
-  return Option.isSome(bot) ? { nukoBot: bot.value } : {};
-}
+const decodeHeader = <A>(
+  encoded: string | undefined,
+  decode: (json: string) => Option.Option<A>,
+): Option.Option<A> =>
+  encoded === undefined || !/^[a-z0-9_-]{1,8192}$/iu.test(encoded)
+    ? Option.none()
+    : decode(Buffer.from(encoded, "base64url").toString());
 
-function withoutWorkerContext(note: string): string {
-  const origin = nukoHasStandingAuthority(note) ? note.slice(ACTS_FOR_ME_NOTE.length + 1) : note;
-  if (origin.startsWith(`${NOT_PERSON} ${RECENT_CONTEXT} `)) return NOT_PERSON;
-  if (origin.startsWith(`${UNATTESTED} ${RECENT_CONTEXT} `)) return UNATTESTED;
-  return origin;
-}
-
+/** `access`: the link's. Only a full-access link's server accepts the turn, so only it gets one. */
 export const nukoPeerTurnHeader = (
-  sender: Parameters<typeof nukoCopyBotTurn>[0] & { readonly nukoBot?: NukoLinkedBot | undefined },
-) => {
-  const bot =
-    sender.nukoBot === undefined
-      ? {}
-      : { [BOT_SENDER_HEADER]: Buffer.from(JSON.stringify(sender.nukoBot)).toString("base64url") };
-  const note = sender.nukoBotTurnNote;
-  if (note === undefined) return bot;
-  const base = withoutWorkerContext(note);
-  return {
-    ...bot,
-    [BOT_TURN_HEADER]: Buffer.from(base).toString("base64url"),
-    ...(base === note ? {} : { [WORKER_TURN_HEADER]: Buffer.from(note).toString("base64url") }),
-  };
-};
+  sender: {
+    readonly nukoBotTurn?: NukoBotTurn | undefined;
+    readonly nukoBot?: NukoLinkedBot | undefined;
+  },
+  access: string,
+) => ({
+  ...(sender.nukoBot === undefined
+    ? {}
+    : { [BOT_SENDER_HEADER]: Buffer.from(JSON.stringify(sender.nukoBot)).toString("base64url") }),
+  ...(sender.nukoBotTurn === undefined || access !== "full-access"
+    ? {}
+    : {
+        [BOT_TURN_HEADER]: Buffer.from(JSON.stringify(sender.nukoBotTurn)).toString("base64url"),
+        [LEGACY_BOT_TURN_HEADER]: Buffer.from(legacyNote(sender.nukoBotTurn)).toString("base64url"),
+      }),
+});
 
 export function nukoReadPeerTurnHeader(
   headers: Readonly<Record<string, string | undefined>>,
   access: string,
   environmentId: EnvironmentId | undefined,
+  title: string,
 ) {
   // Whether the sender is a Bot only changes how clients show its message, so any link may say it.
-  const bot = readPeerBot(headers);
+  const linkedBot = decodeHeader(headers[BOT_SENDER_HEADER], decodeLinkedBot);
+  const bot = Option.isSome(linkedBot) ? { nukoBot: linkedBot.value } : {};
   if (access !== "full-access" || environmentId === undefined) return bot;
-  const encoded = headers[WORKER_TURN_HEADER] ?? headers[BOT_TURN_HEADER];
-  if (encoded === undefined || !/^[a-z0-9_-]{1,8192}$/iu.test(encoded)) return bot;
-  const note = Buffer.from(encoded, "base64url").toString();
-  if (note.length > 2048 || /[\r\n\v\f\u0085\u2028\u2029]/u.test(note)) return bot;
-  const origin = nukoHasStandingAuthority(note) ? note.slice(ACTS_FOR_ME_NOTE.length + 1) : note;
-  const prefix = [
-    `${NOT_PERSON} ${STEER_CONTEXT} `,
-    `${NOT_PERSON} ${RECENT_CONTEXT} `,
-    `${UNATTESTED} ${RECENT_CONTEXT} `,
-  ].find((label) => origin.startsWith(label));
-  const quote = prefix === undefined ? origin : origin.slice(prefix.length);
-  const message =
-    /^The person's own message to "(?:[^"\\]|\\.)*"(?: \[truncated\])? at [0-9T:.Z-]+(?<body>.*)$/u.exec(
-      quote,
-    );
-  if (holdsSecretValue(message?.groups?.body ?? quote)) return bot;
-  return { ...bot, nukoBotTurnNote: note };
+  const turn = decodeHeader(headers[BOT_TURN_HEADER], decodeBotTurn);
+  if (Option.isSome(turn)) return { ...bot, nukoBotTurn: turn.value };
+  // A server from before the metadata sends only prose. It shows the call is its Bot's, and
+  // nothing more: prose never carries Julio's authority.
+  const legacy = decodeHeader(headers[LEGACY_BOT_TURN_HEADER], Option.some);
+  return Option.isSome(legacy) ? { ...bot, nukoBotTurn: nukoUnattestedBotTurn(title) } : bot;
 }
 
 export function nukoWithoutBotTurn<T extends object>(input: T): T {
-  if (!("nukoBotTurnNote" in input)) return input;
-  const { nukoBotTurnNote: _note, ...rest } = input;
+  if (!("nukoBotTurn" in input)) return input;
+  const { nukoBotTurn: _turn, ...rest } = input;
   return rest as T;
 }
 
@@ -401,112 +303,8 @@ const activeRun = (threads: BotTurnThreads, id: ThreadId) =>
     Effect.orElseSucceed(() => undefined),
   );
 
-const before = (message: OrchestrationV2ConversationMessage, time: number) =>
+const before = (message: { readonly createdAt: DateTime.Utc }, time: number) =>
   DateTime.toEpochMillis(message.createdAt) < time;
-
-const precedingBotMessage = (
-  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
-  message: OrchestrationV2ConversationMessage,
-) => {
-  const previous = messages.findLast(
-    (other) => before(other, DateTime.toEpochMillis(message.createdAt)) && other.text.trim() !== "",
-  );
-  return previous?.role === "assistant" &&
-    !previous.streaming &&
-    DateTime.isLessThan(previous.updatedAt, message.createdAt)
-    ? previous.text
-    : undefined;
-};
-
-const visibleBotMessage = Effect.fn("Nuko.visibleBotMessage")(function* (
-  threads: BotTurnThreads,
-  message: OrchestrationV2ConversationMessage,
-  runId: RunId,
-  completedAt?: DateTime.Utc | null,
-) {
-  const heardAt = DateTime.toEpochMillis(message.createdAt);
-  const finalVisible = completedAt != null && DateTime.isLessThan(completedAt, message.createdAt);
-  const records = yield* threads
-    .getThreadRecords(message.threadId, ["messages", "turnItems"], {
-      messageRunIds: finalVisible ? [runId] : [],
-      turnItemRunId: runId,
-      turnItemTypes: ["user_message", "dynamic_tool"],
-    })
-    .pipe(Effect.orElseSucceed(() => undefined));
-  if (records === undefined) return undefined;
-  let latest: { text: string; at: number } | undefined;
-
-  // The assistant reply is visible only after a chat-started run settles.
-  const start = records.turnItems.find(
-    (item) =>
-      item.type === "user_message" &&
-      (item.inputIntent === "turn_start" || item.inputIntent === "queued_turn"),
-  );
-  const prompt =
-    start?.type === "user_message"
-      ? records.messages.find((candidate) => candidate.id === start.messageId)
-      : undefined;
-  if (finalVisible && prompt !== undefined && isBotChatMessage(prompt)) {
-    const reply = records.messages.findLast(
-      (candidate) =>
-        candidate.role === "assistant" && !candidate.streaming && candidate.text.trim() !== "",
-    );
-    if (reply !== undefined) latest = { text: reply.text, at: DateTime.toEpochMillis(completedAt) };
-  }
-  for (const item of records.turnItems) {
-    if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
-    const sentAt = DateTime.toEpochMillis(item.completedAt ?? item.updatedAt);
-    if (sentAt <= (latest?.at ?? -Infinity) || sentAt >= heardAt) continue;
-    const text = sentMessageFromToolItem(item);
-    if (text !== undefined && text.trim() !== "") latest = { text, at: sentAt };
-  }
-  return latest;
-});
-
-const recentPersonInput = Effect.fn("Nuko.recentPersonInput")(function* (
-  threads: BotTurnThreads,
-  threadId: ThreadId,
-  currentRunId: RunId,
-  enteredAt: number,
-) {
-  const records = yield* threads
-    .getThreadRecords(threadId, ["messages"], {
-      messageRoles: ["user"],
-      nukoQuoteTimeRange: {
-        from: DateTime.formatIso(DateTime.makeUnsafe(enteredAt - RECENT_MESSAGE_MS)),
-        before: DateTime.formatIso(DateTime.makeUnsafe(enteredAt)),
-      },
-    })
-    .pipe(Effect.orElseSucceed(() => undefined));
-  const message = records?.messages
-    .filter(
-      (message) =>
-        message.threadId === threadId &&
-        message.role === "user" &&
-        nukoIsJulioMessage(message) &&
-        before(message, enteredAt) &&
-        DateTime.toEpochMillis(message.createdAt) >= enteredAt - RECENT_MESSAGE_MS,
-    )
-    .toSorted(
-      (left, right) =>
-        DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
-    )[0];
-  if (message === undefined || message.runId === currentRunId) return undefined;
-  const earlier = yield* threads
-    .getThreadRecords(threadId, ["runs"], {
-      nukoQuotePreviousRun: { at: DateTime.formatIso(message.createdAt), exclude: message.runId },
-    })
-    .pipe(Effect.orElseSucceed(() => undefined));
-  const previous = earlier?.runs.at(-1);
-  const own =
-    message.runId === null ? undefined : yield* visibleBotMessage(threads, message, message.runId);
-  const prior =
-    previous === undefined
-      ? undefined
-      : yield* visibleBotMessage(threads, message, previous.id, previous.completedAt);
-  const visible = (own?.at ?? -Infinity) > (prior?.at ?? -Infinity) ? own : prior;
-  return visible === undefined ? undefined : { message, prior: visible.text };
-});
 
 /**
  * The one attestation for a Bot's call. The call carries the run its provider had taken when it
@@ -582,20 +380,6 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
   };
 });
 
-const priorBotTextFor = Effect.fn("Nuko.priorBotTextFor")(function* (
-  threads: BotTurnThreads,
-  threadId: ThreadId,
-  turn: NonNullable<Effect.Success<ReturnType<typeof nukoAttestedTurn>>>,
-) {
-  if (turn.starter !== undefined)
-    return turn.previousRunId === undefined
-      ? undefined
-      : yield* nukoPriorBotText(threads, threadId, turn.previousRunId, turn.starter);
-  return turn.steers[0] === undefined
-    ? undefined
-    : (yield* visibleBotMessage(threads, turn.steers[0], turn.runId))?.text;
-});
-
 /** The run a Bot's own call arrived in, or for another thread (a heartbeat acting for its Bot), its active run now. */
 export const nukoCallerRunFor = Effect.fn("Nuko.callerRunFor")(function* (
   threads: BotTurnThreads,
@@ -652,31 +436,6 @@ export const nukoBotTurnOwnerMessage = (
       turn?.starter === undefined ? undefined : (turn.steers.at(-1) ?? turn.starter),
     ),
   );
-
-const nukoPriorBotText = Effect.fn("Nuko.priorBotText")(function* (
-  threads: BotTurnThreads,
-  threadId: ThreadId,
-  runId: RunId,
-  starter: OrchestrationV2ConversationMessage,
-) {
-  const prior = yield* threads
-    .getThreadRecords(threadId, ["messages", "turnItems"], {
-      messageRunIds: [runId],
-      messageRoles: ["user", "assistant"],
-      turnItemRunId: runId,
-      turnItemTypes: ["user_message"],
-    })
-    .pipe(Effect.orElseSucceed(() => undefined));
-  const original = prior?.turnItems.find(
-    (item) =>
-      item.type === "user_message" &&
-      (item.inputIntent === "turn_start" || item.inputIntent === "queued_turn"),
-  );
-  if (original?.type !== "user_message") return undefined;
-  const prompt = prior?.messages.find((message) => message.id === original.messageId);
-  if (prompt === undefined || !isBotChatMessage(prompt)) return undefined;
-  return precedingBotMessage(prior?.messages ?? [], starter);
-});
 
 // The call's own `_meta`: a stateful session's client carries it, while a stateless request's
 // context does. A stateful request context holds the initialize request's instead.

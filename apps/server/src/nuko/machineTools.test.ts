@@ -82,7 +82,7 @@ const linkedScope = (access: "full-access" | "read-only"): Mcp.McpInvocationScop
       environmentId: home,
       threadId: ThreadId.make("bot-1"),
       title: "Bot",
-      nukoBotTurnNote: "Bot call",
+      nukoBotTurn: { bot: "Bot" },
     },
   },
 });

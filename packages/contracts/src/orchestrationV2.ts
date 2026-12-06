@@ -1,6 +1,7 @@
 import {
   nukoBotLaunchOriginFields,
   nukoBotTurnFields,
+  type NukoBotTurn,
   nukoRenderBotTurnNote,
 } from "./nuko/botTurnNote.ts"; // nuko:
 import { OrchestrationMessageContext } from "./composerContext.ts";
@@ -741,7 +742,7 @@ export function withMessageSenderNote(
     readonly scheduledTaskId?: ScheduledTaskId | undefined;
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
-    readonly nukoBotTurnNote?: string | undefined; // nuko:
+    readonly nukoBotTurn?: NukoBotTurn | undefined; // nuko:
   },
   text: string,
 ): string {

@@ -84,10 +84,10 @@ const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
             ? {}
             : {
                 senderEnvironment: scope.client.senderThread.environmentId,
-                ...(scope.client.senderThread.nukoBotTurnNote === undefined
+                ...(scope.client.senderThread.nukoBotTurn === undefined
                   ? {}
                   : {
-                      attestation: scope.client.senderThread.nukoBotTurnNote,
+                      attestation: JSON.stringify(scope.client.senderThread.nukoBotTurn),
                     }),
               }),
         };
@@ -191,7 +191,7 @@ it.effect("uses the approved peer session identity for a linked Bot attestation"
         purpose: "peer-link",
       });
       yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "full-access" });
-      const note = "This Bot's turn was not started by a message from the person.";
+      const turn = { bot: "Bot", actsForMe: true as const };
       const result = yield* a.peer.call({
         environmentId: box.environmentId,
         tool: "probe",
@@ -201,12 +201,12 @@ it.effect("uses the approved peer session identity for a linked Bot attestation"
           environmentId: box.environmentId,
           threadId: ThreadId.make("sender"),
           title: "Bot",
-          nukoBotTurnNote: note,
+          nukoBotTurn: turn,
         },
         success: Probe,
       });
       expect(result.senderEnvironment).toBe(laptop.environmentId);
-      expect(result.attestation).toBe(note);
+      expect(result.attestation).toBe(JSON.stringify(turn));
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

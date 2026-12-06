@@ -1423,6 +1423,7 @@ export const layer: Layer.Layer<
         promptText,
         nukoToolsNote,
         sql,
+        session.driver,
       ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(

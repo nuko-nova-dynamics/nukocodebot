@@ -166,7 +166,7 @@ const makeWorld = (
                           linkedSender: {
                             threadId: botId,
                             environmentId: "env-home",
-                            nukoBotTurnNote: "Bot turn",
+                            nukoBotTurn: { bot: "Bot" },
                           },
                         }
                       : {}),

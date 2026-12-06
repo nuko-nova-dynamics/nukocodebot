@@ -23,7 +23,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import { PeerMcpClient } from "../../peer/PeerMcpClient.ts";
 import { PeerForwarding } from "../../peer/PeerForwarding.ts";
-import { UNATTESTED } from "../botTurnNote.ts";
+import { nukoUnattestedBotTurn } from "../botTurnNote.ts";
 import { linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { runPeerMove } from "./peer.ts";
@@ -182,7 +182,7 @@ const cleanupPeer = Effect.fn("Nuko.cleanupWorkerMovePeer")(function* (
         environmentId: home,
         threadId: bot,
         title: "Worker move recovery",
-        nukoBotTurnNote: UNATTESTED,
+        nukoBotTurn: nukoUnattestedBotTurn("Worker move recovery"),
       },
     })
     .pipe(Effect.interruptible, moveTimeout(request));

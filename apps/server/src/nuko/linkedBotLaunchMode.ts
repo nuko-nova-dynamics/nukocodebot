@@ -9,4 +9,4 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 export const nukoLinkedBotLaunch = (scope: McpInvocationScope): boolean =>
   scope.client?.linked === true &&
   scope.client.access === "full-access" &&
-  scope.client.senderThread?.nukoBotTurnNote !== undefined;
+  scope.client.senderThread?.nukoBotTurn !== undefined;

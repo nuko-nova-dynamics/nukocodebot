@@ -267,7 +267,7 @@ const make = Effect.gen(function* () {
                 // encodeURIComponent throws on an unpaired surrogate, which a title can hold.
                 .map((part) => encodeURIComponent(part.toWellFormed()))
                 .join("/"),
-              ...nukoPeerTurnHeader(input.sender), // nuko:
+              ...nukoPeerTurnHeader(input.sender, resolved.link.access), // nuko:
             };
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const callOnce = (sessionId: string) =>

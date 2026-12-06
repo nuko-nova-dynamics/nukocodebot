@@ -56,7 +56,7 @@ const bot = (threadId = botId): McpInvocationContext.McpInvocationScope => ({
 });
 
 const peer = (
-  fields: { access?: "full-access" | "auto"; note?: string | undefined } = {},
+  fields: { access?: "full-access" | "auto"; note?: undefined } = {},
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("env-mac"),
   capabilities: new Set(["orchestration"] as const),
@@ -73,11 +73,7 @@ const peer = (
       threadId: botId,
       title: "Nico",
       environmentId: EnvironmentId.make("env-home"),
-      ...("note" in fields
-        ? fields.note === undefined
-          ? {}
-          : { nukoBotTurnNote: fields.note }
-        : { nukoBotTurnNote: "Bot turn" }),
+      ...("note" in fields ? {} : { nukoBotTurn: { bot: "Bot" } }),
     },
   },
 });

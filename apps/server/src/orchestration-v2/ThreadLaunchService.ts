@@ -1,3 +1,4 @@
+import type { NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { NUKO_BOT_SETUP_PROMPT } from "../nuko/botSetupPrompt.ts"; // nuko:
 import { NUKO_BRANCH_NAME_TIMEOUT } from "../nuko/branchNameTimeout.ts"; // nuko:
@@ -99,7 +100,7 @@ export interface ThreadLaunchInitialMessage {
   readonly messageId?: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
-  readonly nukoBotTurnNote?: string; // nuko:
+  readonly nukoBotTurn?: NukoBotTurn; // nuko:
   readonly linkedSender?: import("@t3tools/contracts").OrchestrationV2LinkedSender; // nuko:
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;

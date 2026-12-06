@@ -102,9 +102,12 @@ const callFileRead = (path: string, limit?: string) =>
       accept: "application/json, text/event-stream",
       authorization: `Bearer ${token}`,
       "t3-sender-thread": `env-home/${ThreadId.make("bot-nico")}/Nico`,
-      ...nukoPeerTurnHeader({
-        nukoBotTurnNote: "This Bot's turn was not started by a message from the person.",
-      }),
+      ...nukoPeerTurnHeader(
+        {
+          nukoBotTurn: { bot: "Bot" },
+        },
+        "full-access",
+      ),
       ...(limit === undefined ? {} : { "t3-mode-limit": limit }),
     };
     const initialize = yield* http.post("/mcp", {

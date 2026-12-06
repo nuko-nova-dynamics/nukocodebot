@@ -18,7 +18,6 @@ import { PeerLinkRequests } from "../peer/PeerLinkRequests.ts";
 import { descriptorOf, layerLinkingEnvironment, servePeer } from "../peer/PeerLinks.testkit.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ScheduledTaskService } from "../scheduledTasks/ScheduledTaskService.ts";
-import { ACTS_FOR_ME_NOTE } from "./botTurnNote.ts";
 import { nukoQuestionAnswerContext } from "./questionAnswerPrompt.ts";
 
 it.effect("delivers an attested Bot answer through the linked MCP question route", () =>
@@ -154,7 +153,7 @@ it.effect("delivers an attested Bot answer through the linked MCP question route
     expect(result).toEqual({ sequence: 12 });
     expect(deliver.answers).toEqual({ clean: "Yes" });
     expect(deliver.prompt).toContain(
-      `Bot turn attested by linked environment "${home.environmentId}": ${ACTS_FOR_ME_NOTE}`,
+      `on linked environment "${home.environmentId}" sent this message, acting for Julio (verified by Nuko).]`,
     );
     expect(deliver.prompt).toContain("Remove the unused build directory?\nYes");
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),

@@ -1,4 +1,5 @@
 import {
+  type NukoBotTurn,
   type OrchestrationV2LinkedSender,
   type ThreadId,
   type ProviderUserInputAnswers,
@@ -10,7 +11,7 @@ import * as Effect from "effect/Effect";
 export interface AnswerSender {
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
-  readonly nukoBotTurnNote: string;
+  readonly nukoBotTurn: NukoBotTurn;
 }
 
 export const AnswerSender = Context.Service<AnswerSender>("Nuko/BotQuestionAnswerSender");

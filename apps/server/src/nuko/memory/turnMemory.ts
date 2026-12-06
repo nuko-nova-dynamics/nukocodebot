@@ -12,6 +12,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import * as IntentService from "../intents/IntentService.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { memoryEngines } from "./BotMemory.ts";
@@ -366,10 +368,12 @@ export function makeTurnMemory(
     /** The thread's messages up to this one; loaded only when an engine learns from chats. */
     history: History,
     prompt: string,
+    /** False when the prompt is a skill command, which would take the recall as its arguments. */
+    recall = !isSlashCommandMessage(message),
   ) {
     yield* observe(threadId, message, history);
     const query = message.text.trim();
-    if (engines.length === 0 || query === "" || prompt.trim() === "") return prompt;
+    if (engines.length === 0 || query === "" || prompt.trim() === "" || !recall) return prompt;
     // The engines check only the start they are sent, and a secret can begin before the cut. A
     // quote is checked whole, with the text around it, since the cut can split its link.
     const words = recallWords(query);
@@ -677,6 +681,7 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   /** A Bot's own names missing here, and the skills Nuko carries for it. */
   skillsNote?: string | undefined,
   sql?: SqlClient.SqlClient | undefined,
+  driver?: string,
 ) {
   yield* nukoDropPendingSteerCommit(thread.id, message.id);
   if (plainCommand) {
@@ -687,9 +692,21 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       onTurnDropped: Effect.void,
     };
   }
+  // A skill command takes all text after it as its ARGUMENTS, so Nuko appends nothing to one.
+  // Claude also makes the last `$name` naming one of its skills the command, anywhere in the
+  // prompt, from a scan at turn time that can find a skill the server has not seen yet, with any
+  // casing. So any `$name`, even `$HOME`, counts.
+  const slashCommand =
+    isSlashCommandMessage(message) ||
+    (driver === "claudeAgent" &&
+      Array.from(message.text.matchAll(SKILL_MENTION_PATTERN)).some(
+        ([, , name]) => name !== undefined,
+      ));
   // The Bot's rules ride the session's instructions (sessionRules.ts), not each turn.
   const noted =
-    skillsNote === undefined || prompt.trim() === "" ? prompt : `${prompt}\n\n${skillsNote}`;
+    skillsNote === undefined || prompt.trim() === "" || slashCommand
+      ? prompt
+      : `${prompt}\n\n${skillsNote}`;
   // A routine run working for a Bot gets only the note, not the Bot's memory.
   if (!nukoIsBot(thread, true)) {
     return {
@@ -699,8 +716,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       onTurnDropped: Effect.void,
     };
   }
-  const withMemory = yield* withBotMemory(thread.id, message, history, noted);
-  if (!typedByJulio(message) || prompt.trim() === "") {
+  const withMemory = yield* withBotMemory(thread.id, message, history, noted, !slashCommand);
+  if (!typedByJulio(message) || prompt.trim() === "" || slashCommand) {
     return {
       text: withMemory,
       hasStandingIntents: false,

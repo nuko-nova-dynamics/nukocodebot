@@ -282,6 +282,48 @@ it.effect(
     ),
 );
 
+it.effect("appends nothing to a skill command, whose whole text is its arguments", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const intents = yield* IntentService.IntentService;
+      yield* intents.add({
+        botThreadId: botId,
+        triggers: ["postgres"],
+        actionNote: "Check vacuum stats before resizing.",
+        setBy: "julio",
+      });
+      const prepare = (text: string, driver?: string) =>
+        nukoPrepareTurnPrompt(
+          botThread,
+          false,
+          makeMsg(`msg-${text}`, text),
+          [],
+          text,
+          "[Skills Nuko carries: unslop.]",
+          sql,
+          driver,
+        ).pipe(Effect.map((prepared) => prepared.text));
+
+      const command = "/unslop Can we upgrade postgres this week?";
+      assert.strictEqual(yield* prepare(command), command);
+      // Claude makes the last `$name` naming one of its skills the command, with the rest as its
+      // arguments. Its skills can change before the server sees them and keep their casing, so
+      // every `$name` counts.
+      for (const text of [
+        "Can we upgrade postgres this week? $new-project-skill",
+        "Can we upgrade postgres this week? $DEPLOY",
+      ]) {
+        assert.strictEqual(yield* prepare(text, "claudeAgent"), text);
+      }
+      assert.include(
+        yield* prepare("Can we upgrade postgres this week?", "claudeAgent"),
+        "Check vacuum stats before resizing.",
+      );
+    }),
+  ),
+);
+
 it.effect(
   "defers Claude steer intent commits until provider acknowledgement and survives unread requeue",
   () =>

@@ -143,8 +143,7 @@ const clientLaunchHarness = (input: {
                           environmentId: EnvironmentId.make("home"),
                           threadId: ThreadId.make("thread:bot"),
                           title: "Bot",
-                          nukoBotTurnNote:
-                            "This Bot's turn was not started by a message from the person.",
+                          nukoBotTurn: { bot: "Bot" },
                         },
                       }), // nuko:
                 }

@@ -74,7 +74,10 @@ import { heartbeatRunText } from "../../apps/server/src/nuko/routines/heartbeat.
 import { routineRunText } from "../../apps/server/src/nuko/routines/routineRunText.ts"; // nuko:
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
 import { nukoWorkerTurnInstructions } from "../../packages/provider-core/src/nuko/workerInstructions.ts"; // nuko:
-import { nukoRenderBotTurnNote } from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
+import {
+  NukoBotTurn,
+  nukoRenderBotTurnNote,
+} from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
 import { botSessionInstructions } from "../../apps/server/src/bots/botInstructions.ts";
 import { nukoCodexRuleEntries } from "../../apps/server/src/nuko/sessionRules.ts"; // nuko:
 import {
@@ -422,7 +425,7 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
-    nukoBotTurnNote: Schema.optional(Schema.String), // nuko: Replay a recorded sender envelope.
+    nukoBotTurn: Schema.optional(NukoBotTurn), // nuko: The server's record on a Bot's message.
     nukoWorkerInstructions: Schema.optional(Schema.Literal(true)), // nuko:
     priorTurns: Schema.optional(
       Schema.Array(
@@ -1386,8 +1389,7 @@ export const buildMessages = (sample: Sample) => {
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,
     context,
-    ...(testCase.setup.nukoBotTurnNote !== undefined ||
-    testCase.setup.nukoWorkerInstructions === true
+    ...(testCase.setup.nukoBotTurn !== undefined || testCase.setup.nukoWorkerInstructions === true
       ? nukoWorkerTurnInstructions()
       : []), // nuko:
   ];
@@ -1497,12 +1499,12 @@ export const buildMessages = (sample: Sample) => {
     push(
       "user",
       text(
-        testCase.setup.nukoBotTurnNote === undefined
+        testCase.setup.nukoBotTurn === undefined
           ? message
           : (nukoRenderBotTurnNote(
               {
-                nukoBotTurnNote: testCase.setup.nukoBotTurnNote,
-                linkedSender: { environmentId: "home" },
+                nukoBotTurn: testCase.setup.nukoBotTurn,
+                linkedSender: { environmentId: "home", threadId: "bot:release" },
               },
               true,
               '[T3 Code: the agent in T3 thread "bot:release" on linked environment "home" sent this message, not the user.]',
