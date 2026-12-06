@@ -98,16 +98,17 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
     ON orchestration_v2_projection_runs(thread_id, (${sql.literal(MANUAL_CONTINUATION_SOURCE)}), ordinal)
     WHERE (${sql.literal(MANUAL_CONTINUATION_SOURCE)}) IS NOT NULL
   `;
-  // Keep the expression identical to the worker query in nuko/memory/HistorySearchService.ts.
+  // Keep the expressions identical to the worker query in nuko/memory/HistorySearchService.ts.
+  // Only rows with an owner are indexed, so unrelated thread queries never choose these indexes.
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_projection_threads_parent_idx
     ON orchestration_v2_projection_threads(json_extract(payload_json, '$.lineage.parentThreadId'))
-    WHERE json_valid(payload_json)
+    WHERE json_valid(payload_json) AND json_extract(payload_json, '$.lineage.parentThreadId') IS NOT NULL
   `;
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_projection_threads_group_idx
     ON orchestration_v2_projection_threads(json_extract(payload_json, '$.groupedUnderThreadId'))
-    WHERE json_valid(payload_json)
+    WHERE json_valid(payload_json) AND json_extract(payload_json, '$.groupedUnderThreadId') IS NOT NULL
   `;
   // Write-only audit tables left behind by removed Nuko diagnostic flushers.
   yield* sql`DROP TABLE IF EXISTS nuko_push_decision_audit`;
