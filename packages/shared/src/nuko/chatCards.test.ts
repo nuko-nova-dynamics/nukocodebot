@@ -9,8 +9,6 @@ import {
   nukoComposerQuestions,
   nukoDraftAnswerMeta,
   nukoDraftCanAnswerByText,
-  nukoKeyedLines,
-  nukoMemorySaveView,
   nukoNextDraftAnswerBinding,
   nukoOpenQuestionIds,
   nukoQuestionCardView,
@@ -30,180 +28,141 @@ const card = (questionId: string, createdAt: string, fields: Partial<NukoBotQues
     ...fields,
   }) satisfies NukoBotQuestion;
 
-const save = { saveId: "s1", removed: [], kept: [] } as const;
-
 describe("Nuko chat cards", () => {
-  it("offers Undo, then says what Undo removed and what it kept", () => {
-    expect(nukoMemorySaveView(undefined)).toEqual({ outcome: null, button: null });
-    expect(nukoMemorySaveView({ ...save, status: "saved" })).toEqual({
-      outcome: null,
-      button: "undo",
+  const b = card("b", "2026-12-03T10:00:00.000Z", { question: "Use staging?" });
+  const a = card("a", "2026-12-03T11:00:00.000Z", { question: "Ship tonight?" });
+  const answeredA = { ...a, status: "answered" as const, answer: { option: 0 } };
+  const boundToA = { kind: "question", questionId: "a", question: "Ship tonight?" } as const;
+  const metaOf = (
+    text: string,
+    opts?: { hasAttachmentsOrContext?: boolean; freshContext?: boolean; maxChars?: number },
+  ) =>
+    nukoDraftAnswerMeta({
+      text,
+      hasAttachmentsOrContext: opts?.hasAttachmentsOrContext ?? false,
+      freshContext: opts?.freshContext ?? false,
+      maxChars: opts?.maxChars ?? 4000,
     });
-    expect(nukoMemorySaveView({ ...save, status: "removed", removed: ["hindsight"] })).toEqual({
-      outcome: { kind: "removed" },
-      button: null,
-    });
+
+  it("targets the picked card while open, falls back to newest open, and honors detach until a new card arrives", () => {
+    const pickedB = { kind: "card", questionId: "b" } as const;
+    const answeredB = { ...b, status: "answered" as const, answer: { option: 0 } };
+    expect(nukoAnswerTarget([b, a], pickedB)?.questionId).toBe("b");
+    expect(nukoAnswerTarget([answeredB, a], pickedB)?.questionId).toBe("a");
+    const detached = { kind: "detached", openIds: nukoOpenQuestionIds([b, a]) } as const;
+    expect(nukoAnswerTarget([b, a], detached)).toBeNull();
     expect(
-      nukoMemorySaveView({
-        ...save,
-        status: "partly_removed",
-        removed: ["hindsight", "honcho"],
-        kept: [{ engine: "graphiti", reason: "down" }],
-      }),
-    ).toEqual({
-      outcome: { kind: "partly_removed", removed: "Hindsight, Honcho", kept: "Graphiti: down" },
-      button: "retry",
-    });
-    expect(
-      nukoMemorySaveView({
-        ...save,
-        status: "saved",
-        kept: [{ engine: "hindsight", reason: "timed out" }],
-      }),
-    ).toEqual({ outcome: { kind: "not_removed", kept: "Hindsight: timed out" }, button: "retry" });
+      nukoAnswerTarget([b, a, card("c", "2026-12-03T12:00:00.000Z")], detached)?.questionId,
+    ).toBe("c");
   });
 
-  it("keys repeated lines apart", () => {
-    expect(nukoKeyedLines("added", ["a", "b", "a"]).map((line) => line.key)).toEqual([
-      "added:1:a",
-      "added:1:b",
-      "added:2:a",
-    ]);
+  it.each([
+    [
+      "empty composer previews newest open card",
+      [b, a],
+      metaOf(""),
+      null,
+      { kind: "answering", questionId: "a", question: "Ship tonight?" },
+    ],
+    [
+      "remote answer enters answered with next=B",
+      [b, answeredA],
+      metaOf("Only after the release."),
+      boundToA,
+      {
+        kind: "answered",
+        questionId: "a",
+        question: "Ship tonight?",
+        next: { questionId: "b", question: "Use staging?" },
+      },
+    ],
+    [
+      "attachment does not bypass closed-card warning",
+      [b, answeredA],
+      metaOf("Only after the release.", { hasAttachmentsOrContext: true }),
+      boundToA,
+      { kind: "answered", questionId: "a", question: "Ship tonight?", next: null },
+    ],
+    [
+      "overlong draft does not bypass closed-card warning",
+      [b, answeredA],
+      metaOf("x".repeat(4001)),
+      boundToA,
+      { kind: "answered", questionId: "a", question: "Ship tonight?", next: null },
+    ],
+    [
+      "reload before live questions keeps binding to A",
+      undefined,
+      metaOf("Only after the release."),
+      boundToA,
+      { kind: "answering", questionId: "a", question: "Ship tonight?" },
+    ],
+    [
+      "older server without question cards (null) clears bar",
+      null,
+      metaOf("Only after the release."),
+      boundToA,
+      { kind: "none" },
+    ],
+    [
+      "card rotated out of live window still names A",
+      [],
+      metaOf("Only after the release."),
+      boundToA,
+      { kind: "answered", questionId: "a", question: "Ship tonight?", next: null },
+    ],
+    [
+      "message-bound draft is never claimed by open cards",
+      [b, a],
+      metaOf("Check the logs"),
+      { kind: "message" } as const,
+      { kind: "none" },
+    ],
+    [
+      "legacy unbound draft is never claimed by open cards",
+      [b, a],
+      metaOf("Check the logs"),
+      null,
+      { kind: "none" },
+    ],
+    ["slash command hides bar", [b, a], metaOf("/clear"), boundToA, { kind: "none" }],
+    [
+      "pre-feed bound draft with attachment holds as loading",
+      undefined,
+      metaOf("Only after the release.", { hasAttachmentsOrContext: true }),
+      boundToA,
+      { kind: "loading", questionId: "a", question: "Ship tonight?" },
+    ],
+    [
+      "pre-feed overlong bound draft holds as loading",
+      undefined,
+      metaOf("x".repeat(4001)),
+      boundToA,
+      { kind: "loading", questionId: "a", question: "Ship tonight?" },
+    ],
+  ] as const)("nukoComposerAnswerState: %s", (_label, questions, meta, binding, expected) => {
+    expect(nukoComposerAnswerState({ questions, choice: undefined, meta, binding })).toEqual(
+      expected,
+    );
   });
 
-  it("targets the picked card while it is open, then the newest open card again", () => {
-    const a = card("a", "2026-12-03T10:00:00.000Z");
-    const b = card("b", "2026-12-03T11:00:00.000Z");
-    const picked = { kind: "card", questionId: "a" } as const;
-    expect(nukoAnswerTarget([a, b], picked)?.questionId).toBe("a");
-    const answeredA = { ...a, status: "answered" as const, answer: { option: 0 } };
-    // Words typed for A do not follow: clients check which card they were typed for.
-    expect(nukoAnswerTarget([answeredA, b], picked)?.questionId).toBe("b");
-    const detached = { kind: "detached", openIds: nukoOpenQuestionIds([a, b]) } as const;
-    expect(nukoAnswerTarget([a, b], detached)).toBeNull();
-    const c = card("c", "2026-12-03T12:00:00.000Z");
-    expect(nukoAnswerTarget([a, b, c], detached)?.questionId).toBe("c");
-  });
-
-  it("holds a non-empty draft on its card when that card closes elsewhere instead of silently retargeting", () => {
-    const b = card("b", "2026-12-03T10:00:00.000Z", { question: "Use staging?" });
-    const a = card("a", "2026-12-03T11:00:00.000Z", { question: "Ship tonight?" });
-    const answeredA = { ...a, status: "answered" as const, answer: { option: 0 } };
-    const boundToA = { kind: "question", questionId: "a", question: "Ship tonight?" } as const;
-
-    const metaOf = (
-      text: string,
-      opts?: { hasAttachmentsOrContext?: boolean; freshContext?: boolean; maxChars?: number },
-    ) =>
-      nukoDraftAnswerMeta({
-        text,
-        hasAttachmentsOrContext: opts?.hasAttachmentsOrContext ?? false,
-        freshContext: opts?.freshContext ?? false,
-        maxChars: opts?.maxChars ?? 4000,
-      });
-
-    // Empty composer previews the newest open card, and starting to type locks onto it.
-    const emptyState = nukoComposerAnswerState({
+  it("locks binding on draft start, preserves across edits, clears on empty, and rejects ineligible drafts", () => {
+    const preview = nukoComposerAnswerState({
       questions: [b, a],
       choice: undefined,
       meta: metaOf(""),
       binding: null,
     });
-    expect(emptyState).toEqual({ kind: "answering", questionId: "a", question: "Ship tonight?" });
-    expect(nukoAnswerOnDraftStart(emptyState)).toEqual(boundToA);
-
-    // Card A is answered remotely while B is still open: state enters `answered` with `next: B`.
+    expect(nukoAnswerOnDraftStart(preview)).toEqual(boundToA);
+    expect(nukoNextDraftAnswerBinding("", null, "O", boundToA)).toEqual(boundToA);
     expect(
-      nukoComposerAnswerState({
-        questions: [b, answeredA],
-        choice: undefined,
-        meta: metaOf("Only after the release."),
-        binding: boundToA,
+      nukoNextDraftAnswerBinding("Only", boundToA, "Only!", {
+        kind: "question",
+        questionId: "b",
+        question: "Use staging?",
       }),
-    ).toEqual({
-      kind: "answered",
-      questionId: "a",
-      question: "Ship tonight?",
-      next: { questionId: "b", question: "Use staging?" },
-    });
-
-    // Adding an attachment or exceeding max length must NOT bypass the closed-card warning.
-    expect(
-      nukoComposerAnswerState({
-        questions: [b, answeredA],
-        choice: undefined,
-        meta: metaOf("Only after the release.", { hasAttachmentsOrContext: true }),
-        binding: boundToA,
-      }),
-    ).toEqual({
-      kind: "answered",
-      questionId: "a",
-      question: "Ship tonight?",
-      next: null,
-    });
-    expect(
-      nukoComposerAnswerState({
-        questions: [b, answeredA],
-        choice: undefined,
-        meta: metaOf("x".repeat(4001)),
-        binding: boundToA,
-      }),
-    ).toEqual({
-      kind: "answered",
-      questionId: "a",
-      question: "Ship tonight?",
-      next: null,
-    });
-
-    // Reload before live questions arrive: stays bound to A rather than dropping to message or B.
-    expect(
-      nukoComposerAnswerState({
-        questions: undefined,
-        choice: undefined,
-        meta: metaOf("Only after the release."),
-        binding: boundToA,
-      }),
-    ).toEqual({ kind: "answering", questionId: "a", question: "Ship tonight?" });
-
-    // Settled response from an older server without question cards (`null`) clears the bar.
-    expect(
-      nukoComposerAnswerState({
-        questions: null,
-        choice: undefined,
-        meta: metaOf("Only after the release."),
-        binding: boundToA,
-      }),
-    ).toEqual({ kind: "none" });
-
-    // Card A answered and rotated out of the live window still names A from the persisted binding.
-    expect(
-      nukoComposerAnswerState({
-        questions: [],
-        choice: undefined,
-        meta: metaOf("Only after the release."),
-        binding: boundToA,
-      }),
-    ).toEqual({ kind: "answered", questionId: "a", question: "Ship tonight?", next: null });
-
-    // A draft bound to "message" (or legacy draft with no binding) is never claimed by open cards.
-    expect(
-      nukoComposerAnswerState({
-        questions: [b, a],
-        choice: undefined,
-        meta: metaOf("Check the logs"),
-        binding: { kind: "message" },
-      }),
-    ).toEqual({ kind: "none" });
-    expect(
-      nukoComposerAnswerState({
-        questions: [b, a],
-        choice: undefined,
-        meta: metaOf("Check the logs"),
-        binding: null,
-      }),
-    ).toEqual({ kind: "none" });
-
-    // Ineligible drafts (slash commands, attachments, fresh session, over-long text) hide the bar.
+    ).toEqual(boundToA);
+    expect(nukoNextDraftAnswerBinding("Only!", boundToA, "   ", boundToA)).toBeNull();
     expect(
       nukoDraftCanAnswerByText({
         text: "/clear",
@@ -220,47 +179,9 @@ describe("Nuko chat cards", () => {
         maxChars: 4000,
       }),
     ).toBe(false);
-    expect(
-      nukoComposerAnswerState({
-        questions: [b, a],
-        choice: undefined,
-        meta: metaOf("/clear"),
-        binding: boundToA,
-      }),
-    ).toEqual({ kind: "none" });
-
-    // Before the card feed arrives after reload, hold a question-bound draft with attachments or
-    // >4000 chars as loading instead of letting an ordinary Send bypass a card closed while away.
-    expect(
-      nukoComposerAnswerState({
-        questions: undefined,
-        choice: undefined,
-        meta: metaOf("Only after the release.", { hasAttachmentsOrContext: true }),
-        binding: boundToA,
-      }),
-    ).toEqual({ kind: "loading", questionId: "a", question: "Ship tonight?" });
-    expect(
-      nukoComposerAnswerState({
-        questions: undefined,
-        choice: undefined,
-        meta: metaOf("x".repeat(4001)),
-        binding: boundToA,
-      }),
-    ).toEqual({ kind: "loading", questionId: "a", question: "Ship tonight?" });
-
-    // Binding transitions: lock on empty->non-empty, preserve across edits, clear on empty.
-    expect(nukoNextDraftAnswerBinding("", null, "O", boundToA)).toEqual(boundToA);
-    expect(
-      nukoNextDraftAnswerBinding("Only", boundToA, "Only!", {
-        kind: "question",
-        questionId: "b",
-        question: "Use staging?",
-      }),
-    ).toEqual(boundToA);
-    expect(nukoNextDraftAnswerBinding("Only!", boundToA, "   ", boundToA)).toBeNull();
   });
 
-  it("says whether the Bot has the answer, and lists cards the chat cannot draw", () => {
+  it("reports delivery state and filters unanchored composer cards", () => {
     const answered = (delivery: NukoBotQuestion["delivery"]) =>
       card("a", "2026-12-03T10:00:00.000Z", {
         status: "answered",
@@ -277,7 +198,7 @@ describe("Nuko chat cards", () => {
     const open = card("b", "2026-12-03T09:00:00.000Z", { unanchored: true });
     expect(
       nukoComposerQuestions([answered("delivered"), answered("failed"), open, card("c", "x")]).map(
-        (question) => [question.questionId, question.delivery],
+        (q) => [q.questionId, q.delivery],
       ),
     ).toEqual([
       ["b", null],

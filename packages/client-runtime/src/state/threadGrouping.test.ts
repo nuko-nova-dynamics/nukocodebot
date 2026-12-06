@@ -2,57 +2,52 @@ import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts"
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  workerSurfaces,
   foldedWorkersSummary,
   groupBots,
   groupThreads,
   type GroupableThread,
   visibleWorkers,
+  workerSurfaces,
 } from "./threadGrouping.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 
-function thread(
+const thread = (
   id: string,
-  options: {
-    readonly under?: string;
-    readonly working?: boolean;
-    readonly needsInput?: boolean;
-    readonly mutedBot?: boolean;
-    readonly environment?: string;
-    readonly settled?: boolean;
+  o: {
+    under?: string;
+    working?: boolean;
+    needsInput?: boolean;
+    mutedBot?: boolean;
+    environment?: string;
+    settled?: boolean;
   } = {},
-): GroupableThread {
-  return {
-    id: ThreadId.make(id),
-    lineage: { rootThreadId: ThreadId.make(id), parentThreadId: null, relationshipToParent: null },
-    environmentId:
-      options.environment === undefined ? environmentId : EnvironmentId.make(options.environment),
-    groupedUnderThreadId: options.under === undefined ? null : ThreadId.make(options.under),
-    botConfig:
-      options.mutedBot === undefined ? null : { enabled: true, muteChildren: options.mutedBot },
-    settledOverride: options.settled === true ? "settled" : null,
-    hasPendingApprovals: false,
-    hasPendingUserInput: options.needsInput === true,
-    pendingSubagentRequest: null,
-    runtime:
-      options.working === true
-        ? {
-            status: "running",
-            activeRunId: null,
-            providerInstanceId: ProviderInstanceId.make("codex"),
-            providerName: null,
-            lastError: null,
-            updatedAt: "2026-11-20T00:00:00.000Z",
-          }
-        : null,
-  };
-}
+): GroupableThread => ({
+  id: ThreadId.make(id),
+  lineage: { rootThreadId: ThreadId.make(id), parentThreadId: null, relationshipToParent: null },
+  environmentId: o.environment === undefined ? environmentId : EnvironmentId.make(o.environment),
+  groupedUnderThreadId: o.under === undefined ? null : ThreadId.make(o.under),
+  botConfig: o.mutedBot === undefined ? null : { enabled: true, muteChildren: o.mutedBot },
+  settledOverride: o.settled === true ? "settled" : null,
+  hasPendingApprovals: false,
+  hasPendingUserInput: o.needsInput === true,
+  pendingSubagentRequest: null,
+  runtime: o.working
+    ? {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: null,
+        lastError: null,
+        updatedAt: "2026-11-20T00:00:00.000Z",
+      }
+    : null,
+});
 
-const ids = (threads: ReadonlyArray<GroupableThread>) => threads.map((thread) => thread.id);
+const ids = (threads: ReadonlyArray<GroupableThread>) => threads.map((t) => t.id);
 
-describe("groupThreads", () => {
-  it("nests workers under a listed leader and keeps orphans, released and other environments listed", () => {
+describe("groupThreads & folded workers", () => {
+  it("nests workers under live leaders, keeps orphans/released/other-env listed, and tracks live state", () => {
     const grouped = groupThreads([
       thread("bot"),
       thread("a", { under: "bot" }),
@@ -71,26 +66,22 @@ describe("groupThreads", () => {
       "released",
     ]);
     expect(ids(grouped.groupByLeaderKey.get("environment-1:bot")!.workers)).toEqual(["a"]);
+    expect(grouped.groupByLeaderKey.get("environment-1:bot")!.live).toBe(false);
+    expect(
+      groupThreads([
+        thread("bot"),
+        thread("a", { under: "bot", working: true }),
+      ]).groupByLeaderKey.get("environment-1:bot")!.live,
+    ).toBe(true);
   });
 
-  it("marks a group live when a worker works, so a settled leader is lifted into Active", () => {
-    const grouped = groupThreads([thread("bot"), thread("a", { under: "bot", working: true })]);
-    expect(grouped.groupByLeaderKey.get("environment-1:bot")!.live).toBe(true);
-    const idle = groupThreads([thread("bot"), thread("a", { under: "bot" })]);
-    expect(idle.groupByLeaderKey.get("environment-1:bot")!.live).toBe(false);
-  });
-});
-
-describe("folded workers", () => {
-  const grouped = groupThreads([
-    thread("bot", { mutedBot: true }),
-    thread("idle", { under: "bot" }),
-    thread("working", { under: "bot", working: true }),
-    thread("asking", { under: "bot", needsInput: true }),
-  ]);
-  const group = grouped.groupByLeaderKey.get("environment-1:bot")!;
-
-  it("summarizes the workers and keeps a worker needing input visible", () => {
+  it("summarizes folded workers and keeps workers needing input visible", () => {
+    const group = groupThreads([
+      thread("bot", { mutedBot: true }),
+      thread("idle", { under: "bot" }),
+      thread("working", { under: "bot", working: true }),
+      thread("asking", { under: "bot", needsInput: true }),
+    ]).groupByLeaderKey.get("environment-1:bot")!;
     expect(foldedWorkersSummary(group)).toEqual({
       count: 3,
       statuses: ["needs-input", "working", "idle"],
@@ -99,24 +90,11 @@ describe("folded workers", () => {
     expect(ids(visibleWorkers(group, true))).toEqual(["asking"]);
     expect(ids(visibleWorkers(group, false))).toEqual(["idle", "working", "asking"]);
   });
-
-  it("mutes worker updates except workers that need input", () => {
-    expect(group.muted).toBe(true);
-    expect(group.workers.map((member) => workerSurfaces(member, group))).toEqual([
-      false,
-      false,
-      true,
-    ]);
-  });
 });
 
 describe("groupBots", () => {
-  it("lists unarchived Bots oldest first and sorts their workers, settled or not, onto the board", () => {
-    const at = (
-      base: GroupableThread,
-      createdAt: string,
-      archived = false,
-    ): GroupableThread & { readonly createdAt: string; readonly archivedAt: string | null } => ({
+  it("lists unarchived Bots oldest first and sorts their workers onto the board", () => {
+    const at = (base: GroupableThread, createdAt: string, archived = false) => ({
       ...base,
       createdAt,
       archivedAt: archived ? createdAt : null,
@@ -125,7 +103,6 @@ describe("groupBots", () => {
       at(thread("newer-bot", { mutedBot: false }), "2026-11-02T00:00:00.000Z"),
       at(thread("bot", { mutedBot: false, settled: true }), "2026-11-01T00:00:00.000Z"),
       at(thread("archived-bot", { mutedBot: false }), "2026-11-01T00:00:00.000Z", true),
-      // The Bot answers its workers' questions; only their approvals need you.
       at(thread("asking", { under: "bot", needsInput: true }), "2026-11-03T00:00:00.000Z"),
       at(
         { ...thread("approving", { under: "bot" }), hasPendingApprovals: true },
@@ -149,5 +126,7 @@ describe("groupBots", () => {
         .map((id) => `environment-1:${id}`)
         .toSorted(),
     );
+    expect(workerSurfaces(thread("busy", { working: true }), { muted: true })).toBe(false);
+    expect(workerSurfaces(thread("asking", { needsInput: true }), { muted: true })).toBe(true);
   });
 });

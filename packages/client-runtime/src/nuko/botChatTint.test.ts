@@ -7,7 +7,7 @@ import {
 } from "@t3tools/shared/themePalettes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { contrastRatio, nukoBotTint, parseCssColor, nukoAvatarNeedsPlate } from "./botChatTint.ts";
+import { contrastRatio, nukoBotTint, parseCssColor } from "./botChatTint.ts";
 
 const palettes = [
   { name: "t3-code light", colors: T3_CODE_LIGHT_THEME_COLORS },
@@ -53,13 +53,5 @@ describe("nukoBotTint", () => {
     ]);
     expect(parseCssColor("oklab(0 0 0)")).toEqual([0, 0, 0]);
     expect(parseCssColor("var(--x)")).toBeNull();
-  });
-});
-
-describe("nukoAvatarNeedsPlate", () => {
-  it("plates a white or black Bot, which would vanish on one theme, and no other", () => {
-    expect(nukoAvatarNeedsPlate("#f4f4f4")).toBe(true);
-    expect(nukoAvatarNeedsPlate("#111111")).toBe(true);
-    expect(nukoAvatarNeedsPlate("#ff6a1a")).toBe(false);
   });
 });

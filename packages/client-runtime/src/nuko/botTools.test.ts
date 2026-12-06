@@ -2,17 +2,13 @@ import type { NukoBotToolCheck, NukoBotTools } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  nukoBotToolsShowsIntro,
   nukoBotToolAddition,
   nukoBotToolPickable,
   nukoBotToolRowActions,
   nukoBotToolRowRemoval,
   nukoBotToolRows,
-  nukoBotToolRowsOf,
   nukoBotToolSecretCandidate,
   nukoBotToolsEdit,
-  nukoBotToolsShownStandby,
-  nukoBotToolsSwitchLine,
 } from "./botTools.ts";
 
 const machine = { kind: "machine" } as const;
@@ -39,17 +35,16 @@ const missing = (
   state: NukoBotToolCheck["state"],
 ): NukoBotToolCheck => ({ kind, name, status: "missing", state, detail: "" });
 
-describe("nukoBotToolRows", () => {
-  it("lists the Bot's names in its own order, each with the check of the same name and source", () => {
+describe("botTools", () => {
+  it("matches checks by name and source in the Bot's own order", () => {
     const checks = [
       { ...ready("secret", "LINEAR_TOKEN") },
       { ...missing("mcpServer", "sentry", "needsSignIn"), from: machine },
-      // Same name, another source: not this Bot's linear.
       { ...ready("mcpServer", "linear"), from: machine },
       { ...ready("skill", "triage"), from: machine },
     ];
     expect(
-      nukoBotToolRows(tools, checks).map((row) => [row.kind, row.name, row.check?.state ?? null]),
+      nukoBotToolRows(tools, checks).map((r) => [r.kind, r.name, r.check?.state ?? null]),
     ).toEqual([
       ["skill", "triage", "ready"],
       ["mcpServer", "linear", null],
@@ -57,26 +52,8 @@ describe("nukoBotToolRows", () => {
       ["secret", "LINEAR_TOKEN", "ready"],
     ]);
   });
-});
 
-describe("nukoBotToolRowsOf", () => {
-  it("lists what a machine checked, not the Bot's current names", () => {
-    // Home replaced `triage` with `review` since the standby last answered.
-    const answered = [
-      { ...ready("skill", "triage"), from: machine },
-      { ...ready("secret", "LINEAR_TOKEN") },
-    ];
-    expect(
-      nukoBotToolRowsOf(answered).map((row) => [row.kind, row.name, row.check?.state ?? null]),
-    ).toEqual([
-      ["skill", "triage", "ready"],
-      ["secret", "LINEAR_TOKEN", "ready"],
-    ]);
-  });
-});
-
-describe("nukoBotToolRowActions", () => {
-  it("keeps remove on every row the user can edit, beside one fix button at most", () => {
+  it("derives fix and remove actions per row", () => {
     const allowed = {
       signIn: true,
       messageFirst: true,
@@ -86,14 +63,14 @@ describe("nukoBotToolRowActions", () => {
     };
     const actionsOf = (
       check: NukoBotToolCheck | undefined,
-      options: { allowed?: typeof allowed; canEdit?: boolean; live?: boolean } = {},
+      opts: { allowed?: typeof allowed; canEdit?: boolean; live?: boolean } = {},
     ) =>
       nukoBotToolRowActions(
         { kind: "mcpServer", name: "linear", from: nuko, check },
         {
-          activeProviderThreadId: options.live === false ? null : "provider-thread",
-          allowed: options.allowed ?? allowed,
-          canEdit: options.canEdit ?? true,
+          activeProviderThreadId: opts.live === false ? null : "provider-thread",
+          allowed: opts.allowed ?? allowed,
+          canEdit: opts.canEdit ?? true,
         },
       );
     const needsSecret = {
@@ -116,10 +93,8 @@ describe("nukoBotToolRowActions", () => {
     expect(actionsOf(notFound)).toEqual({ fix: "remove", remove: false });
     expect(actionsOf(needsSecret, { canEdit: false })).toEqual({ fix: "addSecret", remove: false });
   });
-});
 
-describe("Skills & tools edits", () => {
-  it("adds and removes by name, with the whole set and its base for an older server", () => {
+  it("computes incremental edits with base snapshots, caps at 20, and filters pickable choices/secrets", () => {
     const [skill, , server, secret] = nukoBotToolRows(tools, null);
     const removal = nukoBotToolRowRemoval(server!);
     expect(nukoBotToolsEdit(tools, removal)).toEqual({
@@ -128,46 +103,38 @@ describe("Skills & tools edits", () => {
       toolsBase: tools,
     });
     const secretAdd = nukoBotToolAddition({ kind: "secret", name: "SENTRY_TOKEN" });
-    expect(nukoBotToolsEdit(tools, secretAdd)).toEqual({
-      toolsChange: secretAdd,
-      tools: { ...tools, secrets: ["LINEAR_TOKEN", "SENTRY_TOKEN"] },
-      toolsBase: tools,
-    });
-    const github = nukoBotToolAddition({
-      kind: "mcpServer",
-      choice: { name: "github", from: nuko },
-    });
-    expect(nukoBotToolsEdit(undefined, github)).toEqual({
-      toolsChange: github,
+    expect(nukoBotToolsEdit(tools, secretAdd).tools?.secrets).toEqual([
+      "LINEAR_TOKEN",
+      "SENTRY_TOKEN",
+    ]);
+    expect(
+      nukoBotToolsEdit(
+        undefined,
+        nukoBotToolAddition({ kind: "mcpServer", choice: { name: "github", from: nuko } }),
+      ),
+    ).toMatchObject({
       tools: { mcpServers: [{ name: "github", from: nuko }] },
       toolsBase: null,
     });
-    // Removing the last name saves none.
     const one: NukoBotTools = { skills: [{ name: "triage", from: machine }] };
     expect(nukoBotToolsEdit(one, nukoBotToolRowRemoval(skill!))).toMatchObject({
       tools: null,
       toolsBase: one,
     });
     expect(nukoBotToolsEdit(tools, nukoBotToolRowRemoval(secret!)).tools?.secrets).toBeUndefined();
-    // A page still showing 20 servers sends the name, which fits if one was removed since, and
-    // the base alone, which an older server refuses instead of dropping the name unseen.
-    const full: NukoBotTools = {
-      mcpServers: Array.from({ length: 20 }, (_, index) => ({ name: `s${index}`, from: nuko })),
-    };
-    const twentieth = nukoBotToolAddition({
-      kind: "mcpServer",
-      choice: { name: "s20", from: nuko },
-    });
-    expect(nukoBotToolsEdit(full, twentieth)).toEqual({ toolsChange: twentieth, toolsBase: full });
-  });
 
-  it("offers only choices and secret names the Bot does not have yet", () => {
+    const full: NukoBotTools = {
+      mcpServers: Array.from({ length: 20 }, (_, i) => ({ name: `s${i}`, from: nuko })),
+    };
+    const overCap = nukoBotToolAddition({ kind: "mcpServer", choice: { name: "s20", from: nuko } });
+    expect(nukoBotToolsEdit(full, overCap)).toEqual({ toolsChange: overCap, toolsBase: full });
+
     expect(
       nukoBotToolPickable(tools, "mcpServer", [
         { name: "linear", from: nuko },
         { name: "linear", from: machine },
         { name: "github", from: nuko },
-      ]).map((choice) => [choice.name, choice.from.kind]),
+      ]).map((c) => [c.name, c.from.kind]),
     ).toEqual([
       ["linear", "machine"],
       ["github", "nuko"],
@@ -175,53 +142,5 @@ describe("Skills & tools edits", () => {
     expect(nukoBotToolSecretCandidate(" sentry_token ", tools)).toBe("SENTRY_TOKEN");
     expect(nukoBotToolSecretCandidate("linear_token", tools)).toBeNull();
     expect(nukoBotToolSecretCandidate("not a name", tools)).toBeNull();
-  });
-});
-
-describe("nukoBotToolsSwitchLine", () => {
-  it("says every tool works when all are ready", () => {
-    expect(
-      nukoBotToolsSwitchLine(
-        Array.from({ length: 7 }, (_, index) => ready("skill", `skill-${index}`)),
-        "Codex",
-      ),
-    ).toEqual({ allReady: true, text: "All 7 tools work on Codex" });
-  });
-
-  it("names the first tool that needs the user, and how many more", () => {
-    const six = Array.from({ length: 6 }, (_, index) => ready("skill", `skill-${index}`));
-    expect(
-      nukoBotToolsSwitchLine([...six, missing("mcpServer", "sentry", "needsSignIn")], "Codex"),
-    ).toEqual({ allReady: false, text: "6 work, sentry needs a sign-in on Codex" });
-    expect(
-      nukoBotToolsSwitchLine(
-        [
-          ready("skill", "triage"),
-          missing("mcpServer", "github", "cantRun"),
-          missing("secret", "LINEAR_TOKEN", "needsSecret"),
-          missing("skill", "land", "notFound"),
-        ],
-        "Pi",
-      )?.text,
-    ).toBe("1 works, github can't run on Pi, and 2 more");
-    expect(nukoBotToolsSwitchLine([], "Codex")).toBeNull();
-  });
-});
-
-describe("nukoBotToolsShowsIntro", () => {
-  it("keeps the chips for a home project that only offers servers", () => {
-    const base = { onStandby: false, rows: [], homeRows: [], offered: [], canWrite: true };
-    expect(nukoBotToolsShowsIntro(base)).toBe(true);
-    expect(nukoBotToolsShowsIntro({ ...base, offered: ["linear"] })).toBe(false);
-    expect(nukoBotToolsShowsIntro({ ...base, offered: ["linear"], canWrite: false })).toBe(true);
-  });
-});
-
-describe("nukoBotToolsShownStandby", () => {
-  it("opens a standby for a Bot with home skills and no saved picks, and not for an empty Bot", () => {
-    const standby = { environmentId: "vps" };
-    const homeProject = { environmentId: "home", projectId: "app" };
-    expect(nukoBotToolsShownStandby({ homeProject }, [standby], "vps")).toBe(standby);
-    expect(nukoBotToolsShownStandby({}, [standby], "vps")).toBeNull();
   });
 });

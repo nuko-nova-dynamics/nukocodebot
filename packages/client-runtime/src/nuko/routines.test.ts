@@ -14,119 +14,100 @@ const run = (fields: Partial<RoutineRun>): RoutineRun => ({
 });
 
 describe("routineRunStatus", () => {
-  it("reads a skipped catch-up as skipped, with its reason", () => {
-    expect(
-      routineRunStatus(run({ state: "skipped", text: "The previous catch-up was still running." })),
-    ).toMatchObject({
-      status: "skipped",
-      attention: false,
-      summary: "The previous catch-up was still running.",
-    });
-  });
-
-  it("reads a catch-up that reported it did not run as reported, not as needing Julio", () => {
-    expect(
-      routineRunStatus(
-        run({
-          resultKind: "attention",
-          text: "The catch-up did not run, and nothing changed.",
-          handled: false,
-        }),
-      ),
-    ).toMatchObject({ status: "reported", attention: false });
-  });
-
-  it("reads a heartbeat progress note as reported", () => {
-    expect(
-      routineRunStatus(
-        run({
-          resultKind: "attention",
-          text: "## Heartbeat\n- PR #131 is open and its checks are running.",
-        }),
-      ),
-    ).toMatchObject({
-      status: "reported",
-      attention: false,
-      summary: "PR #131 is open and its checks are running.",
-    });
-  });
-
-  it("reads a NEEDS JULIO NOW result as needing Julio, summarised without the marker", () => {
-    expect(
-      routineRunStatus(
-        run({
-          resultKind: "attention",
-          text: "NEEDS JULIO NOW\nThe release is waiting on your signing key.",
-          handled: false,
-        }),
-      ),
-    ).toEqual({
-      status: "needsYou",
-      needsYou: "result",
-      handled: false,
-      superseded: false,
-      attention: true,
-      summary: "The release is waiting on your signing key.",
-    });
-  });
-
-  it("reads a failure as failed and in the warning color", () => {
-    expect(
-      routineRunStatus(run({ resultKind: "failed", text: "The run's turn failed." })),
-    ).toMatchObject({ status: "failed", attention: true, summary: "The run's turn failed." });
-  });
-
-  it("reads a run waiting on Julio's answer as needing him", () => {
-    expect(routineRunStatus(run({ state: "running" })).status).toBe("running");
-    expect(routineRunStatus(run({ state: "running" }), { waitingOnAnswer: true })).toMatchObject({
-      status: "needsYou",
-      needsYou: "question",
-      attention: true,
-    });
-  });
-
-  it("stops asking for Julio once the Bot has handled the result", () => {
-    expect(
-      routineRunStatus(
-        run({
-          resultKind: "attention",
-          text: "NEEDS JULIO NOW\nThe release is waiting on your signing key.",
-          handled: true,
-        }),
-      ),
-    ).toMatchObject({ status: "reported", attention: false });
-    expect(
-      routineRunStatus(
-        run({ resultKind: "failed", text: "The run's turn failed.", handled: true }),
-      ),
-    ).toMatchObject({ status: "failed", attention: false, handled: true });
+  it.each([
+    [
+      "skipped",
+      { state: "skipped" as const, text: "Previous catch-up still running." },
+      undefined,
+      { status: "skipped", attention: false, summary: "Previous catch-up still running." },
+    ],
+    [
+      "unhandled non-marker attention",
+      { resultKind: "attention" as const, text: "Nothing changed.", handled: false },
+      undefined,
+      { status: "reported", attention: false },
+    ],
+    [
+      "heartbeat markdown",
+      { resultKind: "attention" as const, text: "## Heartbeat\n- PR #131 checks running." },
+      undefined,
+      { status: "reported", attention: false, summary: "PR #131 checks running." },
+    ],
+    [
+      "NEEDS JULIO NOW",
+      {
+        resultKind: "attention" as const,
+        text: "NEEDS JULIO NOW\nWaiting on signing key.",
+        handled: false,
+      },
+      undefined,
+      {
+        status: "needsYou",
+        needsYou: "result",
+        handled: false,
+        superseded: false,
+        attention: true,
+        summary: "Waiting on signing key.",
+      },
+    ],
+    [
+      "handled NEEDS JULIO NOW",
+      {
+        resultKind: "attention" as const,
+        text: "NEEDS JULIO NOW\nWaiting on signing key.",
+        handled: true,
+      },
+      undefined,
+      { status: "reported", attention: false },
+    ],
+    [
+      "failed",
+      { resultKind: "failed" as const, text: "The run's turn failed." },
+      undefined,
+      { status: "failed", attention: true, summary: "The run's turn failed." },
+    ],
+    [
+      "handled failed",
+      { resultKind: "failed" as const, text: "The run's turn failed.", handled: true },
+      undefined,
+      { status: "failed", attention: false, handled: true },
+    ],
+    ["running", { state: "running" as const }, undefined, { status: "running" }],
+    [
+      "running waiting on answer",
+      { state: "running" as const },
+      { waitingOnAnswer: true },
+      { status: "needsYou", needsYou: "question", attention: true },
+    ],
+  ] as const)("%s", (_name, fields, options, expected) => {
+    expect(routineRunStatus(run(fields), options)).toMatchObject(expected);
   });
 });
 
 describe("routinePanelRuns", () => {
-  it("leads with a run waiting on Julio's answer, even after a later run was skipped for it", () => {
+  it("leads with a run waiting on an answer and clears failures after a later successful run, keeping NEEDS JULIO NOW", () => {
     const worker = ThreadId.make("thread-worker");
     const skipped = run({ state: "skipped", text: "The last run was still working." });
     const waiting = run({ state: "running", threadId: worker });
-    const withWorker = routinePanelRuns([skipped, waiting], worker);
-    expect(withWorker.lead).toMatchObject({ run: waiting, view: { needsYou: "question" } });
-    expect(withWorker.older.map((entry) => entry.run)).toEqual([skipped]);
-    const withoutWorker = routinePanelRuns([skipped, waiting], null);
-    expect(withoutWorker.lead).toMatchObject({ run: skipped, view: { status: "skipped" } });
-    expect(withoutWorker.older).toMatchObject([{ run: waiting, view: { status: "running" } }]);
-  });
+    expect(routinePanelRuns([skipped, waiting], worker)).toMatchObject({
+      lead: { run: waiting, view: { needsYou: "question" } },
+      older: [{ run: skipped }],
+    });
+    expect(routinePanelRuns([skipped, waiting], null)).toMatchObject({
+      lead: { run: skipped, view: { status: "skipped" } },
+      older: [{ run: waiting, view: { status: "running" } }],
+    });
 
-  it("clears a failure once a later run did its job, but keeps a NEEDS JULIO NOW result", () => {
-    const at = (hour: number) => `2026-12-01T${String(hour).padStart(2, "0")}:00:00.000Z`;
+    const at = (h: number) => `2026-12-01T0${h}:00:00.000Z`;
     const views = (runs: ReadonlyArray<RoutineRun>) => {
       const { lead, older } = routinePanelRuns(runs, null);
-      return [lead, ...older].map((entry) => entry?.view);
+      return [lead, ...older].map((e) => e?.view);
     };
     const failed = run({ startedAt: at(4), resultKind: "failed", text: "Verify failed." });
     const alarm = run({
       startedAt: at(5),
       resultKind: "attention",
-      text: "NEEDS JULIO NOW\nThe release is waiting on your signing key.",
+      text: "NEEDS JULIO NOW\nKey needed.",
     });
     const quiet = run({ startedAt: at(6), resultKind: "nothing" });
     expect(views([quiet, alarm, failed])).toMatchObject([
@@ -134,12 +115,18 @@ describe("routinePanelRuns", () => {
       { status: "needsYou", attention: true },
       { status: "failed", attention: false, superseded: true },
     ]);
-    expect(views([quiet, failed])[1]).toMatchObject({ attention: false, superseded: true });
-    const reported = run({ startedAt: at(6), resultKind: "attention", text: "Brief sent." });
-    expect(views([reported, failed])[1]).toMatchObject({ attention: false, superseded: true });
-    // A later failure or skip does not clear an earlier one.
-    const skipped = run({ startedAt: at(6), state: "skipped", text: "Paused." });
-    expect(views([skipped, failed])[1]).toMatchObject({ attention: true, superseded: false });
+    expect(
+      views([run({ startedAt: at(6), resultKind: "attention", text: "Brief sent." }), failed])[1],
+    ).toMatchObject({
+      attention: false,
+      superseded: true,
+    });
+    expect(
+      views([run({ startedAt: at(6), state: "skipped", text: "Paused." }), failed])[1],
+    ).toMatchObject({
+      attention: true,
+      superseded: false,
+    });
   });
 });
 
@@ -151,11 +138,10 @@ describe("routineApprovalCardState", () => {
     ({ title: "Mail", requestedAt: asked, requestId }) as NonNullable<Routine["pendingChange"]>;
   const card = { requestId: "request-1", requestedAt: asked };
 
-  it("offers Allow and Not now only while its own request waits", () => {
+  it("offers Allow/Not now only while its own requestId waits", () => {
     expect(
       routineApprovalCardState(routine({ pendingChange: pending("request-1") }), card).kind,
     ).toBe("open");
-    // Same millisecond, different request: the card does not answer it.
     expect(
       routineApprovalCardState(routine({ pendingChange: pending("request-2") }), card).kind,
     ).toBe("replaced");

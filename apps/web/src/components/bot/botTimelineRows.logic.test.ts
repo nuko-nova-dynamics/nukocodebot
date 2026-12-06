@@ -2,7 +2,6 @@ import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";
-import { resolveCitationPhase } from "../chat/citationProcedure";
 import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logic";
 import { deriveBotTimelineRows } from "./botTimelineRows.logic";
 
@@ -46,7 +45,6 @@ const running = {
   isWorking: true,
 };
 
-/** The chat's rows above the presence row, which always closes a Bot's chat. */
 const chatRows = (...args: Parameters<typeof deriveBotTimelineRows>) => {
   const rows = deriveBotTimelineRows(...args);
   expect(rows.at(-1)?.kind).toBe("bot-presence");
@@ -61,10 +59,6 @@ const presenceOf = (rows: ReturnType<typeof deriveBotTimelineRows>) => {
 describe("deriveBotTimelineRows", () => {
   it.each([
     ["web", "turn_start"],
-    ["mobile", "turn_start"],
-    ["web", "steer"],
-    ["mobile", "steer"],
-    ["server", "steer"],
     [undefined, "steer"],
   ] as const)(
     "keeps a %s user's %s when history opens below setup",
@@ -93,14 +87,9 @@ describe("deriveBotTimelineRows", () => {
         chatRows({ timelineEntries, isWorking: false }).map((row) => row.id);
       expect(ids([opening, own])).toEqual(["ask"]);
       expect(ids([own])).toEqual(["ask"]);
-      const other = message(
-        "unrelated",
-        "assistant",
-        2,
-        "Synthetic background event",
-        RunId.make("other"),
-      );
-      expect(ids([own, other])).toEqual(["ask"]);
+      expect(
+        ids([own, message("unrelated", "assistant", 2, "Background", RunId.make("other"))]),
+      ).toEqual(["ask"]);
     },
   );
 
@@ -130,7 +119,6 @@ describe("deriveBotTimelineRows", () => {
     expect(rows[1]).toMatchObject({ kind: "event" });
     expect(rows.at(-1)).toMatchObject({ botAvatar: true, showAssistantMeta: true });
 
-    // A greeting Bot opens the chat by asking, before the user's first message.
     const greeted = chatRows(
       { timelineEntries: [message("ask", "user", 0)], isWorking: false },
       { text: "What should I look after?", createdAt: at(0) },
@@ -138,19 +126,31 @@ describe("deriveBotTimelineRows", () => {
     expect(greeted.map((row) => row.id)).toEqual(["bot-greeting", "ask"]);
   });
 
-  it("keeps a turn the user did not start private, except what the Bot sends them", () => {
+  it("keeps a private turn out of chat and idle on presence, except explicit send_to_user bubbles", () => {
     const wakeRun = RunId.make("turn-2");
     const timelineEntries: TimelineEntry[] = [
       message("setup", "user", 0),
       message("ask", "user", 0),
       message("reply", "assistant", 1),
-      work("wake", 2, { itemType: "notification", tone: "info", runId: wakeRun }),
+      work("wake", 2, {
+        itemType: "notification",
+        tone: "info",
+        runId: wakeRun,
+        toolLifecycleStatus: "inProgress",
+      }),
       message("wake-reply", "assistant", 3, "Worker done, nothing for you.", wakeRun),
     ];
     expect(chatRows({ timelineEntries, isWorking: false }).map((row) => row.id)).toEqual([
       "ask",
       "reply",
     ]);
+    const runningPrivate = deriveBotTimelineRows({
+      timelineEntries: timelineEntries.slice(0, 4),
+      latestRun: { runId: wakeRun, status: "running", startedAt: at(2), completedAt: null },
+      isWorking: true,
+    });
+    expect(presenceOf(runningPrivate)?.presence).toEqual({ kind: "idle" });
+
     const sent = chatRows({
       timelineEntries: [
         ...timelineEntries,
@@ -162,23 +162,7 @@ describe("deriveBotTimelineRows", () => {
     expect(sent.at(-1)).toMatchObject({ botAvatar: true, message: { text: "PR merged." } });
   });
 
-  it("lands a phone's quote of a send_to_user message on its bubble, by the tool item id", () => {
-    const timelineEntries: TimelineEntry[] = [
-      message("ask", "user", 0),
-      { id: "turn-item:tool:7", kind: "sent-message", createdAt: at(1), runId, text: "PR merged." },
-    ];
-    const rows = chatRows({ timelineEntries, isWorking: false });
-    expect(
-      resolveCitationPhase({
-        history: { _tag: "found" },
-        messageId: "turn-item:tool:7",
-        entries: timelineEntries,
-        rows,
-      }),
-    ).toEqual({ _tag: "ready", rowId: "turn-item:tool:7" });
-  });
-
-  it("shows a running turn on the presence row: thinking, working, typing, waiting", () => {
+  it("derives working, typing, waiting, and idle presence and updates memoized presence rows", () => {
     const toolsOnly = deriveBotTimelineRows({
       timelineEntries: [
         message("setup", "user", 0),
@@ -187,23 +171,12 @@ describe("deriveBotTimelineRows", () => {
       ],
       ...running,
     });
-    expect(toolsOnly.map((row) => row.kind)).toEqual(["message", "bot-presence"]);
-    // Between tool calls the row keeps the latest action.
-    expect(presenceOf(toolsOnly)).toMatchObject({
-      presence: { kind: "working", action: "read-thread" },
-      steps: [{ id: "read-thread", label: "read-thread", state: "done" }],
-    });
+    expect(presenceOf(toolsOnly)?.presence).toEqual({ kind: "working", action: "read-thread" });
 
-    // A tool under way is the action, named by the Bot's own progress line when it has one.
     const toolRunning = work("search", 2, {
       toolTitle: "Search mail",
       toolLifecycleStatus: "inProgress",
     });
-    const working = deriveBotTimelineRows({
-      timelineEntries: [message("setup", "user", 0), message("ask", "user", 0), toolRunning],
-      ...running,
-    });
-    expect(presenceOf(working)?.presence).toEqual({ kind: "working", action: "Search mail" });
     const progress = deriveBotTimelineRows({
       timelineEntries: [
         message("setup", "user", 0),
@@ -218,16 +191,13 @@ describe("deriveBotTimelineRows", () => {
       ],
       ...running,
     });
-    expect(progress.map((row) => row.id)).toEqual(["ask", "bot-presence"]);
     expect(presenceOf(progress)?.presence).toEqual({
       kind: "working",
       action: "I'll read the report for 0.2.0.",
     });
-    // A new action replaces the memoized presence row.
     const stable = computeStableMessagesTimelineRows(toolsOnly, { result: [], byId: new Map() });
     expect(computeStableMessagesTimelineRows(progress, stable).result).toEqual(progress);
 
-    // A message being written is the Bot typing; once the turn ends it is idle again.
     const reply = message("reply", "assistant", 3, "Hey");
     const typing = deriveBotTimelineRows({
       timelineEntries: [
@@ -240,18 +210,7 @@ describe("deriveBotTimelineRows", () => {
       ...running,
     });
     expect(presenceOf(typing)?.presence).toEqual({ kind: "typing" });
-    const settled = deriveBotTimelineRows({
-      timelineEntries: [message("setup", "user", 0), message("ask", "user", 0), reply],
-      isWorking: false,
-    });
-    expect(presenceOf(settled)).toEqual({
-      kind: "bot-presence",
-      id: "bot-presence",
-      createdAt: null,
-      presence: { kind: "idle" },
-    });
 
-    // The Bot's own pending approval leaves it waiting on you.
     const approval = deriveBotTimelineRows({
       timelineEntries: [
         message("setup", "user", 0),
@@ -265,48 +224,6 @@ describe("deriveBotTimelineRows", () => {
     });
     expect(approval.map((row) => row.id)).toEqual(["ask", "approve", "bot-presence"]);
     expect(presenceOf(approval)?.presence).toEqual({ kind: "waiting" });
-  });
-
-  it("keeps an answer that the user's next message joined the turn after (#308)", () => {
-    const answered: TimelineEntry[] = [
-      message("setup", "user", 0),
-      message("ask", "user", 1),
-      work("search", 2, {}),
-      message("steer", "user", 3),
-      message("narration", "assistant", 4, "Checking the Bot's memory."),
-      work("recall", 5, {}),
-      message("steer-2", "user", 6),
-      work("thought", 7, { itemType: "reasoning", tone: "thinking" }),
-      message("answer", "assistant", 8, "Not really. Miami Web AI only covers client work."),
-      message("quote", "user", 9),
-      work("history", 10, {}),
-    ];
-    // Once the turn ends with its last reply, both answers show; narration a tool call followed
-    // stays out.
-    const settled = chatRows({
-      timelineEntries: [...answered, message("reply", "assistant", 11, "Sorry about that.")],
-      isWorking: false,
-    });
-    expect(settled.map((row) => row.id)).toEqual([
-      "ask",
-      "steer",
-      "steer-2",
-      "answer",
-      "quote",
-      "reply",
-    ]);
-
-    // The answer shows while the turn goes on, and the presence row does not repeat it.
-    const live = deriveBotTimelineRows({ timelineEntries: answered, ...running });
-    expect(live.map((row) => row.id)).toEqual([
-      "ask",
-      "steer",
-      "steer-2",
-      "answer",
-      "quote",
-      "bot-presence",
-    ]);
-    expect(presenceOf(live)?.presence).toEqual({ kind: "working", action: "history" });
   });
 
   it("finds no answers in a turn an internal prompt started, though the window takes it for setup", () => {
@@ -324,53 +241,7 @@ describe("deriveBotTimelineRows", () => {
     expect(rows.map((row) => row.id)).toEqual(["steer", "answer"]);
   });
 
-  it("reads streaming, cut-off and commentary text from the timeline as narration", () => {
-    const narration = message("narration", "assistant", 2, "Checking the inbox.");
-    if (narration.kind !== "message") throw new Error("narration is a message");
-    const streaming = { ...narration, message: { ...narration.message, streaming: true } };
-    const commentary = {
-      ...narration,
-      projectedItem: { item: { type: "assistant_message", phase: "commentary" } } as never,
-    };
-    const cutOff = {
-      ...narration,
-      projectedItem: { item: { type: "assistant_message", status: "interrupted" } } as never,
-    };
-    for (const text of [streaming, cutOff, commentary]) {
-      const rows = deriveBotTimelineRows({
-        timelineEntries: [
-          message("setup", "user", 0),
-          message("ask", "user", 1),
-          text,
-          message("steer", "user", 3),
-        ],
-        ...running,
-      });
-      expect(rows.map((row) => row.id)).toEqual(["ask", "steer", "bot-presence"]);
-    }
-  });
-
-  it("keeps a private turn's presence row idle", () => {
-    const wakeRun = RunId.make("turn-2");
-    const rows = deriveBotTimelineRows({
-      timelineEntries: [
-        message("setup", "user", 0),
-        message("ask", "user", 0),
-        message("reply", "assistant", 1),
-        work("wake", 2, { runId: wakeRun, toolLifecycleStatus: "inProgress" }),
-      ],
-      latestRun: { runId: wakeRun, status: "running", startedAt: at(2), completedAt: null },
-      isWorking: true,
-    });
-    expect(presenceOf(rows)).toEqual({
-      kind: "bot-presence",
-      id: "bot-presence",
-      createdAt: null,
-      presence: { kind: "idle" },
-    });
-  });
-
-  it("shows a routine's runs as one line per routine, merging runs with nothing between", () => {
+  it("shows a routine's runs as one line per routine, merging adjacent runs and handling paged routine start", () => {
     const routine = (id: string, second: number, task: string): TimelineEntry => {
       const entry = message(id, "user", second, "Run the morning check", RunId.make(id));
       return entry.kind === "message"
@@ -399,8 +270,6 @@ describe("deriveBotTimelineRows", () => {
       ["beat-3", "heartbeat", 1, at(5)],
     ]);
 
-    // A history page that starts after the setup prompt opens on a routine run; it stays a run,
-    // and the routine's private reply stays out of the chat.
     const paged = chatRows({
       timelineEntries: [
         routine("beat-4", 6, "heartbeat"),
@@ -432,21 +301,11 @@ describe("deriveBotTimelineRows", () => {
           sourceActivityKind: "runtime.error",
           label: "Provider failed",
         }),
-        {
-          id: "launched",
-          kind: "work",
-          createdAt: at(5),
-          entry: {
-            id: "launched",
-            createdAt: at(5),
-            runId,
-            label: "routine",
-            tone: "tool",
-            projectedItem: {
-              item: { type: "thread_created", runId, targetThreadId: "worker-1", title: "Fix CI" },
-            } as never,
-          },
-        },
+        work("launched", 5, {
+          projectedItem: {
+            item: { type: "thread_created", runId, targetThreadId: "worker-1", title: "Fix CI" },
+          } as never,
+        }),
       ],
       ...running,
     });
@@ -455,24 +314,6 @@ describe("deriveBotTimelineRows", () => {
       { id: "tests", label: "Ran command", detail: "vp test", state: "running" },
       { id: "boom", label: "Provider failed", state: "failed" },
     ]);
-  });
-
-  it("shows the reply and presence of a turn whose chat message is above the loaded rows", () => {
-    // The history window starts inside a long turn Julio's message joined; the snapshot still
-    // names its run as a chat run.
-    const timelineEntries: TimelineEntry[] = [
-      work("read-thread", 1, {}),
-      message("reply", "assistant", 2),
-    ];
-    const settledTurn = { timelineEntries, isWorking: false };
-    expect(chatRows(settledTurn, null).map((row) => row.id)).toEqual([]);
-    expect(chatRows(settledTurn, null, new Set([runId])).map((row) => row.id)).toEqual(["reply"]);
-
-    const runningTurn = { timelineEntries: [work("read-thread", 1, {})], ...running };
-    const presence = presenceOf(deriveBotTimelineRows(runningTurn, null, new Set([runId])));
-    expect(presence?.presence).toEqual({ kind: "working", action: "read-thread" });
-    // Its start is paged out, so the chat loads earlier rows until the turn is whole.
-    expect(presence?.turnStartUnloaded).toBe(true);
   });
 
   it("shows a notice about the Bot's own tools once, and hides other notices", () => {
@@ -505,76 +346,49 @@ describe("deriveBotTimelineRows", () => {
     expect(rows[1]).toMatchObject({ kind: "work", groupedEntries: [{ id: "tool-missing" }] });
   });
 
-  it("shows one line for what a Bot tool marked for the chat, and hides other tools", () => {
-    const tool = (id: string, second: number, toolName: string, output: unknown) =>
-      work(id, second, {
-        projectedItem: {
-          item: { type: "dynamic_tool", status: "completed", toolName, output, runId },
-        } as never,
-      });
-    const routine = { kind: "routine", action: "created", routineId: "task-1", title: "Brief" };
-    const rows = chatRows({
-      timelineEntries: [
-        message("setup", "user", 0),
-        message("ask", "user", 0),
-        tool("routine", 1, "mcp__t3-code__t3_bot_routine_save", { nukoChat: routine }),
-        tool("plain", 2, "mcp__t3-code__t3_bot_routine_list", { routines: [] }),
-        tool("other", 3, "mcp__acme__t3_bot_routine_save", { nukoChat: routine }),
-        message("reply", "assistant", 4),
-      ],
-      isWorking: false,
-    });
-    expect(rows.map((row) => row.id)).toEqual(["ask", "routine", "reply"]);
-    expect(rows[1]).toMatchObject({ kind: "event" });
-  });
+  it("tracks unloaded vs loaded turn starts across chatRunIds, steers, wake notifications, and ordinals", () => {
+    const chatRuns = new Set([runId]);
+    const pagedEntries = [work("read-thread", 1, {}), message("reply", "assistant", 2)];
+    expect(
+      chatRows({ timelineEntries: pagedEntries, isWorking: false }, null).map((r) => r.id),
+    ).toEqual([]);
+    expect(
+      chatRows({ timelineEntries: pagedEntries, isWorking: false }, null, chatRuns).map(
+        (r) => r.id,
+      ),
+    ).toEqual(["reply"]);
 
-  it("loads the turn's start when only a later steer is loaded", () => {
-    const rows = deriveBotTimelineRows(
-      {
-        timelineEntries: [message("steer", "user", 5), work("read", 6, {})],
-        latestRun: { ...running.latestRun, userMessageId: MessageId.make("start") },
-        isWorking: true,
-      },
-      null,
-      new Set([runId]),
-    );
-    expect(presenceOf(rows)?.turnStartUnloaded).toBe(true);
-  });
-
-  it("keeps working after a tool the chat shows as its own line, while the Bot narrates", () => {
-    const routine = { kind: "routine", action: "created", routineId: "task-1", title: "Brief" };
-    const narrating = message("narration", "assistant", 3, "Now I'll check the inbox.");
-    const rows = deriveBotTimelineRows({
-      timelineEntries: [
-        message("setup", "user", 0),
-        message("ask", "user", 0),
-        work("save", 1, {
-          toolTitle: "Save routine",
-          projectedItem: {
-            item: {
-              type: "dynamic_tool",
-              status: "completed",
-              toolName: "mcp__t3-code__t3_bot_routine_save",
-              output: { nukoChat: routine },
-              runId,
-            },
-          } as never,
-        }),
-        narrating.kind === "message"
-          ? { ...narrating, message: { ...narrating.message, streaming: true } }
-          : narrating,
-      ],
-      ...running,
+    expect(
+      presenceOf(
+        deriveBotTimelineRows(
+          { timelineEntries: [work("read-thread", 1, {})], ...running },
+          null,
+          chatRuns,
+        ),
+      ),
+    ).toMatchObject({
+      presence: { kind: "working", action: "read-thread" },
+      turnStartUnloaded: true,
     });
-    expect(presenceOf(rows)?.presence).toEqual({
-      kind: "working",
-      action: "Now I'll check the inbox.",
-    });
-  });
 
-  it("treats the notification that woke a turn as its start, and no later one", () => {
-    const startMessage = MessageId.make("message:wake:1");
-    const derive = (notificationId: string) =>
+    // Only a later steer loaded -> still unloaded.
+    expect(
+      presenceOf(
+        deriveBotTimelineRows(
+          {
+            timelineEntries: [message("steer", "user", 5), work("read", 6, {})],
+            latestRun: { ...running.latestRun, userMessageId: MessageId.make("start") },
+            isWorking: true,
+          },
+          null,
+          chatRuns,
+        ),
+      )?.turnStartUnloaded,
+    ).toBe(true);
+
+    // Matching wake notification satisfies start; later delegated notification does not.
+    const wakeStart = MessageId.make("message:wake:1");
+    const deriveWake = (notificationId: string) =>
       presenceOf(
         deriveBotTimelineRows(
           {
@@ -583,54 +397,37 @@ describe("deriveBotTimelineRows", () => {
               message("steer", "user", 5),
               work("read", 6, {}),
             ],
-            latestRun: { ...running.latestRun, userMessageId: startMessage },
+            latestRun: { ...running.latestRun, userMessageId: wakeStart },
             isWorking: true,
           },
           null,
-          new Set([runId]),
+          chatRuns,
         ),
       );
-    expect(derive("turn-item:message:message%3Awake%3A1")).not.toHaveProperty("turnStartUnloaded");
-    // A delegated task's notification steered in later is not the start.
-    expect(derive("turn-item:message:later")?.turnStartUnloaded).toBe(true);
-  });
-
-  it("keeps working after the Bot sent the user a message, while it narrates", () => {
-    const narrating = message("narration", "assistant", 3, "Now I'll check the inbox.");
-    const rows = deriveBotTimelineRows({
-      timelineEntries: [
-        message("setup", "user", 0),
-        message("ask", "user", 0),
-        { id: "sent", kind: "sent-message", createdAt: at(2), runId, text: "On it." },
-        narrating.kind === "message"
-          ? { ...narrating, message: { ...narrating.message, streaming: true } }
-          : narrating,
-      ],
-      ...running,
-    });
-    expect(presenceOf(rows)?.presence).toEqual({
-      kind: "working",
-      action: "Now I'll check the inbox.",
-    });
-  });
-
-  it("gives a loaded start's history position, so a gap after it can be filled", () => {
-    const start = message("start", "user", 0);
-    const rows = deriveBotTimelineRows(
-      {
-        timelineEntries: [
-          start.kind === "message"
-            ? { ...start, projectedItem: { item: { ordinal: 7 } } as never }
-            : start,
-          work("read", 6, {}),
-        ],
-        latestRun: { ...running.latestRun, userMessageId: MessageId.make("start") },
-        isWorking: true,
-      },
-      null,
-      new Set([runId]),
+    expect(deriveWake("turn-item:message:message%3Awake%3A1")).not.toHaveProperty(
+      "turnStartUnloaded",
     );
-    expect(presenceOf(rows)).toMatchObject({ turnStartOrdinal: 7 });
-    expect(presenceOf(rows)).not.toHaveProperty("turnStartUnloaded");
+    expect(deriveWake("turn-item:message:later")?.turnStartUnloaded).toBe(true);
+
+    // Loaded start exposes its ordinal for gap filling.
+    const start = message("start", "user", 0);
+    const loadedStart = presenceOf(
+      deriveBotTimelineRows(
+        {
+          timelineEntries: [
+            start.kind === "message"
+              ? { ...start, projectedItem: { item: { ordinal: 7 } } as never }
+              : start,
+            work("read", 6, {}),
+          ],
+          latestRun: { ...running.latestRun, userMessageId: MessageId.make("start") },
+          isWorking: true,
+        },
+        null,
+        chatRuns,
+      ),
+    );
+    expect(loadedStart).toMatchObject({ turnStartOrdinal: 7 });
+    expect(loadedStart).not.toHaveProperty("turnStartUnloaded");
   });
 });

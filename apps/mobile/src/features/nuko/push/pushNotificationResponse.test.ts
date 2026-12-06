@@ -31,54 +31,39 @@ const target = {
 const defaultAction = "expo.modules.notifications.actions.DEFAULT";
 const payload = { nukoPush: 1, ...target, canApprove: true };
 
-function response(
+const response = (
   data: Record<string, unknown>,
   actionIdentifier: string,
   categoryIdentifier = PUSH_APPROVAL_CATEGORY,
-): NotificationResponse {
-  return {
+): NotificationResponse =>
+  ({
     actionIdentifier,
     notification: { request: { identifier: "one", content: { data, categoryIdentifier } } },
-  } as NotificationResponse;
-}
+  }) as NotificationResponse;
 
-it("consumes the same APNs response only once across startup and delivery", () => {
+it("consumes an APNs response once and parses direct payloads safely", () => {
   const seen = new Set<string>();
   const tapped = response(payload, PUSH_APPROVAL_YES);
   expect(takePushResponse(seen, tapped, defaultAction)).toEqual({ target, decision: "accept" });
   expect(takePushResponse(seen, tapped, defaultAction)).toBeNull();
-});
-
-it("uses only the direct payload's destination and requires the native approval action", () => {
-  expect(parsePushResponse(response(payload, PUSH_APPROVAL_NO), defaultAction)).toEqual({
-    target,
-    decision: "decline",
-  });
-  expect(
-    parsePushResponse(
-      response({ ...payload, canApprove: false }, PUSH_APPROVAL_YES),
-      defaultAction,
-    ),
-  ).toBeNull();
-  expect(
-    parsePushResponse(response(payload, PUSH_APPROVAL_YES, "SOMETHING_ELSE"), defaultAction),
-  ).toBeNull();
-  expect(
-    parsePushResponse(response({ ...payload, kind: "question" }, PUSH_APPROVAL_NO), defaultAction),
-  ).toBeNull();
   expect(pushChatPath(target)).toBe("/threads/server/worker");
+
+  const cases: ReadonlyArray<readonly [NotificationResponse, unknown]> = [
+    [response(payload, PUSH_APPROVAL_NO), { target, decision: "decline" }],
+    [response({ ...payload, canApprove: false }, PUSH_APPROVAL_YES), null],
+    [response(payload, PUSH_APPROVAL_YES, "SOMETHING_ELSE"), null],
+    [response({ ...payload, kind: "question" }, PUSH_APPROVAL_NO), null],
+    [response({ nukoPush: 1, environmentId: "server" }, defaultAction), null],
+  ];
+  for (const [resp, expected] of cases) {
+    expect(parsePushResponse(resp, defaultAction)).toEqual(expected);
+  }
   const chat = parsePushResponse(
     response({ ...payload, kind: "failedNight", deepLink: "https://elsewhere" }, defaultAction),
     defaultAction,
   );
   expect(chat?.target.kind).toBe("chat");
   expect(chat && pushChatPath(chat.target)).toBe("/threads/server/bot");
-  expect(
-    parsePushResponse(
-      response({ nukoPush: 1, environmentId: "server" }, defaultAction),
-      defaultAction,
-    ),
-  ).toBeNull();
 });
 
 const since = DateTime.makeUnsafe("2026-11-28T05:00:00Z");
@@ -108,10 +93,8 @@ const projection = {
   turnItems: [card],
   providerSessions: [{ id: providerSessionId, status: "running" }],
 };
-
-function inspect(input: typeof projection) {
-  return checkPushRequest(target, input as unknown as OrchestrationV2ThreadProjection);
-}
+const inspect = (input: typeof projection) =>
+  checkPushRequest(target, input as unknown as OrchestrationV2ThreadProjection);
 
 it("never uses a replacement request or a different thread to answer the approval", () => {
   expect(inspect(projection)).toEqual({ since, canAnswer: true });
@@ -131,10 +114,7 @@ it("leaves the request for review unless the exact live card offers both actions
   expect(inspect({ ...projection, turnItems: [] })).toEqual({ since, canAnswer: false });
   expect(
     inspect({ ...projection, turnItems: [{ ...card, nodeId: NodeId.make("another-node") }] }),
-  ).toEqual({
-    since,
-    canAnswer: false,
-  });
+  ).toEqual({ since, canAnswer: false });
   const onlyNo = {
     ...projection,
     turnItems: [{ ...card, options: [{ decision: "decline", label: "No" }] }],

@@ -25,7 +25,12 @@ import {
 } from "../connection/model.ts";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
-import { copyFor, createStandbyChatEnvironmentAtoms, standbyRoute } from "./standbyChat.ts";
+import {
+  classifyHomeProbeFailure,
+  copyFor,
+  createStandbyChatEnvironmentAtoms,
+  standbyRoute,
+} from "./standbyChat.ts";
 
 const ref = {
   homeEnvironmentId: EnvironmentId.make("home"),
@@ -175,6 +180,10 @@ it.effect("wakes a backed-off home again while the chat stays open", () =>
     yield* TestClock.adjust(5_000);
     expect(Deferred.isDoneUnsafe(secondAttempt)).toBe(true);
     expect(route(yield* read)).toBe("home");
+    expect(classifyHomeProbeFailure(new StandbyError({ message: "No standby" }))).toBe("reachable");
+    expect(classifyHomeProbeFailure({ _tag: "EnvironmentRpcUnavailableError" })).toBe(
+      "unreachable",
+    );
   }),
 );
 

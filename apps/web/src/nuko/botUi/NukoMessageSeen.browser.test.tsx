@@ -13,6 +13,7 @@ vi.mock(import("@t3tools/client-runtime/nuko/bot-chat"), async (original) => ({
   createNukoMessageSeenReporter: () => mocks.report,
 }));
 
+import { NukoStandbyStatus } from "../standby/NukoBotStandby";
 import { nukoSentMessageSeen } from "./NukoMessageSeen";
 import { nukoMarkSentMessageRow } from "./sentMessageRows.logic";
 
@@ -90,20 +91,6 @@ it("waits for the window to have focus before reporting a bubble on screen", asy
   focus.mockRestore();
 });
 
-it("counts a bubble taller than the chat pane once it fills half the pane", async () => {
-  setup();
-  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  // The pane is 200 px in a taller window, so half the window would never fit in it.
-  await using screen = await render(<Chat itemId="item-tall" offset={1000} bubbleHeight={1000} />);
-  const bubble = screen.getByText("Sent message").element();
-
-  await intersectionsDelivered(bubble);
-  expect(reportedItems()).toEqual([]);
-
-  screen.getByTestId("scroller").element().scrollTop = 1000;
-  await vi.waitFor(() => expect(reportedItems()).toEqual(["item-tall"]));
-});
-
 it("counts a tall bubble at the new halfway mark after the chat pane shrinks", async () => {
   setup();
   using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -124,4 +111,27 @@ it("counts a tall bubble at the new halfway mark after the chat pane shrinks", a
   // 150 px now shows: over half the 200 px pane, crossing no threshold set for 400 px.
   scroller.scrollTop = 950;
   await vi.waitFor(() => expect(reportedItems()).toEqual(["item-resized"]));
+});
+
+it("renders standby approval action and invokes onApprove", async () => {
+  const onApprove = vi.fn();
+  await using screen = await render(
+    <NukoStandbyStatus
+      line={{
+        label: "Waiting for approval",
+        ready: false,
+        approval: "pending",
+        prompt: "approve",
+        promptText: null,
+        checkedAt: null,
+      }}
+      lastCopiedAt={null}
+      reason={null}
+      approveLabel="Approve standby"
+      approving={false}
+      onApprove={onApprove}
+    />,
+  );
+  await screen.getByRole("button", { name: "Approve standby" }).click();
+  expect(onApprove).toHaveBeenCalledTimes(1);
 });

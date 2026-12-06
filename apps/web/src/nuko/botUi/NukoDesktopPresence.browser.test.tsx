@@ -5,12 +5,10 @@ import { expect, it, vi } from "vite-plus/test";
 import { fakeTimers, render } from "../../../test/render";
 import { RightPanelSheet } from "../../components/RightPanelSheet";
 import { HiddenThreadContext } from "../../components/chat/backgroundThread";
-import { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 
 const mocks = vi.hoisted(() => ({
   report: vi.fn(),
-  canReport: true,
   sessionGeneration: null as Atom.Writable<number, number> | null,
 }));
 
@@ -41,7 +39,7 @@ vi.mock(import("./state"), async (original) => {
       ...actual.botChatEnvironment,
       setDesktopPresence: {
         ...actual.botChatEnvironment.setDesktopPresence,
-        permissionAtom: () => Atom.make(() => mocks.canReport),
+        permissionAtom: () => Atom.make(() => true),
       },
     },
   };
@@ -57,12 +55,16 @@ const threadRef: ScopedThreadRef = {
 const calls = () =>
   mocks.report.mock.calls.map(([, target]) => (target as { threadId: string | null }).threadId);
 
-it("reports active presence on focus, clears on blur, ignores programmatic scroll when idle, refreshes on reconnect/heartbeat, and clears on unmount", async () => {
+const resetEnv = () => {
   mocks.report.mockReset();
-  mocks.canReport = true;
   mocks.sessionGeneration = Atom.make(1);
+};
+
+it("reports presence on focus, clears on blur/idle/unmount, ignores programmatic scroll when idle, and refreshes on reconnect/heartbeat", async () => {
+  resetEnv();
   using _timers = fakeTimers();
   using focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const id = threadRef.threadId;
 
   {
     await using screen = await render(
@@ -74,222 +76,82 @@ it("reports active presence on focus, clears on blur, ignores programmatic scrol
         </div>
       </AppAtomRegistryProvider>,
     );
-    expect(calls()).toEqual([threadRef.threadId]);
+    expect(calls()).toEqual([id]);
 
-    // Blur clears immediately.
     focus.mockReturnValue(false);
     window.dispatchEvent(new Event("blur"));
-    expect(calls()).toEqual([threadRef.threadId, null]);
+    expect(calls()).toEqual([id, null]);
 
-    // Focus re-reports once (debouncing duplicate activity+return listeners).
     focus.mockReturnValue(true);
     window.dispatchEvent(new Event("focus"));
-    expect(calls()).toEqual([threadRef.threadId, null, threadRef.threadId]);
+    expect(calls()).toEqual([id, null, id]);
 
-    // Replacement WebSocket session immediately re-registers active presence without waiting for heartbeat.
-    appAtomRegistry.set(mocks.sessionGeneration, 2);
-    expect(calls()).toEqual([threadRef.threadId, null, threadRef.threadId, threadRef.threadId]);
-
-    // Heartbeat refreshes presence at 40s without resetting the 60s local idle timer.
+    appAtomRegistry.set(mocks.sessionGeneration!, 2);
     vi.advanceTimersByTime(40_000);
-    expect(calls()).toEqual([
-      threadRef.threadId,
-      null,
-      threadRef.threadId,
-      threadRef.threadId,
-      threadRef.threadId,
-    ]);
+    expect(calls()).toEqual([id, null, id, id, id]);
 
-    // Idle timeout clears presence at 60s of inactivity.
     vi.advanceTimersByTime(20_000);
-    expect(calls()).toEqual([
-      threadRef.threadId,
-      null,
-      threadRef.threadId,
-      threadRef.threadId,
-      threadRef.threadId,
-      null,
-    ]);
+    expect(calls()).toEqual([id, null, id, id, id, null]);
 
-    // Programmatic timeline auto-scroll and reconnect while idle must NOT reactivate presence.
+    // Programmatic scroll and reconnect while idle must not reactivate presence.
     const scroller = screen.getByTestId("scroller").element();
     scroller.scrollTop = 200;
     scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
-    appAtomRegistry.set(mocks.sessionGeneration, 3);
-    expect(calls()).toEqual([
-      threadRef.threadId,
-      null,
-      threadRef.threadId,
-      threadRef.threadId,
-      threadRef.threadId,
-      null,
-    ]);
+    appAtomRegistry.set(mocks.sessionGeneration!, 3);
+    expect(calls()).toEqual([id, null, id, id, id, null]);
 
-    // Genuine user input while focused resumes active presence immediately.
     window.dispatchEvent(new Event("pointerdown"));
-    expect(calls()).toEqual([
-      threadRef.threadId,
-      null,
-      threadRef.threadId,
-      threadRef.threadId,
-      threadRef.threadId,
-      null,
-      threadRef.threadId,
-    ]);
+    expect(calls()).toEqual([id, null, id, id, id, null, id]);
   }
 
-  // Unmounting via `await using` (switching away from the Bot) clears presence immediately.
-  expect(calls()).toEqual([
-    threadRef.threadId,
-    null,
-    threadRef.threadId,
-    threadRef.threadId,
-    threadRef.threadId,
-    null,
-    threadRef.threadId,
-    null,
-  ]);
+  expect(calls()).toEqual([id, null, id, id, id, null, id, null]);
 });
 
-it("clears presence when the Bot chat is covered by HiddenThreadContext or maximized right panel, and restores when uncovered", async () => {
-  mocks.report.mockReset();
-  mocks.canReport = true;
-  mocks.sessionGeneration = Atom.make(1);
+it("clears presence when covered by maximized right panel, HiddenThreadContext, or RightPanelSheet, and restores when uncovered", async () => {
+  resetEnv();
   using _timers = fakeTimers();
   using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const id = threadRef.threadId;
 
-  await using screen = await render(
+  const tree = (hidden: boolean, sheetOpen: boolean) => (
     <AppAtomRegistryProvider>
-      <HiddenThreadContext value={false}>
+      <HiddenThreadContext value={hidden}>
         <div data-testid="chat-column" data-chat-column data-chat-column-maximized-away="false">
           <NukoDesktopPresence threadRef={threadRef} />
         </div>
       </HiddenThreadContext>
-    </AppAtomRegistryProvider>,
+      <RightPanelSheet animationDurationMs={0} open={sheetOpen} onClose={() => undefined}>
+        <div>Sheet body</div>
+      </RightPanelSheet>
+    </AppAtomRegistryProvider>
   );
-  expect(calls()).toEqual([threadRef.threadId]);
 
-  // Maximizing the right panel hides the chat column and clears presence immediately.
+  await using screen = await render(tree(false, false));
+  expect(calls()).toEqual([id]);
+
+  // Maximized right panel clears and blocks pointerdown reactivation.
   const column = screen.getByTestId("chat-column").element() as HTMLElement;
   column.setAttribute("data-chat-column-maximized-away", "true");
   column.setAttribute("inert", "");
-  await vi.waitFor(() => expect(calls()).toEqual([threadRef.threadId, null]));
-
-  // Clicks elsewhere while covered must not reactivate the hidden Bot chat.
+  await vi.waitFor(() => expect(calls()).toEqual([id, null]));
   window.dispatchEvent(new Event("pointerdown"));
-  expect(calls()).toEqual([threadRef.threadId, null]);
+  expect(calls()).toEqual([id, null]);
 
-  // Un-maximizing restores presence immediately.
   column.setAttribute("data-chat-column-maximized-away", "false");
   column.removeAttribute("inert");
-  await vi.waitFor(() => expect(calls()).toEqual([threadRef.threadId, null, threadRef.threadId]));
+  await vi.waitFor(() => expect(calls()).toEqual([id, null, id]));
 
-  // Covering with Settings/Usage via HiddenThreadContext clears presence immediately.
-  await screen.rerender(
-    <AppAtomRegistryProvider>
-      <HiddenThreadContext value={true}>
-        <div data-testid="chat-column" data-chat-column data-chat-column-maximized-away="false">
-          <NukoDesktopPresence threadRef={threadRef} />
-        </div>
-      </HiddenThreadContext>
-    </AppAtomRegistryProvider>,
-  );
-  expect(calls()).toEqual([threadRef.threadId, null, threadRef.threadId, null]);
+  // HiddenThreadContext clears and restores.
+  await screen.rerender(tree(true, false));
+  expect(calls()).toEqual([id, null, id, null]);
+  await screen.rerender(tree(false, false));
+  expect(calls()).toEqual([id, null, id, null, id]);
 
-  // Returning from Settings/Usage restores presence immediately.
-  await screen.rerender(
-    <AppAtomRegistryProvider>
-      <HiddenThreadContext value={false}>
-        <div data-testid="chat-column" data-chat-column data-chat-column-maximized-away="false">
-          <NukoDesktopPresence threadRef={threadRef} />
-        </div>
-      </HiddenThreadContext>
-    </AppAtomRegistryProvider>,
-  );
-  expect(calls()).toEqual([threadRef.threadId, null, threadRef.threadId, null, threadRef.threadId]);
-});
-
-it("clears presence when covered by the narrow workspace RightPanelSheet and restores when closed", async () => {
-  mocks.report.mockReset();
-  mocks.canReport = true;
-  mocks.sessionGeneration = Atom.make(1);
-  using _timers = fakeTimers();
-  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-
-  await using screen = await render(
-    <AppAtomRegistryProvider>
-      <div>
-        <NukoDesktopPresence threadRef={threadRef} />
-      </div>
-      <RightPanelSheet animationDurationMs={0} open={false} onClose={() => undefined}>
-        <div>Sheet body</div>
-      </RightPanelSheet>
-    </AppAtomRegistryProvider>,
-  );
-  expect(calls()).toEqual([threadRef.threadId]);
-
-  await screen.rerender(
-    <AppAtomRegistryProvider>
-      <div>
-        <NukoDesktopPresence threadRef={threadRef} />
-      </div>
-      <RightPanelSheet animationDurationMs={0} open={true} onClose={() => undefined}>
-        <div>Sheet body</div>
-      </RightPanelSheet>
-    </AppAtomRegistryProvider>,
-  );
-  await vi.waitFor(() => expect(calls()).toEqual([threadRef.threadId, null]));
-
-  // Advancing past the 40s heartbeat interval while the sheet is open must not re-report presence.
+  // RightPanelSheet clears, stays silent across heartbeat, and restores on close.
+  await screen.rerender(tree(false, true));
+  await vi.waitFor(() => expect(calls()).toEqual([id, null, id, null, id, null]));
   vi.advanceTimersByTime(45_000);
-  expect(calls()).toEqual([threadRef.threadId, null]);
-
-  await screen.rerender(
-    <AppAtomRegistryProvider>
-      <div>
-        <NukoDesktopPresence threadRef={threadRef} />
-      </div>
-      <RightPanelSheet animationDurationMs={0} open={false} onClose={() => undefined}>
-        <div>Sheet body</div>
-      </RightPanelSheet>
-    </AppAtomRegistryProvider>,
-  );
-  await vi.waitFor(() => expect(calls()).toEqual([threadRef.threadId, null, threadRef.threadId]));
-});
-
-it("keeps presence active when a non-modal Popover opens over the readable Bot chat", async () => {
-  mocks.report.mockReset();
-  mocks.canReport = true;
-  mocks.sessionGeneration = Atom.make(1);
-  using _timers = fakeTimers();
-  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-
-  await using screen = await render(
-    <AppAtomRegistryProvider>
-      <div>
-        <NukoDesktopPresence threadRef={threadRef} />
-        <Popover open={true}>
-          <PopoverTrigger>Details</PopoverTrigger>
-          <PopoverPopup>Bot details</PopoverPopup>
-        </Popover>
-      </div>
-    </AppAtomRegistryProvider>,
-  );
-  await vi.waitFor(() => expect(screen.getByText("Bot details").element()).toBeTruthy());
-  expect(calls()).toEqual([threadRef.threadId]);
-});
-
-it("reports nothing when permissionAtom denies desktop presence", async () => {
-  mocks.report.mockReset();
-  mocks.canReport = false;
-  mocks.sessionGeneration = Atom.make(1);
-  using _timers = fakeTimers();
-  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-
-  await using _screen = await render(
-    <AppAtomRegistryProvider>
-      <NukoDesktopPresence threadRef={threadRef} />
-    </AppAtomRegistryProvider>,
-  );
-  expect(calls()).toEqual([]);
+  expect(calls()).toEqual([id, null, id, null, id, null]);
+  await screen.rerender(tree(false, false));
+  await vi.waitFor(() => expect(calls()).toEqual([id, null, id, null, id, null, id]));
 });

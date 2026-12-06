@@ -2,24 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { botAvatarReaction } from "../state/botAvatar.ts";
 import {
-  type NukoBotPresence,
   type NukoBotReplyLine,
   nukoBotPresence,
   nukoBotPresenceActivity,
   nukoBotReplies,
 } from "./botTranscript.ts";
-
-describe("nukoBotPresenceActivity", () => {
-  it("celebrates when the turn ends, not when the reply starts streaming", () => {
-    const turn: NukoBotPresence[] = [{ kind: "thinking" }, { kind: "typing" }, { kind: "idle" }];
-    const reactions = turn
-      .slice(1)
-      .map((presence, index) =>
-        botAvatarReaction(nukoBotPresenceActivity(turn[index]!), nukoBotPresenceActivity(presence)),
-      );
-    expect(reactions).toEqual([null, "done"]);
-  });
-});
 
 describe("nukoBotPresence", () => {
   it("names a running tool by its label when the progress line cleans up empty", () => {

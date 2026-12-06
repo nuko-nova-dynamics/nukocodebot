@@ -4,19 +4,16 @@ import { compactDynamicToolOutput } from "../toolOutput.ts";
 import { nukoBotActionOf, nukoChatEventFromToolItem } from "./chatEvent.ts";
 
 const event = { kind: "routine", action: "created", routineId: "task-1", title: "Morning brief" };
-// What a provider reports for a T3 tool: the result as JSON text in a content block.
 const raw = [{ type: "text", text: JSON.stringify({ routineId: "task-1", nukoChat: event }) }];
 
 describe("Nuko chat events", () => {
-  it("keeps a Bot tool's chat line through compaction", () => {
+  it("preserves routine save and watch approval events through compaction", () => {
     const output = compactDynamicToolOutput(raw);
     expect((output as { nukoChat?: unknown } | undefined)?.nukoChat).toEqual(event);
     expect(
       nukoChatEventFromToolItem({ toolName: "mcp__t3-code__t3_bot_routine_save", output }),
     ).toEqual(event);
-  });
 
-  it("keeps the approval card a routine watch asks for", () => {
     const waiting = {
       kind: "routine",
       action: "waiting",
@@ -24,38 +21,45 @@ describe("Nuko chat events", () => {
       title: "Mail",
       requestedAt: "2026-12-01T10:00:00.000Z",
     };
-    const output = compactDynamicToolOutput([
+    const watchOut = compactDynamicToolOutput([
       { type: "text", text: JSON.stringify({ routineId: "task-1", nukoChat: waiting }) },
     ]);
     expect(
-      nukoChatEventFromToolItem({ toolName: "mcp__t3-code__t3_bot_routine_watch", output }),
+      nukoChatEventFromToolItem({
+        toolName: "mcp__t3-code__t3_bot_routine_watch",
+        output: watchOut,
+      }),
     ).toEqual(waiting);
   });
 
-  it("draws no line for another tool, a failed call, or an event it does not know", () => {
+  it("ignores non-T3 tools, failed calls, and unknown event kinds", () => {
     const output = compactDynamicToolOutput(raw);
-    expect(nukoChatEventFromToolItem({ toolName: "mcp__acme__t3_bot_routine_save", output })).toBe(
-      undefined,
-    );
-    expect(nukoChatEventFromToolItem({ toolName: "t3_note_write", output })).toBe(undefined);
+    expect(
+      nukoChatEventFromToolItem({ toolName: "mcp__acme__t3_bot_routine_save", output }),
+    ).toBeUndefined();
+    expect(nukoChatEventFromToolItem({ toolName: "t3_note_write", output })).toBeUndefined();
     expect(
       nukoChatEventFromToolItem({
         toolName: "t3_bot_routine_save",
         output: { ...output, isError: true },
       }),
-    ).toBe(undefined);
+    ).toBeUndefined();
     const unknown = compactDynamicToolOutput([
       { type: "text", text: JSON.stringify({ nukoChat: { kind: "later", x: 1 } }) },
     ]);
-    expect(nukoChatEventFromToolItem({ toolName: "t3_bot_routine_save", output: unknown })).toBe(
-      undefined,
-    );
+    expect(
+      nukoChatEventFromToolItem({ toolName: "t3_bot_routine_save", output: unknown }),
+    ).toBeUndefined();
   });
 
-  it("names a worker the Bot started as a line, and no other item", () => {
+  it("extracts worker actions and ignores non-action items", () => {
     expect(
       nukoBotActionOf({ type: "thread_created", targetThreadId: "w1", title: "Fix CI" } as never),
-    ).toEqual({ kind: "worker", threadId: "w1", title: "Fix CI" });
+    ).toEqual({
+      kind: "worker",
+      threadId: "w1",
+      title: "Fix CI",
+    });
     expect(nukoBotActionOf({ type: "reasoning" } as never)).toBeNull();
   });
 });

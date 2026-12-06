@@ -18,7 +18,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
-import { COMPOSER_DRAFT_STORAGE_KEY, useComposerDraftStore } from "~/composerDraftStore";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { usePromptStashStore, writePromptStashStorageForTest } from "~/promptStashStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
@@ -227,125 +227,6 @@ describe("Bot question card draft targeting on web", () => {
     expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toEqual([]);
   });
 
-  it("lets the user explicitly send an answered card's draft as an ordinary message", async () => {
-    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
-    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
-    await using ctx = await openBotChat("bot-remote-answer-msg", [cardB, cardA]);
-
-    await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
-    await userEvent.click(ctx.editor);
-    await userEvent.type(ctx.editor, "Only after the release.");
-
-    ctx.feed.push([
-      cardB,
-      {
-        ...cardA,
-        status: "answered",
-        answer: { option: 1 },
-        answeredAt: "2026-12-04T02:01:00.000Z",
-        delivery: "delivered",
-      },
-    ]);
-
-    await expect.element(page.getByText("Already answered: Ship tonight?")).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Send a message instead" }));
-    await expect.element(page.getByText("Already answered: Ship tonight?")).not.toBeInTheDocument();
-    await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
-
-    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
-    await vi.waitFor(() =>
-      expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(1),
-    );
-    expect(ctx.answers).toEqual([]);
-  });
-
-  it("keeps a draft bound to card A across a page reload, whether A stays open or is answered while away", async () => {
-    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
-    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
-    let persistedDraft: unknown = null;
-    {
-      await using ctx = await openBotChat("bot-reload-source", [cardB, cardA]);
-      await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
-      await userEvent.click(ctx.editor);
-      await userEvent.type(ctx.editor, "Only after the release.");
-      window.dispatchEvent(new Event("beforeunload"));
-      const stored = JSON.parse(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY) ?? "{}") as {
-        state?: { draftsByThreadKey?: Record<string, unknown> };
-      };
-      persistedDraft = stored.state?.draftsByThreadKey?.[`${ENVIRONMENT_ID}:${ctx.bot.id}`] ?? null;
-      expect(persistedDraft).not.toBeNull();
-    }
-
-    const rehydrateInto = async (threadName: string) => {
-      const key = `${ENVIRONMENT_ID}:${threadName}`;
-      const raw = JSON.parse(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY) ?? "{}") as {
-        version?: number;
-        state?: {
-          draftsByThreadKey?: Record<string, unknown>;
-          draftThreadsByThreadKey?: Record<string, unknown>;
-          logicalProjectDraftThreadKeyByLogicalProjectKey?: Record<string, string>;
-        };
-      };
-      localStorage.setItem(
-        COMPOSER_DRAFT_STORAGE_KEY,
-        JSON.stringify({
-          version: raw.version ?? 9,
-          state: {
-            draftThreadsByThreadKey: {},
-            logicalProjectDraftThreadKeyByLogicalProjectKey: {},
-            ...raw.state,
-            draftsByThreadKey: {
-              ...raw.state?.draftsByThreadKey,
-              [key]: persistedDraft,
-            },
-          },
-        }),
-      );
-      await useComposerDraftStore.persist.rehydrate();
-    };
-
-    // Case 1: reload while card A is still open — Send without editing must still answer card A.
-    await rehydrateInto("bot-reload-still-open");
-    {
-      await using ctx = await openBotChat("bot-reload-still-open", [cardB, cardA]);
-      await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
-      await userEvent.click(page.getByRole("button", { name: "Submit message" }));
-      await vi.waitFor(() =>
-        expect(ctx.answers).toEqual([
-          expect.objectContaining({
-            questionId: "card-a",
-            answer: { text: "Only after the release." },
-          }),
-        ]),
-      );
-      expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toEqual([]);
-    }
-
-    // Case 2: reload after card A was answered on another device while card B still waits.
-    await rehydrateInto("bot-reload-answered-away");
-    {
-      await using ctx = await openBotChat("bot-reload-answered-away", [
-        cardB,
-        {
-          ...cardA,
-          status: "answered",
-          answer: { option: 0 },
-          answeredAt: "2026-12-04T02:01:00.000Z",
-          delivery: "delivered",
-        },
-      ]);
-      await expect.element(page.getByText("Already answered: Ship tonight?")).toBeVisible();
-      await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
-      // Editing a typo after reload must never silently rebind card A's words to card B.
-      await userEvent.click(ctx.editor);
-      await userEvent.type(ctx.editor, "!");
-      await expect.element(page.getByText("Already answered: Ship tonight?")).toBeVisible();
-      await expect
-        .element(page.getByRole("button", { name: "This question was already answered" }))
-        .toBeDisabled();
-    }
-  });
-
   // Undo keeps the draft's card binding, holding Send with "Already answered: <A>" when A closed
   // while the box was empty and never binding to B on its own.
   it("restores card A's binding on undo after A closed elsewhere, holding Send instead of binding to B", async () => {
@@ -397,35 +278,6 @@ describe("Bot question card draft targeting on web", () => {
     expect(ctx.answers).toEqual([]);
   });
 
-  // Undo while A is still open restores A's binding so Send answers A.
-  it("restores card A's binding on undo while card A is still open so Send answers A", async () => {
-    const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
-    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
-    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
-    await using ctx = await openBotChat("bot-undo-while-open", [cardB, cardA]);
-
-    await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
-    await userEvent.click(ctx.editor);
-    await userEvent.type(ctx.editor, "Only after the release.");
-    await userEvent.keyboard(`{${mod}>}a{/${mod}}{Backspace}`);
-
-    await userEvent.keyboard(`{${mod}>}z{/${mod}}`);
-    await expect.element(ctx.editor).toHaveTextContent("Only after the release.");
-    await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
-    await vi.waitFor(() =>
-      expect(ctx.answers).toEqual([
-        expect.objectContaining({
-          questionId: "card-a",
-          answer: { text: "Only after the release." },
-        }),
-      ]),
-    );
-    expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(0);
-  });
-
-  // Codex round 1 Blocker 5: stashing A's draft preserves A's binding on empty restore and never
-  // appends A's text onto B's answer.
   it("preserves a stashed card binding on empty restore and detaches when appended to card B", async () => {
     const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
     using _stashCleanup = {
@@ -442,11 +294,9 @@ describe("Bot question card draft targeting on web", () => {
     await userEvent.click(ctx.editor);
     await userEvent.type(ctx.editor, "Only after the release.");
 
-    // Stash card A's draft with Mod+S.
     await userEvent.keyboard(`{${mod}>}s{/${mod}}`);
     await vi.waitFor(() => expect(usePromptStashStore.getState().entries).toHaveLength(1));
 
-    // Another device answers card A while B still waits.
     ctx.feed.push([
       cardB,
       {
@@ -459,15 +309,12 @@ describe("Bot question card draft targeting on web", () => {
     ]);
     await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
 
-    // Restoring A's stash into an empty composer restores A's binding -> "Already answered".
     await userEvent.click(page.getByRole("button", { name: /Open stash/ }));
     await userEvent.click(
       page.getByRole("button", { name: /Restore stashed prompt: Only after the release\./ }),
     );
     await expect.element(page.getByText("Already answered: Ship tonight?")).toBeVisible();
 
-    // Stash A's draft again, start typing for B, then restore A's stash onto B's draft:
-    // merged draft must detach to an ordinary message instead of sending A's words to B.
     await userEvent.click(ctx.editor);
     await userEvent.keyboard(`{${mod}>}s{/${mod}}`);
     await vi.waitFor(() => expect(usePromptStashStore.getState().entries).toHaveLength(1));

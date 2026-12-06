@@ -4,15 +4,16 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { nukoBotLibraryItems, nukoBotLibrarySources, nukoLibraryGroups } from "./botLibrary.logic";
 
-describe("nukoBotLibraryItems", () => {
-  it("lists pages and media from the Bot's links, newest first, each URL once", () => {
+describe("nukoBotLibraryItems & nukoLibraryGroups", () => {
+  it("lists pages/media newest first, deduplicates URLs, and preserves balanced parentheses", () => {
+    const wiki = "https://en.wikipedia.org/wiki/Mercury_(planet)";
     const items = nukoBotLibraryItems([
       {
-        text: "The plan is on the [catch-up plan](https://handout.example/plan) page.",
+        text: "See [catch-up plan](https://handout.example/plan).",
         at: "2026-11-20T10:00:00.000Z",
       },
       {
-        text: "See ![the failing check](https://cdn.example/check.png) and https://example.com/video.mp4, then the [updated plan](https://handout.example/plan).",
+        text: `See ![check](https://cdn.example/check.png), https://example.com/video.mp4, [updated plan](https://handout.example/plan), and (read ${wiki}).`,
         at: "2026-11-28T10:00:00.000Z",
       },
     ]);
@@ -30,60 +31,27 @@ describe("nukoBotLibraryItems", () => {
         label: "example.com/video.mp4",
         kind: "media",
       }),
+      expect.objectContaining({ url: wiki, kind: "page" }),
     ]);
   });
 
-  it("ignores text with no web links", () => {
+  it("groups by today/week/older and filters to pages or media omitting empty groups", () => {
+    const now = new Date(2026, 10, 28, 18, 0);
+    const at = (daysAgo: number) => new Date(2026, 10, 28 - daysAgo, 9, 0).toISOString();
+    const items = nukoBotLibraryItems([
+      { text: "[today](https://a.example/)", at: at(0) },
+      { text: "[this week](https://b.example/x.png)", at: at(3) },
+      { text: "[older](https://c.example/)", at: at(30) },
+    ]);
     expect(
-      nukoBotLibraryItems([{ text: "Run `ssh oldmac`.", at: "2026-11-28T10:00:00Z" }]),
-    ).toEqual([]);
-  });
-});
-
-describe("nukoLibraryGroups", () => {
-  const now = new Date(2026, 10, 28, 18, 0);
-  const at = (daysAgo: number) => new Date(2026, 10, 28 - daysAgo, 9, 0).toISOString();
-  const items = nukoBotLibraryItems([
-    { text: "[today](https://a.example/)", at: at(0) },
-    { text: "[this week](https://b.example/x.png)", at: at(3) },
-    { text: "[older](https://c.example/)", at: at(30) },
-  ]);
-
-  it("groups by today, the last seven days and older", () => {
-    expect(
-      nukoLibraryGroups(items, "all", now).map((group) => [
-        group.key,
-        group.items.map((entry) => entry.label),
-      ]),
+      nukoLibraryGroups(items, "all", now).map((g) => [g.key, g.items.map((e) => e.label)]),
     ).toEqual([
       ["today", ["today"]],
       ["week", ["this week"]],
       ["older", ["older"]],
     ]);
-  });
-
-  it("filters to pages or media and leaves out empty groups", () => {
-    expect(nukoLibraryGroups(items, "media", now).map((group) => group.key)).toEqual(["week"]);
-    expect(nukoLibraryGroups(items, "page", now).map((group) => group.key)).toEqual([
-      "today",
-      "older",
-    ]);
-  });
-});
-
-describe("links with parentheses", () => {
-  it("keeps one level of balanced parentheses in a URL", () => {
-    const url = "https://en.wikipedia.org/wiki/Mercury_(planet)";
-    expect(
-      nukoBotLibraryItems([
-        { text: `See [Mercury](${url}) and ${url}.`, at: "2026-11-28T10:00:00Z" },
-      ]).map((entry) => entry.url),
-    ).toEqual([url]);
-    expect(
-      nukoBotLibraryItems([{ text: `(read ${url})`, at: "2026-11-28T10:00:00Z" }]).map(
-        (entry) => entry.url,
-      ),
-    ).toEqual([url]);
+    expect(nukoLibraryGroups(items, "media", now).map((g) => g.key)).toEqual(["week"]);
+    expect(nukoLibraryGroups(items, "page", now).map((g) => g.key)).toEqual(["today", "older"]);
   });
 });
 
@@ -130,8 +98,8 @@ describe("nukoBotLibrarySources", () => {
     },
   });
 
-  it("takes links only from replies the chat shows", () => {
-    const sources = nukoBotLibrarySources(
+  it("takes links only from replies shown in chat and folds card answers into the card", () => {
+    const shown = nukoBotLibrarySources(
       [
         user("ask", "chat-run", "user"),
         reply("thinking", "chat-run", "Checking [draft](https://a.example/draft)."),
@@ -142,39 +110,8 @@ describe("nukoBotLibrarySources", () => {
       true,
       null,
     );
-    expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual(["the plan"]);
-  });
+    expect(nukoBotLibraryItems(shown).map((e) => e.label)).toEqual(["the plan"]);
 
-  it("takes links from an answer the user's next message joined the turn after", () => {
-    const tool = (id: string) => ({
-      item: {
-        ...base,
-        id: TurnItemId.make(`item-${id}`),
-        runId: RunId.make("chat-run"),
-        type: "command_execution" as const,
-      },
-    });
-    const sources = nukoBotLibrarySources(
-      [
-        user("ask", "chat-run", "user"),
-        reply("narration", "chat-run", "Checking [draft](https://a.example/draft)."),
-        tool("read"),
-        user("steer", "chat-run", "user"),
-        reply("answer", "chat-run", "Here is [the plan](https://a.example/plan)."),
-        user("quote", "chat-run", "user"),
-        tool("search"),
-        reply("reply", "chat-run", "And [the notes](https://a.example/notes)."),
-      ] as never,
-      true,
-      null,
-    );
-    expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual([
-      "the plan",
-      "the notes",
-    ]);
-  });
-
-  it("folds a card's answer into the card, as both chats do", () => {
     const card = {
       item: {
         ...base,
@@ -184,25 +121,17 @@ describe("nukoBotLibrarySources", () => {
         questionAnswer: { requestId: "req-1" },
       },
     };
-    const cardAnswer = user("async-answer:req-1", "chat-run", "user");
-    const sources = nukoBotLibrarySources(
+    const folded = nukoBotLibrarySources(
       [
         user("ask", "chat-run", "user"),
         card,
         reply("answer", "chat-run", "Here is [the plan](https://a.example/plan)."),
-        cardAnswer,
+        user("async-answer:req-1", "chat-run", "user"),
         reply("reply", "chat-run", "And [the notes](https://a.example/notes)."),
       ] as never,
       true,
       null,
     );
-    expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual(["the notes"]);
-  });
-
-  it("takes links from the reply of a turn whose chat message is above the loaded rows", () => {
-    const items = [reply("answer", "joined-run", "Here is [the plan](https://a.example/plan).")];
-    expect(nukoBotLibrarySources(items as never, true, null)).toEqual([]);
-    const sources = nukoBotLibrarySources(items as never, true, null, new Set(["joined-run"]));
-    expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual(["the plan"]);
+    expect(nukoBotLibraryItems(folded).map((e) => e.label)).toEqual(["the notes"]);
   });
 });

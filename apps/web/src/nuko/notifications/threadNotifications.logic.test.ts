@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  nukoBotMessageWords,
-  type NotifyThread,
-  nukoPresentsWith,
-} from "./threadNotifications.logic";
+import { type NotifyThread, nukoPresentsWith } from "./threadNotifications.logic";
 
 const noon = Date.parse("2026-11-28T17:00:00.000Z");
 const bot = (extra: Partial<NotifyThread> = {}): NotifyThread => ({
@@ -39,30 +35,5 @@ describe("nukoPresentsWith", () => {
     const standIn = bot({ botConfig: { standbyOf: { botThreadId: "home-bot" } } });
     expect(nukoPresentsWith(standIn, () => undefined, "completion", "ready", noon)).toBe(false);
     expect(presents(worker, standIn, "approval")).toBe(true);
-  });
-});
-
-describe("nukoBotMessageWords", () => {
-  const nico = {
-    id: "bot",
-    title: "Nico",
-    lineage: { parentThreadId: null },
-    botConfig: { messagePreview: "The update cleared itself at 4:35 PM ET." },
-  };
-
-  it("names the Bot and shows the start of its message", () => {
-    expect(nukoBotMessageWords(nico, "completion")).toEqual({
-      title: "Nico",
-      body: "The update cleared itself at 4:35 PM ET.",
-    });
-    expect(nukoBotMessageWords({ ...nico, botConfig: {} }, "completion")).toEqual({
-      title: "Nico",
-      body: null,
-    });
-  });
-
-  it("leaves worker threads and a Bot's questions to the usual wording", () => {
-    expect(nukoBotMessageWords({ ...nico, botConfig: null }, "completion")).toBeNull();
-    expect(nukoBotMessageWords(nico, "input")).toBeNull();
   });
 });

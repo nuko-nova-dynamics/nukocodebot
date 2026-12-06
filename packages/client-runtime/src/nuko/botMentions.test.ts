@@ -65,6 +65,17 @@ describe("nukoBotMentionSends", () => {
         },
       },
     ]);
+
+    // Omits the Bot whose own chat the message was written in.
+    expect(
+      nukoBotMentionSends({
+        records: [record(hermes, nico, "Nico"), record(mac, jwc, "JWC")],
+        shellOf,
+        from: { environmentId: hermes, threadId: nico, title: "Nico" },
+        messageId: "message-2",
+        text: "Ask JWC too",
+      }).map((send) => send.threadId),
+    ).toEqual([jwc]);
   });
 
   it("in a Bot's chat, sends only to a Bot the message opens with", () => {
@@ -89,17 +100,5 @@ describe("nukoBotMentionSends", () => {
       label: "Earlier answer",
     });
     expect(send(`${reply} ${chip} and you?`)).toEqual([jwc]);
-  });
-
-  it("leaves out the Bot whose own chat the message was written in", () => {
-    expect(
-      nukoBotMentionSends({
-        records: [record(hermes, nico, "Nico"), record(mac, jwc, "JWC")],
-        shellOf,
-        from: { environmentId: hermes, threadId: nico, title: "Nico" },
-        messageId: "message-2",
-        text: "Ask JWC too",
-      }).map((send) => send.threadId),
-    ).toEqual([jwc]);
   });
 });

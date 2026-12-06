@@ -104,21 +104,8 @@ const answerSecretMissing = () =>
       }),
   );
 
-const openThread = async (thread: FakeThread) => {
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  return render(<AppRoot router={router} />, { router: false });
-};
-
 const pickClaude = async () => {
   await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
-  // The picker lists only the active provider's models until you search.
   await userEvent.type(page.getByPlaceholder("Search models..."), "Claude Opus");
   await page.getByRole("option", { name: /Claude Opus 4\.6/ }).click();
   await userEvent.keyboard("{Escape}");
@@ -126,33 +113,37 @@ const pickClaude = async () => {
 
 const SWITCH_LINE = "0 work, LINEAR_TOKEN needs a secret on claudeAgent";
 
-it("a Bot's provider switch keeps Switch and Cancel while a question is open", async () => {
-  const thread = asBot(threadWithQuestion("bot-switch", "Which branch?"));
-  using _environment = installFakeEnvironment([thread], {
+it("keeps Switch/Cancel while a question is open and drops a held switch when editing a queued message", async () => {
+  const questionThread = asBot(threadWithQuestion("bot-switch", "Which branch?"));
+  const history = threadWithHistory("bot-switch-queued", 2);
+  const queued = { ...history.runs[1]!, status: "queued" as const, completedAt: null };
+  const queuedThread = asBot({ ...history, runs: [history.runs[0]!, queued] });
+
+  using _environment = installFakeEnvironment([questionThread, queuedThread], {
     acceptCommands: true,
     providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
   });
   using _inspect = answerSecretMissing();
-  await using _app = await openThread(thread);
-  await expect.element(page.getByText("Which branch?")).toBeVisible();
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${questionThread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
 
+  await expect.element(page.getByText("Which branch?")).toBeVisible();
   await pickClaude();
   await expect.element(page.getByText(SWITCH_LINE)).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Switch", exact: true })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
-});
 
-it("a model pick for a queued message drops the Bot's held switch, so Switch can't change the main draft", async () => {
-  const history = threadWithHistory("bot-switch-queued", 2);
-  const queued = { ...history.runs[1]!, status: "queued" as const, completedAt: null };
-  const thread = asBot({ ...history, runs: [history.runs[0]!, queued] });
-  using _environment = installFakeEnvironment([thread], {
-    acceptCommands: true,
-    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+  await router.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: ENVIRONMENT_ID, threadId: queuedThread.id },
   });
-  using _inspect = answerSecretMissing();
-  await using _app = await openThread(thread);
-
   await pickClaude();
   await expect.element(page.getByText(SWITCH_LINE)).toBeVisible();
 

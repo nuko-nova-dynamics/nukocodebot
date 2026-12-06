@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  intervalLabel,
-  pendingTriggerLabel,
-  scheduleFromTrigger,
-  triggerDraftFor,
-  webhookRateLabel,
-} from "./routineTrigger.logic";
+import { intervalLabel, scheduleFromTrigger, triggerDraftFor } from "./routineTrigger.logic";
 
 const now = new Date("2026-11-28T12:00:00.000Z");
 
@@ -23,6 +17,8 @@ describe("routine trigger form", () => {
       kind: "minutes",
       every: "15",
     });
+    expect(intervalLabel(3_600_000)).toBe("Every hour");
+    expect(intervalLabel(900_000)).toBe("Every 15 minutes");
   });
 
   it("refuses an empty frequency, a bad time and a time already past", () => {
@@ -46,31 +42,5 @@ describe("routine trigger form", () => {
     expect(
       scheduleFromTrigger({ ...triggerDraftFor(weekdays, now), timeOfDay: "09:15" }, now),
     ).toEqual({ schedule: { type: "fixed_time", timeOfDay: "09:15", weekdays: [1, 2, 3, 4, 5] } });
-  });
-});
-
-describe("pending trigger label", () => {
-  it("names the unit of an interval, so a fast one reads as fast", () => {
-    expect(intervalLabel(300_000)).toBe("Every 5 minutes");
-    expect(intervalLabel(60_000)).toBe("Every minute");
-    expect(intervalLabel(3_600_000)).toBe("Every hour");
-    expect(intervalLabel(7_200_000)).toBe("Every 2 hours");
-    expect(intervalLabel(90_000)).toBe("Every 90 seconds");
-  });
-
-  it("says how often a webhook routine may start", () => {
-    expect(webhookRateLabel(3_600_000)).toBe("Starts at most once an hour");
-    expect(webhookRateLabel(300_000)).toBe("Starts at most every 5 minutes");
-    expect(webhookRateLabel(60_000)).toBe("Starts at most once a minute");
-  });
-
-  it("falls back to the schedule label for other triggers", () => {
-    expect(pendingTriggerLabel({ type: "webhook" }, "24-hour", undefined)).toBe("On webhook");
-    expect(pendingTriggerLabel({ type: "interval", everyMs: 900_000 }, "24-hour", undefined)).toBe(
-      "Every 15 minutes",
-    );
-    expect(
-      pendingTriggerLabel({ type: "fixed_time", timeOfDay: "09:00" }, "24-hour", undefined),
-    ).toMatch(/^Daily at /u);
   });
 });

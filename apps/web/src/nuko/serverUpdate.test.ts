@@ -18,11 +18,10 @@ import { serverEnvironment } from "../state/server";
 
 const installed = "a".repeat(40);
 const tip = "b".repeat(40);
-
 const moved = "c".repeat(40);
 
-function nukoConfig(installedCommit: string, latestCommit?: string): ServerConfig {
-  return {
+const nukoConfig = (installedCommit: string, latestCommit?: string): ServerConfig =>
+  ({
     environment: {
       serverVersion: "0.1.13",
       capabilities: {
@@ -30,80 +29,60 @@ function nukoConfig(installedCommit: string, latestCommit?: string): ServerConfi
         nukoUpdate: { installedCommit, ...(latestCommit === undefined ? {} : { latestCommit }) },
       },
     },
-  } as unknown as ServerConfig;
-}
+  }) as unknown as ServerConfig;
 
-function nukoServer(
+const nukoServer = (
   id: string,
   latestCommit: string | undefined,
   overrides: Partial<UpdateEverythingMachine> = {},
-): UpdateEverythingMachine {
-  return {
-    environmentId: EnvironmentId.make(id),
-    label: id,
-    serverConfig: {
-      environment: {
-        environmentId: EnvironmentId.make(id),
-        label: id,
-        platform: { os: "linux", arch: "x64" },
-        serverVersion: "0.1.13",
-        capabilities: {
-          repositoryIdentity: true,
-          serverSelfUpdate: "boot-service",
-          nukoUpdate: {
-            installedCommit: installed,
-            ...(latestCommit === undefined ? {} : { latestCommit }),
-          },
-        },
+): UpdateEverythingMachine => ({
+  environmentId: EnvironmentId.make(id),
+  label: id,
+  serverConfig: {
+    environment: {
+      environmentId: EnvironmentId.make(id),
+      label: id,
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "0.1.13",
+      capabilities: {
+        repositoryIdentity: true,
+        serverSelfUpdate: "boot-service",
+        nukoUpdate: { installedCommit: installed, ...(latestCommit ? { latestCommit } : {}) },
       },
-      settings: { continueThreadsAfterServerUpdate: false },
     },
-    connected: true,
-    hostedByThisApp: false,
-    canMaintain: true,
-    updateState: { status: "idle" },
-    ...overrides,
-  };
-}
+    settings: { continueThreadsAfterServerUpdate: false },
+  },
+  connected: true,
+  hostedByThisApp: false,
+  canMaintain: true,
+  updateState: { status: "idle" },
+  ...overrides,
+});
 
-describe("update everything on Nuko servers", () => {
-  it("leaves out a Nuko server on main's tip although its package version is older", () => {
-    expect(collectServerUpdateTargets([nukoServer("current", installed)], "0.1.21")).toEqual({
-      targets: [],
-      skipped: [],
-    });
+describe("Nuko server updates", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
-  it("sends a behind Nuko server its own latest commit, not the app's version", () => {
-    const { targets } = collectServerUpdateTargets([nukoServer("behind", tip)], "0.1.21");
-    expect(targets.map((target) => target.targetVersion)).toEqual([tip]);
-  });
-
-  it("lists a disconnected server as skipped and a current one nowhere", () => {
-    const { targets, skipped } = collectServerUpdateTargets(
+  it("collects behind Nuko servers by commit across channels, skips offline/unchecked, omits current", () => {
+    const res = collectServerUpdateTargets(
       [
         nukoServer("current", installed),
         nukoServer("behind", tip),
         nukoServer("offline", tip, { connected: false }),
         nukoServer("unchecked", undefined),
       ],
-      "0.1.21",
+      "0.1.22-nightly.1",
     );
-    expect(targets.map((target) => target.environmentId)).toEqual(["behind"]);
-    expect(skipped).toEqual([
+    expect(res.targets.map((t) => [t.environmentId, t.targetVersion])).toEqual([["behind", tip]]);
+    expect(res.skipped).toEqual([
       { environmentId: "offline", label: "offline", reason: "not connected" },
       { environmentId: "unchecked", label: "unchecked", reason: "has not checked for updates yet" },
     ]);
   });
 
-  it("updates a behind Nuko server whose package channel differs from the app's", () => {
-    const { targets } = collectServerUpdateTargets([nukoServer("behind", tip)], "0.1.22-nightly.1");
-    expect(targets.map((target) => target.targetVersion)).toEqual([tip]);
-  });
-});
-
-describe("retrying a failed Nuko update", () => {
-  it("settles a current server, retargets a behind one and leaves one with no known tip failed", () => {
+  it("retries failed Nuko updates: settles current, retargets behind, keeps unchecked failed", () => {
     const configs = new Map([
       [EnvironmentId.make("current"), nukoConfig(tip, tip)],
       [EnvironmentId.make("behind"), nukoConfig(installed, moved)],
@@ -111,7 +90,7 @@ describe("retrying a failed Nuko update", () => {
     ]);
     using _config = vi
       .spyOn(serverEnvironment, "configValueAtom")
-      .mockImplementation((environmentId) => Atom.make(configs.get(environmentId!) ?? null));
+      .mockImplementation((id) => Atom.make(configs.get(id!) ?? null));
     setUpdateEverythingRun(() => ({
       localVersion: null,
       phase: "servers",
@@ -133,40 +112,24 @@ describe("retrying a failed Nuko update", () => {
         providerFailure: null,
       })),
     }));
-    const update = vi.fn(
-      (_target: ServerUpdateTarget) => new Promise<ServerUpdateOutcome>(() => {}),
-    );
-
+    const update = vi.fn((_t: ServerUpdateTarget) => new Promise<ServerUpdateOutcome>(() => {}));
     retryFailedUpdateRunServers(update);
 
     let run: UpdateEverythingRun | null = null;
-    setUpdateEverythingRun((current) => {
-      run = current;
-      return null;
-    });
+    setUpdateEverythingRun((current) => ((run = current), null));
+    expect(update.mock.calls.map(([t]) => [t.environmentId, t.targetVersion])).toEqual([
+      ["behind", moved],
+    ]);
     expect(
-      update.mock.calls.map(([target]) => [target.environmentId, target.targetVersion]),
-    ).toEqual([["behind", moved]]);
-    expect(
-      (run as UpdateEverythingRun | null)?.machines.map(({ environmentId, result }) => [
-        environmentId,
-        result,
-      ]),
+      (run as UpdateEverythingRun | null)?.machines.map((m) => [m.environmentId, m.result]),
     ).toEqual([
       ["current", "done"],
       ["behind", null],
       ["unchecked", "failed"],
     ]);
   });
-});
 
-describe("following a Nuko server after the app relaunched", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  });
-
-  it("settles only once the server runs the commit it was sent", () => {
+  it("settles handed-off relaunch notice only once the server runs the target commit", () => {
     const environmentId = EnvironmentId.make("handed-off");
     const config = Atom.make<ServerConfig | null>(nukoConfig(installed, tip));
     using _config = vi.spyOn(serverEnvironment, "configValueAtom").mockReturnValue(config);
@@ -187,8 +150,8 @@ describe("following a Nuko server after the app relaunched", () => {
     ]);
     vi.stubGlobal("window", {
       localStorage: {
-        getItem: (key: string) => store.get(key) ?? null,
-        removeItem: (key: string) => store.delete(key),
+        getItem: (k: string) => store.get(k) ?? null,
+        removeItem: (k: string) => store.delete(k),
       },
     });
     const stop = startDesktopUpdateLaunchNotice();

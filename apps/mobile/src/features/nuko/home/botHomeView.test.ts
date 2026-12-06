@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../../test-fixtures";
 import { buildHomeBots } from "../../bots/homeBots";
-import { nukoAvatarPlateColor, nukoBotRowView } from "./botHomeView";
+import { nukoBotRowView } from "./botHomeView";
 
 const local = EnvironmentId.make("local");
 const bot = (id: string, botConfig: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -19,27 +19,7 @@ const rows = (threads: ReturnType<typeof bot>[]) =>
   buildHomeBots({ threads, environmentId: null, searching: false }).rows;
 
 describe("nukoBotRowView", () => {
-  it("marks a message the user has not opened, as the web sidebar does", () => {
-    const [seen, unseen] = rows([
-      bot(
-        "seen",
-        { messagedAt: "2026-11-29T08:00:00.000Z", messagePreview: "All good." },
-        { lastVisitedAt: "2026-11-29T09:00:00.000Z" },
-      ),
-      bot(
-        "unseen",
-        { messagedAt: "2026-11-29T08:00:00.000Z", messagePreview: "Build failed." },
-        { lastVisitedAt: "2026-11-29T07:00:00.000Z" },
-      ),
-    ]);
-    expect(nukoBotRowView(seen!)).toMatchObject({ unread: false, preview: "All good." });
-    expect(nukoBotRowView(unseen!)).toMatchObject({
-      unread: true,
-      at: "2026-11-29T08:00:00.000Z",
-    });
-  });
-
-  it("puts a Bot waiting on the user before its last message, which stays, and drops unread", () => {
+  it("prioritizes needs-you over unread while keeping the message preview", () => {
     const [waiting] = rows([
       bot(
         "waiting",
@@ -53,10 +33,8 @@ describe("nukoBotRowView", () => {
       unread: false,
     });
   });
-});
 
-describe("nukoBotRowView for a working Bot", () => {
-  it("says what it is doing and when its turn started, even before it ever wrote", () => {
+  it("shows a working Bot's active task and run start time, omitting stale preview when idle", () => {
     const [idle] = rows([
       bot(
         "captain",
@@ -80,13 +58,5 @@ describe("nukoBotRowView for a working Bot", () => {
       at: "2026-11-29T08:00:00.000Z",
     });
     expect(nukoBotRowView(working).preview).toBeNull();
-  });
-});
-
-describe("nukoAvatarPlateColor", () => {
-  it("gives a Bot that matches the background the opposite tone, and others their own wash", () => {
-    expect(nukoAvatarPlateColor("#f4f4f4", "light")).toBe("#2b2b2e");
-    expect(nukoAvatarPlateColor("#f4f4f4", "dark")).toBe("#f4f4f433");
-    expect(nukoAvatarPlateColor("#8b5cf6", "light")).toBe("#8b5cf624");
   });
 });
