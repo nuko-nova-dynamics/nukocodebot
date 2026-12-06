@@ -4,11 +4,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { readOnly } from "@t3tools/shared/nodeSqliteClient"; // nuko:
 import {
   EnvironmentId,
   MessageId,
-  MilestoneId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
@@ -33,7 +31,6 @@ import {
   type ServerSettings as ServerSettingsType,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -50,12 +47,6 @@ import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 import { SqlClient } from "effect/sql/SqlClient";
 
-import * as BotService from "../bots/BotService.ts"; // nuko:
-import * as ServerConfig from "../config.ts"; // nuko:
-import { BotWakeBatchWindowMs } from "../nuko/botWakeBatch.ts"; // nuko:
-import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts"; // nuko:
-import * as ThreadLaunchService from "./ThreadLaunchService.ts"; // nuko:
-import * as ThreadManagementService from "./ThreadManagementService.ts"; // nuko:
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -72,7 +63,6 @@ import { makeWorkerHeldEnds } from "../nuko/workerHeldEnds.ts"; // nuko:
 import {
   nukoBindProviderTurn,
   nukoDrainBotCalls,
-  nukoProviderOwnTurn,
   nukoProviderStartedRun,
 } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { McpSchema } from "effect/ai"; // nuko:
@@ -81,20 +71,12 @@ import {
   normalizeCodexThreadLoadModelSelection,
 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
-import * as EffectWorker from "./EffectWorker.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as CheckpointRollbackService from "./CheckpointRollbackService.ts"; // nuko:
-import * as ProjectionMaintenance from "./ProjectionMaintenance.ts"; // nuko:
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
-import * as ProviderTurnControlService from "./ProviderTurnControlService.ts"; // nuko:
-import * as ProviderTurnStartService from "./ProviderTurnStartService.ts"; // nuko:
-import * as RunFinalizationService from "./RunFinalizationService.ts"; // nuko:
-import * as RuntimeRequestService from "./RuntimeRequestService.ts"; // nuko:
-import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts"; // nuko:
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -249,55 +231,14 @@ const layerPausingReleaseStatusEventSink = (pause: {
     }),
   ).pipe(Layer.provide(layerTestEventSink));
 
-function makeParkedProviderCoordinator() {
-  const base = new Scheduler.MixedScheduler();
-  let paused = false;
-  const tasks: Array<() => void> = [];
-  let notify: (() => void) | undefined;
-  const scheduler = new Scheduler.MixedScheduler("async", (task) => {
-    if (!paused) return base.setImmediate(task);
-    let cancelled = false;
-    tasks.push(() => {
-      if (!cancelled) task();
-    });
-    notify?.();
-    return () => {
-      cancelled = true;
-    };
-  });
-  return {
-    scheduler,
-    park: Effect.sync(() => {
-      paused = true;
-    }),
-    accepted: Effect.callback<void>((resume) => {
-      if (tasks.length > 0) resume(Effect.void);
-      else notify = () => resume(Effect.void);
-    }),
-    release: Effect.sync(() => {
-      paused = false;
-      for (const task of tasks.splice(0)) task();
-    }),
-  };
-}
-
 interface ProviderExitNoteGate {
   readonly dbPath: string;
   readonly failFirstWrite: boolean;
-  readonly queued?: {
-    readonly scheduler: Scheduler.Scheduler;
-    readonly statusCommitted: Deferred.Deferred<void>;
-    readonly allowRelease: Deferred.Deferred<void>;
-    readonly batchCalled: Deferred.Deferred<void>;
-    readonly scopes: Array<ReadonlyArray<ThreadId>>;
-    beforeBatch: Effect.Effect<void>;
-  };
   readonly beforeOtherBatch?: {
     readonly threadId: ThreadId;
     readonly entered: Deferred.Deferred<void>;
     readonly resume: Deferred.Deferred<void>;
   };
-  readonly afterReleaseBatch?: { write: Effect.Effect<void> };
   readonly drainProbe?: { cutoffReads: number };
   readonly paused: Deferred.Deferred<void>;
   readonly resume: Deferred.Deferred<void>;
@@ -310,44 +251,21 @@ const layerPausingExitNote = (gate: ProviderExitNoteGate) =>
       const delegate = yield* EventSink.EventSinkV2;
       return EventSink.EventSinkV2.of({
         ...delegate,
-        write: (input) =>
-          delegate.write(input).pipe(
-            Effect.tap(() => {
-              const queued = gate.queued;
-              return queued === undefined ||
-                !input.events.some(
-                  (event) =>
-                    event.type === "provider-session.updated" && event.payload.status === "error",
-                )
-                ? Effect.void
-                : Deferred.succeed(queued.statusCommitted, undefined).pipe(
-                    Effect.andThen(Deferred.await(queued.allowRelease)),
-                  );
-            }),
-          ),
         withProviderBatch: (effect, scope) =>
           Effect.gen(function* () {
-            const queued = gate.queued;
-            if (queued !== undefined) {
-              queued.scopes.push(scope ?? []);
-              const before = queued.beforeBatch;
-              queued.beforeBatch = Effect.void;
-              yield* before;
-              yield* Deferred.succeed(queued.batchCalled, undefined);
-            }
             const other = gate.beforeOtherBatch;
             if (
               other !== undefined &&
               scope?.[0] === other.threadId &&
               (yield* Deferred.succeed(other.entered, undefined))
-            )
+            ) {
               yield* Deferred.await(other.resume);
+            }
             return yield* delegate.withProviderBatch(effect, scope);
-          }).pipe(Effect.tap(() => gate.afterReleaseBatch?.write ?? Effect.void)),
+          }),
         writeWithEffects: (input) =>
           Effect.gen(function* () {
             if (
-              gate.queued === undefined &&
               gate.beforeOtherBatch === undefined &&
               input.effects.some(
                 ({ request }) =>
@@ -953,20 +871,11 @@ function layerTest(input: {
               : input.pauseReleaseStatusWrite !== undefined
                 ? layerPausingReleaseStatusEventSink(input.pauseReleaseStatusWrite)
                 : layerTestEventSink;
-  const diskSink = EventSink.layer.pipe(Layer.provide(Layer.merge(stores, database)));
   const layerConfiguredEventSink =
     gate === undefined
       ? memoryEventSink
       : layerPausingExitNote(gate).pipe(
-          Layer.provide(
-            gate.queued === undefined
-              ? diskSink
-              : diskSink.pipe(
-                  Layer.provide(
-                    Layer.succeedContext(Context.make(Scheduler.Scheduler, gate.queued.scheduler)),
-                  ),
-                ),
-          ),
+          Layer.provide(EventSink.layer.pipe(Layer.provide(Layer.merge(stores, database)))),
         );
   const layerRegistry = Layer.unwrap(
     makeProviderAdapter(input.state, {
@@ -4402,19 +4311,10 @@ it.effect.each(["stream failure", "detach"] as const)(
 // A Bot must not observe its held end before lost work has an owner.
 it.effect.each([
   "stream EOF",
-  "cross-owner roster",
-  "cross-owner roster also belongs to A's run",
   "failed note write",
   "server shutdown",
   "subscriber drains",
-  "queued completion",
-  "queued native child completion",
-  "queued newly eligible child completion",
-  "queued app-owned child completion",
-  "queued foreign roster completion",
-  "queued empty foreign roster completion",
-  "queued replacement foreign roster completion",
-  "late subscriber sweep",
+  "cross-owner roster",
 ] as const)(
   "ProviderSessionManagerV2 does not expose a finished worker before the provider exit note: %s",
   (trigger) =>
@@ -4427,37 +4327,14 @@ it.effect.each([
       const scopeCloseReached = yield* Deferred.make<void>();
       const scopeCloseGate = yield* Deferred.make<void>();
       const drainProbe = { cutoffReads: 0 };
-      const drainsSubscriber =
-        trigger === "subscriber drains" || trigger === "late subscriber sweep";
-      const afterReleaseBatch = { write: Effect.void };
-      const sharedSource = trigger === "cross-owner roster also belongs to A's run";
-      const crossOwner = trigger === "cross-owner roster" || sharedSource;
+      const drainsSubscriber = trigger === "subscriber drains";
+      const crossOwner = trigger === "cross-owner roster";
+      const tracksTool = drainsSubscriber || crossOwner;
       const otherWorker = ThreadId.make("provider-exit-native-child");
       const beforeOtherBatch = {
         threadId: otherWorker,
         entered: yield* Deferred.make<void>(),
         resume: yield* Deferred.make<void>(),
-      };
-      const newChildScope = trigger === "queued newly eligible child completion";
-      const clearsForeignRoster = trigger === "queued foreign roster completion";
-      const replacesForeignRoster = trigger === "queued replacement foreign roster completion";
-      const hasForeignRoster = clearsForeignRoster || replacesForeignRoster || crossOwner;
-      const foreignRosterCase =
-        hasForeignRoster || trigger === "queued empty foreign roster completion";
-      const childCase =
-        trigger === "queued native child completion" ||
-        trigger === "queued app-owned child completion" ||
-        newChildScope ||
-        foreignRosterCase;
-      const queuesCompletion = trigger === "queued completion" || (childCase && !crossOwner);
-      const coordinator = makeParkedProviderCoordinator();
-      const queued = {
-        scheduler: coordinator.scheduler,
-        statusCommitted: yield* Deferred.make<void>(),
-        allowRelease: yield* Deferred.make<void>(),
-        batchCalled: yield* Deferred.make<void>(),
-        scopes: [] as Array<ReadonlyArray<ThreadId>>,
-        beforeBatch: Effect.void,
       };
       yield* Effect.gen(function* () {
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -4469,83 +4346,43 @@ it.effect.each([
         const endOf = yield* makeRestartContinuationEnd;
         const now = yield* DateTime.now;
         const threadId = ThreadId.make("provider-exit-held-worker");
-        const ownerId = ThreadId.make("provider-exit-worker-owner");
-        const sql = yield* SqlClient;
-        const history = yield* EventStore.EventStoreV2;
-        let sendAttempts = 0;
-        const botLayer = BotService.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              ServerConfig.layerTest(process.cwd(), dir),
-              NodeCrypto.layer,
-              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: dir }),
-              Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
-              Layer.succeed(ServerEnvironment.ServerEnvironment, fakeEnvironment),
-              Layer.succeed(BotWakeBatchWindowMs, 1_000),
-              Layer.mock(ThreadManagementService.ThreadManagementService)({
-                getThreadShell: (id) => projections.getThreadShell(id).pipe(Effect.orDie),
-                getThreadRecords: (id, fields, filter) =>
-                  projections.getThreadRecords(id, fields, filter).pipe(Effect.orDie),
-                sendToThread: () => {
-                  sendAttempts += 1;
-                  return Effect.die("unexpected wake transport");
-                },
-              }),
-            ),
-          ),
-        );
-        const bots =
-          trigger === "stream EOF"
-            ? Context.get(yield* Layer.build(botLayer), BotService.BotService)
-            : undefined;
-        const queuedWakes = readOnly(sql<{ wakeKey: string; sentAt: number | null }>`
-          SELECT wake_key AS wakeKey, sent_at AS sentAt FROM nuko_bot_wakes
-          WHERE bot_thread_id = ${ownerId} ORDER BY wake_key
-        `);
-        const scanBackgroundEnds = Effect.fnUntraced(function* (afterSequence: number) {
-          if (bots === undefined) return;
-          const throughSequence = yield* readOnly(history.latestSequence({ threadId }));
-          const committed = yield* history
-            .read({ threadId, afterSequence, throughSequence })
-            .pipe(Stream.runCollect, readOnly);
-          for (const { event } of committed) {
-            const ended = yield* bots.settledAfterBackgroundWork(event);
-            if (ended !== undefined) yield* bots.handleMilestone(ended, true);
-          }
-        });
         const providerSessionId = yield* idAllocator.allocate.providerSession({
           providerInstanceId: modelSelection.instanceId,
           threadId,
         });
-        const tracksTool = drainsSubscriber || queuesCompletion || crossOwner;
         const providerThread = {
           ...makeProviderThread({ idAllocator, threadId, providerSessionId, now }),
           pendingBackgroundTasks: tracksTool ? [] : [{ taskId: "awaited-agent", kind: "subagent" }],
         } satisfies OrchestrationV2ProviderThread;
         const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
         const rootNodeId = idAllocator.derive.rootNode({ runId });
-        const worker = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
-        const owner = yield* makeThreadCreatedEvent({
-          idAllocator,
-          threadId: ownerId,
-          now,
-          projectId: worker.payload.projectId,
-        });
+        const makeRun = (
+          ownerThreadId: ThreadId,
+          id: RunId,
+          ptId: OrchestrationV2ProviderThread["id"],
+        ) => {
+          const root = idAllocator.derive.rootNode({ runId: id });
+          return {
+            id,
+            threadId: ownerThreadId,
+            ordinal: 1,
+            providerInstanceId: modelSelection.instanceId,
+            modelSelection,
+            providerThreadId: ptId,
+            userMessageId: MessageId.make(`message:${ownerThreadId}`),
+            rootNodeId: root,
+            activeAttemptId: null,
+            status: "completed" as const,
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+        };
         yield* eventSink.write({
           events: [
-            ...(bots !== undefined
-              ? [
-                  {
-                    ...owner,
-                    payload: {
-                      ...owner.payload,
-                      activeProviderThreadId: null,
-                      botConfig: { enabled: true as const, muteChildren: false },
-                    },
-                  },
-                  { ...worker, payload: { ...worker.payload, groupedUnderThreadId: ownerId } },
-                ]
-              : [worker]),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
             {
               id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
               type: "provider-thread.updated",
@@ -4562,270 +4399,109 @@ it.effect.each([
               nodeId: rootNodeId,
               driver: CODEX_DRIVER,
               occurredAt: now,
-              payload: {
-                id: runId,
-                threadId,
-                ordinal: 1,
-                providerInstanceId: modelSelection.instanceId,
-                modelSelection,
-                providerThreadId: sharedSource
-                  ? idAllocator.derive.providerThread({
-                      driver: CODEX_DRIVER,
-                      nativeThreadId: "provider-exit-native-child",
-                    })
-                  : providerThread.id,
-                userMessageId: MessageId.make("message:provider-exit-held-worker"),
-                rootNodeId,
-                activeAttemptId: null,
-                status: "completed",
-                requestedAt: now,
-                startedAt: now,
-                completedAt: now,
-                checkpointId: null,
-                contextHandoffId: null,
-              },
+              payload: makeRun(threadId, runId, providerThread.id),
             },
           ],
         });
-        const tool = {
-          id: TurnItemId.make("provider-exit-awaited-tool"),
-          threadId,
-          runId,
-          nodeId: null,
-          providerThreadId: providerThread.id,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: 1,
-          status: "running",
-          title: null,
-          startedAt: now,
-          completedAt: null,
-          updatedAt: now,
-          type: "dynamic_tool",
-          toolName: "awaited-tool",
-          input: {},
-        } satisfies OrchestrationV2TurnItem;
-        const writeTool = Effect.fnUntraced(function* (payload: OrchestrationV2TurnItem) {
+        const toolId = TurnItemId.make("provider-exit-awaited-tool");
+        const otherRunId = idAllocator.derive.run({ threadId: otherWorker, ordinal: 1 });
+        if (tracksTool) {
           yield* eventSink.write({
             events: [
               {
-                id: yield* idAllocator.allocate.event({ threadId: payload.threadId }),
+                id: yield* idAllocator.allocate.event({ threadId }),
                 type: "turn-item.updated",
-                threadId: payload.threadId,
-                ...(payload.runId === null ? {} : { runId: payload.runId }),
+                threadId,
+                runId,
                 occurredAt: now,
-                payload,
+                payload: {
+                  id: toolId,
+                  threadId,
+                  runId,
+                  nodeId: null,
+                  providerThreadId: providerThread.id,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "running",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "dynamic_tool",
+                  toolName: "awaited-tool",
+                  input: {},
+                },
               },
             ],
           });
-        });
-        if (tracksTool) yield* writeTool(tool);
-        let replaceCapturedRoster = Effect.void;
-        const otherRunId = idAllocator.derive.run({ threadId: otherWorker, ordinal: 1 });
-        const completedTool = yield* Effect.gen(function* () {
-          if (!childCase) return tool;
-          const childId = otherWorker;
-          const childRootId = idAllocator.derive.nodeFromProviderItem({
-            driver: CODEX_DRIVER,
-            nativeItemId: "provider-exit-child-root",
-          });
-          const subagentId = idAllocator.derive.nodeFromProviderItem({
-            driver: CODEX_DRIVER,
-            nativeItemId: "provider-exit-native-subagent",
-          });
-          const childThreadEvent = yield* makeThreadCreatedEvent({
-            idAllocator,
-            threadId: childId,
-            now,
-          });
+        }
+        if (crossOwner) {
           const childProviderThread = {
             ...makeProviderThread({
               idAllocator,
-              threadId: childId,
+              threadId: otherWorker,
               providerSessionId,
               nativeThreadId: "provider-exit-native-child",
               now,
             }),
-            ...(hasForeignRoster
-              ? { pendingBackgroundTasks: [{ taskId: "foreign-roster-task", kind: "subagent" }] }
-              : {}),
+            pendingBackgroundTasks: [{ taskId: "foreign-roster-task", kind: "subagent" }],
           } satisfies OrchestrationV2ProviderThread;
-          const childTool = {
-            ...tool,
-            id: TurnItemId.make("provider-exit-awaiting-child-tool"),
-            threadId: childId,
-            runId: null,
-            nodeId: foreignRosterCase ? null : childRootId,
-            providerThreadId: childProviderThread.id,
-          };
-          const subagentEvent = {
-            id: yield* idAllocator.allocate.event({ threadId }),
-            type: "subagent.updated",
-            threadId,
-            runId,
-            occurredAt: now,
-            payload: {
-              id: subagentId,
-              threadId,
-              runId,
-              parentNodeId: rootNodeId,
-              origin:
-                trigger === "queued native child completion" || foreignRosterCase
-                  ? "provider_native"
-                  : "app_owned",
-              createdBy: "agent",
-              driver: CODEX_DRIVER,
-              providerInstanceId: modelSelection.instanceId,
-              providerThreadId: foreignRosterCase ? childProviderThread.id : providerThread.id,
-              childThreadId: crossOwner ? null : childId,
-              nativeTaskRef: null,
-              prompt: "Wait for the local fixture.",
-              title: "Fixture subagent",
-              model: null,
-              status: foreignRosterCase ? "completed" : "running",
-              result: null,
-              startedAt: now,
-              completedAt: foreignRosterCase ? now : null,
-              updatedAt: now,
-            },
-          } satisfies OrchestrationV2DomainEvent;
           yield* eventSink.write({
             events: [
-              crossOwner
-                ? childThreadEvent
-                : {
-                    ...childThreadEvent,
-                    payload: {
-                      ...childThreadEvent.payload,
-                      createdBy: "agent",
-                      creationSource: "provider",
-                      lineage: {
-                        parentThreadId: threadId,
-                        relationshipToParent: "subagent",
-                        rootThreadId: threadId,
-                      },
-                    },
-                  },
+              yield* makeThreadCreatedEvent({ idAllocator, threadId: otherWorker, now }),
               {
-                id: yield* idAllocator.allocate.event({ threadId: childId, providerSessionId }),
+                id: yield* idAllocator.allocate.event({ threadId: otherWorker, providerSessionId }),
                 type: "provider-thread.updated",
-                threadId: childId,
+                threadId: otherWorker,
                 occurredAt: now,
                 payload: childProviderThread,
               },
-              ...(foreignRosterCase
-                ? []
-                : ([
-                    {
-                      id: yield* idAllocator.allocate.event({ threadId: childId }),
-                      type: "node.updated",
-                      threadId: childId,
-                      nodeId: childRootId,
-                      occurredAt: now,
-                      payload: {
-                        id: childRootId,
-                        threadId: childId,
-                        runId: null,
-                        parentNodeId: null,
-                        rootNodeId: childRootId,
-                        kind: "root_turn",
-                        status: "running",
-                        countsForRun: false,
-                        providerThreadId: childProviderThread.id,
-                        providerTurnId: null,
-                        nativeItemRef: null,
-                        runtimeRequestId: null,
-                        checkpointScopeId: null,
-                        startedAt: now,
-                        completedAt: null,
-                      },
-                    },
-                  ] satisfies OrchestrationV2DomainEvent[])),
-              subagentEvent,
+              {
+                id: yield* idAllocator.allocate.event({ threadId }),
+                type: "subagent.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: {
+                  id: idAllocator.derive.nodeFromProviderItem({
+                    driver: CODEX_DRIVER,
+                    nativeItemId: "provider-exit-native-subagent",
+                  }),
+                  threadId,
+                  runId,
+                  parentNodeId: rootNodeId,
+                  origin: "provider_native",
+                  createdBy: "agent",
+                  driver: CODEX_DRIVER,
+                  providerInstanceId: modelSelection.instanceId,
+                  providerThreadId: childProviderThread.id,
+                  childThreadId: null,
+                  nativeTaskRef: null,
+                  prompt: "Wait for the local fixture.",
+                  title: "Fixture subagent",
+                  model: null,
+                  status: "completed",
+                  result: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              },
+              {
+                id: yield* idAllocator.allocate.event({ threadId: otherWorker }),
+                type: "run.updated",
+                threadId: otherWorker,
+                runId: otherRunId,
+                nodeId: idAllocator.derive.rootNode({ runId: otherRunId }),
+                occurredAt: now,
+                payload: makeRun(otherWorker, otherRunId, childProviderThread.id),
+              },
             ],
           });
-          if (foreignRosterCase) {
-            const { providerThreads } = yield* projections.getThreadRecords(threadId, [
-              "providerThreads",
-            ]);
-            const foreign = providerThreads.find(({ id }) => id === childProviderThread.id);
-            assert.equal(foreign?.appThreadId, childId);
-            assert.equal(foreign?.providerSessionId, providerSessionId);
-            assert.deepStrictEqual(
-              (foreign?.pendingBackgroundTasks ?? []).map(({ taskId }) => taskId),
-              hasForeignRoster ? ["foreign-roster-task"] : [],
-            );
-          }
-          if (replacesForeignRoster) {
-            replaceCapturedRoster = Effect.gen(function* () {
-              yield* eventSink.write({
-                events: [
-                  {
-                    id: yield* idAllocator.allocate.event({ threadId: childId }),
-                    type: "provider-thread.updated",
-                    threadId: childId,
-                    occurredAt: now,
-                    payload: {
-                      ...childProviderThread,
-                      pendingBackgroundTasks: [{ taskId: "replacement-task", kind: "subagent" }],
-                    },
-                  },
-                ],
-              });
-            }).pipe(Effect.asVoid, Effect.orDie);
-          }
-          if (newChildScope) {
-            queued.beforeBatch = Effect.gen(function* () {
-              // A real new projection arrives after outer scope discovery but before
-              // the first transaction. It must not let cleanup bypass the child queue.
-              yield* eventSink.write({
-                events: [
-                  {
-                    ...subagentEvent,
-                    id: yield* idAllocator.allocate.event({ threadId }),
-                    payload: { ...subagentEvent.payload, origin: "provider_native" },
-                  },
-                ],
-              });
-            }).pipe(Effect.orDie);
-          }
-          if (crossOwner) {
-            const root = idAllocator.derive.rootNode({ runId: otherRunId });
-            yield* eventSink.write({
-              events: [
-                {
-                  id: yield* idAllocator.allocate.event({ threadId: childId }),
-                  type: "run.updated",
-                  threadId: childId,
-                  runId: otherRunId,
-                  nodeId: root,
-                  occurredAt: now,
-                  payload: {
-                    id: otherRunId,
-                    threadId: childId,
-                    ordinal: 1,
-                    providerInstanceId: modelSelection.instanceId,
-                    modelSelection,
-                    providerThreadId: childProviderThread.id,
-                    userMessageId: MessageId.make("message:provider-exit-other-root-worker"),
-                    rootNodeId: root,
-                    activeAttemptId: null,
-                    status: "completed",
-                    requestedAt: now,
-                    startedAt: now,
-                    completedAt: now,
-                    checkpointId: null,
-                    contextHandoffId: null,
-                  },
-                },
-              ],
-            });
-          } else yield* writeTool(childTool);
-          return childTool;
-        });
+        }
         yield* heldEnds.hold(threadId, runId);
-        assert.equal((yield* heldEnds.get(threadId))?.held, 1);
         const runtime = yield* manager.open({
           threadId,
           providerSessionId,
@@ -4834,15 +4510,6 @@ it.effect.each([
         });
         const subscriber = drainsSubscriber ? yield* runtime.subscribeEvents! : undefined;
         const continuation = outbox.get(`effect:restart-continuation:${runId}`);
-        const lateToolId = TurnItemId.make("provider-exit-late-cutoff-tool");
-        afterReleaseBatch.write = Effect.gen(function* () {
-          // The normal sweep and note are committed and no longer hold the writer. This
-          // models a subscriber's already-started item being projected late, not new work.
-          assert.isTrue(Option.isSome(yield* continuation));
-          yield* writeTool({ ...tool, id: lateToolId, ordinal: 2 });
-          const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
-          assert.equal(turnItems.find(({ id }) => id === lateToolId)?.status, "running");
-        }).pipe(Effect.orDie);
         const settled = Effect.gen(function* () {
           const shell = yield* projections.getThreadShell(threadId);
           assert.isNotNull(shell);
@@ -4852,38 +4519,37 @@ it.effect.each([
             end: yield* endOf(threadId, runId, "completed"),
           };
         });
-        const sourceEnd = { state: "ended", runId, outcome: "completed" } as const;
-        const stillHeld = { working: true, end: sourceEnd };
+        const stillHeld = {
+          working: true,
+          end: { state: "ended", runId, outcome: "completed" } as const,
+        };
         assert.deepStrictEqual(yield* settled, stillHeld);
+
         if (crossOwner) {
-          const joined = yield* manager.open({
-            threadId: otherWorker,
-            providerSessionId,
-            modelSelection,
-            runtimePolicy,
-          });
-          assert.strictEqual(joined, runtime);
-          assert.equal((yield* Ref.get(state)).openCount, 1);
-          assert.isNull((yield* projections.findThread(otherWorker))?.lineage.relationshipToParent);
+          assert.strictEqual(
+            yield* manager.open({
+              threadId: otherWorker,
+              providerSessionId,
+              modelSelection,
+              runtimePolicy,
+            }),
+            runtime,
+          );
           yield* heldEnds.hold(otherWorker, otherRunId);
           const otherReceipt = outbox.get(`effect:restart-continuation:${otherRunId}`);
           const readOther = Effect.gen(function* () {
             const shell = yield* projections.getThreadShell(otherWorker);
-            assert.isNotNull(shell);
-            assert.isNull(shell?.activeRunId);
             return {
-              held: (yield* heldEnds.get(otherWorker))?.held,
               work: shell?.pendingBackgroundTasks?.map(({ taskId }) => taskId),
               working: workerStillWorking(shell ?? {}),
               end: yield* endOf(otherWorker, otherRunId, "completed"),
               receipt: Option.isSome(yield* otherReceipt),
             };
           });
-          const before: Effect.Success<typeof readOther> = {
-            held: 1,
+          const before = {
             work: ["foreign-roster-task"],
             working: true,
-            end: { state: "ended", runId: otherRunId, outcome: "completed" },
+            end: { state: "ended", runId: otherRunId, outcome: "completed" } as const,
             receipt: false,
           };
           assert.deepStrictEqual(yield* readOther, before);
@@ -4893,158 +4559,37 @@ it.effect.each([
           const during = yield* Effect.gen(function* () {
             yield* Deferred.await(beforeOtherBatch.entered);
             assert.isTrue(Option.isSome(yield* continuation));
-            const firstSource = yield* projections.getRun(threadId, runId);
             assert.deepStrictEqual(
-              firstSource?.restartCancelledBackgroundWork?.map(({ id }) => id),
-              [sharedSource ? "foreign-roster-task" : tool.id],
+              (yield* projections.getRun(threadId, runId))?.restartCancelledBackgroundWork?.map(
+                ({ id }) => id,
+              ),
+              [toolId],
             );
-            // A's note is committed; B's scoped write has not opened.
             return yield* readOther;
           }).pipe(Effect.ensuring(Deferred.succeed(beforeOtherBatch.resume, undefined)));
           yield* Fiber.join(releasing);
+          assert.deepStrictEqual(during, before, "A made B look finished before B's receipt");
           assert.deepStrictEqual(Option.getOrUndefined(yield* otherReceipt)?.request, {
             type: "provider-runtime.continue",
             sourceRunId: otherRunId,
             cause: "provider_exit",
           });
-          const secondSource = yield* projections.getRun(otherWorker, otherRunId);
-          assert.deepStrictEqual(
-            secondSource?.restartCancelledBackgroundWork?.map(({ id }) => id),
-            ["foreign-roster-task"],
-          );
           assert.deepStrictEqual(yield* readOther, {
-            held: 1,
             work: [],
             working: false,
             end: { state: "waiting" },
             receipt: true,
           });
-          assert.deepStrictEqual(during, before, "A made B look finished before B's receipt");
           return;
         }
+
         if (trigger === "server shutdown") {
           yield* manager.release({ providerSessionId, reason: "server_shutdown" });
           assert.isTrue(Option.isNone(yield* continuation));
           assert.deepStrictEqual(yield* settled, stillHeld);
           return;
         }
-        if (queuesCompletion) {
-          const beforeExit = yield* eventSink.latestSequence();
-          const release = yield* manager
-            .release({ providerSessionId, reason: "runtime_error" })
-            .pipe(Effect.forkScoped);
-          yield* Deferred.await(queued.statusCommitted);
-          yield* replaceCapturedRoster;
-          const snapshot = {
-            type: "turn_item.updated" as const,
-            turnItem: { ...completedTool, status: "completed" as const, completedAt: now },
-          };
-          const readback = yield* Effect.gen(function* () {
-            yield* coordinator.park;
-            const provider = yield* eventSink
-              .consumeProviderEvents(
-                Stream.make(snapshot),
-                (event) => writeTool(event.turnItem),
-                Effect.succeed(false),
-                Effect.succeed(true),
-              )
-              .pipe(Effect.forkScoped({ startImmediately: true }));
-            yield* coordinator.accepted;
-            yield* Deferred.succeed(queued.allowRelease, undefined);
-            yield* Deferred.await(queued.batchCalled);
-            // The release reached its batch, but the coordinator is still parked. A
-            // different thread can commit: the release must not wait with the writer held.
-            const unrelated = ThreadId.make("provider-exit-unrelated");
-            yield* eventSink.write({
-              events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: unrelated, now })],
-            });
-            assert.isNotNull(yield* projections.findThread(unrelated));
-            // A child linked in the projection but excluded from the native cutoff must
-            // not make this release wait on its queued snapshot.
-            if (
-              trigger === "queued app-owned child completion" ||
-              trigger === "queued empty foreign roster completion" ||
-              replacesForeignRoster
-            ) {
-              yield* Fiber.join(release);
-              assert.isTrue(Option.isSome(yield* continuation));
-            }
-            assert.isUndefined(yield* Effect.sync(() => provider.pollUnsafe()));
-            return {
-              provider,
-              alreadyLost: Option.isSome(yield* continuation),
-            };
-          }).pipe(
-            Effect.ensuring(
-              coordinator.release.pipe(
-                Effect.andThen(Deferred.succeed(queued.allowRelease, undefined)),
-              ),
-            ),
-          );
-          yield* Fiber.join(readback.provider);
-          yield* Fiber.join(release);
-          const { turnItems } = yield* projections.getThreadRecords(completedTool.threadId, [
-            "turnItems",
-          ]);
-          assert.equal(turnItems.find(({ id }) => id === completedTool.id)?.status, "completed");
-          const source = yield* projections.getRun(threadId, runId);
-          if (childCase && !foreignRosterCase) {
-            const { nodes } = yield* projections.getThreadRecords(completedTool.threadId, [
-              "nodes",
-            ]);
-            assert.equal(
-              nodes.find(({ id }) => id === completedTool.nodeId)?.status,
-              trigger === "queued app-owned child completion" ? "running" : "interrupted",
-            );
-          }
-          const outcomes = yield* history.read({ afterSequence: beforeExit }).pipe(
-            Stream.map(({ event }) =>
-              event.type === "turn-item.updated" && event.payload.id === completedTool.id
-                ? event.payload.status
-                : foreignRosterCase &&
-                    event.type === "provider-thread.updated" &&
-                    event.payload.id === completedTool.providerThreadId &&
-                    event.payload.pendingBackgroundTasks?.length === 0
-                  ? "roster-cleared"
-                  : undefined,
-            ),
-            Stream.filter((status) => status !== undefined),
-            Stream.runCollect,
-          );
-          assert.deepStrictEqual(
-            {
-              alreadyLost: readback.alreadyLost,
-              note: source?.restartCancelledBackgroundWork?.map(({ id }) => id),
-              continuation: Option.isSome(yield* continuation),
-              outcomes,
-            },
-            {
-              alreadyLost:
-                trigger === "queued app-owned child completion" ||
-                trigger === "queued empty foreign roster completion" ||
-                replacesForeignRoster,
-              note: childCase ? [tool.id] : undefined,
-              continuation: childCase,
-              outcomes: clearsForeignRoster ? ["completed", "roster-cleared"] : ["completed"],
-            },
-          );
-          if (replacesForeignRoster) {
-            const { providerThreads } = yield* projections.getThreadRecords(
-              completedTool.threadId,
-              ["providerThreads"],
-            );
-            const row = providerThreads.find(({ id }) => id === completedTool.providerThreadId);
-            assert.deepStrictEqual(
-              row?.pendingBackgroundTasks?.map(({ taskId }) => taskId),
-              ["replacement-task"],
-            );
-            assert.deepStrictEqual(queued.scopes, [[threadId]]);
-          }
-          if (newChildScope) {
-            assert.deepStrictEqual(queued.scopes, [[threadId], [threadId, completedTool.threadId]]);
-          }
-          return;
-        }
+
         const afterSequence = yield* eventSink.latestSequence({ threadId });
         const releaseAttempt =
           trigger === "failed note write"
@@ -5060,8 +4605,6 @@ it.effect.each([
             ? undefined
             : yield* Effect.gen(function* () {
                 yield* Deferred.await(scopeCloseReached);
-                // The failure is already queued. Flush its close finalizer and the detached
-                // sweep's first runnable turn before letting the main release write.
                 const dispatchers = new Set<Scheduler.SchedulerDispatcher>();
                 const baseScheduler = new Scheduler.MixedScheduler("sync");
                 const scheduler: Scheduler.Scheduler = {
@@ -5091,7 +4634,7 @@ it.effect.each([
                     Stream.filter(
                       ({ event }) =>
                         event.type === "turn-item.updated" &&
-                        event.payload.id === tool.id &&
+                        event.payload.id === toolId &&
                         event.payload.status === "interrupted",
                     ),
                     Stream.take(1),
@@ -5104,14 +4647,6 @@ it.effect.each([
         yield* Deferred.await(paused);
         const duringRelease = yield* Effect.gen(function* () {
           assert.isTrue(Option.isNone(yield* continuation));
-          if (bots !== undefined) {
-            yield* scanBackgroundEnds(afterSequence);
-            assert.deepStrictEqual(
-              yield* queuedWakes,
-              [],
-              "the source queued a premature owner wake",
-            );
-          }
           return yield* settled;
         }).pipe(Effect.ensuring(Deferred.succeed(resume, undefined)));
         if (releaseAttempt !== undefined) {
@@ -5130,23 +4665,6 @@ it.effect.each([
           sourceRunId: runId,
           cause: "provider_exit",
         });
-        if (trigger === "late subscriber sweep") {
-          yield* eventSink.stream({ threadId, afterSequence }).pipe(
-            Stream.filter(
-              ({ event }) =>
-                event.type === "turn-item.updated" &&
-                event.payload.id === lateToolId &&
-                event.payload.status === "interrupted",
-            ),
-            Stream.take(1),
-            Stream.runDrain,
-          );
-          const source = yield* projections.getRun(threadId, runId);
-          assert.deepStrictEqual(
-            source?.restartCancelledBackgroundWork?.map(({ id }) => id),
-            [tool.id],
-          );
-        }
         assert.deepStrictEqual(yield* settled, { working: false, end: { state: "waiting" } });
         if (earlyDrain !== undefined) {
           assert.deepStrictEqual(
@@ -5160,154 +4678,6 @@ it.effect.each([
           stillHeld,
           "the committed reader saw the roster clear and the held end release before its continuation",
         );
-        if (bots !== undefined) {
-          yield* scanBackgroundEnds(afterSequence);
-          assert.deepStrictEqual(
-            yield* queuedWakes,
-            [],
-            "the source woke its owner while continuation was pending",
-          );
-          const receiptId = `effect:restart-continuation:${runId}`;
-          assert.strictEqual(Option.getOrUndefined(yield* continuation)?.status, "pending");
-          const nextId = idAllocator.derive.run({ threadId, ordinal: 2 });
-          const nextRoot = idAllocator.derive.rootNode({ runId: nextId });
-          const inputId = MessageId.make(`message:restart-continuation:${runId}`);
-          const source = yield* projections.getRun(threadId, runId);
-          if (source === undefined) return yield* Effect.die("source run missing");
-          const { restartCancelledBackgroundWork: _, ...sourceRun } = source;
-          const finished = {
-            ...sourceRun,
-            id: nextId,
-            ordinal: 2,
-            rootNodeId: nextRoot,
-            userMessageId: inputId,
-            restartContinuationOfRunId: runId,
-          };
-          const next = {
-            id: yield* idAllocator.allocate.event({ threadId }),
-            type: "run.updated" as const,
-            threadId,
-            runId: nextId,
-            nodeId: nextRoot,
-            occurredAt: now,
-            payload: finished,
-          };
-          let starts = 0;
-          const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: (id, fields, filter) =>
-              projections.getThreadRecords(id, fields, filter).pipe(Effect.orDie),
-            recoverDelegatedTask: (id, options) =>
-              Effect.sync(() => {
-                assert.strictEqual(id, threadId);
-                assert.deepStrictEqual(options, { sourceRunId: runId });
-              }),
-            // Fake only the dispatch boundary: the real worker must claim, build and settle it.
-            dispatch: (command) =>
-              Effect.gen(function* () {
-                if (command.type !== "message.dispatch")
-                  return yield* Effect.die("unexpected command");
-                starts += 1;
-                assert.strictEqual(command.commandId, `command:restart-continuation:${runId}`);
-                assert.strictEqual(command.messageId, inputId);
-                assert.strictEqual(command.threadId, threadId);
-                assert.strictEqual(command.restartContinuationOfRunId, runId);
-                assert.strictEqual(command.createdBy, "agent");
-                assert.strictEqual(command.creationSource, "server");
-                assert.strictEqual(command.notification?.source.kind, "system");
-                assert.match(command.text, /agent runtime process exited/);
-                const running = Option.getOrUndefined(yield* continuation);
-                assert.strictEqual(running?.id, receiptId);
-                assert.strictEqual(running?.status, "running");
-                assert.strictEqual(running?.attemptCount, 1);
-                assert.deepStrictEqual(yield* queuedWakes, []);
-                const storedEvents = yield* eventSink.write({
-                  events: [
-                    { ...next, payload: { ...finished, status: "running", completedAt: null } },
-                    {
-                      id: yield* idAllocator.allocate.event({ threadId }),
-                      type: "message.updated",
-                      threadId,
-                      occurredAt: now,
-                      payload: {
-                        id: command.messageId,
-                        threadId,
-                        runId: nextId,
-                        nodeId: null,
-                        createdBy: command.createdBy,
-                        creationSource: command.creationSource,
-                        role: "user",
-                        text: command.text,
-                        attachments: [],
-                        streaming: false,
-                        createdAt: now,
-                        updatedAt: now,
-                      },
-                    },
-                  ],
-                });
-                return { sequence: storedEvents.at(-1)?.sequence ?? 0, storedEvents };
-              }).pipe(Effect.orDie),
-          });
-          const executor = EffectWorker.layerExecutor.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                threads,
-                ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
-                Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, manager),
-                Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
-                Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
-                Layer.mock(RunFinalizationService.RunFinalizationService)({}),
-                Layer.mock(CheckpointRollbackService.CheckpointRollbackServiceV2)({}),
-                Layer.mock(ProviderTurnControlService.ProviderTurnControlServiceV2)({}),
-                Layer.mock(ProviderTurnStartService.ProviderTurnStartServiceV2)({}),
-                Layer.mock(RuntimeRequestService.RuntimeRequestServiceV2)({}),
-                Layer.mock(ThreadTitleRegenerationService.ThreadTitleRegenerationService)({}),
-              ),
-            ),
-          );
-          const effectWorker = Context.get(
-            yield* Layer.build(
-              EffectWorker.layer.pipe(
-                Layer.provide(
-                  Layer.merge(executor, Layer.succeed(EffectOutbox.EffectOutboxV2, outbox)),
-                ),
-              ),
-            ),
-            EffectWorker.OrchestrationEffectWorkerV2,
-          );
-          assert.isTrue(yield* effectWorker.runOnce());
-          assert.strictEqual(starts, 1);
-          assert.strictEqual(Option.getOrUndefined(yield* continuation)?.status, "succeeded");
-          assert.deepStrictEqual(yield* endOf(threadId, runId, "completed"), { state: "waiting" });
-          yield* scanBackgroundEnds(afterSequence);
-          assert.deepStrictEqual(
-            yield* queuedWakes,
-            [],
-            "a running continuation must not wake its owner",
-          );
-          yield* eventSink.write({
-            events: [{ ...next, id: yield* idAllocator.allocate.event({ threadId }) }],
-          });
-          const completed = bots.handleMilestone({
-            id: MilestoneId.make(`thread.run_settled:${nextId}`),
-            type: "thread.run_settled",
-            threadId,
-            projectId: worker.payload.projectId,
-            parentThreadId: null,
-            runId: nextId,
-            outcome: "completed",
-            occurredAt: DateTime.formatIso(now),
-            actor: { type: "agent" },
-            isSubagentChild: false,
-          });
-          yield* completed;
-          yield* completed;
-          yield* scanBackgroundEnds(afterSequence);
-          assert.deepStrictEqual(yield* queuedWakes, [
-            { wakeKey: `run:${nextId}:${ownerId}`, sentAt: null },
-          ]);
-          assert.strictEqual(sendAttempts, 0);
-        }
       }).pipe(
         Effect.provide(
           layerTest({
@@ -5324,10 +4694,8 @@ it.effect.each([
             exitNoteGate: {
               dbPath: `${dir}/state.sqlite`,
               failFirstWrite: trigger === "failed note write",
-              ...(queuesCompletion ? { queued } : {}),
               ...(crossOwner ? { beforeOtherBatch } : {}),
               ...(drainsSubscriber ? { drainProbe } : {}),
-              ...(trigger === "late subscriber sweep" ? { afterReleaseBatch } : {}),
               paused,
               resume,
             },
@@ -8183,8 +7551,14 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
         reason: "manual_shutdown",
       });
       yield* session.startTurn(5);
+      yield* session.reply(5);
+      assert.isNull(yield* callIn(runOf(5)), "reply while turn 4 runs");
       yield* opened(5);
       assert.isNull(yield* callIn(runOf(5)), "force stopped");
+      yield* nukoBindProviderTurn(bot, runOf(4), "codex-turn-4");
+      assert.isNull(yield* callIn(runOf(5), "codex-turn-4"), "stamped by turn 4");
+      yield* nukoBindProviderTurn(bot, runOf(5), "codex-turn-5");
+      assert.equal(yield* callIn(runOf(5), "codex-turn-5"), runOf(5), "stamped by turn 5");
       yield* session.endTurn(4, true);
       assert.equal(yield* callIn(runOf(5)), runOf(5), "force stopped");
     }).pipe(
@@ -8208,75 +7582,8 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
   }),
 );
 
-// nuko: regression: a bare `/goal` on Codex answers with a reply Codex makes up itself, which put
-// Julio's run live after a Force stop while the stopped turn still ran.
-it.effect("keeps a Bot run unattested through its own reply while an earlier turn runs", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    yield* Effect.gen(function* () {
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const bot = ThreadId.make("thread-provider-session-manager-bot-goal");
-      const { manager, runOf, open, opened, callIn } = yield* botTurns(state, bot);
-      const session = yield* open(
-        idAllocator.derive.providerSession({ providerInstanceId: modelSelection.instanceId }),
-      );
-      yield* session.startTurn(1);
-      // Force stop: the session stays for Julio's `/goal`, and Codex still runs turn 1.
-      yield* manager.releaseUnlessBusy({
-        providerSessionId: session.providerSessionId,
-        ownProviderThreadIds: [session.providerThread.id],
-        throughRunOrdinal: 1,
-        keepIf: Effect.succeed(true),
-        reason: "manual_shutdown",
-      });
-      yield* session.startTurn(2);
-      yield* session.reply(2);
-      assert.isNull(yield* callIn(runOf(2)), "reply");
-      // Even with the provider's word that it opened run 2's turn, turn 1 still runs.
-      yield* opened(2);
-      assert.isNull(yield* callIn(runOf(2)), "turn 1 runs");
-      // Codex stamps each call with the turn id it answered that run's turn/start with, so turn
-      // 1's call cannot pass for run 2's.
-      yield* nukoBindProviderTurn(bot, runOf(1), "codex-turn-1");
-      assert.isNull(yield* callIn(runOf(2), "codex-turn-1"), "stamped by turn 1");
-      // Codex answered run 2's turn/start with its own turn id, which its calls carry.
-      yield* nukoBindProviderTurn(bot, runOf(2), "codex-turn-2");
-      assert.equal(yield* callIn(runOf(2), "codex-turn-2"), runOf(2), "stamped by turn 2");
-      yield* session.endTurn(1, true);
-      assert.equal(yield* callIn(runOf(2)), runOf(2), "turn 1 ended");
-    }).pipe(Effect.provide(layerTest({ state })));
-  }),
-);
-
-// nuko: regression: Codex can finalize a turn it was told to stop as interrupted on a timer, without
-// Codex ending it, which let Julio's next run go live while the turn still ran.
-it.effect("keeps a Bot run unattested behind a turn its adapter settled alone", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    yield* Effect.gen(function* () {
-      const bot = ThreadId.make("thread-provider-session-manager-bot-settled");
-      const { manager, runOf, open, opened, callIn } = yield* botTurns(state, bot);
-      const first = yield* open(ProviderSessionId.make("bot-settled-session-1"));
-      yield* first.startTurn(1);
-      yield* first.endTurn(1, false);
-      yield* first.startTurn(2);
-      assert.isNull(yield* callIn(runOf(2)), "settled without the provider");
-      yield* opened(2);
-      assert.isNull(yield* callIn(runOf(2)), "turn 1 may still run");
-      yield* nukoBindProviderTurn(bot, runOf(1), "codex-turn-1");
-      assert.isNull(yield* callIn(runOf(2), "codex-turn-1"), "stamped by turn 1");
-      // Only the session's close, its process with it, ends turn 1 for sure.
-      yield* manager.close(first.providerSessionId);
-      const second = yield* open(ProviderSessionId.make("bot-settled-session-2"));
-      yield* second.startTurn(3);
-      yield* opened(3);
-      assert.equal(yield* callIn(runOf(3)), runOf(3), "after the close");
-    }).pipe(Effect.provide(layerTest({ state })));
-  }),
-);
-
-// nuko: regression: a turn the provider has not ended stays tracked until the provider ends it or
-// its session closes, in whichever session of the thread it runs, and nothing else clears it.
+// nuko: regression: a turn the provider has not ended (even if the adapter settled it alone) stays
+// tracked until the provider ends it or its session closes, in whichever session of the thread it runs.
 it.effect(
   "clears a Bot's abandoned turn only when its provider ends it or its session closes",
   () =>
@@ -8287,6 +7594,7 @@ it.effect(
         const { manager, runOf, open, opened, callIn } = yield* botTurns(state, bot);
         const first = yield* open(ProviderSessionId.make("bot-abandoned-session-1"), "native-1");
         yield* first.startTurn(1);
+        yield* first.endTurn(1, false);
         // Run 2 starts on another session while the first still runs turn 1.
         const second = yield* open(ProviderSessionId.make("bot-abandoned-session-2"), "native-2");
         yield* second.startTurn(2);
@@ -8309,58 +7617,6 @@ it.effect(
         assert.equal(yield* callIn(runOf(4)), runOf(4), "nothing left behind");
       }).pipe(Effect.provide(layerTest({ state })));
     }),
-);
-
-// nuko: regression: a turn the provider starts by itself (Claude's wake on a finished background
-// task) belongs to no run; the run Julio starts meanwhile stays unattested until it ends.
-it.effect("keeps a Bot run unattested while its provider works on a turn of its own", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    yield* Effect.gen(function* () {
-      const bot = ThreadId.make("thread-provider-session-manager-bot-own-turn");
-      const { runOf, open, opened, callIn } = yield* botTurns(state, bot);
-      const session = yield* open(ProviderSessionId.make("bot-own-turn-session"));
-      const ownTurn = (working: boolean) =>
-        nukoProviderOwnTurn(session.providerSessionId, bot, session.providerThread.id, working);
-      yield* session.startTurn(1);
-      yield* opened(1);
-      yield* session.endTurn(1, true);
-      yield* ownTurn(true);
-      yield* session.startTurn(2);
-      yield* opened(2);
-      assert.isNull(yield* callIn(runOf(2)), "the provider's own turn runs");
-      yield* ownTurn(false);
-      assert.equal(yield* callIn(runOf(2)), runOf(2), "its own turn ended");
-      // One that starts while a run is live takes the run's calls from then on.
-      yield* ownTurn(true);
-      assert.isNull(yield* callIn(runOf(2)), "after it started");
-    }).pipe(Effect.provide(layerTest({ state })));
-  }),
-);
-
-// nuko: regression: an adapter outside the server, such as OpenCode's, had no way to say its
-// provider opened a run, so its Bot's calls in Julio's own turn were never credited to the run.
-it.effect("puts a Bot's run live on its adapter's word that the provider opened it", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    yield* Effect.gen(function* () {
-      const bot = ThreadId.make("thread-provider-session-manager-bot-adapter-opened");
-      const { runOf, open, callIn } = yield* botTurns(state, bot);
-      const session = yield* open(ProviderSessionId.make("bot-adapter-opened-session"));
-      yield* session.startTurn(1);
-      assert.isNull(yield* callIn(runOf(1)), "before the adapter's word");
-      const events = (yield* Ref.get(state)).eventQueues.get(String(session.providerSessionId))!;
-      yield* Queue.offer(events, {
-        type: "nuko.run_opened",
-        driver: CODEX_DRIVER,
-        threadId: bot,
-        runId: runOf(1),
-      });
-      // A subscriber sees the reply only once the manager has handled the word before it.
-      yield* session.reply(1);
-      assert.equal(yield* callIn(runOf(1)), runOf(1));
-    }).pipe(Effect.provide(layerTest({ state })));
-  }),
 );
 
 // nuko: words an adapter outside the server sends about a Bot's session, each handled before

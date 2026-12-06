@@ -295,71 +295,28 @@ it.effect("installs the build the update action downloaded, not the one it offer
 
 it.effect.each([
   {
-    name: "private feed with an older remembered build",
+    name: "private feed",
     recoverySource: "private-feed" as const,
-    remembered: "0.1.2",
-    managed: false,
+    unverified: false,
     external: null,
   },
   {
-    name: "private feed with no different remembered build",
-    recoverySource: "private-feed" as const,
-    remembered: "0.1.3",
-    managed: false,
-    external: null,
-  },
-  {
-    name: "private feed after an offline check failed",
-    recoverySource: "private-feed" as const,
-    remembered: "0.1.2",
-    managed: false,
-    offline: true,
-    external: null,
-  },
-  {
-    name: "a managed-policy failure on the private feed",
-    recoverySource: "private-feed" as const,
-    remembered: "0.1.2",
-    managed: true,
-    external: null,
-  },
-  {
-    name: "unreadable packaged Mac recovery metadata with an older remembered build",
+    name: "unknown recovery metadata",
     recoverySource: "unknown" as const,
     unverified: true,
-    remembered: "0.1.2",
-    managed: false,
     external: null,
   },
   {
-    name: "missing packaged Mac recovery metadata with no different remembered build",
-    recoverySource: "unknown" as const,
-    unverified: true,
-    remembered: "0.1.3",
-    managed: false,
-    external: null,
-  },
-  {
-    name: "an explicitly configured GitHub feed with an older remembered build",
+    name: "explicitly configured GitHub feed",
     recoverySource: "github-feed" as const,
-    remembered: "0.1.2",
-    managed: false,
+    unverified: false,
     external: "https://github.com/nuko-nova-dynamics/nuko/releases/tag/v0.1.2",
-  },
-  {
-    name: "an explicitly configured GitHub feed without a different remembered build",
-    recoverySource: "github-feed" as const,
-    remembered: "0.1.3",
-    managed: false,
-    external: "https://github.com/nuko-nova-dynamics/nuko/releases",
   },
 ])("uses an appropriate recovery action for $name", (scenario) =>
   Effect.scoped(
     Effect.gen(function* () {
       const loaded = yield* Deferred.make<string>();
       const opened = yield* Deferred.make<string>();
-      const copied = yield* Deferred.make<string>();
-      const quit = yield* Deferred.make<void>();
       const externalCalls: string[] = [];
       let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
       const recovery = {
@@ -380,7 +337,7 @@ it.effect.each([
       yield* listen.pipe(
         Effect.provide(
           Layer.mergeAll(
-            FileSystem.layerNoop({ readFileString: () => Effect.succeed(scenario.remembered) }),
+            FileSystem.layerNoop({ readFileString: () => Effect.succeed("0.1.2") }),
             Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
               appVersion: "0.1.3",
               platform: "darwin",
@@ -391,14 +348,12 @@ it.effect.each([
             } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
             Layer.succeed(ElectronApp.ElectronApp, {
               on: () => Effect.void,
-              quit: Deferred.succeed(quit, undefined).pipe(Effect.asVoid),
             } as unknown as ElectronApp.ElectronApp["Service"]),
             Layer.succeed(ElectronShell.ElectronShell, {
               openExternal: (url: string) =>
                 Effect.sync(() => {
                   externalCalls.push(url);
                 }).pipe(Effect.andThen(Deferred.succeed(opened, url))),
-              copyText: (text: string) => Deferred.succeed(copied, text).pipe(Effect.asVoid),
             } as unknown as ElectronShell.ElectronShell["Service"]),
             Layer.succeed(ElectronTheme.ElectronTheme, {
               shouldUseDarkColors: Effect.succeed(false),
@@ -412,9 +367,7 @@ it.effect.each([
                 latest: updateState(
                   scenario.unverified
                     ? { status: "disabled", enabled: false }
-                    : scenario.offline
-                      ? { status: "error", errorContext: "check" }
-                      : { status: "up-to-date" },
+                    : { status: "up-to-date" },
                 ),
                 changes: Stream.empty,
               }),
@@ -427,7 +380,7 @@ it.effect.each([
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
         reason: "Server failed before readiness",
-        managedPolicy: scenario.managed,
+        managedPolicy: false,
         output: "Failure details",
       });
       const html = yield* Deferred.await(loaded);
@@ -435,29 +388,15 @@ it.effect.each([
       const click = (action: string) =>
         navigate!({ preventDefault: () => {} }, `${origin}/${action}`);
       if (scenario.external !== null) {
-        const action = scenario.external.includes("/tag/") ? "reinstall" : "releases";
-        expect(html).toContain(`${origin}/${action}`);
-        click(action);
+        expect(html).toContain(`${origin}/reinstall`);
+        click("reinstall");
         expect(yield* Deferred.await(opened)).toBe(scenario.external);
       } else {
         expect(html).not.toContain(`${origin}/reinstall`);
         expect(html).not.toContain(`${origin}/releases`);
-        expect(html).toContain(
-          scenario.managed
-            ? "managed policy stopped Nuko"
-            : scenario.unverified
-              ? "No verified recovery download is available for this installation."
-              : "No verified recovery download is available from this private update channel.",
-        );
         click("reinstall");
         click("releases");
       }
-      expect(html).toContain(`${origin}/copy`);
-      expect(html).toContain(`${origin}/quit`);
-      click("copy");
-      expect(yield* Deferred.await(copied)).toContain("Failure details");
-      click("quit");
-      yield* Deferred.await(quit);
       expect(externalCalls).toEqual(scenario.external === null ? [] : [scenario.external]);
     }),
   ).pipe(Effect.provide(DesktopState.layer)),

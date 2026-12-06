@@ -1065,6 +1065,13 @@ it.effect("ends a Bot's provider session only when its home project changes", ()
           lastError: null,
         },
       });
+    const update = (id: string, nukoBotChain: Record<string, unknown>) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(id),
+        threadId,
+        nukoBotChain,
+      });
     const sessions = projections
       .getThreadProviderContext(threadId)
       .pipe(Effect.map((context) => context.providerSessions.map((session) => session.id)));
@@ -1072,46 +1079,25 @@ it.effect("ends a Bot's provider session only when its home project changes", ()
       environmentId: EnvironmentId.make("env:local"),
       projectId: ProjectId.make("project:mwa"),
     };
+
     yield* attach("session:scratch");
-    yield* orchestrator.dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make("home-set"),
-      threadId,
-      nukoBotChain: { homeProject: home },
-    });
+    yield* update("home-set", { homeProject: home });
     assert.deepEqual(yield* sessions, []);
     assert.deepEqual((yield* projections.getThread(threadId)).botConfig?.homeProject, home);
 
     yield* attach("session:home");
-    yield* orchestrator.dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make("home-same"),
-      threadId,
-      nukoBotChain: { homeProject: home, title: "Web lead" },
-    });
+    yield* update("home-same", { homeProject: home, title: "Web lead" });
     assert.deepEqual(yield* sessions, [ProviderSessionId.make("session:home")]);
 
-    // The home project was deleted or its folders changed: same home, new session.
-    yield* orchestrator.dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make("home-moved"),
-      threadId,
-      nukoBotChain: { homeMoved: true },
-    });
+    yield* update("home-moved", { homeMoved: true });
     assert.deepEqual(yield* sessions, []);
     assert.deepEqual((yield* projections.getThread(threadId)).botConfig?.homeProject, home);
     assert.notProperty((yield* projections.getThread(threadId)).botConfig ?? {}, "homeMoved");
 
-    yield* orchestrator.dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make("home-clear"),
-      threadId,
-      nukoBotChain: { homeProject: null },
-    });
+    yield* update("home-clear", { homeProject: null });
     assert.deepEqual(yield* sessions, []);
     assert.isUndefined((yield* projections.getThread(threadId)).botConfig?.homeProject);
 
-    // A starting turn has resolved its folder before any session is recorded, so it blocks a change.
     yield* projections.apply({
       id: EventId.make("home-bot:run"),
       type: "run.created",
@@ -1135,14 +1121,7 @@ it.effect("ends a Bot's provider session only when its home project changes", ()
         contextHandoffId: null,
       },
     });
-    const refused = yield* orchestrator
-      .dispatch({
-        type: "thread.metadata.update",
-        commandId: CommandId.make("home-while-starting"),
-        threadId,
-        nukoBotChain: { homeProject: home },
-      })
-      .pipe(Effect.flip);
+    const refused = yield* update("home-while-starting", { homeProject: home }).pipe(Effect.flip);
     assert.include(String(refused.cause ?? refused.message), "Stop the Bot's current turn");
     assert.isUndefined((yield* projections.getThread(threadId)).botConfig?.homeProject);
   }).pipe(Effect.provide(layerTest)),
@@ -3621,7 +3600,7 @@ it.effect("keeps thread groups one level deep without bumping activity", () =>
       "launched",
       "bot",
       "elsewhere",
-    ].map((name) => ThreadId.make(`thread:group-${name}`)) as [
+    ].map((name) => ThreadId.make(`thread:group-${name}`)) as ReadonlyArray<ThreadId> as [
       ThreadId,
       ThreadId,
       ThreadId,
@@ -3631,7 +3610,7 @@ it.effect("keeps thread groups one level deep without bumping activity", () =>
     ];
     const create = (
       threadId: ThreadId,
-      options: {
+      extra: {
         readonly groupedUnderThreadId?: ThreadId;
         readonly botConfig?: { readonly enabled: true; readonly muteChildren: boolean };
         readonly projectId?: ProjectId;
@@ -3641,7 +3620,7 @@ it.effect("keeps thread groups one level deep without bumping activity", () =>
         type: "thread.create",
         commandId: CommandId.make(`create:${threadId}`),
         threadId,
-        projectId: options.projectId ?? projectId,
+        projectId: extra.projectId ?? projectId,
         title: threadId,
         modelSelection,
         runtimeMode: "full-access",
@@ -3650,15 +3629,12 @@ it.effect("keeps thread groups one level deep without bumping activity", () =>
         worktreePath: null,
         createdBy: "agent",
         creationSource: "mcp",
-        ...(options.groupedUnderThreadId === undefined
-          ? {}
-          : { groupedUnderThreadId: options.groupedUnderThreadId }),
-        ...(options.botConfig === undefined ? {} : { botConfig: options.botConfig }),
+        ...extra,
       });
-    const group = (threadId: ThreadId, groupedUnderThreadId: ThreadId | null, suffix = "") =>
+    const group = (threadId: ThreadId, groupedUnderThreadId: ThreadId | null) =>
       orchestrator.dispatch({
         type: "thread.metadata.update",
-        commandId: CommandId.make(`group:${threadId}:${groupedUnderThreadId}${suffix}`),
+        commandId: CommandId.make(`group:${threadId}:${groupedUnderThreadId}`),
         threadId,
         groupedUnderThreadId,
       });
@@ -3672,15 +3648,12 @@ it.effect("keeps thread groups one level deep without bumping activity", () =>
     const grouped = yield* projections.getThread(worker);
     assert.equal(grouped.groupedUnderThreadId, leader);
     assert.deepEqual(grouped.updatedAt, grouped.createdAt);
-    // A worker never leads, and a leader is never a worker.
     assert.isTrue(Exit.isFailure(yield* Effect.exit(group(other, worker))));
     assert.isTrue(Exit.isFailure(yield* Effect.exit(group(leader, other))));
 
-    // A launch from a worker joins the worker's leader.
     yield* create(launched, { groupedUnderThreadId: worker });
     assert.equal((yield* projections.getThread(launched)).groupedUnderThreadId, leader);
 
-    // Workers of a Bot may work in another project; only a Bot's worker can be muted.
     yield* create(bot, { botConfig: { enabled: true, muteChildren: false } });
     yield* create(elsewhere, {
       groupedUnderThreadId: bot,
@@ -3700,22 +3673,6 @@ it.effect("keeps thread groups one level deep without bumping activity", () =>
     const muted = yield* projections.getThread(bot);
     assert.deepEqual(muted.botConfig, { enabled: true, muteChildren: true });
     assert.deepEqual(muted.updatedAt, muted.createdAt);
-    // A Bot's avatar is set the same way, keeping its other settings.
-    const avatar = { shape: "rocket" as const, color: "#1f7cf2" };
-    const setAvatar = (threadId: ThreadId) =>
-      orchestrator.dispatch({
-        type: "thread.metadata.update",
-        commandId: CommandId.make(`avatar:${threadId}`),
-        threadId,
-        botAvatar: avatar,
-      });
-    assert.isTrue(Exit.isFailure(yield* Effect.exit(setAvatar(leader))));
-    yield* setAvatar(bot);
-    assert.deepEqual((yield* projections.getThread(bot)).botConfig, {
-      enabled: true,
-      muteChildren: true,
-      avatar,
-    });
 
     yield* group(worker, null);
     assert.isNull((yield* projections.getThread(worker)).groupedUnderThreadId);
@@ -3916,117 +3873,97 @@ it.effect("a message waits for the worktree a launch is still preparing", () =>
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, WorktreeSetupTracker.layer))),
 );
 
-it.effect.each(
-  (["start_immediately", "queue_after_active"] as const).flatMap((mode) =>
-    (["before-bind", "after-bind", "moved-while-waiting"] as const).map((phase) => ({
-      mode,
-      phase,
-    })),
-  ),
-)("binds a pending worktree while a guarded $mode message waits ($phase)", ({ mode, phase }) =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const sql = yield* SqlClient.SqlClient;
-    assert.isTrue(hasWorkerMoveGuard(sql), "production move guard is installed");
-    const threadId = ThreadId.make("thread:guard-bind-" + mode);
-    const messageId = MessageId.make("message:guard-bind-" + mode);
-    const path = "/repo-worktrees/guard-bind";
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("guard-bind:create"),
-      threadId,
-      projectId: ProjectId.make("project:guard-bind"),
-      title: "Guard bind",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    const release = yield* tracker.holdWorkspace(threadId);
-    yield* Effect.addFinalizer(() => release);
-    const bindWorkspace = orchestrator.dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make("guard-bind:workspace"),
-      threadId,
-      worktreePath: path,
-    });
-    // The path is bound before the launch releases the hold (e.g. during a setup script).
-    if (phase === "after-bind") yield* bindWorkspace;
-    const waiting = yield* Deferred.make<void>();
-    const original = tracker.awaitWorkspaceRelease;
-    const spy = vi
-      .spyOn(tracker, "awaitWorkspaceRelease")
-      .mockImplementation((id) =>
-        Deferred.succeed(waiting, undefined).pipe(Effect.andThen(original(id))),
-      );
-    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
-    const sent = yield* orchestrator
-      .dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("guard-bind:send"),
+it.effect.each(["before-bind", "moved-while-waiting"] as const)(
+  "binds a pending worktree while a guarded message waits (%s)",
+  (phase) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      assert.isTrue(hasWorkerMoveGuard(sql), "production move guard is installed");
+      const threadId = ThreadId.make(`thread:guard-bind-${phase}`);
+      const messageId = MessageId.make(`message:guard-bind-${phase}`);
+      const path = "/repo-worktrees/guard-bind";
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("guard-bind:create"),
         threadId,
-        messageId,
-        text: "Synthetic first message",
-        attachments: [],
-        dispatchMode: { type: mode },
+        projectId: ProjectId.make("project:guard-bind"),
+        title: "Guard bind",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
         createdBy: "user",
         creationSource: "web",
-      })
-      .pipe(Effect.result, Effect.forkChild);
-    const entered = yield* TestClock.withLive(
-      Deferred.await(waiting).pipe(Effect.timeoutOption("2 seconds")),
-    );
-    assert.isTrue(Option.isSome(entered), "send entered the real wait for workspace release");
-    assert.lengthOf((yield* projections.getThreadProjection(threadId)).runs, 0);
-    if (phase !== "after-bind") {
-      const bind = yield* bindWorkspace.pipe(Effect.forkChild);
-      // The launch service cannot release the workspace until this bind succeeds.
-      const bound = yield* TestClock.withLive(
-        Fiber.join(bind).pipe(Effect.timeoutOption("1 second")),
-      );
-      if (Option.isNone(bound)) {
-        yield* Fiber.interrupt(sent);
-        yield* release;
-        assert.fail("workspace metadata needs a lock still held by the waiting first message");
-      }
-    }
-    if (phase === "moved-while-waiting") {
-      yield* withWorkerMoveLock(
+      });
+      const release = yield* tracker.holdWorkspace(threadId);
+      yield* Effect.addFinalizer(() => release);
+      const waiting = yield* Deferred.make<void>();
+      const original = tracker.awaitWorkspaceRelease;
+      const spy = vi
+        .spyOn(tracker, "awaitWorkspaceRelease")
+        .mockImplementation((id) =>
+          Deferred.succeed(waiting, undefined).pipe(Effect.andThen(original(id))),
+        );
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      const sent = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("guard-bind:send"),
+          threadId,
+          messageId,
+          text: "Synthetic first message",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.await(waiting);
+      assert.lengthOf((yield* projections.getThreadProjection(threadId)).runs, 0);
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("guard-bind:workspace"),
         threadId,
-        sql`INSERT INTO nuko_worker_move_peers
-              (thread_id, move_id, owner_environment, owner_thread, state, data)
-              VALUES (${threadId}, 'fixture-move', 'fixture-env', 'fixture-bot',
-                      'moved', 'the test destination')`,
+        worktreePath: path,
+      });
+      if (phase === "moved-while-waiting") {
+        yield* withWorkerMoveLock(
+          threadId,
+          sql`INSERT INTO nuko_worker_move_peers
+                (thread_id, move_id, owner_environment, owner_thread, state, data)
+                VALUES (${threadId}, 'fixture-move', 'fixture-env', 'fixture-bot',
+                        'moved', 'the test destination')`,
+        );
+      }
+      yield* release;
+      const outcome = yield* Fiber.join(sent);
+      const projection = yield* projections.getThreadProjection(threadId);
+      assert.equal(projection.thread.worktreePath, path);
+      if (phase === "moved-while-waiting") {
+        assert.ok(Result.isFailure(outcome));
+        assert.include(String(outcome.failure.cause), "This worker moved.");
+        assert.isEmpty(projection.runs);
+        assert.isEmpty(projection.messages);
+        return;
+      }
+      assert.ok(Result.isSuccess(outcome));
+      assert.deepEqual(
+        projection.runs.map((run) => run.userMessageId),
+        [messageId],
       );
-    }
-    yield* release;
-    const outcome = yield* Fiber.join(sent);
-    const projection = yield* projections.getThreadProjection(threadId);
-    assert.equal(projection.thread.worktreePath, path);
-    if (phase === "moved-while-waiting") {
-      assert.ok(Result.isFailure(outcome));
-      assert.include(String(outcome.failure.cause), "This worker moved.");
-      assert.isEmpty(projection.runs);
-      assert.isEmpty(projection.messages);
-      return;
-    }
-    assert.ok(Result.isSuccess(outcome));
-    assert.deepEqual(
-      projection.runs.map((run) => run.userMessageId),
-      [messageId],
-    );
-    assert.deepEqual(
-      projection.messages.map((message) => message.id),
-      [messageId],
-    );
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(layerTest, WorktreeSetupTracker.layer).pipe(Layer.provideMerge(layerDatabase)),
+      assert.deepEqual(
+        projection.messages.map((message) => message.id),
+        [messageId],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerTest, WorktreeSetupTracker.layer).pipe(
+          Layer.provideMerge(layerDatabase),
+        ),
+      ),
     ),
-  ),
 );

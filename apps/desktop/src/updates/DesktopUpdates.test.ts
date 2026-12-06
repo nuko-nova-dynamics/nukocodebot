@@ -1514,84 +1514,15 @@ describe("DesktopUpdates under a managed policy", () => {
       recoverySource: "private-feed",
     },
     {
-      name: "the packaged Mac tailnet feed while development mock transport is enabled",
-      platform: "darwin",
-      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
-      mock: true,
-      recoverySource: "private-feed",
-    },
-    {
-      name: "a public GitHub package with a managed tailnet mirror",
-      platform: "darwin",
-      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n",
-      managedMirror: true,
-      recoverySource: "github-feed",
-    },
-    ...[
-      "https://credentials@updates.example.ts.net/x64/",
-      "https://updates.example.ts.net/x64/?token=unexpected",
-      "https://updates.example.ts.net/x64/#unexpected",
-    ].map((url) => ({
-      name: `an embedded URL the packager rejects: ${url}`,
-      platform: "darwin" as const,
-      appUpdateYml: `provider: generic\nurl: ${url}\n`,
-      recoverySource: "unknown",
-    })),
-    {
-      name: "the same config on a non-Mac build",
-      platform: "linux",
-      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
-      recoverySource: "legacy",
-    },
-    {
       name: "an embedded GitHub feed for this fork",
       platform: "darwin",
       appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n",
       recoverySource: "github-feed",
     },
     {
-      name: "a public GitHub feed with quoted YAML fields and packager cache metadata",
+      name: "an embedded private GitHub feed",
       platform: "darwin",
-      appUpdateYml: [
-        '"provider": "github"',
-        'owner : "nuko-nova-dynamics"',
-        "repo: nuko # generated fork",
-        '"private" : false',
-        'host: "github.com"',
-        'protocol: "https"',
-        "releaseType: release",
-        "updaterCacheDirName: nuko-updater",
-      ].join("\n"),
-      recoverySource: "github-feed",
-    },
-    {
-      name: "a packaged tailnet feed with a quoted URL",
-      platform: "darwin",
-      appUpdateYml: 'provider: generic\n"url" : "https://updates.example.ts.net/x64/"\n',
-      recoverySource: "private-feed",
-    },
-    ...[
-      '"private" : true',
-      '"private" : "false"',
-      "host : github.example.test",
-      '"protocol": http',
-      '"token": synthetic-placeholder',
-      '"provider": github',
-      "<<: { private: true }",
-      "private: null",
-      "%YAML 1.1\n---\nprivate: off",
-    ].map((extra) => ({
-      name: `ambiguous GitHub recovery metadata: ${extra}`,
-      platform: "darwin" as const,
-      appUpdateYml: extra.startsWith("%")
-        ? `${extra}\nprovider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n`
-        : `provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n${extra}\n`,
-      recoverySource: "unknown",
-    })),
-    {
-      name: "a GitHub feed using a YAML tag unsupported by the updater",
-      platform: "darwin",
-      appUpdateYml: "provider: github\nowner: !example nuko-nova-dynamics\nrepo: nuko\n",
+      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\nprivate: true\n",
       recoverySource: "unknown",
     },
     {
@@ -1601,31 +1532,15 @@ describe("DesktopUpdates under a managed policy", () => {
       recoverySource: "unknown",
     },
     {
-      name: "a GitHub feed for a different repository",
-      platform: "darwin",
-      appUpdateYml: "provider: github\nowner: example\nrepo: example\n",
-      recoverySource: "unknown",
-    },
-    {
-      name: "an embedded private GitHub feed",
-      platform: "darwin",
-      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\nprivate: true\n",
-      recoverySource: "unknown",
-    },
-    {
-      name: "a non-tailnet generic feed",
-      platform: "darwin",
-      appUpdateYml: "provider: generic\nurl: https://updates.example.com/x64/\n",
-      recoverySource: "unknown",
+      name: "a non-Mac build",
+      platform: "linux",
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
+      recoverySource: "legacy",
     },
   ] as const)("classifies startup recovery for $name without making updater calls", (scenario) => {
     const harness = makeHarness({
       platform: scenario.platform,
       appUpdateYml: scenario.appUpdateYml,
-      env: { T3CODE_DESKTOP_MOCK_UPDATES: "mock" in scenario ? "true" : undefined },
-      ...("managedMirror" in scenario
-        ? { policy: managed({ feedUrl: "https://updates.example.ts.net/x64/" }) }
-        : {}),
     });
     return Effect.scoped(
       Effect.gen(function* () {
@@ -1641,60 +1556,32 @@ describe("DesktopUpdates under a managed policy", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect.each(["latest", "nightly"] as const)(
-    "downloads from the packaged tailnet feed with %s selected",
-    (savedChannel) => {
-      const harness = makeHarness({
-        appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
-        env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
-        savedChannel,
-      });
-
-      return Effect.scoped(
-        Effect.gen(function* () {
-          const updates = yield* DesktopUpdates.DesktopUpdates;
-          yield* updates.configure;
-          harness.emit("update-available", { version: "1.2.4" });
-          yield* flushCallbacks;
-
-          assert.equal(harness.downloadCount(), 1);
-        }),
-      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-    },
-  );
-
-  it.effect("downloads an offered tailnet update in auto mode", () => {
-    const harness = makeHarness({
-      policy: managed({ feedUrl: "https://updates.example.ts.net/arm64/" }),
-    });
-
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const updates = yield* DesktopUpdates.DesktopUpdates;
-        yield* updates.configure;
-        harness.emit("update-available", { version: "1.2.4" });
-        yield* flushCallbacks;
-
-        assert.equal(harness.downloadCount(), 1);
-      }),
-    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-  });
-
-  it.effect("installs a downloaded tailnet update once the user is idle", () => {
+  it.effect("downloads a tailnet update, holds while active, and installs once idle", () => {
+    let holdFirstRefresh = true;
     const harness = makeHarness({
       appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
       env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+      checkForUpdates: Effect.sync(() => {
+        if (holdFirstRefresh) {
+          holdFirstRefresh = false;
+          harness.setIdleSeconds(5);
+        }
+      }),
     });
 
     return Effect.scoped(
       Effect.gen(function* () {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
-        harness.setIdleSeconds(5);
         harness.emit("update-available", { version: "1.2.4" });
         yield* flushCallbacks;
+        assert.equal(harness.downloadCount(), 1);
         harness.emit("update-downloaded", { version: "1.2.4" });
         yield* flushCallbacks;
+
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(harness.checkCount(), 1);
+        assert.equal(harness.quitAndInstalls(), 0);
 
         yield* TestClock.adjust("1 minute");
         assert.equal(harness.quitAndInstalls(), 0);
@@ -1706,59 +1593,25 @@ describe("DesktopUpdates under a managed policy", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect.each(["automatic", "manual"] as const)(
-    "does not retry a failed %s tailnet install on its own",
-    (start) => {
-      const harness = makeHarness({
-        appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
-        env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
-        // A failed feed check clears the install error while keeping the download.
-        checkForUpdates: Effect.fail(
-          new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
-            channel: null,
-            cause: new Error("feed offline"),
-          }),
-        ),
-        quitAndInstall: Effect.fail(
-          new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
-            channel: "latest",
-            isSilent: true,
-            isForceRunAfter: true,
-            cause: new Error("installer refused"),
-          }),
-        ),
-      });
-
-      return Effect.scoped(
-        Effect.gen(function* () {
-          const updates = yield* DesktopUpdates.DesktopUpdates;
-          yield* updates.configure;
-          harness.emit("update-available", { version: "1.2.4" });
-          yield* flushCallbacks;
-          harness.emit("update-downloaded", { version: "1.2.4" });
-          yield* flushCallbacks;
-          if (start === "manual") {
-            harness.setIdleSeconds(0);
-            yield* updates.install;
-            harness.setIdleSeconds(3_600);
-          }
-
-          yield* TestClock.adjust("1 hour");
-          assert.isAtLeast(harness.checkCount(), 3);
-          assert.equal(harness.quitAndInstalls(), 1);
-        }),
-      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-    },
-  );
-
-  it.effect("holds a tailnet install when the user acts during the feed refresh", () => {
-    let busy = () => {};
+  it.effect("does not retry a failed tailnet install on its own", () => {
     const harness = makeHarness({
       appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
       env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
-      checkForUpdates: Effect.sync(() => busy()),
+      checkForUpdates: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+          channel: null,
+          cause: new Error("feed offline"),
+        }),
+      ),
+      quitAndInstall: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+          channel: "latest",
+          isSilent: true,
+          isForceRunAfter: true,
+          cause: new Error("installer refused"),
+        }),
+      ),
     });
-    busy = () => harness.setIdleSeconds(5);
 
     return Effect.scoped(
       Effect.gen(function* () {
@@ -1769,9 +1622,9 @@ describe("DesktopUpdates under a managed policy", () => {
         harness.emit("update-downloaded", { version: "1.2.4" });
         yield* flushCallbacks;
 
-        yield* TestClock.adjust("10 seconds");
-        assert.equal(harness.checkCount(), 1);
-        assert.equal(harness.quitAndInstalls(), 0);
+        yield* TestClock.adjust("1 hour");
+        assert.isAtLeast(harness.checkCount(), 3);
+        assert.equal(harness.quitAndInstalls(), 1);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

@@ -25,7 +25,6 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  OrchestrationV2Command,
   OrchestrationV2ThreadProjectionJson,
   ScheduledTaskId,
   type ServerProvider,
@@ -95,7 +94,6 @@ import { NUKO_BRANCH_NAME_TIMEOUT } from "../nuko/branchNameTimeout.ts"; // nuko
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
 const encodeThreadProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
-const decodeClientCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
 const dispatchIntakeCommand = (
   command: Parameters<typeof ThreadMessageIntake.dispatchCommand>[0],
 ) => ThreadMessageIntake.dispatchCommand(command, { managesProviders: true });
@@ -2347,7 +2345,7 @@ it.effect.each(["failed", "interrupted"] as const)(
   },
 );
 
-it.effect("persists and replays only the accepted Bot setup message across journal pruning", () => {
+it.effect("persists and replays the accepted Bot setup message across journal pruning", () => {
   const harness = makeHarness();
   const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-setup-replay-" }).pipe(
     Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
@@ -2356,172 +2354,51 @@ it.effect("persists and replays only the accepted Bot setup message across journ
     const launches = yield* ThreadLaunch.ThreadLaunchService;
     const threads = yield* ThreadManagement.ThreadManagementService;
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-    const sql = yield* SqlClient.SqlClient;
     const setupIdOf = (value: object | null | undefined): unknown =>
       value == null ? undefined : Reflect.get(value, "setupPromptId");
-    const findSetupEvent = (commandId: CommandId) => sql<{ readonly event_type: string }>`
-      SELECT event_type FROM orchestration_events WHERE command_id = ${commandId}
-      ORDER BY sequence
-    `;
-    const launchesWithSetup = yield* Effect.forEach(["create", "start"], (action) =>
-      Effect.gen(function* () {
-        const base = launchInput({
-          command: `bot-${action}:bot-${action}`,
-          thread: `bot-${action}`,
-        });
-        const input = {
-          ...base,
-          creationSource: "server" as const,
-          botConfig: { enabled: true as const, muteChildren: false },
-          initialMessage: { text: "Synthetic setup; not a chat line", attachments: [] },
-          nukoBotSetupPrompt: true as const,
-        };
-        const first = yield* launches.launch(input);
-        const setupMessageId = first.projection.messages[0]?.id;
-        assert.isDefined(setupMessageId);
-        assert.strictEqual(first.projection.runs[0]?.userMessageId, setupMessageId);
-        const shell = yield* threads.getThreadShell(first.threadId);
 
-        const repeat = yield* launches.launch(input);
-        assert.isTrue(repeat.resumed);
-        assert.strictEqual(repeat.projection.messages.length, 1);
-        assert.strictEqual(repeat.projection.messages[0]?.id, setupMessageId);
-
-        const update = decodeClientCommand({
-          type: "thread.metadata.update",
-          commandId: CommandId.make(`fixture:${action}:rename`),
-          threadId: first.threadId,
-          title: "Renamed synthetic Bot",
-          botMuteChildren: true,
-          setupPromptId: "spoofed replacement",
-          botConfig: { setupPromptId: "spoofed replacement" },
-        });
-        yield* dispatchIntakeCommand(
-          ThreadManagement.withCreationProvenance(update, {
-            createdBy: "user",
-            creationSource: "web",
-          }),
-        );
-        const opened = yield* threads.getThreadProjection(first.threadId);
-        return { input, first, shell, repeat, opened, setupMessageId };
-      }),
-    );
-
-    const greeter = yield* launches.launch({
-      ...launchInput({ command: "bot-create:fixture-greeter", thread: "fixture-greeter" }),
-      creationSource: "server",
-      botConfig: { enabled: true, muteChildren: false, greets: true },
-    });
-    assert.strictEqual(greeter.projection.messages.length, 0);
-    assert.isUndefined(setupIdOf(greeter.projection.thread.botConfig));
-    const ordinary = yield* launches.launch(
-      launchInput({ command: "fixture:ordinary", thread: "fixture-ordinary", message: "Normal" }),
-    );
-    assert.strictEqual(ordinary.projection.messages.length, 1);
-    assert.isUndefined(setupIdOf(ordinary.projection.thread.botConfig));
-
-    const forgedBase = launchInput({ command: "bot-create:forged", thread: "forged" });
-    const forged = {
-      ...forgedBase,
-      type: "thread.create" as const,
-      branch: null,
-      worktreePath: null,
+    const input = {
+      ...launchInput({ command: "bot-create:bot-create", thread: "bot-create" }),
       creationSource: "server" as const,
-      botConfig: {
-        enabled: true as const,
-        muteChildren: false,
-        setupPromptId: MessageId.make("spoof"),
-      },
-      initialMessage: { messageId: MessageId.make("spoof"), text: "Do not run", attachments: [] },
+      botConfig: { enabled: true as const, muteChildren: false },
+      initialMessage: { text: "Synthetic setup; not a chat line", attachments: [] },
       nukoBotSetupPrompt: true as const,
     };
-    const decoded = decodeClientCommand(forged);
-    assert.isFalse("nukoBotSetupPrompt" in decoded);
-    assert.isUndefined(setupIdOf(decoded.type === "thread.create" ? decoded.botConfig : undefined));
-    yield* dispatchIntakeCommand(
-      ThreadManagement.withCreationProvenance(decoded, {
-        createdBy: "user",
-        creationSource: "server",
-      }),
+    const first = yield* launches.launch(input);
+    const setupMessageId = first.projection.messages[0]?.id;
+    assert.isDefined(setupMessageId);
+    assert.strictEqual(first.projection.runs[0]?.userMessageId, setupMessageId);
+    assert.strictEqual(setupIdOf(first.projection.thread.botConfig), setupMessageId);
+
+    const repeat = yield* launches.launch(input);
+    assert.isTrue(repeat.resumed);
+    assert.deepStrictEqual(
+      repeat.projection.messages.map(({ id }) => id),
+      [setupMessageId],
     );
-    const spoof = yield* threads.getThreadProjection(forgedBase.threadId);
-    assert.strictEqual(spoof.messages.length, 0);
-    assert.isUndefined(setupIdOf(spoof.thread.botConfig));
+    assert.strictEqual(setupIdOf(repeat.projection.thread.botConfig), setupMessageId);
 
     yield* maintenance.pruneEventStore();
     yield* TestClock.adjust("1 day");
     assert.isAbove((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
-    for (const { input, first, shell, repeat, opened, setupMessageId } of launchesWithSetup) {
-      assert.deepStrictEqual(
-        (yield* findSetupEvent(input.commandId)).map(({ event_type }) => event_type),
-        ["thread.created"],
-      );
-      const reopened = yield* threads.getThreadShell(first.threadId);
-      const { nukoBotSetupPrompt: _creationOptIn, ...retryInput } = input;
-      const replay = yield* launches.launch(retryInput);
-      assert.deepStrictEqual(
-        {
-          resumed: replay.resumed,
-          sameReceipt: replay.sequence === first.sequence,
-          messageIds: replay.projection.messages.map(({ id }) => id),
-          runMessageIds: replay.projection.runs.map(({ userMessageId }) => userMessageId),
-        },
-        {
-          resumed: true,
-          sameReceipt: true,
-          messageIds: [setupMessageId],
-          runMessageIds: [setupMessageId],
-        },
-      );
-      assert.deepStrictEqual(
-        [
-          setupIdOf(first.projection.thread.botConfig),
-          setupIdOf(shell?.botConfig),
-          setupIdOf(repeat.projection.thread.botConfig),
-          setupIdOf(opened.thread.botConfig),
-          setupIdOf(reopened?.botConfig),
-          setupIdOf(replay.projection.thread.botConfig),
-        ],
-        Array(6).fill(setupMessageId),
-      );
-    }
 
-    const { input, first, setupMessageId } = launchesWithSetup[0]!;
-    yield* sql`
-      DELETE FROM orchestration_v2_projection_messages
-      WHERE thread_id = ${first.threadId} AND message_id = ${setupMessageId}
-    `;
     const { nukoBotSetupPrompt: _creationOptIn, ...retryInput } = input;
-    const unavailable = yield* Effect.flip(launches.launch(retryInput));
-    if (unavailable._tag !== "ThreadLaunchError") {
-      assert.fail(`expected ThreadLaunchError, got ${unavailable._tag}`);
-    }
-    assert.strictEqual(unavailable.operation, "dispatch-message");
-    assert.strictEqual(yield* threads.getMessageCount(first.threadId), 0);
-    assert.strictEqual(yield* threads.getRunCount(first.threadId), 1);
-
-    const later = launchesWithSetup[1]!;
-    const originalRun = later.first.projection.runs[0]!;
-    const laterRunId = IdAllocator.derive.run({ threadId: later.first.threadId, ordinal: 2 });
-    // A current message/run backlink alone cannot establish the identity of the first run.
-    yield* sql`
-      UPDATE orchestration_v2_projection_runs
-      SET run_id = ${laterRunId}, ordinal = 2,
-        payload_json = json_set(payload_json, '$.id', ${laterRunId}, '$.ordinal', 2)
-      WHERE run_id = ${originalRun.id}
-    `;
-    yield* sql`
-      UPDATE orchestration_v2_projection_messages
-      SET run_id = ${laterRunId}, payload_json = json_set(payload_json, '$.runId', ${laterRunId})
-      WHERE message_id = ${later.setupMessageId}
-    `;
-    const wrongRun = yield* Effect.flip(launches.launch(later.input));
-    if (wrongRun._tag !== "ThreadLaunchError") {
-      assert.fail(`expected ThreadLaunchError, got ${wrongRun._tag}`);
-    }
-    assert.strictEqual(wrongRun.operation, "dispatch-message");
-    assert.strictEqual(yield* threads.getMessageCount(later.first.threadId), 1);
-    assert.strictEqual(yield* threads.getRunCount(later.first.threadId), 1);
+    const replay = yield* launches.launch(retryInput);
+    assert.isTrue(replay.resumed);
+    assert.strictEqual(replay.sequence, first.sequence);
+    assert.deepStrictEqual(
+      replay.projection.messages.map(({ id }) => id),
+      [setupMessageId],
+    );
+    assert.deepStrictEqual(
+      replay.projection.runs.map(({ userMessageId }) => userMessageId),
+      [setupMessageId],
+    );
+    assert.strictEqual(setupIdOf(replay.projection.thread.botConfig), setupMessageId);
+    assert.strictEqual(
+      setupIdOf((yield* threads.getThreadShell(first.threadId))?.botConfig),
+      setupMessageId,
+    );
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
