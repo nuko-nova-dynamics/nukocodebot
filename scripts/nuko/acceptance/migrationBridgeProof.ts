@@ -30,7 +30,7 @@ import {
   waitFor,
 } from "./harness.ts";
 
-type LedgerRow = { readonly id: number; readonly name: string };
+type LedgerRow = { readonly id: number; readonly name: string; readonly created_at?: string };
 
 const NUKO_SUFFIX: ReadonlyArray<LedgerRow> = [
   { id: 127, name: "ManualContinuationLookup" },
@@ -112,11 +112,42 @@ const killGroup = (pid: number, signal: NodeJS.Signals) => {
 process.on("exit", () => {
   for (const pid of liveGroups) killGroup(pid, "SIGKILL");
 });
-for (const signal of ["SIGINT", "SIGTERM"] as const)
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
   process.on(signal, () => {
     for (const pid of liveGroups) killGroup(pid, "SIGKILL");
     process.exit(130);
   });
+
+// A runner killed outright (SIGKILL) or crashed runs no handler above. This reaper, in its own
+// group, sees the IPC channel close and ends every group the runner registered.
+const REAPER = `
+const NodeFS = require("node:fs");
+const [root, keep] = process.argv.slice(1);
+const groups = new Set();
+process.on("message", (message) => {
+  if (message.add) groups.add(message.add);
+  if (message.remove) groups.delete(message.remove);
+});
+process.on("disconnect", () => {
+  for (const pid of groups) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+  }
+  if (groups.size > 0 && keep !== "keep") NodeFS.rmSync(root, { recursive: true, force: true });
+  process.exit(0);
+});
+`;
+const reaper = NodeChildProcess.spawn(
+  process.execPath,
+  ["--eval", REAPER, root, flags.keep ? "keep" : "remove"],
+  { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] },
+);
+reaper.unref();
+reaper.channel?.unref();
+const tellReaper = (message: { add?: number; remove?: number }) => {
+  if (reaper.connected) reaper.send(message);
+};
 
 function spawnGroup(command: string, args: Array<string>, cwd: string, outputFile: string) {
   const output = NodeFS.openSync(outputFile, "a", 0o600);
@@ -130,11 +161,13 @@ function spawnGroup(command: string, args: Array<string>, cwd: string, outputFil
   const pid = child.pid;
   if (pid === undefined) throw new Error(`Could not start ${command} ${args.join(" ")}`);
   liveGroups.add(pid);
+  tellReaper({ add: pid });
   const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
     child.once("exit", (code, signal) => {
       // Members can outlive the leader; end them while the group id is still ours.
       killGroup(pid, "SIGKILL");
       liveGroups.delete(pid);
+      tellReaper({ remove: pid });
       resolve({ code, signal });
     }),
   );
@@ -237,6 +270,7 @@ interface Written {
   readonly threadId: string;
   readonly messageId: string;
   readonly token: string;
+  readonly text: string;
 }
 
 /** A new thread with one user message, recorded without starting a provider turn. */
@@ -257,17 +291,18 @@ async function writeMessage(server: Server, projectId: string, label: string): P
     createdBy: "user",
     creationSource: "web",
   });
+  const text = `Proof message ${token} written by the ${server.build.name} build.`;
   await dispatch(server, {
     type: "message.dispatch",
     threadId,
     messageId,
-    text: `Proof message ${token} written by the ${server.build.name} build.`,
+    text,
     attachments: [],
     dispatchMode: { type: "defer_start" },
     createdBy: "user",
     creationSource: "web",
   });
-  return { threadId, messageId, token };
+  return { threadId, messageId, token, text };
 }
 
 /** The message as the server's thread read path returns it, or undefined. */
@@ -276,8 +311,9 @@ async function readMessage(server: Server, written: Written) {
     threadId: written.threadId,
   });
   const messages: Array<{ id: string; text?: string }> = projection?.messages ?? [];
+  // The whole body, so a truncated or rewritten message does not pass on its token alone.
   return messages.find(
-    (message) => message.id === written.messageId && String(message.text).includes(written.token),
+    (message) => message.id === written.messageId && message.text === written.text,
   );
 }
 
@@ -303,7 +339,9 @@ function readLedger(base: string): Array<LedgerRow> {
   const db = new NodeSqlite.DatabaseSync(dbFile(base), { readOnly: true });
   try {
     return db
-      .prepare("SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id")
+      .prepare(
+        "SELECT migration_id AS id, name, created_at FROM effect_sql_migrations ORDER BY migration_id",
+      )
       .all() as Array<LedgerRow>;
   } finally {
     db.close();
@@ -497,14 +535,17 @@ async function proveBoundary(
           reason: `released: the bridge re-recorded ${formatLater(after)} (its normal path)`,
         };
   } else {
-    const mismatch = ledgerMismatch(
-      after,
-      shared,
-      before.filter((entry) => entry.id > SHARED_THROUGH),
-    );
-    row.ledgerUnchanged = mismatch
-      ? { status: "FAIL", reason: mismatch }
-      : { status: "pass", reason: `still ${formatLater(after)}` };
+    // Every row as it was, created_at included: a row deleted and re-recorded is a change.
+    const key = (entry: LedgerRow) => `${entry.id}:${entry.name}:${entry.created_at ?? ""}`;
+    const unchanged =
+      after.length === before.length &&
+      after.every((entry, index) => key(entry) === key(before[index]!));
+    row.ledgerUnchanged = unchanged
+      ? { status: "pass", reason: `still ${formatLater(after)}, created_at unchanged` }
+      : {
+          status: "FAIL",
+          reason: `before ${formatLater(before)}, after ${formatLater(after)} (rows or created_at differ)`,
+        };
   }
   if (stopped.forced)
     row.bridgeStarted = {
