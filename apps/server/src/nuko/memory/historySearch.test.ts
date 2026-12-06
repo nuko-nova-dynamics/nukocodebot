@@ -4,10 +4,13 @@ import {
   GuestMessageId,
   ThreadId,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2DelegatedFrom,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { ensureBotChatTables } from "../botChat/store.ts";
@@ -85,12 +88,14 @@ const seedThread = (
     readonly threadId: ThreadId;
     readonly parentThreadId?: ThreadId;
     readonly isBot?: boolean;
+    readonly archivedAt?: string;
+    readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   },
 ) =>
   sql`
     INSERT INTO orchestration_v2_projection_threads (
       thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
-      created_at, updated_at, payload_json
+      created_at, updated_at, archived_at, payload_json
     ) VALUES (
       ${input.threadId},
       'proj-1',
@@ -100,6 +105,7 @@ const seedThread = (
       'default',
       '2026-12-01T00:00:00.000Z',
       '2026-12-01T00:00:00.000Z',
+      ${input.archivedAt ?? null},
       ${JSON.stringify({
         id: input.threadId,
         lineage:
@@ -107,9 +113,149 @@ const seedThread = (
             ? null
             : { parentThreadId: input.parentThreadId, relationshipToParent: "worker" },
         botConfig: input.isBot ? { avatar: "fox" } : null,
+        ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
       })}
     )
   `;
+
+/** Message IDs the message-search FTS index holds. */
+const indexedMessageIds = (sql: SqlClient.SqlClient) =>
+  sql<{ readonly messageId: string }>`
+    SELECT messages.message_id AS "messageId"
+    FROM orchestration_v2_message_search AS search
+    INNER JOIN orchestration_v2_projection_messages AS messages ON messages.rowid = search.rowid
+  `.pipe(Effect.map((rows) => new Set(rows.map((row) => row.messageId))));
+
+// Each test migrates to 129, seeds, then runs migration 130 (CleanMessageSearchIndex) and the rest,
+// so the cleaned index and its triggers are what search reads.
+const freshDatabase = NodeSqliteClient.layer({ filename: ":memory:" });
+const archivedWorker = ThreadId.make("worker-hist-archived");
+const delegateWorker = ThreadId.make("worker-hist-delegate");
+
+it.effect.each([
+  { kind: "archived", workerId: archivedWorker },
+  { kind: "remote-delegate", workerId: delegateWorker },
+] as const)("own_threads finds a message the index leaves out in a $kind worker", ({ workerId }) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 129 });
+    yield* seedThread(sql, { threadId: botA, isBot: true });
+    yield* seedThread(sql, {
+      threadId: workerId,
+      parentThreadId: botA,
+      ...(workerId === archivedWorker
+        ? { archivedAt: "2026-12-02T00:00:00.000Z" }
+        : {
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("fixture-peer"),
+              threadId: ThreadId.make("peer-thread"),
+              title: "Peer",
+            },
+          }),
+    });
+    yield* seedThread(sql, { threadId: botB, isBot: true });
+    yield* seedThread(sql, {
+      threadId: ThreadId.make("worker-hist-b"),
+      parentThreadId: botB,
+      archivedAt: "2026-12-02T00:00:00.000Z",
+    });
+    yield* seedMessage(sql, {
+      messageId: "m-hidden-worker",
+      threadId: workerId,
+      role: "assistant",
+      text: "Worker confirmed the Kestrel rollout finished.",
+      createdAt: "2026-12-02T10:00:00.000Z",
+    });
+    yield* seedMessage(sql, {
+      messageId: "m-other-bot-worker",
+      threadId: ThreadId.make("worker-hist-b"),
+      role: "assistant",
+      text: "Bot B worker: Kestrel rollout notes.",
+      createdAt: "2026-12-02T11:00:00.000Z",
+    });
+    yield* runMigrations();
+
+    assert.isFalse((yield* indexedMessageIds(sql)).has("m-hidden-worker"));
+    const own = yield* searchBotHistory(sql, {
+      botThreadId: botA,
+      query: "Kestrel rollout",
+      scope: "own_threads",
+    });
+    assert.deepStrictEqual(
+      own.hits.map((hit) => [hit.messageId, hit.threadId, hit.automated]),
+      [["m-hidden-worker", workerId, true]],
+    );
+    assert.isFalse(own.truncated);
+    assert.lengthOf(
+      (yield* searchBotHistory(sql, { botThreadId: botA, query: "Kestrel rollout" })).hits,
+      0,
+    );
+  }).pipe(Effect.provide(freshDatabase)),
+);
+
+it.effect("keeps ranking, limit and filters when indexed and scanned hits mix", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 129 });
+    const liveWorker = ThreadId.make("worker-hist-live");
+    yield* seedThread(sql, { threadId: botA, isBot: true });
+    yield* seedThread(sql, { threadId: liveWorker, parentThreadId: botA });
+    yield* seedThread(sql, {
+      threadId: archivedWorker,
+      parentThreadId: botA,
+      archivedAt: "2026-12-02T00:00:00.000Z",
+    });
+    const message = (messageId: string, threadId: ThreadId, minute: number) =>
+      seedMessage(sql, {
+        messageId,
+        threadId,
+        role: "assistant",
+        text: `Kestrel rollout step ${messageId}.`,
+        createdAt: `2026-12-03T10:${String(minute).padStart(2, "0")}:00.000Z`,
+      });
+    yield* message("bot-1", botA, 1);
+    yield* message("live-2", liveWorker, 2);
+    yield* message("archived-3", archivedWorker, 3);
+    yield* message("live-4", liveWorker, 4);
+    yield* message("archived-5", archivedWorker, 5);
+    // Not Julio's words: the role filter drops it from the scan as it would from FTS.
+    yield* seedMessage(sql, {
+      messageId: "archived-agent-prompt",
+      threadId: archivedWorker,
+      role: "user",
+      createdBy: "agent",
+      creationSource: "server",
+      text: "Kestrel rollout prompt from the Bot.",
+      createdAt: "2026-12-03T10:06:00.000Z",
+    });
+    yield* runMigrations();
+
+    const indexed = yield* indexedMessageIds(sql);
+    assert.isTrue(indexed.has("live-4"));
+    assert.isFalse(indexed.has("archived-5"));
+
+    const search = (limit: number) =>
+      searchBotHistory(sql, {
+        botThreadId: botA,
+        query: "Kestrel rollout",
+        scope: "own_threads",
+        limit,
+      });
+    const all = yield* search(10);
+    // The Bot's own message ranks first; automated worker hits follow newest first.
+    assert.deepStrictEqual(
+      all.hits.map((hit) => hit.messageId),
+      ["bot-1", "archived-5", "live-4", "archived-3", "live-2"],
+    );
+    assert.isFalse(all.truncated);
+    const top = yield* search(3);
+    assert.deepStrictEqual(
+      top.hits.map((hit) => hit.messageId),
+      ["bot-1", "archived-5", "live-4"],
+    );
+    assert.isTrue(top.truncated);
+  }).pipe(Effect.provide(freshDatabase)),
+);
 
 it.effect(
   "finds FTS5 matches, demotes wakes below interactive chat, masks secrets, normalizes diacritics/phrases, and respects Bot isolation",
