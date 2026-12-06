@@ -4,6 +4,7 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Logger from "effect/Logger";
@@ -100,6 +101,42 @@ describe("the bridge to the upstream catch-up's migrations", () => {
       assert.include(messages, DATABASE_MIGRATIONS_STARTED_MESSAGE);
       assert.include(messages, DATABASE_MIGRATIONS_FINISHED_MESSAGE);
       assert.isFalse(yield* hasPendingMigrations());
+    }).pipe(Effect.provide(memory)),
+  );
+
+  it.effect("writes nothing without ownership after the catch-up released Nuko's rows", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // A CLI saw Nuko's complete history and skipped the lock; then the catch-up server, which
+      // owns the database, released Nuko's rows before upstream's 127 committed.
+      yield* runMigrations();
+      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id > 126`;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations({ readOnly: true }));
+
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) assert.propertyVal(Cause.squash(exit.cause), "kind", "Locked");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(memory)),
+  );
+
+  it.effect("checks an upstream history without writing, unless Nuko's schema is missing", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 126 });
+      yield* record(upstream.slice(0, 2));
+      yield* sql`PRAGMA query_only = ON`;
+
+      const missing = yield* Effect.exit(runMigrations({ readOnly: true }));
+      assert.isTrue(Exit.isFailure(missing));
+      if (Exit.isFailure(missing))
+        assert.propertyVal(Cause.squash(missing.cause), "kind", "Locked");
+
+      yield* sql`PRAGMA query_only = OFF`;
+      yield* runMigrations();
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepStrictEqual(yield* runMigrations({ readOnly: true }), []);
     }).pipe(Effect.provide(memory)),
   );
 

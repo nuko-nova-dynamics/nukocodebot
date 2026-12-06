@@ -362,14 +362,31 @@ const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
+  /**
+   * Check the recorded history without writing. A process that does not own the database (a CLI
+   * next to a running server) uses this; pending work fails with a `Locked` `MigrationError`.
+   */
+  readonly readOnly?: boolean | undefined;
 }
+
+// nuko: the Migrator's own kind for "another process is migrating".
+const migrationsNeedOwner = () =>
+  new Migrator.MigrationError({
+    kind: "Locked",
+    message:
+      "Database migrations are pending, and only the process that owns the database may run them.",
+  });
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
+  readOnly = false,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
   // The desktop waits past its readiness budget until the finished line follows this one.
   const hasPending = yield* hasPendingMigrations();
+  // nuko: another build's server may change the ledger between a read and a write, so a process
+  // without ownership must never write; it hands pending work to the path that takes the lock.
+  if (readOnly && hasPending) return yield* migrationsNeedOwner();
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
@@ -414,6 +431,9 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
           id > latestRecordedId &&
           (toMigrationInclusive === undefined || id <= toMigrationInclusive),
       );
+  const nukoSchemaPending =
+    upstream && toMigrationInclusive === undefined && !(yield* nukoSchemaIsCurrent());
+  if (readOnly && (pending.length > 0 || nukoSchemaPending)) return yield* migrationsNeedOwner();
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
@@ -437,7 +457,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
-  if (upstream && toMigrationInclusive === undefined) {
+  if (nukoSchemaPending) {
     yield* ensureNukoSchema();
     yield* Effect.log(
       "Kept the upstream migrations a newer Nuko build recorded and applied Nuko's schema outside the ledger",

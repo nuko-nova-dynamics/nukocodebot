@@ -52,8 +52,18 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
 
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
 const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
-  // With nothing pending, runMigrations only validates the recorded history and writes nothing.
-  if (!(yield* hasPendingMigrations())) return yield* runMigrations();
+  // With nothing pending, check the recorded history without writing. nuko: another build's server
+  // can change the ledger after this check, so work found later still needs the lock below.
+  if (!(yield* hasPendingMigrations())) {
+    const checked = yield* runMigrations({ readOnly: true }).pipe(
+      Effect.as(true),
+      Effect.catchTags({
+        MigrationError: (error) =>
+          error.kind === "Locked" ? Effect.succeed(false) : Effect.fail(error),
+      }),
+    );
+    if (checked) return;
+  }
   const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
   yield* ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath).pipe(
     Effect.catchTags({
