@@ -441,11 +441,12 @@ const make = Effect.gen(function* () {
           .complete(target.server, input.callbackUrl)
           .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
         forget();
-        yield* connectSignedIn(input);
-        // nuko: T3 now holds the sign-in, which answers the report the Bot's checked provider saved.
+        // nuko: T3 now holds the sign-in, which answers the report the Bot's checked provider saved,
+        // even if the live session then fails to reconnect the server.
         yield* signedIn(input, {
           providerInstanceId: input.checkedInstanceId ?? target.providerInstanceId,
         });
+        yield* connectSignedIn(input);
         return { signedInAt: DateTime.formatIso(yield* DateTime.now) };
       }
       const { providerThread, mcpSignIn } = yield* resolve(input);

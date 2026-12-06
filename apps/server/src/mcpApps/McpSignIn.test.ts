@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
@@ -43,6 +44,8 @@ const harness = (options: {
   readonly unrouted?: boolean;
   /** The provider can't connect a server again in its live session. */
   readonly noReconnect?: boolean;
+  /** The provider refuses to connect the server again in its live session. */
+  readonly reconnectFails?: boolean;
   readonly busy?: boolean;
   /** Another thread still works on the shared provider session. */
   readonly othersWorking?: boolean;
@@ -140,7 +143,9 @@ const harness = (options: {
                 ? {}
                 : {
                     reconnect: ({ server }: { server: string }) =>
-                      Effect.sync(() => void calls.reconnected.push(server)),
+                      options.reconnectFails
+                        ? Effect.fail(new Error(`${server} refused to reconnect`))
+                        : Effect.sync(() => void calls.reconnected.push(server)),
                   }),
             },
           } as never),
@@ -195,6 +200,13 @@ it.effect("a T3 sign-in clears the report on the Bot's checked provider", () =>
       assert.deepStrictEqual(calls.t3Completed, [callbackUrl]);
       assert.deepStrictEqual(calls.botSignedIn, [`${threadId}/${expected}/logs`]);
     }
+    // The sign-in stands even when the live session can't connect the server again.
+    const { calls, signIn } = harness({ enabled: true, routed: true, reconnectFails: true });
+    const service = yield* signIn;
+    yield* service.start(input);
+    const finished = yield* Effect.exit(service.complete({ ...input, callbackUrl }));
+    assert.isTrue(Exit.isFailure(finished));
+    assert.deepStrictEqual(calls.botSignedIn, [`${threadId}/${claude}/logs`]);
   }),
 );
 
