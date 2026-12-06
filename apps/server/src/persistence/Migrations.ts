@@ -439,7 +439,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
-  if (toMigrationInclusive === undefined) yield* ensureNukoSchema(); // nuko:
+  // nuko: a read-only check already confirmed the schema; it never writes, even if that changed.
+  if (!readOnly && toMigrationInclusive === undefined) yield* ensureNukoSchema();
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")
