@@ -1536,7 +1536,7 @@ NodeTest.test(
       const binDir = NodePath.join(dir, "bin");
       NodeFS.mkdirSync(binDir);
       NodeFS.writeFileSync(NodePath.join(binDir, "vp"), "#!/bin/sh\n", { mode: 0o700 });
-      const checkout = (name, manifestRows, ledgerRows = manifestRows) => {
+      const checkout = (name, manifestRows, ledgerRows = manifestRows, refuses = false) => {
         const cwd = NodePath.join(dir, name);
         const write = (rel, body) => {
           NodeFS.mkdirSync(NodePath.dirname(NodePath.join(cwd, rel)), { recursive: true });
@@ -1545,10 +1545,12 @@ NodeTest.test(
         write("package.json", JSON.stringify({ engines: { node: process.versions.node } }));
         write("apps/server/src/persistence/Migrations.ts", manifest(manifestRows));
         // Stands in for the candidate's startup: releases Nuko's rows and records upstream's.
+        // An installed build that refuses the migrated database throws instead.
         write(
           "apps/server/src/persistence/Sqlite.ts",
           `import { DatabaseSync } from "node:sqlite";
 export function layerFromPath(file) {
+  ${refuses ? 'throw new Error("This database\'s migration history would skip required schema migrations");' : ""}
   const db = new DatabaseSync(file);
   db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 127; ${ledger(ledgerRows.slice(1))}");
   db.close();
@@ -1597,6 +1599,22 @@ export function layerFromPath(file) {
       process.env.VITE_PLUS_BIN_DIR = binDir;
       try {
         await upgradeProbe(checkout("upstream", upstreamIds), dir, database);
+        // A failed update switches back to the installed build, which must open the result.
+        await upgradeProbe(
+          checkout("upstream", upstreamIds),
+          dir,
+          database,
+          checkout("bridge", upstreamIds),
+        );
+        await NodeAssert.rejects(
+          upgradeProbe(
+            checkout("upstream", upstreamIds),
+            dir,
+            database,
+            checkout("before-bridge", legacyNuko, legacyNuko, true),
+          ),
+          /installed build cannot open the database/,
+        );
         const refused = /does not match the migration history/;
         // A replaced id needs upstream's migration at that id.
         await NodeAssert.rejects(

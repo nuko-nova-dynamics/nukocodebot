@@ -4,7 +4,7 @@
 // build. The bridge must start on that database and accept writes, and the catch-up must keep
 // those writes, and find them by message search, when it starts again.
 //
-//   node scripts/nuko/acceptance/migrationBridgeProof.ts --catch-up /tmp/nuko-catchup-proof [--keep]
+//   node scripts/nuko/acceptance/migrationBridgeProof.ts --catch-up <checkout> [--bridge <checkout>] [--keep]
 //
 // Every server runs from source on a base dir under one temp root, with HOME pointed into that
 // root. Every real provider is disabled; the one enabled provider is a local stub that exits at
@@ -18,6 +18,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
+import { migrationFile, migrations } from "../maintenance.ts";
 import { minimalEnvironment } from "../providerSettings.ts";
 import {
   connect,
@@ -71,7 +72,11 @@ const SETTINGS = {
 };
 
 const { values: flags } = NodeUtil.parseArgs({
-  options: { "catch-up": { type: "string" }, keep: { type: "boolean", default: false } },
+  options: {
+    bridge: { type: "string" },
+    "catch-up": { type: "string" },
+    keep: { type: "boolean", default: false },
+  },
 });
 const catchUpCheckout = flags["catch-up"] && NodePath.resolve(flags["catch-up"]);
 if (
@@ -79,12 +84,25 @@ if (
   !NodeFS.existsSync(NodePath.join(catchUpCheckout, "apps/server/src/bin.ts"))
 )
   throw new Error("Pass --catch-up <checkout of the upstream catch-up build>.");
+const bridgeBuild = NodePath.resolve(flags.bridge ?? bridgeCheckout);
+/** A checkout's migration name at 127, the id where the two histories split. */
+const migrationAt127 = (checkout: string) =>
+  new Map(migrations(NodeFS.readFileSync(NodePath.join(checkout, migrationFile), "utf8"))).get(127);
+// Once the catch-up merges, this repo's own checkout is no longer a bridge build.
+if (migrationAt127(bridgeBuild) !== "ManualContinuationLookup")
+  throw new Error(
+    `${bridgeBuild} is not a bridge build (its 127 is not ManualContinuationLookup). Pass --bridge <checkout of the bridge release>.`,
+  );
+if (migrationAt127(catchUpCheckout) !== "ScheduledRunPromptIndex")
+  throw new Error(
+    `${catchUpCheckout} is not the catch-up build (its 127 is not ScheduledRunPromptIndex).`,
+  );
 
 interface Build {
   readonly name: "bridge" | "catch-up";
   readonly checkout: string;
 }
-const bridge: Build = { name: "bridge", checkout: bridgeCheckout };
+const bridge: Build = { name: "bridge", checkout: bridgeBuild };
 const catchUp: Build = { name: "catch-up", checkout: catchUpCheckout };
 const cliOf = (build: Build) => NodePath.join(build.checkout, "apps/server/src/bin.ts");
 

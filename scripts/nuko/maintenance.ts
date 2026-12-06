@@ -1152,7 +1152,40 @@ function activeThreadIds(db: NodeSqlite.DatabaseSync) {
     .map((row) => row.thread_id);
 }
 
-export async function upgradeProbe(cwd: string, root: string, oldDatabase: string) {
+/** Opens `database` with `build`'s own startup migrator, as its server would at boot. */
+function openWithBuild(build: string, database: string) {
+  const { node, env } = toolchain(build);
+  checked(
+    NodePath.join(build, "apps/server"),
+    node,
+    [
+      "-e",
+      `
+        import * as NodeServices from "@effect/platform-node/NodeServices";
+        import * as Effect from "effect/Effect";
+        import * as Layer from "effect/Layer";
+        import { layerFromPath } from "./src/persistence/Sqlite.ts";
+        await Effect.runPromise(Effect.scoped(Layer.build(
+          layerFromPath(process.argv[1]).pipe(Layer.provide(NodeServices.layer)),
+        )));
+      `,
+      database,
+    ],
+    env,
+  );
+}
+
+/**
+ * Migrates a copy of the live database with the candidate build and checks the result. With
+ * `installed`, the installed build must then reopen that copy: a failed update switches back to
+ * it, and a build that refuses the migrated database would leave nothing that starts.
+ */
+export async function upgradeProbe(
+  cwd: string,
+  root: string,
+  oldDatabase: string,
+  installed?: string,
+) {
   const home = NodeFS.mkdtempSync(NodePath.join(root, "migration-"));
   NodeFS.mkdirSync(NodePath.join(home, "userdata"));
   try {
@@ -1165,45 +1198,39 @@ export async function upgradeProbe(cwd: string, root: string, oldDatabase: strin
       using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
       return { threads: activeThreadIds(db), migrations: appliedMigrations(db) };
     })();
-    const { node, env } = toolchain(cwd);
-    checked(
-      NodePath.join(cwd, "apps/server"),
-      node,
-      [
-        "-e",
-        `
-        import * as NodeServices from "@effect/platform-node/NodeServices";
-        import * as Effect from "effect/Effect";
-        import * as Layer from "effect/Layer";
-        import { layerFromPath } from "./src/persistence/Sqlite.ts";
-        await Effect.runPromise(Effect.scoped(Layer.build(
-          layerFromPath(process.argv[1]).pipe(Layer.provide(NodeServices.layer)),
-        )));
-      `,
-        copy,
-      ],
-      env,
-    );
-    using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
-    if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
-      throw new Error("Migrated database failed SQLite quick_check.");
-    const actual = appliedMigrations(db);
-    const manifest = migrations(NodeFS.readFileSync(NodePath.join(cwd, migrationFile), "utf8"));
-    const candidate = new Map(manifest);
-    if (
-      manifest.some(([id, name]) => actual.get(id) !== name) ||
-      [...prior.migrations].some(
-        ([id, name]) =>
-          actual.get(id) !== name &&
-          // Only the upstream catch-up may rename, and only Nuko's 127 and 128 to upstream's.
-          !(renamedMigration(id, name, actual.get(id)) && candidate.get(id) === actual.get(id)),
-      )
-    ) {
-      throw new Error("The migrated database does not match the migration history.");
+    openWithBuild(cwd, copy);
+    {
+      using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
+      if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
+        throw new Error("Migrated database failed SQLite quick_check.");
+      const actual = appliedMigrations(db);
+      const manifest = migrations(NodeFS.readFileSync(NodePath.join(cwd, migrationFile), "utf8"));
+      const candidate = new Map(manifest);
+      if (
+        manifest.some(([id, name]) => actual.get(id) !== name) ||
+        [...prior.migrations].some(
+          ([id, name]) =>
+            actual.get(id) !== name &&
+            // Only the upstream catch-up may rename, and only Nuko's 127 and 128 to upstream's.
+            !(renamedMigration(id, name, actual.get(id)) && candidate.get(id) === actual.get(id)),
+        )
+      ) {
+        throw new Error("The migrated database does not match the migration history.");
+      }
+      const threads = new Set(activeThreadIds(db));
+      if (prior.threads.some((id) => !threads.has(id)))
+        throw new Error("An existing thread was lost during migration.");
     }
-    const threads = new Set(activeThreadIds(db));
-    if (prior.threads.some((id) => !threads.has(id)))
-      throw new Error("An existing thread was lost during migration.");
+    if (installed !== undefined) {
+      try {
+        openWithBuild(installed, copy);
+      } catch (error) {
+        throw new Error(
+          "The installed build cannot open the database after this update's migrations, so a failed update could not roll back. Install the release that bridges them first. Nothing was changed.",
+          { cause: error },
+        );
+      }
+    }
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });
   }
