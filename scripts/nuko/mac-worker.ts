@@ -438,7 +438,11 @@ async function runChecks(run: string) {
     args: readonly string[],
     options: { input?: string | Buffer; timeoutMs?: number } = {},
   ) => {
-    const result = sh("docker", args, { env, timeoutMs: 30 * 60_000, ...options });
+    const result = sh("docker", args, {
+      ...(options.input === undefined ? {} : { input: options.input }),
+      timeoutMs: options.timeoutMs ?? 30 * 60_000,
+      env,
+    });
     if (result.status !== 0)
       throw new Error(
         `docker ${args.slice(0, 2).join(" ")} failed (${result.error ? String(result.error) : (result.status ?? result.signal)}): ${tail(`${result.stdout ?? ""}${result.stderr ?? ""}`, 15)}`,
@@ -470,7 +474,10 @@ async function runChecks(run: string) {
         "-c",
         script,
       ],
-      options,
+      {
+        ...(options.input === undefined ? {} : { input: options.input }),
+        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      },
     );
   const removeContainer = (name: string) =>
     sh("docker", ["rm", "-f", name], { env, timeoutMs: 60_000 });
