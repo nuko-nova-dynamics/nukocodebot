@@ -1,5 +1,6 @@
 import { type EnvironmentId, type OrchestrationV2TurnItem, ThreadId } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -85,15 +86,15 @@ const summarizeItem = (item: OrchestrationV2TurnItem): string => {
 
 type CommandTurnItem = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
 
-const commandSucceeded = (item: CommandTurnItem): boolean =>
-  item.status === "completed" &&
-  (item.exitCode === undefined || item.exitCode === 0) &&
-  item.outputIndicatesFailure !== true;
-
 const commandFailed = (item: CommandTurnItem): boolean =>
   item.status === "failed" ||
-  (item.exitCode !== undefined && item.exitCode !== 0) ||
-  item.outputIndicatesFailure === true;
+  commandIndicatesFailure(item) ||
+  (item.exitCode === undefined &&
+    item.output !== undefined &&
+    observationContradictsLiveClaim(item.output));
+
+const commandSucceeded = (item: CommandTurnItem): boolean =>
+  item.status === "completed" && !commandFailed(item);
 
 /** Evaluates a worker's observed turn items against its declared launch effect expectation. */
 export const evaluateWorkerEffectItems = (input: {
@@ -105,10 +106,8 @@ export const evaluateWorkerEffectItems = (input: {
 }): LaunchEffectEvaluation => {
   const delayMs = input.delayMs ?? VERIFY_EFFECT_DELAY_MS;
   const commands: Array<string> = [];
-  let sawInstaboxSucceeded = false;
   let sawInstaboxExecSucceeded = false;
-  let sawInstaboxRunning = false;
-  let sawInstaboxFailed = false;
+  let sawInstaboxSetupOrRunning = false;
   let sawLocalHeavyCommand = false;
   let explicitFallbackSnippet: string | null = null;
   let failureSnippet: string | null = null;
@@ -122,15 +121,14 @@ export const evaluateWorkerEffectItems = (input: {
       const isInstaboxCmd = isInstaboxExec || INSTABOX_CMD_RE.test(raw);
       if (isInstaboxCmd) {
         if (commandSucceeded(item)) {
-          sawInstaboxSucceeded = true;
           if (isInstaboxExec) sawInstaboxExecSucceeded = true;
+          else sawInstaboxSetupOrRunning = true;
         } else if (commandFailed(item)) {
-          sawInstaboxFailed = true;
           if (failureSnippet === null) {
             failureSnippet = maskSecretsIn(item.output ?? raw).text.slice(0, 160);
           }
         } else {
-          sawInstaboxRunning = true;
+          sawInstaboxSetupOrRunning = true;
         }
       } else if (LOCAL_HEAVY_CMD_RE.test(raw)) {
         sawLocalHeavyCommand = true;
@@ -172,17 +170,10 @@ export const evaluateWorkerEffectItems = (input: {
   if (sawInstaboxExecSucceeded) {
     return { outcome: "verified", detail: observed };
   }
-  if (sawInstaboxSucceeded && !sawInstaboxFailed && failureSnippet === null) {
-    return { outcome: "verified", detail: observed };
-  }
-  if (sawInstaboxRunning && !input.settled && input.elapsedMs < delayMs) {
+  if (sawInstaboxSetupOrRunning && !input.settled && input.elapsedMs < delayMs) {
     return { outcome: "pending" };
   }
-  if (
-    failureSnippet !== null &&
-    !sawInstaboxSucceeded &&
-    (input.settled || input.elapsedMs >= delayMs)
-  ) {
+  if (failureSnippet !== null && (input.settled || input.elapsedMs >= delayMs)) {
     return {
       outcome: "mismatch",
       reason: `Worker failed before completing execution on ${input.expectation.kind}.`,

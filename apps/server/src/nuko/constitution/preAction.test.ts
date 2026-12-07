@@ -112,6 +112,29 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(blocked.ok).toBe(false);
     if (!blocked.ok) expect(blocked.code).toBe("unverified_live_status");
 
+    // Structured timedOut and nonzero exitCode past long stdout still block live claims.
+    recordTurnObservation(botId, runId, "t3_bot_run", { timedOut: true, stdout: "" }, 2_500);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox boxes are running.",
+        observations: getTurnObservations(botId, runId),
+      }).ok,
+    ).toBe(false);
+
+    recordTurnObservation(
+      botId,
+      runId,
+      "t3_bot_run",
+      { stdout: "a".repeat(2_000), exitCode: 1 },
+      2_600,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox boxes are running.",
+        observations: getTurnObservations(botId, runId),
+      }).ok,
+    ).toBe(false);
+
     // A newer clean observation from the same tool supersedes the stale failure.
     recordTurnObservation(botId, runId, "t3_bot_run", "16 of 16 boxes running, 0 failed", 3_000);
     expect(observationContradictsLiveClaim("16 of 16 boxes running, 0 failed")).toBe(false);
@@ -190,6 +213,29 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       yield* TestClock.setTime(100_000);
       const reloaded = yield* createHydratedLaunchEffectProbeStore(sql);
       expect(reloaded.listPending()[0]?.launchedAtMs).toBe(5_000);
+
+      // Setup alone (instabox create) stays pending while active, and output-only exec failures do not certify.
+      const setupOnly = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [cmdItem("c-create", "instabox create --name test")],
+        elapsedMs: 10_000,
+        settled: false,
+      });
+      expect(setupOnly.outcome).toBe("pending");
+
+      const outputOnlyFailure = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          cmdItem("c-create", "instabox create --name test"),
+          {
+            ...cmdItem("c-exec-err", "instabox exec test -- vp test run"),
+            output: "Process exited with code 1\nError: command failed",
+          } as never,
+        ],
+        elapsedMs: 95_000,
+        settled: true,
+      });
+      expect(outputOnlyFailure.outcome).toBe("mismatch");
 
       // Failed instabox create stays pending rather than certifying, and instabox run verifies cleanly.
       const failedCreate = evaluateWorkerEffectItems({

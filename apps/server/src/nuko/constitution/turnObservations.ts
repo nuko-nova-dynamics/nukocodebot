@@ -36,7 +36,7 @@ const ZERO_RUNNING_RE =
 const LOCAL_FALLBACK_RE =
   /\b(?:fell\s+back|fallback\s+to\s+local|running\s+locally|local\s+fallback|on\s+hopper\s+instead)\b/iu;
 const FAILURE_RE =
-  /\b(?:failed|failure|crashed|exit(?:ed)?\s+with\s+code\s+[1-9]\d*|exit\s*code\s*[=:]?\s*[1-9]\d*|timed\s+out|error:)|"exitCode"\s*:\s*[1-9]\d*/iu;
+  /\b(?:failed|failure|crashed|exit(?:ed)?\s+with\s+code\s+[1-9]\d*|exit\s*code\s*[=:]?\s*[1-9]\d*|timed\s+out|timedOut\s*=\s*true|error:)|"exitCode"\s*:\s*[1-9]\d*|"timedOut"\s*:\s*true/iu;
 
 export const observationShowsExplicitFallback = (summary: string): boolean =>
   ZERO_RUNNING_RE.test(summary) || LOCAL_FALLBACK_RE.test(summary);
@@ -50,7 +50,20 @@ export const observationContradictsLiveClaim = (summary: string): boolean => {
 // Bounded turn-local observation store keyed by `${threadId}:${runId}` (masked against secrets).
 const turnObservations = new Map<string, Array<TurnObservation>>();
 
+const structuredStatusPrefix = (output: unknown): string => {
+  if (typeof output !== "object" || output === null || Array.isArray(output)) return "";
+  const record = output as Readonly<Record<string, unknown>>;
+  const flags: Array<string> = [];
+  if (record.timedOut === true) flags.push("timedOut=true");
+  if (typeof record.exitCode === "number" && record.exitCode !== 0) {
+    flags.push(`exitCode=${record.exitCode}`);
+  }
+  if (record.isError === true || record.ok === false) flags.push("error: tool failed");
+  return flags.length === 0 ? "" : `${flags.join(" ")} `;
+};
+
 const summarizeToolOutput = (output: unknown): string => {
+  const prefix = structuredStatusPrefix(output);
   let raw = "";
   if (typeof output === "string") raw = output;
   else if (output !== null && output !== undefined) {
@@ -60,7 +73,7 @@ const summarizeToolOutput = (output: unknown): string => {
       raw = String(output);
     }
   }
-  const masked = maskSecretsIn(raw).text.replace(/\s+/gu, " ").trim();
+  const masked = `${prefix}${maskSecretsIn(raw).text.replace(/\s+/gu, " ").trim()}`.trim();
   return masked.length <= MAX_OBSERVATION_SUMMARY_CHARS
     ? masked
     : masked.slice(0, MAX_OBSERVATION_SUMMARY_CHARS);
