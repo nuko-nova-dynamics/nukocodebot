@@ -26,7 +26,8 @@ const dockerApp = "/Applications/Docker.app";
 /** The container's layout matches an instabox box, so the box scripts run unchanged. */
 const boxRepo = "/data/home/nuko";
 const vpBin = "/data/home/.local/share/vite-plus/bin";
-const hostScripts = "/data/tmp/nuko-host/scripts/nuko";
+/** Root owns the host scripts here, so candidate code, which runs as the box user, cannot edit them. */
+const hostScripts = "/opt/nuko-host/scripts/nuko";
 const hostScriptFiles = [
   "maintenance.ts",
   "test-baseline.ts",
@@ -93,6 +94,10 @@ export type Config = {
   /** Image tags: the toolchain alone, and the toolchain with the lockfile installed. */
   baseImage: string;
   image: string;
+  /** The commit whose dependencies a new image installs: the base when its lockfile matches. */
+  imageFrom: string;
+  /** The fleet's platform, such as linux/amd64, which Docker Desktop runs under Rosetta. */
+  platform: string;
   selected: string[];
   steps: CheckStep[];
   tz?: string;
@@ -250,8 +255,11 @@ function status(run: string) {
   console.log(JSON.stringify({ ...current, alive: alive(current.pid) }));
 }
 
-/** Ends the run's worker, which removes its container on the signal. */
+/** Ends the run's worker and removes its containers, which also ends a check in progress. */
 function stop(run: string) {
+  const env = dockerEnv(runDir(run));
+  for (const name of [`nuko-${run}`, `nuko-build-${run}`])
+    sh("docker", ["rm", "-f", name], { env });
   const file = NodePath.join(runDir(run), "status.json");
   let pid: number | undefined;
   if (NodeFS.existsSync(file)) pid = (JSON.parse(NodeFS.readFileSync(file, "utf8")) as Status).pid;
@@ -275,14 +283,19 @@ function maskSecrets(text: string) {
 const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-lines).join("\n");
 
 /**
- * Docker for this run: the CLI alone on PATH, an empty config and Docker Desktop's socket. With
- * its keychain helpers on PATH the CLI asks the keychain for registry credentials, which an SSH
- * session cannot read; the image it pulls is public.
+ * Docker for this run: the CLI alone on PATH, a config with only Docker Desktop's CLI plugins, and
+ * its socket. With its keychain helpers on PATH the CLI asks the keychain for registry
+ * credentials, which an SSH session cannot read; the images it pulls are public.
  */
 function dockerEnv(dir: string) {
   const config = NodePath.join(dir, "docker");
   NodeFS.mkdirSync(NodePath.join(config, "bin"), { recursive: true });
-  NodeFS.writeFileSync(NodePath.join(config, "config.json"), "{}");
+  NodeFS.writeFileSync(
+    NodePath.join(config, "config.json"),
+    JSON.stringify({
+      cliPluginsExtraDirs: [NodePath.join(dockerApp, "Contents/Resources/cli-plugins")],
+    }),
+  );
   const bin = NodePath.join(config, "bin", "docker");
   if (!NodeFS.existsSync(bin))
     NodeFS.symlinkSync(NodePath.join(dockerApp, "Contents/Resources/bin/docker"), bin);
@@ -401,18 +414,29 @@ async function runChecks(run: string) {
       }
       startedDocker = true;
     }
+    // This run holds the lock, so any other container of ours is left from a worker that died.
+    for (const id of docker(["ps", "-aq", "--filter", "label=nuko-catch-up=1"]).split("\n"))
+      if (id) removeContainer(id);
 
     const has = (image: string) => sh("docker", ["image", "inspect", image], { env }).status === 0;
-    /** A container without mounts or credentials, running as the box user. */
+    /**
+     * A container without mounts or credentials, running as the box user. Root sets its egress
+     * rules first: it reaches the internet and Docker's DNS, but not this Mac, its LAN or the
+     * tailnet. The box user has no capabilities, so candidate code cannot change them.
+     */
     const fresh = (name: string, image: string) => {
       removeContainer(name);
       docker([
         "run",
         "-d",
+        "--platform",
+        config.platform,
         "--name",
         name,
         "--label",
         "nuko-catch-up=1",
+        "--cap-add",
+        "NET_ADMIN",
         "--init",
         "-u",
         "nuko",
@@ -426,9 +450,23 @@ async function runChecks(run: string) {
         "sleep",
         "infinity",
       ]);
+      exec(
+        name,
+        `set -euo pipefail
+dns=$(awk '/^nameserver/{print $2; exit}' /etc/resolv.conf)
+iptables -A OUTPUT -o lo -j ACCEPT
+iptables -A OUTPUT -d "$dns" -p udp --dport 53 -j ACCEPT
+iptables -A OUTPUT -d "$dns" -p tcp --dport 53 -j ACCEPT
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
+  iptables -A OUTPUT -d "$net" -j REJECT
+done
+ip6tables -A OUTPUT -o lo -j ACCEPT
+for net in fc00::/7 fe80::/10; do ip6tables -A OUTPUT -d "$net" -j REJECT; done`,
+        { root: true },
+      );
     };
-    /** Brings the run's commits into a container's clone, then checks out the candidate. */
-    const bringCommits = (name: string) => {
+    /** Brings the run's commits into a container's clone, then checks out `commit`. */
+    const bringCommits = (name: string, commit: string) => {
       const known = [
         ...new Set(
           exec(name, `git -C ${boxRepo} for-each-ref --format='%(objectname)'`)
@@ -457,10 +495,10 @@ async function runChecks(run: string) {
         NodeFS.rmSync(file, { force: true });
       } else if (!made.stderr.includes("empty bundle"))
         throw new Error(`git bundle: ${made.stderr.trim()}`);
-      const tree = sh("git", ["-C", repo, "rev-parse", `${config.commit}^{tree}`]).stdout.trim();
+      const tree = sh("git", ["-C", repo, "rev-parse", `${commit}^{tree}`]).stdout.trim();
       exec(
         name,
-        `set -e; cd ${boxRepo}; git -c advice.detachedHead=false checkout -q --force --detach ${config.commit}; git clean -qffdx -e node_modules; test "$(git rev-parse HEAD^{tree})" = ${tree}`,
+        `set -e; cd ${boxRepo}; git -c advice.detachedHead=false checkout -q --force --detach ${commit}; git clean -qffdx -e node_modules; test "$(git rev-parse HEAD^{tree})" = ${tree}`,
       );
     };
 
@@ -469,16 +507,28 @@ async function runChecks(run: string) {
       if (!has(config.baseImage)) {
         // System packages, Vite+, Node and the public upstream clone, as the box base setup.
         note(`building ${config.baseImage}`);
-        docker(["pull", "-q", "ubuntu:24.04"]);
+        docker(["pull", "-q", "--platform", config.platform, "ubuntu:24.04"]);
         removeContainer(builder);
-        docker(["run", "-d", "--name", builder, "ubuntu:24.04", "sleep", "infinity"]);
+        docker([
+          "run",
+          "-d",
+          "--platform",
+          config.platform,
+          "--name",
+          builder,
+          "--label",
+          "nuko-catch-up=1",
+          "ubuntu:24.04",
+          "sleep",
+          "infinity",
+        ]);
         try {
           exec(
             builder,
             `set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends git curl ca-certificates libsecret-1-dev pkg-config build-essential python3 xz-utils unzip zstd tzdata procps >/dev/null
+apt-get install -y -qq --no-install-recommends git curl ca-certificates libsecret-1-dev pkg-config build-essential python3 xz-utils unzip zstd tzdata procps iptables >/dev/null
 useradd -m -d /data/home -s /bin/bash nuko
 mkdir -p /data/tmp && chown nuko:nuko /data/tmp`,
             { root: true },
@@ -506,11 +556,12 @@ git clone -q --no-tags ${upstreamUrl} ${boxRepo}`,
           removeContainer(builder);
         }
       }
-      // The candidate's dependencies and Chromium, as the instabox snapshot holds them.
-      note(`building ${config.image}`);
+      // Dependencies and Chromium, as the instabox snapshot holds them, installed from the base
+      // when it has the same lockfile, so a candidate's install hooks do not enter the image.
+      note(`building ${config.image} from ${config.imageFrom}`);
       fresh(builder, config.baseImage);
       try {
-        bringCommits(builder);
+        bringCommits(builder, config.imageFrom);
         const nodeBin = `/data/home/.local/share/vite-plus/js_runtime/node/${config.node}/bin`;
         exec(
           builder,
@@ -544,16 +595,18 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     }
 
     fresh(container, config.image);
-    bringCommits(container);
+    bringCommits(container, config.commit);
     const scripts = NodeChildProcess.spawnSync(
       "tar",
       ["-C", NodePath.dirname(import.meta.filename), "-cf", "-", ...hostScriptFiles],
       { maxBuffer: 64 * 1024 * 1024 },
     );
     if (scripts.status !== 0) throw new Error(`tar of the host scripts: ${scripts.stderr}`);
-    exec(container, `mkdir -p ${hostScripts} && tar -C ${hostScripts} -xf -`, {
-      input: scripts.stdout,
-    });
+    exec(
+      container,
+      `set -e; mkdir -p ${hostScripts}; tar -C ${hostScripts} --no-same-owner -xf -; chown -R root:root /opt/nuko-host; chmod -R a+rX,go-w /opt/nuko-host`,
+      { root: true, input: scripts.stdout },
+    );
     exec(container, "cat > /tmp/nuko-selected.json", { input: JSON.stringify(config.selected) });
   } catch (error) {
     state.setupError = maskSecrets(error instanceof Error ? error.message : String(error));
@@ -584,7 +637,17 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     const out = NodeFS.openSync(log, "w");
     const result = NodeChildProcess.spawnSync(
       "docker",
-      ["exec", "-e", `TZ=${config.tz ?? "UTC"}`, container, "bash", "-c", check.script],
+      [
+        "exec",
+        "-u",
+        "nuko",
+        "-e",
+        `TZ=${config.tz ?? "UTC"}`,
+        container,
+        "bash",
+        "-c",
+        check.script,
+      ],
       { env, stdio: ["ignore", out, out], timeout: check.timeoutSeconds * 1000 },
     );
     NodeFS.closeSync(out);

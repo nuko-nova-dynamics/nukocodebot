@@ -101,5 +101,12 @@ describe("checkSteps", () => {
     expect(script("check:changed")).toContain("NUKO_VERIFIED_UPSTREAM_FAILURES=");
     expect(script("check:changed")).toContain(`vp run check:changed ${"b".repeat(40)}`);
     expect(script("build and database upgrade")).toContain(`rollback: "${"r".repeat(40)}"`);
+    expect(script("upstream baseline")).toContain("/opt/nuko-host/scripts/nuko/test-baseline.ts");
+  });
+
+  it("fails the Bot and Nuko step when its file list cannot be built", () => {
+    const script = steps.find((step) => step.name === "Bot and Nuko tests")!.script;
+    expect(script).toContain("> /tmp/nuko-bots.txt || exit 1");
+    expect(script).not.toContain("< <(");
   });
 });

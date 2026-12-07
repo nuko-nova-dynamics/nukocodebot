@@ -177,9 +177,10 @@ await job(
         step,
         note,
       };
+      const mac = sandbox === undefined ? await verifyOnMac(remoteOptions) : undefined;
       const remote =
-        sandbox === undefined &&
-        ((await verifyOnMac(remoteOptions)) || (await verifyOnBoxes(remoteOptions)));
+        mac !== undefined &&
+        (mac.passed || (await verifyOnBoxes({ ...remoteOptions, hostProbed: mac.hostProbed })));
       if (remote) return;
       if (options.install) {
         step("Install dependencies");

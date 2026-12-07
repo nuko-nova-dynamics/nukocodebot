@@ -25,7 +25,11 @@ import { makeBundle, snapshotKey } from "./shard-tests.ts";
 const sent = ["mac-worker.ts", ...hostScriptFiles];
 const runnerHome = ".nuko/catch-up-runner";
 /** Bump when the container image's setup in mac-worker.ts changes. */
-const imageRecipe = "r1";
+const imageRecipe = "r2";
+/** The fleet's platform: the instabox boxes and the Linux hosts are x86-64. */
+const platform = "linux/amd64";
+/** Where the container holds this host's scripts, owned by root. */
+const containerScripts = "/opt/nuko-host/scripts/nuko";
 
 export type MacLimits = {
   /** Highest 5-minute load average per core at which the Mac still takes the run. */
@@ -181,7 +185,7 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     },
     {
       name: "upstream baseline",
-      script: baselineScript(node, umask, upstreamMain),
+      script: baselineScript(node, umask, upstreamMain, containerScripts),
       timeoutSeconds,
     },
     {
@@ -197,14 +201,16 @@ CHECK_CHANGED_TIMEOUT=${timeoutSeconds} CI=nuko-nightly-${upstreamMain} vp run c
       script: `${tests}cat > /tmp/nuko-bots.json <<'JSON'
 ${JSON.stringify(botsAndNuko)}
 JSON
-mapfile -t files < <(node -e 'const fs = require("fs"); const excused = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-allowance.json", "utf8"))); for (const file of JSON.parse(fs.readFileSync("/tmp/nuko-bots.json", "utf8"))) if (!excused.has(file)) console.log(file)')
+# A list that cannot be read fails the step; it never runs zero tests.
+node -e 'const fs = require("fs"); const excused = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-allowance.json", "utf8"))); for (const file of JSON.parse(fs.readFileSync("/tmp/nuko-bots.json", "utf8"))) if (!excused.has(file)) console.log(file)' > /tmp/nuko-bots.txt || exit 1
+mapfile -t files < /tmp/nuko-bots.txt
 if [ \${#files[@]} -gt 0 ]; then vp test run "\${files[@]}"; fi
 `,
       timeoutSeconds: 2 * 3600,
     },
     {
       name: "build and database upgrade",
-      script: buildScript(node, umask, base, rollback),
+      script: buildScript(node, umask, base, rollback, containerScripts),
       timeoutSeconds,
     },
   ];
@@ -223,12 +229,19 @@ export function macPassed(status: Pick<Status, "steps" | "setupError">) {
   );
 }
 
+export type MacResult = {
+  /** The Mac passed every check. Otherwise instabox decides, with its rerun of timed-out tests. */
+  readonly passed: boolean;
+  /** This host's database copy was upgraded during the Mac's run, so instabox need not repeat it. */
+  readonly hostProbed: boolean;
+};
+
 /**
- * Verifies the candidate in a Linux container on NUKO_MAC_HOST. False when the Mac cannot take the
- * run or a check failed there: instabox then decides, with its rerun of timed-out tests, on the
- * fleet's x86-64 boxes. Throws when this host's own database upgrade fails.
+ * Verifies the candidate in an x86-64 Linux container on NUKO_MAC_HOST. Not passed when the Mac
+ * cannot take the run, setup fails on either side, or a check failed there. Throws when this
+ * host's own database upgrade fails.
  */
-export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
+export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult> {
   const { repo, cwd, base, rollback, upstreamMain, selected, botsAndNuko, home, env, step, note } =
     options;
   const log = (line: string) => {
@@ -236,10 +249,11 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
     note(line);
   };
   const host = env.NUKO_MAC_HOST?.trim();
-  if (!host) return false;
-  const skip = (why: string) => {
+  let hostProbed = false;
+  if (!host) return { passed: false, hostProbed };
+  const skip = (why: string): MacResult => {
     log(`not using the Mac ${host}: ${why}`);
-    return false;
+    return { passed: false, hostProbed };
   };
   const git = (...args: string[]) =>
     NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -287,11 +301,12 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
         env,
         scratch,
         runId,
-      }).then(() =>
+      }).then(() => {
+        hostProbed = true;
         log(
           `the candidate upgraded a copy of this host's database, and the earlier builds reopened it (${elapsed()})`,
-        ),
-      )
+        );
+      })
     : Promise.resolve();
   liveProbe.catch(() => {});
   let startedWorker = false;
@@ -330,6 +345,11 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
       );
     }
     const key = snapshotKey(cwd);
+    // A new image installs the base's dependencies when its lockfile is the candidate's, so the
+    // candidate's install hooks run only in its own container.
+    const lockAt = (commit: string) => git("show", `${commit}:pnpm-lock.yaml`);
+    const imageFrom =
+      lockAt(base).status === 0 && lockAt(base).stdout === lockAt(commit).stdout ? base : commit;
     const config: Config = {
       commit,
       base,
@@ -337,8 +357,10 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
       upstreamMain,
       node: key.node,
       vitePlus: key.vitePlus,
-      baseImage: `nuko-catch-up-base:${key.toolchain}-${imageRecipe}`,
-      image: `nuko-catch-up:${key.toolchain}-${key.lock}-${imageRecipe}`,
+      baseImage: `nuko-catch-up-base:${key.toolchain}-amd64-${imageRecipe}`,
+      image: `nuko-catch-up:${key.toolchain}-${key.lock}-amd64-${imageRecipe}`,
+      imageFrom,
+      platform,
       selected: [...selected],
       steps: checkSteps({
         node: key.node,
@@ -411,11 +433,13 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
     }
 
     log(`Mac verification passed in ${elapsed()}`);
-    return true;
+    return { passed: true, hostProbed };
   } catch (error) {
-    // An unexpected error on this side: the Mac's run is ended, and instabox runs the checks.
+    // Setup trouble on this side (a full disk, a broken bundle): the Mac's run is ended and
+    // instabox runs the checks. Only this host's own database upgrade is a verdict.
     if (startedWorker) await ssh(host, worker("stop", runId));
-    throw error;
+    await liveProbe;
+    return skip(`setup failed here: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     keepLogs(scratch, runId, env);
     NodeFS.rmSync(scratch, { recursive: true, force: true });

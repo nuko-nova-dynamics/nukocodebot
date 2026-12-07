@@ -235,12 +235,17 @@ vp test run scripts/lib/nuko/rebrand.test.ts || status=1
 exit $status
 `;
 
-export const baselineScript = (node: string, umask: number, upstreamMain: string) =>
+export const baselineScript = (
+  node: string,
+  umask: number,
+  upstreamMain: string,
+  scripts: string = hostScripts,
+) =>
   `${header(node, umask, [upstreamMain])}
 mkdir -p /data/tmp/nuko-baseline
 node --input-type=module -e '
 import * as fs from "node:fs";
-import { verifyBaseline } from "${hostScripts}/test-baseline.ts";
+import { verifyBaseline } from "${scripts}/test-baseline.ts";
 const selected = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-selected.json", "utf8")));
 const allowance = verifyBaseline("${boxRepo}", "/data/tmp/nuko-baseline", "${boxRepo}", "${upstreamMain}", selected, (text) => console.log("note: " + text));
 fs.writeFileSync("/tmp/nuko-allowance.json", JSON.stringify(allowance));
@@ -248,11 +253,17 @@ console.log("allowance: " + JSON.stringify(allowance));
 '
 `;
 
-export const buildScript = (node: string, umask: number, base: string, rollback: string | null) =>
+export const buildScript = (
+  node: string,
+  umask: number,
+  base: string,
+  rollback: string | null,
+  scripts: string = hostScripts,
+) =>
   `${header(node, umask, [...new Set([base, ...(rollback === null ? [] : [rollback])])])}
 mkdir -p /data/tmp/nuko-build
 node --input-type=module -e '
-import { verifyUpgrade } from "${hostScripts}/maintenance.ts";
+import { verifyUpgrade } from "${scripts}/maintenance.ts";
 await verifyUpgrade({ repo: "${boxRepo}", cwd: "${boxRepo}", scratch: "/data/tmp/nuko-build", base: "${base}", rollback: ${JSON.stringify(rollback)} });
 console.log("upgraded a database the base build made, and the build before this one reopened it");
 '
@@ -377,6 +388,8 @@ export type RemoteVerifyOptions = {
   readonly home: string;
   /** A folder on the checkout's disk for that copy and the checkouts that reopen it. */
   readonly hostScratch: string;
+  /** The Mac's run already upgraded that copy, so it is not repeated. */
+  readonly hostProbed?: boolean;
   readonly env: NodeJS.ProcessEnv;
   readonly step: (name: string) => void;
   readonly note: (text: string) => void;
@@ -431,7 +444,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     // This host's database never leaves it: the candidate migrates a copy here, and the builds a
     // failed update would roll back to reopen it. That needs their dependencies, not a build.
     const liveProbe = (async () => {
-      if (!NodeFS.existsSync(databasePath(home))) return;
+      if (!NodeFS.existsSync(databasePath(home)) || options.hostProbed) return;
       await probeHostDatabase({ repo, cwd, hostScratch, rollback, home, env, scratch, runId });
       log(
         `the candidate upgraded a copy of this host's database, and the earlier builds reopened it (${secondsSince(started)})`,
