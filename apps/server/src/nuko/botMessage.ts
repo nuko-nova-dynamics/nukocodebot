@@ -28,6 +28,7 @@ import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { enabledForThreadOrLinked, mcpFailure } from "./mcpHelpers.ts";
 import { nukoMarkHandoff } from "./botChat/handoff.ts";
+import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 
 const BotEntry = Schema.Struct({
   name: Schema.String,
@@ -291,10 +292,11 @@ const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
 export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendInput) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const bot = yield* findBot(scope, input.bot, input.machine);
+  const message = yield* nukoPrepareBotMessage(input.message);
   const target = PeerForwarding.remoteTarget(scope, bot.environmentId);
   const read = `read ${bot.name}'s answer with t3_thread_read, threadId ${bot.threadId}`;
   if (target === undefined) {
-    const { sent, broader } = yield* sendHere(scope, bot.threadId, input);
+    const { sent, broader } = yield* sendHere(scope, bot.threadId, { ...input, message });
     return {
       ...sent,
       bot: bot.name,
@@ -312,7 +314,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
   // this thread's modes travel with it, and the message names this thread as its sender.
   const sent = yield* forwarding.value.call(scope, ForwardedThreadSend, target, {
     threadId: bot.threadId,
-    message: input.message,
+    message,
     mode: input.mode ?? "auto",
     ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
   });

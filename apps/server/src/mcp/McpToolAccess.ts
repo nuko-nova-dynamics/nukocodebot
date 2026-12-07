@@ -24,6 +24,7 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import { nukoBotThreadReadParams } from "../nuko/botThreadRead.ts"; // nuko:
+import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -505,6 +506,24 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
+        if (
+          name === "t3_thread_launch" &&
+          scope.thread?.bot === true &&
+          typeof (params as { readonly message?: unknown }).message === "string"
+        ) {
+          const linkLabel = yield* forwarding.value.links(scope).pipe(
+            Effect.map(
+              (listed) => listed.links.find((link) => link.environmentId === target)?.label,
+            ),
+            Effect.orElseSucceed(() => undefined),
+          );
+          yield* nukoGuardThreadLaunch({
+            brief: (params as { readonly message: string }).message,
+            callerIsBot: true,
+            botThreadId: scope.thread.threadId,
+            targetEnvironmentLabel: linkLabel,
+          });
+        }
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,
           environmentId,

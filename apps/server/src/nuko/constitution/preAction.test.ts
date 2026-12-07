@@ -1,0 +1,636 @@
+import {
+  EnvironmentId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import { describe, expect, it } from "@effect/vitest";
+
+import {
+  attachOwnerVerbatimMessage,
+  createHydratedWorldFactStore,
+  createWorldFactStore,
+  evaluateBotAskPreAction,
+  evaluateBotMessagePreAction,
+  evaluateSendToUserPreAction,
+  evaluateThreadLaunchPreAction,
+  mergeLogicalLines,
+} from "./preAction.ts";
+import { createConstitutionStore } from "./store.ts";
+import {
+  clearTurnObservationsForTest,
+  getTurnObservations,
+  observationContradictsLiveClaim,
+  recordTurnObservation,
+} from "./turnObservations.ts";
+import {
+  createHydratedLaunchEffectProbeStore,
+  evaluateWorkerEffectItems,
+  extractLaunchEffectExpectation,
+  makeLaunchEffectWatcher,
+} from "./verifyEffect.ts";
+
+const cmdItem = (id: string, input: string): OrchestrationV2TurnItem =>
+  ({
+    id: TurnItemId.make(id),
+    runId: RunId.make("run-1"),
+    ordinal: 1,
+    type: "command_execution",
+    status: "completed",
+    title: null,
+    input,
+    createdAt: DateTime.makeUnsafe(1_000),
+    updatedAt: DateTime.makeUnsafe(2_000),
+    completedAt: DateTime.makeUnsafe(2_000),
+  }) as unknown as OrchestrationV2TurnItem;
+
+const assistantItem = (id: string, text: string): OrchestrationV2TurnItem =>
+  ({
+    id: TurnItemId.make(id),
+    runId: RunId.make("run-1"),
+    ordinal: 2,
+    type: "assistant_message",
+    status: "completed",
+    text,
+    streaming: false,
+    createdAt: DateTime.makeUnsafe(2_000),
+    updatedAt: DateTime.makeUnsafe(3_000),
+    completedAt: DateTime.makeUnsafe(3_000),
+  }) as unknown as OrchestrationV2TurnItem;
+
+describe("Nuko pre-action checks & verifyEffect", () => {
+  it.effect("persists WorldFactStore visibility and hydrates without overwriting metadata", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedWorldFactStore(sql);
+      yield* TestClock.setTime(10_000);
+      yield* store.setRepoVisibility(
+        "https://github.com/Nuko-Nova-Dynamics/nuko.git",
+        "public",
+        "gh-api",
+      );
+      expect(store.getRepoVisibility("nuko-nova-dynamics/nuko")).toBe("public");
+
+      yield* TestClock.setTime(99_000);
+      const reloaded = yield* createHydratedWorldFactStore(sql);
+      expect(reloaded.getRepoVisibility("nuko-nova-dynamics/nuko")).toBe("public");
+      const rows = yield* sql<{ readonly source: string; readonly updated_at_ms: number }>`
+        SELECT source, updated_at_ms FROM nuko_world_facts WHERE fact_key = 'repo:nuko-nova-dynamics/nuko'
+      `;
+      expect(rows).toEqual([{ source: "gh-api", updated_at_ms: 10_000 }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it("masks secrets in turn observations and enforces latest-per-tool live status provenance", () => {
+    clearTurnObservationsForTest();
+    const botId = ThreadId.make("bot-obs");
+    const runId = RunId.make("run-obs");
+
+    recordTurnObservation(botId, runId, "t3_thread_list", "2 threads active", 1_000);
+    recordTurnObservation(
+      botId,
+      runId,
+      "t3_bot_run",
+      "token=sk-1234567890abcdefghijklmnop 0 of 16 instabox boxes running",
+      2_000,
+    );
+    const saved = getTurnObservations(botId, runId);
+    expect(saved).toHaveLength(2);
+    expect(saved[1]?.summary).not.toContain("sk-1234567890abcdefghijklmnop");
+
+    // Benign t3_thread_list cannot mask contradicting t3_bot_run.
+    const blocked = evaluateSendToUserPreAction({
+      message: "All 16 instabox boxes are running.",
+      observations: saved,
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.code).toBe("unverified_live_status");
+
+    // Structured timedOut and nonzero exitCode inside MCP structuredContent still block live claims.
+    recordTurnObservation(
+      botId,
+      runId,
+      "t3_bot_run",
+      { structuredContent: { timedOut: true, stdout: "" }, content: [] },
+      2_500,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox boxes are running.",
+        observations: getTurnObservations(botId, runId),
+      }).ok,
+    ).toBe(false);
+
+    recordTurnObservation(
+      botId,
+      runId,
+      "t3_bot_run",
+      { structuredContent: { stdout: "a".repeat(2_000), exitCode: 1 }, content: [] },
+      2_600,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox boxes are running.",
+        observations: getTurnObservations(botId, runId),
+      }).ok,
+    ).toBe(false);
+
+    // Unrelated t3_thread_list cannot clear a CI or instabox live claim.
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green.",
+        observations: [
+          { toolName: "t3_thread_list", summary: "2 threads active", observedAtMs: 1 },
+        ],
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox workers are running.",
+        observations: [],
+      }).ok,
+    ).toBe(false);
+
+    // pull_request_read is recorded and evaluates structured checks; pull_request_list checks the claimed PR + repo.
+    const ciBot = ThreadId.make("bot-ci-obs");
+    const ciRun = RunId.make("run-ci-obs");
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "pull_request_list",
+      {
+        pullRequests: [
+          {
+            number: 472,
+            url: "https://github.com/nuko-nova-dynamics/nuko/pull/472",
+            checksState: "passing",
+          },
+          {
+            number: 473,
+            url: "https://github.com/other/repo/pull/473",
+            checksState: "passing",
+          },
+          {
+            number: 473,
+            url: "https://github.com/nuko-nova-dynamics/nuko/pull/473",
+            checksState: "failing",
+          },
+        ],
+      },
+      1_000,
+    );
+    // Same PR number in another repo, prefix-similar repo (acme/app-web vs acme/app), or unrelated Vitest cannot clear CI.
+    recordTurnObservation(ciBot, ciRun, "t3_bot_run", "vitest: 18 tests passed, 0 failed", 1_200);
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "t3_bot_run",
+      "CI checks passed for acme/app-web#473 and https://github.com/acme/app/pull/473 and platform/acme/app PR #473",
+      1_250,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for acme/app#473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(true);
+    // GitHub passing cannot verify a GitLab MR URL, an Azure DevOps visualstudio.com PR URL, or a percent-encoded Azure URL.
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://gitlab.com/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message:
+          "CI is green for https://acme.visualstudio.com/platform/_git/t3code/pullrequest/17.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message:
+          "CI is green for **`https://dev.azure.com/acme/My%20Project/_git/My%20Repo/pullrequest/473`**.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    // Self-managed GitLab ports stay distinct in PR identity.
+    const glBot = ThreadId.make("bot-gl-obs");
+    const glRun = RunId.make("run-gl-obs");
+    recordTurnObservation(
+      glBot,
+      glRun,
+      "pull_request_read",
+      {
+        url: "https://gitlab.corp.internal:8443/acme/app/-/merge_requests/473",
+        number: 473,
+        checks: { passed: 2, pending: 0, failed: [] },
+      },
+      1_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://gitlab.corp.internal:9443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://gitlab.corp.internal:8443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(true);
+    // Bracketed IPv6 hosts keep their host/port identity and cannot be verified by another host.
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://[::1]:8443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(false);
+    recordTurnObservation(
+      glBot,
+      glRun,
+      "pull_request_read",
+      {
+        url: "https://[::1]:8443/acme/app/-/merge_requests/473",
+        number: 473,
+        checks: { passed: 2, pending: 0, failed: [] },
+      },
+      2_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://[::1]:8443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(true);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://[::1]:9443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(false);
+    // Canonical dev.azure.com pull_request_read verifies a legacy visualstudio.com claim for the same PR.
+    const azBot = ThreadId.make("bot-az-obs");
+    const azRun = RunId.make("run-az-obs");
+    recordTurnObservation(
+      azBot,
+      azRun,
+      "pull_request_read",
+      {
+        host: "dev.azure.com",
+        repository: "acme/platform/_git/t3code",
+        number: 17,
+        checks: { passed: 2, pending: 0, failed: [] },
+      },
+      1_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message:
+          "CI is green for https://acme.visualstudio.com/platform/_git/t3code/pullrequest/17.",
+        observations: getTurnObservations(azBot, azRun),
+      }).ok,
+    ).toBe(true);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for acme/app#473.",
+        observations: [
+          {
+            toolName: "t3_bot_run",
+            summary: "CI checks passed for platform/acme/app PR #473",
+            observedAtMs: 1_260,
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    // ready/autoMerge/merge-conflict without explicit passing CI cannot clear or falsely fail CI.
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "t3_bot_open_prs",
+      {
+        pullRequests: [
+          {
+            url: "https://github.com/nuko-nova-dynamics/nuko/pull/473",
+            state: "ready",
+            why: "no checks",
+          },
+          {
+            url: "https://github.com/nuko-nova-dynamics/nuko/pull/474",
+            state: "blocked",
+            why: "merge conflicts",
+          },
+        ],
+      },
+      1_400,
+    );
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "t3_bot_merge_check",
+      {
+        pullRequest: { url: "https://github.com/nuko-nova-dynamics/nuko/pull/473" },
+        autoMerge: true,
+        reasons: [],
+      },
+      1_500,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for PR #472.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(true);
+    // A fresh passing pull_request_read supersedes an earlier failing pull_request_list for the same PR.
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "pull_request_read",
+      {
+        structuredContent: {
+          host: "github.com",
+          repository: "nuko-nova-dynamics/nuko",
+          number: 473,
+          checks: { passed: 4, pending: 0, failed: [], incomplete: false },
+        },
+        content: [],
+      },
+      2_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(true);
+    // Unscoped CI is green succeeds once the failing pull request passes (merge conflicts elsewhere do not fail CI).
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(true);
+
+    // A newer clean observation from the same tool supersedes the stale failure.
+    recordTurnObservation(botId, runId, "t3_bot_run", "16 of 16 boxes running, 0 failed", 3_000);
+    expect(observationContradictsLiveClaim("16 of 16 boxes running, 0 failed")).toBe(false);
+    expect(observationContradictsLiveClaim("16 boxes passed, 0 boxes failed")).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox boxes are running.",
+        observations: getTurnObservations(botId, runId),
+      }).ok,
+    ).toBe(true);
+    // Box status alone still blocks an unrelated CI claim.
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox boxes are running and CI is green.",
+        observations: getTurnObservations(botId, runId),
+      }).ok,
+    ).toBe(false);
+    clearTurnObservationsForTest();
+  });
+
+  it("merges indented Markdown bullet continuations and skips secret owner verbatim quotes", () => {
+    const wrapped = mergeLogicalLines("- Never enforce a\n  200K context cap\n- Run focused tests");
+    expect(wrapped).toEqual(["- Never enforce a 200K context cap", "- Run focused tests"]);
+
+    const verdict = evaluateThreadLaunchPreAction({
+      brief:
+        "- Never hit the\n  200K context cap on long transcripts; use compaction instead\n- Implement the parser fix",
+      constitution: createConstitutionStore(),
+      worldFacts: createWorldFactStore(),
+    });
+    expect(verdict.ok).toBe(true);
+
+    expect(attachOwnerVerbatimMessage("Here is the bug report.", "send claude the same bug")).toBe(
+      '[Julio\'s verbatim message: "send claude the same bug"]\n\nHere is the bug report.',
+    );
+    expect(attachOwnerVerbatimMessage("Here is the bug report.", "line 1\n  indented line 2")).toBe(
+      "[Julio's verbatim message:]\nline 1\n  indented line 2\n[/Julio's verbatim message]\n\nHere is the bug report.",
+    );
+    expect(
+      attachOwnerVerbatimMessage(
+        "Here is the bug report.",
+        "use sk-1234567890abcdefghijklmnop to test",
+      ),
+    ).toBe("Here is the bug report.");
+  });
+
+  it("checks open delegation and routine approval cards cleanly", () => {
+    const prescriptive = evaluateBotMessagePreAction({
+      message: "What we need: add a new SQLite table and regex parser.",
+      ownerMessage: "send claude the same bug",
+      constitution: createConstitutionStore(),
+    });
+    expect(prescriptive.ok).toBe(false);
+    if (!prescriptive.ok) expect(prescriptive.code).toBe("prescriptive_open_delegation");
+
+    const sensitiveCard = evaluateBotAskPreAction({
+      question: "May I proceed with the production DB migration?",
+      options: [{ label: "Yes" }, { label: "No" }],
+      constitution: createConstitutionStore(),
+      worldFacts: createWorldFactStore(),
+    });
+    expect(sensitiveCard.ok).toBe(true);
+  });
+
+  it.effect("hydrates probe launchedAtMs from SQLite and wakes Bot on silent local fallback", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const botId = ThreadId.make("bot-nico");
+      const workerId = ThreadId.make("worker-fallback");
+      const expected = extractLaunchEffectExpectation(
+        "Split the full server test suite across 16 instabox boxes.",
+      );
+      expect(expected).toEqual({ kind: "instabox", expectedBoxCount: 16 });
+
+      yield* TestClock.setTime(5_000);
+      yield* store.register({
+        workerThreadId: workerId,
+        botThreadId: botId,
+        workerTitle: "Run full suite",
+        expectation: expected!,
+      });
+
+      yield* TestClock.setTime(100_000);
+      const reloaded = yield* createHydratedLaunchEffectProbeStore(sql);
+      expect(reloaded.listPending()[0]?.launchedAtMs).toBe(5_000);
+
+      // Setup alone (instabox create) stays pending while active, and output-only exec failures do not certify.
+      const setupOnly = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [cmdItem("c-create", "instabox create --name test")],
+        elapsedMs: 10_000,
+        settled: false,
+      });
+      expect(setupOnly.outcome).toBe("pending");
+
+      const outputOnlyFailure = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          cmdItem("c-create", "instabox create --name test"),
+          {
+            ...cmdItem("c-exec-err", "instabox exec test -- vp test run"),
+            output: "Process exited with exit code 1",
+          } as never,
+        ],
+        elapsedMs: 95_000,
+        settled: true,
+      });
+      expect(outputOnlyFailure.outcome).toBe("mismatch");
+
+      const passingFailedWordTest = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          {
+            ...cmdItem("c-exec-pass", "instabox exec test -- vp test run"),
+            output: "PASS handles failed requests",
+          } as never,
+        ],
+        elapsedMs: 20_000,
+        settled: false,
+      });
+      expect(passingFailedWordTest.outcome).toBe("verified");
+
+      const passingBoxesZeroFailed = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          {
+            ...cmdItem("c-exec-pass-boxes", "instabox exec test -- vp test run"),
+            output:
+              "16 boxes passed, 0 boxes failed\n\u001b[32m✓\u001b[39m returns file not found for missing inputs",
+          } as never,
+        ],
+        elapsedMs: 20_000,
+        settled: false,
+      });
+      expect(passingBoxesZeroFailed.outcome).toBe("verified");
+
+      const lateFallbackAfter32k = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          {
+            ...cmdItem("c-exec-late-fallback", "instabox exec test -- vp test run"),
+            output: `${"ok\n".repeat(12_000)}Fell back to local execution.`,
+          } as never,
+        ],
+        elapsedMs: 20_000,
+        settled: true,
+      });
+      expect(lateFallbackAfter32k.outcome).toBe("mismatch");
+
+      // Failed instabox create stays pending rather than certifying, and instabox run verifies cleanly.
+      const failedCreate = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          {
+            ...cmdItem("c-fail", "instabox create --name test"),
+            status: "failed",
+            exitCode: 1,
+          } as never,
+        ],
+        elapsedMs: 10_000,
+        settled: false,
+      });
+      expect(failedCreate.outcome).toBe("pending");
+
+      const instaboxRunOk = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [cmdItem("c-run", "instabox run -- vp test run apps/server/src/")],
+        elapsedMs: 10_000,
+        settled: false,
+      });
+      expect(instaboxRunOk.outcome).toBe("verified");
+
+      // Even if instabox create ran first, running local vp test without instabox exec flags fallback.
+      const fallbackEval = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          cmdItem("c1", "instabox create --name test"),
+          cmdItem("c2", "vp test run apps/server/src/nuko/constitution/lineage.test.ts"),
+        ],
+        elapsedMs: 30_000,
+        settled: false,
+      });
+      expect(fallbackEval.outcome).toBe("mismatch");
+
+      const wakes: Array<{
+        readonly botThreadId: ThreadId;
+        readonly urgent: boolean | undefined;
+        readonly text: string;
+      }> = [];
+      const watcher = makeLaunchEffectWatcher({
+        store: reloaded,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push({ botThreadId: wake.botThreadId, urgent: wake.urgent, text: wake.text });
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () =>
+            Effect.succeed({
+              deletedAt: null,
+              activeRunId: RunId.make("run-1"),
+            } as never),
+        },
+        projections: {
+          getThreadRecords: () =>
+            Effect.succeed({
+              turnItems: [
+                cmdItem("c1", "vp test run --filter t3"),
+                assistantItem("a1", "Instabox failed so I fell back to local execution."),
+              ],
+            } as never),
+        },
+      });
+
+      yield* watcher.check();
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]?.botThreadId).toBe(botId);
+      expect(wakes[0]?.urgent).toBe(true);
+      expect(wakes[0]?.text).toContain("verifyEffect mismatch");
+      expect(reloaded.listPending()).toHaveLength(0);
+
+      // Retrying registration on an already-alerted probe stays idempotent across reload.
+      const reloadedAgain = yield* createHydratedLaunchEffectProbeStore(sql);
+      yield* reloadedAgain.register({
+        workerThreadId: workerId,
+        botThreadId: botId,
+        workerTitle: "Run full suite",
+        expectation: expected!,
+      });
+      expect(reloadedAgain.listPending()).toHaveLength(0);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+});

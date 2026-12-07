@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { nukoLoginPath } from "../loginPath.ts";
+import { recordKnownRepoVisibility } from "../constitution/preAction.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import type { LocalChecksPolicy, MergeGateFile } from "./mergeGate.ts";
 
@@ -100,6 +101,7 @@ export const parseMergePolicy = (content: string): ReadonlyArray<string> | null 
 // next, so anything that lands on the base after it, a new policy included, shows as a moved base.
 const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
+    isPrivate
     defaultBranchRef { name }
     pullRequest(number: $number) {
       url title state isDraft mergeable headRefOid baseRefName changedFiles isMergeQueueEnabled
@@ -189,6 +191,7 @@ export const parsePullRequestQuery = (stdout: string) => {
     checks,
     checksAfter,
     defaultBranch: text(record(repository.defaultBranchRef).name),
+    isPrivate: typeof repository.isPrivate === "boolean" ? repository.isPrivate : null,
     mergeQueue: typeof pull.isMergeQueueEnabled === "boolean" ? pull.isMergeQueueEnabled : null,
     baseReports,
   };
@@ -393,7 +396,14 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   const [facts, workflows] = yield* Effect.all([withPolicy, activeWorkflows], {
     concurrency: "unbounded",
   });
-  const { baseReports, ...view } = facts;
+  const { baseReports, isPrivate, ...view } = facts;
+  if (isPrivate !== null) {
+    yield* recordKnownRepoVisibility(
+      `${owner}/${repo}`,
+      isPrivate ? "private" : "public",
+      "github",
+    );
+  }
   // A base branch with no check or status has never had CI outside Actions.
   const repositoryHasCi =
     baseReports === null || !Number.isFinite(workflows) ? null : workflows > 0 || baseReports > 0;
@@ -413,7 +423,7 @@ export interface OpenPullRequest {
 
 const OPEN_PRS_LIMIT = 50;
 
-const OPEN_PRS_QUERY = `query { search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: ${OPEN_PRS_LIMIT}) { issueCount nodes { ... on PullRequest { url title isDraft mergeable reviewDecision updatedAt repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }`;
+const OPEN_PRS_QUERY = `query { search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: ${OPEN_PRS_LIMIT}) { issueCount nodes { ... on PullRequest { url title isDraft mergeable reviewDecision updatedAt repository { nameWithOwner isPrivate } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }`;
 
 /** Blocked needs a person or a fix; working is still moving; ready waits only for review or merge. */
 export const classifyOpenPullRequest = (input: {
@@ -468,13 +478,36 @@ export const parseOpenPullRequests = (stdout: string) => {
   return { pullRequests, total: count(search.issueCount) };
 };
 
+const parseOpenPullRequestVisibilities = (
+  stdout: string,
+): ReadonlyArray<{ readonly repo: string; readonly isPrivate: boolean }> => {
+  const search = record(record(record(JSON.parse(stdout) as unknown).data).search);
+  const nodes = Array.isArray(search.nodes) ? search.nodes.map(record) : [];
+  const visibilities: Array<{ readonly repo: string; readonly isPrivate: boolean }> = [];
+  for (const node of nodes) {
+    const repo = record(node.repository);
+    const slug = text(repo.nameWithOwner);
+    if (slug !== "" && typeof repo.isPrivate === "boolean") {
+      visibilities.push({ repo: slug, isPrivate: repo.isPrivate });
+    }
+  }
+  return visibilities;
+};
+
 /** Julio's open pull requests across his repositories, newest change first. */
 export const openPullRequests = Effect.gen(function* () {
   const gh = yield* NukoGh;
   const stdout = yield* gh.run(["api", "graphql", "-f", `query=${OPEN_PRS_QUERY}`]);
-  return yield* Effect.try({
-    try: () => parseOpenPullRequests(stdout),
+  const parsed = yield* Effect.try({
+    try: () => ({
+      result: parseOpenPullRequests(stdout),
+      visibilities: parseOpenPullRequestVisibilities(stdout),
+    }),
     catch: () =>
       new NukoGhError({ message: "gh returned a pull request list Nuko could not read." }),
   });
+  for (const entry of parsed.visibilities) {
+    yield* recordKnownRepoVisibility(entry.repo, entry.isPrivate ? "private" : "public", "github");
+  }
+  return parsed.result;
 });
