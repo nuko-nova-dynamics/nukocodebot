@@ -389,10 +389,15 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         child.on("error", (error) => resolve({ code: 127, text: String(error) }));
         child.on("close", (code) => resolve({ code: code ?? 1, text }));
       });
-      if (output.code !== 0)
+      if (output.code !== 0) {
+        // Its output can quote database contents, so it stays in this host's run logs.
+        NodeFS.writeFileSync(NodePath.join(scratch, "host-database.log"), output.text, {
+          mode: 0o600,
+        });
         throw new Error(
-          `The candidate could not upgrade a copy of this host's database:\n${maskSecrets(output.text.trimEnd().split("\n").slice(-30).join("\n"))}`,
+          `The candidate could not upgrade a copy of this host's database (exit ${output.code}). Its output is in ~/.nuko/test-shards/runs/${runId}/host-database.log.`,
         );
+      }
       log(`the candidate upgraded a copy of this host's database (${secondsSince(started)})`);
     })();
     liveProbe.catch(() => {});

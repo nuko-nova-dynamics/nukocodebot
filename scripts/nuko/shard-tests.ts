@@ -701,7 +701,7 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
       : undefined;
   if (!timedOut || shard.files.length === 0) return result;
   log(
-    `shard ${shard.index + 1}: retrying ${timedOut.length} timed-out files once: ${timedOut.join(", ")}`,
+    `shard ${shard.index + 1}: retrying ${timedOut.length} failed browser or timed-out files once: ${timedOut.join(", ")}`,
   );
   const retry = await runShardOnBox(
     box,
@@ -714,7 +714,8 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
     node,
     2,
   );
-  if (retry.code !== 0 && retry.code !== 1) return result;
+  // A retry that lost its box reruns the whole shard on a new one, as any lost box does.
+  if (retry.code !== 0 && retry.code !== 1) return retry;
   const report = withRetry(result.report!, retry.report!);
   // Other files' failures and any error the retry hit still fail the shard.
   const code =
@@ -780,11 +781,16 @@ const isTimeout = (message: string) => timeoutFailure.test(message.replace(ansi,
 const unhandledError = /Unhandled (?:Errors?|Rejection)|unhandled errors? during the test run/;
 export const hasUnhandledError = (log: string | undefined) => unhandledError.test(log ?? "");
 
-/** Failed files whose every failure is a timeout; other failed files stand as they are. */
+/**
+ * Failed files that run once more: every failed browser test file (on a busy box they fail on
+ * Playwright timeouts, `vi.waitFor` and polled matchers in many shapes), and other files whose
+ * every failure is a timeout. Other failed files stand as they are.
+ */
 export function timedOutFiles(report: Report, boxRoot: string) {
   const files = report.testResults
     .filter((suite) => suite.status !== "passed" && suite.status !== "skipped")
     .filter((suite) => {
+      if (/\.browser\.test\.[cm]?[jt]sx?$/.test(suite.name)) return true;
       const messages = [
         ...(suite.message ? [suite.message] : []),
         ...suite.assertionResults

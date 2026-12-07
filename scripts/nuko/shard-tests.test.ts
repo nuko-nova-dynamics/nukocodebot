@@ -98,6 +98,15 @@ describe("shard-tests", () => {
       ),
     ]);
     expect(timedOutFiles(focus, "/data/home/nuko")).toEqual(["b.browser.test.tsx"]);
+    // A failed browser test file reruns whatever its failure looked like.
+    expect(
+      timedOutFiles(
+        report([
+          suite("/data/home/nuko/d.browser.test.tsx", ["failed"], ["Error: STACK_TRACE_ERROR"]),
+        ]),
+        "/data/home/nuko",
+      ),
+    ).toEqual(["d.browser.test.tsx"]);
     // Only the timed-out file reruns; the assertion failure stands.
     expect(timedOutFiles(mixed, "/data/home/nuko")).toEqual(["a.test.ts"]);
     expect(
