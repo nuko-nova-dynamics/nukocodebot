@@ -37,7 +37,7 @@ export function RoutinePendingChangeBlock(props: {
     <div
       role="group"
       aria-label={gt`Change to ${{ title: change.title }} waiting for your OK`}
-      className="ml-4 flex min-w-0 flex-col gap-1 rounded-md border border-warning/32 bg-warning-surface px-2 py-1.5 text-xs"
+      className="flex min-w-0 flex-col gap-1 rounded-lg border border-warning/32 bg-warning-surface px-2.5 py-2 text-xs"
     >
       <p className="text-2xs font-medium text-warning-foreground">
         <T>Waiting for your OK: the Bot wants this to run more often than hourly.</T>

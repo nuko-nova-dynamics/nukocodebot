@@ -12,6 +12,7 @@ interface Focus {
 }
 
 let focus: Focus | null = null;
+let focusSeq = 0;
 const listeners = new Set<() => void>();
 
 const subscribe = (listener: () => void) => {
@@ -24,11 +25,18 @@ const subscribe = (listener: () => void) => {
  * chat row cannot tell whether the window shows the panel inline or as a popover.
  */
 export function nukoShowRoutine(botRef: ScopedThreadRef, routineId: ScheduledTaskId): void {
-  focus = { botKey: scopedThreadKey(botRef), routineId, at: Date.now() };
+  focus = { botKey: scopedThreadKey(botRef), routineId, at: ++focusSeq };
   for (const listener of listeners) listener();
   const store = useRightPanelStore.getState();
   store.setThreadPanelOpen(botRef, "inline", true);
   store.setThreadPanelOpen(botRef, "popover", true);
+}
+
+/** Clears a focus request once the panel has handled it, so reopening the panel stays compact. */
+export function nukoConsumeRoutineFocus(at: number): void {
+  if (focus?.at !== at) return;
+  focus = null;
+  for (const listener of listeners) listener();
 }
 
 /** The routine this Bot's panel was asked to show, or null. */

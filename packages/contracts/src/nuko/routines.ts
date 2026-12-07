@@ -61,7 +61,8 @@ export const NUKO_HEARTBEAT_CHECKLIST = `Heartbeat checklist. Check each line. R
 2. Workers: a thread under the Bot that is stuck, failed, or waits on a question or approval (t3_thread_list, t3_thread_read).
 3. Routine results: a routine that failed, or reported something the Bot has not acted on.
 4. Nuko: a failed catch-up or update, or a linked machine that is unreachable or whose link expires soon (t3_environment_links).
-5. Pull requests in the projects the Bot looks after: failing checks, a review request, or one waiting to merge (gh pr list).`;
+5. Pull requests in the projects the Bot looks after: failing checks, a review request, or one waiting to merge (gh pr list).
+6. Standing goals: an overdue or stale open goal, an unblocked active or heartbeat-cadence goal with no open work advancing it, or an open goal whose criteria are already met.`;
 
 /**
  * The first line of a heartbeat's result when Julio must hear now: a failure, a decision that is

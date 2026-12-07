@@ -17,6 +17,7 @@ import {
 import { EnvironmentId, type ScopedThreadRef, type StandbyStatus } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, Var } from "gt-react";
+import { ChevronRightIcon, MonitorIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
@@ -31,6 +32,13 @@ import {
   AlertDialogTitle,
 } from "~/components/ui/alert-dialog";
 import { Label } from "~/components/ui/label";
+import {
+  Popover,
+  PopoverClose,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
+} from "~/components/ui/popover";
 import {
   Select,
   SelectItem,
@@ -76,6 +84,7 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
   const names = useLinkedEnvironments(environmentId);
   const setStandby = useAtomCommand(standbyEnvironment.set, { reportFailure: false });
   const [confirming, setConfirming] = useState<EnvironmentId | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const standbyId = status.data?.standbyEnvironmentId ?? null;
@@ -164,69 +173,152 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
           messages,
         );
 
+  const needsAttention = line !== null && !line.ready;
+  const standbySummary =
+    standbyId === null
+      ? gt({ context: "no standby chosen" })`None`
+      : line !== null
+        ? line.label
+        : nameOf(standbyId);
+
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-3">
-        <Label render={<span />}>
-          <T>Home</T>
-        </Label>
-        <span className="min-w-0 truncate text-sm text-muted-foreground">{homeLabel}</span>
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <Label render={<span />}>
-          <T>Standby</T>
-        </Label>
-        <Select
-          value={current}
-          disabled={!canOperate || busy}
-          onValueChange={(value) => {
-            if (value === null || value === current) return;
-            if (value === NONE) void save(null);
-            else setConfirming(EnvironmentId.make(value));
-          }}
-        >
-          <SelectTrigger
-            aria-label={gt`Standby`}
-            size="compact"
-            variant="ghost"
-            className="w-auto max-w-40 min-w-0"
-          >
-            <SelectValue>
-              {standbyId === null ? gt({ context: "no standby chosen" })`None` : nameOf(standbyId)}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem value={NONE}>{gt({ context: "no standby chosen" })`None`}</SelectItem>
-            {standbyId !== null &&
-            !candidates.some((entry) => entry.environmentId === standbyId) ? (
-              <SelectItem value={standbyId}>{nameOf(standbyId)}</SelectItem>
-            ) : null}
-            {candidates.map((entry) => (
-              <SelectItem key={entry.environmentId} value={entry.environmentId}>
-                {entry.label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      </div>
-      {statusKind === "none" || line === null ? (
-        <p className="text-xs text-muted-foreground">
-          {status.error ?? <T>Home keeps answering with or without a standby.</T>}
-        </p>
-      ) : (
-        <NukoStandbyStatus
-          line={line}
-          lastCopiedAt={lastCopiedAt}
-          reason={reason}
-          approveLabel={
-            line.prompt === "approve" && standbyId !== null
-              ? gt`Approve on ${{ name: nameOf(standbyId) }}`
-              : null
+    <div className="px-0.5">
+      <Popover open={detailOpen} onOpenChange={setDetailOpen}>
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border/45 bg-foreground/[0.025] px-2.5 py-2 text-left outline-none transition-colors hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.045] dark:bg-white/[0.03] dark:hover:bg-white/[0.055] dark:data-popup-open:bg-white/[0.07]"
+            />
           }
-          approving={approving}
-          onApprove={() => void approve()}
-        />
-      )}
+        >
+          <span className="relative flex size-5 shrink-0 items-center justify-center text-muted-foreground/80">
+            <MonitorIcon className="size-4" />
+            {needsAttention ? (
+              <span
+                aria-hidden
+                className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-warning ring-2 ring-popover"
+              />
+            ) : null}
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-xs leading-snug font-medium text-foreground/90">
+              {homeLabel}
+            </span>
+            <span
+              className={cn(
+                "truncate text-2xs leading-tight",
+                needsAttention ? "text-warning" : "text-muted-foreground",
+              )}
+            >
+              {standbyId === null ? (
+                <>
+                  <T>Standby</T> · {standbySummary}
+                </>
+              ) : (
+                standbySummary
+              )}
+            </span>
+          </span>
+          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/60" />
+        </PopoverTrigger>
+        <PopoverPopup side="left" align="start" sideOffset={20} width="md" padding="none">
+          <div className="flex flex-col">
+            <div className="flex items-start justify-between gap-2 px-4 pt-3.5 pb-2.5">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <PopoverTitle>
+                  <T>Computer</T>
+                </PopoverTitle>
+                <p className="truncate text-2xs text-muted-foreground">{homeLabel}</p>
+              </div>
+              <PopoverClose
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt`Close`}
+                    className="-mt-1 -mr-1.5 shrink-0"
+                  >
+                    <XIcon className="size-3.5" />
+                  </Button>
+                }
+              />
+            </div>
+            <div className="flex flex-col gap-2.5 px-4 pb-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <Label render={<span />}>
+                  <T>Home</T>
+                </Label>
+                <span className="min-w-0 truncate text-xs font-medium text-foreground/85">
+                  {homeLabel}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <Label render={<span />}>
+                  <T>Standby</T>
+                </Label>
+                <Select
+                  value={current}
+                  disabled={!canOperate || busy}
+                  onValueChange={(value) => {
+                    if (value === null || value === current) return;
+                    if (value === NONE) void save(null);
+                    else {
+                      setDetailOpen(false);
+                      setConfirming(EnvironmentId.make(value));
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label={gt`Standby`}
+                    size="compact"
+                    variant="ghost"
+                    className="w-auto max-w-44 min-w-0"
+                  >
+                    <SelectValue>
+                      {standbyId === null
+                        ? gt({ context: "no standby chosen" })`None`
+                        : nameOf(standbyId)}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value={NONE}>
+                      {gt({ context: "no standby chosen" })`None`}
+                    </SelectItem>
+                    {standbyId !== null &&
+                    !candidates.some((entry) => entry.environmentId === standbyId) ? (
+                      <SelectItem value={standbyId}>{nameOf(standbyId)}</SelectItem>
+                    ) : null}
+                    {candidates.map((entry) => (
+                      <SelectItem key={entry.environmentId} value={entry.environmentId}>
+                        {entry.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              {statusKind === "none" || line === null ? (
+                <p className="text-2xs leading-relaxed text-muted-foreground">
+                  {status.error ?? <T>Home keeps answering with or without a standby.</T>}
+                </p>
+              ) : (
+                <NukoStandbyStatus
+                  line={line}
+                  lastCopiedAt={lastCopiedAt}
+                  reason={reason}
+                  approveLabel={
+                    line.prompt === "approve" && standbyId !== null
+                      ? gt`Approve on ${{ name: nameOf(standbyId) }}`
+                      : null
+                  }
+                  approving={approving}
+                  onApprove={() => void approve()}
+                />
+              )}
+            </div>
+          </div>
+        </PopoverPopup>
+      </Popover>
       <AlertDialog
         open={confirming !== null}
         onOpenChange={(open) => (open ? null : setConfirming(null))}

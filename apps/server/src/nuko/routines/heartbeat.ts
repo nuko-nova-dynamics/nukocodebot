@@ -48,11 +48,11 @@ const shortGoalMeta = (text: string) => {
 export interface HeartbeatSnapshot {
   readonly at: string;
   /** Local calendar day (YYYY-MM-DD) used for overdue checks; defaults to the server's local zone. */
-  readonly today?: string;
+  readonly today?: string | undefined;
   readonly openWork: ReadonlyArray<NukoOpenWorkItem>;
   readonly openWorkHidden: number;
   /** The Bot's open standing goals, ordered by priority and due date. */
-  readonly goals?: ReadonlyArray<NukoBotGoal>;
+  readonly goals?: ReadonlyArray<NukoBotGoal> | undefined;
   readonly projects: ReadonlyArray<string>;
   readonly routines: ReadonlyArray<{
     readonly title: string;
@@ -64,6 +64,15 @@ export interface HeartbeatSnapshot {
     readonly text: string;
     readonly at: string;
   } | null;
+  /** Latest heartbeat run that reported findings, kept across quiet runs to avoid re-alert loops. */
+  readonly lastReportedHeartbeat?:
+    | {
+        readonly kind: string;
+        readonly text: string;
+        readonly at: string;
+      }
+    | null
+    | undefined;
   /** Null when this Bot does not see Nuko's nightly jobs, or nothing could be read. */
   readonly nuko: ReadonlyArray<string> | null;
   /** The chief's view of Julio's open pull requests; null for other Bots. */
@@ -135,21 +144,24 @@ const goalLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
     const overdue = goal.due !== undefined && goal.due < today;
     const stale = ageDays >= GOAL_STALE_DAYS;
     const blocked = goal.waitingOn !== undefined;
-    // Rank actionable overdue, blocked overdue, stale actionable, and active goals ahead of
-    // passive or blocked goals so the display cap focuses heartbeat on work that can move.
+    // Rank actionable overdue, blocked overdue, stale actionable, active, and heartbeat-cadence
+    // goals ahead of passive or blocked goals so the display cap focuses heartbeat on work that
+    // can move.
     const tier = overdue
       ? blocked
         ? 1
         : 0
       : blocked
         ? stale
-          ? 5
-          : 6
+          ? 6
+          : 7
         : stale
           ? 2
           : goal.cadence === "active"
             ? 3
-            : 4;
+            : goal.cadence === "heartbeat"
+              ? 4
+              : 5;
     return { goal, index, ageDays, overdue, stale, blocked, tier };
   });
   const compareScored = (a: (typeof scored)[number], b: (typeof scored)[number]) => {
@@ -206,11 +218,20 @@ const goalLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
           verifyFlag,
         ].filter((flag): flag is string => flag !== undefined);
         const safeText = oneLine(maskSecretsIn(goal.text).text);
-        return `  - "${safeText}"${flags.length === 0 ? "" : ` (${flags.join("; ")})`}`;
+        return `  - [goal ${goal.id}] "${safeText}"${flags.length === 0 ? "" : ` (${flags.join("; ")})`}`;
       }),
       ...(hidden > 0 ? [`  - and ${hidden} more`] : []),
     ].join("\n"),
   ];
+};
+
+const heartbeatHistoryLine = (result: {
+  readonly kind: string;
+  readonly text: string;
+  readonly at: string;
+}) => {
+  const flat = result.text.replace(/\s+/gu, " ").trim();
+  return `${result.kind} at ${result.at}${flat === "" ? "" : `: ${flat}`}`;
 };
 
 const resultLine = (result: {
@@ -227,6 +248,11 @@ export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
   return [
     "[Heartbeat, from Nuko]",
     "This is the Bot's heartbeat: a regular look around its area. Only read. Do not change, send, merge or start anything, and do not answer a worker's question or approval. Work from the checklist above and the snapshot below, and report only what is new since the last heartbeat. Name the checklist line each finding comes from, such as \"Line 2:\".",
+    ...((snapshot.goals?.length ?? 0) > 0
+      ? [
+          "Also check the open standing goals below even if your checklist above does not list them: report an overdue or stale open goal (if not already raised in the last heartbeat or last heartbeat report below), an unblocked active or heartbeat-cadence goal with no open work advancing it, or an open goal whose criteria are already met, naming its goal id so the Bot can advance or complete it.",
+        ]
+      : []),
     `What you report goes on Julio's list without a notification. Only when a finding is a failure, a decision that is Julio's, or a result he asked for (an item of open work that ended), make the first line of your reply exactly ${ROUTINE_NEEDS_JULIO_NOW}, alone.`,
     `A check you could not run (a tool is missing, a read fails) is a gap, not a failure: report it on a separate line starting "Gap:", and never use ${ROUTINE_NEEDS_JULIO_NOW} for a gap. A gap needs attention, so a reply with one never ends with ${ROUTINE_NOTHING_TO_REPORT}.`,
     "To read an item of open work, pass t3_thread_read its threadId, and its environmentId when the item has one.",
@@ -263,7 +289,12 @@ export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
     ...pullRequestLines(snapshot),
     snapshot.lastHeartbeat === null
       ? "- Last heartbeat: none, this is the first."
-      : `- Last heartbeat: ${resultLine(snapshot.lastHeartbeat)}`,
+      : `- Last heartbeat: ${heartbeatHistoryLine(snapshot.lastHeartbeat)}`,
+    ...(snapshot.lastReportedHeartbeat == null ||
+    (snapshot.lastHeartbeat !== null &&
+      snapshot.lastHeartbeat.at === snapshot.lastReportedHeartbeat.at)
+      ? []
+      : [`- Last heartbeat report: ${heartbeatHistoryLine(snapshot.lastReportedHeartbeat)}`]),
   ].join("\n");
 };
 
@@ -331,6 +362,26 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
       ? null
       : { kind: row.last_result_kind, text: row.last_result_text ?? "", at: row.last_result_at };
   const own = rows.find((row) => row.task_id === input.taskId);
+  const lastReportedRows = yield* input.sql<{
+    result_kind: string | null;
+    result_text: string | null;
+    settled_at: string | null;
+  }>`
+    SELECT result_kind, result_text, settled_at
+    FROM nuko_routine_runs
+    WHERE task_id = ${input.taskId} AND state = 'settled' AND result_kind = 'attention'
+    ORDER BY settled_at DESC
+    LIMIT 1
+  `.pipe(Effect.orElseSucceed(() => []));
+  const lastReportedRow = lastReportedRows[0];
+  const lastReportedHeartbeat =
+    lastReportedRow?.result_kind != null && lastReportedRow.settled_at != null
+      ? {
+          kind: lastReportedRow.result_kind,
+          text: lastReportedRow.result_text ?? "",
+          at: lastReportedRow.settled_at,
+        }
+      : null;
   // What the previous heartbeat saw was read when it started; its settle time is the fallback.
   const previousHeartbeatAt = own?.last_result_started_at ?? own?.last_result_at ?? null;
   // Only the chief hears about Nuko's nightly jobs, so only its heartbeat reads them.
@@ -376,6 +427,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
         ...(row.consecutive_failures >= 2 ? { consecutiveFailures: row.consecutive_failures } : {}),
       })),
     lastHeartbeat: own === undefined ? null : result(own),
+    ...(lastReportedHeartbeat === null ? {} : { lastReportedHeartbeat }),
     nuko: maintenance?.lines ?? null,
     // The chief watches every repository Julio works in, so only its heartbeat reads them.
     pullRequests:

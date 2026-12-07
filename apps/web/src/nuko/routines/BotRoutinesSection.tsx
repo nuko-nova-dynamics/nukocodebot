@@ -25,22 +25,21 @@ import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CalendarClockIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   CopyIcon,
+  PauseIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
+  XIcon,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { ScheduledRelativeLabel } from "~/components/settings/ScheduledTasksSettings";
 import { scheduleLabel } from "~/components/settings/scheduledTasksSettings.logic";
 import { ThreadDetailsControl } from "~/components/chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
-import {
-  THREAD_DETAILS_PANEL_ICON_CLASS,
-  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-} from "~/components/chat/threadDetailsPanelStyles";
 import { RelativeTime } from "~/components/RelativeTime";
 import { Button, InlineButton } from "~/components/ui/button";
 import {
@@ -54,6 +53,13 @@ import {
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
+import {
+  Popover,
+  PopoverClose,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
+} from "~/components/ui/popover";
 import {
   Select,
   SelectItem,
@@ -78,7 +84,7 @@ import {
   type TriggerKind,
   triggerDraftFor,
 } from "./routineTrigger.logic";
-import { useNukoRoutineFocus } from "../botUi/botPanelFocus";
+import { nukoConsumeRoutineFocus, useNukoRoutineFocus } from "../botUi/botPanelFocus";
 import { RoutinePendingChangeBlock } from "./RoutinePendingChangeBlock";
 import { RoutineRateLine } from "./RoutineRateLine";
 import { routineEnvironment } from "./state";
@@ -122,7 +128,7 @@ function RoutineRunEntry(props: {
         <span
           className={cn(
             "font-medium",
-            view.attention ? "text-warning-foreground" : "text-foreground/80",
+            view.attention ? "text-warning-foreground" : "text-foreground/85",
           )}
         >
           {routineRunLabel(view.status, m)}
@@ -131,7 +137,10 @@ function RoutineRunEntry(props: {
       </span>
       {view.summary === null ? null : (
         <span
-          className={cn("truncate", props.latest ? "text-foreground/80" : "text-muted-foreground")}
+          className={cn(
+            "line-clamp-2 text-xs leading-snug",
+            props.latest ? "text-foreground/80" : "text-muted-foreground",
+          )}
         >
           {view.summary}
         </span>
@@ -141,7 +150,7 @@ function RoutineRunEntry(props: {
   );
   const threadId = run.threadId;
   const entryClass =
-    "flex w-full min-w-0 flex-col gap-0.5 rounded-md px-1.5 py-1 text-left text-xs";
+    "flex w-full min-w-0 flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left text-xs";
   return (
     <SharedTooltipTrigger
       label={help}
@@ -155,7 +164,7 @@ function RoutineRunEntry(props: {
             onClick={() => props.onOpenRun(threadId)}
             className={cn(
               entryClass,
-              "outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "cursor-pointer outline-none transition-colors hover:bg-black/[0.045] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.06]",
             )}
           >
             {body}
@@ -178,15 +187,17 @@ function RoutineRuns(props: {
   const { lead, older } = routinePanelRuns(props.runs, props.waitingThreadId);
   if (lead === undefined) return null;
   return (
-    <div className="ml-4 flex min-w-0 flex-col">
-      <RoutineRunEntry run={lead.run} view={lead.view} latest onOpenRun={props.onOpenRun} />
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="rounded-lg border border-border/45 bg-foreground/[0.025] p-0.5 dark:bg-white/[0.025]">
+        <RoutineRunEntry run={lead.run} view={lead.view} latest onOpenRun={props.onOpenRun} />
+      </div>
       {older.length === 0 ? null : (
         <>
           <button
             type="button"
             aria-expanded={historyOpen}
             onClick={() => setHistoryOpen(!historyOpen)}
-            className="flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="flex w-fit cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
             <ChevronRightIcon
               aria-hidden
@@ -199,7 +210,7 @@ function RoutineRuns(props: {
           {historyOpen ? (
             <ol
               aria-label={gt`Earlier runs of ${{ title: props.title }}`}
-              className="m-0 list-none border-l border-border/60 p-0 pl-1.5 ml-[0.6rem]"
+              className="m-0 ml-1.5 flex max-h-40 list-none flex-col gap-0.5 overflow-y-auto border-l border-border/60 p-0 pl-1.5"
             >
               {older.map(({ run, view }) => (
                 <li key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}>
@@ -225,8 +236,8 @@ function RoutineRow(props: {
   timeZone: string | undefined;
   canOperate: boolean;
   busy: boolean;
-  /** A line in the Bot's chat asked the panel to show this routine. */
-  focused: boolean;
+  /** A line in the Bot's chat asked the panel to show this routine; timestamp bumps each click. */
+  focusedAt: number | null;
   onEdit: () => void;
   onToggle: (enabled: boolean) => void;
   onRun: () => void;
@@ -239,6 +250,21 @@ function RoutineRow(props: {
   const m = useMessages();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { copyToClipboard } = useCopyToClipboard();
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [openedFocusAt, setOpenedFocusAt] = useState<number | null>(null);
+  const [promptOpen, setPromptOpen] = useState(false);
+  const [rowElement, setRowElement] = useState<HTMLLIElement | null>(null);
+  if (props.focusedAt !== null && props.focusedAt !== openedFocusAt) {
+    setOpenedFocusAt(props.focusedAt);
+    setDetailOpen(true);
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM row into view and consumes the external one-shot focus store once mounted
+  useEffect(() => {
+    if (props.focusedAt === null || rowElement === null) return;
+    rowElement.scrollIntoView({ block: "nearest" });
+    nukoConsumeRoutineFocus(props.focusedAt);
+  }, [props.focusedAt, rowElement]);
+  const focused = props.focusedAt !== null || (detailOpen && openedFocusAt !== null);
   const { task, lastResult, pendingChange, disabledReason, activeRunThreadId } = props.routine;
   // Turned off for good: the switch could not bring it back.
   const retired = disabledReason !== null;
@@ -255,77 +281,357 @@ function RoutineRow(props: {
     activeRunThreadId === null ? null : scopeThreadRef(props.environmentId, activeRunThreadId);
   const waitingThreadId =
     useQuietThreadShell(activeWorker)?.hasPendingUserInput === true ? activeRunThreadId : null;
+  const { lead } = routinePanelRuns(runs, waitingThreadId);
+  const running = activeRunThreadId !== null || task.lastRunStatus === "running";
+  const waitingForYou = waitingThreadId !== null || lead?.view.status === "needsYou";
+  const blockedByPolicy = task.blockedByPolicy !== undefined;
+  const needsAttention =
+    pendingChange !== null ||
+    waitingForYou ||
+    startFailed ||
+    lead?.view.attention === true ||
+    (blockedByPolicy && task.enabled && !retired);
+
+  const scheduleText = scheduleLabel(
+    task.schedule,
+    timestampFormat,
+    props.timeZone,
+    task.nextRunAt,
+    m,
+  );
+  const statusText = retired
+    ? gt({ context: "routine state" })`Off`
+    : props.routine.pausedWithBot
+      ? gt`Paused while its Bot is archived`
+      : !task.enabled
+        ? gt({ context: "routine state" })`Paused`
+        : blockedByPolicy
+          ? task.blockedByPolicy
+          : gt({ context: "routine state" })`Active`;
+  const compactSubtitle =
+    pendingChange !== null
+      ? gt`Waiting for your OK`
+      : waitingForYou
+        ? routineRunLabel("needsYou", m)
+        : blockedByPolicy
+          ? task.blockedByPolicy
+          : retired || props.routine.pausedWithBot || !task.enabled
+            ? statusText
+            : scheduleText;
+
   return (
     <li
-      ref={(node) => {
-        if (node !== null && props.focused) node.scrollIntoView({ block: "nearest" });
-      }}
-      data-focused={props.focused ? "" : undefined}
-      className={cn(
-        "flex flex-col gap-0.5 rounded-lg py-1.5 data-focused:bg-accent/50",
-        THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-      )}
+      ref={setRowElement}
+      data-focused={focused ? "" : undefined}
+      className="flex items-center transition-colors hover:bg-black/[0.035] data-focused:bg-accent/50 dark:hover:bg-white/[0.055] has-[[data-popup-open]]:bg-black/[0.045] dark:has-[[data-popup-open]]:bg-white/[0.07]"
     >
-      <div className="flex items-center gap-1.5">
-        <CalendarClockIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground/80">
-          {task.title}
-        </span>
-        {webhookUrl === null ? null : (
-          <SharedTooltipTrigger
-            render={
-              <ThreadDetailsControl
-                size="icon-xs"
-                variant="ghost"
-                part="icon"
-                aria-label={gt`Copy the webhook URL of ${{ title: task.title }}`}
-                onClick={() => copyToClipboard(webhookUrl, undefined)}
-              >
-                <CopyIcon className="size-3.5" />
-              </ThreadDetailsControl>
-            }
-            label={<T>Copy webhook URL</T>}
-          />
-        )}
-        {/* A webhook routine starts on a request to its URL. */}
-        {task.schedule.type === "webhook" ? null : (
-          <SharedTooltipTrigger
-            render={
-              <ThreadDetailsControl
-                size="icon-xs"
-                variant="ghost"
-                part="icon"
-                aria-label={gt`Run ${{ title: task.title }} now`}
-                disabled={
-                  !props.canOperate ||
-                  props.busy ||
-                  retired ||
-                  task.lastRunStatus === "running" ||
-                  activeRunThreadId !== null
-                }
-                onClick={props.onRun}
-              >
-                <PlayIcon className="size-3.5" />
-              </ThreadDetailsControl>
-            }
-            label={<T>Run now</T>}
-          />
-        )}
-        <SharedTooltipTrigger
-          render={
-            <ThreadDetailsControl
-              size="icon-xs"
-              variant="ghost"
-              part="icon"
-              aria-label={gt`Edit ${{ title: task.title }}`}
-              disabled={!props.canOperate}
-              onClick={props.onEdit}
-            >
-              <PencilIcon className="size-3.5" />
-            </ThreadDetailsControl>
+      <Popover
+        open={detailOpen}
+        onOpenChange={(open) => {
+          setDetailOpen(open);
+          if (!open) {
+            setPromptOpen(false);
+            setOpenedFocusAt(null);
           }
-          label={<T>Edit routine</T>}
-        />
+        }}
+      >
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-2 pr-2 pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          }
+        >
+          <span className="relative flex size-5 shrink-0 items-center justify-center text-muted-foreground/80">
+            <CalendarClockIcon className="size-4" />
+            {needsAttention ? (
+              <span
+                aria-hidden
+                className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-warning ring-2 ring-popover"
+              />
+            ) : running ? (
+              <span
+                aria-hidden
+                className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-info ring-2 ring-popover"
+              />
+            ) : null}
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-xs leading-snug font-medium text-foreground/90">
+              {task.title}
+            </span>
+            <span
+              className={cn(
+                "truncate text-2xs leading-tight",
+                pendingChange !== null || waitingForYou || blockedByPolicy
+                  ? "text-warning"
+                  : "text-muted-foreground",
+              )}
+            >
+              {compactSubtitle}
+            </span>
+          </span>
+        </PopoverTrigger>
+        <PopoverPopup
+          anchor={rowElement}
+          side="left"
+          align="start"
+          sideOffset={20}
+          width="md"
+          padding="none"
+        >
+          <div className="flex flex-col">
+            <div className="flex items-start justify-between gap-2 px-4 pt-3.5 pb-2.5">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <PopoverTitle className="break-words">{task.title}</PopoverTitle>
+                <p
+                  className={cn(
+                    "text-2xs break-words",
+                    blockedByPolicy && task.enabled && !retired && !props.routine.pausedWithBot
+                      ? "text-warning"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {statusText}
+                </p>
+                {blockedByPolicy && (!task.enabled || retired || props.routine.pausedWithBot) ? (
+                  <p className="text-2xs break-words text-warning">{task.blockedByPolicy}</p>
+                ) : null}
+              </div>
+              <PopoverClose
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt`Close`}
+                    className="-mt-1 -mr-1.5 shrink-0"
+                  >
+                    <XIcon className="size-3.5" />
+                  </Button>
+                }
+              />
+            </div>
+
+            <div className="flex flex-col gap-3 px-4 pb-3.5">
+              {pendingChange === null ? null : (
+                <RoutinePendingChangeBlock
+                  environmentId={props.environmentId}
+                  change={pendingChange}
+                  timeZone={props.timeZone}
+                  disabled={!props.canOperate || props.busy}
+                  onDecide={props.onDecide}
+                />
+              )}
+
+              <div className="flex flex-col gap-0.5">
+                <span className="text-2xs text-muted-foreground">
+                  <T>Runs</T>
+                </span>
+                <span className="text-xs font-medium text-foreground/90">{scheduleText}</span>
+                <RoutineRateLine
+                  routine={props.routine}
+                  className="text-2xs text-muted-foreground"
+                />
+              </div>
+
+              {task.enabled && !retired && task.nextRunAt !== null ? (
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-2xs text-muted-foreground">
+                    <T>Next run</T>
+                  </span>
+                  <span className="text-xs font-medium text-foreground/90">
+                    <ScheduledRelativeLabel value={task.nextRunAt} />
+                  </span>
+                </div>
+              ) : null}
+
+              {webhookUrl === null ? null : (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/45 bg-foreground/[0.025] px-2.5 py-1.5 dark:bg-white/[0.025]">
+                  <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
+                    {webhookUrl}
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={gt`Copy the webhook URL of ${{ title: task.title }}`}
+                    onClick={() => copyToClipboard(webhookUrl, undefined)}
+                  >
+                    <CopyIcon className="size-3" />
+                    <T>Copy</T>
+                  </Button>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-1">
+                <span className="text-2xs text-muted-foreground">
+                  <T>Instructions</T>
+                </span>
+                <div className="rounded-lg border border-border/45 bg-foreground/[0.025] dark:bg-white/[0.03]">
+                  <button
+                    type="button"
+                    aria-expanded={promptOpen}
+                    onClick={() => setPromptOpen(!promptOpen)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 text-xs leading-relaxed text-foreground/85",
+                        promptOpen ? "max-h-40 overflow-y-auto whitespace-pre-wrap" : "truncate",
+                      )}
+                    >
+                      {task.prompt}
+                    </span>
+                    <ChevronDownIcon
+                      aria-hidden
+                      className={cn(
+                        "size-3.5 shrink-0 self-start text-muted-foreground transition-transform mt-0.5",
+                        promptOpen && "rotate-180",
+                      )}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {retired ? (
+                <p className="text-2xs text-muted-foreground">
+                  <T>
+                    Turned off for good: <Var>{disabledReason}</Var>
+                  </T>
+                </p>
+              ) : null}
+
+              {props.routine.botServers !== undefined ? (
+                <label className="flex items-start gap-2 text-2xs text-muted-foreground">
+                  <Switch
+                    size="sm"
+                    checked={props.routine.botServers}
+                    disabled={!props.canOperate || props.busy || retired}
+                    onCheckedChange={props.onBotServers}
+                  />
+                  <span className="leading-snug">
+                    <T>
+                      Use the Bot's servers and secrets. Off by default: outside events start these
+                      runs.
+                    </T>
+                  </span>
+                </label>
+              ) : null}
+
+              {props.routine.ownModel === true ? (
+                <p className="text-2xs text-muted-foreground">
+                  <T>
+                    Model: <Var>{task.modelSelection.model}</Var>, set for this routine.
+                  </T>{" "}
+                  <InlineButton
+                    tone="muted"
+                    disabled={!props.canOperate || props.busy}
+                    onClick={props.onUseBotModel}
+                  >
+                    <T>Use the Bot's model</T>
+                  </InlineButton>
+                </p>
+              ) : null}
+
+              {startFailed ? (
+                <p className="text-2xs text-destructive">
+                  <T>
+                    Could not start: <Var>{task.lastRunError}</Var>
+                  </T>
+                </p>
+              ) : null}
+
+              {runs.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  <span className="text-2xs text-muted-foreground">
+                    <T>Recent runs</T>
+                  </span>
+                  <RoutineRuns
+                    title={task.title}
+                    runs={runs}
+                    waitingThreadId={waitingThreadId}
+                    onOpenRun={(threadId) => {
+                      setDetailOpen(false);
+                      props.onOpenRun(threadId);
+                    }}
+                  />
+                </div>
+              ) : (
+                <p className="text-2xs text-muted-foreground">
+                  {activeRunThreadId !== null ? (
+                    <InlineButton
+                      tone="muted"
+                      aria-label={gt`Open the run of ${{ title: task.title }} in progress`}
+                      onClick={() => {
+                        setDetailOpen(false);
+                        props.onOpenRun(activeRunThreadId);
+                      }}
+                    >
+                      <T>Running now</T>
+                    </InlineButton>
+                  ) : task.lastRunStatus === "running" ? (
+                    <T>Running now</T>
+                  ) : (
+                    <T>Not run yet</T>
+                  )}
+                </p>
+              )}
+            </div>
+
+            {props.canOperate ? (
+              <div className="flex items-center justify-between gap-2 border-t border-border/45 px-4 py-2.5">
+                {task.schedule.type === "webhook" ? (
+                  <span />
+                ) : (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={props.busy || retired || running}
+                    onClick={props.onRun}
+                  >
+                    <PlayIcon className="size-3" />
+                    <T>Run now</T>
+                  </Button>
+                )}
+                <div className="flex items-center gap-1.5">
+                  {!retired ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={props.busy}
+                      onClick={() => props.onToggle(!task.enabled)}
+                    >
+                      {task.enabled ? (
+                        <>
+                          <PauseIcon className="size-3" />
+                          <T>Pause</T>
+                        </>
+                      ) : (
+                        <>
+                          <PlayIcon className="size-3" />
+                          <T>Resume</T>
+                        </>
+                      )}
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setDetailOpen(false);
+                      props.onEdit();
+                    }}
+                  >
+                    <PencilIcon className="size-3" />
+                    <T>Edit</T>
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </PopoverPopup>
+      </Popover>
+      <div className="flex shrink-0 items-center pr-2.5">
         <Switch
           size="sm"
           checked={task.enabled}
@@ -336,106 +642,6 @@ function RoutineRow(props: {
           onCheckedChange={props.onToggle}
         />
       </div>
-      <p className="truncate pl-5.5 text-2xs text-muted-foreground">
-        {scheduleLabel(task.schedule, timestampFormat, props.timeZone, task.nextRunAt, m)}
-        {task.blockedByPolicy !== undefined ? (
-          ` · ${task.blockedByPolicy}`
-        ) : retired ? (
-          <>
-            {" · "}
-            <T context="routine state">off</T>
-          </>
-        ) : props.routine.pausedWithBot ? (
-          <>
-            {" · "}
-            <T>paused while its Bot is archived</T>
-          </>
-        ) : !task.enabled ? (
-          <>
-            {" · "}
-            <T context="routine state">paused</T>
-          </>
-        ) : task.nextRunAt === null ? null : (
-          <>
-            {" · "}
-            <T>
-              next <ScheduledRelativeLabel value={task.nextRunAt} />
-            </T>
-          </>
-        )}
-      </p>
-      {retired ? (
-        <p className="pl-5.5 text-2xs text-muted-foreground">
-          <T>
-            Turned off for good: <Var>{disabledReason}</Var>
-          </T>
-        </p>
-      ) : null}
-      <RoutineRateLine routine={props.routine} />
-      {props.routine.botServers !== undefined ? (
-        <label className="flex items-center gap-2 pl-5.5 text-2xs text-muted-foreground">
-          <Switch
-            size="sm"
-            checked={props.routine.botServers}
-            disabled={!props.canOperate || props.busy || retired}
-            onCheckedChange={props.onBotServers}
-          />
-          <T>Use the Bot's servers and secrets. Off by default: outside events start these runs.</T>
-        </label>
-      ) : null}
-      {props.routine.ownModel === true ? (
-        <p className="pl-5.5 text-2xs text-muted-foreground">
-          <T>
-            Model: <Var>{task.modelSelection.model}</Var>, set for this routine.
-          </T>{" "}
-          <InlineButton
-            tone="muted"
-            disabled={!props.canOperate || props.busy}
-            onClick={props.onUseBotModel}
-          >
-            <T>Use the Bot's model</T>
-          </InlineButton>
-        </p>
-      ) : null}
-      {runs.length > 0 ? null : (
-        <p className="truncate pl-5.5 text-2xs text-muted-foreground">
-          {activeRunThreadId !== null ? (
-            <InlineButton
-              tone="muted"
-              aria-label={gt`Open the run of ${{ title: task.title }} in progress`}
-              onClick={() => props.onOpenRun(activeRunThreadId)}
-            >
-              <T>Running now</T>
-            </InlineButton>
-          ) : task.lastRunStatus === "running" ? (
-            <T>Running now</T>
-          ) : (
-            <T>Not run yet</T>
-          )}
-        </p>
-      )}
-      {pendingChange === null ? null : (
-        <RoutinePendingChangeBlock
-          environmentId={props.environmentId}
-          change={pendingChange}
-          timeZone={props.timeZone}
-          disabled={!props.canOperate || props.busy}
-          onDecide={props.onDecide}
-        />
-      )}
-      {startFailed ? (
-        <p className="pl-5.5 text-2xs text-destructive">
-          <T>
-            Could not start: <Var>{task.lastRunError}</Var>
-          </T>
-        </p>
-      ) : null}
-      <RoutineRuns
-        title={task.title}
-        runs={runs}
-        waitingThreadId={waitingThreadId}
-        onOpenRun={props.onOpenRun}
-      />
     </li>
   );
 }
@@ -682,7 +888,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
   );
 }
 
-/** A Bot's routines on its page: each one's trigger, last run and result, and a pause switch. */
+/** A Bot's routines on its page: compact rows with a toggle, and details/history on click. */
 export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const m = useMessages();
@@ -714,6 +920,7 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
     <ThreadDetailsSection
       headingId="bot-board-routines"
       title={gt`Routines`}
+      separated={false}
       actions={
         canOperate ? (
           <SharedTooltipTrigger
@@ -751,15 +958,18 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
         </DialogPopup>
       </Dialog>
       {/* Kept last and never empty, so the section always shows. */}
-      <div>
+      <div className="px-0.5">
         {routines.length === 0 ? (
-          <p className="px-2.5 text-xs text-muted-foreground">
+          <p className="rounded-xl border border-border/45 bg-foreground/[0.02] px-3 py-2.5 text-xs text-muted-foreground dark:bg-white/[0.025]">
             {query.error ?? (
               <T>Routines are standing jobs this Bot runs by itself, on a clock or a webhook.</T>
             )}
           </p>
         ) : (
-          <ul aria-label={gt`Routines`} className="m-0 list-none p-0">
+          <ul
+            aria-label={gt`Routines`}
+            className="m-0 list-none divide-y divide-border/35 overflow-hidden rounded-xl border border-border/45 bg-foreground/[0.025] p-0 dark:bg-white/[0.03]"
+          >
             {routines.map((routine) => (
               <RoutineRow
                 key={routine.task.id}
@@ -768,7 +978,7 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
                 timeZone={query.data?.timeZone}
                 canOperate={canOperate}
                 busy={busyId !== null}
-                focused={focus?.routineId === routine.task.id}
+                focusedAt={focus?.routineId === routine.task.id ? focus.at : null}
                 onEdit={() => setEditing({ kind: "edit", routine })}
                 onToggle={(enabled) =>
                   void withBusy(routine.task.id, () =>
@@ -820,34 +1030,55 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
             ))}
           </ul>
         )}
-        {canOperate && heartbeat !== null ? (
-          <p className="mt-1 px-2.5 text-2xs text-muted-foreground">
-            <InlineButton
-              tone="muted"
-              disabled={busyId !== null}
-              onClick={() =>
-                void withBusy("heartbeat", () => save({ environmentId, input: heartbeat }))
-              }
-            >
-              <T>Turn on heartbeat</T>
-            </InlineButton>{" "}
-            <T>An hourly look around this Bot's area that only speaks up when something changed.</T>
-          </p>
-        ) : null}
-        {canOperate && dream !== null ? (
-          <p className="mt-1 px-2.5 text-2xs text-muted-foreground">
-            <InlineButton
-              tone="muted"
-              disabled={busyId !== null}
-              onClick={() => void withBusy("dream", () => save({ environmentId, input: dream }))}
-            >
-              <T>Turn on nightly dream</T>
-            </InlineButton>{" "}
-            <T>
-              A read-only nightly review of recent chats that proposes memory updates when enough
-              changed.
-            </T>
-          </p>
+        {canOperate && (heartbeat !== null || dream !== null) ? (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {heartbeat !== null ? (
+              <SharedTooltipTrigger
+                label={
+                  <T>
+                    An hourly look around this Bot's area that only speaks up when something
+                    changed.
+                  </T>
+                }
+                render={
+                  <Button
+                    size="xs"
+                    variant="ghost-muted"
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      void withBusy("heartbeat", () => save({ environmentId, input: heartbeat }))
+                    }
+                  >
+                    <PlusIcon className="size-3" />
+                    <T>Turn on heartbeat</T>
+                  </Button>
+                }
+              />
+            ) : null}
+            {dream !== null ? (
+              <SharedTooltipTrigger
+                label={
+                  <T>
+                    A read-only nightly review of recent chats that proposes memory updates when
+                    enough changed.
+                  </T>
+                }
+                render={
+                  <Button
+                    size="xs"
+                    variant="ghost-muted"
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      void withBusy("dream", () => save({ environmentId, input: dream }))
+                    }
+                  >
+                    <PlusIcon className="size-3" />
+                    <T>Turn on nightly dream</T>
+                  </Button>
+                }
+              />
+            ) : null}
+          </div>
         ) : null}
       </div>
     </ThreadDetailsSection>

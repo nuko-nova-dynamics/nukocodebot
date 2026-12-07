@@ -99,10 +99,12 @@ export function NukoBotPanel(props: {
           />
           <NukoBotGoals threadRef={props.threadRef} />
           <BotRoutinesSection threadRef={props.threadRef} />
-          <ThreadDetailsSection headingId="bot-board-computer" title={gt`Computer`}>
-            <div className="px-2.5">
-              <NukoBotStandby threadRef={props.threadRef} />
-            </div>
+          <ThreadDetailsSection
+            headingId="bot-board-computer"
+            title={gt`Computer`}
+            separated={false}
+          >
+            <NukoBotStandby threadRef={props.threadRef} />
           </ThreadDetailsSection>
           <NukoBotOpenWork threadRef={props.threadRef} />
           {props.workers}

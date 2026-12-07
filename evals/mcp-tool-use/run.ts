@@ -465,13 +465,16 @@ export const McpToolUseCase = Schema.Struct({
       botName: Schema.String,
       snapshot: Schema.Struct({
         at: Schema.String,
+        today: Schema.optional(Schema.String),
         openWork: Schema.Array(Contracts.NukoOpenWorkItem),
         openWorkHidden: Schema.Number,
+        goals: Schema.optional(Schema.Array(Contracts.NukoBotGoal)),
         projects: Schema.Array(Schema.String),
         routines: Schema.Array(
           Schema.Struct({ title: Schema.String, result: Schema.NullOr(HeartbeatResult) }),
         ),
         lastHeartbeat: Schema.NullOr(HeartbeatResult),
+        lastReportedHeartbeat: Schema.optional(Schema.NullOr(HeartbeatResult)),
         nuko: Schema.NullOr(Schema.Array(Schema.String)),
       }),
     }),
