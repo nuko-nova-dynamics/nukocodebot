@@ -758,8 +758,12 @@ async function runLocalShard(
   };
 }
 
+// `expect.element` polls until its timeout; Vitest's JSON keeps only the matcher's name, and the
+// "Matcher did not succeed in time" cause goes to the console.
 const timeoutFailure =
-  /Timed out in waitFor|TestTimeoutError|Test timed out in|Hook timed out in|Matcher did not succeed in time/;
+  /Timed out in waitFor|TestTimeoutError|Test timed out in|Hook timed out in|Matcher did not succeed in time|^Error: expect\(element\)\./;
+const ansi = /\u001b\[[0-9;]*m/g;
+const isTimeout = (message: string) => timeoutFailure.test(message.replace(ansi, "").trimStart());
 
 /** Vitest's report of an error outside any test, which its JSON report leaves out. */
 const unhandledError = /Unhandled (?:Errors?|Rejection)|unhandled errors? during the test run/;
@@ -776,7 +780,7 @@ export function timedOutFiles(report: Report, boxRoot: string) {
           .filter((test) => test.status === "failed")
           .flatMap((test) => test.failureMessages),
       ];
-      return messages.length > 0 && messages.every((message) => timeoutFailure.test(message));
+      return messages.length > 0 && messages.every(isTimeout);
     })
     .map((suite) => NodePath.posix.relative(boxRoot, suite.name));
   return files.length > 0 ? files : undefined;

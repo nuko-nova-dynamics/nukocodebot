@@ -93,6 +93,17 @@ describe("shard-tests", () => {
       ),
       suite("/data/home/nuko/c.test.ts", ["failed"], ["AssertionError: expected 1 to be 2"]),
     ]);
+    // A polled browser matcher that gave up, as Vitest's JSON reports it (with its colors).
+    const focus = report([
+      suite(
+        "/data/home/nuko/b.browser.test.tsx",
+        ["failed"],
+        [
+          "\u001b[31m\u001b[1mError\u001b[22m\u001b[39m: \u001b[2mexpect(\u001b[22m\u001b[31melement\u001b[39m\u001b[2m).toHaveFocus()\u001b[22m\n\nExpected element with focus",
+        ],
+      ),
+    ]);
+    expect(timedOutFiles(focus, "/data/home/nuko")).toEqual(["b.browser.test.tsx"]);
     // Only the timed-out file reruns; the assertion failure stands.
     expect(timedOutFiles(mixed, "/data/home/nuko")).toEqual(["a.test.ts"]);
     expect(
