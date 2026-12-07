@@ -4361,7 +4361,9 @@ export default function ChatView(props: ChatViewProps) {
                                                 ? gt`Preparing worktree`
                                                 : (projectCloneSendBlockReason ??
                                                   (nukoAnswerTarget?.kind === "answered"
-                                                    ? gt`This question was already answered`
+                                                    ? nukoAnswerTarget.closed
+                                                      ? gt`This question is no longer open`
+                                                      : gt`This question was already answered`
                                                     : nukoAnswerTarget?.kind === "loading"
                                                       ? (nukoAnswerTarget.error ?? gt`Loading…`)
                                                       : null))))

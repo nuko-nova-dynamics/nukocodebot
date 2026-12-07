@@ -1,6 +1,7 @@
 import {
   NUKO_BOT_QUESTION_MAX_CHARS,
   NUKO_BOT_QUESTION_OPTIONS_MAX,
+  NukoBotQuestionId,
   NukoBotQuestionOption,
   NukoChatOutputFields,
   OrchestratorMcpFailure,
@@ -107,3 +108,62 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
 });
 
 export const nukoBotAskHandler = McpToolAccess.actsAsCaller(nukoBotAskAction);
+
+const CloseParameters = Schema.Struct({
+  questionId: NukoBotQuestionId.annotate({
+    description:
+      "The open card's questionId, from t3_bot_ask or openQuestions in t3_bot_memory_read.",
+  }),
+  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(300)).annotate({
+    description:
+      "Short reason the card is no longer open, such as that Julio answered in chat or the question no longer applies.",
+  }),
+});
+
+/** Listed to Bots only, like t3_bot_ask and t3_bot_open_work_close. */
+export const NukoBotQuestionClose = Tool.make("t3_bot_question_close", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    BotService.BotService,
+  ],
+  description:
+    "Close one of your open question cards with a short reason when Julio answered it in plain chat or the question no longer applies. Julio decides; never use this to make a decision for him.",
+  parameters: CloseParameters,
+  success: Schema.Struct({ closed: Schema.Boolean, next: Schema.String }),
+})
+  .annotate(Tool.Title, "Close a question card")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+export const nukoBotQuestionCloseAction = Effect.fn("Nuko.botQuestionClose")(function* (
+  input: typeof CloseParameters.Type,
+) {
+  const { callerId } = yield* requireBotCaller("Only a Bot closes its own question cards.");
+  const chat = yield* Effect.serviceOption(NukoBotChat);
+  if (Option.isNone(chat)) return yield* failure("This server cannot manage question cards.");
+  const { closed, question } = yield* chat.value
+    .closeQuestion({
+      botThreadId: callerId,
+      questionId: input.questionId,
+      reason: input.reason,
+    })
+    .pipe(Effect.mapError((error) => failure(error.message)));
+  if (closed) {
+    return { closed: true, next: "Closed the question card." };
+  }
+  return {
+    closed: false,
+    next:
+      question.closed !== undefined
+        ? "That question card is already closed."
+        : "Julio already answered that question card.",
+  };
+});
+
+export const nukoBotQuestionCloseHandler = McpToolAccess.actsAsCaller(nukoBotQuestionCloseAction);

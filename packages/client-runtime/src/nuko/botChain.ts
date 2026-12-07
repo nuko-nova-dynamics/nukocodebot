@@ -215,6 +215,8 @@ export interface NukoNeedsYouItem<T> {
   readonly question?: string;
   /** For a Bot's question cards: only answers that did not reach the Bot wait. */
   readonly answerFailed?: true;
+  /** The question card id shown on this Needs you row, so the user can dismiss it directly. */
+  readonly questionId?: string;
   readonly machine?: string;
   /** For a worker's approval: when it became the user's (epoch ms), for notifying once. */
   readonly surfacedAt?: number;
@@ -320,18 +322,20 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
       (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
     );
     // Question cards wait in the Bot's chat; a pending request of its own is listed above.
-    if (cards !== undefined && own?.kind !== "question")
+    if (cards !== undefined && own?.kind !== "question") {
+      const questionId = cards.newest?.questionId ?? cards.failedCard?.questionId;
+      const question = cards.newest?.question ?? cards.failedCard?.question;
       items.push({
         key: `questions:${key}`,
         bot,
         worker: null,
         kind: "question",
         since: cards.since,
-        // The newest open card's question, else only answers that did not arrive wait.
-        ...(cards.newest !== null
-          ? { question: cards.newest.question }
-          : { answerFailed: true as const }),
+        ...(question === undefined ? {} : { question }),
+        ...(cards.newest === null ? { answerFailed: true as const } : {}),
+        ...(questionId === undefined ? {} : { questionId }),
       });
+    }
     const toolsNeedYou = bot.botConfig?.toolsNeedYou;
     if (toolsNeedYou !== undefined)
       items.push({

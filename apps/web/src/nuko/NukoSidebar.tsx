@@ -18,9 +18,11 @@ import {
   type ProviderApprovalDecision,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { nukoQuestionTicks } from "@t3tools/shared/nuko/chatCards";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { part, plural, T, useGT } from "gt-react";
+import { XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
@@ -199,6 +201,46 @@ function UnreportedActions(props: {
   );
 }
 
+/** Dismiss an open or failed question card right from the Needs you list without messaging the Bot. */
+function DismissQuestionButton(props: { bot: EnvironmentThreadShell; questionId: string }) {
+  const gt = useGT();
+  const { bot, questionId } = props;
+  const dismiss = useAtomCommand(botChatEnvironment.dismissQuestion, {
+    label: "dismiss question",
+  });
+  const canDismiss = useAtomValue(
+    botChatEnvironment.dismissQuestion.permissionAtom(bot.environmentId),
+  );
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      size="icon-xs"
+      variant="ghost-muted"
+      aria-label={gt({
+        context: "button: dismiss a question card from the Needs you list",
+      })`Dismiss question from ${{ name: bot.title }}`}
+      title={gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
+      disabled={!canDismiss || busy}
+      onClick={() => {
+        setBusy(true);
+        void dismiss({
+          environmentId: bot.environmentId,
+          input: { threadId: bot.id, questionId },
+        })
+          .then((result) => {
+            if (result._tag === "Success") {
+              nukoQuestionTicks.clear(questionId);
+            }
+          })
+          .finally(() => setBusy(false));
+      }}
+      className="mt-1 me-1 shrink-0"
+    >
+      <XIcon className="size-3.5" />
+    </Button>
+  );
+}
+
 function NeedsYouRow(props: {
   item: NukoNeedsYouItem<EnvironmentThreadShell>;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -206,7 +248,9 @@ function NeedsYouRow(props: {
   const gt = useGT();
   const { bot, worker, kind } = props.item;
   const detail = props.item.answerFailed // nuko: a card's answer that did not reach the Bot
-    ? gt`Your answer did not reach it`
+    ? props.item.question === undefined
+      ? gt`Your answer did not reach it`
+      : gt`Answer did not reach it: ${{ question: props.item.question }}`
     : (props.item.question ??
       (kind === "routine"
         ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
@@ -236,33 +280,38 @@ function NeedsYouRow(props: {
       : scopeThreadRef(bot.environmentId, bot.id));
   return (
     <li>
-      <button
-        type="button"
-        onClick={() => props.onNavigate(opens)}
-        className="flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm text-sidebar-foreground outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <span className="mt-0.5 flex shrink-0">
-          <BotAvatar threadId={bot.id} choice={bot.botConfig?.avatar} state="waiting" size={16} />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-baseline gap-2">
-            <span className="min-w-0 flex-1 truncate font-medium">{bot.title}</span>
-            <span className="shrink-0 text-2xs text-sidebar-muted-foreground">
-              <RelativeTime timestamp={props.item.since} />
+      <div className="flex min-w-0 items-start">
+        <button
+          type="button"
+          onClick={() => props.onNavigate(opens)}
+          className="flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm text-sidebar-foreground outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <span className="mt-0.5 flex shrink-0">
+            <BotAvatar threadId={bot.id} choice={bot.botConfig?.avatar} state="waiting" size={16} />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="flex min-w-0 items-baseline gap-2">
+              <span className="min-w-0 flex-1 truncate font-medium">{bot.title}</span>
+              <span className="shrink-0 text-2xs text-sidebar-muted-foreground">
+                <RelativeTime timestamp={props.item.since} />
+              </span>
+            </span>
+            <span
+              className={
+                props.item.question === undefined
+                  ? "truncate text-xs text-sidebar-muted-foreground"
+                  : "line-clamp-3 text-xs text-sidebar-muted-foreground"
+              }
+            >
+              {detail}
+              {props.item.machine === undefined ? null : ` · ${props.item.machine}`}
             </span>
           </span>
-          <span
-            className={
-              props.item.question === undefined
-                ? "truncate text-xs text-sidebar-muted-foreground"
-                : "line-clamp-3 text-xs text-sidebar-muted-foreground"
-            }
-          >
-            {detail}
-            {props.item.machine === undefined ? null : ` · ${props.item.machine}`}
-          </span>
-        </span>
-      </button>
+        </button>
+        {props.item.questionId === undefined ? null : (
+          <DismissQuestionButton bot={bot} questionId={props.item.questionId} />
+        )}
+      </div>
       {props.item.approval === undefined ||
       (!props.item.approval.yes && !props.item.approval.no) ? null : (
         <AnswerApproval approval={props.item.approval} />

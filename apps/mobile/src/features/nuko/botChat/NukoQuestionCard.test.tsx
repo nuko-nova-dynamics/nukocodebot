@@ -5,6 +5,7 @@ import {
   type NukoBotQuestion,
   type NukoQuestionAnswerInput,
   type NukoQuestionAnswerResult,
+  type NukoQuestionDismissInput,
 } from "@t3tools/contracts";
 import {
   clearNukoAnswerChoice,
@@ -59,8 +60,10 @@ const mocks = vi.hoisted(() => {
   });
   let answerHandler = okAnswer;
   const answers: Array<NukoQuestionAnswerInput> = [];
+  const dismissals: Array<NukoQuestionDismissInput> = [];
   return {
     answers,
+    dismissals,
     refresh,
     getLiveState: () => liveState,
     setLiveState: (next: NukoBotChatState | undefined) => {
@@ -83,6 +86,24 @@ const mocks = vi.hoisted(() => {
     runAnswer: async (input: NukoQuestionAnswerInput) => {
       answers.push(input);
       return answerHandler(input);
+    },
+    runDismiss: async (input: NukoQuestionDismissInput) => {
+      dismissals.push(input);
+      return {
+        _tag: "Success" as const,
+        value: {
+          questionId: input.questionId,
+          createdAt: "2026-12-04T02:00:00.000Z",
+          question: "Ship tonight?",
+          options: [{ label: "Yes" }, { label: "No" }],
+          status: "answered" as const,
+          answer: null,
+          answeredAt: "2026-12-04T02:02:00.000Z",
+          delivery: "delivered" as const,
+          unanchored: false,
+          closed: { by: "julio" as const },
+        },
+      };
     },
   };
 });
@@ -154,8 +175,9 @@ vi.mock("../../../components/ui/AppSymbol", () => ({
 vi.mock("./botChatState", () => ({
   botChatEnvironment: {
     live: () => Symbol("live"),
-    answerQuestion: { permissionAtom: () => Symbol("perm") },
-    retryAnswer: Symbol("retry"),
+    answerQuestion: { kind: "answer", permissionAtom: () => Symbol("perm") },
+    retryAnswer: { kind: "retry" },
+    dismissQuestion: { kind: "dismiss", permissionAtom: () => Symbol("perm-dismiss") },
     questionState: () => Symbol("question-state"),
   },
 }));
@@ -189,15 +211,18 @@ vi.mock("../../../state/query", () => ({
 }));
 vi.mock("../../../state/use-atom-command", () => ({
   useAtomCommand:
-    () =>
-    async ({ input }: { input: NukoQuestionAnswerInput }) =>
-      mocks.runAnswer(input),
+    (command: { kind?: string }) =>
+    async ({ input }: { input: NukoQuestionAnswerInput | NukoQuestionDismissInput }) =>
+      command.kind === "dismiss"
+        ? mocks.runDismiss(input as NukoQuestionDismissInput)
+        : mocks.runAnswer(input as NukoQuestionAnswerInput),
 }));
 
 import { nukoQuestionPlaceholder } from "../chat/nukoComposer";
 import {
   NukoAnswerLine,
   NukoComposerQuestionCards,
+  NukoQuestionCard,
   useNukoAnswerFromComposer,
   useNukoAnswerTarget,
   type NukoAnswerTarget,
@@ -297,6 +322,7 @@ function mountComposer(threadId: ThreadId, options?: { readonly renderCards?: bo
 
 afterEach(() => {
   mocks.answers.length = 0;
+  mocks.dismissals.length = 0;
   mocks.resetAnswerHandler();
   mocks.setLiveState(undefined);
   mocks.setLiveError(null);
@@ -689,6 +715,65 @@ describe("Multiple-choice cards on mobile", () => {
       expect(mocks.answers).toEqual([
         expect.objectContaining({ questionId: "card-m", answer: { options: [0, 5] } }),
       ]);
+      await vi.waitFor(() => expect(haptics.notificationAsync).toHaveBeenCalledWith("success"));
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("dismisses an open card on mobile and renders dismissed/resolved states", async () => {
+    const threadId = ThreadId.make("bot-mobile-dismiss");
+    const openCard: NukoBotQuestion = {
+      ...makeCard("card-d", "Accept the channel invite?", "2026-12-06T13:00:00.000Z"),
+      unanchored: true,
+    };
+    const resolvedCard: NukoBotQuestion = {
+      ...makeCard("card-r", "Old question?", "2026-12-06T12:00:00.000Z"),
+      status: "answered",
+      delivery: "delivered",
+      answeredAt: "2026-12-06T12:30:00.000Z",
+      closed: { by: "bot", reason: "Answered in chat" },
+    };
+    mocks.setLiveState({
+      threadId,
+      proposals: [],
+      saves: [],
+      questions: [openCard, resolvedCard],
+    });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <NukoComposerQuestionCards
+            environmentId={envId}
+            botThreadId={threadId}
+            maxHeight={{ value: 400 } as never}
+          />
+          <NukoQuestionCard
+            environmentId={envId}
+            botThreadId={threadId}
+            event={{
+              kind: "question",
+              questionId: resolvedCard.questionId,
+              question: resolvedCard.question,
+              options: resolvedCard.options,
+            }}
+          />
+        </RegistryContext.Provider>,
+      ),
+    );
+    try {
+      const dismissBtn = container.querySelector<HTMLButtonElement>(
+        `[aria-label="Dismiss question"]`,
+      );
+      expect(dismissBtn).not.toBeNull();
+      expect(container.textContent).toContain("Resolved: Answered in chat");
+      await act(async () => dismissBtn!.click());
+      expect(mocks.dismissals).toEqual([{ threadId, questionId: "card-d" }]);
+      expect(mocks.answers).toEqual([]);
       await vi.waitFor(() => expect(haptics.notificationAsync).toHaveBeenCalledWith("success"));
     } finally {
       act(() => root.unmount());

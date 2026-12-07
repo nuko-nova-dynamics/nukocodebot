@@ -7079,6 +7079,7 @@
   "5fe8a6634a3529f6": "Enviando feedback",
   "67a503b54c93e830": "Carregando mensagens",
   "1d71de619ed453a1": "Preparando o worktree",
+  "b8815d5940810b09": "Esta pergunta não está mais aberta",
   "3ae841a4f0a86104": "Esta pergunta já foi respondida",
   "da538f16f19de0d3": "Carregando…",
   "14e47f82040ceff1": "A API da área de transferência não está disponível ao copiar o comando.",
@@ -9708,7 +9709,9 @@
   "b92e627de0701ea2": "Não",
   "c71f548f3b6fcd7c": "Abrir Bot",
   "59dce404b5b4ac88": "Dispensar",
+  "75762a3908234155": ["Dispensar pergunta de ", ["name"]],
   "23ad65e11896afa1": "Sua resposta não chegou",
+  "c007307739d2a086": ["A resposta não chegou: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " terminou, sem relatório"],
   "b1dbd7ee90a3eab8": [
@@ -23752,7 +23755,11 @@
     ]
   ],
   "8023339b50b840a9": ["Pergunta: ", ["question"]],
+  "7fe71aca8a6f731a": "Dispensar pergunta",
+  "36b4db9a66848337": "Dispensar",
+  "c62811de3a509f84": ["Resolvida: ", ["reason"]],
   "bcd27cf395761d62": "Enviar uma mensagem em vez disso",
+  "b327f56d2b2b23aa": ["Não está mais aberta: ", ["question"]],
   "597496af0685b64a": ["Já respondida: ", ["question"]],
   "d6fc6d6a039a5ecc": "Responder à próxima",
   "c739303e75078724": ["Respondendo: ", ["question"]],
@@ -23763,6 +23770,8 @@
   "fe7dc28282796f02": "Respondida. Aguardando o Bot.",
   "f2a9fc05a66ca6e7": "Sua resposta não chegou ao Bot.",
   "91f8a74d70d324f5": "Enviar novamente",
+  "9e66e7c04402daa0": "Resolvida",
+  "04a90023dd90df25": "Dispensada",
   "4232d46be6c70c39": ["Você: ", ["text"]],
   "8b56f8718d0cd534": "Ontem",
   "9de84ea935fb0286": [

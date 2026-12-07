@@ -33,7 +33,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
 import { DREAM_WAKE_ID_PREFIX } from "../memory/dream.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
-import { nukoBotAskAction } from "./askTool.ts";
+import { nukoBotAskAction, nukoBotQuestionCloseAction } from "./askTool.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import {
   makeNukoQuestionDelivery,
@@ -221,6 +221,12 @@ const heldWorld = (input: { readonly lastTurn: OrchestrationV2Run["status"] | nu
             if (command.type === "message.dispatch") {
               messages.set(command.messageId, { runId: RunId.make("run-answer") });
               runs.set("run-answer", run("run-answer", "queued"));
+            }
+            if (command.type === "queued-run.cancel") {
+              runs.delete(command.runId);
+              for (const [id, msg] of messages) {
+                if (msg.runId === command.runId) messages.delete(id);
+              }
             }
             return { sequence: 1 } as never;
           }),
@@ -800,5 +806,199 @@ it.effect(
         runId: null,
       });
       assert.isFalse((yield* chat.questionState(short))?.unanchored);
+    }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect(
+  "Julio can dismiss an open or failed question card without messaging the Bot, while preserving answered cards and wire compatibility",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const openId = yield* ask(chat, "Accept the channel invite?");
+      const failedId = yield* ask(chat, "Deploy staging?");
+      const answeredId = yield* ask(chat, "Keep the branch?");
+
+      // Answer two cards; mark one failed and leave the other pending.
+      yield* chat.recordAnswer({
+        threadId: botId,
+        questionId: failedId,
+        answer: { option: 0 },
+        source: "web",
+      });
+      yield* chat.recordAnswer({
+        threadId: botId,
+        questionId: answeredId,
+        answer: { option: 1 },
+        source: "web",
+      });
+      const failedStored = yield* chat.delivery.find(failedId);
+      yield* chat.delivery.move(failedStored!, ["pending"], "failed");
+
+      // Dismissing an open card closes it without queuing any delivery message.
+      const dismissed = yield* chat.dismissQuestion({ threadId: botId, questionId: openId });
+      assert.strictEqual(dismissed.status, "answered");
+      assert.strictEqual(dismissed.delivery, "delivered");
+      assert.isNull(dismissed.answer);
+      assert.deepStrictEqual(dismissed.closed, { by: "julio" });
+      // Older apps still decode the closed card cleanly.
+      const legacy = decodeLegacyQuestion(dismissed);
+      assert.isNull(legacy.answer);
+
+      // Idempotent if dismissed a second time; refuses another Bot's thread id.
+      const again = yield* chat.dismissQuestion({ threadId: botId, questionId: openId });
+      assert.deepStrictEqual(again.closed, { by: "julio" });
+      const wrongBot = yield* chat
+        .dismissQuestion({ threadId: ThreadId.make("bot-other"), questionId: openId })
+        .pipe(Effect.flip);
+      assert.include(wrongBot.message, "not this Bot's");
+
+      // Needs you now lists only the failed card, carrying failedCard so the sidebar names and can dismiss it.
+      const waitingFailed = yield* chat.questionsWaiting.pipe(Stream.runHead);
+      if (waitingFailed._tag !== "Some") throw new Error("Expected waiting snapshot");
+      assert.deepStrictEqual(
+        waitingFailed.value.map((w) => ({
+          threadId: w.threadId,
+          count: w.count,
+          failed: w.failed,
+          newest: w.newest,
+          failedCard: w.failedCard,
+        })),
+        [
+          {
+            threadId: botId,
+            count: 1,
+            failed: 1,
+            newest: null,
+            failedCard: { questionId: failedId, question: "Deploy staging?" },
+          },
+        ],
+      );
+
+      // Dismissing the failed card clears it from Needs you and stops delivery retries.
+      const dismissedFailed = yield* chat.dismissQuestion({
+        threadId: botId,
+        questionId: failedId,
+      });
+      assert.deepStrictEqual(dismissedFailed.closed, { by: "julio" });
+      const waitingAfter = yield* chat.questionsWaiting.pipe(Stream.runHead);
+      if (waitingAfter._tag !== "Some") throw new Error("Expected waiting snapshot");
+      assert.deepStrictEqual(waitingAfter.value, []);
+      const work = yield* chat.delivery.work;
+      assert.deepStrictEqual(
+        work.answers.map((q) => q.questionId),
+        [answeredId],
+      );
+
+      // Dismissing an already-answered (pending) card leaves Julio's answer intact.
+      const untouched = yield* chat.dismissQuestion({ threadId: botId, questionId: answeredId });
+      assert.isUndefined(untouched.closed);
+      assert.deepStrictEqual(untouched.answer, { option: 1 });
+      assert.strictEqual(untouched.delivery, "pending");
+    }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect(
+  "t3_bot_question_close lets a Bot close its own open card with a reason, and t3_bot_memory_read lists openQuestions",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const asked = yield* toolWorld(true)(nukoBotAskAction({ question, options }));
+      const event = asked.nukoChat;
+      if (event?.kind !== "question") throw new Error("Expected a question card");
+
+      // t3_bot_memory_read exposes the Bot's open questions so it can resolve old cards.
+      const openList = yield* chat.openQuestions(botId);
+      assert.deepStrictEqual(
+        openList.map((q) => ({ questionId: q.questionId, question: q.question })),
+        [{ questionId: event.questionId, question }],
+      );
+      const memoryWithOpen = yield* NukoBotChat.nukoReadOpenQuestions(botId);
+      assert.deepStrictEqual(
+        ("openQuestions" in memoryWithOpen ? memoryWithOpen.openQuestions : undefined)?.map(
+          (q) => ({
+            questionId: q.questionId,
+            question: q.question,
+          }),
+        ),
+        [{ questionId: event.questionId, question }],
+      );
+
+      // Non-Bot callers are denied.
+      const denied = yield* toolWorld(false)(
+        nukoBotQuestionCloseAction({ questionId: event.questionId, reason: "Obsolete" }),
+      ).pipe(Effect.flip);
+      assert.isTrue("code" in denied && denied.code === "capability_denied");
+
+      // Bot closes its own open card with a short reason.
+      const closed = yield* toolWorld(true)(
+        nukoBotQuestionCloseAction({
+          questionId: event.questionId,
+          reason: "Julio answered in plain chat.",
+        }),
+      );
+      assert.isTrue(closed.closed);
+      const state = yield* chat.questionState(event.questionId);
+      assert.deepStrictEqual(state?.closed, {
+        by: "bot",
+        reason: "Julio answered in plain chat.",
+      });
+      assert.deepStrictEqual(yield* chat.openQuestions(botId), []);
+      const waiting = yield* chat.questionsWaiting.pipe(Stream.runHead);
+      if (waiting._tag !== "Some") throw new Error("Expected waiting snapshot");
+      assert.deepStrictEqual(waiting.value, []);
+
+      // Closing again is idempotent; already-answered cards are never overwritten by the Bot.
+      const alreadyClosed = yield* toolWorld(true)(
+        nukoBotQuestionCloseAction({ questionId: event.questionId, reason: "Again" }),
+      );
+      assert.isFalse(alreadyClosed.closed);
+      assert.include(alreadyClosed.next, "already closed");
+
+      // Re-asking the same question after closing creates a fresh open card.
+      const reasked = yield* toolWorld(true)(nukoBotAskAction({ question, options }));
+      if (reasked.nukoChat?.kind !== "question") throw new Error("Expected a new question card");
+      assert.notStrictEqual(reasked.nukoChat.questionId, event.questionId);
+
+      yield* chat.recordAnswer({
+        threadId: botId,
+        questionId: reasked.nukoChat.questionId,
+        answer: { option: 0 },
+        source: "web",
+      });
+      const alreadyAnswered = yield* toolWorld(true)(
+        nukoBotQuestionCloseAction({
+          questionId: reasked.nukoChat.questionId,
+          reason: "Try to overwrite",
+        }),
+      );
+      assert.isFalse(alreadyAnswered.closed);
+      assert.include(alreadyAnswered.next, "already answered");
+      assert.isUndefined((yield* chat.questionState(reasked.nukoChat.questionId))?.closed);
+    }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect(
+  "dismissing a failed card whose answer is still queued cancels the queued run before closing",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const world = heldWorld({ lastTurn: "failed" });
+      const delivery = yield* world.deps(chat);
+      const questionId = yield* ask(chat, "Deploy staging?");
+      yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+      yield* delivery.reconcile;
+      yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS);
+      yield* delivery.reconcile;
+      assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+
+      const dismissed = yield* delivery.dismiss({ threadId: botId, questionId });
+      assert.deepStrictEqual(dismissed.closed, { by: "julio" });
+      assert.deepStrictEqual(
+        world.dispatched.map((command) => command.type),
+        ["message.dispatch", "queued-run.cancel"],
+      );
+      const waiting = yield* chat.questionsWaiting.pipe(Stream.runHead);
+      if (waiting._tag !== "Some") throw new Error("Expected waiting snapshot");
+      assert.deepStrictEqual(waiting.value, []);
     }).pipe(Effect.provide(chatLayer())),
 );
