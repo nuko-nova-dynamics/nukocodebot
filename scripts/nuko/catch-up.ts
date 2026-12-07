@@ -533,7 +533,7 @@ await job(
     }
 
     /** Starts the catch-up routine's agent for a merge only it can finish. */
-    function handOff(conflicts: readonly string[]) {
+    function handOff(work: string) {
       terminal = true;
       step("Hand the merge to an agent");
       if (dryRun) throw new Error("The merge needs an agent, and a dry run does not start one.");
@@ -548,7 +548,7 @@ await job(
       if (!next.launch) throw next.quiet ? new Skip(next.reason) : new Error(next.reason);
       launches.push({ cycle, at: new Date().toISOString() });
       atomicJson(launchFile, { launches });
-      note(`Starting the catch-up routine's agent for ${conflicts.length} unresolved paths.`);
+      note(`Starting the catch-up routine's agent for ${work}.`);
       // The agent needs the maintenance lock this job holds, so it starts after the job ends.
       handoff = true;
       terminal = false;
@@ -569,10 +569,21 @@ await job(
       const { prepared, conflicts } = ready;
       terminal = true;
       if (conflicts.length > 0) {
-        handOff(conflicts);
+        handOff(`${conflicts.length} unresolved paths`);
         return;
       }
-      await verify(prepared);
+      try {
+        await verify(prepared);
+      } catch (error) {
+        // A failed check is the agent's to fix, as a conflict is: its prompt has it rerun verify,
+        // read the failure and fix the merge. Ending the cycle here left the night's catch-up to a
+        // person. A skip (a running thread, a held lock) still retries on the timer.
+        if (error instanceof Skip || !(error instanceof Error)) throw error;
+        const failed = result.step ?? "verification";
+        note(`${failed}: ${error.message}`);
+        handOff(`the failed check "${failed}"`);
+        return;
+      }
     }
     if (!state) throw new Error("Run prepare first.");
     result.upstream = state.tips;
@@ -585,7 +596,7 @@ await job(
     const conflicts = await publish(state);
     if (conflicts.length > 0) {
       if (action === "fallback") {
-        handOff(conflicts);
+        handOff(`${conflicts.length} unresolved paths`);
         return;
       }
       throw new Error(

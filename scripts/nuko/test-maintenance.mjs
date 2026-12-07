@@ -146,10 +146,16 @@ const publishOptions = (box, absorb) => ({
   absorb,
 });
 
-function catchUpSandbox(sandbox, { conflict }) {
+function catchUpSandbox(sandbox, { conflict, diverge = false }) {
   const work = initGitRepo(NodePath.join(sandbox, "work"));
+  // The merge checks the migration manifest before it commits.
+  if (diverge) commitFile(work, "apps/server/src/persistence/Migrations.ts", '  [1, "Init"],\n');
   const base = commitFile(work, "file.txt", "base\n");
-  const upstreamTip = conflict ? commitFile(work, "file.txt", "upstream\n") : base;
+  const upstreamTip = conflict
+    ? commitFile(work, "file.txt", "upstream\n")
+    : diverge
+      ? commitFile(work, "upstream.txt", "upstream\n")
+      : base;
   git(work, "reset", "--hard", base);
   const mainTip = commitFile(work, "file.txt", "nuko\n");
   const origin = initGitRepo(NodePath.join(sandbox, "origin.git"), true);
@@ -470,6 +476,29 @@ NodeTest.test(
       NodeAssert.strict.equal(last.status, "ok");
       NodeAssert.strict.equal(last.cycle, started);
       NodeAssert.match(fallback().stdout, /This cycle's catch-up already finished \(ok\)/);
+    });
+  },
+);
+
+NodeTest.test(
+  "fallback hands a merge whose checks fail to the agent instead of ending the night",
+  (t) => {
+    withTempDir("nuko-catch-up-failed-check-", (dir) => {
+      // The upstream change merges cleanly, and the sandbox checkout cannot pass verification.
+      const { sandbox, fallback, cycle } = catchUpSandbox(dir, { conflict: false, diverge: true });
+      const started = cycle();
+      const folder = NodePath.join(sandbox, "catch-up");
+      const res = fallback();
+      if (cycle() !== started) return t.skip("The run crossed into the next catch-up cycle.");
+      NodeAssert.strict.equal(res.status, 1, res.stderr);
+      NodeAssert.match(res.stderr, /Could not start the catch-up agent/);
+      const { launches } = json(NodePath.join(folder, "agents.json"));
+      NodeAssert.strict.equal(launches.length, 1);
+      NodeAssert.strict.equal(launches[0].cycle, started);
+      const log = NodeFS.readFileSync(res.stdout.trim().split("\n").at(-1), "utf8");
+      NodeAssert.match(log, /Starting the catch-up routine's agent for the failed check "/);
+      // The cycle stays open, so the agent's own prepare, verify and publish can finish it.
+      NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(folder, "last.json")), false);
     });
   },
 );
