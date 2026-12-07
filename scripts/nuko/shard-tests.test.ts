@@ -1,12 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests for standalone maintenance tooling that uses Node built-ins.
 import { describe, expect, it } from "vite-plus/test";
 
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
-import * as NodeSqlite from "node:sqlite";
-
-import { failures, redactCredentials, scrubText } from "./remote-verify.ts";
+import { failures } from "./remote-verify.ts";
 import {
   hasUnhandledError,
   mergeReports,
@@ -169,43 +163,19 @@ describe("shard-tests", () => {
     expect(found.unattributed).toBe(true);
   });
 
-  it("clears credential columns from a database copy and leaves other data", () => {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "redact-"));
-    const file = NodePath.join(dir, "copy.sqlite");
-    {
-      using db = new NodeSqlite.DatabaseSync(file);
-      db.exec(`CREATE TABLE scheduled_tasks (id TEXT, title TEXT, webhook_token TEXT, webhook_secret TEXT);
-        INSERT INTO scheduled_tasks VALUES ('t1', 'nightly', 'live-token', NULL);
-        CREATE TABLE workflow_hooks (hook_id TEXT PRIMARY KEY, token TEXT NOT NULL);
-        INSERT INTO workflow_hooks VALUES ('h1', 'hook-secret');
-        CREATE TABLE usage (input_tokens INTEGER);
-        INSERT INTO usage VALUES (42);
-        CREATE TABLE workflow_runs (id TEXT, input_json TEXT);
-        INSERT INTO workflow_runs VALUES ('r1', '{"headers":{"Authorization":"Bearer live-abc","x-api-key":"k-123"},"body":"hello"}');`);
-    }
-    expect(redactCredentials(file)).toBe(3);
-    using db = new NodeSqlite.DatabaseSync(file, { readOnly: true });
-    const task = db.prepare("SELECT * FROM scheduled_tasks").get() as Record<string, unknown>;
-    expect(task.title).toBe("nightly");
-    expect(task.webhook_token).toMatch(/^redacted-/);
-    expect(task.webhook_secret).toBeNull();
-    expect(
-      (db.prepare("SELECT token FROM workflow_hooks").get() as { token: string }).token,
-    ).not.toBe("hook-secret");
-    expect(
-      (db.prepare("SELECT input_tokens FROM usage").get() as { input_tokens: number }).input_tokens,
-    ).toBe(42);
-    const input = (
-      db.prepare("SELECT input_json FROM workflow_runs").get() as { input_json: string }
-    ).input_json;
-    expect(JSON.parse(input)).toEqual({
-      headers: { Authorization: "***", "x-api-key": "***" },
-      body: "hello",
-    });
-    expect(scrubText("key sk-ant-abcdefghijklmnopqrstuv and https://user:pw@host/x")).toBe(
-      "key *** and https://***@host/x",
+  it("counts a failed shard whose log could not be read, even with an excused file", () => {
+    const found = failures(
+      [
+        {
+          shard: { index: 0, files: ["a.test.ts"] },
+          code: 1,
+          report: report([suite("/data/home/nuko/a.test.ts", ["failed"], ["known upstream"])]),
+          seconds: 1,
+          where: "box-1",
+        },
+      ],
+      "/repo",
     );
-    expect(scrubText("send Bearer pm_abcdefghijklmnop to it")).toBe("send Bearer *** to it");
-    NodeFS.rmSync(dir, { recursive: true, force: true });
+    expect(found.unattributed).toBe(true);
   });
 });

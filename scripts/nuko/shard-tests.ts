@@ -578,8 +578,8 @@ async function forkBoxes(
   const made: Box[] = [];
   await Promise.all(
     batches.map(async (size, index) => {
-      const name = `${prefix}-${String.fromCharCode(97 + index)}`;
       for (let attempt = 1; attempt <= 3; attempt++) {
+        const name = `${prefix}-${String.fromCharCode(97 + index)}${attempt > 1 ? attempt : ""}`;
         const result = await instabox([
           "fork",
           seed.id,
@@ -596,7 +596,10 @@ async function forkBoxes(
           return;
         }
         log(`fork ${name} (${size} boxes), try ${attempt}: ${lastLine(result)}`);
-        if (result.code !== 75 && result.code !== 5) return;
+        // instabox asks for a new fork when its copy stopped midway; the run's sweep deletes the
+        // broken one.
+        if (result.code !== 75 && result.code !== 5 && !/fork_unavailable/.test(lastLine(result)))
+          return;
         await sleep(20_000 * attempt);
       }
     }),
@@ -723,7 +726,11 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
     ...result,
     code,
     report,
-    log: `${result.log ?? ""}\n--- retry ---\n${retry.log ?? ""}`,
+    // Without either log, the verdict cannot rule out an error outside any test.
+    log:
+      result.log === undefined || retry.log === undefined
+        ? undefined
+        : `${result.log}\n--- retry ---\n${retry.log}`,
     seconds: result.seconds + retry.seconds,
   };
 }

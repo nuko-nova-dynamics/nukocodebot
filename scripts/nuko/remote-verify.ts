@@ -8,7 +8,6 @@ import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeSqlite from "node:sqlite";
 
 import { maskSecrets } from "./maintenance.ts";
 
@@ -161,7 +160,11 @@ export function failures(results: readonly ShardResult[], root: string) {
           : NodePath.relative(root, suite.name),
       );
     // Vitest leaves errors outside any test out of its report; an excused file cannot hide one.
-    if (result.code !== 0 && (failed.length === 0 || hasUnhandledError(result.log)))
+    // A log that could not be read may hide one too.
+    if (
+      result.code !== 0 &&
+      (failed.length === 0 || result.log === undefined || hasUnhandledError(result.log))
+    )
       unattributed = true;
   }
   return { files, unattributed };
@@ -238,9 +241,8 @@ console.log("allowance: " + JSON.stringify(allowance));
 '
 `;
 
-const buildScript = (node: string, umask: number, base: string, live: boolean) =>
+const buildScript = (node: string, umask: number, base: string) =>
   `${header(node, umask, [base])}
-${live ? "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zstd >/dev/null && zstd -dqf /data/tmp/nuko-live.sqlite.zst -o /data/tmp/nuko-live.sqlite || exit 1" : ""}
 mkdir -p /data/tmp/nuko-build
 node --input-type=module -e '
 import * as fs from "node:fs";
@@ -256,80 +258,11 @@ try {
   await withServer(old, home, async () => {});
   await upgradeProbe("${boxRepo}", scratch, databasePath(home));
   console.log("upgraded a database the base build made");
-  if (${live}) {
-    await upgradeProbe("${boxRepo}", scratch, "/data/tmp/nuko-live.sqlite");
-    console.log("upgraded a copy of this host database");
-  }
 } finally {
   removeWorktree("${boxRepo}", old);
 }
 '
 `;
-
-/** Credentials a database copy must not carry to a box: webhook, hook and pairing secrets. */
-const credentialColumn = /token|secret|credential|password|api_?key|private_?key/i;
-/** A JSON value stored under a secret-looking key, such as a webhook's Authorization header. */
-const secretJsonValue =
-  /("[^"\\]*(?:authorization|token|secret|password|passwd|api[-_]?key|signature|cookie|credential)[^"\\]*"\s*:\s*")((?:[^"\\]|\\.)*)"/gi;
-/** Token formats that stand out in free text. */
-const knownTokens =
-  /\b(?:pm_[A-Za-z0-9_]{12,}|sk-(?:ant-)?[A-Za-z0-9_-]{16,}|ibk_[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|whsec_[A-Za-z0-9+/=]{16,})/g;
-
-/** Masks credentials inside a stored text value, keeping JSON valid. */
-export function scrubText(text: string) {
-  return maskSecrets(
-    text
-      .replace(secretJsonValue, '$1***"')
-      .replace(knownTokens, "***")
-      .replace(/\b(Bearer|Basic|token)\s+(?!\*\*\*)[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"),
-  );
-}
-
-/**
- * Prepares a database copy for a box: credential columns get fresh random values, every other
- * text value has its secrets masked, and the contentless search index, whose tokens are drawn
- * from message text, is emptied. Returns the values changed.
- */
-export function redactCredentials(file: string) {
-  using db = new NodeSqlite.DatabaseSync(file);
-  db.function("nuko_scrub", { deterministic: true }, (value) =>
-    typeof value === "string" ? scrubText(value) : value,
-  );
-  const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
-  const tables = db
-    .prepare(
-      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-    )
-    .all() as Array<{ name: string; sql: string | null }>;
-  const virtual = tables
-    .filter((table) => /^CREATE VIRTUAL/i.test(table.sql ?? ""))
-    .map((t) => t.name);
-  let cleared = 0;
-  for (const name of virtual) {
-    // FTS5 shadow tables are rebuilt from their virtual table, never edited directly.
-    const rows = Number(
-      (db.prepare(`SELECT count(*) AS n FROM ${quote(name)}`).get() as { n: number }).n,
-    );
-    db.exec(`DELETE FROM ${quote(name)}`);
-    cleared += rows;
-  }
-  for (const { name } of tables) {
-    if (virtual.includes(name) || virtual.some((parent) => name.startsWith(`${parent}_`))) continue;
-    const columns = db.prepare(`PRAGMA table_info(${quote(name)})`).all() as Array<{
-      name: string;
-      type: string;
-    }>;
-    for (const column of columns.filter((item) => !/INT|REAL|NUM|BLOB/i.test(item.type))) {
-      const target = quote(column.name);
-      const update = credentialColumn.test(column.name)
-        ? `UPDATE ${quote(name)} SET ${target} = 'redacted-' || lower(hex(randomblob(12))) WHERE ${target} IS NOT NULL AND ${target} != ''`
-        : `UPDATE ${quote(name)} SET ${target} = nuko_scrub(${target}) WHERE typeof(${target}) = 'text' AND nuko_scrub(${target}) != ${target}`;
-      cleared += Number(db.prepare(update).run().changes);
-    }
-  }
-  db.exec("VACUUM");
-  return cleared;
-}
 
 /** Copies this host's maintenance scripts to a box, so a candidate cannot change its own checks. */
 async function sendHostScripts(box: Box) {
@@ -434,19 +367,35 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       `run ${runId}: ${tests.length} changed-file test files on ${testPlan.length} boxes, ${botsAndNuko.length} Bot and Nuko test files on ${botPlan.length}, and 3 boxes for checks, baseline and build, from ${snapshots.usable?.name ?? "the template (building a snapshot)"}`,
     );
 
-    // This host's database goes to the build box as a compressed copy.
-    const liveCopy = (async () => {
-      if (!database || !NodeFS.existsSync(database)) return undefined;
-      const copy = NodePath.join(scratch, "live.sqlite");
-      {
-        using db = new NodeSqlite.DatabaseSync(database, { readOnly: true, timeout: 5_000 });
-        await NodeSqlite.backup(db, copy);
-      }
-      log(`cleared ${redactCredentials(copy)} credential values from the database copy`);
-      const packed = NodeChildProcess.spawnSync("zstd", ["-q", "-T0", "-3", "--rm", copy]);
-      if (packed.status !== 0) throw new Error("zstd could not compress the database copy.");
-      return `${copy}.zst`;
+    // This host's database never leaves it: the candidate migrates a copy here, which needs only
+    // its dependencies, not a build.
+    const liveProbe = (async () => {
+      if (!database || !NodeFS.existsSync(database)) return;
+      // A child process, so the install and migration do not stall the boxes' orchestration.
+      const probe = `
+        import { toolchain, upgradeProbe } from ${JSON.stringify(NodePath.join(import.meta.dirname, "maintenance.ts"))};
+        toolchain(process.argv[1]).vp(["i", "--frozen-lockfile"]);
+        await upgradeProbe(process.argv[1], process.argv[2], process.argv[3]);
+      `;
+      const output = await new Promise<{ code: number; text: string }>((resolve) => {
+        const child = NodeChildProcess.spawn(
+          process.execPath,
+          ["--input-type=module", "-e", probe, cwd, scratch, database],
+          { cwd, env, stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let text = "";
+        child.stdout.on("data", (chunk) => (text += chunk));
+        child.stderr.on("data", (chunk) => (text += chunk));
+        child.on("error", (error) => resolve({ code: 127, text: String(error) }));
+        child.on("close", (code) => resolve({ code: code ?? 1, text }));
+      });
+      if (output.code !== 0)
+        throw new Error(
+          `The candidate could not upgrade a copy of this host's database:\n${maskSecrets(output.text.trimEnd().split("\n").slice(-30).join("\n"))}`,
+        );
+      log(`the candidate upgraded a copy of this host's database (${secondsSince(started)})`);
     })();
+    liveProbe.catch(() => {});
 
     // One seed box takes the candidate and installs; forks copy its disks on its host in seconds,
     // so the other boxes skip that work and instabox sees far fewer calls.
@@ -479,7 +428,6 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       log(
         `running the checks on this host: no seed box (${error instanceof Error ? error.message : String(error)})`,
       );
-      liveCopy.catch(() => {});
       return false;
     }
     const seedReady = Promise.resolve(seedBox);
@@ -489,7 +437,6 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     if (forkedBoxes.length === 0) {
       // Quota or capacity ran out after the seed started: the checks run on this host.
       log("running the checks on this host: no box could be forked from the seed");
-      liveCopy.catch(() => {});
       return false;
     }
     log(
@@ -514,6 +461,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       }
     })();
     let next = 0;
+    let replacements = 0;
     /** The next forked box, or a new fork when they ran out (a replacement). */
     const prepare = async (name: string) => {
       const list = await forked;
@@ -525,7 +473,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         1,
         deleteAfter,
         log,
-        `${runId}-r${next}`,
+        `${runId}-r${++replacements}`,
       );
       if (!extra) throw new Error(`${name}: no box could be forked`);
       return { box: extra };
@@ -607,17 +555,12 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       return allowance;
     })();
     const buildRun = (async () => {
-      const [{ box }, live] = await Promise.all([prepare(`${runId}-build`), liveCopy]);
+      const { box } = await prepare(`${runId}-build`);
       await sendHostScripts(box);
-      if (live) {
-        const pushed = await instabox(["push", box.id, live, "/data/tmp/nuko-live.sqlite.zst"]);
-        if (pushed.code !== 0)
-          throw new Error(`Could not send the database copy: ${lastLine(pushed)}`);
-      }
       const job = await boxJob(
         box,
         "build",
-        buildScript(node, umask, base, live !== undefined),
+        buildScript(node, umask, base),
         scratch,
         timeoutSeconds,
       );
@@ -693,7 +636,14 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       log(`Bot and Nuko tests passed (${secondsSince(started)})`);
     })();
 
-    const outcomes = await Promise.allSettled([checks, baseline, buildRun, bots, testRun]);
+    const outcomes = await Promise.allSettled([
+      checks,
+      baseline,
+      buildRun,
+      bots,
+      testRun,
+      liveProbe,
+    ]);
     await refresh;
     checksDone = true;
     const tested = await testRun.catch(() => [] as ShardResult[]);
