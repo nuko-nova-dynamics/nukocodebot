@@ -1,10 +1,21 @@
+// @effect-diagnostics nodeBuiltinImport:off - Tests standalone maintenance tooling that runs with Node built-ins only.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import { failures } from "./remote-verify.ts";
 import {
+  baseSetupScript,
+  checkoutSetupScript,
+  extractVitePlusPin,
+  formatBasePins,
+  formatCheckoutPins,
   hasUnhandledError,
   mergeReports,
   planShards,
+  snapshotKey,
   timedOutFiles,
   withRetry,
   type Report,
@@ -252,5 +263,120 @@ describe("shard-tests", () => {
       "/repo",
     );
     expect(found.unattributed).toBe(true);
+  });
+
+  it("validates Vite+ and Node pins from plain, quoted, and YAML-escaped scalars and rejects crafted pins", () => {
+    const makeCheckout = (node: unknown, vitePlusYaml: string) => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-pins-"));
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "package.json"),
+        JSON.stringify({ engines: { node }, packageManager: "pnpm@12.14.0" }),
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "pnpm-workspace.yaml"),
+        `catalog:\n  vite-plus: ${vitePlusYaml}\n`,
+      );
+      NodeFS.writeFileSync(NodePath.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+      return dir;
+    };
+
+    for (const [yamlValue, expected] of [
+      ["1.8.0", "1.8.0"],
+      ['"1.8.0"', "1.8.0"],
+      ["'1.8.0'", "1.8.0"],
+      ['"\\x31.8.0"', "1.8.0"],
+      ['"\\u0031.8.0"', "1.8.0"],
+      ['"\\U00000031.8.0"', "1.8.0"],
+      ['"1.8.0-beta.1" # pinned', "1.8.0-beta.1"],
+      ["1.8.0-beta.1 # pinned", "1.8.0-beta.1"],
+    ] as const) {
+      expect(extractVitePlusPin(`catalog:\n  vite-plus: ${yamlValue}\n`)).toBe(expected);
+      const good = makeCheckout("26.13.1", yamlValue);
+      try {
+        expect(snapshotKey(good)).toMatchObject({ node: "26.13.1", vitePlus: expected });
+      } finally {
+        NodeFS.rmSync(good, { recursive: true, force: true });
+      }
+    }
+
+    for (const bad of [
+      "$(id)",
+      '"$(id)"',
+      '"\\x24(id)"',
+      "'$(id)'",
+      "1.8.0;id",
+      "1.8.0; echo pwned",
+      '"catalog:"',
+      "1.8.0-..",
+      "1.8.0\u00a0",
+      "1.8.0\n    preview",
+      "1.8.0\n\n    preview",
+      "|\n    1.8.0",
+    ]) {
+      const dir = makeCheckout("26.13.1", bad);
+      try {
+        expect(() => snapshotKey(dir)).toThrow(/Unexpected vite-plus version/);
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // Reads vite-plus only from the top-level catalog mapping, even when overrides comes first,
+    // and supports quoted or anchored catalog headers.
+    for (const header of [
+      '"catalog":',
+      "'catalog':",
+      "catalog: &cat",
+      '"catalog" :',
+      "'catalog' : &cat",
+    ]) {
+      expect(extractVitePlusPin(`${header}\n  vite-plus: 1.8.0\n`)).toBe("1.8.0");
+    }
+    const overridesFirst = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-pins-"));
+    try {
+      NodeFS.writeFileSync(
+        NodePath.join(overridesFirst, "package.json"),
+        JSON.stringify({ engines: { node: "26.13.1" }, packageManager: "pnpm@12.14.0" }),
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(overridesFirst, "pnpm-workspace.yaml"),
+        'overrides:\n  vite-plus: "catalog:"\ncatalog:\n  vite-plus: 1.8.0\n',
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(overridesFirst, "pnpm-lock.yaml"),
+        "lockfileVersion: '9.0'\n",
+      );
+      expect(snapshotKey(overridesFirst)).toMatchObject({ node: "26.13.1", vitePlus: "1.8.0" });
+    } finally {
+      NodeFS.rmSync(overridesFirst, { recursive: true, force: true });
+    }
+
+    for (const badNode of ["26.13.1;id", "$(id)", "26.13", ["26.13.1"]]) {
+      const dir = makeCheckout(badNode, "1.8.0");
+      try {
+        expect(() => snapshotKey(dir)).toThrow(/Unexpected Node version/);
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("passes base and checkout pins as data files rather than shell interpolation", () => {
+    expect(formatBasePins("26.13.1", "1.8.0")).toBe("26.13.1\n1.8.0\n");
+    expect(() => formatBasePins("26.13.1", "$(id)")).toThrow(/Unexpected vite-plus version/);
+    expect(() => formatBasePins(["26.13.1"], "1.8.0")).toThrow(/Unexpected Node version/);
+    expect(() => formatBasePins("26.13.1", ["1.8.0"])).toThrow(/Unexpected vite-plus version/);
+
+    const sha = "a".repeat(40);
+    expect(formatCheckoutPins("26.13.1", sha, "b".repeat(40))).toBe(
+      `26.13.1\n${sha}\n${"b".repeat(40)}\n`,
+    );
+    expect(() => formatCheckoutPins("26.13.1", "HEAD", sha)).toThrow(/Unexpected commit/);
+
+    expect(baseSetupScript).toContain("< /tmp/nuko-base-pins");
+    expect(baseSetupScript).toContain('VP_VERSION="$VP_VERSION" bash');
+    expect(baseSetupScript).toContain('vp env install "$NODE_VERSION"');
+    expect(checkoutSetupScript).toContain("< /tmp/nuko-checkout-pins");
+    expect(checkoutSetupScript).toContain('checkout -q --force --detach "$COMMIT"');
   });
 });

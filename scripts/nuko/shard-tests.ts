@@ -14,8 +14,7 @@ const recipe = "1";
 const snapshotPrefix = "nuko-test-base-";
 const upstreamUrl = "https://github.com/pingdotgg/t3code.git";
 const boxRepo = "/data/home/nuko";
-const nodeBin = (version: string) =>
-  `/data/home/.local/share/vite-plus/js_runtime/node/${version}/bin`;
+const nodeRuntimes = "/data/home/.local/share/vite-plus/js_runtime/node";
 const vpBin = "/data/home/.local/share/vite-plus/bin";
 /** Forks per `instabox fork` call; the CLI allows 5. */
 const forkBatch = 5;
@@ -136,8 +135,21 @@ const hash = (...parts: string[]) => {
   return digest.digest("hex");
 };
 
+const shaPattern = /^[0-9a-f]{40}$/;
 export const nodeVersionPattern = /^\d+\.\d+\.\d+$/;
 export const vitePlusVersionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
+
+export function assertNodeVersion(value: unknown): string {
+  if (typeof value !== "string" || !nodeVersionPattern.test(value))
+    throw new Error(`Unexpected Node version ${JSON.stringify(value)}.`);
+  return value;
+}
+
+export function assertVitePlusVersion(value: unknown): string {
+  if (typeof value !== "string" || !vitePlusVersionPattern.test(value))
+    throw new Error(`Unexpected vite-plus version ${JSON.stringify(value)}.`);
+  return value;
+}
 
 const yamlEscapes: Record<string, string> = {
   "0": "\0",
@@ -186,15 +198,56 @@ function decodeYamlDoubleQuoted(body: string): string | undefined {
   return out;
 }
 
-/** Reads the catalog's vite-plus YAML scalar, unwrapping single/double quotes and inline comments. */
+const stripYamlSpaces = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
+const indentOf = (line: string) => /^( *)/.exec(line)![1]!.length;
+
+/**
+ * Reads `catalog.vite-plus` as a single-line YAML scalar, unwrapping quotes and inline comments.
+ * Rejects multiline continuations and preserves non-YAML whitespace (such as NBSP) for validation.
+ */
 export function extractVitePlusPin(workspaceYaml: string): string | undefined {
-  const raw = /^ {2}vite-plus:[ \t]+(.+)$/m.exec(workspaceYaml)?.[1]?.trim();
-  if (!raw) return undefined;
-  const doubleQuoted = /^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$/.exec(raw);
-  if (doubleQuoted) return decodeYamlDoubleQuoted(doubleQuoted[1]!) ?? raw;
-  const singleQuoted = /^'((?:[^']|'')*)'(?:[ \t]+#.*)?$/.exec(raw);
-  if (singleQuoted) return singleQuoted[1]!.replaceAll("''", "'");
-  return raw.replace(/[ \t]+#.*$/, "").trim();
+  const lines = workspaceYaml.split(/\r?\n/);
+  let inCatalog = false;
+  let catalogIndent: number | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^[ \t]*(?:#.*)?$/.test(line)) continue;
+    const indent = indentOf(line);
+    if (!inCatalog) {
+      if (
+        indent === 0 &&
+        /^(?:catalog|"catalog"|'catalog')[ \t]*:(?:[ \t]+&[^\s,[\]{}]+)?[ \t]*(?:#.*)?$/.test(line)
+      )
+        inCatalog = true;
+      continue;
+    }
+    if (indent === 0) break;
+    catalogIndent ??= indent;
+    if (indent !== catalogIndent) continue;
+    const match = /^ +(?:vite-plus|"vite-plus"|'vite-plus')[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/.exec(
+      line,
+    );
+    if (!match) continue;
+    const raw = stripYamlSpaces(match[1] ?? "");
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j]!;
+      if (/^[ \t]*(?:#.*)?$/.test(next)) continue;
+      const nextIndent = indentOf(next);
+      if (
+        nextIndent > catalogIndent ||
+        (nextIndent === catalogIndent && !/^ +[^#\n]+?:(?:[ \t]|$)/.test(next))
+      )
+        return `${raw}\n${next}`;
+      break;
+    }
+    if (!raw) return undefined;
+    const doubleQuoted = /^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$/.exec(raw);
+    if (doubleQuoted) return decodeYamlDoubleQuoted(doubleQuoted[1]!) ?? raw;
+    const singleQuoted = /^'((?:[^']|'')*)'(?:[ \t]+#.*)?$/.exec(raw);
+    if (singleQuoted) return singleQuoted[1]!.replaceAll("''", "'");
+    return stripYamlSpaces(raw.replace(/[ \t]+#.*$/, ""));
+  }
+  return undefined;
 }
 
 /** Pins that need a new snapshot when they change, and the lockfile, hashed separately. */
@@ -204,39 +257,66 @@ function snapshotKey(root: string) {
     engines?: { node?: unknown };
     packageManager?: string;
   };
-  const vitePlus = extractVitePlusPin(read("pnpm-workspace.yaml"));
-  if (!vitePlus) throw new Error("pnpm-workspace.yaml names no vite-plus version.");
-  if (!vitePlusVersionPattern.test(vitePlus))
-    throw new Error(`Unexpected vite-plus version ${JSON.stringify(vitePlus)}.`);
-  const node = manifest.engines?.node;
-  if (typeof node !== "string" || !nodeVersionPattern.test(node))
-    throw new Error(`Unexpected Node version ${JSON.stringify(node)}.`);
+  const extracted = extractVitePlusPin(read("pnpm-workspace.yaml"));
+  if (!extracted) throw new Error("pnpm-workspace.yaml names no vite-plus version.");
+  const vitePlus = assertVitePlusVersion(extracted);
+  const node = assertNodeVersion(manifest.engines?.node);
   const toolchain = hash(recipe, node, vitePlus, manifest.packageManager ?? "").slice(0, 8);
   const lock = hash(read("pnpm-lock.yaml")).slice(0, 8);
   return { node, vitePlus, toolchain, lock, name: `${snapshotPrefix}${toolchain}-${lock}` };
 }
 
-/** First-boot setup of a template box: system packages, Vite+, Node, and the public upstream clone. */
-const baseSetup = (node: string, vitePlus: string) => `set -euo pipefail
+/** Formats validated toolchain pins as line-oriented data for `baseSetupScript`. */
+export function formatBasePins(node: unknown, vitePlus: unknown) {
+  return `${assertNodeVersion(node)}\n${assertVitePlusVersion(vitePlus)}\n`;
+}
+
+/**
+ * First-boot setup of a template box: system packages, Vite+, Node, and the public upstream clone.
+ * Reads NODE_VERSION and VP_VERSION as data from `/tmp/nuko-base-pins`, never by shell interpolation.
+ */
+export const baseSetupScript = `set -euo pipefail
+{ IFS= read -r NODE_VERSION && IFS= read -r VP_VERSION; } < /tmp/nuko-base-pins
+rm -f /tmp/nuko-base-pins
+[[ "$NODE_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }
+[[ "$VP_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || { echo "Unexpected Vite+ version" >&2; exit 1; }
 sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libsecret-1-dev pkg-config >/dev/null
-curl -fsSL https://vite.plus | VP_VERSION=${vitePlus} bash >/tmp/vite-plus-install.log 2>&1
-${vpBin}/vp env install ${node} >/dev/null
-test -x ${nodeBin(node)}/node
+curl -fsSL https://vite.plus | VP_VERSION="$VP_VERSION" bash >/tmp/vite-plus-install.log 2>&1
+${vpBin}/vp env install "$NODE_VERSION" >/dev/null
+test -x "${nodeRuntimes}/$NODE_VERSION/bin/node"
 git clone -q --no-tags ${upstreamUrl} ${boxRepo}
 `;
 
-/** Brings the box checkout to the candidate after the bundle arrives, then installs. */
-const checkoutSetup = (node: string, commit: string, tree: string) => `set -euo pipefail
-export PATH=${nodeBin(node)}:${vpBin}:$PATH
+/** Formats validated checkout metadata as line-oriented data for `checkoutSetupScript`. */
+export function formatCheckoutPins(node: unknown, commit: unknown, tree: unknown) {
+  const validNode = assertNodeVersion(node);
+  if (typeof commit !== "string" || !shaPattern.test(commit))
+    throw new Error(`Unexpected commit ${JSON.stringify(commit)}.`);
+  if (typeof tree !== "string" || !shaPattern.test(tree))
+    throw new Error(`Unexpected tree ${JSON.stringify(tree)}.`);
+  return `${validNode}\n${commit}\n${tree}\n`;
+}
+
+/**
+ * Brings the box checkout to the candidate after the bundle arrives, then installs.
+ * Reads NODE_VERSION, COMMIT and TREE as data from `/tmp/nuko-checkout-pins`, never by shell interpolation.
+ */
+export const checkoutSetupScript = `set -euo pipefail
+{ IFS= read -r NODE_VERSION && IFS= read -r COMMIT && IFS= read -r TREE; } < /tmp/nuko-checkout-pins
+rm -f /tmp/nuko-checkout-pins
+[[ "$NODE_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }
+[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected commit" >&2; exit 1; }
+[[ "$TREE" =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected tree" >&2; exit 1; }
+export PATH="${nodeRuntimes}/$NODE_VERSION/bin":${vpBin}:$PATH
 cd ${boxRepo}
 if [ -f /tmp/nuko-candidate.bundle ]; then
-  git fetch -q /tmp/nuko-candidate.bundle "HEAD:refs/nuko/have/${commit}"
+  git fetch -q /tmp/nuko-candidate.bundle "HEAD:refs/nuko/have/$COMMIT"
   rm -f /tmp/nuko-candidate.bundle
 fi
-git -c advice.detachedHead=false checkout -q --force --detach ${commit}
+git -c advice.detachedHead=false checkout -q --force --detach "$COMMIT"
 git clean -qffdx -e node_modules
-test "$(git rev-parse HEAD^{tree})" = ${tree}
+test "$(git rev-parse HEAD^{tree})" = "$TREE"
 CI=1 vp i --frozen-lockfile >/tmp/nuko-install.log 2>&1 || { tail -40 /tmp/nuko-install.log; exit 1; }
 node apps/web/node_modules/playwright/cli.js install --only-shell chromium >/tmp/nuko-chromium.log 2>&1
 node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium >>/tmp/nuko-chromium.log 2>&1
@@ -621,7 +701,12 @@ async function prepareBox(options: {
   );
   const boot = (Date.now() - started) / 1000;
   if (!snapshot) {
-    const setup = await boxScript(box, baseSetup(key.node, key.vitePlus));
+    const pins = await instaboxRetry(
+      ["exec", box.id, "--stdin", "--", "cat > /tmp/nuko-base-pins"],
+      formatBasePins(key.node, key.vitePlus),
+    );
+    if (pins.code !== 0) throw new Error(`${name} pins: ${lastLine(pins)}`);
+    const setup = await boxScript(box, baseSetupScript);
     if (setup.code !== 0) throw new Error(`${name} setup: ${lastLine(setup)}`);
     log(`${name}: base setup from the template done (${secondsSince(started)})`);
   }
@@ -634,7 +719,12 @@ async function prepareBox(options: {
     const pushed = await instabox(["push", box.id, bundle, "/tmp/nuko-candidate.bundle"]);
     if (pushed.code !== 0) throw new Error(`${name} push bundle: ${lastLine(pushed)}`);
   }
-  const checkout = await boxScript(box, checkoutSetup(key.node, commit, tree));
+  const checkoutPins = await instaboxRetry(
+    ["exec", box.id, "--stdin", "--", "cat > /tmp/nuko-checkout-pins"],
+    formatCheckoutPins(key.node, commit, tree),
+  );
+  if (checkoutPins.code !== 0) throw new Error(`${name} checkout pins: ${lastLine(checkoutPins)}`);
+  const checkout = await boxScript(box, checkoutSetupScript);
   if (checkout.code !== 0)
     throw new Error(
       `${name} checkout and install: ${checkout.stdout.slice(-2000)}${lastLine(checkout)}`,
@@ -725,13 +815,16 @@ async function runShardOnBox(
     input,
   );
   if (write.code !== 0) return failed(`input: ${lastLine(write)}`);
+  const validNode = assertNodeVersion(node);
   const job = await instabox([
     "exec",
     "--background",
     box.id,
+    "--env",
+    `NODE_VERSION=${validNode}`,
     "--json",
     "--",
-    `PATH=${nodeBin(node)}:${vpBin}:$PATH node /data/home/nuko-shard.mjs`,
+    `PATH="${nodeRuntimes}/$NODE_VERSION/bin":${vpBin}:$PATH node /data/home/nuko-shard.mjs`,
   ]);
   if (job.code !== 0) return failed(`start: ${lastLine(job)}`);
   const { jobId } = JSON.parse(job.stdout) as { jobId: string };
@@ -1238,7 +1331,6 @@ export {
   instaboxRetry,
   lastLine,
   mergeReports as mergeShardReports,
-  nodeBin,
   passedEnv,
   readDurations,
   saveDurations,
