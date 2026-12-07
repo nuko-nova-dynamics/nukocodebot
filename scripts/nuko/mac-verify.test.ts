@@ -1,3 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - Tests standalone maintenance tooling that runs with Node built-ins only.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -9,7 +14,18 @@ import {
   macPlatform,
   macSteps,
 } from "./mac-verify.ts";
-import { rootDepsScript, rootNode, type Probe, type Step } from "./mac-worker.ts";
+import {
+  baseUserSetupScript,
+  nodeArch,
+  rootDepsScript,
+  rootNode,
+  rootNodeInstallScript,
+  validateConfig,
+  type Config,
+  type Probe,
+  type Step,
+} from "./mac-worker.ts";
+import { snapshotKey } from "./shard-tests.ts";
 
 const idle: Probe = {
   cores: 18,
@@ -146,5 +162,108 @@ describe("rootDepsScript", () => {
 
   it("refuses a version that is not x.y.z", () => {
     expect(() => rootDepsScript("1.0.0; rm -rf /")).toThrow(/Unexpected Playwright version/);
+  });
+});
+
+describe("validateConfig", () => {
+  const sha = "a".repeat(40);
+  const valid: Config = {
+    commit: sha,
+    base: "b".repeat(40),
+    rollback: "c".repeat(40),
+    upstreamMain: "d".repeat(40),
+    node: "26.13.1",
+    vitePlus: "1.8.0",
+    baseImage: "nuko-catch-up-base:1234abcd-amd64-r5",
+    image: "nuko-catch-up:1234abcd-5678ef90-amd64-r5",
+    imageFrom: "b".repeat(40),
+    platform: "linux/amd64",
+    selected: [],
+    steps: [],
+    tz: "America/New_York",
+  };
+
+  it("accepts a valid config including prerelease Vite+ pins", () => {
+    expect(validateConfig(valid)).toEqual(valid);
+    expect(validateConfig({ ...valid, vitePlus: "1.8.0-beta.1", rollback: null }).vitePlus).toBe(
+      "1.8.0-beta.1",
+    );
+  });
+
+  it("refuses crafted Vite+ and Node pins and unexpected fields", () => {
+    for (const bad of ["$(id)", "1.8.0;id", "1.8.0 `id`", "1.8.0-..", '"1.8.0"', "not-a-version"])
+      expect(() => validateConfig({ ...valid, vitePlus: bad })).toThrow(
+        /Unexpected Vite\+ version/,
+      );
+    for (const bad of ["26.13.1;id", "$(id)", "26.13", "v26.13.1"])
+      expect(() => validateConfig({ ...valid, node: bad })).toThrow(/Unexpected Node version/);
+    expect(() => validateConfig({ ...valid, commit: "HEAD" })).toThrow(/Unexpected commit/);
+    expect(() => validateConfig({ ...valid, platform: "linux/386" })).toThrow(
+      /Unexpected platform/,
+    );
+    expect(() => validateConfig({ ...valid, baseImage: "ubuntu:24.04" })).toThrow(
+      /Unexpected base image/,
+    );
+    expect(() => validateConfig({ ...valid, tz: "UTC;id" })).toThrow(/Unexpected timezone/);
+  });
+});
+
+describe("rootNodeInstallScript and baseUserSetupScript", () => {
+  it("downloads official Node with SHA-256 verification into rootNode without touching nuko", () => {
+    expect(nodeArch("linux/amd64")).toBe("x64");
+    expect(nodeArch("linux/arm64")).toBe("arm64");
+    expect(() => nodeArch("darwin")).toThrow(/Unexpected platform/);
+    expect(rootNodeInstallScript).toContain("https://nodejs.org/dist/v${NODE_VERSION}");
+    expect(rootNodeInstallScript).toContain("SHASUMS256.txt");
+    expect(rootNodeInstallScript).toContain("sha256sum -c expected.sha256");
+    expect(rootNodeInstallScript).toContain("--no-same-owner");
+    expect(rootNodeInstallScript).toContain("chown -R root:root /opt/nuko-root");
+    expect(rootNodeInstallScript).toContain("chmod -R go-w /opt/nuko-root");
+    expect(rootNodeInstallScript).not.toContain("/data/home");
+    expect(rootNodeInstallScript).not.toContain("/tmp");
+  });
+
+  it("passes VP_VERSION and NODE_VERSION as environment data in baseUserSetupScript", () => {
+    expect(baseUserSetupScript).toContain('VP_VERSION="$VP_VERSION" bash');
+    expect(baseUserSetupScript).toContain('vp env install "$NODE_VERSION"');
+  });
+});
+
+describe("snapshotKey pin validation", () => {
+  const makeCheckout = (node: string, vitePlus: string) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-pins-"));
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "package.json"),
+      JSON.stringify({ engines: { node }, packageManager: "pnpm@12.14.0" }),
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "pnpm-workspace.yaml"),
+      `catalog:\n  vite-plus: ${vitePlus}\n`,
+    );
+    NodeFS.writeFileSync(NodePath.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    return dir;
+  };
+
+  it("accepts exact Node and semver Vite+ pins and refuses crafted ones", () => {
+    const good = makeCheckout("26.13.1", "1.8.0-beta.1");
+    try {
+      expect(snapshotKey(good)).toMatchObject({ node: "26.13.1", vitePlus: "1.8.0-beta.1" });
+    } finally {
+      NodeFS.rmSync(good, { recursive: true, force: true });
+    }
+    for (const bad of ["$(id)", "1.8.0;id", "1.8.0; echo pwned", '"1.8.0"', "1.8.0-.."]) {
+      const dir = makeCheckout("26.13.1", bad);
+      try {
+        expect(() => snapshotKey(dir)).toThrow(/Unexpected vite-plus version/);
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const badNode = makeCheckout("26.13.1;id", "1.8.0");
+    try {
+      expect(() => snapshotKey(badNode)).toThrow(/Unexpected Node version/);
+    } finally {
+      NodeFS.rmSync(badNode, { recursive: true, force: true });
+    }
   });
 });

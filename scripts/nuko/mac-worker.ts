@@ -34,8 +34,90 @@ const hostScriptFiles = [
   "upstream-test-failures.json",
   "runtime.sh",
 ];
-/** A Node owned by root, copied before any candidate code runs, for the image's one root step. */
+/** A Node owned by root, downloaded from nodejs.org with SHA-256 verification before nuko exists. */
 export const rootNode = "/opt/nuko-root/node";
+
+const shaPattern = /^[0-9a-f]{40}$/;
+export const nodeVersionPattern = /^\d+\.\d+\.\d+$/;
+export const vitePlusVersionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
+const baseImagePattern = /^nuko-catch-up-base:[a-z0-9._-]+$/;
+const imagePattern = /^nuko-catch-up:[a-z0-9._-]+$/;
+const tzPattern = /^[A-Za-z0-9_/+:-]+$/;
+
+export function nodeArch(platform: string) {
+  if (platform === "linux/amd64") return "x64";
+  if (platform === "linux/arm64") return "arm64";
+  throw new Error(`Unexpected platform ${JSON.stringify(platform)}.`);
+}
+
+/** Validates candidate-derived and runner fields before any git or Docker command runs. */
+export function validateConfig(config: Config): Config {
+  if (!shaPattern.test(config.commit))
+    throw new Error(`Unexpected commit ${JSON.stringify(config.commit)}.`);
+  if (!shaPattern.test(config.base))
+    throw new Error(`Unexpected base commit ${JSON.stringify(config.base)}.`);
+  if (config.rollback !== null && !shaPattern.test(config.rollback))
+    throw new Error(`Unexpected rollback commit ${JSON.stringify(config.rollback)}.`);
+  if (!shaPattern.test(config.upstreamMain))
+    throw new Error(`Unexpected upstream commit ${JSON.stringify(config.upstreamMain)}.`);
+  if (!shaPattern.test(config.imageFrom))
+    throw new Error(`Unexpected image commit ${JSON.stringify(config.imageFrom)}.`);
+  if (!nodeVersionPattern.test(config.node))
+    throw new Error(`Unexpected Node version ${JSON.stringify(config.node)}.`);
+  if (!vitePlusVersionPattern.test(config.vitePlus))
+    throw new Error(`Unexpected Vite+ version ${JSON.stringify(config.vitePlus)}.`);
+  nodeArch(config.platform);
+  if (!baseImagePattern.test(config.baseImage))
+    throw new Error(`Unexpected base image ${JSON.stringify(config.baseImage)}.`);
+  if (!imagePattern.test(config.image))
+    throw new Error(`Unexpected image ${JSON.stringify(config.image)}.`);
+  if (config.tz !== undefined && !tzPattern.test(config.tz))
+    throw new Error(`Unexpected timezone ${JSON.stringify(config.tz)}.`);
+  return config;
+}
+
+/**
+ * Installs official Node into `rootNode` directly from nodejs.org, verified against Node's
+ * published SHA-256 checksums, before the unprivileged user exists or runs anything.
+ * Reads NODE_VERSION and NODE_ARCH from the environment, never by shell interpolation.
+ */
+export const rootNodeInstallScript = `set -euo pipefail
+[[ "$NODE_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }
+case "$NODE_ARCH" in
+  x64|arm64) ;;
+  *) echo "Unexpected Node architecture" >&2; exit 1 ;;
+esac
+base="https://nodejs.org/dist/v\${NODE_VERSION}"
+tarball="node-v\${NODE_VERSION}-linux-\${NODE_ARCH}.tar.xz"
+rm -rf /root/nuko-node-tmp ${rootNode}
+mkdir -p -m 700 /root/nuko-node-tmp
+cd /root/nuko-node-tmp
+curl -fsSL --proto '=https' --tlsv1.2 "\${base}/SHASUMS256.txt" -o SHASUMS256.txt
+curl -fsSL --proto '=https' --tlsv1.2 "\${base}/\${tarball}" -o "\${tarball}"
+awk -v f="\${tarball}" '{ sub(/\\r$/, "") } $2 == f { print $1 "  " $2; n++ } END { exit (n == 1 ? 0 : 1) }' SHASUMS256.txt > expected.sha256
+sha256sum -c expected.sha256 >/dev/null
+mkdir -p ${rootNode}
+tar -xJf "\${tarball}" -C ${rootNode} --strip-components=1 --no-same-owner
+chown -R root:root /opt/nuko-root
+chmod -R go-w /opt/nuko-root
+rm -rf /root/nuko-node-tmp
+test "$(/usr/bin/env -i PATH=${rootNode}/bin:/usr/bin:/bin HOME=/root ${rootNode}/bin/node --version)" = "v\${NODE_VERSION}"
+`;
+
+/**
+ * Unprivileged base-image setup: Vite+, Node for the box user, and the public upstream clone.
+ * Reads VP_VERSION and NODE_VERSION from the environment, never by shell interpolation.
+ */
+export const baseUserSetupScript = `set -euo pipefail
+[[ "$VP_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || { echo "Unexpected Vite+ version" >&2; exit 1; }
+[[ "$NODE_VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }
+cd /data/home
+curl -fsSL https://vite.plus | VP_VERSION="$VP_VERSION" bash >/tmp/vite-plus-install.log 2>&1
+${vpBin}/vp env install "$NODE_VERSION" >/dev/null
+git config --global user.name nuko
+git config --global user.email nuko@localhost
+git clone -q --no-tags ${upstreamUrl} ${boxRepo}
+`;
 
 /**
  * The root step that installs Chromium's system libraries. Root runs nothing from the box user's
@@ -253,9 +335,11 @@ function writeStatus(dir: string, status: Status) {
 }
 
 function start(run: string) {
+  const raw = NodeFS.readFileSync(0, "utf8");
+  validateConfig(JSON.parse(raw) as Config);
   const dir = runDir(run);
   NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  NodeFS.writeFileSync(NodePath.join(dir, "config.json"), NodeFS.readFileSync(0));
+  NodeFS.writeFileSync(NodePath.join(dir, "config.json"), raw);
   const write = takeLock(run);
   const out = NodeFS.openSync(NodePath.join(dir, "worker.log"), "a");
   const child = NodeChildProcess.spawn(process.execPath, [import.meta.filename, "run", run], {
@@ -334,9 +418,9 @@ function dockerEnv(dir: string) {
 /** Checks the candidate in a fresh container, each step timed. */
 async function runChecks(run: string) {
   const dir = runDir(run);
-  const config = JSON.parse(
-    NodeFS.readFileSync(NodePath.join(dir, "config.json"), "utf8"),
-  ) as Config;
+  const config = validateConfig(
+    JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "config.json"), "utf8")) as Config,
+  );
   const startedAt = Date.now();
   const state: Status = {
     run,
@@ -368,7 +452,12 @@ async function runChecks(run: string) {
   const exec = (
     name: string,
     script: string,
-    options: { root?: boolean; timeoutMs?: number; input?: string | Buffer } = {},
+    options: {
+      root?: boolean;
+      timeoutMs?: number;
+      input?: string | Buffer;
+      env?: Record<string, string>;
+    } = {},
   ) =>
     docker(
       [
@@ -378,6 +467,7 @@ async function runChecks(run: string) {
         options.root ? "0" : "nuko",
         "-e",
         `TZ=${config.tz ?? "UTC"}`,
+        ...Object.entries(options.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
         name,
         "bash",
         "-c",
@@ -521,9 +611,11 @@ for net in fc00::/7 fe80::/10; do ip6tables -A OUTPUT -d "$net" -j REJECT; done`
       } else if (!made.stderr.includes("empty bundle"))
         throw new Error(`git bundle: ${made.stderr.trim()}`);
       const tree = sh("git", ["-C", repo, "rev-parse", `${commit}^{tree}`]).stdout.trim();
+      if (!shaPattern.test(tree)) throw new Error(`Unexpected tree ${JSON.stringify(tree)}.`);
       exec(
         name,
-        `set -e; cd ${boxRepo}; git -c advice.detachedHead=false checkout -q --force --detach ${commit}; git clean -qffdx -e node_modules; test "$(git rev-parse HEAD^{tree})" = ${tree}`,
+        `set -e; cd ${boxRepo}; git -c advice.detachedHead=false checkout -q --force --detach "$NUKO_COMMIT"; git clean -qffdx -e node_modules; test "$(git rev-parse HEAD^{tree})" = "$NUKO_TREE"`,
+        { env: { NUKO_COMMIT: commit, NUKO_TREE: tree } },
       );
     };
 
@@ -553,32 +645,24 @@ for net in fc00::/7 fe80::/10; do ip6tables -A OUTPUT -d "$net" -j REJECT; done`
             `set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends git curl ca-certificates libsecret-1-dev pkg-config build-essential python3 xz-utils unzip zstd tzdata procps iptables >/dev/null
+apt-get install -y -qq --no-install-recommends git curl ca-certificates libsecret-1-dev pkg-config build-essential python3 xz-utils unzip zstd tzdata procps iptables >/dev/null`,
+            { root: true },
+          );
+          // Root installs its own verified Node from nodejs.org before nuko exists or runs anything.
+          exec(builder, rootNodeInstallScript, {
+            root: true,
+            env: { NODE_VERSION: config.node, NODE_ARCH: nodeArch(config.platform) },
+          });
+          exec(
+            builder,
+            `set -euo pipefail
 useradd -m -d /data/home -s /bin/bash nuko
 mkdir -p /data/tmp && chown nuko:nuko /data/tmp`,
             { root: true },
           );
-          exec(
-            builder,
-            `set -euo pipefail
-cd /data/home
-curl -fsSL https://vite.plus | VP_VERSION=${config.vitePlus} bash >/tmp/vite-plus-install.log 2>&1
-${vpBin}/vp env install ${config.node} >/dev/null
-git config --global user.name nuko
-git config --global user.email nuko@localhost
-git clone -q --no-tags ${upstreamUrl} ${boxRepo}`,
-          );
-          // Nothing from a candidate has run in this container yet, so this copy can be trusted.
-          exec(
-            builder,
-            `set -euo pipefail
-mkdir -p /opt/nuko-root
-cp -a /data/home/.local/share/vite-plus/js_runtime/node/${config.node} ${rootNode}
-chown -R root:root /opt/nuko-root
-chmod -R go-w /opt/nuko-root
-${rootNode}/bin/node --version >/dev/null`,
-            { root: true },
-          );
+          exec(builder, baseUserSetupScript, {
+            env: { VP_VERSION: config.vitePlus, NODE_VERSION: config.node },
+          });
           docker([
             "commit",
             "-c",
@@ -598,21 +682,22 @@ ${rootNode}/bin/node --version >/dev/null`,
       fresh(builder, config.baseImage);
       try {
         bringCommits(builder, config.imageFrom);
-        const nodeBin = `/data/home/.local/share/vite-plus/js_runtime/node/${config.node}/bin`;
         exec(
           builder,
           `set -euo pipefail
-export PATH=${nodeBin}:${vpBin}:$PATH
+export PATH="/data/home/.local/share/vite-plus/js_runtime/node/$NODE_VERSION/bin":${vpBin}:$PATH
 cd ${boxRepo}
 CI=1 vp i --frozen-lockfile >/tmp/nuko-install.log 2>&1 || { tail -40 /tmp/nuko-install.log; exit 1; }
 node apps/web/node_modules/playwright/cli.js install --only-shell chromium >/tmp/nuko-chromium.log 2>&1
 node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium >>/tmp/nuko-chromium.log 2>&1`,
+          { env: { NODE_VERSION: config.node } },
         );
         // Chromium's system libraries need root, once per image. The box user reads the installed
         // Playwright version; root then runs only root-owned and registry code (rootDepsScript).
         const playwright = exec(
           builder,
-          `${nodeBin}/node -p 'require("${boxRepo}/apps/web/node_modules/playwright/package.json").version'`,
+          `"/data/home/.local/share/vite-plus/js_runtime/node/$NODE_VERSION/bin/node" -p 'require("${boxRepo}/apps/web/node_modules/playwright/package.json").version'`,
+          { env: { NODE_VERSION: config.node } },
         ).trim();
         exec(builder, rootDepsScript(playwright), { root: true });
         docker(["commit", builder, config.image]);

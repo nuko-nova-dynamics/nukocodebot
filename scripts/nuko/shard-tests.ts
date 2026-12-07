@@ -136,16 +136,23 @@ const hash = (...parts: string[]) => {
   return digest.digest("hex");
 };
 
+export const nodeVersionPattern = /^\d+\.\d+\.\d+$/;
+export const vitePlusVersionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
+
 /** Pins that need a new snapshot when they change, and the lockfile, hashed separately. */
 function snapshotKey(root: string) {
   const read = (file: string) => NodeFS.readFileSync(NodePath.join(root, file), "utf8");
   const manifest = JSON.parse(read("package.json")) as {
-    engines: { node: string };
+    engines?: { node?: string };
     packageManager?: string;
   };
-  const vitePlus = /^ {2}vite-plus: (\S+)$/m.exec(read("pnpm-workspace.yaml"))?.[1];
+  const vitePlus = /^ {2}vite-plus:[ \t]+(.+)$/m.exec(read("pnpm-workspace.yaml"))?.[1]?.trim();
   if (!vitePlus) throw new Error("pnpm-workspace.yaml names no vite-plus version.");
-  const node = manifest.engines.node;
+  if (!vitePlusVersionPattern.test(vitePlus))
+    throw new Error(`Unexpected vite-plus version ${JSON.stringify(vitePlus)}.`);
+  const node = manifest.engines?.node;
+  if (typeof node !== "string" || !nodeVersionPattern.test(node))
+    throw new Error(`Unexpected Node version ${JSON.stringify(node)}.`);
   const toolchain = hash(recipe, node, vitePlus, manifest.packageManager ?? "").slice(0, 8);
   const lock = hash(read("pnpm-lock.yaml")).slice(0, 8);
   return { node, vitePlus, toolchain, lock, name: `${snapshotPrefix}${toolchain}-${lock}` };

@@ -9,7 +9,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { databasePath, maskSecrets } from "./maintenance.ts";
-import type { CheckStep, Config, Probe, Status, Step } from "./mac-worker.ts";
+import {
+  validateConfig,
+  type CheckStep,
+  type Config,
+  type Probe,
+  type Status,
+  type Step,
+} from "./mac-worker.ts";
 import {
   baselineScript,
   buildScript,
@@ -25,7 +32,7 @@ import { makeBundle, snapshotKey } from "./shard-tests.ts";
 const sent = ["mac-worker.ts", ...hostScriptFiles];
 const runnerHome = ".nuko/catch-up-runner";
 /** Bump when the container image's setup in mac-worker.ts changes. */
-const imageRecipe = "r4";
+const imageRecipe = "r5";
 /**
  * The container's platform. x86-64 by default, as the instabox boxes and the Linux hosts run;
  * Docker Desktop runs it under Rosetta. NUKO_MAC_PLATFORM=linux/arm64 runs natively and several
@@ -390,7 +397,9 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
           engines?: { node?: string };
           packageManager?: string;
         };
-        const vitePlus = /^ {2}vite-plus: (\S+)$/m.exec(show("pnpm-workspace.yaml"))?.[1];
+        const vitePlus = /^ {2}vite-plus:[ \t]+(.+)$/m
+          .exec(show("pnpm-workspace.yaml"))?.[1]
+          ?.trim();
         return JSON.stringify([manifest.engines?.node, manifest.packageManager, vitePlus, lock]);
       } catch {
         return undefined;
@@ -398,7 +407,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
     };
     const basePins = pinsAt(base);
     const imageFrom = basePins !== undefined && basePins === pinsAt(commit) ? base : commit;
-    const config: Config = {
+    const config: Config = validateConfig({
       commit,
       base,
       rollback,
@@ -420,7 +429,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
         timeoutSeconds: Number(env.CHECK_CHANGED_TIMEOUT ?? 7200),
       }),
       tz: env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-    };
+    });
     // From here the worker may run even when the reply is lost, so every exit stops it.
     startedWorker = true;
     const startedRun = await ssh(host, worker("start", runId), JSON.stringify(config));
