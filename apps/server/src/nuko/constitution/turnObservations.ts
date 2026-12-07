@@ -2,10 +2,16 @@ import type { RunId, ThreadId } from "@t3tools/contracts";
 
 import { maskSecretsIn } from "../memory/secrets.ts";
 
+export interface PullRequestCheckObservation {
+  readonly number: number | null;
+  readonly state: "passing" | "pending" | "failing" | "unknown";
+}
+
 export interface TurnObservation {
   readonly toolName: string;
   readonly summary: string;
   readonly observedAtMs: number;
+  readonly pullRequests?: ReadonlyArray<PullRequestCheckObservation> | undefined;
 }
 
 const MAX_OBSERVATION_RUNS = 200;
@@ -25,6 +31,7 @@ const NUKO_OBSERVATION_TOOL_NAMES: ReadonlySet<string> = new Set([
   "t3_bot_merge_recheck",
   "t3_bot_file_read",
   "t3_environment_read",
+  "pull_request_read",
   "pull_request_get",
   "pull_request_list",
   "pull_request_checks",
@@ -43,25 +50,127 @@ export const observationShowsExplicitFallback = (summary: string): boolean =>
 
 export const observationContradictsLiveClaim = (summary: string): boolean => {
   if (observationShowsExplicitFallback(summary)) return true;
-  const withoutZeroFailures = summary.replace(
-    /\b(?:0|no)\s+(?:[a-z]+\s+)?(?:failed|failures?|errors?|errored)\b/giu,
-    "",
-  );
+  const withoutZeroFailures = summary
+    .replace(/\b(?:0|no)\s+(?:[a-z]+\s+)?(?:failed|failures?|errors?|errored)\b/giu, "")
+    .replace(/"(?:failed|failures?|errors?)"\s*:\s*(?:\[\s*\]|0|false|null)/giu, "");
   return FAILURE_RE.test(withoutZeroFailures);
 };
 
 // Bounded turn-local observation store keyed by `${threadId}:${runId}` (masked against secrets).
 const turnObservations = new Map<string, Array<TurnObservation>>();
 
+const asRecord = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : undefined;
+
+const unwrapPayload = (output: unknown): Readonly<Record<string, unknown>> | undefined => {
+  const outer = asRecord(output);
+  if (outer === undefined) return undefined;
+  return asRecord(outer.structuredContent) ?? outer;
+};
+
+const prNumberFrom = (numberVal: unknown, urlVal: unknown): number | null => {
+  if (typeof numberVal === "number" && Number.isInteger(numberVal) && numberVal > 0) {
+    return numberVal;
+  }
+  if (typeof urlVal === "string") {
+    const match = /\/pull\/(\d+)\b/u.exec(urlVal);
+    if (match?.[1] !== undefined) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isInteger(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return null;
+};
+
+const stateFromChecksObject = (
+  checks: Readonly<Record<string, unknown>>,
+): PullRequestCheckObservation["state"] => {
+  if (Array.isArray(checks.failed) && checks.failed.length > 0) return "failing";
+  if (typeof checks.failed === "number" && checks.failed > 0) return "failing";
+  if ((typeof checks.pending === "number" && checks.pending > 0) || checks.incomplete === true) {
+    return "pending";
+  }
+  if (typeof checks.passed === "number" && checks.passed > 0) return "passing";
+  return "unknown";
+};
+
+const stateFromChecksString = (value: unknown): PullRequestCheckObservation["state"] => {
+  if (typeof value !== "string") return "unknown";
+  const lower = value.toLowerCase();
+  if (lower === "passing" || lower === "passed" || lower === "success" || lower === "green") {
+    return "passing";
+  }
+  if (lower === "failing" || lower === "failed" || lower === "failure" || lower === "error") {
+    return "failing";
+  }
+  if (lower === "pending" || lower === "in_progress" || lower === "running" || lower === "queued") {
+    return "pending";
+  }
+  return "unknown";
+};
+
+const extractPullRequestObservations = (
+  toolName: string,
+  output: unknown,
+): ReadonlyArray<PullRequestCheckObservation> | undefined => {
+  const payload = unwrapPayload(output);
+  if (payload === undefined) return undefined;
+
+  if (toolName === "pull_request_read" || toolName === "pull_request_get") {
+    const checks = asRecord(payload.checks);
+    const state =
+      checks !== undefined
+        ? stateFromChecksObject(checks)
+        : stateFromChecksString(payload.checksState);
+    return [{ number: prNumberFrom(payload.number, payload.url), state }];
+  }
+
+  if (toolName === "pull_request_list" || toolName === "t3_bot_open_prs") {
+    if (!Array.isArray(payload.pullRequests)) return undefined;
+    const entries: Array<PullRequestCheckObservation> = [];
+    for (const rawEntry of payload.pullRequests) {
+      const entry = asRecord(rawEntry);
+      if (entry === undefined) continue;
+      const checks = asRecord(entry.checks);
+      let state: PullRequestCheckObservation["state"] =
+        checks !== undefined
+          ? stateFromChecksObject(checks)
+          : stateFromChecksString(entry.checksState);
+      if (state === "unknown" && toolName === "t3_bot_open_prs") {
+        if (entry.state === "ready") state = "passing";
+        else if (entry.state === "working") state = "pending";
+        else if (entry.state === "blocked") state = "failing";
+      }
+      entries.push({ number: prNumberFrom(entry.number, entry.url), state });
+    }
+    return entries;
+  }
+
+  if (toolName === "t3_bot_merge_check") {
+    const pr = asRecord(payload.pullRequest);
+    const number = prNumberFrom(pr?.number, pr?.url);
+    if (payload.autoMerge === true) return [{ number, state: "passing" }];
+    const reasons = Array.isArray(payload.reasons)
+      ? payload.reasons.filter((r): r is string => typeof r === "string").join(" ")
+      : "";
+    if (/\b(?:fail|failed|failing|error|red)\b/iu.test(reasons)) {
+      return [{ number, state: "failing" }];
+    }
+    if (/\b(?:pending|running|in.progress|waiting)\b/iu.test(reasons)) {
+      return [{ number, state: "pending" }];
+    }
+    return [{ number, state: "unknown" }];
+  }
+
+  return undefined;
+};
+
 const structuredStatusPrefix = (output: unknown): string => {
-  if (typeof output !== "object" || output === null || Array.isArray(output)) return "";
-  const outer = output as Readonly<Record<string, unknown>>;
-  const inner =
-    typeof outer.structuredContent === "object" &&
-    outer.structuredContent !== null &&
-    !Array.isArray(outer.structuredContent)
-      ? (outer.structuredContent as Readonly<Record<string, unknown>>)
-      : undefined;
+  const outer = asRecord(output);
+  if (outer === undefined) return "";
+  const inner = asRecord(outer.structuredContent);
   const flags: Array<string> = [];
   if (outer.timedOut === true || inner?.timedOut === true) flags.push("timedOut=true");
   const exitCode = typeof inner?.exitCode === "number" ? inner.exitCode : outer.exitCode;
@@ -104,6 +213,7 @@ export const recordTurnObservation = (
   if (!NUKO_OBSERVATION_TOOL_NAMES.has(toolName)) return;
   const summary = summarizeToolOutput(output);
   if (summary === "") return;
+  const pullRequests = extractPullRequestObservations(toolName, output);
   const key = `${threadId}:${runId}`;
   let list = turnObservations.get(key);
   if (list === undefined) {
@@ -115,7 +225,11 @@ export const recordTurnObservation = (
     turnObservations.set(key, list);
   }
   if (list.length >= MAX_OBSERVATIONS_PER_RUN) list.shift();
-  list.push({ toolName, summary, observedAtMs });
+  list.push(
+    pullRequests === undefined
+      ? { toolName, summary, observedAtMs }
+      : { toolName, summary, observedAtMs, pullRequests },
+  );
 };
 
 export const getTurnObservations = (

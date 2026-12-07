@@ -86,13 +86,14 @@ const summarizeItem = (item: OrchestrationV2TurnItem): string => {
 
 type CommandTurnItem = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
 
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*[A-Za-z]/gu;
 const PASSING_TEST_LINE_RE =
   /^\s*(?:PASS\b|✓|✔|√|ok\s+\d|passed\b|Test Files\s+\d+\s+passed|Tests\s+\d+\s+passed)/u;
 
-const nonPassingCommandOutput = (output: string): string =>
-  output
-    .slice(0, 32_768)
+const nonPassingCommandOutput = (output: string, maxChars?: number): string =>
+  (maxChars === undefined ? output : output.slice(0, maxChars))
     .split(/\r?\n/u)
+    .map((line) => line.replace(ANSI_ESCAPE_RE, ""))
     .filter((line) => !PASSING_TEST_LINE_RE.test(line))
     .join("\n");
 
@@ -100,7 +101,7 @@ const commandFailed = (item: CommandTurnItem): boolean => {
   if (item.status === "failed") return true;
   if (item.exitCode !== undefined) return item.exitCode !== 0;
   if (item.output !== undefined && item.output !== "") {
-    const filtered = nonPassingCommandOutput(item.output);
+    const filtered = nonPassingCommandOutput(item.output, 32_768);
     return filtered !== "" && commandIndicatesFailure({ output: filtered });
   }
   return item.outputIndicatesFailure === true;

@@ -152,10 +152,55 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     ).toBe(false);
     expect(
       evaluateSendToUserPreAction({
-        message: "CI is green.",
-        observations: [
-          { toolName: "pull_request_checks", summary: "All 4 checks passed", observedAtMs: 2 },
+        message: "All 16 instabox workers are running.",
+        observations: [],
+      }).ok,
+    ).toBe(false);
+
+    // pull_request_read is recorded and evaluates structured checks; pull_request_list checks the claimed PR.
+    const ciBot = ThreadId.make("bot-ci-obs");
+    const ciRun = RunId.make("run-ci-obs");
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "pull_request_list",
+      {
+        pullRequests: [
+          { number: 472, checksState: "passing" },
+          { number: 473, checksState: "pending" },
         ],
+      },
+      1_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for PR #473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for PR #472.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(true);
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "pull_request_read",
+      {
+        structuredContent: {
+          number: 473,
+          checks: { passed: 4, pending: 0, failed: [], incomplete: false },
+        },
+        content: [],
+      },
+      2_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for PR #473.",
+        observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(true);
 
@@ -288,13 +333,26 @@ describe("Nuko pre-action checks & verifyEffect", () => {
           {
             ...cmdItem("c-exec-pass-boxes", "instabox exec test -- vp test run"),
             output:
-              "16 boxes passed, 0 boxes failed\nPASS returns file not found for missing inputs",
+              "16 boxes passed, 0 boxes failed\n\u001b[32m✓\u001b[39m returns file not found for missing inputs",
           } as never,
         ],
         elapsedMs: 20_000,
         settled: false,
       });
       expect(passingBoxesZeroFailed.outcome).toBe("verified");
+
+      const lateFallbackAfter32k = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          {
+            ...cmdItem("c-exec-late-fallback", "instabox exec test -- vp test run"),
+            output: `${"ok\n".repeat(12_000)}Fell back to local execution.`,
+          } as never,
+        ],
+        elapsedMs: 20_000,
+        settled: true,
+      });
+      expect(lateFallbackAfter32k.outcome).toBe("mismatch");
 
       // Failed instabox create stays pending rather than certifying, and instabox run verifies cleanly.
       const failedCreate = evaluateWorkerEffectItems({
