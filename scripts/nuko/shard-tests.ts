@@ -136,16 +136,81 @@ const hash = (...parts: string[]) => {
   return digest.digest("hex");
 };
 
+export const nodeVersionPattern = /^\d+\.\d+\.\d+$/;
+export const vitePlusVersionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
+
+const yamlEscapes: Record<string, string> = {
+  "0": "\0",
+  a: "\u0007",
+  b: "\b",
+  t: "\t",
+  "\t": "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\u001b",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\u0085",
+  _: "\u00a0",
+  L: "\u2028",
+  P: "\u2029",
+};
+
+function decodeYamlDoubleQuoted(body: string): string | undefined {
+  let out = "";
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const next = body[++i];
+    if (next === undefined) return undefined;
+    if (next in yamlEscapes) {
+      out += yamlEscapes[next]!;
+      continue;
+    }
+    const width = next === "x" ? 2 : next === "u" ? 4 : next === "U" ? 8 : 0;
+    if (width === 0) return undefined;
+    const hex = body.slice(i + 1, i + 1 + width);
+    if (!/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== width) return undefined;
+    const code = Number.parseInt(hex, 16);
+    if (code > 0x10ffff) return undefined;
+    out += String.fromCodePoint(code);
+    i += width;
+  }
+  return out;
+}
+
+/** Reads the catalog's vite-plus YAML scalar, unwrapping single/double quotes and inline comments. */
+export function extractVitePlusPin(workspaceYaml: string): string | undefined {
+  const raw = /^ {2}vite-plus:[ \t]+(.+)$/m.exec(workspaceYaml)?.[1]?.trim();
+  if (!raw) return undefined;
+  const doubleQuoted = /^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$/.exec(raw);
+  if (doubleQuoted) return decodeYamlDoubleQuoted(doubleQuoted[1]!) ?? raw;
+  const singleQuoted = /^'((?:[^']|'')*)'(?:[ \t]+#.*)?$/.exec(raw);
+  if (singleQuoted) return singleQuoted[1]!.replaceAll("''", "'");
+  return raw.replace(/[ \t]+#.*$/, "").trim();
+}
+
 /** Pins that need a new snapshot when they change, and the lockfile, hashed separately. */
 function snapshotKey(root: string) {
   const read = (file: string) => NodeFS.readFileSync(NodePath.join(root, file), "utf8");
   const manifest = JSON.parse(read("package.json")) as {
-    engines: { node: string };
+    engines?: { node?: unknown };
     packageManager?: string;
   };
-  const vitePlus = /^ {2}vite-plus: (\S+)$/m.exec(read("pnpm-workspace.yaml"))?.[1];
+  const vitePlus = extractVitePlusPin(read("pnpm-workspace.yaml"));
   if (!vitePlus) throw new Error("pnpm-workspace.yaml names no vite-plus version.");
-  const node = manifest.engines.node;
+  if (!vitePlusVersionPattern.test(vitePlus))
+    throw new Error(`Unexpected vite-plus version ${JSON.stringify(vitePlus)}.`);
+  const node = manifest.engines?.node;
+  if (typeof node !== "string" || !nodeVersionPattern.test(node))
+    throw new Error(`Unexpected Node version ${JSON.stringify(node)}.`);
   const toolchain = hash(recipe, node, vitePlus, manifest.packageManager ?? "").slice(0, 8);
   const lock = hash(read("pnpm-lock.yaml")).slice(0, 8);
   return { node, vitePlus, toolchain, lock, name: `${snapshotPrefix}${toolchain}-${lock}` };
@@ -514,7 +579,7 @@ async function boxCommits(box: Box, root: string) {
 }
 
 /** A bundle of HEAD without the commits a box has, or undefined when the box has HEAD. */
-function makeBundle(root: string, scratch: string, known: readonly string[]) {
+export function makeBundle(root: string, scratch: string, known: readonly string[]) {
   if (known.includes(git(root, "rev-parse", "HEAD"))) return undefined;
   const excluded = known;
   const bundle = NodePath.join(scratch, `${hash(...excluded).slice(0, 12)}.bundle`);

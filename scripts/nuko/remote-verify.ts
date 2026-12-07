@@ -167,26 +167,41 @@ export function failures(results: readonly ShardResult[], root: string) {
 }
 
 /** Where this host's maintenance scripts go on a box; the checks run this host's copy. */
-const hostScripts = "/data/tmp/nuko-host/scripts/nuko";
+export const hostScripts = "/data/tmp/nuko-host/scripts/nuko";
+/** The maintenance files a remote check runs from this host, not from the candidate. */
+export const hostScriptFiles = [
+  "maintenance.ts",
+  "test-baseline.ts",
+  "upstream-test-failures.json",
+  "runtime.sh",
+] as const;
 const nodeRuntimes = "/data/home/.local/share/vite-plus/js_runtime/node";
 
 /**
  * Each script's shell. `pins` are commits whose own Node pin must resolve too (an older base or
  * upstream checkout), as runtime.sh finds it under FNM_DIR.
  */
-const header = (node: string, umask: number, pins: readonly string[] = []) => `set -uo pipefail
-export PATH=${nodeBin(node)}:${vpBin}:$PATH NUKO_NODE=${nodeBin(node)}/node FNM_DIR=/data/tmp/fnm
+export const header = (node: string | null, umask: number, pins: readonly string[] = []) => {
+  const binDir = node === null ? `${nodeRuntimes}/$NODE_VERSION/bin` : nodeBin(node);
+  const checkNodeEnv =
+    node === null
+      ? `[[ "\${NODE_VERSION:-}" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }\n`
+      : "";
+  return `set -uo pipefail
+${checkNodeEnv}export PATH="${binDir}":${vpBin}:$PATH NUKO_NODE="${binDir}/node" FNM_DIR=/data/tmp/fnm
 umask ${umask.toString(8).padStart(3, "0")}
 cd ${boxRepo}
 need_node() {
   local v
   v=$(git show "$1:package.json" | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>process.stdout.write(JSON.parse(s).engines.node))') || return 1
-  [ -x ${nodeRuntimes}/$v/bin/node ] || vp env install "$v" >/dev/null || return 1
+  [[ "$v" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || return 1
+  [ -x "${nodeRuntimes}/$v/bin/node" ] || vp env install "$v" >/dev/null || return 1
   mkdir -p "$FNM_DIR/node-versions/v$v"
-  ln -sfn ${nodeRuntimes}/$v "$FNM_DIR/node-versions/v$v/installation"
+  ln -sfn "${nodeRuntimes}/$v" "$FNM_DIR/node-versions/v$v/installation"
 }
 for pin in ${pins.join(" ")}; do need_node "$pin" || { echo "no Node for $pin"; exit 1; }; done
 `;
+};
 
 /** check:changed hands its main test step to this host through files, and the rest runs here. */
 const checksScript = (
@@ -224,12 +239,17 @@ vp test run scripts/lib/nuko/rebrand.test.ts || status=1
 exit $status
 `;
 
-const baselineScript = (node: string, umask: number, upstreamMain: string) =>
+export const baselineScript = (
+  node: string | null,
+  umask: number,
+  upstreamMain: string,
+  scripts: string = hostScripts,
+) =>
   `${header(node, umask, [upstreamMain])}
 mkdir -p /data/tmp/nuko-baseline
 node --input-type=module -e '
 import * as fs from "node:fs";
-import { verifyBaseline } from "${hostScripts}/test-baseline.ts";
+import { verifyBaseline } from "${scripts}/test-baseline.ts";
 const selected = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-selected.json", "utf8")));
 const allowance = verifyBaseline("${boxRepo}", "/data/tmp/nuko-baseline", "${boxRepo}", "${upstreamMain}", selected, (text) => console.log("note: " + text));
 fs.writeFileSync("/tmp/nuko-allowance.json", JSON.stringify(allowance));
@@ -237,11 +257,17 @@ console.log("allowance: " + JSON.stringify(allowance));
 '
 `;
 
-const buildScript = (node: string, umask: number, base: string, rollback: string | null) =>
+export const buildScript = (
+  node: string | null,
+  umask: number,
+  base: string,
+  rollback: string | null,
+  scripts: string = hostScripts,
+) =>
   `${header(node, umask, [...new Set([base, ...(rollback === null ? [] : [rollback])])])}
 mkdir -p /data/tmp/nuko-build
 node --input-type=module -e '
-import { verifyUpgrade } from "${hostScripts}/maintenance.ts";
+import { verifyUpgrade } from "${scripts}/maintenance.ts";
 await verifyUpgrade({ repo: "${boxRepo}", cwd: "${boxRepo}", scratch: "/data/tmp/nuko-build", base: "${base}", rollback: ${JSON.stringify(rollback)} });
 console.log("upgraded a database the base build made, and the build before this one reopened it");
 '
@@ -249,12 +275,7 @@ console.log("upgraded a database the base build made, and the build before this 
 
 /** Copies this host's maintenance scripts to a box, so a candidate cannot change its own checks. */
 async function sendHostScripts(box: Box) {
-  for (const name of [
-    "maintenance.ts",
-    "test-baseline.ts",
-    "upstream-test-failures.json",
-    "runtime.sh",
-  ]) {
+  for (const name of hostScriptFiles) {
     const text = NodeFS.readFileSync(NodePath.join(import.meta.dirname, name), "utf8");
     const sent = await instaboxRetry(
       ["exec", box.id, "--stdin", "--", `mkdir -p ${hostScripts} && cat > ${hostScripts}/${name}`],
@@ -265,8 +286,72 @@ async function sendHostScripts(box: Box) {
   }
 }
 
+/**
+ * Migrates a copy of this host's database with the candidate, and has the builds a failed update
+ * would roll back to reopen it. That needs their dependencies, not a build. The database never
+ * leaves this host, whichever machine runs the other checks.
+ */
+export async function probeHostDatabase(options: {
+  repo: string;
+  cwd: string;
+  hostScratch: string;
+  rollback: string | null;
+  home: string;
+  env: NodeJS.ProcessEnv;
+  /** Where the failure log goes, kept with the run's logs. */
+  scratch: string;
+  runId: string;
+}) {
+  const { repo, cwd, hostScratch, rollback, home, env, scratch, runId } = options;
+  // A child process, so the installs and migration do not stall the remote orchestration.
+  const probe = `
+    import { verifyLiveUpgrade } from ${JSON.stringify(NodePath.join(import.meta.dirname, "maintenance.ts"))};
+    await verifyLiveUpgrade(JSON.parse(process.argv[1]));
+  `;
+  // Installing in a checkout on another disk (the temporary folder) would download every
+  // package again.
+  const input = JSON.stringify({ repo, cwd, scratch: hostScratch, rollback, root: home });
+  const output = await new Promise<{ code: number; text: string }>((resolve) => {
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      ["--input-type=module", "-e", probe, input],
+      // Its own process group, so the deadline also ends the install or server it started.
+      { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true },
+    );
+    let text = "";
+    child.stdout.on("data", (chunk) => (text += chunk));
+    child.stderr.on("data", (chunk) => (text += chunk));
+    // A live database that keeps changing can restart the backup without end.
+    const timer = setTimeout(() => {
+      text += "\nstopped after 30 minutes";
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }, 30 * 60_000);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolve({ code: 127, text: String(error) });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, text });
+    });
+  });
+  if (output.code !== 0) {
+    // Its output can quote database contents, so it stays in this host's run logs.
+    NodeFS.writeFileSync(NodePath.join(scratch, "host-database.log"), output.text, {
+      mode: 0o600,
+    });
+    throw new Error(
+      `The candidate could not upgrade a copy of this host's database, or an earlier build could not reopen it (exit ${output.code}). The output is in ~/.nuko/test-shards/runs/${runId}/host-database.log.`,
+    );
+  }
+}
+
 /** Keeps each box's log, secrets masked, under ~/.nuko/test-shards/runs for the last 5 runs. */
-function keepLogs(scratch: string, runId: string, env: NodeJS.ProcessEnv) {
+export function keepLogs(scratch: string, runId: string, env: NodeJS.ProcessEnv) {
   try {
     const runs = NodePath.join(
       env.NUKO_TEST_SHARDS_STATE ?? NodePath.join(NodeOS.homedir(), ".nuko", "test-shards"),
@@ -280,7 +365,12 @@ function keepLogs(scratch: string, runId: string, env: NodeJS.ProcessEnv) {
         maskSecrets(NodeFS.readFileSync(NodePath.join(scratch, name), "utf8")),
         { mode: 0o600 },
       );
-    for (const old of NodeFS.readdirSync(runs).sort().slice(0, -5))
+    // Oldest first by time: Mac and instabox runs share the folder with different name prefixes.
+    const kept = NodeFS.readdirSync(runs)
+      .map((name) => ({ name, at: NodeFS.statSync(NodePath.join(runs, name)).mtimeMs }))
+      .sort((one, other) => one.at - other.at)
+      .map((entry) => entry.name);
+    for (const old of kept.slice(0, -5))
       NodeFS.rmSync(NodePath.join(runs, old), { recursive: true, force: true });
   } catch {
     // Logs are for diagnosis only.
@@ -302,6 +392,8 @@ export type RemoteVerifyOptions = {
   readonly home: string;
   /** A folder on the checkout's disk for that copy and the checkouts that reopen it. */
   readonly hostScratch: string;
+  /** The Mac's run already upgraded that copy, so it is not repeated. */
+  readonly hostProbed?: boolean;
   readonly env: NodeJS.ProcessEnv;
   readonly step: (name: string) => void;
   readonly note: (text: string) => void;
@@ -356,36 +448,8 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     // This host's database never leaves it: the candidate migrates a copy here, and the builds a
     // failed update would roll back to reopen it. That needs their dependencies, not a build.
     const liveProbe = (async () => {
-      if (!NodeFS.existsSync(databasePath(home))) return;
-      // A child process, so the installs and migration do not stall the boxes' orchestration.
-      const probe = `
-        import { verifyLiveUpgrade } from ${JSON.stringify(NodePath.join(import.meta.dirname, "maintenance.ts"))};
-        await verifyLiveUpgrade(JSON.parse(process.argv[1]));
-      `;
-      // Installing in a checkout on another disk (the temporary folder) would download every
-      // package again.
-      const input = JSON.stringify({ repo, cwd, scratch: hostScratch, rollback, root: home });
-      const output = await new Promise<{ code: number; text: string }>((resolve) => {
-        const child = NodeChildProcess.spawn(
-          process.execPath,
-          ["--input-type=module", "-e", probe, input],
-          { cwd, env, stdio: ["ignore", "pipe", "pipe"] },
-        );
-        let text = "";
-        child.stdout.on("data", (chunk) => (text += chunk));
-        child.stderr.on("data", (chunk) => (text += chunk));
-        child.on("error", (error) => resolve({ code: 127, text: String(error) }));
-        child.on("close", (code) => resolve({ code: code ?? 1, text }));
-      });
-      if (output.code !== 0) {
-        // Its output can quote database contents, so it stays in this host's run logs.
-        NodeFS.writeFileSync(NodePath.join(scratch, "host-database.log"), output.text, {
-          mode: 0o600,
-        });
-        throw new Error(
-          `The candidate could not upgrade a copy of this host's database, or an earlier build could not reopen it (exit ${output.code}). The output is in ~/.nuko/test-shards/runs/${runId}/host-database.log.`,
-        );
-      }
+      if (!NodeFS.existsSync(databasePath(home)) || options.hostProbed) return;
+      await probeHostDatabase({ repo, cwd, hostScratch, rollback, home, env, scratch, runId });
       log(
         `the candidate upgraded a copy of this host's database, and the earlier builds reopened it (${secondsSince(started)})`,
       );

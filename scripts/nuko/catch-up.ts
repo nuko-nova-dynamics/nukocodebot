@@ -41,6 +41,7 @@ import {
 } from "./maintenance.ts";
 import { startCatchUpAgent } from "./install-routine.ts";
 import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
+import { verifyOnMac } from "./mac-verify.ts";
 import { verifyOnBoxes } from "./remote-verify.ts";
 import { verifyBaseline } from "./test-baseline.ts";
 
@@ -159,24 +160,27 @@ await job(
             testFile.test(file) && sources.has(file.replace(/(?:\.browser)?\.test\.[^.]+$/, "")),
         ),
       ]);
-      // Every heavy check runs on instabox boxes; this host runs them only without instabox, and
-      // for a sandbox, whose remotes boxes cannot reach.
+      // Every heavy check runs on the Mac (NUKO_MAC_HOST) when it is idle and passes them, else
+      // on instabox boxes; this host runs them only when neither can, and for a sandbox, whose
+      // remotes neither can reach.
+      const remoteOptions = {
+        repo,
+        cwd,
+        base,
+        rollback,
+        upstreamMain,
+        selected,
+        botsAndNuko,
+        home: root,
+        hostScratch: scratch,
+        env,
+        step,
+        note,
+      };
+      const mac = sandbox === undefined ? await verifyOnMac(remoteOptions) : undefined;
       const remote =
-        sandbox === undefined &&
-        (await verifyOnBoxes({
-          repo,
-          cwd,
-          base,
-          rollback,
-          upstreamMain,
-          selected,
-          botsAndNuko,
-          home: root,
-          hostScratch: scratch,
-          env,
-          step,
-          note,
-        }));
+        mac !== undefined &&
+        (mac.passed || (await verifyOnBoxes({ ...remoteOptions, hostProbed: mac.hostProbed })));
       if (remote) return;
       if (options.install) {
         step("Install dependencies");
