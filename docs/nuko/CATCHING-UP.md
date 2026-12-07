@@ -28,8 +28,12 @@ Candidates are the commits just before each migration change, newest first: `git
 
 ```sh
 m=~/.nuko/maintenance; source "$m/runtime.sh"; nuko_load_service_env
-"$(nuko_maintenance_node "$m")" <checkout of main>/scripts/nuko/service.ts update --commit <full commit id>
+node=$(nuko_maintenance_node "$m")
+repo=$("$node" -p "JSON.parse(require('node:fs').readFileSync('$m/config.json', 'utf8')).repo")
+"$node" <checkout of main>/scripts/nuko/service.ts update --repo "$repo" --commit <full commit id>
 ```
+
+`--repo` must be the host's own checkout from `config.json`: the installed builds are its worktrees, and the update removes the oldest one after it switches.
 
 Never make a build accept another build's migrations by a closed list of names. 256b168 accepted upstream's migrations after 126 only as an exact prefix of the five it knew (127 to 131), so it refused the database of the next catch-up, which added 132 and 133, and no host could install that catch-up. A build must start on a ledger where a newer build recorded later migrations; `Migrations.test.ts` ("still starts after a newer build recorded a later V2 migration") holds that.
 

@@ -103,7 +103,8 @@ type Prepared = {
   cwd: string;
   botPaths?: string[];
   acceptance?: string | undefined;
-  verdict?: { tree: string; commit: string; passed: boolean } | null;
+  /** `rollbackChecked` is absent on a verdict from a script that did not check rollback. */
+  verdict?: { tree: string; commit: string; passed: boolean; rollbackChecked?: boolean } | null;
   /** How many times Nuko main moved after `base` and was merged in. */
   mainMoves?: number;
 };
@@ -186,6 +187,7 @@ await job(
       const old = worktree(repo, scratch, base);
       const home = NodeFS.mkdtempSync(NodePath.join(scratch, "old-home-"));
       let before: string | undefined;
+      let seeded: string | undefined;
       try {
         build(old);
         await withServer(old, home, async () => {});
@@ -197,25 +199,38 @@ await job(
           build(before);
         }
         const main = rollback === null ? undefined : (before ?? old);
-        await upgradeProbe(cwd, scratch, databasePath(home), main);
+        if (before) {
+          // The rollback build gets a database it created itself: one from the older baseline
+          // can hold migrations that this build would skip on a host.
+          seeded = NodeFS.mkdtempSync(NodePath.join(scratch, "main-home-"));
+          await withServer(before, seeded, async () => {});
+          await upgradeProbe(cwd, scratch, databasePath(home));
+        }
+        await upgradeProbe(cwd, scratch, databasePath(seeded ?? home), main);
         if (NodeFS.existsSync(databasePath(root))) {
           const here = existingBuild(root, "current");
-          const commits = new Set(main ? [git(main, "rev-parse", "HEAD")] : []);
+          // An installed build whose commit cannot be read is checked too.
+          const head = (build: string) => {
+            const found = run(build, "git", ["rev-parse", "HEAD"]);
+            return found.status === 0 ? found.stdout.trim() : undefined;
+          };
+          const same = here !== undefined && main !== undefined && head(here) === head(main);
           const installed = [
             ...(main ? [main] : []),
-            ...(here && !commits.has(git(here, "rev-parse", "HEAD")) ? [here] : []),
+            ...(here && !(same && head(here) !== undefined) ? [here] : []),
           ];
           await upgradeProbe(cwd, scratch, databasePath(root), installed);
         }
         if (main) {
           // The same rollback with real servers, on the empty home: this build migrates it, then
           // the Nuko main from before has to start on it.
-          await withServer(cwd, home, async () => {});
-          await withServer(main, home, async () => {});
+          await withServer(cwd, seeded ?? home, async () => {});
+          await withServer(main, seeded ?? home, async () => {});
         }
       } finally {
         if (before) removeWorktree(repo, before);
         removeWorktree(repo, old);
+        if (seeded) NodeFS.rmSync(seeded, { force: true, recursive: true });
         NodeFS.rmSync(home, { force: true, recursive: true });
       }
     }
@@ -486,7 +501,7 @@ await job(
       });
       if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
         throw new Error("The worktree changed during verification.");
-      prepared.verdict = { commit, tree, passed: true };
+      prepared.verdict = { commit, tree, passed: true, rollbackChecked: true };
       save(prepared);
       note(`Verified tree ${tree}.`);
       console.log(`Verified tree ${tree}.`);
@@ -516,7 +531,8 @@ await job(
     async function publish(prepared: Prepared) {
       const { cwd, base, tips, verdict } = prepared;
       step("Check the verified tree");
-      if (!verdict?.passed) throw new Error("Verify must pass before publishing.");
+      if (!verdict?.passed || !verdict.rollbackChecked)
+        throw new Error("Verify must pass before publishing.");
       const { commit, tree } = verdict;
       if (
         git(cwd, "rev-parse", "HEAD") !== commit ||

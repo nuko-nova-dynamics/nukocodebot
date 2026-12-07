@@ -303,6 +303,9 @@ await job(
         if (sandbox) refreshMaintenance(root, active, repo);
         else refreshJobs(active, note);
       }
+      // A --commit run that stopped after the switch left today's failed tip on record.
+      if (pinned && commit !== tip && !dryRun)
+        NodeFS.rmSync(NodePath.join(root, "update", "completed.json"), { force: true });
       note(pinned ? "That commit is already installed." : "Nuko main is already installed.");
       return;
     }
@@ -364,8 +367,9 @@ await job(
         // would not continue holds the restart until the quiet time.
         const moment = await waitForIdle(root, step, {
           // A tap on Update asks for main's tip; a --commit run neither takes it over nor yields.
+          // Someone is waiting on it all the same, so it gives up after the same two hours.
           ...(pinned
-            ? {}
+            ? { requested: () => true }
             : requestWatch(root, commit, process.ppid, {
                 adopted: request !== undefined,
                 adopt,
