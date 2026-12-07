@@ -141,6 +141,14 @@ describe("shard-tests", () => {
     expect(
       timedOutFiles(browser("failed", "failed"), "/data/home/nuko", sharedAction),
     ).toBeUndefined();
+    // A title that runs over two lines hides its error's line, so its file stands.
+    expect(
+      timedOutFiles(
+        browser("failed", "failed"),
+        "/data/home/nuko",
+        sharedAction.replace("> one", "> one\nand more"),
+      ),
+    ).toBeUndefined();
 
     // An assertion that failed at once stands, though the code frame under it shows a polled
     // matcher and a wait that passed, and the page quotes a timeout.

@@ -365,9 +365,9 @@ class Boxes {
   async removeAll() {
     await Promise.all([...this.all.values()].map((box) => this.remove(box)));
     // Boxes whose create was cut short appear only in the server's list.
-    await sweepRun(this.runId, this.log);
+    const refused = await sweepRun(this.runId, this.log);
     // A delete instabox refused is tried again for four minutes after this process ends.
-    if (this.all.size > 0) cleanupLater(this.runId);
+    if (this.all.size > 0 || refused > 0) cleanupLater(this.runId);
   }
 }
 
@@ -386,15 +386,18 @@ async function listTagged(...meta: string[]) {
   return JSON.parse(result.stdout) as Array<Box & { metadata?: Record<string, string> }>;
 }
 
+/** Deletes the boxes instabox lists for a run; returns how many deletes it refused. */
 async function sweepRun(runId: string, log: Log) {
   const left = await listTagged("nuko-test-shards=1", `nuko-test-run=${runId}`);
-  await Promise.all(
+  const refused = await Promise.all(
     left.map(async (box) => {
       const result = await instabox(["rm", "--yes", box.id], 120_000);
-      if (result.code !== 0 && result.code !== 4)
-        log(`could not delete box ${box.name}: ${lastLine(result)}`);
+      if (result.code === 0 || result.code === 4) return 0;
+      log(`could not delete box ${box.name}: ${lastLine(result)}`);
+      return 1;
     }),
   );
+  return refused.reduce((sum: number, one) => sum + one, 0);
 }
 
 /** Deletes boxes left by earlier runs from this host whose process is gone. */

@@ -596,7 +596,15 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         try {
           const asked = request.split("\n").filter((arg) => TEST.test(arg));
           const results = await testRun;
-          const excused = new Set(await baseline);
+          // As check:changed does here: a file is excused only while the candidate's own list
+          // names it too.
+          const listed = JSON.parse(
+            NodeFS.readFileSync(
+              NodePath.join(cwd, "scripts/nuko/upstream-test-failures.json"),
+              "utf8",
+            ),
+          ) as Record<string, unknown>;
+          const excused = new Set((await baseline).filter((file) => Object.hasOwn(listed, file)));
           const { files: failed, unattributed } = failures(results, cwd);
           const missing = asked.filter((file) => !tests.includes(file));
           const blocking = [...failed].filter((file) => asked.includes(file) && !excused.has(file));
