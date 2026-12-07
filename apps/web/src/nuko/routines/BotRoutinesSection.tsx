@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
-import { ScheduledRelativeLabel } from "~/components/settings/ScheduledTasksSettings";
+import { ScheduledRelativeLabel } from "~/components/settings/ScheduledRelativeLabel";
 import { scheduleLabel } from "~/components/settings/scheduledTasksSettings.logic";
 import { ThreadDetailsControl } from "~/components/chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
