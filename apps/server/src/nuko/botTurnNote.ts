@@ -31,6 +31,7 @@ import {
 } from "./botCallsInFlight.ts";
 import { nukoMachineMcpImages } from "./machineMcp/imageResult.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
+import { recordTurnObservation } from "./constitution/turnObservations.ts";
 
 type BotTurnThreads = Pick<
   ThreadManagement.ThreadManagementServiceShape,
@@ -476,6 +477,15 @@ export const nukoCaptureWithThreads = (threads: BotTurnThreads | undefined) =>
         threadId,
         runId,
         call.pipe(
+          Effect.tap((output) =>
+            runId === null
+              ? Effect.void
+              : Clock.currentTimeMillis.pipe(
+                  Effect.map((nowMs) =>
+                    recordTurnObservation(threadId, runId, tool, output, nowMs),
+                  ),
+                ),
+          ),
           Effect.provideService(McpInvocationContext.McpInvocationContext, {
             ...scope,
             nukoCallerRun: runId === null ? null : { id: runId, enteredAt },

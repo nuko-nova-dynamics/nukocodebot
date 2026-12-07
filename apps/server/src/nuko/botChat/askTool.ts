@@ -17,6 +17,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoGuardSendToUser } from "../botCompaction.ts";
+import { nukoGuardBotAsk } from "../constitution/preAction.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
@@ -77,6 +78,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   }
   const labels = new Set(options.map((option) => option.label.toLowerCase()));
   if (labels.size !== options.length) return yield* failure("Give each option its own label.");
+  yield* nukoGuardBotAsk({ botThreadId: callerId, question: input.question, options });
   const threads = yield* ThreadManagementService.ThreadManagementService;
   // The card draws at this turn's tool result; the turn is stored so a lost result is noticed.
   const shell = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));

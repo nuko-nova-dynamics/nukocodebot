@@ -4,6 +4,8 @@ import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nu
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
 import { nukoPropagateRuleBundleAroundLaunch } from "../nuko/constitution/propagate.ts"; // nuko:
+import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
+import { nukoRegisterLaunchEffectProbe } from "../nuko/constitution/verifyEffect.ts"; // nuko:
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator"; // nuko:
 import {
   CommandId,
@@ -3246,7 +3248,15 @@ const make = Effect.gen(function* () {
         };
       }
       const parentNodeId = parentRun.rootNodeId;
-      const nukoChildThreadId = IdAllocator.derive.delegatedTaskThread({ commandId }); // nuko:
+      const nukoChildThreadId = IdAllocator.derive.delegatedTaskThread({ commandId });
+      const nukoTaskBrief = taskPrompt(input);
+      if (!isRetryOfAcceptedDelegation) {
+        yield* nukoGuardThreadLaunch({
+          brief: nukoTaskBrief,
+          callerIsBot: parent.thread.botConfig != null,
+          botThreadId: parent.thread.id,
+        });
+      }
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -3317,6 +3327,15 @@ const make = Effect.gen(function* () {
           }
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
+          if (!isRetryOfAcceptedDelegation && childThreadId !== null) {
+            yield* nukoRegisterLaunchEffectProbe({
+              callerIsBot: parent.thread.botConfig != null,
+              botThreadId: parent.thread.id,
+              workerThreadId: childThreadId,
+              workerTitle: title ?? "Delegated task",
+              brief: nukoTaskBrief,
+            });
+          }
           const childRunEvent = result.storedEvents.find(
             (stored) =>
               stored.event.type === "run.created" && stored.event.threadId === childThreadId,

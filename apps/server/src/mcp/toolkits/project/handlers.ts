@@ -2,6 +2,8 @@ import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
 import { nukoLinkedBotLaunch } from "../../../nuko/linkedBotLaunchMode.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../../../nuko/botTools/handTools.ts"; // nuko:
 import { nukoPropagateRuleBundleAroundLaunch } from "../../../nuko/constitution/propagate.ts"; // nuko:
+import { nukoGuardThreadLaunch } from "../../../nuko/constitution/preAction.ts"; // nuko:
+import { nukoRegisterLaunchEffectProbe } from "../../../nuko/constitution/verifyEffect.ts"; // nuko:
 import {
   CommandId,
   linkOriginIsFenced,
@@ -504,6 +506,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             )?.supportedRuntimeModes,
           });
         }
+        if (!replaying && input.message?.trim()) {
+          yield* nukoGuardThreadLaunch({
+            brief: input.message,
+            callerIsBot: botLaunch,
+            botThreadId: caller?.id,
+          });
+        }
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
@@ -597,6 +606,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           ),
         );
         const thread = result.projection.thread;
+        if (!replaying && input.message?.trim()) {
+          yield* nukoRegisterLaunchEffectProbe({
+            callerIsBot: botLaunch,
+            botThreadId: caller?.id,
+            workerThreadId: thread.id,
+            workerTitle: thread.title,
+            brief: input.message,
+          });
+        }
         const run = result.projection.runs.find((run) => run.userMessageId === messageId);
         return {
           threadId: thread.id,

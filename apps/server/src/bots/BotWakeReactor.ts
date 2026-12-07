@@ -15,6 +15,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import { makeLocalWorkerStallWatcher } from "../nuko/workerStallWatch.ts"; // nuko:
+import { makeLaunchEffectWatcher } from "../nuko/constitution/verifyEffect.ts"; // nuko:
 import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { makeNukoBotChatLine } from "../nuko/botChatLine.ts"; // nuko:
@@ -128,6 +129,16 @@ const make = Effect.gen(function* () {
     ...(Option.isSome(nukoOpenWork) ? { openWork: nukoOpenWork.value } : {}),
     ...(Option.isSome(sql) ? { sql: sql.value } : {}),
   });
+  // nuko: wakes launching Bots when an external-execution worker falls back locally.
+  const nukoEffectWatcher = makeLaunchEffectWatcher({
+    bots,
+    projections,
+    threads: threadManagement,
+    homeEnvironmentId: Option.match(serverEnvironment, {
+      onNone: () => Effect.succeed(EnvironmentId.make("local")),
+      onSome: (env) => env.getEnvironmentId,
+    }),
+  });
 
   const applyWorkerEnd = (event: Parameters<typeof bots.handleMilestone>[0]) =>
     nukoOpenWorkOn((openWork) => openWork.onMilestone(event)).pipe(
@@ -198,6 +209,7 @@ const make = Effect.gen(function* () {
           Effect.andThen(bots.recoverWorkerEnds(applyWorkerEnd, "retry")),
           Effect.andThen(bots.flushWorkerReplies()),
           Effect.andThen(bots.flushWakeBatches()), // nuko:
+          Effect.andThen(nukoEffectWatcher.check()), // nuko:
         ),
       ),
     );

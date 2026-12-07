@@ -1,0 +1,99 @@
+import type { RunId, ThreadId } from "@t3tools/contracts";
+
+import { maskSecretsIn } from "../memory/secrets.ts";
+
+export interface TurnObservation {
+  readonly toolName: string;
+  readonly summary: string;
+  readonly observedAtMs: number;
+}
+
+const MAX_OBSERVATION_RUNS = 200;
+const MAX_OBSERVATIONS_PER_RUN = 32;
+const MAX_OBSERVATION_SUMMARY_CHARS = 1_200;
+
+const NUKO_OBSERVATION_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "t3_thread_read",
+  "t3_thread_list",
+  "t3_bot_linked_run",
+  "t3_bot_linked_secret_run",
+  "t3_bot_mcp_call",
+  "t3_bot_nuko_status",
+  "t3_bot_open_prs",
+  "t3_bot_merge_check",
+  "t3_bot_merge_recheck",
+  "t3_bot_file_read",
+  "t3_environment_read",
+  "pull_request_get",
+  "pull_request_list",
+  "pull_request_checks",
+  "ci_logs",
+]);
+
+const ZERO_RUNNING_RE =
+  /\b(?:0\s+(?:of\s+\d+\s+)?(?:instabox\s+)?(?:boxes?|workers?|instances?|shards?)\s+(?:are\s+)?running|0\s+running|no\s+boxes?\s+running)\b/iu;
+const LOCAL_FALLBACK_RE =
+  /\b(?:fell\s+back|fallback\s+to\s+local|running\s+locally|local\s+fallback|on\s+hopper\s+instead)\b/iu;
+const FAILURE_RE =
+  /\b(?:failed|failure|crashed|exit(?:ed)?\s+with\s+code\s+[1-9]\d*|timed\s+out|error:)\b/iu;
+
+export const observationShowsExplicitFallback = (summary: string): boolean =>
+  ZERO_RUNNING_RE.test(summary) || LOCAL_FALLBACK_RE.test(summary);
+
+export const observationContradictsLiveClaim = (summary: string): boolean => {
+  if (observationShowsExplicitFallback(summary)) return true;
+  const withoutZeroFailures = summary.replace(/\b0\s+(?:failed|failures?|errors?)\b/giu, "");
+  return FAILURE_RE.test(withoutZeroFailures);
+};
+
+// Bounded turn-local observation store keyed by `${threadId}:${runId}` (masked against secrets).
+const turnObservations = new Map<string, Array<TurnObservation>>();
+
+const summarizeToolOutput = (output: unknown): string => {
+  let raw = "";
+  if (typeof output === "string") raw = output;
+  else if (output !== null && output !== undefined) {
+    try {
+      raw = JSON.stringify(output);
+    } catch {
+      raw = String(output);
+    }
+  }
+  const masked = maskSecretsIn(raw).text.replace(/\s+/gu, " ").trim();
+  return masked.length <= MAX_OBSERVATION_SUMMARY_CHARS
+    ? masked
+    : masked.slice(0, MAX_OBSERVATION_SUMMARY_CHARS);
+};
+
+export const recordTurnObservation = (
+  threadId: ThreadId,
+  runId: RunId,
+  toolName: string,
+  output: unknown,
+  observedAtMs: number,
+): void => {
+  if (!NUKO_OBSERVATION_TOOL_NAMES.has(toolName)) return;
+  const summary = summarizeToolOutput(output);
+  if (summary === "") return;
+  const key = `${threadId}:${runId}`;
+  let list = turnObservations.get(key);
+  if (list === undefined) {
+    if (turnObservations.size >= MAX_OBSERVATION_RUNS) {
+      const oldest = turnObservations.keys().next().value;
+      if (oldest !== undefined) turnObservations.delete(oldest);
+    }
+    list = [];
+    turnObservations.set(key, list);
+  }
+  if (list.length >= MAX_OBSERVATIONS_PER_RUN) list.shift();
+  list.push({ toolName, summary, observedAtMs });
+};
+
+export const getTurnObservations = (
+  threadId: ThreadId,
+  runId: RunId,
+): ReadonlyArray<TurnObservation> => turnObservations.get(`${threadId}:${runId}`) ?? [];
+
+export const clearTurnObservationsForTest = (): void => {
+  turnObservations.clear();
+};

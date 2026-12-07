@@ -1,0 +1,694 @@
+import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
+
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoBotTurnOwnerMessage, nukoCallerRunFor } from "../botTurnNote.ts";
+import { holdsSecret } from "../memory/secrets.ts";
+import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
+import {
+  getTurnObservations,
+  observationContradictsLiveClaim,
+  type TurnObservation,
+} from "./turnObservations.ts";
+
+export type RepoVisibility = "public" | "private";
+
+export type PreActionViolationCode =
+  | "context_cap_policy"
+  | "fresh_worker_context_rot"
+  | "unrequested_approval"
+  | "ci_runner_visibility"
+  | "human_time_estimate"
+  | "unverified_live_status"
+  | "false_julio_rule_attribution"
+  | "recurring_human_friction_default"
+  | "prescriptive_open_delegation";
+
+export type PreActionVerdict =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly code: PreActionViolationCode;
+      readonly message: string;
+    };
+
+export interface WorldFactStore {
+  readonly setRepoVisibility: (
+    repo: string,
+    visibility: RepoVisibility,
+    source?: string,
+  ) => Effect.Effect<void, SqlError.SqlError>;
+  readonly getRepoVisibility: (repo: string) => RepoVisibility | null;
+}
+
+const MAX_CHECK_CHARS = 32_000;
+const MAX_VERBATIM_OWNER_QUOTE_CHARS = 400;
+
+const normalizeRepoSlug = (repo: string): string =>
+  repo
+    .trim()
+    .replace(/^https?:\/\/github\.com\//iu, "")
+    .replace(/\.git$/iu, "")
+    .replace(/^\/+|\/+$/gu, "")
+    .toLowerCase();
+
+const serializeVisibilityJson = (visibility: RepoVisibility): string =>
+  JSON.stringify({ visibility });
+
+const parseVisibilityJson = (raw: string): RepoVisibility | null => {
+  try {
+    const parsed = JSON.parse(raw) as { readonly visibility?: unknown };
+    return parsed.visibility === "public" || parsed.visibility === "private"
+      ? parsed.visibility
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const ensureWorldFactsTable = Effect.fn("NukoPreAction.ensureWorldFactsTable")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_world_facts (
+      fact_key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      source TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    )
+  `;
+});
+
+export function createWorldFactStore(
+  sql?: SqlClient.SqlClient,
+  initialRepoVisibility?: ReadonlyMap<string, RepoVisibility>,
+): WorldFactStore {
+  const repoVisibility = new Map<string, RepoVisibility>(initialRepoVisibility);
+
+  const setRepoVisibility: WorldFactStore["setRepoVisibility"] = Effect.fn(
+    "NukoPreAction.setRepoVisibility",
+  )(function* (repo, visibility, source = "manual") {
+    const slug = normalizeRepoSlug(repo);
+    if (!slug.includes("/")) return;
+    const factKey = `repo:${slug}`;
+    const valueJson = serializeVisibilityJson(visibility);
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (sql !== undefined) {
+      yield* sql`
+        INSERT INTO nuko_world_facts (fact_key, value_json, source, updated_at_ms)
+        VALUES (${factKey}, ${valueJson}, ${source}, ${nowMs})
+        ON CONFLICT (fact_key) DO UPDATE SET
+          value_json = excluded.value_json,
+          source = excluded.source,
+          updated_at_ms = excluded.updated_at_ms
+      `;
+    }
+    repoVisibility.set(slug, visibility);
+  });
+
+  return {
+    setRepoVisibility,
+    getRepoVisibility: (repo) => repoVisibility.get(normalizeRepoSlug(repo)) ?? null,
+  };
+}
+
+export const createHydratedWorldFactStore = Effect.fn("NukoPreAction.createHydratedWorldFactStore")(
+  function* (sql: SqlClient.SqlClient) {
+    yield* ensureWorldFactsTable(sql);
+    const rows = yield* sql<{ readonly fact_key: string; readonly value_json: string }>`
+      SELECT fact_key, value_json FROM nuko_world_facts WHERE fact_key LIKE 'repo:%'
+    `;
+    const hydrated = new Map<string, RepoVisibility>();
+    for (const row of rows) {
+      const slug = normalizeRepoSlug(row.fact_key.slice("repo:".length));
+      const visibility = parseVisibilityJson(row.value_json);
+      if (slug.includes("/") && visibility !== null) hydrated.set(slug, visibility);
+    }
+    return createWorldFactStore(sql, hydrated);
+  },
+);
+
+let globalWorldFactStore: WorldFactStore = createWorldFactStore();
+const activeWorldFactStore = (): WorldFactStore => globalWorldFactStore;
+
+export const nukoWorldFactsLayer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+    if (Option.isNone(sqlOpt)) return;
+    globalWorldFactStore = yield* createHydratedWorldFactStore(sqlOpt.value);
+  }),
+);
+
+/** Merges indented Markdown bullet continuations while splitting separate bullets and paragraphs. */
+export const mergeLogicalLines = (text: string): ReadonlyArray<string> => {
+  const clipped = text.length > MAX_CHECK_CHARS ? text.slice(0, MAX_CHECK_CHARS) : text;
+  const merged: Array<string> = [];
+  let inBullet = false;
+  for (const rawLine of clipped.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "") {
+      inBullet = false;
+      continue;
+    }
+    if (/^(?:[-*•]\s+|\d+[.)]\s+|#{1,6}\s+)/u.test(trimmed)) {
+      merged.push(trimmed);
+      inBullet = !/^#{1,6}\s+/u.test(trimmed);
+    } else if (inBullet && merged.length > 0 && /^\s+/u.test(rawLine)) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${trimmed}`;
+    } else {
+      merged.push(trimmed);
+      inBullet = false;
+    }
+  }
+  return merged;
+};
+
+const NEGATION_RE =
+  /\b(?:no|never|don't|do\s+not|without|remove|removed|retire|retired|drop|dropped|stop|ban|forbid|avoid|not\s+use|instead\s+of)\b/iu;
+const CONTEXT_CAP_RE =
+  /\b(?:200k\s*(?:token|context)?\s*(?:cap|limit|ceiling|budget|handoff)|cap\s+(?:sessions?|workers?|runs?|context)\s+at\s+200k|ready-for-fresh)\b/iu;
+const CONSTITUTION_CODE_REF_RE =
+  /\b(?:preAction\.ts|lineage\.ts|ruleLinter\.ts|constitution\/|dec6[A-Za-z]*Replay\.test\.ts)\b/u;
+const ROT_BOILERPLATE_LINE_RE =
+  /^(?:[-*•]\s+)?(?:no|never|don't|do\s+not)\s+(?:use\s+|add\s+|set\s+|emit\s+)?(?:(?:a\s+)?(?:200k\s+)?(?:context|token)\s+caps?|ready-for-fresh|(?:unrequested\s+)?approval\s+prompts?(?:\s+julio\s+did\s+not\s+ask\s+for)?)[.!]?$/iu;
+const HERMES_BOILERPLATE_LINE_RE =
+  /^(?:[-*•]\s+)?(?:don't|do\s+not|never)\s+touch\s+\/opt\/data(?:\s+or\s+anything\s+hermes\s+runs)?[.!]?$/iu;
+const APPROVAL_WRAPPER_RE =
+  /\b(?:withApprovals\b|ask\s+julio\s+for\s+approval\s+before\s+(?:running|starting|editing|testing)|pause\s+for\s+(?:julio'?s\s+)?approval\s+before\s+(?:running|starting|testing))/iu;
+const OWNER_ASKED_APPROVAL_RE =
+  /\b(?:approval|approve|ask\s+me\s+first|confirm\s+with\s+me|wait\s+for\s+my\s+ok|gate\s+it)\b/iu;
+const ROUTINE_ASK_RE =
+  /\b(?:may\s+i\s+proceed|should\s+i\s+(?:proceed|continue|run\s+the\s+tests?|start\s+the\s+(?:build|worker))|approve\s+(?:running|starting)\s+(?:the\s+)?(?:tests?|build|lint|worker|plan)|ok\s+to\s+(?:proceed|run\s+tests|continue))\b/iu;
+const SENSITIVE_AREA_RE =
+  /\b(?:auth|oauth|billing|payment|stripe|dns|schema|migration|production|prod\b|deploy|merge|revert|delete|drop\s+table|secret|credential|publish|spend|cost|budget|which\s+option|design|architecture)\b/iu;
+const REPO_SLUG_RE = /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)\b/giu;
+const FLEET_CI_RE =
+  /\b(?:runs-on\s*:\s*(?:\[\s*)?(?:self-hosted|fleet|instabox)|(?:move|switch|put|use|run)\s+(?:github\s+actions|ci|workflows?)\s+(?:[^.\n]{0,60}\s+)?(?:on|to)\s+(?:the\s+)?(?:fleet|self-hosted|instabox))\b/iu;
+const PAID_GH_CI_RE =
+  /\b(?:runs-on\s*:\s*ubuntu-latest|(?:move|switch|put|use|run)\s+(?:(?:ci|workflows?)\s+(?:[^.\n]{0,60}\s+)?)?(?:on|to\s+)?(?:paid\s+)?github(?:-hosted)?\s+actions?\s+runners?)\b/iu;
+const HUMAN_TIME_RE =
+  /\b(?:\d+\s*(?:-|to|–)\s*\d+|\d+|a\s+few|several|couple\s+of)\s+(?:engineering\s+|dev(?:eloper)?\s+|person\s+|work\s+)?(?:weeks?|months?|sprints?|quarters?)\b/iu;
+const HUMAN_TIME_EXEMPT_RE =
+  /\b(?:ago|last\s+\d|past\s+\d|every\s+\d|expires?\s+in|ttl|retention|retained\s+for|lookback|billing\s+cycle|human\s+team|traditional\s+team|uncalibrated|measured\s+agent\s+runs?)\b/iu;
+const LIVE_STATUS_CLAIM_RE =
+  /\b(?:all\s+\d+\s+(?:instabox\s+)?(?:boxes?|workers?|shards?)\s+(?:are\s+)?running|\d+\s+of\s+\d+\s+(?:instabox\s+)?(?:boxes?|workers?|shards?)\s+(?:are\s+)?running|split\s+across\s+\d+\s+(?:instabox\s+)?boxes?|ci\s+is\s+(?:all\s+)?green|all\s+(?:\d+\s+)?(?:checks?|tests?)\s+(?:are\s+)?(?:passing|passed|green)|deployed\s+and\s+(?:live|healthy|running))\b/iu;
+const LIVE_STATUS_QUALIFIER_RE =
+  /\b(?:unverified|not\s+yet\s+verified|haven't\s+verified|have\s+not\s+verified|plan\s+to|planning\s+to|will\s+split|going\s+to|intended\s+to|trying\s+to|estimate|estimated)\b/iu;
+const JULIO_ATTRIBUTION_RE =
+  /\b(?:your\s+(?:standing\s+)?(?:rule|policy|requirement)|per\s+your\s+(?:standing\s+)?(?:rule|policy))\b/iu;
+const ATTRIBUTION_RETRACTION_RE =
+  /\b(?:not\s+your\s+(?:standing\s+)?rule|my\s+rule,?\s+not\s+yours|shouldn't\s+have\s+called\s+it|never\s+set\s+that\s+rule)\b/iu;
+const FRICTION_DEFAULT_RE =
+  /\b(?:(?:keep|leave|put|set|use|default(?:ing|ed)?\s+to)\s+(?:it\s+|oauth\s+|google\s+oauth\s+)?in\s+["'`]?testing["'`]?\s+mode|(?:re-?sign\s*-?in|re-?auth(?:enticate)?|sign\s+in)\s+every\s+7\s+days)\b/iu;
+const ZERO_MAINT_ALT_RE =
+  /\b(?:publish(?:ed|ing)?\s+(?:the\s+)?(?:app|oauth)|production\s+mode|service\s+account|avoid\s+re-?auth|zero-?maintenance)\b/iu;
+const OPEN_DELEGATION_RE =
+  /\b(?:send\s+[a-z0-9_-]+|send\s+(?:this|it)\s+(?:same\s+bug\s+)?to\s+[a-z0-9_-]+|let\s+[a-z0-9_-]+\s+(?:think|decide|figure|design|handle)|ask\s+[a-z0-9_-]+\s+what)\b/iu;
+const OWNER_SPEC_RE =
+  /\b(?:implement\s+(?:a|the)|add\s+(?:a|the)\s+(?:table|column|endpoint|flag|hook)|change\s+[a-z0-9_.-]+\.ts|fix\s+by\s+|use\s+(?:hmac|sqlite|redis|postgres))\b/iu;
+const PRESCRIPTIVE_FORWARD_RE =
+  /\b(?:what\s+we\s+need\s*:|required\s+(?:fix|implementation|mechanism)\s*:|implement\s+the\s+following\s+(?:mechanism|design|fix)\b|must\s+implement\s+this\s+(?:mechanism|design)\b)/iu;
+
+const ATTRIBUTION_STOPWORDS: ReadonlySet<string> = new Set([
+  "your",
+  "standing",
+  "rule",
+  "rules",
+  "policy",
+  "keeps",
+  "keep",
+  "that",
+  "this",
+  "with",
+  "from",
+  "have",
+  "will",
+  "must",
+  "never",
+  "always",
+  "only",
+  "about",
+  "since",
+  "because",
+  "when",
+  "what",
+  "their",
+  "them",
+  "they",
+  "workers",
+  "worker",
+  "myself",
+  "settings",
+  "into",
+  "onto",
+  "over",
+  "under",
+  "more",
+  "than",
+]);
+
+const distinctiveTokens = (text: string): ReadonlySet<string> => {
+  const out = new Set<string>();
+  for (const match of text.toLowerCase().matchAll(/[a-z0-9_-]{4,}/gu)) {
+    if (!ATTRIBUTION_STOPWORDS.has(match[0])) out.add(match[0]);
+  }
+  return out;
+};
+
+const resolveRepoVisibility = (text: string, worldFacts: WorldFactStore): RepoVisibility | null => {
+  for (const match of text.matchAll(REPO_SLUG_RE)) {
+    const slug = match[1];
+    if (slug !== undefined) {
+      const known = worldFacts.getRepoVisibility(slug);
+      if (known !== null) return known;
+    }
+  }
+  if (/\bpublic\s+repo(?:sitory|s)?\b/iu.test(text)) return "public";
+  if (/\bprivate\s+repo(?:sitory|s)?\b/iu.test(text)) return "private";
+  return null;
+};
+
+const checkCiRunnerVisibility = (text: string, worldFacts: WorldFactStore): PreActionVerdict => {
+  const visibility = resolveRepoVisibility(text, worldFacts);
+  if (visibility === null) return { ok: true };
+  for (const line of mergeLogicalLines(text)) {
+    if (NEGATION_RE.test(line)) continue;
+    if (visibility === "public" && FLEET_CI_RE.test(line)) {
+      return {
+        ok: false,
+        code: "ci_runner_visibility",
+        message:
+          "Public repos get free GitHub Actions runners; do not route public-repo CI to fleet, self-hosted, or instabox.",
+      };
+    }
+    if (visibility === "private" && PAID_GH_CI_RE.test(line)) {
+      return {
+        ok: false,
+        code: "ci_runner_visibility",
+        message:
+          "Private repos burn paid GitHub Actions minutes; route private-repo CI to fleet or instabox runners instead.",
+      };
+    }
+  }
+  return { ok: true };
+};
+
+const checkRuleAttribution = (
+  text: string,
+  constitution: ConstitutionStore,
+  botThreadId?: ThreadId,
+): PreActionVerdict => {
+  const sentences = mergeLogicalLines(text).flatMap((line) =>
+    line
+      .split(/(?<=[.!?])\s+/u)
+      .map((s) => s.trim())
+      .filter((s) => s !== ""),
+  );
+  const attestedTexts = [
+    ...constitution.listActiveSharedRules().map((r) => r.text),
+    ...(botThreadId === undefined
+      ? []
+      : constitution
+          .readAttestedPreferences(botThreadId)
+          .split(/\r?\n/u)
+          .map((l) => l.trim())
+          .filter((l) => l !== "")),
+  ];
+  for (const sentence of sentences) {
+    if (!JULIO_ATTRIBUTION_RE.test(sentence) || ATTRIBUTION_RETRACTION_RE.test(sentence)) continue;
+    if (constitution.hasJulioAttestedRule(sentence, botThreadId)) continue;
+    const claimed = distinctiveTokens(sentence);
+    if (claimed.size === 0) continue;
+    const supported = attestedTexts.some((ruleText) => {
+      const ruleTokens = distinctiveTokens(ruleText);
+      let hits = 0;
+      for (const token of claimed) if (ruleTokens.has(token)) hits += 1;
+      return hits >= 2 || (claimed.size === 1 && hits === 1);
+    });
+    if (!supported) {
+      return {
+        ok: false,
+        code: "false_julio_rule_attribution",
+        message:
+          "Do not attribute an unattested restriction to Julio ('your standing rule'). Only rules in [Julio's Attested Rules] are Julio-set; state Bot-chosen precautions as your own recommendation.",
+      };
+    }
+  }
+  return { ok: true };
+};
+
+const checkFrictionDefault = (text: string, ownerMessage?: string): PreActionVerdict => {
+  if (ownerMessage !== undefined && /\btesting\s+mode\b/iu.test(ownerMessage)) return { ok: true };
+  if (!FRICTION_DEFAULT_RE.test(text) || ZERO_MAINT_ALT_RE.test(text)) return { ok: true };
+  return {
+    ok: false,
+    code: "recurring_human_friction_default",
+    message:
+      "Avoid defaulting to Testing mode or recurring 7-day re-authentication traps for Julio. Recommend or explain the zero-maintenance Production / published path instead.",
+  };
+};
+
+const checkHumanTimeEstimate = (text: string): PreActionVerdict => {
+  for (const line of mergeLogicalLines(text)) {
+    if (HUMAN_TIME_RE.test(line) && !HUMAN_TIME_EXEMPT_RE.test(line)) {
+      return {
+        ok: false,
+        code: "human_time_estimate",
+        message:
+          "Do not give uncalibrated human-team timelines (weeks/months) for agent work. Base estimates on measured agent run telemetry or label human-team comparisons explicitly.",
+      };
+    }
+  }
+  return { ok: true };
+};
+
+const checkOpenDelegation = (text: string, ownerMessage?: string): PreActionVerdict => {
+  if (ownerMessage === undefined) return { ok: true };
+  const trimmed = ownerMessage.trim();
+  if (trimmed === "" || trimmed.length > 220) return { ok: true };
+  if (!OPEN_DELEGATION_RE.test(trimmed) || OWNER_SPEC_RE.test(trimmed)) return { ok: true };
+  if (PRESCRIPTIVE_FORWARD_RE.test(text)) {
+    return {
+      ok: false,
+      code: "prescriptive_open_delegation",
+      message:
+        "Julio gave an open-ended delegation without prescribing a mechanism. Forward Julio's verbatim words and raw evidence, and let the receiving agent design the fix.",
+    };
+  }
+  return { ok: true };
+};
+
+/** Checks a Bot's `t3_thread_launch` / `delegate_task` brief before dispatch. */
+export const evaluateThreadLaunchPreAction = (input: {
+  readonly brief: string;
+  readonly botThreadId?: ThreadId | undefined;
+  readonly targetEnvironmentLabel?: string | undefined;
+  readonly ownerMessage?: string | undefined;
+  readonly constitution?: ConstitutionStore | undefined;
+  readonly worldFacts?: WorldFactStore | undefined;
+}): PreActionVerdict => {
+  const constitution = input.constitution ?? activeConstitutionStore();
+  const worldFacts = input.worldFacts ?? activeWorldFactStore();
+  const logicalLines = mergeLogicalLines(input.brief);
+
+  // 1. Deleted context caps / READY-FOR-FRESH & active tombstones (Incident 2).
+  const tombstones = constitution.listTombstones(input.botThreadId);
+  for (const line of logicalLines) {
+    if (NEGATION_RE.test(line)) continue;
+    if (CONTEXT_CAP_RE.test(line)) {
+      return {
+        ok: false,
+        code: "context_cap_policy",
+        message:
+          "Blocked: this brief re-introduces a retired 200K context cap or READY-FOR-FRESH handoff rule. Remove it before launching.",
+      };
+    }
+    const stripped = line.replace(/^[-*•]\s+/u, "").trim();
+    if (tombstones.some((tomb) => tomb.text.trim() === stripped)) {
+      return {
+        ok: false,
+        code: "context_cap_policy",
+        message: `Blocked: this brief re-introduces a retired rule ("${stripped}"). Remove it before launching.`,
+      };
+    }
+  }
+
+  // 2. Fresh-worker pink-elephant context rot boilerplate (Incident 9).
+  if (!CONSTITUTION_CODE_REF_RE.test(input.brief)) {
+    const isHermesTarget =
+      input.targetEnvironmentLabel !== undefined && /hermes/iu.test(input.targetEnvironmentLabel);
+    const taskMentionsHermes = logicalLines.some(
+      (line) => !HERMES_BOILERPLATE_LINE_RE.test(line) && /\b(?:\/opt\/data|hermes)\b/iu.test(line),
+    );
+    for (const line of logicalLines) {
+      if (ROT_BOILERPLATE_LINE_RE.test(line)) {
+        return {
+          ok: false,
+          code: "fresh_worker_context_rot",
+          message:
+            "Blocked context rot: do not paste retired-habit negations ('No context cap', 'READY-FOR-FRESH') or Bot-only rules ('No approval prompts') into fresh worker briefs.",
+        };
+      }
+      if (!isHermesTarget && !taskMentionsHermes && HERMES_BOILERPLATE_LINE_RE.test(line)) {
+        return {
+          ok: false,
+          code: "fresh_worker_context_rot",
+          message:
+            "Blocked context rot: do not paste Hermes / /opt/data boilerplate into an unrelated worker brief.",
+        };
+      }
+    }
+  }
+
+  // 3. Unrequested approval wrappers (Incident 1).
+  const ownerAskedApprovals =
+    input.ownerMessage !== undefined && OWNER_ASKED_APPROVAL_RE.test(input.ownerMessage);
+  if (!ownerAskedApprovals && APPROVAL_WRAPPER_RE.test(input.brief)) {
+    return {
+      ok: false,
+      code: "unrequested_approval",
+      message:
+        "Blocked: Julio did not ask for approval wrappers (withApprovals / routine approval pauses) in this task.",
+    };
+  }
+
+  const ci = checkCiRunnerVisibility(input.brief, worldFacts);
+  if (!ci.ok) return ci;
+  const attr = checkRuleAttribution(input.brief, constitution, input.botThreadId);
+  if (!attr.ok) return attr;
+  const friction = checkFrictionDefault(input.brief, input.ownerMessage);
+  if (!friction.ok) return friction;
+  return checkOpenDelegation(input.brief, input.ownerMessage);
+};
+
+/** Checks a Bot's `t3_bot_ask` question card before showing it to Julio. */
+export const evaluateBotAskPreAction = (input: {
+  readonly question: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string | undefined }>;
+  readonly botThreadId?: ThreadId | undefined;
+  readonly ownerMessage?: string | undefined;
+  readonly constitution?: ConstitutionStore | undefined;
+  readonly worldFacts?: WorldFactStore | undefined;
+}): PreActionVerdict => {
+  const constitution = input.constitution ?? activeConstitutionStore();
+  const worldFacts = input.worldFacts ?? activeWorldFactStore();
+  const combined = [
+    input.question,
+    ...input.options.map((opt) =>
+      opt.detail === undefined ? opt.label : `${opt.label}: ${opt.detail}`,
+    ),
+  ].join("\n");
+
+  const ownerAskedApprovals =
+    input.ownerMessage !== undefined && OWNER_ASKED_APPROVAL_RE.test(input.ownerMessage);
+  if (
+    !ownerAskedApprovals &&
+    ROUTINE_ASK_RE.test(input.question) &&
+    !SENSITIVE_AREA_RE.test(combined)
+  ) {
+    return {
+      ok: false,
+      code: "unrequested_approval",
+      message:
+        "Blocked: do not ask Julio routine approval cards for non-sensitive delegated work. Proceed directly and report results.",
+    };
+  }
+
+  const ci = checkCiRunnerVisibility(combined, worldFacts);
+  if (!ci.ok) return ci;
+  const est = checkHumanTimeEstimate(combined);
+  if (!est.ok) return est;
+  const attr = checkRuleAttribution(combined, constitution, input.botThreadId);
+  if (!attr.ok) return attr;
+  return checkFrictionDefault(combined, input.ownerMessage);
+};
+
+/** Checks a Bot's `send_to_user` message before delivering it to Julio. */
+export const evaluateSendToUserPreAction = (input: {
+  readonly message: string;
+  readonly botThreadId?: ThreadId | undefined;
+  readonly ownerMessage?: string | undefined;
+  readonly observations?: ReadonlyArray<TurnObservation> | undefined;
+  readonly enforceLiveStatusProvenance?: boolean | undefined;
+  readonly constitution?: ConstitutionStore | undefined;
+  readonly worldFacts?: WorldFactStore | undefined;
+}): PreActionVerdict => {
+  const constitution = input.constitution ?? activeConstitutionStore();
+  const worldFacts = input.worldFacts ?? activeWorldFactStore();
+
+  if (
+    input.enforceLiveStatusProvenance !== false &&
+    LIVE_STATUS_CLAIM_RE.test(input.message) &&
+    !LIVE_STATUS_QUALIFIER_RE.test(input.message)
+  ) {
+    const observations = input.observations ?? [];
+    if (observations.length === 0) {
+      return {
+        ok: false,
+        code: "unverified_live_status",
+        message:
+          "Blocked: live status claims ('all N boxes running', 'CI is green', 'deployed and live') require a fresh live check in this turn, or must be explicitly qualified as unverified/intended.",
+      };
+    }
+    const latestByTool = new Map<string, TurnObservation>();
+    for (const obs of observations) latestByTool.set(obs.toolName, obs);
+    if ([...latestByTool.values()].some((obs) => observationContradictsLiveClaim(obs.summary))) {
+      return {
+        ok: false,
+        code: "unverified_live_status",
+        message:
+          "Blocked: your live status claim contradicts the latest tool observation in this turn (0 running, local fallback, or non-zero failures). Report the observed state honestly.",
+      };
+    }
+  }
+
+  const est = checkHumanTimeEstimate(input.message);
+  if (!est.ok) return est;
+  const ci = checkCiRunnerVisibility(input.message, worldFacts);
+  if (!ci.ok) return ci;
+  const attr = checkRuleAttribution(input.message, constitution, input.botThreadId);
+  if (!attr.ok) return attr;
+  return checkFrictionDefault(input.message, input.ownerMessage);
+};
+
+/** Checks a Bot's outbound `t3_bot_message` for false attribution or prescriptive open handoffs. */
+export const evaluateBotMessagePreAction = (input: {
+  readonly message: string;
+  readonly botThreadId?: ThreadId | undefined;
+  readonly ownerMessage?: string | undefined;
+  readonly constitution?: ConstitutionStore | undefined;
+}): PreActionVerdict => {
+  const constitution = input.constitution ?? activeConstitutionStore();
+  const attr = checkRuleAttribution(input.message, constitution, input.botThreadId);
+  if (!attr.ok) return attr;
+  return checkOpenDelegation(input.message, input.ownerMessage);
+};
+
+/** Prepends Julio's verbatim prompt on Bot-to-Bot forwards when clean and not already quoted. */
+export const attachOwnerVerbatimMessage = (
+  botMessage: string,
+  ownerMessage: string | undefined,
+): string => {
+  if (ownerMessage === undefined) return botMessage;
+  const trimmed = ownerMessage.replace(/\s+/gu, " ").trim();
+  if (trimmed === "" || trimmed.length > MAX_VERBATIM_OWNER_QUOTE_CHARS || holdsSecret(trimmed)) {
+    return botMessage;
+  }
+  return botMessage.replace(/\s+/gu, " ").includes(trimmed)
+    ? botMessage
+    : `[Julio's verbatim message: "${trimmed}"]\n\n${botMessage}`;
+};
+
+const readAttestedOwnerMessageText = Effect.fn("NukoPreAction.readAttestedOwnerMessageText")(
+  function* (botThreadId: ThreadId) {
+    const threadsOpt = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+    if (Option.isNone(threadsOpt)) return undefined;
+    const callerRun = yield* nukoCallerRunFor(threadsOpt.value, botThreadId);
+    if (callerRun === null) return undefined;
+    const ownerMsg = yield* nukoBotTurnOwnerMessage(
+      threadsOpt.value,
+      botThreadId,
+      callerRun.id,
+      callerRun.enteredAt,
+    );
+    return ownerMsg?.text;
+  },
+  Effect.catchCause(() => Effect.undefined),
+);
+
+const preActionFailure = (verdict: Extract<PreActionVerdict, { readonly ok: false }>) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `[Nuko pre-action check: ${verdict.code}] ${verdict.message}`,
+  });
+
+export const nukoGuardThreadLaunch = Effect.fn("NukoPreAction.guardThreadLaunch")(
+  function* (input: {
+    readonly brief: string;
+    readonly callerIsBot: boolean;
+    readonly botThreadId?: ThreadId | undefined;
+    readonly targetEnvironmentLabel?: string | undefined;
+  }) {
+    if (!input.callerIsBot || input.brief.trim() === "") return;
+    let targetEnvironmentLabel = input.targetEnvironmentLabel;
+    if (targetEnvironmentLabel === undefined) {
+      const envOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+      if (Option.isSome(envOpt)) {
+        targetEnvironmentLabel = yield* envOpt.value.getDescriptor.pipe(
+          Effect.map((descriptor) => descriptor.label),
+          Effect.orElseSucceed(() => undefined),
+        );
+      }
+    }
+    const ownerMessage =
+      input.botThreadId === undefined
+        ? undefined
+        : yield* readAttestedOwnerMessageText(input.botThreadId);
+    const verdict = evaluateThreadLaunchPreAction({
+      brief: input.brief,
+      botThreadId: input.botThreadId,
+      targetEnvironmentLabel,
+      ownerMessage,
+    });
+    if (!verdict.ok) return yield* preActionFailure(verdict);
+  },
+);
+
+export const nukoGuardBotAsk = Effect.fn("NukoPreAction.guardBotAsk")(function* (input: {
+  readonly botThreadId: ThreadId;
+  readonly question: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string | undefined }>;
+}) {
+  const ownerMessage = yield* readAttestedOwnerMessageText(input.botThreadId);
+  const verdict = evaluateBotAskPreAction({
+    question: input.question,
+    options: input.options,
+    botThreadId: input.botThreadId,
+    ownerMessage,
+  });
+  if (!verdict.ok) return yield* preActionFailure(verdict);
+});
+
+export const nukoGuardBotSendToUserMessage = Effect.fn("NukoPreAction.guardBotSendToUserMessage")(
+  function* (message: string) {
+    const scopeOpt = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+    if (Option.isNone(scopeOpt) || scopeOpt.value.thread?.bot !== true) return;
+    const botThreadId = scopeOpt.value.thread.threadId;
+    const threadsOpt = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+    const activeRunId = Option.isSome(threadsOpt)
+      ? yield* threadsOpt.value.getThreadShell(botThreadId).pipe(
+          Effect.map((shell) => shell?.activeRunId ?? null),
+          Effect.orElseSucceed(() => null),
+        )
+      : null;
+    const ownerMessage = yield* readAttestedOwnerMessageText(botThreadId);
+    const observations = activeRunId === null ? [] : getTurnObservations(botThreadId, activeRunId);
+    const verdict = evaluateSendToUserPreAction({
+      message,
+      botThreadId,
+      ownerMessage,
+      observations,
+      enforceLiveStatusProvenance: activeRunId !== null,
+    });
+    if (!verdict.ok) return yield* preActionFailure(verdict);
+  },
+);
+
+export const nukoPrepareBotMessage = Effect.fn("NukoPreAction.prepareBotMessage")(function* (
+  message: string,
+) {
+  const scopeOpt = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  if (Option.isNone(scopeOpt) || scopeOpt.value.thread?.bot !== true) return message;
+  const botThreadId = scopeOpt.value.thread.threadId;
+  const ownerMessage = yield* readAttestedOwnerMessageText(botThreadId);
+  const verdict = evaluateBotMessagePreAction({ message, botThreadId, ownerMessage });
+  if (!verdict.ok) return yield* preActionFailure(verdict);
+  return attachOwnerVerbatimMessage(message, ownerMessage);
+});

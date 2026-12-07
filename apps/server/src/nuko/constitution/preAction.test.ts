@@ -1,0 +1,250 @@
+import {
+  EnvironmentId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import { describe, expect, it } from "@effect/vitest";
+
+import {
+  attachOwnerVerbatimMessage,
+  createHydratedWorldFactStore,
+  createWorldFactStore,
+  evaluateBotAskPreAction,
+  evaluateBotMessagePreAction,
+  evaluateSendToUserPreAction,
+  evaluateThreadLaunchPreAction,
+  mergeLogicalLines,
+} from "./preAction.ts";
+import { createConstitutionStore } from "./store.ts";
+import {
+  clearTurnObservationsForTest,
+  getTurnObservations,
+  observationContradictsLiveClaim,
+  recordTurnObservation,
+} from "./turnObservations.ts";
+import {
+  createHydratedLaunchEffectProbeStore,
+  evaluateWorkerEffectItems,
+  extractLaunchEffectExpectation,
+  makeLaunchEffectWatcher,
+} from "./verifyEffect.ts";
+
+const cmdItem = (id: string, input: string): OrchestrationV2TurnItem =>
+  ({
+    id: TurnItemId.make(id),
+    runId: RunId.make("run-1"),
+    ordinal: 1,
+    type: "command_execution",
+    status: "completed",
+    title: null,
+    input,
+    createdAt: DateTime.makeUnsafe(1_000),
+    updatedAt: DateTime.makeUnsafe(2_000),
+    completedAt: DateTime.makeUnsafe(2_000),
+  }) as unknown as OrchestrationV2TurnItem;
+
+const assistantItem = (id: string, text: string): OrchestrationV2TurnItem =>
+  ({
+    id: TurnItemId.make(id),
+    runId: RunId.make("run-1"),
+    ordinal: 2,
+    type: "assistant_message",
+    status: "completed",
+    text,
+    streaming: false,
+    createdAt: DateTime.makeUnsafe(2_000),
+    updatedAt: DateTime.makeUnsafe(3_000),
+    completedAt: DateTime.makeUnsafe(3_000),
+  }) as unknown as OrchestrationV2TurnItem;
+
+describe("Nuko pre-action checks & verifyEffect", () => {
+  it.effect("persists WorldFactStore visibility and hydrates without overwriting metadata", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedWorldFactStore(sql);
+      yield* TestClock.setTime(10_000);
+      yield* store.setRepoVisibility(
+        "https://github.com/Nuko-Nova-Dynamics/nuko.git",
+        "public",
+        "gh-api",
+      );
+      expect(store.getRepoVisibility("nuko-nova-dynamics/nuko")).toBe("public");
+
+      yield* TestClock.setTime(99_000);
+      const reloaded = yield* createHydratedWorldFactStore(sql);
+      expect(reloaded.getRepoVisibility("nuko-nova-dynamics/nuko")).toBe("public");
+      const rows = yield* sql<{ readonly source: string; readonly updated_at_ms: number }>`
+        SELECT source, updated_at_ms FROM nuko_world_facts WHERE fact_key = 'repo:nuko-nova-dynamics/nuko'
+      `;
+      expect(rows).toEqual([{ source: "gh-api", updated_at_ms: 10_000 }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it("masks secrets in turn observations and enforces latest-per-tool live status provenance", () => {
+    clearTurnObservationsForTest();
+    const botId = ThreadId.make("bot-obs");
+    const runId = RunId.make("run-obs");
+
+    recordTurnObservation(botId, runId, "t3_thread_list", "2 threads active", 1_000);
+    recordTurnObservation(
+      botId,
+      runId,
+      "t3_bot_linked_run",
+      "token=sk-1234567890abcdefghijklmnop 0 of 16 instabox boxes running",
+      2_000,
+    );
+    const saved = getTurnObservations(botId, runId);
+    expect(saved).toHaveLength(2);
+    expect(saved[1]?.summary).not.toContain("sk-1234567890abcdefghijklmnop");
+
+    // Benign t3_thread_list cannot mask contradicting t3_bot_linked_run.
+    const blocked = evaluateSendToUserPreAction({
+      message: "All 16 instabox boxes are running.",
+      observations: saved,
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.code).toBe("unverified_live_status");
+
+    // A newer clean observation from the same tool supersedes the stale failure.
+    recordTurnObservation(
+      botId,
+      runId,
+      "t3_bot_linked_run",
+      "16 of 16 boxes running, 0 failed",
+      3_000,
+    );
+    expect(observationContradictsLiveClaim("16 of 16 boxes running, 0 failed")).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox boxes are running.",
+        observations: getTurnObservations(botId, runId),
+      }).ok,
+    ).toBe(true);
+    clearTurnObservationsForTest();
+  });
+
+  it("merges indented Markdown bullet continuations and skips secret owner verbatim quotes", () => {
+    const wrapped = mergeLogicalLines("- Never enforce a\n  200K context cap\n- Run focused tests");
+    expect(wrapped).toEqual(["- Never enforce a 200K context cap", "- Run focused tests"]);
+
+    const verdict = evaluateThreadLaunchPreAction({
+      brief:
+        "- Never hit the\n  200K context cap on long transcripts; use compaction instead\n- Implement the parser fix",
+      constitution: createConstitutionStore(),
+      worldFacts: createWorldFactStore(),
+    });
+    expect(verdict.ok).toBe(true);
+
+    expect(attachOwnerVerbatimMessage("Here is the bug report.", "send claude the same bug")).toBe(
+      '[Julio\'s verbatim message: "send claude the same bug"]\n\nHere is the bug report.',
+    );
+    expect(
+      attachOwnerVerbatimMessage(
+        "Here is the bug report.",
+        "use sk-1234567890abcdefghijklmnop to test",
+      ),
+    ).toBe("Here is the bug report.");
+  });
+
+  it("checks open delegation and routine approval cards cleanly", () => {
+    const prescriptive = evaluateBotMessagePreAction({
+      message: "What we need: add a new SQLite table and regex parser.",
+      ownerMessage: "send claude the same bug",
+      constitution: createConstitutionStore(),
+    });
+    expect(prescriptive.ok).toBe(false);
+    if (!prescriptive.ok) expect(prescriptive.code).toBe("prescriptive_open_delegation");
+
+    const sensitiveCard = evaluateBotAskPreAction({
+      question: "May I proceed with the production DB migration?",
+      options: [{ label: "Yes" }, { label: "No" }],
+      constitution: createConstitutionStore(),
+      worldFacts: createWorldFactStore(),
+    });
+    expect(sensitiveCard.ok).toBe(true);
+  });
+
+  it.effect("hydrates probe launchedAtMs from SQLite and wakes Bot on silent local fallback", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* createHydratedLaunchEffectProbeStore(sql);
+      const botId = ThreadId.make("bot-nico");
+      const workerId = ThreadId.make("worker-fallback");
+      const expected = extractLaunchEffectExpectation(
+        "Split the full server test suite across 16 instabox boxes.",
+      );
+      expect(expected).toEqual({ kind: "instabox", expectedBoxCount: 16 });
+
+      yield* TestClock.setTime(5_000);
+      yield* store.register({
+        workerThreadId: workerId,
+        botThreadId: botId,
+        workerTitle: "Run full suite",
+        expectation: expected!,
+      });
+
+      yield* TestClock.setTime(100_000);
+      const reloaded = yield* createHydratedLaunchEffectProbeStore(sql);
+      expect(reloaded.listPending()[0]?.launchedAtMs).toBe(5_000);
+
+      // Even if instabox create ran first, running local vp test without instabox exec flags fallback.
+      const fallbackEval = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          cmdItem("c1", "instabox create --name test"),
+          cmdItem("c2", "vp test run apps/server/src/nuko/constitution/lineage.test.ts"),
+        ],
+        elapsedMs: 30_000,
+        settled: false,
+      });
+      expect(fallbackEval.outcome).toBe("mismatch");
+
+      const wakes: Array<{
+        readonly botThreadId: ThreadId;
+        readonly urgent: boolean | undefined;
+        readonly text: string;
+      }> = [];
+      const watcher = makeLaunchEffectWatcher({
+        store: reloaded,
+        homeEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+        bots: {
+          wakeLinkedLaunch: (wake) =>
+            Effect.sync(() => {
+              wakes.push({ botThreadId: wake.botThreadId, urgent: wake.urgent, text: wake.text });
+              return true;
+            }),
+        },
+        threads: {
+          getThreadShell: () =>
+            Effect.succeed({
+              deletedAt: null,
+              activeRunId: RunId.make("run-1"),
+            } as never),
+        },
+        projections: {
+          getThreadRecords: () =>
+            Effect.succeed({
+              turnItems: [
+                cmdItem("c1", "vp test run --filter t3"),
+                assistantItem("a1", "Instabox failed so I fell back to local execution."),
+              ],
+            } as never),
+        },
+      });
+
+      yield* watcher.check();
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]?.botThreadId).toBe(botId);
+      expect(wakes[0]?.urgent).toBe(true);
+      expect(wakes[0]?.text).toContain("verifyEffect mismatch");
+      expect(reloaded.listPending()).toHaveLength(0);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+});
