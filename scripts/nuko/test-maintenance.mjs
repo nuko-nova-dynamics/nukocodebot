@@ -21,6 +21,7 @@ import {
   RESTART_PAUSE_MS,
   Skip,
   agentStep,
+  assertIdle,
   busyThreads,
   catchUpCycle,
   commandLog,
@@ -749,6 +750,26 @@ NodeTest.test("releaseWindow enforces release gap, manual override, and quiet-ti
   check(d5(21), d6(2, 15), env04, { release: "later", due: d6(3) });
   check(d5(23, 45), d6(4, 10), env04, { release: "quiet time" });
   check(d6(4, 5), d6(4, 10), env04, { release: "later", due: d6(10, 5) });
+});
+
+NodeTest.test("busy threads hold the catch-up back only until the night's quiet time", () => {
+  withTempDir("nuko-catch-up-idle-", (root) => {
+    const db = busyDatabase(root);
+    try {
+      const env = { NUKO_UPDATE_QUIET_TIME: "04:00" };
+      const at = (hour, minute) => new Date(2026, 11, 7, hour, minute);
+      NodeAssert.throws(
+        () => assertIdle(root, false, undefined, at(1, 30), env),
+        (error) => error instanceof Skip && /waiting until 04:00/.test(error.message),
+      );
+      // Past the quiet time it goes ahead and reports how many threads it went past.
+      NodeAssert.strict.equal(assertIdle(root, false, undefined, at(4, 0), env), 2);
+      db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed'");
+      NodeAssert.strict.equal(assertIdle(root, false, undefined, at(1, 30), env), 0);
+    } finally {
+      db.close();
+    }
+  });
 });
 
 NodeTest.test(

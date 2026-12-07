@@ -790,10 +790,26 @@ export function busyThreads(root: string, routineThread?: string) {
     .map((row) => ({ project: String(row.project), continued: Number(row.continued) === 1 }));
 }
 
-export function assertIdle(root: string, allowMissing: boolean, routineThread?: string) {
-  if (allowMissing && !NodeFS.existsSync(databasePath(root))) return;
-  if (busyThreads(root, routineThread).length > 0)
-    throw new Skip("A thread has an active or queued run.");
+/**
+ * Holds the catch-up back while threads run, until the night's quiet time (NUKO_UPDATE_QUIET_TIME,
+ * 04:00 by default). The catch-up works in its own worktree and never restarts the server, and a
+ * host whose Bots run all night would otherwise never catch up. Returns how many threads were
+ * busy when it went ahead anyway.
+ */
+export function assertIdle(
+  root: string,
+  allowMissing: boolean,
+  routineThread?: string,
+  now = new Date(),
+  env = process.env,
+) {
+  if (allowMissing && !NodeFS.existsSync(databasePath(root))) return 0;
+  const busy = busyThreads(root, routineThread).length;
+  if (busy === 0) return 0;
+  const quiet = nextQuietTime(new Date(now.getFullYear(), now.getMonth(), now.getDate()), env);
+  if (now < quiet)
+    throw new Skip(`A thread has an active or queued run (waiting until ${clock(quiet)}).`);
+  return busy;
 }
 
 /** Whether the server continues these projects' runs after a restart (on unless turned off). */

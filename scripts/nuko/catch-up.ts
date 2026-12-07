@@ -26,6 +26,7 @@ import {
   catchUpCycle,
   checked,
   commandError,
+  commandLog,
   databasePath,
   git,
   gitFetch,
@@ -112,6 +113,8 @@ const maxMainMoves = 3;
 
 let terminal = false;
 let handoff = false;
+/** Set while a verification runs, so the fallback hands only its failures to the agent. */
+let verifying = false;
 await job(
   root,
   "catch-up",
@@ -286,7 +289,10 @@ await job(
     const done = !dryRun && last?.cycle === cycle && last.status !== "skipped";
     if (state && state.repo !== repo)
       throw new Error("The prepared worktree belongs to another repository.");
-    const idle = () => assertIdle(root, allowedMissing, result.threadId);
+    const idle = () => {
+      const busy = assertIdle(root, allowedMissing, result.threadId);
+      if (busy > 0) note(`Went ahead past the quiet time while ${busy} threads were busy.`);
+    };
     const save = (prepared: Prepared) => atomicJson(stateFile, prepared);
     const pendingMerge = (cwd: string) =>
       NodeFS.existsSync(
@@ -408,6 +414,7 @@ await job(
     }
 
     async function verify(prepared: Prepared) {
+      verifying = true;
       const { cwd, base, checkBase, tips, scratch } = prepared;
       prepared.verdict = null;
       save(prepared);
@@ -459,6 +466,7 @@ await job(
         throw new Error("The worktree changed during verification.");
       prepared.verdict = { commit, tree, passed: true };
       save(prepared);
+      verifying = false;
       note(`Verified tree ${tree}.`);
       console.log(`Verified tree ${tree}.`);
     }
@@ -554,6 +562,20 @@ await job(
       terminal = false;
     }
 
+    /**
+     * Hands a failed check to the agent, as a conflict is: its prompt has it rerun verify, read
+     * the failure and fix the merge. Ending the cycle here left the night's catch-up to a person.
+     * A skip (a running thread, a held lock) still retries on the timer.
+     */
+    function handOffFailedCheck(error: unknown) {
+      if (error instanceof Skip || !(error instanceof Error)) return false;
+      const failed = result.step ?? "verification";
+      // The same output a failed run records, so a check that passes for the agent keeps it.
+      note(`${failed}: ${commandLog(error) ?? error.message}`);
+      handOff(`the failed check "${failed}"`);
+      return true;
+    }
+
     if (done) {
       console.log(`This cycle's catch-up already finished (${last.status}).`);
       return;
@@ -575,14 +597,8 @@ await job(
       try {
         await verify(prepared);
       } catch (error) {
-        // A failed check is the agent's to fix, as a conflict is: its prompt has it rerun verify,
-        // read the failure and fix the merge. Ending the cycle here left the night's catch-up to a
-        // person. A skip (a running thread, a held lock) still retries on the timer.
-        if (error instanceof Skip || !(error instanceof Error)) throw error;
-        const failed = result.step ?? "verification";
-        note(`${failed}: ${error.message}`);
-        handOff(`the failed check "${failed}"`);
-        return;
+        if (handOffFailedCheck(error)) return;
+        throw error;
       }
     }
     if (!state) throw new Error("Run prepare first.");
@@ -593,7 +609,14 @@ await job(
       await verify(state);
       return;
     }
-    const conflicts = await publish(state);
+    let conflicts: readonly string[];
+    try {
+      conflicts = await publish(state);
+    } catch (error) {
+      // Nuko main moved during verification, and verifying the newer merge failed.
+      if (action === "fallback" && verifying && handOffFailedCheck(error)) return;
+      throw error;
+    }
     if (conflicts.length > 0) {
       if (action === "fallback") {
         handOff(`${conflicts.length} unresolved paths`);
