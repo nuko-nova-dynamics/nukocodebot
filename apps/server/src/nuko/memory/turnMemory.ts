@@ -15,6 +15,10 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "../constitution/store.ts";
+import {
+  hasLiveOwnerCorrection,
+  nukoRecordLiveOwnerCorrection,
+} from "../constitution/rsiCompiler.ts";
 import * as IntentService from "../intents/IntentService.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { memoryEngines } from "./BotMemory.ts";
@@ -698,6 +702,7 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
     return {
       text,
       hasStandingIntents: false,
+      hasOwnerCorrection: false,
       onSteerAccepted: Effect.void,
       onSteerCancelled: Effect.void,
     };
@@ -707,15 +712,28 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
     return {
       text,
       hasStandingIntents: false,
+      hasOwnerCorrection: false,
       onSteerAccepted: Effect.void,
       onSteerCancelled: Effect.void,
     };
   }
   const prepared = yield* prepareStandingIntents(threadId, message.text, sql, { reserve: true });
+  const hasOwnerCorrection =
+    !isSlashCommandMessage(message) && hasLiveOwnerCorrection(message.text);
+  const steerCorrection = hasOwnerCorrection
+    ? nukoRecordLiveOwnerCorrection(
+        threadId,
+        message.text,
+        message.id,
+        undefined,
+        thread.botConfig as OrchestrationV2AppThread["botConfig"],
+      ).pipe(Effect.asVoid)
+    : Effect.void;
   return {
     text: prepared.block === null ? text : text + prepared.block,
     hasStandingIntents: prepared.block !== null,
-    onSteerAccepted: prepared.commit,
+    hasOwnerCorrection,
+    onSteerAccepted: prepared.commit.pipe(Effect.andThen(steerCorrection), Effect.asVoid),
     onSteerCancelled: prepared.release,
   };
 });
@@ -777,7 +795,18 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   return {
     text: prepared.block === null ? withMemory : withMemory + prepared.block,
     hasStandingIntents: prepared.block !== null,
-    onTurnAccepted: prepared.commit,
+    onTurnAccepted: prepared.commit.pipe(
+      Effect.andThen(
+        nukoRecordLiveOwnerCorrection(
+          thread.id,
+          message.text,
+          message.id,
+          undefined,
+          thread.botConfig,
+        ),
+      ),
+      Effect.asVoid,
+    ),
     onTurnDropped: prepared.rollback,
   };
 });

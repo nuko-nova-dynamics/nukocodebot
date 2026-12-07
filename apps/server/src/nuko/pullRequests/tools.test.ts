@@ -320,3 +320,64 @@ it.effect("handles queued merges, GitHub outages, and lagging merge confirmation
     assert.include(lagging.next, "GitHub does not show it yet");
   }),
 );
+
+it.effect(
+  "keeps GitHub Actions workflow PRs gated behind manual approval, rejects stale file-list head refs, and allows normal deleted-file parent refs",
+  () =>
+    Effect.gen(function* () {
+      const makeGh = (filesList: ReadonlyArray<Record<string, unknown>>) =>
+        withGh((args) => {
+          if (args[1] === "graphql") {
+            return args.some((arg) => arg.startsWith("expression="))
+              ? JSON.stringify({ data: { repository: { object: null } } })
+              : facts;
+          }
+          const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
+          if (endpoint.includes("/files")) return JSON.stringify([filesList]);
+          if (endpoint.endsWith("/permissions")) return "true\n";
+          if (endpoint.includes("/workflows")) return "2\n";
+          throw new Error(`unexpected gh ${args.join(" ")}`);
+        });
+
+      // Executable GitHub Actions workflow files ALWAYS wait for Julio.
+      const workflowPr = yield* nukoBotMergeCheckAction(input).pipe(
+        makeGh([
+          {
+            filename: ".github/workflows/ci.yml",
+            additions: 1,
+            deletions: 1,
+            contents_url: `https://api.github.com/repos/acme/web/contents/.github/workflows/ci.yml?ref=${HEAD}`,
+          },
+        ]).provide,
+      );
+      assert.isFalse(workflowPr.autoMerge);
+
+      // Unpinned /pulls/88/files carrying another head SHA in contents_url MUST fail closed.
+      const staleRefSha = yield* nukoBotMergeCheckAction(input).pipe(
+        makeGh([
+          {
+            filename: "docs/README.md",
+            additions: 1,
+            deletions: 0,
+            contents_url: `https://api.github.com/repos/acme/web/contents/docs/README.md?ref=${"9".repeat(40)}`,
+          },
+        ]).provide,
+      );
+      assert.isFalse(staleRefSha.autoMerge);
+
+      // Normal deleted file carrying parent commit ref in raw_url/contents_url MUST NOT fail as a head change.
+      const normalDeletion = yield* nukoBotMergeCheckAction(input).pipe(
+        makeGh([
+          {
+            filename: "docs/obsolete.md",
+            status: "removed",
+            additions: 0,
+            deletions: 12,
+            raw_url: `https://github.com/acme/web/raw/${BASE}/docs/obsolete.md`,
+            contents_url: `https://api.github.com/repos/acme/web/contents/docs/obsolete.md?ref=${BASE}`,
+          },
+        ]).provide,
+      );
+      assert.isTrue(normalDeletion.autoMerge);
+    }),
+);

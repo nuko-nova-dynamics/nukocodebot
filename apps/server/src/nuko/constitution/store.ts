@@ -59,6 +59,13 @@ export interface ConstitutionStore {
     readonly text: string;
     readonly attestation: AttestationSource;
   }) => Effect.Effect<AttestedRuleRecord | null, SqlError.SqlError>;
+  /** Records a server-attested tombstone (for example after repeated owner corrections). */
+  readonly recordTombstone: (input: {
+    readonly scope: AttestedRuleScope;
+    readonly botThreadId?: ThreadId | null | undefined;
+    readonly text: string;
+    readonly reason: string;
+  }) => Effect.Effect<AttestedRuleRecord | null, SqlError.SqlError>;
   /** Julio saved preferences.md directly: attest it and tombstone the lines he removed. */
   readonly attestPreferencesSnapshot: (
     botThreadId: ThreadId,
@@ -387,6 +394,30 @@ function makeInternalConstitutionStore(
       status: "active",
       attestation: input.attestation,
       tombstoneReason: null,
+      createdAtMs: rules.get(ruleId)?.createdAtMs ?? nowMs,
+      updatedAtMs: nowMs,
+    };
+    yield* persistRule(record);
+    rules.set(ruleId, record);
+    return record;
+  });
+
+  const recordTombstone: ConstitutionStore["recordTombstone"] = Effect.fn(
+    "NukoConstitution.recordTombstone",
+  )(function* (input) {
+    const text = ruleKey(input.text);
+    if (text === "" || holdsSecret(text)) return null;
+    const botThreadId = input.scope === "bot" ? (input.botThreadId ?? null) : null;
+    const ruleId = ruleIdFor(input.scope, botThreadId, text);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const record: AttestedRuleRecord = {
+      ruleId,
+      scope: input.scope,
+      botThreadId,
+      text,
+      status: "tombstoned",
+      attestation: "julio_tombstone",
+      tombstoneReason: input.reason.trim() || RETIRED_BY_JULIO,
       createdAtMs: rules.get(ruleId)?.createdAtMs ?? nowMs,
       updatedAtMs: nowMs,
     };
@@ -780,6 +811,7 @@ function makeInternalConstitutionStore(
 
   return {
     recordAttestedRule,
+    recordTombstone,
     attestPreferencesSnapshot,
     commitInstructionCardApproval,
     freezeAttestedPreferencesIfUnset,

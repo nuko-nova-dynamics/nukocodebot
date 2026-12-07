@@ -232,12 +232,33 @@ export const parsePullRequestFiles = (stdout: string): ReadonlyArray<MergeGateFi
   const items = (Array.isArray(pages) ? pages : []).flatMap((page) =>
     Array.isArray(page) ? page : [page],
   );
+  // Never attach unpinned patches from /pulls/{n}/files; workflow cost inspection pins patches to baseSha...headSha.
   return items.map(record).map((file) => ({
     path: text(file.filename),
     ...(text(file.previous_filename) === "" ? {} : { previousPath: text(file.previous_filename) }),
     additions: count(file.additions),
     deletions: count(file.deletions),
   }));
+};
+
+const FILE_REF_SHA_RE = /(?:[?&]ref=|\/raw\/)([0-9a-f]{40})(?:[/?#&]|$)/i;
+
+const extractPullFileRefShas = (stdout: string): ReadonlyArray<string> => {
+  const pages = JSON.parse(stdout) as unknown;
+  const items = (Array.isArray(pages) ? pages : []).flatMap((page) =>
+    Array.isArray(page) ? page : [page],
+  );
+  const refs: Array<string> = [];
+  for (const raw of items) {
+    const file = record(raw);
+    // Deleted files point raw_url/contents_url at the parent commit where they last existed.
+    if (text(file.status).toLowerCase() === "removed") continue;
+    for (const candidate of [text(file.contents_url), text(file.raw_url)]) {
+      const match = FILE_REF_SHA_RE.exec(candidate);
+      if (match?.[1] !== undefined) refs.push(match[1].toLowerCase());
+    }
+  }
+  return refs;
 };
 
 const PULL_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/;
@@ -308,34 +329,36 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   ) {
     const checks = [...first.checks];
     let after = first.checksAfter;
-    while (after !== null && headSha !== "") {
-      const next = yield* gh
-        .run([
-          "api",
-          "graphql",
-          "-f",
-          `query=${CHECKS_PAGE_QUERY}`,
-          "-f",
-          `owner=${owner}`,
-          "-f",
-          `repo=${repo}`,
-          "-f",
-          `oid=${headSha}`,
-          "-f",
-          `after=${after}`,
-        ])
-        .pipe(
-          Effect.flatMap((stdout) =>
-            Effect.try({
-              try: () => parseCheckPage(stdout),
-              catch: readFailed("gh returned checks Nuko could not read."),
-            }),
-          ),
-        );
-      checks.push(...next.checks);
-      // A cursor that does not move would loop for ever: stop, and count the rest as unlisted.
-      if (next.checksAfter === after) break;
-      after = next.checksAfter;
+    if (headSha !== "") {
+      while (after !== null) {
+        const next = yield* gh
+          .run([
+            "api",
+            "graphql",
+            "-f",
+            `query=${CHECKS_PAGE_QUERY}`,
+            "-f",
+            `owner=${owner}`,
+            "-f",
+            `repo=${repo}`,
+            "-f",
+            `oid=${headSha}`,
+            "-f",
+            `after=${after}`,
+          ])
+          .pipe(
+            Effect.flatMap((stdout) =>
+              Effect.try({
+                try: () => parseCheckPage(stdout),
+                catch: readFailed("gh returned checks Nuko could not read."),
+              }),
+            ),
+          );
+        checks.push(...next.checks);
+        // A cursor that does not move would loop for ever: stop, and count the rest as unlisted.
+        if (next.checksAfter === after) break;
+        after = next.checksAfter;
+      }
     }
     if (after !== null) checks.push({ name: "checks GitHub did not list", outcome: "unlisted" });
     return checks;
@@ -350,7 +373,10 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
     .pipe(
       Effect.flatMap((stdout) =>
         Effect.try({
-          try: () => parsePullRequestFiles(stdout),
+          try: () => ({
+            parsed: parsePullRequestFiles(stdout),
+            refShas: extractPullFileRefShas(stdout),
+          }),
           catch: readFailed("gh returned a file list Nuko could not read."),
         }),
       ),
@@ -367,12 +393,23 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
         ],
         { concurrency: "unbounded" },
       ).pipe(
-        Effect.map(([policy, checks, changed]) => ({
-          ...facts,
-          checks,
-          files: changed,
-          localChecksPolicy: policy,
-        })),
+        Effect.flatMap(([policy, checks, fileRead]) =>
+          Effect.gen(function* () {
+            const changed = fileRead.parsed;
+            const expectedHead = facts.headSha.toLowerCase();
+            if (expectedHead !== "" && fileRead.refShas.some((refSha) => refSha !== expectedHead)) {
+              return yield* new NukoGhError({
+                message: "Pull request head changed while reading its file list.",
+              });
+            }
+            return {
+              ...facts,
+              checks,
+              files: changed,
+              localChecksPolicy: policy,
+            };
+          }),
+        ),
       ),
     ),
   );

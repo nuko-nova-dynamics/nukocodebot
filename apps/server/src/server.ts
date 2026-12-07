@@ -22,6 +22,7 @@ import { memoryOutboxLayer } from "./nuko/memory/register.ts"; // nuko:
 import { nukoConstitutionLayer } from "./nuko/constitution/store.ts"; // nuko:
 import { nukoWorldFactsLayer } from "./nuko/constitution/preAction.ts"; // nuko:
 import { nukoLaunchEffectProbesLayer } from "./nuko/constitution/verifyEffect.ts"; // nuko:
+import { nukoRsiLayer } from "./nuko/constitution/rsiCompiler.ts"; // nuko:
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
 import { withBotToolsElsewhere } from "./nuko/botTools/runtime.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
@@ -782,6 +783,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   nukoConstitutionLayer, // nuko: attested rules and HMAC-signed lineage bundles
   nukoWorldFactsLayer, // nuko: structured repo visibility and world facts
   nukoLaunchEffectProbesLayer, // nuko: post-launch verifyEffect probes
+  nukoRsiLayer, // nuko: repeated owner correction escalation and regression cases
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
