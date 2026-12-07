@@ -52,13 +52,25 @@ const turnObservations = new Map<string, Array<TurnObservation>>();
 
 const structuredStatusPrefix = (output: unknown): string => {
   if (typeof output !== "object" || output === null || Array.isArray(output)) return "";
-  const record = output as Readonly<Record<string, unknown>>;
+  const outer = output as Readonly<Record<string, unknown>>;
+  const inner =
+    typeof outer.structuredContent === "object" &&
+    outer.structuredContent !== null &&
+    !Array.isArray(outer.structuredContent)
+      ? (outer.structuredContent as Readonly<Record<string, unknown>>)
+      : undefined;
   const flags: Array<string> = [];
-  if (record.timedOut === true) flags.push("timedOut=true");
-  if (typeof record.exitCode === "number" && record.exitCode !== 0) {
-    flags.push(`exitCode=${record.exitCode}`);
+  if (outer.timedOut === true || inner?.timedOut === true) flags.push("timedOut=true");
+  const exitCode = typeof inner?.exitCode === "number" ? inner.exitCode : outer.exitCode;
+  if (typeof exitCode === "number" && exitCode !== 0) flags.push(`exitCode=${exitCode}`);
+  if (
+    outer.isError === true ||
+    inner?.isError === true ||
+    outer.ok === false ||
+    inner?.ok === false
+  ) {
+    flags.push("error: tool failed");
   }
-  if (record.isError === true || record.ok === false) flags.push("error: tool failed");
   return flags.length === 0 ? "" : `${flags.join(" ")} `;
 };
 

@@ -87,11 +87,7 @@ const summarizeItem = (item: OrchestrationV2TurnItem): string => {
 type CommandTurnItem = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
 
 const commandFailed = (item: CommandTurnItem): boolean =>
-  item.status === "failed" ||
-  commandIndicatesFailure(item) ||
-  (item.exitCode === undefined &&
-    item.output !== undefined &&
-    observationContradictsLiveClaim(item.output));
+  item.status === "failed" || commandIndicatesFailure(item);
 
 const commandSucceeded = (item: CommandTurnItem): boolean =>
   item.status === "completed" && !commandFailed(item);

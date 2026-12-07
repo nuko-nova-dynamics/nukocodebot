@@ -112,8 +112,14 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(blocked.ok).toBe(false);
     if (!blocked.ok) expect(blocked.code).toBe("unverified_live_status");
 
-    // Structured timedOut and nonzero exitCode past long stdout still block live claims.
-    recordTurnObservation(botId, runId, "t3_bot_run", { timedOut: true, stdout: "" }, 2_500);
+    // Structured timedOut and nonzero exitCode inside MCP structuredContent still block live claims.
+    recordTurnObservation(
+      botId,
+      runId,
+      "t3_bot_run",
+      { structuredContent: { timedOut: true, stdout: "" }, content: [] },
+      2_500,
+    );
     expect(
       evaluateSendToUserPreAction({
         message: "All 16 instabox boxes are running.",
@@ -125,7 +131,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       botId,
       runId,
       "t3_bot_run",
-      { stdout: "a".repeat(2_000), exitCode: 1 },
+      { structuredContent: { stdout: "a".repeat(2_000), exitCode: 1 }, content: [] },
       2_600,
     );
     expect(
@@ -229,13 +235,26 @@ describe("Nuko pre-action checks & verifyEffect", () => {
           cmdItem("c-create", "instabox create --name test"),
           {
             ...cmdItem("c-exec-err", "instabox exec test -- vp test run"),
-            output: "Process exited with code 1\nError: command failed",
+            output: "Process exited with exit code 1",
           } as never,
         ],
         elapsedMs: 95_000,
         settled: true,
       });
       expect(outputOnlyFailure.outcome).toBe("mismatch");
+
+      const passingFailedWordTest = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          {
+            ...cmdItem("c-exec-pass", "instabox exec test -- vp test run"),
+            output: "PASS handles failed requests",
+          } as never,
+        ],
+        elapsedMs: 20_000,
+        settled: false,
+      });
+      expect(passingFailedWordTest.outcome).toBe("verified");
 
       // Failed instabox create stays pending rather than certifying, and instabox run verifies cleanly.
       const failedCreate = evaluateWorkerEffectItems({
