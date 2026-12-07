@@ -2,6 +2,8 @@
 
 A Nuko host can serve its MCP endpoint at a public HTTPS address through upstream's T3 Connect tunnel, so cloud clients such as ChatGPT or claude.ai connectors can reach it, not only clients on the tailnet. T3 Connect is upstream's hosted service: a Cloudflare tunnel managed by their relay at `relay.t3.codes`, with sign-in through their Clerk account. It stays off until you turn it on per host, as [SPEC.md](./SPEC.md) requires.
 
+Stock T3 Code clients signed in to the same T3 Connect account add every environment the account lists (upstream PR #49797). A Nuko host adds 1,000,000 to the orchestration protocol version in its answer to the relay's health check, so those clients treat it as incompatible and do not add it while it answers that check. A stock client that added the host before this change keeps it until you remove it there in **Settings → Environments**. A removed environment is not added again on that device until it signs out of T3 Connect.
+
 The tunnel forwards every route on the host's loopback origin, `/mcp` and its OAuth routes included. Access through it uses the same OAuth sign-in as any outside agent: a client without a token gets `401`, and signing in needs your approval with a pairing code or a browser already signed in on that address.
 
 ## Turn it on
