@@ -7120,6 +7120,7 @@
   "5fe8a6634a3529f6": "Envoi des commentaires",
   "67a503b54c93e830": "Chargement des messages",
   "1d71de619ed453a1": "Préparation du worktree",
+  "b8815d5940810b09": "Cette question n’est plus ouverte",
   "3ae841a4f0a86104": "Cette question a déjà reçu une réponse",
   "da538f16f19de0d3": "Chargement…",
   "14e47f82040ceff1": "L’API Presse-papiers n’est pas disponible pour copier la commande.",
@@ -9727,7 +9728,9 @@
   "b92e627de0701ea2": "Non",
   "c71f548f3b6fcd7c": "Ouvrir le Bot",
   "59dce404b5b4ac88": "Ignorer",
+  "75762a3908234155": ["Ignorer la question de ", ["name"]],
   "23ad65e11896afa1": "Votre réponse ne lui est pas parvenue",
+  "c007307739d2a086": ["Réponse non transmise : ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " terminé, non signalé"],
   "b1dbd7ee90a3eab8": [
@@ -23851,7 +23854,11 @@
     ]
   ],
   "8023339b50b840a9": ["Question : ", ["question"]],
+  "7fe71aca8a6f731a": "Ignorer la question",
+  "36b4db9a66848337": "Ignorer",
+  "c62811de3a509f84": ["Résolue : ", ["reason"]],
   "bcd27cf395761d62": "Envoyer un message à la place",
+  "b327f56d2b2b23aa": ["Plus ouverte : ", ["question"]],
   "597496af0685b64a": ["Déjà répondu : ", ["question"]],
   "d6fc6d6a039a5ecc": "Répondre à la suivante",
   "c739303e75078724": ["Réponse à : ", ["question"]],
@@ -23862,6 +23869,8 @@
   "fe7dc28282796f02": "Répondu. En attente du Bot.",
   "f2a9fc05a66ca6e7": "Votre réponse n'a pas atteint le Bot.",
   "91f8a74d70d324f5": "Renvoyer",
+  "9e66e7c04402daa0": "Résolue",
+  "04a90023dd90df25": "Ignorée",
   "4232d46be6c70c39": ["Vous : ", ["text"]],
   "8b56f8718d0cd534": "Hier",
   "9de84ea935fb0286": [

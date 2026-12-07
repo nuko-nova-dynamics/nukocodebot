@@ -22,7 +22,7 @@ import {
 } from "@t3tools/shared/nuko/chatCards";
 import { nukoIsBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { CheckIcon, MessageCircleQuestionIcon } from "lucide-react";
+import { CheckIcon, MessageCircleQuestionIcon, XIcon } from "lucide-react";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -186,8 +186,14 @@ function QuestionCard(props: {
   ).data;
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
   const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "question answer retry" });
+  const dismiss = useAtomCommand(botChatEnvironment.dismissQuestion, {
+    label: "question dismiss",
+  });
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
+  );
+  const canDismissOperate = useAtomValue(
+    botChatEnvironment.dismissQuestion.permissionAtom(props.environmentId),
   );
   const [busy, setBusy] = useState(false);
   const listed = state?.questions?.find((q) => q.questionId === props.questionId);
@@ -204,6 +210,7 @@ function QuestionCard(props: {
   const question = listed ?? older ?? undefined;
   const view = nukoQuestionCardView(question);
   const open = view.status === "open";
+  const canDismiss = open || (view.status === "answered" && view.delivery === "failed");
   const ticks = useSyncExternalStore(nukoQuestionTicks.subscribe, () =>
     nukoQuestionTicks.get(props.questionId),
   );
@@ -238,6 +245,19 @@ function QuestionCard(props: {
       input: { threadId: props.botThreadId, questionId: props.questionId },
     }).finally(() => setBusy(false));
   };
+  const dismissCard = () => {
+    setBusy(true);
+    void dismiss({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId: props.questionId },
+    })
+      .then((result) => {
+        if (result._tag === "Success") {
+          nukoQuestionTicks.clear(props.questionId);
+        }
+      })
+      .finally(() => setBusy(false));
+  };
   const otherLetter = nukoOptionLetter(props.options.length);
   return (
     <div
@@ -246,9 +266,24 @@ function QuestionCard(props: {
       data-nuko-question-card={props.questionId}
       className="flex w-full max-w-xl min-w-0 flex-col gap-1 rounded-2xl border border-border/70 bg-card px-2 pt-3 pb-2 shadow-xs/5"
     >
-      <p className="px-2 pb-1 text-sm font-semibold whitespace-pre-line text-foreground">
-        {props.question}
-      </p>
+      <div className="flex items-start gap-2 px-2 pb-1">
+        <p className="min-w-0 flex-1 text-sm font-semibold whitespace-pre-line text-foreground">
+          {props.question}
+        </p>
+        {canDismiss ? (
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label={gt({ context: "button: dismiss an open question card" })`Dismiss question`}
+            title={gt({ context: "button: dismiss an open question card" })`Dismiss`}
+            disabled={!canDismissOperate || busy}
+            onClick={dismissCard}
+            className="-mt-0.5 -me-1 shrink-0"
+          >
+            <XIcon className="size-3.5" />
+          </Button>
+        ) : null}
+      </div>
       {props.options.map((option, index) => (
         <OptionRow
           key={option.label}
@@ -354,6 +389,21 @@ function QuestionCard(props: {
           )}
         </div>
       ) : null}
+      {view.status === "closed" ? (
+        <div className="flex min-h-6 items-center gap-2 px-2 pt-0.5 text-2xs text-muted-foreground">
+          {view.by === "bot" ? (
+            view.reason !== null ? (
+              gt({
+                context: "a Bot's question card that the Bot closed with a reason",
+              })`Resolved: ${{ reason: view.reason }}`
+            ) : (
+              <T context="a Bot's question card that the Bot closed">Resolved</T>
+            )
+          ) : (
+            <T context="a Bot's question card that Julio dismissed">Dismissed</T>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -413,6 +463,7 @@ export type NukoAnswerTarget =
       readonly kind: "answered";
       readonly questionId: string;
       readonly question: string;
+      readonly closed?: true;
       readonly next: { readonly questionId: string; readonly question: string } | null;
       readonly sendAsMessage: () => void;
       readonly answerNext: (() => void) | null;
@@ -496,6 +547,7 @@ export function useNukoAnswerTarget(
     kind: "answered",
     questionId: resolved.questionId,
     question: resolved.question,
+    ...(resolved.closed ? { closed: true as const } : {}),
     next,
     sendAsMessage,
     answerNext:
@@ -548,10 +600,15 @@ export function useNukoAnswerBanner(target: NukoAnswerTarget | null) {
         id: NUKO_ANSWER_BANNER_ID,
         variant: "warning" as const,
         icon: <MessageCircleQuestionIcon />,
-        title: gt({
-          context:
-            "above the message box: the question card this draft was typed for is no longer open",
-        })`Already answered: ${{ question: target.question }}`,
+        title: target.closed
+          ? gt({
+              context:
+                "above the message box: the question card this draft was typed for was dismissed or closed",
+            })`No longer open: ${{ question: target.question }}`
+          : gt({
+              context:
+                "above the message box: the question card this draft was typed for is no longer open",
+            })`Already answered: ${{ question: target.question }}`,
         actions: (
           <>
             {target.answerNext === null ? null : (

@@ -17,12 +17,14 @@ import {
   nukoRestoreRepair,
   nukoSameProject,
   nukoSameToolRef,
+  NukoBotQuestionId,
   NukoOpenWorkItem,
   type NukoBotTools,
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   type OrchestrationV2ServerCommand,
   CommandId,
+  IsoDateTime,
   type ProjectId,
   ThreadId,
   type ThreadBotConfig,
@@ -710,6 +712,16 @@ export const NukoMemoryReadFields = {
   ...NukoMemoryReadGoalFields,
   /** Threads you started or handed work to that you still owe Julio a result for. */
   openWork: Schema.optional(Schema.Array(NukoOpenWorkItem)),
+  /** Your open question cards waiting on Julio; close one with t3_bot_question_close if answered in chat or obsolete. */
+  openQuestions: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        questionId: NukoBotQuestionId,
+        question: Schema.String,
+        createdAt: IsoDateTime,
+      }),
+    ),
+  ),
   /** Julio's voice: write anything he sends as his own (mail drafts, messages) this way. */
   voice: Schema.optional(Schema.String),
   /** Your own skills, MCP servers and secrets by name. A worker gets only those you hand it. */

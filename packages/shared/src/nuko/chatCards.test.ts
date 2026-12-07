@@ -382,4 +382,54 @@ describe("Nuko chat cards", () => {
       nukoQuestionAnswerDisplayText("> Enable nightly checks?\n\nOnly on weekdays, skip weekends."),
     ).toBe("Only on weekdays, skip weekends.");
   });
+
+  it("renders closed cards as dismissed or resolved, excludes them from composer cards, and holds bound drafts", () => {
+    const dismissed = card("d", "2026-12-03T10:00:00.000Z", {
+      status: "answered",
+      delivery: "delivered",
+      unanchored: true,
+      closed: { by: "julio" },
+    });
+    const resolved = card("r", "2026-12-03T11:00:00.000Z", {
+      status: "answered",
+      delivery: "delivered",
+      unanchored: true,
+      closed: { by: "bot", reason: "Julio answered in chat" },
+    });
+    const open = card("o", "2026-12-03T12:00:00.000Z", { unanchored: true });
+
+    expect(nukoQuestionCardView(dismissed)).toEqual({
+      status: "closed",
+      by: "julio",
+      reason: null,
+    });
+    expect(nukoQuestionCardView(resolved)).toEqual({
+      status: "closed",
+      by: "bot",
+      reason: "Julio answered in chat",
+    });
+    expect(nukoComposerQuestions([dismissed, resolved, open]).map((q) => q.questionId)).toEqual([
+      "o",
+    ]);
+    expect(
+      nukoComposerAnswerState({
+        questions: [resolved, open],
+        choice: undefined,
+        meta: {
+          hasText: true,
+          isSlash: false,
+          isOverlong: false,
+          hasAttachmentsOrContext: false,
+          freshContext: false,
+        },
+        binding: { kind: "question", questionId: "r", question: "Question r?", explicit: true },
+      }),
+    ).toEqual({
+      kind: "answered",
+      questionId: "r",
+      question: "Question r?",
+      closed: true,
+      next: { questionId: "o", question: "Question o?" },
+    });
+  });
 });

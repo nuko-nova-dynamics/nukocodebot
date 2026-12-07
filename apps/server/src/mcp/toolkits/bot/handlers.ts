@@ -9,7 +9,10 @@ import * as Effect from "effect/Effect";
 
 import * as BotService from "../../../bots/BotService.ts";
 import { nukoMemoryReadChain } from "../../../nuko/botChain.ts"; // nuko:
-import { nukoSettleInstructionCards } from "../../../nuko/botChat/BotChatService.ts"; // nuko:
+import {
+  nukoReadOpenQuestions,
+  nukoSettleInstructionCards,
+} from "../../../nuko/botChat/BotChatService.ts"; // nuko:
 import { nukoBotHandlers } from "../../../nuko/botTools.ts"; // nuko:
 import { nukoGuardDreamNoteDelete, nukoGuardDreamNoteWrite } from "../../../nuko/memory/dream.ts"; // nuko:
 import { readingBotOf } from "../../../nuko/routines/heartbeatCaller.ts"; // nuko:
@@ -99,6 +102,7 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
           bots,
           yield* ThreadManagementService.ThreadManagementService,
         )), // nuko:
+        ...(yield* nukoReadOpenQuestions(threadId)), // nuko: open question cards for t3_bot_question_close
       };
     }),
   ),

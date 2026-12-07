@@ -233,6 +233,17 @@ export const NukoBotQuestion = Schema.Struct({
   unanchored: Schema.Boolean,
   /** True when the chat holds no tool result for the card. Absent from older servers. */
   aboveComposer: Schema.optional(Schema.Boolean),
+  /**
+   * Closed without an answer: dismissed by Julio or resolved by the Bot (with a short reason).
+   * On the wire `status` stays `"answered"` and `delivery` `"delivered"` so older apps still
+   * decode the chat state and stop treating the card as open.
+   */
+  closed: Schema.optional(
+    Schema.Struct({
+      by: Schema.Literals(["julio", "bot"]),
+      reason: Schema.optional(Line),
+    }),
+  ),
 });
 export type NukoBotQuestion = typeof NukoBotQuestion.Type;
 
@@ -258,6 +269,13 @@ export const NukoQuestionsWaiting = Schema.Struct({
       createdAt: IsoDateTime,
       /** Asked in a list-only turn (a nightly dream's wake): listed, never announced. */
       listOnly: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  /** Newest failed-delivery card when `newest` is null, so Needs you names and can dismiss it. */
+  failedCard: Schema.optional(
+    Schema.Struct({
+      questionId: NukoBotQuestionId,
+      question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
     }),
   ),
 });
@@ -298,6 +316,13 @@ export const NukoQuestionRetryInput = Schema.Struct({
   questionId: NukoBotQuestionId,
 });
 export type NukoQuestionRetryInput = typeof NukoQuestionRetryInput.Type;
+
+/** Julio dismisses an open or failed question card without sending a message to the Bot. */
+export const NukoQuestionDismissInput = Schema.Struct({
+  threadId: ThreadId,
+  questionId: NukoBotQuestionId,
+});
+export type NukoQuestionDismissInput = typeof NukoQuestionDismissInput.Type;
 
 /** `accepted`: this answer is the card's. False when the card already had another answer. */
 export const NukoQuestionAnswerResult = Schema.Struct({
@@ -470,6 +495,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   decideProactiveProposal: "nuko.botChat.decideProactiveProposal",
   answerQuestion: "nuko.botChat.answerQuestion",
   retryAnswer: "nuko.botChat.retryAnswer",
+  dismissQuestion: "nuko.botChat.dismissQuestion",
   questionsWaiting: "nuko.botChat.questionsWaiting",
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
@@ -533,6 +559,11 @@ export const NUKO_BOT_CHAT_RPCS = [
   }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.retryAnswer, {
     payload: NukoQuestionRetryInput,
+    success: NukoBotQuestion,
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.dismissQuestion, {
+    payload: NukoQuestionDismissInput,
     success: NukoBotQuestion,
     error,
   }),
@@ -624,6 +655,7 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.dismissQuestion]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: AuthOrchestrationOperateScope,
@@ -658,6 +690,7 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.dismissQuestion]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: "nukoBotChat",

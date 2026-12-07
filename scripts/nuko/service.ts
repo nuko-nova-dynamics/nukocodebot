@@ -47,7 +47,7 @@ const [action] = process.argv.splice(2, 1);
 if (action !== "install" && action !== "update") throw new Error("Use install or update.");
 const options = args();
 const { root, repo, dryRun, sandbox } = options;
-const { request, target } = options.values;
+const { request, target, commit: pinned } = options.values;
 if (
   (request !== undefined || target !== undefined) &&
   (!request ||
@@ -57,6 +57,14 @@ if (
     !/^[a-f0-9]{40}$/.test(target))
 ) {
   throw new Error("Invalid Nuko update request.");
+}
+// --commit installs an earlier commit of Nuko main first, for an installed build that cannot
+// reopen the database main's tip migrates. The next run continues to the tip.
+if (
+  pinned !== undefined &&
+  (action !== "update" || request !== undefined || !/^[a-f0-9]{40}$/.test(pinned))
+) {
+  throw new Error("Use update --commit with a full commit id and no update request.");
 }
 const current = NodePath.join(root, "current");
 const previous = NodePath.join(root, "previous");
@@ -269,7 +277,15 @@ await job(
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
-    const commit = git(repo, "rev-parse", "origin/main");
+    const tip = git(repo, "rev-parse", "origin/main");
+    // The checks below also require it to follow the installed build and hold accepted upstream.
+    if (
+      pinned !== undefined &&
+      run(repo, "git", ["merge-base", "--is-ancestor", pinned, tip]).status !== 0
+    ) {
+      throw new Error("--commit must name a commit in Nuko main.");
+    }
+    const commit = pinned ?? tip;
     result.commit = commit;
     if (request && commit !== target) throw new Skip("Nuko main changed. Check for updates again.");
     const active = existingBuild(root, "current");
@@ -287,7 +303,10 @@ await job(
         if (sandbox) refreshMaintenance(root, active, repo);
         else refreshJobs(active, note);
       }
-      note("Nuko main is already installed.");
+      // A --commit run that stopped after the switch left today's failed tip on record.
+      if (pinned && commit !== tip && !dryRun)
+        NodeFS.rmSync(NodePath.join(root, "update", "completed.json"), { force: true });
+      note(pinned ? "That commit is already installed." : "Nuko main is already installed.");
       return;
     }
     if (
@@ -296,14 +315,19 @@ await job(
       run(repo, "git", ["merge-base", "--is-ancestor", git(active, "rev-parse", "HEAD"), commit])
         .status !== 0
     ) {
-      throw new Error("Nuko main was rewritten. Inspect the installed build before updating.");
+      throw new Error(
+        pinned
+          ? "--commit must name a commit after the installed build."
+          : "Nuko main was rewritten. Inspect the installed build before updating.",
+      );
     }
     let quietRun = false;
     if (action === "update" && !dryRun) {
       const gate = releaseWindow({
         last: lastRelease(root),
         now: new Date(),
-        requested: request !== undefined,
+        // Someone asked for this commit by name, like a tap on Update.
+        requested: request !== undefined || pinned !== undefined,
       });
       if (gate.release === "later") {
         batched = true;
@@ -320,7 +344,7 @@ await job(
     const tips = fetchUpstream(repo, hasRemote ? "upstream" : upstreamUrl);
     result.upstream = tips;
     verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
-    if (action === "update" && !request) once(commit);
+    if (action === "update" && !request && !pinned) once(commit);
     const candidate = worktree(repo, NodePath.join(root, "builds"), commit);
     let keep = false;
     let restoreUnconfirmed = false;
@@ -342,11 +366,15 @@ await job(
         // The tested build restarts once the server continues every running thread. A thread it
         // would not continue holds the restart until the quiet time.
         const moment = await waitForIdle(root, step, {
-          ...requestWatch(root, commit, process.ppid, {
-            adopted: request !== undefined,
-            adopt,
-            note,
-          }),
+          // A tap on Update asks for main's tip; a --commit run neither takes it over nor yields.
+          // Someone is waiting on it all the same, so it gives up after the same two hours.
+          ...(pinned
+            ? { requested: () => true }
+            : requestWatch(root, commit, process.ppid, {
+                adopted: request !== undefined,
+                adopt,
+                note,
+              })),
           // The quiet-time run built after the quiet time; it must not wait for the next one.
           ...(quietRun ? { quietAt: new Date(0) } : {}),
         });
@@ -357,6 +385,7 @@ await job(
         if (moment === "quiet time")
           note("Restarting at the quiet time while threads run; the server continues what it can.");
       }
+      const releasedBefore = lastRelease(root);
       step("Restarting Nuko on the new build");
       const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
       const originalRuntime = NodeFS.existsSync(stateFile)
@@ -409,7 +438,13 @@ await job(
         }
         throw error;
       }
-      NodeFS.writeFileSync(releaseFile(root), `${new Date().toISOString()}\n`, { mode: 0o600 });
+      // An earlier commit installed on the way to the tip is not a release. The next scheduled
+      // run continues to the tip: it keeps the release time from before (a host without a
+      // record reads the time `current` changed), and forgets a tip it failed to install today.
+      const released = commit === tip ? new Date() : (releasedBefore ?? new Date(0));
+      NodeFS.writeFileSync(releaseFile(root), `${released.toISOString()}\n`, { mode: 0o600 });
+      if (commit !== tip)
+        NodeFS.rmSync(NodePath.join(root, "update", "completed.json"), { force: true });
       if (active) pointLink(previous, active);
       if (older && older !== active) removeWorktree(repo, older);
       if (action === "install" && options.values["catch-up"] && !sandbox)

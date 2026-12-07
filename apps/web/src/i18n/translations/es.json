@@ -7072,6 +7072,7 @@
   "5fe8a6634a3529f6": "Enviando comentarios",
   "67a503b54c93e830": "Cargando mensajes",
   "1d71de619ed453a1": "Preparando el worktree",
+  "b8815d5940810b09": "Esta pregunta ya no está abierta",
   "3ae841a4f0a86104": "Esta pregunta ya fue respondida",
   "da538f16f19de0d3": "Cargando…",
   "14e47f82040ceff1": "La API del portapapeles no está disponible al copiar el comando.",
@@ -9668,7 +9669,9 @@
   "b92e627de0701ea2": "No",
   "c71f548f3b6fcd7c": "Abrir Bot",
   "59dce404b5b4ac88": "Descartar",
+  "75762a3908234155": ["Descartar pregunta de ", ["name"]],
   "23ad65e11896afa1": "Tu respuesta no le llegó",
+  "c007307739d2a086": ["Tu respuesta no llegó: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " terminó, sin informar"],
   "b1dbd7ee90a3eab8": [
@@ -23730,7 +23733,11 @@
     ]
   ],
   "8023339b50b840a9": ["Pregunta: ", ["question"]],
+  "7fe71aca8a6f731a": "Descartar pregunta",
+  "36b4db9a66848337": "Descartar",
+  "c62811de3a509f84": ["Resuelta: ", ["reason"]],
   "bcd27cf395761d62": "Enviar un mensaje",
+  "b327f56d2b2b23aa": ["Ya no está abierta: ", ["question"]],
   "597496af0685b64a": ["Ya respondida: ", ["question"]],
   "d6fc6d6a039a5ecc": "Responder la siguiente",
   "c739303e75078724": ["Respondiendo: ", ["question"]],
@@ -23741,6 +23748,8 @@
   "fe7dc28282796f02": "Respondida. Esperando al Bot.",
   "f2a9fc05a66ca6e7": "Tu respuesta no llegó al Bot.",
   "91f8a74d70d324f5": "Enviar de nuevo",
+  "9e66e7c04402daa0": "Resuelta",
+  "04a90023dd90df25": "Descartada",
   "4232d46be6c70c39": ["Tú: ", ["text"]],
   "8b56f8718d0cd534": "Ayer",
   "9de84ea935fb0286": [

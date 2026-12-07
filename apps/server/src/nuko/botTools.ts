@@ -13,7 +13,12 @@ import {
   NukoPeerWorkerApproval,
   nukoPeerWorkerApprovalHandler,
 } from "./botApprovalTool.ts";
-import { NukoBotAsk, nukoBotAskHandler } from "./botChat/askTool.ts";
+import {
+  NukoBotAsk,
+  NukoBotQuestionClose,
+  nukoBotAskHandler,
+  nukoBotQuestionCloseHandler,
+} from "./botChat/askTool.ts";
 import {
   NukoBotList,
   NukoBotMessage,
@@ -93,6 +98,7 @@ export const NukoBotTools = [
   NukoBotPromises,
   NukoBotVoice,
   NukoBotAsk,
+  NukoBotQuestionClose,
   NukoBotList,
   NukoBotMessage,
 ] as const;
@@ -127,6 +133,7 @@ export const nukoBotHandlers = {
   t3_bot_promises: nukoBotPromisesHandler,
   t3_bot_voice: nukoBotVoiceHandler,
   t3_bot_ask: nukoBotAskHandler,
+  t3_bot_question_close: nukoBotQuestionCloseHandler,
   t3_bot_list: nukoBotListHandler,
   t3_bot_message: nukoBotMessageHandler,
 };

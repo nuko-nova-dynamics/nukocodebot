@@ -9,7 +9,7 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { maskSecrets } from "./maintenance.ts";
+import { databasePath, maskSecrets } from "./maintenance.ts";
 
 import {
   boxRepo,
@@ -237,26 +237,13 @@ console.log("allowance: " + JSON.stringify(allowance));
 '
 `;
 
-const buildScript = (node: string, umask: number, base: string) =>
-  `${header(node, umask, [base])}
+const buildScript = (node: string, umask: number, base: string, rollback: string | null) =>
+  `${header(node, umask, [...new Set([base, ...(rollback === null ? [] : [rollback])])])}
 mkdir -p /data/tmp/nuko-build
 node --input-type=module -e '
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { build, databasePath, removeWorktree, upgradeProbe, withServer, worktree } from "${hostScripts}/maintenance.ts";
-const scratch = "/data/tmp/nuko-build";
-build("${boxRepo}");
-console.log("built the candidate");
-const old = worktree("${boxRepo}", scratch, "${base}");
-const home = fs.mkdtempSync(path.join(scratch, "old-home-"));
-try {
-  build(old);
-  await withServer(old, home, async () => {});
-  await upgradeProbe("${boxRepo}", scratch, databasePath(home));
-  console.log("upgraded a database the base build made");
-} finally {
-  removeWorktree("${boxRepo}", old);
-}
+import { verifyUpgrade } from "${hostScripts}/maintenance.ts";
+await verifyUpgrade({ repo: "${boxRepo}", cwd: "${boxRepo}", scratch: "/data/tmp/nuko-build", base: "${base}", rollback: ${JSON.stringify(rollback)} });
+console.log("upgraded a database the base build made, and the build before this one reopened it");
 '
 `;
 
@@ -301,14 +288,20 @@ function keepLogs(scratch: string, runId: string, env: NodeJS.ProcessEnv) {
 }
 
 export type RemoteVerifyOptions = {
+  /** The repository `cwd` is a worktree of. */
+  readonly repo: string;
   readonly cwd: string;
   readonly base: string;
+  /** The Nuko main a host runs before this build; null for none. */
+  readonly rollback: string | null;
   readonly upstreamMain: string;
   /** Files the upstream baseline compares, as catch-up.ts selects them. */
   readonly selected: ReadonlySet<string>;
   readonly botsAndNuko: readonly string[];
-  /** This host's database, whose copy the candidate must upgrade. */
-  readonly database?: string | undefined;
+  /** This host's Nuko home, whose database the candidate must upgrade as a copy. */
+  readonly home: string;
+  /** A folder on the checkout's disk for that copy and the checkouts that reopen it. */
+  readonly hostScratch: string;
   readonly env: NodeJS.ProcessEnv;
   readonly step: (name: string) => void;
   readonly note: (text: string) => void;
@@ -319,7 +312,9 @@ export type RemoteVerifyOptions = {
  * the checks here; throws when a check fails.
  */
 export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boolean> {
-  const { cwd, base, upstreamMain, selected, botsAndNuko, database, env, step, note } = options;
+  const { repo, cwd, base, rollback, upstreamMain, selected, botsAndNuko, home, env, step, note } =
+    options;
+  const { hostScratch } = options;
   const log: Log = (line) => {
     console.log(`[remote-verify ${new Date().toISOString().slice(11, 19)}] ${line}`);
     note(line);
@@ -358,20 +353,22 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       `run ${runId}: ${tests.length} changed-file test files on ${testPlan.length} boxes, ${botsAndNuko.length} Bot and Nuko test files on ${botPlan.length}, and 3 boxes for checks, baseline and build, from ${snapshots.usable?.name ?? "the template (building a snapshot)"}`,
     );
 
-    // This host's database never leaves it: the candidate migrates a copy here, which needs only
-    // its dependencies, not a build.
+    // This host's database never leaves it: the candidate migrates a copy here, and the builds a
+    // failed update would roll back to reopen it. That needs their dependencies, not a build.
     const liveProbe = (async () => {
-      if (!database || !NodeFS.existsSync(database)) return;
-      // A child process, so the install and migration do not stall the boxes' orchestration.
+      if (!NodeFS.existsSync(databasePath(home))) return;
+      // A child process, so the installs and migration do not stall the boxes' orchestration.
       const probe = `
-        import { toolchain, upgradeProbe } from ${JSON.stringify(NodePath.join(import.meta.dirname, "maintenance.ts"))};
-        toolchain(process.argv[1]).vp(["i", "--frozen-lockfile"]);
-        await upgradeProbe(process.argv[1], process.argv[2], process.argv[3]);
+        import { verifyLiveUpgrade } from ${JSON.stringify(NodePath.join(import.meta.dirname, "maintenance.ts"))};
+        await verifyLiveUpgrade(JSON.parse(process.argv[1]));
       `;
+      // Installing in a checkout on another disk (the temporary folder) would download every
+      // package again.
+      const input = JSON.stringify({ repo, cwd, scratch: hostScratch, rollback, root: home });
       const output = await new Promise<{ code: number; text: string }>((resolve) => {
         const child = NodeChildProcess.spawn(
           process.execPath,
-          ["--input-type=module", "-e", probe, cwd, scratch, database],
+          ["--input-type=module", "-e", probe, input],
           { cwd, env, stdio: ["ignore", "pipe", "pipe"] },
         );
         let text = "";
@@ -386,10 +383,12 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
           mode: 0o600,
         });
         throw new Error(
-          `The candidate could not upgrade a copy of this host's database (exit ${output.code}). Its output is in ~/.nuko/test-shards/runs/${runId}/host-database.log.`,
+          `The candidate could not upgrade a copy of this host's database, or an earlier build could not reopen it (exit ${output.code}). The output is in ~/.nuko/test-shards/runs/${runId}/host-database.log.`,
         );
       }
-      log(`the candidate upgraded a copy of this host's database (${secondsSince(started)})`);
+      log(
+        `the candidate upgraded a copy of this host's database, and the earlier builds reopened it (${secondsSince(started)})`,
+      );
     })();
     liveProbe.catch(() => {});
     // The probe installs in this checkout and works in the scratch folder, so the checks start
@@ -565,7 +564,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const job = await boxJob(
         box,
         "build",
-        buildScript(node, umask, base),
+        buildScript(node, umask, base, rollback),
         scratch,
         timeoutSeconds,
       );
@@ -574,7 +573,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         throw new Error(
           `Build and database upgrade failed:\n${job.log.trimEnd().split("\n").slice(-40).join("\n")}`,
         );
-      log(`build and database upgrade passed (${secondsSince(started)})`);
+      log(`build, database upgrade and rollback passed (${secondsSince(started)})`);
     })();
     const checks = (async () => {
       const { box } = await prepare(`${runId}-checks`);
@@ -597,14 +596,18 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
           const asked = request.split("\n").filter((arg) => TEST.test(arg));
           const results = await testRun;
           // As check:changed does here: a file is excused only while the candidate's own list
-          // names it too.
-          const listed = JSON.parse(
-            NodeFS.readFileSync(
-              NodePath.join(cwd, "scripts/nuko/upstream-test-failures.json"),
-              "utf8",
-            ),
-          ) as Record<string, unknown>;
-          const excused = new Set((await baseline).filter((file) => Object.hasOwn(listed, file)));
+          // names it too. The list is read only when there is something to excuse.
+          const allowed = await baseline;
+          const listed =
+            allowed.length === 0
+              ? {}
+              : (JSON.parse(
+                  NodeFS.readFileSync(
+                    NodePath.join(cwd, "scripts/nuko/upstream-test-failures.json"),
+                    "utf8",
+                  ),
+                ) as Record<string, unknown>);
+          const excused = new Set(allowed.filter((file) => Object.hasOwn(listed, file)));
           const { files: failed, unattributed } = failures(results, cwd);
           const missing = asked.filter((file) => !tests.includes(file));
           const blocking = [...failed].filter((file) => asked.includes(file) && !excused.has(file));

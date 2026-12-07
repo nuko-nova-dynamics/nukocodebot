@@ -12,6 +12,31 @@ Nightly catch-up runs via `~/.nuko/maintenance/catch-up.ts` (installed copy, sin
 6. Run `node scripts/nuko/catch-up.ts verify` from the original checkout (`CHECK_CHANGED_TIMEOUT` in `service.env` overrides the 2-hour per-step ceiling). Retry up to 3 times if checks fail.
 7. Run `node scripts/nuko/catch-up.ts publish` from the original checkout after verification passes. Never push or update `nuko-catch-up-accepted` by hand.
 
+## When an update cannot roll back
+
+Before it switches builds, the updater migrates a copy of the database with the new build and makes the installed build reopen that copy. A failed update switches back to the installed build, so a build that refuses the migrated database would leave nothing that starts. When the installed build refuses, the update stops at "Test migration on a copy of the database" and changes nothing.
+
+`verify` runs the same check before a catch-up can publish: Nuko `main` from before the merge, and the build installed on the catch-up host, must each reopen the database the merge migrates, and the pre-merge server must start on it. A merge that fails this must not reach `main`.
+
+A host that is further behind than the catch-up host can still be refused. Install an earlier commit of `main` that its build can reopen, one that was `main`'s tip, then let the next run continue to the tip:
+
+```sh
+~/.nuko/maintenance/update.sh --commit <full commit id>
+```
+
+Candidates are the commits just before each migration change, newest first: `git log --first-parent --format=%H <installed>..origin/main -- apps/server/src/persistence/Migrations.ts` lists the changes, and the first parent of each is a candidate. A host whose installed updater predates `--commit` runs the script from a checkout of current `main` instead, with the service's environment and Node:
+
+```sh
+m=~/.nuko/maintenance; source "$m/runtime.sh"; nuko_load_service_env
+node=$(nuko_maintenance_node "$m")
+repo=$("$node" -p "JSON.parse(require('node:fs').readFileSync('$m/config.json', 'utf8')).repo")
+"$node" <checkout of main>/scripts/nuko/service.ts update --repo "$repo" --commit <full commit id>
+```
+
+`--repo` must be the host's own checkout from `config.json`: the installed builds are its worktrees, and the update removes the oldest one after it switches.
+
+Never make a build accept another build's migrations by a closed list of names. 256b168 accepted upstream's migrations after 126 only as an exact prefix of the five it knew (127 to 131), so it refused the database of the next catch-up, which added 132 and 133, and no host could install that catch-up. A build must start on a ledger where a newer build recorded later migrations; `Migrations.test.ts` ("still starts after a newer build recorded a later V2 migration") holds that.
+
 ## Manual acceptance escape hatch
 
 After a reviewed PR merges upstream commits onto Nuko `main` outside nightly catch-up, publish the acceptance record on a Nuko host without pulling newer upstream commits:

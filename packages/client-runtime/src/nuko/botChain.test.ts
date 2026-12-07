@@ -238,17 +238,31 @@ describe("nukoNeedsYou", () => {
         createdAt: string;
       } | null,
     };
-    const listed = (bots: ReadonlyArray<typeof waiting>, envId = nico.environmentId) =>
+    const listed = (
+      bots: ReadonlyArray<
+        typeof waiting & { failedCard?: { questionId: string; question: string } }
+      >,
+      envId = nico.environmentId,
+    ) =>
       nukoNeedsYou(groupBots([nico]), [], [], nukoQuestionsWaitingOn(envId, bots)).map((i) => [
         i.bot.id,
         i.kind,
         i.question ?? null,
         i.answerFailed ?? false,
+        i.questionId ?? null,
       ]);
-    expect(listed([waiting])).toEqual([["nico", "question", "Merge #12?", false]]);
-    expect(listed([{ ...waiting, count: 1, failed: 1, newest: null }])).toEqual([
-      ["nico", "question", null, true],
-    ]);
+    expect(listed([waiting])).toEqual([["nico", "question", "Merge #12?", false, "q2"]]);
+    expect(
+      listed([
+        {
+          ...waiting,
+          count: 1,
+          failed: 1,
+          newest: null,
+          failedCard: { questionId: "q-failed", question: "Retry deploy?" },
+        },
+      ]),
+    ).toEqual([["nico", "question", "Retry deploy?", true, "q-failed"]]);
     expect(listed([waiting], EnvironmentId.make("environment-other"))).toEqual([]);
   });
 });

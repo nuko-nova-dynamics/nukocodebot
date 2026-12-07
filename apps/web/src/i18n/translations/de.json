@@ -7150,6 +7150,7 @@
   "5fe8a6634a3529f6": "Feedback wird gesendet",
   "67a503b54c93e830": "Nachrichten werden geladen",
   "1d71de619ed453a1": "Worktree wird vorbereitet",
+  "b8815d5940810b09": "Diese Frage ist nicht mehr offen",
   "3ae841a4f0a86104": "Diese Frage wurde bereits beantwortet",
   "da538f16f19de0d3": "Wird geladen…",
   "14e47f82040ceff1": "Die Zwischenablage-API ist beim Kopieren des Befehls nicht verfügbar.",
@@ -9762,7 +9763,9 @@
   "b92e627de0701ea2": "Nein",
   "c71f548f3b6fcd7c": "Bot öffnen",
   "59dce404b5b4ac88": "Verwerfen",
+  "75762a3908234155": ["Frage von ", ["name"], " verwerfen"],
   "23ad65e11896afa1": "Deine Antwort hat ihn nicht erreicht",
+  "c007307739d2a086": ["Antwort nicht angekommen: ", ["question"]],
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " beendet, nicht gemeldet"],
   "b1dbd7ee90a3eab8": [
@@ -23821,7 +23824,11 @@
     ]
   ],
   "8023339b50b840a9": ["Frage: ", ["question"]],
+  "7fe71aca8a6f731a": "Frage verwerfen",
+  "36b4db9a66848337": "Verwerfen",
+  "c62811de3a509f84": ["Erledigt: ", ["reason"]],
   "bcd27cf395761d62": "Stattdessen eine Nachricht senden",
+  "b327f56d2b2b23aa": ["Nicht mehr offen: ", ["question"]],
   "597496af0685b64a": ["Bereits beantwortet: ", ["question"]],
   "d6fc6d6a039a5ecc": "Nächste beantworten",
   "c739303e75078724": ["Antwort auf: ", ["question"]],
@@ -23832,6 +23839,8 @@
   "fe7dc28282796f02": "Beantwortet. Wartet auf den Bot.",
   "f2a9fc05a66ca6e7": "Deine Antwort hat den Bot nicht erreicht.",
   "91f8a74d70d324f5": "Erneut senden",
+  "9e66e7c04402daa0": "Erledigt",
+  "04a90023dd90df25": "Verworfen",
   "4232d46be6c70c39": ["Du: ", ["text"]],
   "8b56f8718d0cd534": "Gestern",
   "9de84ea935fb0286": [
