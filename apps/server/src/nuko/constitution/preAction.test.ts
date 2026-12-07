@@ -141,15 +141,41 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       }).ok,
     ).toBe(false);
 
+    // Unrelated t3_thread_list cannot clear a CI or instabox live claim.
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green.",
+        observations: [
+          { toolName: "t3_thread_list", summary: "2 threads active", observedAtMs: 1 },
+        ],
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green.",
+        observations: [
+          { toolName: "pull_request_checks", summary: "All 4 checks passed", observedAtMs: 2 },
+        ],
+      }).ok,
+    ).toBe(true);
+
     // A newer clean observation from the same tool supersedes the stale failure.
     recordTurnObservation(botId, runId, "t3_bot_run", "16 of 16 boxes running, 0 failed", 3_000);
     expect(observationContradictsLiveClaim("16 of 16 boxes running, 0 failed")).toBe(false);
+    expect(observationContradictsLiveClaim("16 boxes passed, 0 boxes failed")).toBe(false);
     expect(
       evaluateSendToUserPreAction({
         message: "All 16 instabox boxes are running.",
         observations: getTurnObservations(botId, runId),
       }).ok,
     ).toBe(true);
+    // Box status alone still blocks an unrelated CI claim.
+    expect(
+      evaluateSendToUserPreAction({
+        message: "All 16 instabox boxes are running and CI is green.",
+        observations: getTurnObservations(botId, runId),
+      }).ok,
+    ).toBe(false);
     clearTurnObservationsForTest();
   });
 
@@ -255,6 +281,20 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         settled: false,
       });
       expect(passingFailedWordTest.outcome).toBe("verified");
+
+      const passingBoxesZeroFailed = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          {
+            ...cmdItem("c-exec-pass-boxes", "instabox exec test -- vp test run"),
+            output:
+              "16 boxes passed, 0 boxes failed\nPASS returns file not found for missing inputs",
+          } as never,
+        ],
+        elapsedMs: 20_000,
+        settled: false,
+      });
+      expect(passingBoxesZeroFailed.outcome).toBe("verified");
 
       // Failed instabox create stays pending rather than certifying, and instabox run verifies cleanly.
       const failedCreate = evaluateWorkerEffectItems({

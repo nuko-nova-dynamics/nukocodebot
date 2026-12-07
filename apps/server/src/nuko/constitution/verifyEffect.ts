@@ -86,8 +86,25 @@ const summarizeItem = (item: OrchestrationV2TurnItem): string => {
 
 type CommandTurnItem = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
 
-const commandFailed = (item: CommandTurnItem): boolean =>
-  item.status === "failed" || commandIndicatesFailure(item);
+const PASSING_TEST_LINE_RE =
+  /^\s*(?:PASS\b|✓|✔|√|ok\s+\d|passed\b|Test Files\s+\d+\s+passed|Tests\s+\d+\s+passed)/u;
+
+const nonPassingCommandOutput = (output: string): string =>
+  output
+    .slice(0, 32_768)
+    .split(/\r?\n/u)
+    .filter((line) => !PASSING_TEST_LINE_RE.test(line))
+    .join("\n");
+
+const commandFailed = (item: CommandTurnItem): boolean => {
+  if (item.status === "failed") return true;
+  if (item.exitCode !== undefined) return item.exitCode !== 0;
+  if (item.output !== undefined && item.output !== "") {
+    const filtered = nonPassingCommandOutput(item.output);
+    return filtered !== "" && commandIndicatesFailure({ output: filtered });
+  }
+  return item.outputIndicatesFailure === true;
+};
 
 const commandSucceeded = (item: CommandTurnItem): boolean =>
   item.status === "completed" && !commandFailed(item);
@@ -130,8 +147,9 @@ export const evaluateWorkerEffectItems = (input: {
         sawLocalHeavyCommand = true;
       }
       if (item.output !== undefined && item.output !== "") {
-        if (explicitFallbackSnippet === null && observationShowsExplicitFallback(item.output)) {
-          explicitFallbackSnippet = maskSecretsIn(item.output).text.slice(0, 160);
+        const filtered = nonPassingCommandOutput(item.output);
+        if (explicitFallbackSnippet === null && observationShowsExplicitFallback(filtered)) {
+          explicitFallbackSnippet = maskSecretsIn(filtered).text.slice(0, 160);
         }
       }
     }

@@ -205,10 +205,84 @@ const HUMAN_TIME_RE =
   /\b(?:\d+\s*(?:-|to|–)\s*\d+|\d+|a\s+few|several|couple\s+of)\s+(?:engineering\s+|dev(?:eloper)?\s+|person\s+|work\s+)?(?:weeks?|months?|sprints?|quarters?)\b/iu;
 const HUMAN_TIME_EXEMPT_RE =
   /\b(?:ago|last\s+\d|past\s+\d|every\s+\d|expires?\s+in|ttl|retention|retained\s+for|lookback|billing\s+cycle|human\s+team|traditional\s+team|uncalibrated|measured\s+agent\s+runs?)\b/iu;
-const LIVE_STATUS_CLAIM_RE =
-  /\b(?:all\s+\d+\s+(?:instabox\s+)?(?:boxes?|workers?|shards?)\s+(?:are\s+)?running|\d+\s+of\s+\d+\s+(?:instabox\s+)?(?:boxes?|workers?|shards?)\s+(?:are\s+)?running|split\s+across\s+\d+\s+(?:instabox\s+)?boxes?|ci\s+is\s+(?:all\s+)?green|all\s+(?:\d+\s+)?(?:checks?|tests?)\s+(?:are\s+)?(?:passing|passed|green)|deployed\s+and\s+(?:live|healthy|running))\b/iu;
+type LiveStatusClaimKind = "ci" | "box" | "worker" | "deploy";
+const CI_STATUS_CLAIM_RE =
+  /\b(?:ci\s+is\s+(?:all\s+)?green|all\s+(?:\d+\s+)?(?:checks?|tests?)\s+(?:are\s+)?(?:passing|passed|green))\b/iu;
+const BOX_STATUS_CLAIM_RE =
+  /\b(?:all\s+\d+\s+(?:instabox\s+)?(?:boxes?|shards?)\s+(?:are\s+)?running|\d+\s+of\s+\d+\s+(?:instabox\s+)?(?:boxes?|shards?)\s+(?:are\s+)?running|split\s+across\s+\d+\s+(?:instabox\s+)?boxes?)\b/iu;
+const WORKER_STATUS_CLAIM_RE =
+  /\b(?:all\s+\d+\s+workers?\s+(?:are\s+)?running|\d+\s+of\s+\d+\s+workers?\s+(?:are\s+)?running)\b/iu;
+const DEPLOY_STATUS_CLAIM_RE = /\bdeployed\s+and\s+(?:live|healthy|running)\b/iu;
 const LIVE_STATUS_QUALIFIER_RE =
   /\b(?:unverified|not\s+yet\s+verified|haven't\s+verified|have\s+not\s+verified|plan\s+to|planning\s+to|will\s+split|going\s+to|intended\s+to|trying\s+to|estimate|estimated)\b/iu;
+const CI_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  "pull_request_checks",
+  "pull_request_get",
+  "pull_request_list",
+  "t3_bot_open_prs",
+  "t3_bot_merge_check",
+  "t3_bot_merge_recheck",
+  "ci_logs",
+]);
+const RUN_OR_READ_TOOLS: ReadonlySet<string> = new Set([
+  "t3_bot_run",
+  "t3_bot_linked_run",
+  "t3_bot_linked_secret_run",
+  "t3_bot_mcp_call",
+  "t3_thread_read",
+]);
+const DEPLOY_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  "t3_bot_nuko_status",
+  "t3_environment_read",
+]);
+const CI_EVIDENCE_TOPIC_RE = /\b(?:ci\b|checks?|tests?|vitest|build|workflow|pipeline|pr\b)\b/iu;
+const CI_EVIDENCE_PASS_RE =
+  /\b(?:pass(?:ed|ing)?|green|success|succeeded|0\s+(?:[a-z]+\s+)?failed|ok\b)\b/iu;
+const BOX_EVIDENCE_RE = /\b(?:instabox|box(?:es)?|shards?|sandboxes?)\b/iu;
+const BOX_ACTIVE_RE = /\b(?:running|active|ready|passed|succeeded|booted|online)\b/iu;
+const WORKER_EVIDENCE_RE = /\b(?:worker|thread|running|active|working)\b/iu;
+const DEPLOY_EVIDENCE_RE =
+  /\b(?:deploy(?:ed)?|live|healthy|ready|running|active|status|200|ok\b)\b/iu;
+
+const claimedLiveStatusKinds = (message: string): ReadonlyArray<LiveStatusClaimKind> => {
+  const kinds: Array<LiveStatusClaimKind> = [];
+  if (CI_STATUS_CLAIM_RE.test(message)) kinds.push("ci");
+  if (BOX_STATUS_CLAIM_RE.test(message)) kinds.push("box");
+  if (WORKER_STATUS_CLAIM_RE.test(message)) kinds.push("worker");
+  if (DEPLOY_STATUS_CLAIM_RE.test(message)) kinds.push("deploy");
+  return kinds;
+};
+
+const observationMatchesLiveDomain = (obs: TurnObservation, kind: LiveStatusClaimKind): boolean => {
+  if (kind === "ci") {
+    return (
+      CI_NATIVE_TOOLS.has(obs.toolName) ||
+      (RUN_OR_READ_TOOLS.has(obs.toolName) && CI_EVIDENCE_TOPIC_RE.test(obs.summary))
+    );
+  }
+  if (kind === "box") {
+    return RUN_OR_READ_TOOLS.has(obs.toolName) && BOX_EVIDENCE_RE.test(obs.summary);
+  }
+  if (kind === "worker") {
+    return (
+      (obs.toolName === "t3_thread_list" || RUN_OR_READ_TOOLS.has(obs.toolName)) &&
+      WORKER_EVIDENCE_RE.test(obs.summary)
+    );
+  }
+  return (
+    DEPLOY_NATIVE_TOOLS.has(obs.toolName) ||
+    (RUN_OR_READ_TOOLS.has(obs.toolName) && DEPLOY_EVIDENCE_RE.test(obs.summary))
+  );
+};
+
+const observationSupportsLiveClaim = (obs: TurnObservation, kind: LiveStatusClaimKind): boolean => {
+  if (!observationMatchesLiveDomain(obs, kind) || observationContradictsLiveClaim(obs.summary)) {
+    return false;
+  }
+  if (kind === "ci") return CI_EVIDENCE_PASS_RE.test(obs.summary);
+  if (kind === "box") return BOX_ACTIVE_RE.test(obs.summary);
+  return true;
+};
 const JULIO_ATTRIBUTION_RE =
   /\b(?:your\s+(?:standing\s+)?(?:rule|policy|requirement)|per\s+your\s+(?:standing\s+)?(?:rule|policy))\b/iu;
 const ATTRIBUTION_RETRACTION_RE =
@@ -531,20 +605,12 @@ export const evaluateSendToUserPreAction = (input: {
   const constitution = input.constitution ?? activeConstitutionStore();
   const worldFacts = input.worldFacts ?? activeWorldFactStore();
 
-  if (
-    input.enforceLiveStatusProvenance !== false &&
-    LIVE_STATUS_CLAIM_RE.test(input.message) &&
-    !LIVE_STATUS_QUALIFIER_RE.test(input.message)
-  ) {
+  const claimedKinds =
+    input.enforceLiveStatusProvenance !== false && !LIVE_STATUS_QUALIFIER_RE.test(input.message)
+      ? claimedLiveStatusKinds(input.message)
+      : [];
+  if (claimedKinds.length > 0) {
     const observations = input.observations ?? [];
-    if (observations.length === 0) {
-      return {
-        ok: false,
-        code: "unverified_live_status",
-        message:
-          "Blocked: live status claims ('all N boxes running', 'CI is green', 'deployed and live') require a fresh live check in this turn, or must be explicitly qualified as unverified/intended.",
-      };
-    }
     const latestByTool = new Map<string, TurnObservation>();
     for (const obs of observations) latestByTool.set(obs.toolName, obs);
     if ([...latestByTool.values()].some((obs) => observationContradictsLiveClaim(obs.summary))) {
@@ -554,6 +620,24 @@ export const evaluateSendToUserPreAction = (input: {
         message:
           "Blocked: your live status claim contradicts the latest tool observation in this turn (0 running, local fallback, or non-zero failures). Report the observed state honestly.",
       };
+    }
+    for (const kind of claimedKinds) {
+      let latestForKind: TurnObservation | undefined;
+      for (let i = observations.length - 1; i >= 0; i -= 1) {
+        const obs = observations[i];
+        if (obs !== undefined && observationMatchesLiveDomain(obs, kind)) {
+          latestForKind = obs;
+          break;
+        }
+      }
+      if (latestForKind === undefined || !observationSupportsLiveClaim(latestForKind, kind)) {
+        return {
+          ok: false,
+          code: "unverified_live_status",
+          message:
+            "Blocked: live status claims ('all N boxes running', 'CI is green', 'deployed and live') require a fresh matching live check in this turn, or must be explicitly qualified as unverified/intended.",
+        };
+      }
     }
   }
 

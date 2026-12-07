@@ -32,7 +32,7 @@ const NUKO_OBSERVATION_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const ZERO_RUNNING_RE =
-  /\b(?:0\s+(?:of\s+\d+\s+)?(?:instabox\s+)?(?:boxes?|sandboxes?|workers?|instances?|shards?)(?:\s+(?:are\s+)?running)?|0\s+running|no\s+(?:instabox\s+)?(?:boxes?|sandboxes?)(?:\s+running)?)\b/iu;
+  /\b(?:0\s+(?:of\s+\d+\s+)?(?:instabox\s+)?(?:boxes?|sandboxes?|workers?|instances?|shards?)(?:\s+(?:are\s+)?(?:running|active|online|available|ready|found))?(?!\s+(?:failed|failures?|errors?|errored|skipped|crashed|broken|remaining|left)\b)|0\s+running|no\s+(?:instabox\s+)?(?:boxes?|sandboxes?)(?:\s+(?:are\s+)?running)?(?!\s+(?:failed|failures?|errors?|errored|skipped|crashed|broken)\b))\b/iu;
 const LOCAL_FALLBACK_RE =
   /\b(?:fell\s+back|fallback\s+to\s+local|running\s+locally|local\s+fallback|on\s+hopper\s+instead)\b/iu;
 const FAILURE_RE =
@@ -43,7 +43,10 @@ export const observationShowsExplicitFallback = (summary: string): boolean =>
 
 export const observationContradictsLiveClaim = (summary: string): boolean => {
   if (observationShowsExplicitFallback(summary)) return true;
-  const withoutZeroFailures = summary.replace(/\b0\s+(?:failed|failures?|errors?)\b/giu, "");
+  const withoutZeroFailures = summary.replace(
+    /\b(?:0|no)\s+(?:[a-z]+\s+)?(?:failed|failures?|errors?|errored)\b/giu,
+    "",
+  );
   return FAILURE_RE.test(withoutZeroFailures);
 };
 
