@@ -223,10 +223,36 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(
       evaluateSendToUserPreAction({
         message:
-          "CI is green for https://dev.azure.com/acme/My%20Project/_git/My%20Repo/pullrequest/473.",
+          "CI is green for **`https://dev.azure.com/acme/My%20Project/_git/My%20Repo/pullrequest/473`**.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(false);
+    // Self-managed GitLab ports stay distinct in PR identity.
+    const glBot = ThreadId.make("bot-gl-obs");
+    const glRun = RunId.make("run-gl-obs");
+    recordTurnObservation(
+      glBot,
+      glRun,
+      "pull_request_read",
+      {
+        url: "https://gitlab.corp.internal:8443/acme/app/-/merge_requests/473",
+        number: 473,
+        checks: { passed: 2, pending: 0, failed: [] },
+      },
+      1_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://gitlab.corp.internal:9443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://gitlab.corp.internal:8443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(true);
     // Canonical dev.azure.com pull_request_read verifies a legacy visualstudio.com claim for the same PR.
     const azBot = ThreadId.make("bot-az-obs");
     const azRun = RunId.make("run-az-obs");

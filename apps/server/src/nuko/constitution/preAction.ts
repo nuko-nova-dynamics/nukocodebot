@@ -255,7 +255,7 @@ interface ClaimedPullRequestRef {
 }
 
 const CANDIDATE_URL_RE =
-  /(?<![a-z0-9_./-])(?:https?:\/\/[^\s"'<>()]+|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?\/[^\s"'<>()]+)/giu;
+  /(?:https?:\/\/[^\s"'<>()`*~[\]]+|(?<![a-z0-9_./-])[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?\/[^\s"'<>()`*~[\]]+)/giu;
 const CLAIMED_PR_SHORT_RE = /(?<![a-z0-9_./-])([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)[#!](\d+)\b/giu;
 const CLAIMED_PR_NUM_RE =
   /(?:\b(?:pr|mr)\s*[#!]?|\b(?:pull|merge_requests|pull-requests|pullrequest)\/|#)(\d+)\b/giu;

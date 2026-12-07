@@ -80,14 +80,27 @@ const FALLBACK_PR_URL_RE =
 export const parseCanonicalPullRequestUrl = (
   rawUrl: string,
 ): { readonly host: string; readonly repo: string; readonly number: number } | null => {
-  const trimmed = rawUrl.trim().replace(/[.,;:!?)}\]]+$/u, "");
+  const trimmed = rawUrl.trim().replace(/^_+|[.,;:!?)}\]*`~_]+$/gu, "");
   if (trimmed === "") return null;
   const withScheme = /^https?:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsedUrl = URL.parse(withScheme);
+  const explicitPort = parsedUrl !== null && parsedUrl.port !== "" ? parsedUrl.port : null;
+  const withExplicitPort = (canonicalHost: string): string => {
+    const lower = canonicalHost.toLowerCase();
+    if (explicitPort === null) return lower;
+    return lower.endsWith(`:${explicitPort}`)
+      ? lower
+      : `${lower.replace(/:\d+$/u, "")}:${explicitPort}`;
+  };
   const parsed = sourceControlDefinitions.parseChangeRequestUrl(withScheme)?.link;
   if (parsed !== undefined) {
-    const key = normalizeThreadPullRequestKey(parsed);
+    const authority =
+      explicitPort !== null && parsedUrl !== null ? parsedUrl.host.toLowerCase() : undefined;
+    const key = normalizeThreadPullRequestKey(
+      authority === undefined ? parsed : { ...parsed, authority },
+    );
     return {
-      host: key.host.toLowerCase(),
+      host: withExplicitPort(key.host),
       repo: key.repository.toLowerCase(),
       number: key.number,
     };
@@ -115,7 +128,7 @@ export const parseCanonicalPullRequestUrl = (
     number: parsedNum,
   });
   return {
-    host: key.host.toLowerCase(),
+    host: withExplicitPort(key.host),
     repo: key.repository.toLowerCase(),
     number: key.number,
   };
@@ -148,9 +161,20 @@ const parsePrIdentity = (input: {
       ? input.number
       : null;
   if (host !== null && repo !== null && number !== null) {
-    const key = normalizeThreadPullRequestKey({ host, repository: repo, number });
+    const portMatch = /:(\d+)$/u.exec(host);
+    const key = normalizeThreadPullRequestKey({
+      host,
+      ...(portMatch !== null ? { authority: host } : {}),
+      repository: repo,
+      number,
+    });
+    const canonicalHost = key.host.toLowerCase();
+    const port = portMatch?.[1];
     return {
-      host: key.host.toLowerCase(),
+      host:
+        port !== undefined && !canonicalHost.endsWith(`:${port}`)
+          ? `${canonicalHost.replace(/:\d+$/u, "")}:${port}`
+          : canonicalHost,
       repo: key.repository.toLowerCase(),
       number: key.number,
     };
