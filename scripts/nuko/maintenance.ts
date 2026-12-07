@@ -1173,12 +1173,12 @@ export async function copyDatabase(source: string, target: string) {
       await NodeSqlite.backup(db, target, { rate: 2 ** 31 - 1 });
       return;
     } catch (error) {
-      // The server's WAL recovery or a checkpoint can refuse the first read. A failed update is
-      // not tried again that day, so a busy (5) or locked (6) source gets two more tries. Node
-      // 26.13.1 reports that refusal as code 0, "not an error" (nodejs/node#66760). Any other
-      // failure, such as a full disk, is reported at once.
-      const code = (error as { errcode?: unknown }).errcode;
-      if (attempt === 3 || !(code === 0 || code === 5 || code === 6)) throw error;
+      // A failed update is not tried again that day, so a busy (5) or locked (6) source gets two
+      // more tries; extended codes such as busy-recovery (261) share that low byte, and Node
+      // 26.13.1 reports the refusal as code 0 (nodejs/node#66760). Other failures report at once.
+      const code = (error as { errcode?: unknown } | null | undefined)?.errcode;
+      const kind = typeof code === "number" ? code & 0xff : undefined;
+      if (attempt === 3 || !(code === 0 || kind === 5 || kind === 6)) throw error;
       await NodeTimersPromises.setTimeout(1_000);
     }
   }
