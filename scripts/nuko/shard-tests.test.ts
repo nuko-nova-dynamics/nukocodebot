@@ -98,15 +98,29 @@ describe("shard-tests", () => {
       ),
     ]);
     expect(timedOutFiles(focus, "/data/home/nuko")).toEqual(["b.browser.test.tsx"]);
-    // A failed browser test file reruns whatever its failure looked like.
-    expect(
-      timedOutFiles(
-        report([
-          suite("/data/home/nuko/d.browser.test.tsx", ["failed"], ["Error: STACK_TRACE_ERROR"]),
-        ]),
-        "/data/home/nuko",
+    // A browser file reruns only when the console shows its failure ran out of time.
+    const browser = report([
+      suite(
+        "/data/home/nuko/apps/web/src/d.browser.test.tsx",
+        ["failed"],
+        ["Error: STACK_TRACE_ERROR"],
       ),
-    ).toEqual(["d.browser.test.tsx"]);
+    ]);
+    const timeoutLog = [
+      " FAIL  @t3tools/web (browser) (chromium)  src/d.browser.test.tsx > opens",
+      "TimeoutError: locator.click: Timeout 540ms exceeded.",
+      "⎯⎯⎯⎯⎯⎯[1/1]⎯",
+    ].join("\n");
+    const assertionLog = [
+      " FAIL  @t3tools/web (browser) (chromium)  src/d.browser.test.tsx > opens",
+      "AssertionError: expected 'a' to be 'b'",
+      "⎯⎯⎯⎯⎯⎯[1/1]⎯",
+    ].join("\n");
+    expect(timedOutFiles(browser, "/data/home/nuko", timeoutLog)).toEqual([
+      "apps/web/src/d.browser.test.tsx",
+    ]);
+    expect(timedOutFiles(browser, "/data/home/nuko", assertionLog)).toBeUndefined();
+    expect(timedOutFiles(browser, "/data/home/nuko")).toBeUndefined();
     // Only the timed-out file reruns; the assertion failure stands.
     expect(timedOutFiles(mixed, "/data/home/nuko")).toEqual(["a.test.ts"]);
     expect(

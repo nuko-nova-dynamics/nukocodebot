@@ -697,11 +697,11 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
   const timedOut =
     // Without the log there is no telling whether an error outside any test also failed it.
     result.code === 1 && result.report && result.log !== undefined && !hasUnhandledError(result.log)
-      ? timedOutFiles(result.report, boxRepo)
+      ? timedOutFiles(result.report, boxRepo, result.log)
       : undefined;
   if (!timedOut || shard.files.length === 0) return result;
   log(
-    `shard ${shard.index + 1}: retrying ${timedOut.length} failed browser or timed-out files once: ${timedOut.join(", ")}`,
+    `shard ${shard.index + 1}: retrying ${timedOut.length} timed-out files once: ${timedOut.join(", ")}`,
   );
   const retry = await runShardOnBox(
     box,
@@ -781,21 +781,53 @@ const isTimeout = (message: string) => timeoutFailure.test(message.replace(ansi,
 const unhandledError = /Unhandled (?:Errors?|Rejection)|unhandled errors? during the test run/;
 export const hasUnhandledError = (log: string | undefined) => unhandledError.test(log ?? "");
 
+/** A browser test's failure as Vitest prints it, when it ran out of time or waiting. */
+const browserTiming =
+  /TimeoutError|Timeout \d+ms exceeded|Timed out in|Test timed out|Matcher did not succeed in time|vi\.waitFor\(|expect\.element\(/;
+
 /**
- * Failed files that run once more: every failed browser test file (on a busy box they fail on
- * Playwright timeouts, `vi.waitFor` and polled matchers in many shapes), and other files whose
- * every failure is a timeout. Other failed files stand as they are.
+ * The console's failure blocks for a test file: each starts at its " FAIL " line and ends at
+ * Vitest's separator. Vitest's JSON keeps less (a Playwright timeout reaches it as
+ * STACK_TRACE_ERROR), so browser failures are judged here.
  */
-export function timedOutFiles(report: Report, boxRoot: string) {
+function failureBlocks(log: string, file: string) {
+  const lines = log.replace(ansi, "").split("\n");
+  const blocks: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    // Vitest prints the path from the test's package; the report has it from the repo.
+    const printed = /^\s*FAIL\s.*?\s(\S+\.test\.[cm]?[jt]sx?)\s+>/.exec(lines[index]!)?.[1];
+    if (!printed || !file.endsWith(`/${printed}`)) continue;
+    const block = [lines[index]!];
+    for (let next = index + 1; next < lines.length && !lines[next]!.includes("⎯⎯⎯"); next++)
+      block.push(lines[next]!);
+    blocks.push(block.join("\n"));
+  }
+  return blocks;
+}
+
+/**
+ * Failed files that run once more: files whose every failure is a timeout, and browser test
+ * files whose every failure the console shows running out of time (a Playwright locator
+ * timeout, `vi.waitFor`, a polled matcher). Other failed files stand as they are.
+ */
+export function timedOutFiles(report: Report, boxRoot: string, log = "") {
   const files = report.testResults
     .filter((suite) => suite.status !== "passed" && suite.status !== "skipped")
     .filter((suite) => {
-      if (/\.browser\.test\.[cm]?[jt]sx?$/.test(suite.name)) return true;
+      const failedTests = suite.assertionResults.filter((test) => test.status === "failed");
+      if (/\.browser\.test\.[cm]?[jt]sx?$/.test(suite.name)) {
+        const blocks = failureBlocks(log, suite.name);
+        if (
+          !suite.message &&
+          blocks.length >= failedTests.length &&
+          blocks.length > 0 &&
+          blocks.every((block) => browserTiming.test(block))
+        )
+          return true;
+      }
       const messages = [
         ...(suite.message ? [suite.message] : []),
-        ...suite.assertionResults
-          .filter((test) => test.status === "failed")
-          .flatMap((test) => test.failureMessages),
+        ...failedTests.flatMap((test) => test.failureMessages),
       ];
       return messages.length > 0 && messages.every(isTimeout);
     })
