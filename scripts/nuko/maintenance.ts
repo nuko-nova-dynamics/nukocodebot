@@ -329,6 +329,7 @@ export function args() {
       sandbox: { type: "string" },
       request: { type: "string" },
       target: { type: "string" },
+      commit: { type: "string" },
       repo: { type: "string" },
       "catch-up": { type: "boolean" },
     },
@@ -1181,15 +1182,16 @@ function openWithBuild(build: string, database: string) {
 }
 
 /**
- * Migrates a copy of the live database with the candidate build and checks the result. With
- * `installed`, the installed build must then reopen that copy: a failed update switches back to
- * it, and a build that refuses the migrated database would leave nothing that starts.
+ * Migrates a copy of the live database with the candidate build and checks the result. Each
+ * build in `installed` must then reopen what the candidate migrated: a failed update switches
+ * back to the installed build, and a build that refuses the migrated database would leave
+ * nothing that starts.
  */
 export async function upgradeProbe(
   cwd: string,
   root: string,
   oldDatabase: string,
-  installed?: string,
+  installed?: string | ReadonlyArray<string>,
 ) {
   const home = NodeFS.mkdtempSync(NodePath.join(root, "migration-"));
   NodeFS.mkdirSync(NodePath.join(home, "userdata"));
@@ -1226,13 +1228,22 @@ export async function upgradeProbe(
       if (prior.threads.some((id) => !threads.has(id)))
         throw new Error("An existing thread was lost during migration.");
     }
-    if (installed !== undefined) {
+    const rollbacks = [installed ?? []].flat();
+    for (const [index, build] of rollbacks.entries()) {
+      // Opening can write, so every build but the last gets its own copy of the migrated one.
+      const trial = index === rollbacks.length - 1 ? copy : `${copy}.rollback-${index}`;
+      if (trial !== copy) {
+        using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
+        await NodeSqlite.backup(db, trial);
+      }
       try {
-        openWithBuild(installed, copy);
+        openWithBuild(build, trial);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
+        const head = run(build, "git", ["rev-parse", "--short=10", "HEAD"]);
+        const name = head.status === 0 ? head.stdout.trim() : NodePath.basename(build);
         throw new Error(
-          `The installed build cannot open the database after this update's migrations, so a failed update could not roll back. Install the release that bridges them first. Nothing was changed. (${detail})`,
+          `The installed build cannot open the database after this update's migrations, so a failed update could not roll back. Nothing was changed. Install an earlier Nuko main commit that it can reopen first, with update.sh --commit (docs/nuko/CATCHING-UP.md). (build ${name}: ${detail})`,
           { cause: error },
         );
       }
