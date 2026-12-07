@@ -179,8 +179,8 @@ export function checkSteps(input: {
   timeoutSeconds: number;
 }): CheckStep[] {
   const { base, rollback, upstreamMain, botsAndNuko, umask, timeoutSeconds } = input;
-  const plain = header(null, umask);
-  const tests = header(null, 0o022);
+  const plain = header(umask);
+  const tests = header(0o022);
   const allowed = `node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("/tmp/nuko-allowance.json", "utf8")).join("\\n"))'`;
   const steps: CheckStep[] = [
     {
@@ -200,7 +200,7 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     },
     {
       name: "upstream baseline",
-      script: baselineScript(null, umask, upstreamMain, containerScripts),
+      script: baselineScript(umask, upstreamMain, containerScripts),
       timeoutSeconds,
     },
     {
@@ -225,7 +225,7 @@ if [ \${#files[@]} -gt 0 ]; then vp test run "\${files[@]}"; fi
     },
     {
       name: "build and database upgrade",
-      script: buildScript(null, umask, base, rollback, containerScripts),
+      script: buildScript(umask, base, rollback, containerScripts),
       timeoutSeconds,
     },
   ];

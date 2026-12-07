@@ -12,6 +12,7 @@ import * as NodePath from "node:path";
 import { databasePath, maskSecrets } from "./maintenance.ts";
 
 import {
+  assertNodeVersion,
   boxRepo,
   boxScript,
   Boxes,
@@ -25,7 +26,6 @@ import {
   instaboxRetry,
   lastLine,
   mergeShardReports,
-  nodeBin,
   passedEnv,
   planShards,
   prepareBox,
@@ -105,7 +105,9 @@ async function boxJob(
   script: string,
   scratch: string,
   timeoutSeconds: number,
+  node: string,
 ) {
+  const validNode = assertNodeVersion(node);
   const file = `/tmp/nuko-job-${name}`;
   const written = await instaboxRetry(
     ["exec", box.id, "--stdin", "--", `cat > ${file}.sh`],
@@ -116,6 +118,8 @@ async function boxJob(
     "exec",
     "--background",
     box.id,
+    "--env",
+    `NODE_VERSION=${validNode}`,
     "--json",
     "--",
     `bash ${file}.sh > ${file}.log 2>&1`,
@@ -181,14 +185,9 @@ const nodeRuntimes = "/data/home/.local/share/vite-plus/js_runtime/node";
  * Each script's shell. `pins` are commits whose own Node pin must resolve too (an older base or
  * upstream checkout), as runtime.sh finds it under FNM_DIR.
  */
-export const header = (node: string | null, umask: number, pins: readonly string[] = []) => {
-  const binDir = node === null ? `${nodeRuntimes}/$NODE_VERSION/bin` : nodeBin(node);
-  const checkNodeEnv =
-    node === null
-      ? `[[ "\${NODE_VERSION:-}" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }\n`
-      : "";
-  return `set -uo pipefail
-${checkNodeEnv}export PATH="${binDir}":${vpBin}:$PATH NUKO_NODE="${binDir}/node" FNM_DIR=/data/tmp/fnm
+export const header = (umask: number, pins: readonly string[] = []) => `set -uo pipefail
+[[ "\${NODE_VERSION:-}" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }
+export PATH="${nodeRuntimes}/$NODE_VERSION/bin":${vpBin}:$PATH NUKO_NODE="${nodeRuntimes}/$NODE_VERSION/bin/node" FNM_DIR=/data/tmp/fnm
 umask ${umask.toString(8).padStart(3, "0")}
 cd ${boxRepo}
 need_node() {
@@ -201,17 +200,10 @@ need_node() {
 }
 for pin in ${pins.join(" ")}; do need_node "$pin" || { echo "no Node for $pin"; exit 1; }; done
 `;
-};
 
 /** check:changed hands its main test step to this host through files, and the rest runs here. */
-const checksScript = (
-  node: string,
-  umask: number,
-  base: string,
-  upstreamMain: string,
-  timeoutSeconds: number,
-) =>
-  `${header(node, umask)}
+const checksScript = (umask: number, base: string, upstreamMain: string, timeoutSeconds: number) =>
+  `${header(umask)}
 bin=node_modules/.bin
 mv $bin/vp $bin/vp.nuko-real
 cat > $bin/vp <<'SHIM'
@@ -240,12 +232,11 @@ exit $status
 `;
 
 export const baselineScript = (
-  node: string | null,
   umask: number,
   upstreamMain: string,
   scripts: string = hostScripts,
 ) =>
-  `${header(node, umask, [upstreamMain])}
+  `${header(umask, [upstreamMain])}
 mkdir -p /data/tmp/nuko-baseline
 node --input-type=module -e '
 import * as fs from "node:fs";
@@ -258,13 +249,12 @@ console.log("allowance: " + JSON.stringify(allowance));
 `;
 
 export const buildScript = (
-  node: string | null,
   umask: number,
   base: string,
   rollback: string | null,
   scripts: string = hostScripts,
 ) =>
-  `${header(node, umask, [...new Set([base, ...(rollback === null ? [] : [rollback])])])}
+  `${header(umask, [...new Set([base, ...(rollback === null ? [] : [rollback])])])}
 mkdir -p /data/tmp/nuko-build
 node --input-type=module -e '
 import { verifyUpgrade } from "${scripts}/maintenance.ts";
@@ -605,9 +595,10 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const job = await boxJob(
         box,
         "baseline",
-        baselineScript(node, umask, upstreamMain),
+        baselineScript(umask, upstreamMain),
         scratch,
         timeoutSeconds,
+        node,
       );
       const local = NodePath.join(scratch, "allowance.json");
       const pulled = await instaboxRetry(["pull", box.id, "/tmp/nuko-allowance.json", local]);
@@ -628,9 +619,10 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const job = await boxJob(
         box,
         "build",
-        buildScript(node, umask, base, rollback),
+        buildScript(umask, base, rollback),
         scratch,
         timeoutSeconds,
+        node,
       );
       void boxes.remove(box);
       if (job.code !== 0)
@@ -644,10 +636,11 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const job = boxJob(
         box,
         "checks",
-        checksScript(node, umask, base, upstreamMain, timeoutSeconds),
+        checksScript(umask, base, upstreamMain, timeoutSeconds),
         scratch,
         // As catch-up.ts gives check:changed on this host: four hours in all.
         4 * 3600,
+        node,
       ).finally(() => {
         checksDone = true;
       });
