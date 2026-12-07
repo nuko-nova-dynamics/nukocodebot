@@ -1,7 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off - Tests for standalone maintenance tooling that uses Node built-ins.
 import { describe, expect, it } from "vite-plus/test";
 
-import { failures } from "./remote-verify.ts";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+
+import { failures, redactCredentials } from "./remote-verify.ts";
 import {
+  hasUnhandledError,
   mergeReports,
   planShards,
   timedOutFiles,
@@ -72,7 +79,7 @@ describe("shard-tests", () => {
     expect(merged.success).toBe(false);
   });
 
-  it("retries only shards whose failures are all timeouts, and keeps a second failure", () => {
+  it("retries only files whose failures are all timeouts, and keeps a second failure", () => {
     const timedOut = report([
       suite("/data/home/nuko/a.browser.test.tsx", ["failed"], ["Error: Timed out in waitFor!"]),
       suite("/data/home/nuko/b.test.ts", ["passed"]),
@@ -86,7 +93,14 @@ describe("shard-tests", () => {
       ),
       suite("/data/home/nuko/c.test.ts", ["failed"], ["AssertionError: expected 1 to be 2"]),
     ]);
-    expect(timedOutFiles(mixed, "/data/home/nuko")).toBeUndefined();
+    // Only the timed-out file reruns; the assertion failure stands.
+    expect(timedOutFiles(mixed, "/data/home/nuko")).toEqual(["a.test.ts"]);
+    expect(
+      timedOutFiles(
+        report([suite("/data/home/nuko/c.test.ts", ["failed"], ["AssertionError"])]),
+        "/data/home/nuko",
+      ),
+    ).toBeUndefined();
 
     const passed = withRetry(
       timedOut,
@@ -122,5 +136,52 @@ describe("shard-tests", () => {
     const found = failures(results, "/home/me/checkout");
     expect([...found.files]).toEqual(["apps/web/a.test.ts"]);
     expect(found.unattributed).toBe(true);
+  });
+
+  it("counts an error outside any test even when every failed file is otherwise excused", () => {
+    const log = "Vitest caught 1 unhandled error during the test run.";
+    expect(hasUnhandledError(log)).toBe(true);
+    expect(hasUnhandledError("Test Files  2 passed (2)")).toBe(false);
+    const found = failures(
+      [
+        {
+          shard: { index: 0, files: ["a.test.ts"] },
+          code: 1,
+          report: report([suite("/data/home/nuko/a.test.ts", ["failed"], ["known upstream"])]),
+          log,
+          seconds: 1,
+          where: "box-1",
+        },
+      ],
+      "/repo",
+    );
+    expect(found.unattributed).toBe(true);
+  });
+
+  it("clears credential columns from a database copy and leaves other data", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "redact-"));
+    const file = NodePath.join(dir, "copy.sqlite");
+    {
+      using db = new NodeSqlite.DatabaseSync(file);
+      db.exec(`CREATE TABLE scheduled_tasks (id TEXT, title TEXT, webhook_token TEXT, webhook_secret TEXT);
+        INSERT INTO scheduled_tasks VALUES ('t1', 'nightly', 'live-token', NULL);
+        CREATE TABLE workflow_hooks (hook_id TEXT PRIMARY KEY, token TEXT NOT NULL);
+        INSERT INTO workflow_hooks VALUES ('h1', 'hook-secret');
+        CREATE TABLE usage (input_tokens INTEGER);
+        INSERT INTO usage VALUES (42);`);
+    }
+    expect(redactCredentials(file)).toBe(2);
+    using db = new NodeSqlite.DatabaseSync(file, { readOnly: true });
+    const task = db.prepare("SELECT * FROM scheduled_tasks").get() as Record<string, unknown>;
+    expect(task.title).toBe("nightly");
+    expect(task.webhook_token).toMatch(/^redacted-/);
+    expect(task.webhook_secret).toBeNull();
+    expect(
+      (db.prepare("SELECT token FROM workflow_hooks").get() as { token: string }).token,
+    ).not.toBe("hook-secret");
+    expect(
+      (db.prepare("SELECT input_tokens FROM usage").get() as { input_tokens: number }).input_tokens,
+    ).toBe(42);
+    NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 });

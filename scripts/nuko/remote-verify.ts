@@ -20,6 +20,7 @@ import {
   describeResults,
   findSnapshot,
   forkBoxes,
+  hasUnhandledError,
   instabox,
   instaboxEnv,
   instaboxRetry,
@@ -159,19 +160,43 @@ export function failures(results: readonly ShardResult[], root: string) {
           ? NodePath.posix.relative(boxRepo, suite.name)
           : NodePath.relative(root, suite.name),
       );
-    if (result.code !== 0 && failed.length === 0) unattributed = true;
+    // Vitest leaves errors outside any test out of its report; an excused file cannot hide one.
+    if (result.code !== 0 && (failed.length === 0 || hasUnhandledError(result.log)))
+      unattributed = true;
   }
   return { files, unattributed };
 }
 
-const header = (node: string, umask: number) => `set -uo pipefail
-export PATH=${nodeBin(node)}:${vpBin}:$PATH NUKO_NODE=${nodeBin(node)}/node
+/** Where this host's maintenance scripts go on a box; the checks run this host's copy. */
+const hostScripts = "/data/tmp/nuko-host/scripts/nuko";
+const nodeRuntimes = "/data/home/.local/share/vite-plus/js_runtime/node";
+
+/**
+ * Each script's shell. `pins` are commits whose own Node pin must resolve too (an older base or
+ * upstream checkout), as runtime.sh finds it under FNM_DIR.
+ */
+const header = (node: string, umask: number, pins: readonly string[] = []) => `set -uo pipefail
+export PATH=${nodeBin(node)}:${vpBin}:$PATH NUKO_NODE=${nodeBin(node)}/node FNM_DIR=/data/tmp/fnm
 umask ${umask.toString(8).padStart(3, "0")}
 cd ${boxRepo}
+need_node() {
+  local v
+  v=$(git show "$1:package.json" | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>process.stdout.write(JSON.parse(s).engines.node))') || return 1
+  [ -x ${nodeRuntimes}/$v/bin/node ] || vp env install "$v" >/dev/null || return 1
+  mkdir -p "$FNM_DIR/node-versions/v$v"
+  ln -sfn ${nodeRuntimes}/$v "$FNM_DIR/node-versions/v$v/installation"
+}
+for pin in ${pins.join(" ")}; do need_node "$pin" || { echo "no Node for $pin"; exit 1; }; done
 `;
 
 /** check:changed hands its main test step to this host through files, and the rest runs here. */
-const checksScript = (node: string, umask: number, base: string, upstreamMain: string) =>
+const checksScript = (
+  node: string,
+  umask: number,
+  base: string,
+  upstreamMain: string,
+  timeoutSeconds: number,
+) =>
   `${header(node, umask)}
 bin=node_modules/.bin
 mv $bin/vp $bin/vp.nuko-real
@@ -192,7 +217,7 @@ SHIM
 chmod +x $bin/vp
 status=0
 echo "== check:changed"
-CHECK_CHANGED_TIMEOUT=7200 CI=nuko-nightly-${upstreamMain} vp run check:changed ${base} || status=1
+CHECK_CHANGED_TIMEOUT=${timeoutSeconds} CI=nuko-nightly-${upstreamMain} vp run check:changed ${base} || status=1
 echo "== i18n:check"
 vp run i18n:check || status=1
 echo "== rebrand test"
@@ -201,11 +226,11 @@ exit $status
 `;
 
 const baselineScript = (node: string, umask: number, upstreamMain: string) =>
-  `${header(node, umask)}
+  `${header(node, umask, [upstreamMain])}
 mkdir -p /data/tmp/nuko-baseline
 node --input-type=module -e '
 import * as fs from "node:fs";
-import { verifyBaseline } from "${boxRepo}/scripts/nuko/test-baseline.ts";
+import { verifyBaseline } from "${hostScripts}/test-baseline.ts";
 const selected = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-selected.json", "utf8")));
 const allowance = verifyBaseline("${boxRepo}", "/data/tmp/nuko-baseline", "${boxRepo}", "${upstreamMain}", selected, (text) => console.log("note: " + text));
 fs.writeFileSync("/tmp/nuko-allowance.json", JSON.stringify(allowance));
@@ -214,13 +239,13 @@ console.log("allowance: " + JSON.stringify(allowance));
 `;
 
 const buildScript = (node: string, umask: number, base: string, live: boolean) =>
-  `${header(node, umask)}
+  `${header(node, umask, [base])}
 ${live ? "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zstd >/dev/null && zstd -dqf /data/tmp/nuko-live.sqlite.zst -o /data/tmp/nuko-live.sqlite || exit 1" : ""}
 mkdir -p /data/tmp/nuko-build
 node --input-type=module -e '
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { build, databasePath, removeWorktree, upgradeProbe, withServer, worktree } from "${boxRepo}/scripts/nuko/maintenance.ts";
+import { build, databasePath, removeWorktree, upgradeProbe, withServer, worktree } from "${hostScripts}/maintenance.ts";
 const scratch = "/data/tmp/nuko-build";
 build("${boxRepo}");
 console.log("built the candidate");
@@ -240,6 +265,59 @@ try {
 }
 '
 `;
+
+/** Credentials a database copy must not carry to a box: webhook, hook and pairing secrets. */
+const credentialColumn = /token|secret|credential|password|api_?key|private_?key/i;
+
+/** Overwrites every non-empty value in a credential-named text column of a database copy. */
+export function redactCredentials(file: string) {
+  using db = new NodeSqlite.DatabaseSync(file);
+  const tables = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'",
+    )
+    .all() as Array<{ name: string }>;
+  let cleared = 0;
+  for (const { name } of tables) {
+    const columns = db
+      .prepare(`PRAGMA table_info("${name.replaceAll('"', '""')}")`)
+      .all() as Array<{
+      name: string;
+      type: string;
+    }>;
+    for (const column of columns.filter(
+      (item) => credentialColumn.test(item.name) && !/INT|REAL|NUM/i.test(item.type),
+    )) {
+      const quoted = `"${column.name.replaceAll('"', '""')}"`;
+      const result = db
+        .prepare(
+          `UPDATE "${name.replaceAll('"', '""')}" SET ${quoted} = 'redacted-' || lower(hex(randomblob(12))) WHERE ${quoted} IS NOT NULL AND ${quoted} != ''`,
+        )
+        .run();
+      cleared += Number(result.changes);
+    }
+  }
+  db.exec("VACUUM");
+  return cleared;
+}
+
+/** Copies this host's maintenance scripts to a box, so a candidate cannot change its own checks. */
+async function sendHostScripts(box: Box) {
+  for (const name of [
+    "maintenance.ts",
+    "test-baseline.ts",
+    "upstream-test-failures.json",
+    "runtime.sh",
+  ]) {
+    const text = NodeFS.readFileSync(NodePath.join(import.meta.dirname, name), "utf8");
+    const sent = await instaboxRetry(
+      ["exec", box.id, "--stdin", "--", `mkdir -p ${hostScripts} && cat > ${hostScripts}/${name}`],
+      text,
+    );
+    if (sent.code !== 0)
+      throw new Error(`Could not send ${name} to ${box.name}: ${lastLine(sent)}`);
+  }
+}
 
 /** Keeps each box's log, secrets masked, under ~/.nuko/test-shards/runs for the last 5 runs. */
 function keepLogs(scratch: string, runId: string, env: NodeJS.ProcessEnv) {
@@ -333,6 +411,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         using db = new NodeSqlite.DatabaseSync(database, { readOnly: true, timeout: 5_000 });
         await NodeSqlite.backup(db, copy);
       }
+      log(`cleared ${redactCredentials(copy)} credential values from the database copy`);
       const packed = NodeChildProcess.spawnSync("zstd", ["-q", "-T0", "-3", "--rm", copy]);
       if (packed.status !== 0) throw new Error("zstd could not compress the database copy.");
       return `${copy}.zst`;
@@ -353,7 +432,9 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         deleteAfter,
         log: () => {},
       });
-    const seedReady = (async () => {
+    // Without a seed box (quota, capacity, an outage), the checks run on this host instead.
+    let seedBox: Box;
+    try {
       let seed;
       try {
         seed = await prepareOnce(`${runId}-seed`);
@@ -362,13 +443,21 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         seed = await prepareOnce(`${runId}-seed-again`);
       }
       log(`seed box ready in ${seed.seconds.toFixed(0)} s (boot ${seed.boot.toFixed(0)} s)`);
-      return seed.box;
-    })();
+      seedBox = seed.box;
+    } catch (error) {
+      log(
+        `running the checks on this host: no seed box (${error instanceof Error ? error.message : String(error)})`,
+      );
+      liveCopy.catch(() => {});
+      return false;
+    }
+    const seedReady = Promise.resolve(seedBox);
     const needed = testPlan.length + botPlan.length + 3;
     const forked = (async () => {
       const seed = await seedReady;
       const forkStarted = Date.now();
       const made = await forkBoxes(boxes, seed, needed, deleteAfter, log);
+      if (made.length === 0) throw new Error("No box could be forked from the seed.");
       log(
         `forked ${made.length} of ${needed} boxes in ${secondsSince(forkStarted)}; ${made.length + 1} box starts`,
       );
@@ -458,6 +547,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     );
     const baseline = (async () => {
       const { box } = await prepare(`${runId}-baseline`);
+      await sendHostScripts(box);
       const input = JSON.stringify([...selected]);
       await instaboxRetry(
         ["exec", box.id, "--stdin", "--", "cat > /tmp/nuko-selected.json"],
@@ -485,6 +575,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     })();
     const buildRun = (async () => {
       const [{ box }, live] = await Promise.all([prepare(`${runId}-build`), liveCopy]);
+      await sendHostScripts(box);
       if (live) {
         const pushed = await instabox(["push", box.id, live, "/data/tmp/nuko-live.sqlite.zst"]);
         if (pushed.code !== 0)
@@ -509,9 +600,10 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       const job = boxJob(
         box,
         "checks",
-        checksScript(node, umask, base, upstreamMain),
+        checksScript(node, umask, base, upstreamMain, timeoutSeconds),
         scratch,
-        2 * timeoutSeconds,
+        // As catch-up.ts gives check:changed on this host: four hours in all.
+        4 * 3600,
       ).finally(() => {
         checksDone = true;
       });

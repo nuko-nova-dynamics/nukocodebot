@@ -95,6 +95,8 @@ function spawnCommand(
       clearTimeout(timer);
       resolve({ code: code ?? (signal ? 128 : 1), stdout, stderr });
     });
+    // A command that exits before reading its input (a lost box) must not crash this process.
+    child.stdin.on("error", () => {});
     child.stdin.end(options.input ?? "");
   });
 }
@@ -688,8 +690,11 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
     timeoutSeconds,
     node,
   );
+  // An error outside any test (Vitest leaves it out of its report) is never retried away.
   const timedOut =
-    result.code === 1 && result.report ? timedOutFiles(result.report, boxRepo) : undefined;
+    result.code === 1 && result.report && !hasUnhandledError(result.log)
+      ? timedOutFiles(result.report, boxRepo)
+      : undefined;
   if (!timedOut || shard.files.length === 0) return result;
   log(
     `shard ${shard.index + 1}: retrying ${timedOut.length} timed-out files once: ${timedOut.join(", ")}`,
@@ -706,11 +711,14 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
     2,
   );
   if (retry.code !== 0 && retry.code !== 1) return result;
+  const report = withRetry(result.report!, retry.report!);
+  // Other files' failures and any error the retry hit still fail the shard.
+  const code = report.success && !hasUnhandledError(retry.log) ? 0 : 1;
   log(`shard ${shard.index + 1}: the retry ${retry.code === 0 ? "passed" : "failed again"}`);
   return {
     ...result,
-    code: retry.code,
-    report: withRetry(result.report!, retry.report!),
+    code,
+    report,
     log: `${result.log ?? ""}\n--- retry ---\n${retry.log ?? ""}`,
     seconds: result.seconds + retry.seconds,
   };
@@ -753,24 +761,25 @@ async function runLocalShard(
 const timeoutFailure =
   /Timed out in waitFor|TestTimeoutError|Test timed out in|Hook timed out in|Matcher did not succeed in time/;
 
-/** Failed files whose every failure is a timeout, or undefined when any failure is something else. */
+/** Vitest's report of an error outside any test, which its JSON report leaves out. */
+const unhandledError = /Unhandled (?:Errors?|Rejection)|unhandled errors? during the test run/;
+export const hasUnhandledError = (log: string | undefined) => unhandledError.test(log ?? "");
+
+/** Failed files whose every failure is a timeout; other failed files stand as they are. */
 export function timedOutFiles(report: Report, boxRoot: string) {
-  const failed = report.testResults.filter(
-    (suite) => suite.status !== "passed" && suite.status !== "skipped",
-  );
-  if (failed.length === 0) return undefined;
-  const allTimeouts = failed.every((suite) => {
-    const messages = [
-      ...(suite.message ? [suite.message] : []),
-      ...suite.assertionResults
-        .filter((test) => test.status === "failed")
-        .flatMap((test) => test.failureMessages),
-    ];
-    return messages.length > 0 && messages.every((message) => timeoutFailure.test(message));
-  });
-  return allTimeouts
-    ? failed.map((suite) => NodePath.posix.relative(boxRoot, suite.name))
-    : undefined;
+  const files = report.testResults
+    .filter((suite) => suite.status !== "passed" && suite.status !== "skipped")
+    .filter((suite) => {
+      const messages = [
+        ...(suite.message ? [suite.message] : []),
+        ...suite.assertionResults
+          .filter((test) => test.status === "failed")
+          .flatMap((test) => test.failureMessages),
+      ];
+      return messages.length > 0 && messages.every((message) => timeoutFailure.test(message));
+    })
+    .map((suite) => NodePath.posix.relative(boxRoot, suite.name));
+  return files.length > 0 ? files : undefined;
 }
 
 /** The first report with the retried files' suites replaced by the retry's, counts adjusted. */
@@ -1094,7 +1103,11 @@ export {
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   if (argv[0] === "cleanup" && argv[1]) {
-    await sweepRun(argv[1], () => {});
+    // A create or fork still in flight when the run was stopped registers its box later.
+    for (let round = 0; round < 8; round++) {
+      await sweepRun(argv[1], () => {});
+      await sleep(30_000);
+    }
   } else {
     const separator = argv.indexOf("--");
     if (separator < 0)
