@@ -1174,9 +1174,11 @@ export async function copyDatabase(source: string, target: string) {
       return;
     } catch (error) {
       // The server's WAL recovery or a checkpoint can refuse the first read. A failed update is
-      // not tried again that day, so a refusal that passes gets two more tries.
-      if (attempt === 3) throw error;
-      NodeFS.rmSync(target, { force: true });
+      // not tried again that day, so a busy (5) or locked (6) source gets two more tries. Node
+      // 26.13.1 reports that refusal as code 0, "not an error" (nodejs/node#66760). Any other
+      // failure, such as a full disk, is reported at once.
+      const code = (error as { errcode?: unknown }).errcode;
+      if (attempt === 3 || !(code === 0 || code === 5 || code === 6)) throw error;
       await NodeTimersPromises.setTimeout(1_000);
     }
   }
