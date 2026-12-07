@@ -1294,20 +1294,24 @@ export function useThreadListActions(): {
       eligible.push(thread);
     }
     if (eligible.length > 0) selectionHaptic();
-    const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
-    let firstKey: string | null = null;
-    for (const shell of shells) {
-      if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-      if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
-    }
-    // Assign descending order keys from last to first so selected order is preserved at the top.
+    const pinnedKeys = appAtomRegistry
+      .get(environmentThreadShells.threadShellsAtom)
+      .flatMap((shell) => (shell.pinnedAt == null ? [] : [shell.pinOrderKey]));
     const orderKeys = new Map<string, string | undefined>();
-    let cursor = firstKey;
-    for (let index = eligible.length - 1; index >= 0; index -= 1) {
-      const thread = eligible[index]!;
-      const nextKey = pinOrderKeyBetween(null, cursor);
-      if (nextKey !== null) cursor = nextKey;
-      orderKeys.set(scopedThreadKey(thread.environmentId, thread.id), nextKey ?? undefined);
+    // Other threads go to the top: assign keys from last to first so the selected order is kept.
+    const others = eligible.filter((thread) => !nukoIsBot(thread));
+    let top = topOfPinnedRunOrderKey(pinnedKeys);
+    for (let index = others.length - 1; index >= 0; index -= 1) {
+      const thread = others[index]!;
+      orderKeys.set(scopedThreadKey(thread.environmentId, thread.id), top ?? undefined);
+      if (index > 0 && top !== null) top = topOfPinnedRunOrderKey([top]);
+    }
+    // nuko: new pinned Bots join the end of the pinned run, in the selected order, so earlier pins
+    // keep their places.
+    let end = endOfPinnedRunOrderKey(pinnedKeys);
+    for (const thread of eligible.filter((candidate) => nukoIsBot(candidate))) {
+      orderKeys.set(scopedThreadKey(thread.environmentId, thread.id), end ?? undefined);
+      if (end !== null) end = endOfPinnedRunOrderKey([end]);
     }
     let succeededCount = 0;
     await Promise.all(
