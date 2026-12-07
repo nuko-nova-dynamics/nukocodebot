@@ -1160,6 +1160,17 @@ function activeThreadIds(db: NodeSqlite.DatabaseSync) {
     .map((row) => row.thread_id);
 }
 
+/**
+ * Copies a database that a running server may be writing to. SQLite's backup starts over from
+ * the first page whenever another connection commits between two batches, so in the default
+ * 100-page batches the copy of a busy database never finishes. One batch reads a single
+ * snapshot; the database is in WAL mode, so the server keeps writing meanwhile.
+ */
+export async function copyDatabase(source: string, target: string) {
+  using db = new NodeSqlite.DatabaseSync(source, { readOnly: true, timeout: 5_000 });
+  await NodeSqlite.backup(db, target, { rate: 2 ** 31 - 1 });
+}
+
 /** Opens `database` with `build`'s own startup migrator, as its server would at boot. */
 function openWithBuild(build: string, database: string) {
   const { node, env } = toolchain(build);
@@ -1199,10 +1210,7 @@ export async function upgradeProbe(
   NodeFS.mkdirSync(NodePath.join(home, "userdata"));
   try {
     const copy = databasePath(home);
-    {
-      using db = new NodeSqlite.DatabaseSync(oldDatabase, { readOnly: true, timeout: 5_000 });
-      await NodeSqlite.backup(db, copy);
-    }
+    await copyDatabase(oldDatabase, copy);
     const prior = (() => {
       using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
       return { threads: activeThreadIds(db), migrations: appliedMigrations(db) };
@@ -1234,10 +1242,7 @@ export async function upgradeProbe(
     for (const [index, build] of rollbacks.entries()) {
       // Opening can write, so every build but the last gets its own copy of the migrated one.
       const trial = index === rollbacks.length - 1 ? copy : `${copy}.rollback-${index}`;
-      if (trial !== copy) {
-        using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
-        await NodeSqlite.backup(db, trial);
-      }
+      if (trial !== copy) await copyDatabase(copy, trial);
       try {
         openWithBuild(build, trial);
       } catch (error) {
