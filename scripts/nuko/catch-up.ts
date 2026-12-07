@@ -27,6 +27,7 @@ import {
   checked,
   commandError,
   databasePath,
+  existingBuild,
   git,
   gitFetch,
   job,
@@ -185,9 +186,22 @@ await job(
       try {
         build(old);
         await withServer(old, home, async () => {});
-        await upgradeProbe(cwd, scratch, databasePath(home));
-        if (NodeFS.existsSync(databasePath(root)))
-          await upgradeProbe(cwd, scratch, databasePath(root));
+        // A failed update rolls a host back to the build it ran: Nuko main before this merge, or
+        // the older build installed here. Each must reopen the database this merge migrates,
+        // or no host could install the merge. The updater makes the same check, too late.
+        await upgradeProbe(cwd, scratch, databasePath(home), old);
+        if (NodeFS.existsSync(databasePath(root))) {
+          const here = existingBuild(root, "current");
+          const installed =
+            here === undefined || git(here, "rev-parse", "HEAD") === git(old, "rev-parse", "HEAD")
+              ? [old]
+              : [old, here];
+          await upgradeProbe(cwd, scratch, databasePath(root), installed);
+        }
+        // The same rollback with real servers, on the empty home: the merge migrates it, then
+        // Nuko main from before the merge has to start on it.
+        await withServer(cwd, home, async () => {});
+        await withServer(old, home, async () => {});
       } finally {
         removeWorktree(repo, old);
         NodeFS.rmSync(home, { force: true, recursive: true });

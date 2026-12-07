@@ -47,7 +47,7 @@ const [action] = process.argv.splice(2, 1);
 if (action !== "install" && action !== "update") throw new Error("Use install or update.");
 const options = args();
 const { root, repo, dryRun, sandbox } = options;
-const { request, target } = options.values;
+const { request, target, commit: pinned } = options.values;
 if (
   (request !== undefined || target !== undefined) &&
   (!request ||
@@ -57,6 +57,14 @@ if (
     !/^[a-f0-9]{40}$/.test(target))
 ) {
   throw new Error("Invalid Nuko update request.");
+}
+// --commit installs an earlier commit of Nuko main first, for an installed build that cannot
+// reopen the database main's tip migrates. The next run continues to the tip.
+if (
+  pinned !== undefined &&
+  (action !== "update" || request !== undefined || !/^[a-f0-9]{40}$/.test(pinned))
+) {
+  throw new Error("Use update --commit with a full commit id and no update request.");
 }
 const current = NodePath.join(root, "current");
 const previous = NodePath.join(root, "previous");
@@ -269,7 +277,15 @@ await job(
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
-    const commit = git(repo, "rev-parse", "origin/main");
+    const tip = git(repo, "rev-parse", "origin/main");
+    // Only a commit main itself pointed at: a merged branch's own commits were never a release.
+    if (
+      pinned !== undefined &&
+      !git(repo, "rev-list", "--first-parent", tip).split("\n").includes(pinned)
+    ) {
+      throw new Error("--commit must name a first-parent commit of Nuko main.");
+    }
+    const commit = pinned ?? tip;
     result.commit = commit;
     if (request && commit !== target) throw new Skip("Nuko main changed. Check for updates again.");
     const active = existingBuild(root, "current");
@@ -287,7 +303,7 @@ await job(
         if (sandbox) refreshMaintenance(root, active, repo);
         else refreshJobs(active, note);
       }
-      note("Nuko main is already installed.");
+      note(pinned ? "That commit is already installed." : "Nuko main is already installed.");
       return;
     }
     if (
@@ -296,14 +312,19 @@ await job(
       run(repo, "git", ["merge-base", "--is-ancestor", git(active, "rev-parse", "HEAD"), commit])
         .status !== 0
     ) {
-      throw new Error("Nuko main was rewritten. Inspect the installed build before updating.");
+      throw new Error(
+        pinned
+          ? "--commit must name a commit after the installed build."
+          : "Nuko main was rewritten. Inspect the installed build before updating.",
+      );
     }
     let quietRun = false;
     if (action === "update" && !dryRun) {
       const gate = releaseWindow({
         last: lastRelease(root),
         now: new Date(),
-        requested: request !== undefined,
+        // Someone asked for this commit by name, like a tap on Update.
+        requested: request !== undefined || pinned !== undefined,
       });
       if (gate.release === "later") {
         batched = true;
@@ -320,7 +341,7 @@ await job(
     const tips = fetchUpstream(repo, hasRemote ? "upstream" : upstreamUrl);
     result.upstream = tips;
     verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
-    if (action === "update" && !request) once(commit);
+    if (action === "update" && !request && !pinned) once(commit);
     const candidate = worktree(repo, NodePath.join(root, "builds"), commit);
     let keep = false;
     let restoreUnconfirmed = false;
@@ -409,7 +430,10 @@ await job(
         }
         throw error;
       }
-      NodeFS.writeFileSync(releaseFile(root), `${new Date().toISOString()}\n`, { mode: 0o600 });
+      // An earlier commit installed on the way to the tip is not a release: the next scheduled
+      // run must not wait out the release interval before it continues.
+      if (commit === tip)
+        NodeFS.writeFileSync(releaseFile(root), `${new Date().toISOString()}\n`, { mode: 0o600 });
       if (active) pointLink(previous, active);
       if (older && older !== active) removeWorktree(repo, older);
       if (action === "install" && options.values["catch-up"] && !sandbox)
