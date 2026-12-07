@@ -1,7 +1,11 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
-import { EnvironmentId } from "@t3tools/contracts";
-import { RELAY_MINT_REQUEST_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
+import { EnvironmentId, NUKO_RELAY_PROTOCOL_VERSION_OFFSET } from "@t3tools/contracts";
+import {
+  RELAY_HEALTH_REQUEST_TYP,
+  RELAY_MINT_REQUEST_TYP,
+  signRelayJwt,
+} from "@t3tools/shared/relayJwt";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -60,6 +64,7 @@ const withService = <A, E>(
   body: (input: {
     readonly preferences: { readonly update: CloudLink.CloudLink["Service"]["updatePreferences"] };
     readonly mintCredential: CloudLink.CloudLink["Service"]["mintCredential"];
+    readonly answerHealthRequest: CloudLink.CloudLink["Service"]["answerHealthRequest"];
     readonly unlink: CloudLink.CloudLink["Service"]["unlink"];
     readonly applyRelayConfig: CloudLink.CloudLink["Service"]["applyRelayConfig"];
     readonly linkFromHostRequest: CloudLink.CloudLink["Service"]["linkFromHostRequest"];
@@ -173,6 +178,7 @@ const withService = <A, E>(
       return yield* body({
         preferences: { update: link.updatePreferences },
         mintCredential: link.mintCredential,
+        answerHealthRequest: link.answerHealthRequest,
         unlink: link.unlink,
         applyRelayConfig: link.applyRelayConfig,
         linkFromHostRequest: link.linkFromHostRequest,
@@ -255,6 +261,35 @@ it.effect("mints a Nuko Connect credential under the host's device approval sett
       assert.lengthOf(markers, 2);
       assert.match(markers[0]!, /^cloud-mint-jti-[0-9a-f]{64}$/);
       assert.match(markers[1]!, /^cloud-mint-nonce-[0-9a-f]{64}$/);
+    }),
+  ),
+);
+
+// nuko: stock T3 clients on the same T3 Connect account skip a host whose protocol they cannot use.
+it.effect("answers the relay health check with Nuko's marked protocol version", () =>
+  withService({}, ({ answerHealthRequest }) =>
+    Effect.gen(function* () {
+      const proof = yield* signRelayJwt({
+        privateKey: cloudMintKeys.privateKey,
+        typ: RELAY_HEALTH_REQUEST_TYP,
+        payload: {
+          iss: "https://relay.test",
+          aud: "t3-env:environment-1",
+          sub: "cloud-user-1",
+          jti: "health-jti-1",
+          iat: 0,
+          exp: 60,
+          environmentId: "environment-1",
+          nonce: "health-nonce-1",
+          scope: ["environment:status"],
+        },
+      }).pipe(Effect.provide(NodePlatformCrypto.layerSignature));
+      const answer = yield* answerHealthRequest({ proof });
+      assert.equal(
+        answer.descriptor.orchestrationProtocolVersion,
+        NUKO_RELAY_PROTOCOL_VERSION_OFFSET + 1,
+      );
+      assert.equal(answer.descriptor.environmentId, "environment-1");
     }),
   ),
 );

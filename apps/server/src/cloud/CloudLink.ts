@@ -2,6 +2,7 @@ import {
   type EnvironmentCloudLinkStateResult,
   type EnvironmentCloudPreferencesRequest,
   type EnvironmentCloudRelayConfigResult,
+  nukoRelayHealthDescriptor, // nuko:
 } from "@t3tools/contracts";
 import {
   RelayCloudEnvironmentHealthProofPayload,
@@ -1647,7 +1648,8 @@ const make = Effect.gen(function* () {
         return yield* new CloudLinkProofReplayedError({ request: "health" });
       }
 
-      const descriptor = yield* environment.getDescriptor;
+      // nuko: upstream clients on the same T3 Connect account must not save this host.
+      const descriptor = nukoRelayHealthDescriptor(yield* environment.getDescriptor);
       const responseExpiresAt = DateTime.add(now, { minutes: 5 });
       const responsePayload = {
         iss: `t3-env:${environmentId}`,
