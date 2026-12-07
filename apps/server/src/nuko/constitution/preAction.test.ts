@@ -253,6 +253,36 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         observations: getTurnObservations(glBot, glRun),
       }).ok,
     ).toBe(true);
+    // Bracketed IPv6 hosts keep their host/port identity and cannot be verified by another host.
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://[::1]:8443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(false);
+    recordTurnObservation(
+      glBot,
+      glRun,
+      "pull_request_read",
+      {
+        url: "https://[::1]:8443/acme/app/-/merge_requests/473",
+        number: 473,
+        checks: { passed: 2, pending: 0, failed: [] },
+      },
+      2_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://[::1]:8443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(true);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://[::1]:9443/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(glBot, glRun),
+      }).ok,
+    ).toBe(false);
     // Canonical dev.azure.com pull_request_read verifies a legacy visualstudio.com claim for the same PR.
     const azBot = ThreadId.make("bot-az-obs");
     const azRun = RunId.make("run-az-obs");

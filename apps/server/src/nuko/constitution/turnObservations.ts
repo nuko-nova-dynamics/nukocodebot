@@ -88,9 +88,8 @@ export const parseCanonicalPullRequestUrl = (
   const withExplicitPort = (canonicalHost: string): string => {
     const lower = canonicalHost.toLowerCase();
     if (explicitPort === null) return lower;
-    return lower.endsWith(`:${explicitPort}`)
-      ? lower
-      : `${lower.replace(/:\d+$/u, "")}:${explicitPort}`;
+    const stripped = URL.parse(`https://${lower}`)?.hostname.toLowerCase() ?? lower;
+    return `${stripped}:${explicitPort}`;
   };
   const parsed = sourceControlDefinitions.parseChangeRequestUrl(withScheme)?.link;
   if (parsed !== undefined) {
@@ -161,20 +160,18 @@ const parsePrIdentity = (input: {
       ? input.number
       : null;
   if (host !== null && repo !== null && number !== null) {
-    const portMatch = /:(\d+)$/u.exec(host);
+    const parsedHost = URL.parse(`https://${host}`);
+    const port = parsedHost !== null && parsedHost.port !== "" ? parsedHost.port : undefined;
     const key = normalizeThreadPullRequestKey({
       host,
-      ...(portMatch !== null ? { authority: host } : {}),
+      ...(port !== undefined ? { authority: host } : {}),
       repository: repo,
       number,
     });
     const canonicalHost = key.host.toLowerCase();
-    const port = portMatch?.[1];
+    const baseHost = URL.parse(`https://${canonicalHost}`)?.hostname.toLowerCase() ?? canonicalHost;
     return {
-      host:
-        port !== undefined && !canonicalHost.endsWith(`:${port}`)
-          ? `${canonicalHost.replace(/:\d+$/u, "")}:${port}`
-          : canonicalHost,
+      host: port !== undefined ? `${baseHost}:${port}` : canonicalHost,
       repo: key.repository.toLowerCase(),
       number: key.number,
     };
