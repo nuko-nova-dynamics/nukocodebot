@@ -25,7 +25,7 @@ import { makeBundle, snapshotKey } from "./shard-tests.ts";
 const sent = ["mac-worker.ts", ...hostScriptFiles];
 const runnerHome = ".nuko/catch-up-runner";
 /** Bump when the container image's setup in mac-worker.ts changes. */
-const imageRecipe = "r2";
+const imageRecipe = "r3";
 /**
  * The container's platform. x86-64 by default, as the instabox boxes and the Linux hosts run;
  * Docker Desktop runs it under Rosetta. NUKO_MAC_PLATFORM=linux/arm64 runs natively and several
@@ -269,32 +269,48 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
   if (git("status", "--porcelain").stdout.trim() !== "")
     return skip("the checkout has uncommitted changes");
   const commit = git("rev-parse", "HEAD").stdout.trim();
-  const limits = macLimits(env);
-
-  // Scripts go to a folder named by their contents, so a run never changes under another.
-  const hash = NodeCrypto.createHash("sha256");
-  for (const name of sent)
-    hash.update(NodeFS.readFileSync(NodePath.join(import.meta.dirname, name)));
-  const scripts = `${runnerHome}/scripts-${hash.digest("hex").slice(0, 12)}`;
+  // A bad setting or local trouble before the run sends the checks to instabox, too.
+  let limits: MacLimits;
+  let scripts: string;
+  let tar: Buffer;
+  let scratch: string;
+  try {
+    limits = macLimits(env);
+    // Scripts go to a folder named by their contents, so a run never changes under another.
+    const hash = NodeCrypto.createHash("sha256");
+    for (const name of sent)
+      hash.update(NodeFS.readFileSync(NodePath.join(import.meta.dirname, name)));
+    scripts = `${runnerHome}/scripts-${hash.digest("hex").slice(0, 12)}`;
+    const packed = NodeChildProcess.spawnSync(
+      "tar",
+      ["-C", import.meta.dirname, "-cf", "-", ...sent],
+      { maxBuffer: 64 * 1024 * 1024 },
+    );
+    if (packed.status !== 0) throw new Error(`tar of the maintenance scripts: ${packed.stderr}`);
+    tar = packed.stdout;
+    scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-mac-"));
+  } catch (error) {
+    return skip(`setup failed here: ${error instanceof Error ? error.message : String(error)}`);
+  }
   const worker = (...args: string[]) =>
     `cd ${scripts} && node mac-worker.ts ${args.map(quote).join(" ")}`;
-  const tar = NodeChildProcess.spawnSync("tar", ["-C", import.meta.dirname, "-cf", "-", ...sent], {
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (tar.status !== 0) throw new Error(`tar of the maintenance scripts: ${tar.stderr}`);
-  const copied = await ssh(host, `mkdir -p ${scripts} && tar -C ${scripts} -xf -`, tar.stdout);
-  if (copied.code !== 0) return skip(`unreachable (${last(copied)})`);
+  const copied = await ssh(host, `mkdir -p ${scripts} && tar -C ${scripts} -xf -`, tar);
+  if (copied.code !== 0) {
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+    return skip(`unreachable (${last(copied)})`);
+  }
 
   const probed = await ssh(host, worker("probe"));
   const probe = probed.code === 0 ? lastJson<Probe>(probed.stdout) : undefined;
-  if (!probe) return skip(`its probe failed (${last(probed)})`);
-  const busy = busyReason(probe, limits);
-  if (busy) return skip(busy);
+  const busy = probe ? busyReason(probe, limits) : `its probe failed (${last(probed)})`;
+  if (!probe || busy) {
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+    return skip(busy!);
+  }
 
   step("Verify on the Mac");
   const started = Date.now();
   const runId = `mac-${new Date().toISOString().replace(/\D/g, "").slice(2, 12)}-${NodeCrypto.randomBytes(3).toString("hex")}`;
-  const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-mac-"));
   const elapsed = () => `${Math.round((Date.now() - started) / 1000)} s`;
   log(
     `run ${runId} on ${host}: load ${probe.load[1].toFixed(1)} on ${probe.cores} cores, idle ${probe.idleSeconds === null ? "unknown" : `${Math.floor(probe.idleSeconds / 60)} min`}, ${probe.freeGB} GB free`,
@@ -358,9 +374,24 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
     const arch = platform.slice("linux/".length);
     // A new image installs the base's dependencies when its lockfile is the candidate's, so the
     // candidate's install hooks run only in its own container.
-    const lockAt = (commit: string) => git("show", `${commit}:pnpm-lock.yaml`);
-    const imageFrom =
-      lockAt(base).status === 0 && lockAt(base).stdout === lockAt(commit).stdout ? base : commit;
+    // The image may come from the base only when it pins the same toolchain and lockfile. The
+    // lockfile is compared by blob id: it is larger than spawnSync's default output buffer.
+    const pinsAt = (at: string) => {
+      const show = (file: string) => git("show", `${at}:${file}`).stdout;
+      const lock = git("rev-parse", "--verify", "-q", `${at}:pnpm-lock.yaml`).stdout.trim();
+      try {
+        const manifest = JSON.parse(show("package.json")) as {
+          engines?: { node?: string };
+          packageManager?: string;
+        };
+        const vitePlus = /^ {2}vite-plus: (\S+)$/m.exec(show("pnpm-workspace.yaml"))?.[1];
+        return JSON.stringify([manifest.engines?.node, manifest.packageManager, vitePlus, lock]);
+      } catch {
+        return undefined;
+      }
+    };
+    const basePins = pinsAt(base);
+    const imageFrom = basePins !== undefined && basePins === pinsAt(commit) ? base : commit;
     const config: Config = {
       commit,
       base,

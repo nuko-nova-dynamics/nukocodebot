@@ -259,7 +259,7 @@ function status(run: string) {
 function stop(run: string) {
   const env = dockerEnv(runDir(run));
   for (const name of [`nuko-${run}`, `nuko-build-${run}`])
-    sh("docker", ["rm", "-f", name], { env });
+    sh("docker", ["rm", "-f", name], { env, timeoutMs: 60_000 });
   const file = NodePath.join(runDir(run), "status.json");
   let pid: number | undefined;
   if (NodeFS.existsSync(file)) pid = (JSON.parse(NodeFS.readFileSync(file, "utf8")) as Status).pid;
@@ -361,7 +361,8 @@ async function runChecks(run: string) {
       ],
       options,
     );
-  const removeContainer = (name: string) => sh("docker", ["rm", "-f", name], { env });
+  const removeContainer = (name: string) =>
+    sh("docker", ["rm", "-f", name], { env, timeoutMs: 60_000 });
   let startedDocker = false;
   let stopping = false;
   process.on("SIGTERM", () => {
@@ -572,10 +573,18 @@ CI=1 vp i --frozen-lockfile >/tmp/nuko-install.log 2>&1 || { tail -40 /tmp/nuko-
 node apps/web/node_modules/playwright/cli.js install --only-shell chromium >/tmp/nuko-chromium.log 2>&1
 node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium >>/tmp/nuko-chromium.log 2>&1`,
         );
-        // Chromium's system libraries need root, once per image.
+        // Chromium's system libraries need root, once per image. Root runs Playwright from the npm
+        // registry at the version installed, never the checkout's code, and without NET_ADMIN, so it
+        // cannot change the egress rules.
+        const playwright = exec(
+          builder,
+          `${nodeBin}/node -p 'require("${boxRepo}/apps/web/node_modules/playwright/package.json").version'`,
+        ).trim();
+        if (!/^\d+\.\d+\.\d+$/.test(playwright))
+          throw new Error(`Unexpected Playwright version ${JSON.stringify(playwright)}.`);
         exec(
           builder,
-          `${nodeBin}/node ${boxRepo}/apps/web/node_modules/playwright/cli.js install-deps chromium >/tmp/nuko-deps.log 2>&1 || { tail -20 /tmp/nuko-deps.log; exit 1; }`,
+          `cd / && PATH=${nodeBin}:$PATH setpriv --bounding-set -net_admin --inh-caps -net_admin -- npx --yes playwright@${playwright} install-deps chromium >/tmp/nuko-deps.log 2>&1 || { tail -20 /tmp/nuko-deps.log; exit 1; }`,
           { root: true },
         );
         docker(["commit", builder, config.image]);
