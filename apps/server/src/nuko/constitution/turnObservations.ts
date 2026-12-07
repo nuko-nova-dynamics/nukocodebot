@@ -15,6 +15,7 @@ const MAX_OBSERVATION_SUMMARY_CHARS = 1_200;
 const NUKO_OBSERVATION_TOOL_NAMES: ReadonlySet<string> = new Set([
   "t3_thread_read",
   "t3_thread_list",
+  "t3_bot_run",
   "t3_bot_linked_run",
   "t3_bot_linked_secret_run",
   "t3_bot_mcp_call",
@@ -31,11 +32,11 @@ const NUKO_OBSERVATION_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const ZERO_RUNNING_RE =
-  /\b(?:0\s+(?:of\s+\d+\s+)?(?:instabox\s+)?(?:boxes?|workers?|instances?|shards?)\s+(?:are\s+)?running|0\s+running|no\s+boxes?\s+running)\b/iu;
+  /\b(?:0\s+(?:of\s+\d+\s+)?(?:instabox\s+)?(?:boxes?|sandboxes?|workers?|instances?|shards?)(?:\s+(?:are\s+)?running)?|0\s+running|no\s+(?:instabox\s+)?(?:boxes?|sandboxes?)(?:\s+running)?)\b/iu;
 const LOCAL_FALLBACK_RE =
   /\b(?:fell\s+back|fallback\s+to\s+local|running\s+locally|local\s+fallback|on\s+hopper\s+instead)\b/iu;
 const FAILURE_RE =
-  /\b(?:failed|failure|crashed|exit(?:ed)?\s+with\s+code\s+[1-9]\d*|timed\s+out|error:)\b/iu;
+  /\b(?:failed|failure|crashed|exit(?:ed)?\s+with\s+code\s+[1-9]\d*|exit\s*code\s*[=:]?\s*[1-9]\d*|timed\s+out|error:)|"exitCode"\s*:\s*[1-9]\d*/iu;
 
 export const observationShowsExplicitFallback = (summary: string): boolean =>
   ZERO_RUNNING_RE.test(summary) || LOCAL_FALLBACK_RE.test(summary);

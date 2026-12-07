@@ -3119,6 +3119,24 @@ const make = Effect.gen(function* () {
             "invalid_request",
             "botTools is for a Bot handing its own tools to a worker on the Bot's machine. Omit botTools. No thread was created.",
           );
+        if (scope.thread.bot === true) {
+          const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+          const linkLabel = Option.isNone(forwardingOpt)
+            ? undefined
+            : yield* forwardingOpt.value.links(scope).pipe(
+                Effect.map(
+                  (listed) =>
+                    listed.links.find((link) => link.environmentId === environmentId)?.label,
+                ),
+                Effect.orElseSucceed(() => undefined),
+              );
+          yield* nukoGuardThreadLaunch({
+            brief: taskPrompt(input),
+            callerIsBot: true,
+            botThreadId: scope.thread.threadId,
+            targetEnvironmentLabel: linkLabel,
+          });
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...forwarded,
@@ -3327,7 +3345,7 @@ const make = Effect.gen(function* () {
           }
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
-          if (!isRetryOfAcceptedDelegation && childThreadId !== null) {
+          if (childThreadId !== null) {
             yield* nukoRegisterLaunchEffectProbe({
               callerIsBot: parent.thread.botConfig != null,
               botThreadId: parent.thread.id,

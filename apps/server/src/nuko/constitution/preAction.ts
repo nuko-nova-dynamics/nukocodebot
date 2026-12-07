@@ -138,6 +138,14 @@ export const createHydratedWorldFactStore = Effect.fn("NukoPreAction.createHydra
 let globalWorldFactStore: WorldFactStore = createWorldFactStore();
 const activeWorldFactStore = (): WorldFactStore => globalWorldFactStore;
 
+/** Records a verified repository visibility fact into the active WorldFactStore. */
+export const recordKnownRepoVisibility = (
+  repo: string,
+  visibility: RepoVisibility,
+  source = "github",
+): Effect.Effect<void> =>
+  activeWorldFactStore().setRepoVisibility(repo, visibility, source).pipe(Effect.ignore);
+
 export const nukoWorldFactsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
@@ -577,12 +585,16 @@ export const attachOwnerVerbatimMessage = (
   ownerMessage: string | undefined,
 ): string => {
   if (ownerMessage === undefined) return botMessage;
-  const trimmed = ownerMessage.replace(/\s+/gu, " ").trim();
+  const trimmed = ownerMessage.trim();
   if (trimmed === "" || trimmed.length > MAX_VERBATIM_OWNER_QUOTE_CHARS || holdsSecret(trimmed)) {
     return botMessage;
   }
-  return botMessage.replace(/\s+/gu, " ").includes(trimmed)
-    ? botMessage
+  const normalizedOwner = trimmed.replace(/\s+/gu, " ");
+  if (botMessage.includes(trimmed) || botMessage.replace(/\s+/gu, " ").includes(normalizedOwner)) {
+    return botMessage;
+  }
+  return trimmed.includes("\n")
+    ? `[Julio's verbatim message:]\n${trimmed}\n[/Julio's verbatim message]\n\n${botMessage}`
     : `[Julio's verbatim message: "${trimmed}"]\n\n${botMessage}`;
 };
 

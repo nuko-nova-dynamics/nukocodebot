@@ -57,8 +57,8 @@ const NEGATION_RE = /\b(?:no|never|don't|do\s+not|without|skip|avoid|not\s+on)\b
 const INSTABOX_EXPECTATION_RE =
   /\b(?:run|execute|split|shard|spin\s+up|create|use|launch|verify)\b[^.\n]{0,60}\binstabox\b|\binstabox\s+(?:boxes?|sandboxes?|shards?|workers?)\b/iu;
 const BOX_COUNT_RE = /\b(\d{1,3})\s+(?:instabox\s+)?(?:boxes?|sandboxes?|shards?)\b/iu;
-const INSTABOX_CMD_RE = /\binstabox\s+(?:create|fork|exec|ssh|cp|start)\b/iu;
-const INSTABOX_EXEC_RE = /\binstabox\s+(?:exec|ssh)\b/iu;
+const INSTABOX_CMD_RE = /\binstabox\s+(?:create|fork|exec|run|ssh|cp|start)\b/iu;
+const INSTABOX_EXEC_RE = /\binstabox\s+(?:exec|run|ssh)\b/iu;
 const LOCAL_HEAVY_CMD_RE = /\b(?:vp\s+(?:test|run)|pnpm\s+(?:test|run\s+test)|vitest\b)/iu;
 
 /** Parses an explicit external-execution expectation from a launch brief, or returns null. */
@@ -83,6 +83,18 @@ const summarizeItem = (item: OrchestrationV2TurnItem): string => {
   return item.title ?? "";
 };
 
+type CommandTurnItem = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
+
+const commandSucceeded = (item: CommandTurnItem): boolean =>
+  item.status === "completed" &&
+  (item.exitCode === undefined || item.exitCode === 0) &&
+  item.outputIndicatesFailure !== true;
+
+const commandFailed = (item: CommandTurnItem): boolean =>
+  item.status === "failed" ||
+  (item.exitCode !== undefined && item.exitCode !== 0) ||
+  item.outputIndicatesFailure === true;
+
 /** Evaluates a worker's observed turn items against its declared launch effect expectation. */
 export const evaluateWorkerEffectItems = (input: {
   readonly expectation: LaunchEffectExpectation;
@@ -93,8 +105,10 @@ export const evaluateWorkerEffectItems = (input: {
 }): LaunchEffectEvaluation => {
   const delayMs = input.delayMs ?? VERIFY_EFFECT_DELAY_MS;
   const commands: Array<string> = [];
-  let sawInstaboxCommand = false;
-  let sawInstaboxExec = false;
+  let sawInstaboxSucceeded = false;
+  let sawInstaboxExecSucceeded = false;
+  let sawInstaboxRunning = false;
+  let sawInstaboxFailed = false;
   let sawLocalHeavyCommand = false;
   let explicitFallbackSnippet: string | null = null;
   let failureSnippet: string | null = null;
@@ -104,13 +118,27 @@ export const evaluateWorkerEffectItems = (input: {
     if (raw === "") continue;
     if (item.type === "command_execution") {
       commands.push(raw);
-      if (INSTABOX_EXEC_RE.test(raw)) {
-        sawInstaboxCommand = true;
-        sawInstaboxExec = true;
-      } else if (INSTABOX_CMD_RE.test(raw)) {
-        sawInstaboxCommand = true;
+      const isInstaboxExec = INSTABOX_EXEC_RE.test(raw);
+      const isInstaboxCmd = isInstaboxExec || INSTABOX_CMD_RE.test(raw);
+      if (isInstaboxCmd) {
+        if (commandSucceeded(item)) {
+          sawInstaboxSucceeded = true;
+          if (isInstaboxExec) sawInstaboxExecSucceeded = true;
+        } else if (commandFailed(item)) {
+          sawInstaboxFailed = true;
+          if (failureSnippet === null) {
+            failureSnippet = maskSecretsIn(item.output ?? raw).text.slice(0, 160);
+          }
+        } else {
+          sawInstaboxRunning = true;
+        }
       } else if (LOCAL_HEAVY_CMD_RE.test(raw)) {
         sawLocalHeavyCommand = true;
+      }
+      if (item.output !== undefined && item.output !== "") {
+        if (explicitFallbackSnippet === null && observationShowsExplicitFallback(item.output)) {
+          explicitFallbackSnippet = maskSecretsIn(item.output).text.slice(0, 160);
+        }
       }
     }
     if (item.type === "assistant_message" || item.type === "command_execution") {
@@ -134,27 +162,37 @@ export const evaluateWorkerEffectItems = (input: {
       observed,
     };
   }
-  if (sawLocalHeavyCommand && !sawInstaboxExec) {
+  if (sawLocalHeavyCommand && !sawInstaboxExecSucceeded) {
     return {
       outcome: "mismatch",
       reason: `Worker ran local test/build commands instead of ${input.expectation.kind} (silent local fallback).`,
       observed,
     };
   }
-  if (failureSnippet !== null && !sawInstaboxCommand) {
+  if (sawInstaboxExecSucceeded) {
+    return { outcome: "verified", detail: observed };
+  }
+  if (sawInstaboxSucceeded && !sawInstaboxFailed && failureSnippet === null) {
+    return { outcome: "verified", detail: observed };
+  }
+  if (sawInstaboxRunning && !input.settled && input.elapsedMs < delayMs) {
+    return { outcome: "pending" };
+  }
+  if (
+    failureSnippet !== null &&
+    !sawInstaboxSucceeded &&
+    (input.settled || input.elapsedMs >= delayMs)
+  ) {
     return {
       outcome: "mismatch",
-      reason: `Worker reported failure before running on ${input.expectation.kind}.`,
+      reason: `Worker failed before completing execution on ${input.expectation.kind}.`,
       observed,
     };
-  }
-  if (sawInstaboxCommand && failureSnippet === null) {
-    return { outcome: "verified", detail: observed };
   }
   if (input.settled || input.elapsedMs >= delayMs) {
     return {
       outcome: "mismatch",
-      reason: `No ${input.expectation.kind} execution observed after ${Math.round(input.elapsedMs / 1_000)}s.`,
+      reason: `No successful ${input.expectation.kind} execution observed after ${Math.round(input.elapsedMs / 1_000)}s.`,
       observed,
     };
   }
@@ -187,6 +225,7 @@ function createLaunchEffectProbeStore(
 
   const register: LaunchEffectProbeStore["register"] = Effect.fn("NukoVerifyEffect.register")(
     function* (input) {
+      if (probes.has(input.workerThreadId)) return;
       const launchedAtMs = yield* Clock.currentTimeMillis;
       const probe: LaunchEffectProbe = {
         workerThreadId: input.workerThreadId,
@@ -209,13 +248,7 @@ function createLaunchEffectProbeStore(
             ${probe.launchedAtMs},
             ${probe.status}
           )
-          ON CONFLICT (worker_thread_id) DO UPDATE SET
-            bot_thread_id = excluded.bot_thread_id,
-            worker_title = excluded.worker_title,
-            expectation_kind = excluded.expectation_kind,
-            expected_box_count = excluded.expected_box_count,
-            launched_at_ms = excluded.launched_at_ms,
-            status = excluded.status
+          ON CONFLICT (worker_thread_id) DO NOTHING
         `;
       }
       probes.set(probe.workerThreadId, probe);
@@ -253,17 +286,18 @@ export const createHydratedLaunchEffectProbeStore = Effect.fn(
     readonly expected_box_count: number | null;
     readonly launched_at_ms: number;
     readonly status: string;
-  }>`SELECT * FROM nuko_launch_effect_probes WHERE status = 'pending'`;
+  }>`SELECT * FROM nuko_launch_effect_probes`;
   const hydrated: Array<LaunchEffectProbe> = [];
   for (const row of rows) {
     if (row.expectation_kind !== "instabox") continue;
+    const status = row.status === "verified" || row.status === "alerted" ? row.status : "pending";
     hydrated.push({
       workerThreadId: ThreadId.make(row.worker_thread_id),
       botThreadId: ThreadId.make(row.bot_thread_id),
       workerTitle: row.worker_title,
       expectation: { kind: "instabox", expectedBoxCount: row.expected_box_count },
       launchedAtMs: row.launched_at_ms,
-      status: "pending",
+      status,
     });
   }
   return createLaunchEffectProbeStore(sql, hydrated);

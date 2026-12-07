@@ -96,7 +96,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     recordTurnObservation(
       botId,
       runId,
-      "t3_bot_linked_run",
+      "t3_bot_run",
       "token=sk-1234567890abcdefghijklmnop 0 of 16 instabox boxes running",
       2_000,
     );
@@ -104,7 +104,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(saved).toHaveLength(2);
     expect(saved[1]?.summary).not.toContain("sk-1234567890abcdefghijklmnop");
 
-    // Benign t3_thread_list cannot mask contradicting t3_bot_linked_run.
+    // Benign t3_thread_list cannot mask contradicting t3_bot_run.
     const blocked = evaluateSendToUserPreAction({
       message: "All 16 instabox boxes are running.",
       observations: saved,
@@ -113,13 +113,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     if (!blocked.ok) expect(blocked.code).toBe("unverified_live_status");
 
     // A newer clean observation from the same tool supersedes the stale failure.
-    recordTurnObservation(
-      botId,
-      runId,
-      "t3_bot_linked_run",
-      "16 of 16 boxes running, 0 failed",
-      3_000,
-    );
+    recordTurnObservation(botId, runId, "t3_bot_run", "16 of 16 boxes running, 0 failed", 3_000);
     expect(observationContradictsLiveClaim("16 of 16 boxes running, 0 failed")).toBe(false);
     expect(
       evaluateSendToUserPreAction({
@@ -144,6 +138,9 @@ describe("Nuko pre-action checks & verifyEffect", () => {
 
     expect(attachOwnerVerbatimMessage("Here is the bug report.", "send claude the same bug")).toBe(
       '[Julio\'s verbatim message: "send claude the same bug"]\n\nHere is the bug report.',
+    );
+    expect(attachOwnerVerbatimMessage("Here is the bug report.", "line 1\n  indented line 2")).toBe(
+      "[Julio's verbatim message:]\nline 1\n  indented line 2\n[/Julio's verbatim message]\n\nHere is the bug report.",
     );
     expect(
       attachOwnerVerbatimMessage(
@@ -193,6 +190,29 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       yield* TestClock.setTime(100_000);
       const reloaded = yield* createHydratedLaunchEffectProbeStore(sql);
       expect(reloaded.listPending()[0]?.launchedAtMs).toBe(5_000);
+
+      // Failed instabox create stays pending rather than certifying, and instabox run verifies cleanly.
+      const failedCreate = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [
+          {
+            ...cmdItem("c-fail", "instabox create --name test"),
+            status: "failed",
+            exitCode: 1,
+          } as never,
+        ],
+        elapsedMs: 10_000,
+        settled: false,
+      });
+      expect(failedCreate.outcome).toBe("pending");
+
+      const instaboxRunOk = evaluateWorkerEffectItems({
+        expectation: expected!,
+        items: [cmdItem("c-run", "instabox run -- vp test run apps/server/src/")],
+        elapsedMs: 10_000,
+        settled: false,
+      });
+      expect(instaboxRunOk.outcome).toBe("verified");
 
       // Even if instabox create ran first, running local vp test without instabox exec flags fallback.
       const fallbackEval = evaluateWorkerEffectItems({
@@ -245,6 +265,16 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       expect(wakes[0]?.urgent).toBe(true);
       expect(wakes[0]?.text).toContain("verifyEffect mismatch");
       expect(reloaded.listPending()).toHaveLength(0);
+
+      // Retrying registration on an already-alerted probe stays idempotent across reload.
+      const reloadedAgain = yield* createHydratedLaunchEffectProbeStore(sql);
+      yield* reloadedAgain.register({
+        workerThreadId: workerId,
+        botThreadId: botId,
+        workerTitle: "Run full suite",
+        expectation: expected!,
+      });
+      expect(reloadedAgain.listPending()).toHaveLength(0);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

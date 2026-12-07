@@ -606,7 +606,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           ),
         );
         const thread = result.projection.thread;
-        if (!replaying && input.message?.trim()) {
+        if (input.message?.trim()) {
           yield* nukoRegisterLaunchEffectProbe({
             callerIsBot: botLaunch,
             botThreadId: caller?.id,
