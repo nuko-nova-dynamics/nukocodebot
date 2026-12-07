@@ -278,12 +278,12 @@ await job(
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
     const tip = git(repo, "rev-parse", "origin/main");
-    // Only a commit main itself pointed at: a merged branch's own commits were never a release.
+    // The checks below also require it to follow the installed build and hold accepted upstream.
     if (
       pinned !== undefined &&
-      !git(repo, "rev-list", "--first-parent", tip).split("\n").includes(pinned)
+      run(repo, "git", ["merge-base", "--is-ancestor", pinned, tip]).status !== 0
     ) {
-      throw new Error("--commit must name a first-parent commit of Nuko main.");
+      throw new Error("--commit must name a commit in Nuko main.");
     }
     const commit = pinned ?? tip;
     result.commit = commit;
@@ -363,11 +363,14 @@ await job(
         // The tested build restarts once the server continues every running thread. A thread it
         // would not continue holds the restart until the quiet time.
         const moment = await waitForIdle(root, step, {
-          ...requestWatch(root, commit, process.ppid, {
-            adopted: request !== undefined,
-            adopt,
-            note,
-          }),
+          // A tap on Update asks for main's tip; a --commit run neither takes it over nor yields.
+          ...(pinned
+            ? {}
+            : requestWatch(root, commit, process.ppid, {
+                adopted: request !== undefined,
+                adopt,
+                note,
+              })),
           // The quiet-time run built after the quiet time; it must not wait for the next one.
           ...(quietRun ? { quietAt: new Date(0) } : {}),
         });
@@ -378,6 +381,7 @@ await job(
         if (moment === "quiet time")
           note("Restarting at the quiet time while threads run; the server continues what it can.");
       }
+      const releasedBefore = lastRelease(root);
       step("Restarting Nuko on the new build");
       const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
       const originalRuntime = NodeFS.existsSync(stateFile)
@@ -430,10 +434,13 @@ await job(
         }
         throw error;
       }
-      // An earlier commit installed on the way to the tip is not a release: the next scheduled
-      // run must not wait out the release interval before it continues.
-      if (commit === tip)
-        NodeFS.writeFileSync(releaseFile(root), `${new Date().toISOString()}\n`, { mode: 0o600 });
+      // An earlier commit installed on the way to the tip is not a release. The next scheduled
+      // run continues to the tip: it keeps the release time from before (a host without a
+      // record reads the time `current` changed), and forgets a tip it failed to install today.
+      const released = commit === tip ? new Date() : (releasedBefore ?? new Date(0));
+      NodeFS.writeFileSync(releaseFile(root), `${released.toISOString()}\n`, { mode: 0o600 });
+      if (commit !== tip)
+        NodeFS.rmSync(NodePath.join(root, "update", "completed.json"), { force: true });
       if (active) pointLink(previous, active);
       if (older && older !== active) removeWorktree(repo, older);
       if (action === "install" && options.values["catch-up"] && !sandbox)

@@ -18,13 +18,18 @@ Before it switches builds, the updater migrates a copy of the database with the 
 
 `verify` runs the same check before a catch-up can publish: Nuko `main` from before the merge, and the build installed on the catch-up host, must each reopen the database the merge migrates, and the pre-merge server must start on it. A merge that fails this must not reach `main`.
 
-A host that is further behind than the catch-up host can still be refused. Install an earlier first-parent commit of `main` that its build can reopen, then let the next run continue to the tip:
+A host that is further behind than the catch-up host can still be refused. Install an earlier commit of `main` that its build can reopen, one that was `main`'s tip, then let the next run continue to the tip:
 
 ```sh
 ~/.nuko/maintenance/update.sh --commit <full commit id>
 ```
 
-Candidates are the commits just before each migration change, newest first: `git log --first-parent --format=%H <installed>..origin/main -- apps/server/src/persistence/Migrations.ts` lists the changes, and the first parent of each is a candidate. A host whose installed updater predates `--commit` runs the script from a checkout of current `main` instead: `node scripts/nuko/service.ts update --commit <full commit id>`.
+Candidates are the commits just before each migration change, newest first: `git log --first-parent --format=%H <installed>..origin/main -- apps/server/src/persistence/Migrations.ts` lists the changes, and the first parent of each is a candidate. A host whose installed updater predates `--commit` runs the script from a checkout of current `main` instead, with the service's environment and Node:
+
+```sh
+m=~/.nuko/maintenance; source "$m/runtime.sh"; nuko_load_service_env
+"$(nuko_maintenance_node "$m")" <checkout of main>/scripts/nuko/service.ts update --commit <full commit id>
+```
 
 Never make a build accept another build's migrations by a closed list of names. 256b168 accepted upstream's migrations after 126 only as an exact prefix of the five it knew (127 to 131), so it refused the database of the next catch-up, which added 132 and 133, and no host could install that catch-up. A build must start on a ledger where a newer build recorded later migrations; `Migrations.test.ts` ("still starts after a newer build recorded a later V2 migration") holds that.
 

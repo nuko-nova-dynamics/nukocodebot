@@ -124,8 +124,10 @@ await job(
       upstreamMain: string;
       scratch: string;
       migrationParents?: readonly string[];
+      /** The Nuko main a host runs before this build, when it is not `base`; null for none. */
+      rollback?: string | null;
     }) {
-      const { cwd, base, upstreamMain, scratch, migrationParents } = options;
+      const { cwd, base, upstreamMain, scratch, migrationParents, rollback = base } = options;
       const { vp, env } = toolchain(cwd);
       step("Verify migration manifests and generated files");
       verifyMigrations(cwd, [...new Set(migrationParents ?? [base, upstreamMain])]);
@@ -183,26 +185,36 @@ await job(
       build(cwd);
       const old = worktree(repo, scratch, base);
       const home = NodeFS.mkdtempSync(NodePath.join(scratch, "old-home-"));
+      let before: string | undefined;
       try {
         build(old);
         await withServer(old, home, async () => {});
-        // A failed update rolls a host back to the build it ran: Nuko main before this merge, or
-        // the older build installed here. Each must reopen the database this merge migrates,
-        // or no host could install the merge. The updater makes the same check, too late.
-        await upgradeProbe(cwd, scratch, databasePath(home), old);
+        // A failed update rolls a host back to the build it ran: Nuko main before this build, or
+        // the older build installed here. Each must reopen the database this build migrates,
+        // or no host could install it. The updater makes the same check, too late.
+        if (rollback !== null && rollback !== base) {
+          before = worktree(repo, scratch, rollback);
+          build(before);
+        }
+        const main = rollback === null ? undefined : (before ?? old);
+        await upgradeProbe(cwd, scratch, databasePath(home), main);
         if (NodeFS.existsSync(databasePath(root))) {
           const here = existingBuild(root, "current");
-          const installed =
-            here === undefined || git(here, "rev-parse", "HEAD") === git(old, "rev-parse", "HEAD")
-              ? [old]
-              : [old, here];
+          const commits = new Set(main ? [git(main, "rev-parse", "HEAD")] : []);
+          const installed = [
+            ...(main ? [main] : []),
+            ...(here && !commits.has(git(here, "rev-parse", "HEAD")) ? [here] : []),
+          ];
           await upgradeProbe(cwd, scratch, databasePath(root), installed);
         }
-        // The same rollback with real servers, on the empty home: the merge migrates it, then
-        // Nuko main from before the merge has to start on it.
-        await withServer(cwd, home, async () => {});
-        await withServer(old, home, async () => {});
+        if (main) {
+          // The same rollback with real servers, on the empty home: this build migrates it, then
+          // the Nuko main from before has to start on it.
+          await withServer(cwd, home, async () => {});
+          await withServer(main, home, async () => {});
+        }
       } finally {
+        if (before) removeWorktree(repo, before);
         removeWorktree(repo, old);
         NodeFS.rmSync(home, { force: true, recursive: true });
       }
@@ -243,7 +255,8 @@ await job(
       try {
         step("Install dependencies");
         toolchain(cwd).vp(["i", "--frozen-lockfile"]);
-        await verifyChecks({ cwd, base, upstreamMain, scratch });
+        // Without an acceptance record `base` is upstream's commit, which no host runs.
+        await verifyChecks({ cwd, base, upstreamMain, scratch, rollback: record?.commit ?? null });
         if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
           throw new Error("The worktree changed during verification.");
         if (dryRun) {
@@ -468,6 +481,8 @@ await job(
         upstreamMain: tips.main,
         scratch,
         migrationParents: [checkBase ?? base, base, tips.main],
+        // `checkBase` is where the changed-file checks start; hosts run the newest main merged.
+        rollback: base,
       });
       if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
         throw new Error("The worktree changed during verification.");

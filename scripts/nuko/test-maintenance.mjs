@@ -593,7 +593,7 @@ NodeTest.test(
         ]).status,
         0,
       );
-      // --commit takes a first-parent commit of Nuko main, and never rides on a button request.
+      // --commit takes a commit in Nuko main, and never rides on a button request.
       const update = (...extra) => {
         const done = NodeChildProcess.spawnSync(process.execPath, [...args, ...extra]);
         return {
@@ -604,8 +604,14 @@ NodeTest.test(
       const mainCommit = git(repo, "rev-parse", "HEAD");
       NodeAssert.strict.notEqual(update("--commit", "main").status, 0);
       NodeAssert.strict.notEqual(
-        update("--commit", mainCommit, "--request", "nuko-00000000-0000-4000-8000-000000000004")
-          .status,
+        update(
+          "--commit",
+          mainCommit,
+          "--request",
+          "nuko-00000000-0000-4000-8000-000000000004",
+          "--target",
+          mainCommit,
+        ).status,
         0,
       );
       git(repo, "checkout", "-q", "-b", "side");
@@ -615,7 +621,7 @@ NodeTest.test(
       git(repo, "checkout", "-q", "main");
       const offMain = update("--commit", side);
       NodeAssert.strict.equal(offMain.status, 1);
-      NodeAssert.strict.match(offMain.last().reason, /first-parent commit of Nuko main/);
+      NodeAssert.strict.match(offMain.last().reason, /commit in Nuko main/);
       // A commit on main passes that check and reaches the next one: nothing is installed here.
       const onMain = update("--commit", mainCommit);
       NodeAssert.strict.equal(onMain.status, 1);
@@ -1656,8 +1662,8 @@ export function layerFromPath(file) {
         ]);
         await NodeAssert.rejects(
           upgradeProbe(checkout("upstream", upstreamIds), dir, database, [
-            checkout("before-bridge", legacyNuko, legacyNuko, true),
             checkout("bridge", upstreamIds),
+            checkout("before-bridge", legacyNuko, legacyNuko, true),
           ]),
           (error) =>
             /installed build cannot open the database/.test(error.message) &&
