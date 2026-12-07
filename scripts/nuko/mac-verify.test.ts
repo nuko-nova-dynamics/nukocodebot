@@ -261,6 +261,9 @@ describe("snapshotKey pin validation", () => {
       ["1.8.0", "1.8.0"],
       ['"1.8.0"', "1.8.0"],
       ["'1.8.0'", "1.8.0"],
+      ['"\\x31.8.0"', "1.8.0"],
+      ['"\\u0031.8.0"', "1.8.0"],
+      ['"\\U00000031.8.0"', "1.8.0"],
       ['"1.8.0-beta.1" # pinned', "1.8.0-beta.1"],
       ["1.8.0-beta.1 # pinned", "1.8.0-beta.1"],
     ] as const) {
@@ -275,6 +278,7 @@ describe("snapshotKey pin validation", () => {
     for (const bad of [
       "$(id)",
       '"$(id)"',
+      '"\\x24(id)"',
       "'$(id)'",
       "1.8.0;id",
       "1.8.0; echo pwned",

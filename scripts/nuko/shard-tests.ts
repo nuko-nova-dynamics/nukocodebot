@@ -139,19 +139,59 @@ const hash = (...parts: string[]) => {
 export const nodeVersionPattern = /^\d+\.\d+\.\d+$/;
 export const vitePlusVersionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
 
+const yamlEscapes: Record<string, string> = {
+  "0": "\0",
+  a: "\u0007",
+  b: "\b",
+  t: "\t",
+  "\t": "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\u001b",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\u0085",
+  _: "\u00a0",
+  L: "\u2028",
+  P: "\u2029",
+};
+
+function decodeYamlDoubleQuoted(body: string): string | undefined {
+  let out = "";
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const next = body[++i];
+    if (next === undefined) return undefined;
+    if (next in yamlEscapes) {
+      out += yamlEscapes[next]!;
+      continue;
+    }
+    const width = next === "x" ? 2 : next === "u" ? 4 : next === "U" ? 8 : 0;
+    if (width === 0) return undefined;
+    const hex = body.slice(i + 1, i + 1 + width);
+    if (!/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== width) return undefined;
+    const code = Number.parseInt(hex, 16);
+    if (code > 0x10ffff) return undefined;
+    out += String.fromCodePoint(code);
+    i += width;
+  }
+  return out;
+}
+
 /** Reads the catalog's vite-plus YAML scalar, unwrapping single/double quotes and inline comments. */
 export function extractVitePlusPin(workspaceYaml: string): string | undefined {
   const raw = /^ {2}vite-plus:[ \t]+(.+)$/m.exec(workspaceYaml)?.[1]?.trim();
   if (!raw) return undefined;
   const doubleQuoted = /^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$/.exec(raw);
-  if (doubleQuoted) {
-    try {
-      const parsed: unknown = JSON.parse(`"${doubleQuoted[1]}"`);
-      return typeof parsed === "string" ? parsed : undefined;
-    } catch {
-      return raw;
-    }
-  }
+  if (doubleQuoted) return decodeYamlDoubleQuoted(doubleQuoted[1]!) ?? raw;
   const singleQuoted = /^'((?:[^']|'')*)'(?:[ \t]+#.*)?$/.exec(raw);
   if (singleQuoted) return singleQuoted[1]!.replaceAll("''", "'");
   return raw.replace(/[ \t]+#.*$/, "").trim();
