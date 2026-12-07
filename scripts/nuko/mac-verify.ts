@@ -1,31 +1,31 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off globalTimers:off - Standalone maintenance tooling that runs with Node built-ins only.
-// Runs the heavy catch-up checks on a Mac over SSH when it is reachable and idle; catch-up.ts falls
-// back to instabox (remote-verify.ts) when it is not. See "Checks on a Mac" in scripts/nuko/README.md.
+// Runs the heavy catch-up checks in a Linux container on a Mac over SSH when the Mac is reachable
+// and idle; catch-up.ts falls back to instabox (remote-verify.ts) when it is not, or when a check
+// fails there. See "Checks on a Mac" in scripts/nuko/README.md.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { databasePath, maskSecrets, run, toolchain } from "./maintenance.ts";
-import { macSteps, type Config, type Probe, type Status, type Step } from "./mac-worker.ts";
+import { databasePath, maskSecrets } from "./maintenance.ts";
+import type { CheckStep, Config, Probe, Status, Step } from "./mac-worker.ts";
 import {
-  changedTests,
+  baselineScript,
+  buildScript,
+  header,
+  hostScriptFiles,
   keepLogs,
   probeHostDatabase,
   type RemoteVerifyOptions,
 } from "./remote-verify.ts";
-import { makeBundle } from "./shard-tests.ts";
+import { makeBundle, snapshotKey } from "./shard-tests.ts";
 
 /** The files the Mac runs: this host's copies, so a candidate cannot change its own checks. */
-const sent = [
-  "mac-worker.ts",
-  "maintenance.ts",
-  "test-baseline.ts",
-  "upstream-test-failures.json",
-  "runtime.sh",
-];
+const sent = ["mac-worker.ts", ...hostScriptFiles];
 const runnerHome = ".nuko/catch-up-runner";
+/** Bump when the container image's setup in mac-worker.ts changes. */
+const imageRecipe = "r1";
 
 export type MacLimits = {
   /** Highest 5-minute load average per core at which the Mac still takes the run. */
@@ -53,6 +53,7 @@ export function macLimits(env: NodeJS.ProcessEnv): MacLimits {
 /** Why the Mac should not take tonight's checks, or undefined when it should. */
 export function busyReason(probe: Probe, limits: MacLimits) {
   if (probe.running) return `another catch-up run (${probe.running}) is using it`;
+  if (!probe.docker) return "Docker Desktop is not installed";
   if (probe.onAC === false) return "it is on battery";
   if (probe.idleSeconds !== null && probe.idleSeconds < limits.minIdleMinutes * 60)
     return `someone used it ${Math.floor(probe.idleSeconds / 60)} min ago (it must be idle ${limits.minIdleMinutes} min)`;
@@ -134,20 +135,80 @@ export function lastJson<T>(stdout: string): T | undefined {
   }
 }
 
-/** Test files whose code reads the platform: the Mac may skip or change what they assert. */
-const platformCheck =
-  /\b(?:skipIf|runIf)\b|process\.platform|HostProcess\.Platform|Platform\.defaultValue|\bos\.platform\(|\bplatform\(\)|[=!]==? ?["'](?:darwin|linux|win32)["']/;
+/** The checks, in the order catch-up.ts runs them on its host. */
+export const macSteps = [
+  "install",
+  "i18n:check",
+  "rebrand test",
+  "upstream baseline",
+  "check:changed",
+  "Bot and Nuko tests",
+  "build and database upgrade",
+] as const;
 
-export function platformTests(cwd: string, files: Iterable<string>) {
-  return [...new Set(files)]
-    .filter((file) => {
-      try {
-        return platformCheck.test(NodeFS.readFileSync(NodePath.join(cwd, file), "utf8"));
-      } catch {
-        return false;
-      }
-    })
-    .sort();
+/**
+ * The scripts the container runs for `macSteps`, built from the instabox box scripts. Test steps
+ * use CI's umask 022, as the instabox shards and check:changed do.
+ */
+export function checkSteps(input: {
+  node: string;
+  base: string;
+  rollback: string | null;
+  upstreamMain: string;
+  botsAndNuko: readonly string[];
+  umask: number;
+  timeoutSeconds: number;
+}): CheckStep[] {
+  const { node, base, rollback, upstreamMain, botsAndNuko, umask, timeoutSeconds } = input;
+  const plain = header(node, umask);
+  const tests = header(node, 0o022);
+  const allowed = `node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("/tmp/nuko-allowance.json", "utf8")).join("\\n"))'`;
+  const steps: CheckStep[] = [
+    {
+      name: "install",
+      script: `${plain}set -e
+CI=1 vp i --frozen-lockfile
+node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+`,
+      timeoutSeconds: 1800,
+    },
+    { name: "i18n:check", script: `${plain}vp run i18n:check\n`, timeoutSeconds: 1800 },
+    {
+      name: "rebrand test",
+      script: `${tests}vp test run scripts/lib/nuko/rebrand.test.ts\n`,
+      timeoutSeconds: 1800,
+    },
+    {
+      name: "upstream baseline",
+      script: baselineScript(node, umask, upstreamMain),
+      timeoutSeconds,
+    },
+    {
+      name: "check:changed",
+      script: `${plain}export NUKO_VERIFIED_UPSTREAM_FAILURES="$(${allowed})"
+CHECK_CHANGED_TIMEOUT=${timeoutSeconds} CI=nuko-nightly-${upstreamMain} vp run check:changed ${base}
+`,
+      timeoutSeconds: 4 * 3600,
+    },
+    {
+      // As on the host: the files the upstream baseline excused do not run.
+      name: "Bot and Nuko tests",
+      script: `${tests}cat > /tmp/nuko-bots.json <<'JSON'
+${JSON.stringify(botsAndNuko)}
+JSON
+mapfile -t files < <(node -e 'const fs = require("fs"); const excused = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-allowance.json", "utf8"))); for (const file of JSON.parse(fs.readFileSync("/tmp/nuko-bots.json", "utf8"))) if (!excused.has(file)) console.log(file)')
+if [ \${#files[@]} -gt 0 ]; then vp test run "\${files[@]}"; fi
+`,
+      timeoutSeconds: 2 * 3600,
+    },
+    {
+      name: "build and database upgrade",
+      script: buildScript(node, umask, base, rollback),
+      timeoutSeconds,
+    },
+  ];
+  return steps;
 }
 
 /**
@@ -163,9 +224,9 @@ export function macPassed(status: Pick<Status, "steps" | "setupError">) {
 }
 
 /**
- * Verifies the candidate on NUKO_MAC_HOST, then reruns its platform-dependent tests here. False
- * when the Mac cannot take the run or a check failed there: instabox decides on the fleet's
- * platform. Throws when this host's own database upgrade fails.
+ * Verifies the candidate in a Linux container on NUKO_MAC_HOST. False when the Mac cannot take the
+ * run or a check failed there: instabox then decides, with its rerun of timed-out tests, on the
+ * fleet's x86-64 boxes. Throws when this host's own database upgrade fails.
  */
 export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
   const { repo, cwd, base, rollback, upstreamMain, selected, botsAndNuko, home, env, step, note } =
@@ -268,15 +329,26 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
         `sent the candidate as a ${(NodeFS.statSync(bundle).size / 2 ** 20).toFixed(1)} MiB bundle`,
       );
     }
+    const key = snapshotKey(cwd);
     const config: Config = {
       commit,
       base,
       rollback,
       upstreamMain,
+      node: key.node,
+      vitePlus: key.vitePlus,
+      baseImage: `nuko-catch-up-base:${key.toolchain}-${imageRecipe}`,
+      image: `nuko-catch-up:${key.toolchain}-${key.lock}-${imageRecipe}`,
       selected: [...selected],
-      botsAndNuko: [...botsAndNuko],
-      umask: process.umask(),
-      timeoutSeconds: Number(env.CHECK_CHANGED_TIMEOUT ?? 7200),
+      steps: checkSteps({
+        node: key.node,
+        base,
+        rollback,
+        upstreamMain,
+        botsAndNuko,
+        umask: process.umask(),
+        timeoutSeconds: Number(env.CHECK_CHANGED_TIMEOUT ?? 7200),
+      }),
       tz: env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
     // From here the worker may run even when the reply is lost, so every exit stops it.
@@ -324,7 +396,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
     await liveProbe;
     if (status.setupError) return skip(`the checks could not start: ${status.setupError}`);
     log(
-      `the Mac finished in ${elapsed()} (checks ${status.seconds} s): ${describeSteps(status.steps)}`,
+      `the Mac finished in ${elapsed()} (setup ${status.setupSeconds} s${status.builtImage ? ", built the image" : ""}; all ${status.seconds} s): ${describeSteps(status.steps)}`,
     );
     if (!macPassed(status)) {
       for (const item of status.steps.filter((entry) => entry.status === "failed"))
@@ -338,36 +410,6 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<boolean> {
       return skip("a check failed there; instabox decides on the fleet's platform");
     }
 
-    // Tests that read the platform may have skipped or asserted differently on macOS: they run
-    // again here, on the fleet's platform, without the files the upstream baseline excused.
-    const excused = new Set(status.allowance ?? []);
-    const again = platformTests(cwd, [...changedTests(cwd, base), ...botsAndNuko]).filter(
-      (file) => !excused.has(file),
-    );
-    if (again.length > 0) {
-      step("Run platform-dependent tests here");
-      const began = Date.now();
-      const { vp, env: toolEnv } = toolchain(cwd);
-      vp(["i", "--frozen-lockfile"]);
-      const tested = run(
-        cwd,
-        "vp",
-        ["test", "run", "--passWithNoTests", ...again],
-        { ...toolEnv, CI: `nuko-nightly-${upstreamMain}` },
-        2 * 3_600_000,
-      );
-      const seconds = Math.round((Date.now() - began) / 1000);
-      if (tested.status !== 0) {
-        NodeFS.writeFileSync(
-          NodePath.join(scratch, "platform-tests.log"),
-          maskSecrets(`${tested.stdout}\n${tested.stderr}`),
-        );
-        return skip(
-          `${again.length} platform-dependent test files failed on this host in ${seconds} s`,
-        );
-      }
-      log(`${again.length} platform-dependent test files passed on this host in ${seconds} s`);
-    }
     log(`Mac verification passed in ${elapsed()}`);
     return true;
   } catch (error) {

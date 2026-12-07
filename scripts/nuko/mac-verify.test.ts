@@ -1,12 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off - Maintenance script tests use Node built-ins, as the scripts do.
 import { describe, expect, it } from "vite-plus/test";
 
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
-
-import { busyReason, lastJson, macLimits, macPassed, platformTests } from "./mac-verify.ts";
-import { macSteps, type Probe, type Step } from "./mac-worker.ts";
+import { busyReason, checkSteps, lastJson, macLimits, macPassed, macSteps } from "./mac-verify.ts";
+import type { Probe, Step } from "./mac-worker.ts";
 
 const idle: Probe = {
   cores: 18,
@@ -16,6 +11,7 @@ const idle: Probe = {
   onAC: true,
   freeGB: 500,
   node: "24.23.0",
+  docker: true,
   running: null,
 };
 const limits = macLimits({});
@@ -32,6 +28,10 @@ describe("busyReason", () => {
   it("skips a Mac whose 5-minute load is above half its cores", () => {
     expect(busyReason({ ...idle, load: [20, 9.5, 8] }, limits)).toMatch(/load is 9.5 on 18 cores/);
     expect(busyReason({ ...idle, load: [20, 9, 8] }, limits)).toBeUndefined();
+  });
+
+  it("skips a Mac without Docker Desktop", () => {
+    expect(busyReason({ ...idle, docker: false }, limits)).toMatch(/Docker Desktop/);
   });
 
   it("skips a Mac on battery, under memory pressure, or already running a catch-up", () => {
@@ -78,22 +78,28 @@ describe("lastJson", () => {
   });
 });
 
-describe("platformTests", () => {
-  it("selects test files whose code reads the platform", () => {
-    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-platform-"));
-    const files: Record<string, string> = {
-      "skip.test.ts": 'describe.skipIf(process.platform === "darwin")("x", () => {});',
-      "service.test.ts": 'if ((yield* HostProcess.Platform) !== "linux") return;',
-      "compare.test.ts": 'if (os === "win32") return;',
-      "plain.test.ts": 'expect(platformName).toBe("Linux desktop");',
-    };
-    for (const [name, text] of Object.entries(files))
-      NodeFS.writeFileSync(NodePath.join(root, name), text);
-    expect(platformTests(root, [...Object.keys(files), "missing.test.ts"])).toEqual([
-      "compare.test.ts",
-      "service.test.ts",
-      "skip.test.ts",
-    ]);
-    NodeFS.rmSync(root, { recursive: true, force: true });
+describe("checkSteps", () => {
+  const steps = checkSteps({
+    node: "26.13.1",
+    base: "b".repeat(40),
+    rollback: "r".repeat(40),
+    upstreamMain: "u".repeat(40),
+    botsAndNuko: ["apps/server/src/nuko/a.test.ts"],
+    umask: 0o077,
+    timeoutSeconds: 7200,
+  });
+
+  it("builds one script per check, in the host's order", () => {
+    expect(steps.map((step) => step.name)).toEqual([...macSteps]);
+  });
+
+  it("runs tests with CI's umask and gives check:changed the baseline's allowance", () => {
+    const script = (name: string) => steps.find((step) => step.name === name)!.script;
+    expect(script("Bot and Nuko tests")).toContain("umask 022");
+    expect(script("Bot and Nuko tests")).toContain("apps/server/src/nuko/a.test.ts");
+    expect(script("upstream baseline")).toContain("umask 077");
+    expect(script("check:changed")).toContain("NUKO_VERIFIED_UPSTREAM_FAILURES=");
+    expect(script("check:changed")).toContain(`vp run check:changed ${"b".repeat(40)}`);
+    expect(script("build and database upgrade")).toContain(`rollback: "${"r".repeat(40)}"`);
   });
 });

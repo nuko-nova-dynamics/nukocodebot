@@ -1,7 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - Standalone maintenance tooling that runs with Node built-ins only.
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off globalTimers:off - Standalone maintenance tooling that runs with Node built-ins only.
 // Runs on the Mac that takes the catch-up's heavy checks (scripts/nuko/mac-verify.ts drives it
-// over SSH). The driver copies this file with its own maintenance scripts, so a candidate cannot
-// change its own checks. See "Checks on a Mac" in scripts/nuko/README.md.
+// over SSH). The checks run in a Linux container under Docker Desktop, laid out as an instabox box,
+// so they see the fleet's platform and nothing of this Mac's user. This process never runs
+// candidate code: it records each step's exit code itself. See "Checks on a Mac" in
+// scripts/nuko/README.md.
 //
 //   node mac-worker.ts probe           how busy the Mac is, as JSON
 //   node mac-worker.ts refs <url>      commits the runner's clone has (fetches first)
@@ -14,24 +16,25 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  commandLog,
-  maskSecrets,
-  removeWorktree,
-  toolchain,
-  verifyUpgrade,
-  worktree,
-} from "./maintenance.ts";
-import { verifyBaseline } from "./test-baseline.ts";
-
 const home =
   process.env.NUKO_MAC_RUNNER_HOME ?? NodePath.join(NodeOS.homedir(), ".nuko", "catch-up-runner");
 const repo = NodePath.join(home, "repo.git");
 const runs = NodePath.join(home, "runs");
 const lock = NodePath.join(home, "lock");
 const upstreamUrl = "https://github.com/pingdotgg/t3code.git";
-// An SSH session's PATH lacks ~/.local/bin, where mise lives; runtime.sh adds it the same way.
-process.env.PATH = `${process.env.PATH ?? ""}:${NodePath.join(NodeOS.homedir(), ".local/bin")}`;
+const dockerApp = "/Applications/Docker.app";
+/** The container's layout matches an instabox box, so the box scripts run unchanged. */
+const boxRepo = "/data/home/nuko";
+const vpBin = "/data/home/.local/share/vite-plus/bin";
+const hostScripts = "/data/tmp/nuko-host/scripts/nuko";
+const hostScriptFiles = [
+  "maintenance.ts",
+  "test-baseline.ts",
+  "upstream-test-failures.json",
+  "runtime.sh",
+];
+/** A lock older than this belongs to a run that hung; the next start ends it. */
+const staleLockMs = 7 * 3_600_000;
 
 export type Probe = {
   cores: number;
@@ -44,23 +47,11 @@ export type Probe = {
   onAC: boolean | null;
   freeGB: number;
   node: string;
+  /** Docker Desktop is installed. */
+  docker: boolean;
   /** Another catch-up run holds the runner. */
   running: string | null;
 };
-
-/** The steps a run reports, in order; the driver accepts a pass only when all of them passed. */
-export const macSteps = [
-  "install",
-  "i18n:check",
-  "rebrand test",
-  "upstream baseline",
-  "check:changed",
-  "Bot and Nuko tests",
-  "build and database upgrade",
-] as const;
-
-/** A lock older than this belongs to a run that hung; the next start ends it. */
-const staleLockMs = 7 * 3_600_000;
 
 export type Step = {
   name: string;
@@ -75,29 +66,51 @@ export type Status = {
   pid: number;
   started: string;
   done: boolean;
-  /** The run could not start the checks (clone, bundle, worktree): not a verdict. */
+  /** The run could not start the checks (Docker, image, commits): not a verdict. */
   setupError?: string;
+  /** Seconds before the first check: Docker, the image, the commits. */
+  setupSeconds?: number;
+  /** The image was built in this run. */
+  builtImage?: boolean;
   steps: Step[];
   /** Files whose failures the upstream baseline excused. */
   allowance?: string[];
   seconds?: number;
 };
 
+/** One check: a bash script the container runs as its user. */
+export type CheckStep = { name: string; script: string; timeoutSeconds: number };
+
 export type Config = {
   commit: string;
   base: string;
-  /** The Nuko main a host runs before this build, which must reopen its database; null for none. */
+  /** The Nuko main a host runs before this build; null for none. */
   rollback: string | null;
   upstreamMain: string;
+  /** The candidate's Node and Vite+ pins. */
+  node: string;
+  vitePlus: string;
+  /** Image tags: the toolchain alone, and the toolchain with the lockfile installed. */
+  baseImage: string;
+  image: string;
   selected: string[];
-  botsAndNuko: string[];
-  umask: number;
-  timeoutSeconds: number;
+  steps: CheckStep[];
   tz?: string;
 };
 
-const sh = (command: string, args: readonly string[], cwd = NodeOS.homedir()) =>
-  NodeChildProcess.spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const sh = (
+  command: string,
+  args: readonly string[],
+  options: { input?: string | Buffer; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
+) =>
+  NodeChildProcess.spawnSync(command, args, {
+    cwd: NodeOS.homedir(),
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    input: options.input,
+    timeout: options.timeoutMs,
+    env: options.env,
+  });
 
 const alive = (pid: number) => {
   try {
@@ -133,7 +146,7 @@ function takeLock(run: string) {
       if (holder) throw new Error(`Run ${holder} holds the Mac runner.`, { cause: error });
       try {
         const pid = Number(NodeFS.readFileSync(NodePath.join(lock, "pid"), "utf8"));
-        if (alive(pid)) process.kill(-pid, "SIGTERM");
+        if (alive(pid)) process.kill(pid, "SIGTERM");
       } catch {}
       NodeFS.rmSync(lock, { recursive: true, force: true });
       continue;
@@ -165,6 +178,7 @@ function probe(): Probe {
     onAC: battery.includes("AC Power") ? true : battery.includes("Battery Power") ? false : null,
     freeGB: Math.floor((stats.bavail * stats.bsize) / 2 ** 30),
     node: process.versions.node,
+    docker: NodeFS.existsSync(NodePath.join(dockerApp, "Contents/Resources/bin/docker")),
     running: liveLock(),
   };
 }
@@ -173,31 +187,20 @@ function probe(): Probe {
 function refs(origin: string) {
   NodeFS.mkdirSync(home, { recursive: true, mode: 0o700 });
   if (!NodeFS.existsSync(NodePath.join(repo, "HEAD"))) {
-    const cloned = sh("git", ["clone", "--bare", "--quiet", origin, repo]);
-    if (cloned.status !== 0) {
-      // Without the remote the driver's bundle carries the whole history.
+    // An SSH session cannot read the keychain, so the private origin usually fails: the bundle
+    // then carries Nuko's history.
+    if (sh("git", ["clone", "--bare", "--quiet", origin, repo]).status !== 0) {
       NodeFS.rmSync(repo, { recursive: true, force: true });
       sh("git", ["init", "--bare", "--quiet", repo]);
     }
   }
-  sh("git", [
-    "-C",
-    repo,
-    "fetch",
-    "--quiet",
-    "--no-tags",
-    origin,
-    "+refs/heads/main:refs/remotes/origin/main",
-  ]);
-  sh("git", [
-    "-C",
-    repo,
-    "fetch",
-    "--quiet",
-    "--no-tags",
-    upstreamUrl,
-    "+refs/heads/main:refs/remotes/upstream/main",
-  ]);
+  const fetch = (url: string, ref: string) =>
+    sh("git", ["-C", repo, "fetch", "--quiet", "--no-tags", url, ref], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      timeoutMs: 10 * 60_000,
+    });
+  fetch(origin, "+refs/heads/main:refs/remotes/origin/main");
+  fetch(upstreamUrl, "+refs/heads/main:refs/remotes/upstream/main");
   // Candidates from earlier runs, so an unpushed merge travels once.
   const listed = sh("git", ["-C", repo, "for-each-ref", "--format=%(objectname)"]).stdout;
   process.stdout.write(`${[...new Set(listed.split("\n").filter(Boolean))].join("\n")}\n`);
@@ -247,7 +250,7 @@ function status(run: string) {
   console.log(JSON.stringify({ ...current, alive: alive(current.pid) }));
 }
 
-/** Ends the run's worker and everything it started, if it still runs. */
+/** Ends the run's worker, which removes its container on the signal. */
 function stop(run: string) {
   const file = NodePath.join(runDir(run), "status.json");
   let pid: number | undefined;
@@ -256,20 +259,47 @@ function stop(run: string) {
     pid = Number(NodeFS.readFileSync(NodePath.join(lock, "pid"), "utf8"));
   if (pid === undefined) return;
   try {
-    process.kill(-pid, "SIGTERM");
+    process.kill(pid, "SIGTERM");
   } catch {}
+}
+
+// The rules of maintenance.ts maskSecrets; this file imports nothing so it runs on its own.
+function maskSecrets(text: string) {
+  return text
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@")
+    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{8,}/g, "***")
+    .replace(/(\bauthorization:\s*(?:bearer|basic|token)\s+)\S+/gi, "$1***")
+    .replace(/([?&][^=&\s]*(?:token|key|secret|pass|auth|sig)[^=&\s]*=)[^&\s'"#]+/gi, "$1***");
 }
 
 const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-lines).join("\n");
 
-/** The checks catch-up.ts runs on its host, in the same order, each step timed. */
+/**
+ * Docker for this run: the CLI alone on PATH, an empty config and Docker Desktop's socket. With
+ * its keychain helpers on PATH the CLI asks the keychain for registry credentials, which an SSH
+ * session cannot read; the image it pulls is public.
+ */
+function dockerEnv(dir: string) {
+  const config = NodePath.join(dir, "docker");
+  NodeFS.mkdirSync(NodePath.join(config, "bin"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(config, "config.json"), "{}");
+  const bin = NodePath.join(config, "bin", "docker");
+  if (!NodeFS.existsSync(bin))
+    NodeFS.symlinkSync(NodePath.join(dockerApp, "Contents/Resources/bin/docker"), bin);
+  return {
+    ...process.env,
+    PATH: `${NodePath.dirname(bin)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    DOCKER_CONFIG: config,
+    DOCKER_HOST: `unix://${NodePath.join(NodeOS.homedir(), ".docker/run/docker.sock")}`,
+  };
+}
+
+/** Checks the candidate in a fresh container, each step timed. */
 async function runChecks(run: string) {
   const dir = runDir(run);
   const config = JSON.parse(
     NodeFS.readFileSync(NodePath.join(dir, "config.json"), "utf8"),
   ) as Config;
-  process.umask(config.umask);
-  if (config.tz) process.env.TZ = config.tz;
   const startedAt = Date.now();
   const state: Status = {
     run,
@@ -279,182 +309,309 @@ async function runChecks(run: string) {
     steps: [],
   };
   writeStatus(dir, state);
-  const scratch = NodeFS.mkdtempSync(NodePath.join(dir, "scratch-"));
-  let cwd: string | undefined;
-  try {
-    const fetched = sh("git", [
-      "-C",
-      repo,
-      "fetch",
-      "--quiet",
-      NodePath.join(dir, "candidate.bundle"),
-      `HEAD:refs/nuko/candidates/${run}`,
-    ]);
-    // An empty bundle means the clone had the candidate already.
-    if (fetched.status !== 0 && NodeFS.existsSync(NodePath.join(dir, "candidate.bundle")))
-      throw new Error(`git fetch of the bundle: ${fetched.stderr.trim()}`);
-    if (sh("git", ["-C", repo, "cat-file", "-e", `${config.commit}^{commit}`]).status !== 0)
-      throw new Error(`The runner's clone lacks ${config.commit}.`);
-    sh("git", ["-C", repo, "update-ref", `refs/nuko/candidates/${run}`, config.commit]);
-    // The base and upstream checkouts can pin another Node than the candidate.
-    for (const commit of new Set([
-      config.commit,
-      config.base,
-      config.upstreamMain,
-      ...(config.rollback === null ? [] : [config.rollback]),
-    ])) {
-      const pin = (
-        JSON.parse(sh("git", ["-C", repo, "show", `${commit}:package.json`]).stdout) as {
-          engines: { node: string };
-        }
-      ).engines.node;
-      if (sh("mise", ["which", "--tool", `node@${pin}`, "node"]).status !== 0) {
-        const added = sh("mise", ["install", `node@${pin}`]);
-        if (added.status !== 0) throw new Error(`mise install node@${pin}: ${added.stderr.trim()}`);
-      }
-    }
-    cwd = worktree(repo, scratch, config.commit);
-  } catch (error) {
-    state.setupError = error instanceof Error ? error.message : String(error);
-    state.done = true;
-    writeStatus(dir, state);
-    return;
-  }
-
-  const { env } = toolchain(cwd);
-  /** Runs one step; a failed step records the end of its output. */
-  const step = async (
-    name: string,
-    work: (log: string) => Promise<void> | void,
-    skipBecause?: string,
+  const env = dockerEnv(dir);
+  const container = `nuko-${run}`;
+  const builder = `nuko-build-${run}`;
+  const setupLog = NodePath.join(dir, "setup.log");
+  const note = (line: string) =>
+    NodeFS.appendFileSync(setupLog, `[${new Date().toISOString()}] ${line}\n`);
+  /** Runs docker; throws with the end of its output when it fails. */
+  const docker = (
+    args: readonly string[],
+    options: { input?: string | Buffer; timeoutMs?: number } = {},
   ) => {
-    const began = Date.now();
-    const record: Step = { name, status: "running", seconds: 0 };
-    state.steps.push(record);
-    if (skipBecause) {
-      record.status = "skipped";
-      record.detail = skipBecause;
-    } else {
-      writeStatus(dir, state);
-      const log = NodePath.join(dir, `${name.replace(/\W+/g, "-")}.log`);
-      try {
-        await work(log);
-        record.status = "passed";
-      } catch (error) {
-        record.status = "failed";
-        const message = error instanceof Error ? error.message : String(error);
-        const fromLog = NodeFS.existsSync(log) ? tail(NodeFS.readFileSync(log, "utf8"), 60) : "";
-        record.detail = maskSecrets(
-          [message, commandLog(error) ?? fromLog].filter(Boolean).join("\n"),
-        );
-      }
-    }
-    record.seconds = Math.round((Date.now() - began) / 1000);
-    console.log(`[mac-worker] ${name}: ${record.status} in ${record.seconds} s`);
-    writeStatus(dir, state);
-    return record.status === "passed";
+    const result = sh("docker", args, { env, timeoutMs: 30 * 60_000, ...options });
+    if (result.status !== 0)
+      throw new Error(
+        `docker ${args.slice(0, 2).join(" ")} failed (${result.error ? String(result.error) : (result.status ?? result.signal)}): ${tail(`${result.stdout ?? ""}${result.stderr ?? ""}`, 15)}`,
+      );
+    return result.stdout;
   };
-  /** A command whose output goes to the step's log file. */
-  const command =
-    (args: string[], extra: NodeJS.ProcessEnv = {}, timeoutMs = 2 * 3_600_000) =>
-    (log: string) => {
-      const out = NodeFS.openSync(log, "a");
-      try {
-        const result = NodeChildProcess.spawnSync("vp", args, {
-          cwd,
-          env: { ...env, ...extra, GIT_TERMINAL_PROMPT: "0" },
-          stdio: ["ignore", out, out],
-          timeout: timeoutMs,
-        });
-        if (result.status !== 0)
-          throw new Error(
-            `vp ${args.join(" ")} failed (${result.error ? String(result.error) : (result.status ?? result.signal)})`,
-          );
-      } finally {
-        NodeFS.closeSync(out);
+  /** A bash script in a container, as the box user unless `root`. */
+  const exec = (
+    name: string,
+    script: string,
+    options: { root?: boolean; timeoutMs?: number; input?: string | Buffer } = {},
+  ) =>
+    docker(
+      [
+        "exec",
+        "-i",
+        "-u",
+        options.root ? "0" : "nuko",
+        "-e",
+        `TZ=${config.tz ?? "UTC"}`,
+        name,
+        "bash",
+        "-c",
+        script,
+      ],
+      options,
+    );
+  const removeContainer = (name: string) => sh("docker", ["rm", "-f", name], { env });
+  let startedDocker = false;
+  let stopping = false;
+  process.on("SIGTERM", () => {
+    stopping = true;
+    removeContainer(container);
+    removeContainer(builder);
+    process.exit(143);
+  });
+
+  // Setup: the commits, Docker, the image. A failure here is not a verdict.
+  try {
+    const bundle = NodePath.join(dir, "candidate.bundle");
+    if (NodeFS.existsSync(bundle)) {
+      const fetched = sh("git", [
+        "-C",
+        repo,
+        "fetch",
+        "--quiet",
+        bundle,
+        `HEAD:refs/nuko/candidates/${run}`,
+      ]);
+      if (fetched.status !== 0)
+        throw new Error(`git fetch of the bundle: ${fetched.stderr.trim()}`);
+      NodeFS.rmSync(bundle, { force: true });
+    }
+    const wanted: Record<string, string> = {
+      candidate: config.commit,
+      base: config.base,
+      upstream: config.upstreamMain,
+      ...(config.rollback === null ? {} : { rollback: config.rollback }),
+    };
+    for (const commit of Object.values(wanted))
+      if (sh("git", ["-C", repo, "cat-file", "-e", `${commit}^{commit}`]).status !== 0)
+        throw new Error(`The runner's clone lacks ${commit}.`);
+    sh("git", ["-C", repo, "update-ref", `refs/nuko/candidates/${run}`, config.commit]);
+
+    const ready = () =>
+      sh("docker", ["info", "--format", "{{.ServerVersion}}"], { env }).status === 0;
+    if (!ready()) {
+      note("starting Docker Desktop");
+      const desktop = sh("docker", ["desktop", "start", "--timeout", "240"], {
+        env,
+        timeoutMs: 300_000,
+      });
+      const deadline = Date.now() + 240_000;
+      while (!ready()) {
+        if (Date.now() > deadline)
+          throw new Error(`Docker Desktop did not start: ${tail(desktop.stderr ?? "", 5)}`);
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
       }
+      startedDocker = true;
+    }
+
+    const has = (image: string) => sh("docker", ["image", "inspect", image], { env }).status === 0;
+    /** A container without mounts or credentials, running as the box user. */
+    const fresh = (name: string, image: string) => {
+      removeContainer(name);
+      docker([
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--label",
+        "nuko-catch-up=1",
+        "--init",
+        "-u",
+        "nuko",
+        "-w",
+        boxRepo,
+        "-e",
+        "HOME=/data/home",
+        "-e",
+        "LANG=C.UTF-8",
+        image,
+        "sleep",
+        "infinity",
+      ]);
+    };
+    /** Brings the run's commits into a container's clone, then checks out the candidate. */
+    const bringCommits = (name: string) => {
+      const known = [
+        ...new Set(
+          exec(name, `git -C ${boxRepo} for-each-ref --format='%(objectname)'`)
+            .split("\n")
+            .filter((sha) => /^[0-9a-f]{40}$/.test(sha)),
+        ),
+      ].filter((sha) => sh("git", ["-C", repo, "cat-file", "-e", `${sha}^{commit}`]).status === 0);
+      for (const [ref, commit] of Object.entries(wanted))
+        sh("git", ["-C", repo, "update-ref", `refs/nuko/send/${ref}`, commit]);
+      const file = NodePath.join(dir, "container.bundle");
+      const made = sh("git", [
+        "-C",
+        repo,
+        "bundle",
+        "create",
+        file,
+        ...Object.keys(wanted).map((ref) => `refs/nuko/send/${ref}`),
+        ...(known.length > 0 ? ["--not", ...known] : []),
+      ]);
+      if (made.status === 0) {
+        exec(name, "cat > /tmp/nuko.bundle", { input: NodeFS.readFileSync(file) });
+        exec(
+          name,
+          `git -C ${boxRepo} fetch -q /tmp/nuko.bundle 'refs/nuko/send/*:refs/nuko/have/*' && rm /tmp/nuko.bundle`,
+        );
+        NodeFS.rmSync(file, { force: true });
+      } else if (!made.stderr.includes("empty bundle"))
+        throw new Error(`git bundle: ${made.stderr.trim()}`);
+      const tree = sh("git", ["-C", repo, "rev-parse", `${config.commit}^{tree}`]).stdout.trim();
+      exec(
+        name,
+        `set -e; cd ${boxRepo}; git -c advice.detachedHead=false checkout -q --force --detach ${config.commit}; git clean -qffdx -e node_modules; test "$(git rev-parse HEAD^{tree})" = ${tree}`,
+      );
     };
 
-  // A failure anywhere sends the run to instabox, so the rest is skipped.
-  let failed: string | undefined;
-  const next = async (name: string, work: (log: string) => Promise<void> | void) => {
-    const passed = await step(name, work, failed && `${failed} failed`);
-    if (!passed && failed === undefined) failed = name;
-  };
-  await next("install", (log) => {
-    command(["i", "--frozen-lockfile"])(log);
-    // Browser tests need the Chromium their Playwright pins, as instabox boxes install it.
-    for (const cli of [
-      "apps/web/node_modules/playwright/cli.js",
-      "apps/server/node_modules/playwright-core/cli.js",
-    ]) {
-      const out = NodeFS.openSync(log, "a");
+    if (!has(config.image)) {
+      state.builtImage = true;
+      if (!has(config.baseImage)) {
+        // System packages, Vite+, Node and the public upstream clone, as the box base setup.
+        note(`building ${config.baseImage}`);
+        docker(["pull", "-q", "ubuntu:24.04"]);
+        removeContainer(builder);
+        docker(["run", "-d", "--name", builder, "ubuntu:24.04", "sleep", "infinity"]);
+        try {
+          exec(
+            builder,
+            `set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends git curl ca-certificates libsecret-1-dev pkg-config build-essential python3 xz-utils unzip zstd tzdata procps >/dev/null
+useradd -m -d /data/home -s /bin/bash nuko
+mkdir -p /data/tmp && chown nuko:nuko /data/tmp`,
+            { root: true },
+          );
+          exec(
+            builder,
+            `set -euo pipefail
+cd /data/home
+curl -fsSL https://vite.plus | VP_VERSION=${config.vitePlus} bash >/tmp/vite-plus-install.log 2>&1
+${vpBin}/vp env install ${config.node} >/dev/null
+git config --global user.name nuko
+git config --global user.email nuko@localhost
+git clone -q --no-tags ${upstreamUrl} ${boxRepo}`,
+          );
+          docker([
+            "commit",
+            "-c",
+            "USER nuko",
+            "-c",
+            "ENV HOME=/data/home",
+            builder,
+            config.baseImage,
+          ]);
+        } finally {
+          removeContainer(builder);
+        }
+      }
+      // The candidate's dependencies and Chromium, as the instabox snapshot holds them.
+      note(`building ${config.image}`);
+      fresh(builder, config.baseImage);
       try {
-        const result = NodeChildProcess.spawnSync(
-          process.execPath,
-          [cli, "install", "--only-shell", "chromium"],
-          { cwd, env, stdio: ["ignore", out, out], timeout: 20 * 60_000 },
+        bringCommits(builder);
+        const nodeBin = `/data/home/.local/share/vite-plus/js_runtime/node/${config.node}/bin`;
+        exec(
+          builder,
+          `set -euo pipefail
+export PATH=${nodeBin}:${vpBin}:$PATH
+cd ${boxRepo}
+CI=1 vp i --frozen-lockfile >/tmp/nuko-install.log 2>&1 || { tail -40 /tmp/nuko-install.log; exit 1; }
+node apps/web/node_modules/playwright/cli.js install --only-shell chromium >/tmp/nuko-chromium.log 2>&1
+node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium >>/tmp/nuko-chromium.log 2>&1`,
         );
-        if (result.status !== 0) throw new Error(`playwright install chromium (${cli}) failed`);
+        // Chromium's system libraries need root, once per image.
+        exec(
+          builder,
+          `${nodeBin}/node ${boxRepo}/apps/web/node_modules/playwright/cli.js install-deps chromium >/tmp/nuko-deps.log 2>&1 || { tail -20 /tmp/nuko-deps.log; exit 1; }`,
+          { root: true },
+        );
+        docker(["commit", builder, config.image]);
       } finally {
-        NodeFS.closeSync(out);
+        removeContainer(builder);
+      }
+      // Keep these images and the newest other one of each kind.
+      for (const [kind, current] of [
+        ["nuko-catch-up", config.image],
+        ["nuko-catch-up-base", config.baseImage],
+      ] as const) {
+        const others = docker(["images", "--format", "{{.Repository}}:{{.Tag}}", kind])
+          .split("\n")
+          .filter((image) => image !== "" && image !== current);
+        for (const old of others.slice(1)) sh("docker", ["rmi", old], { env });
       }
     }
-  });
-  await next("i18n:check", command(["run", "i18n:check"]));
-  await next("rebrand test", command(["test", "run", "scripts/lib/nuko/rebrand.test.ts"]));
-  let allowance: string[] | undefined;
-  await next("upstream baseline", (log) => {
-    const notes: string[] = [];
-    try {
-      allowance = verifyBaseline(
-        repo,
-        scratch,
-        cwd!,
-        config.upstreamMain,
-        new Set(config.selected),
-        (text) => notes.push(text),
-      );
-    } finally {
-      NodeFS.writeFileSync(
-        log,
-        `${notes.join("\n")}\nallowance: ${JSON.stringify(allowance ?? null)}\n`,
+
+    fresh(container, config.image);
+    bringCommits(container);
+    const scripts = NodeChildProcess.spawnSync(
+      "tar",
+      ["-C", NodePath.dirname(import.meta.filename), "-cf", "-", ...hostScriptFiles],
+      { maxBuffer: 64 * 1024 * 1024 },
+    );
+    if (scripts.status !== 0) throw new Error(`tar of the host scripts: ${scripts.stderr}`);
+    exec(container, `mkdir -p ${hostScripts} && tar -C ${hostScripts} -xf -`, {
+      input: scripts.stdout,
+    });
+    exec(container, "cat > /tmp/nuko-selected.json", { input: JSON.stringify(config.selected) });
+  } catch (error) {
+    state.setupError = maskSecrets(error instanceof Error ? error.message : String(error));
+    state.setupSeconds = Math.round((Date.now() - startedAt) / 1000);
+    state.done = true;
+    writeStatus(dir, state);
+    removeContainer(container);
+    removeContainer(builder);
+    if (startedDocker) sh("docker", ["desktop", "stop"], { env, timeoutMs: 120_000 });
+    return;
+  }
+  state.setupSeconds = Math.round((Date.now() - startedAt) / 1000);
+  writeStatus(dir, state);
+
+  // The checks. Each verdict is the step's exit code, read here; the first failure ends the run.
+  let failed: string | undefined;
+  for (const check of config.steps) {
+    const record: Step = { name: check.name, status: "running", seconds: 0 };
+    state.steps.push(record);
+    if (failed !== undefined || stopping) {
+      record.status = "skipped";
+      record.detail = `${failed ?? "the run"} failed`;
+      continue;
+    }
+    writeStatus(dir, state);
+    const began = Date.now();
+    const log = NodePath.join(dir, `${check.name.replace(/\W+/g, "-")}.log`);
+    const out = NodeFS.openSync(log, "w");
+    const result = NodeChildProcess.spawnSync(
+      "docker",
+      ["exec", "-e", `TZ=${config.tz ?? "UTC"}`, container, "bash", "-c", check.script],
+      { env, stdio: ["ignore", out, out], timeout: check.timeoutSeconds * 1000 },
+    );
+    NodeFS.closeSync(out);
+    record.seconds = Math.round((Date.now() - began) / 1000);
+    if (result.status === 0) record.status = "passed";
+    else {
+      record.status = "failed";
+      failed = check.name;
+      record.detail = maskSecrets(
+        [
+          `exit ${result.error ? String(result.error) : (result.status ?? result.signal)}`,
+          tail(NodeFS.readFileSync(log, "utf8"), 60),
+        ].join("\n"),
       );
     }
-    state.allowance = allowance;
-  });
-  await next(
-    "check:changed",
-    command(
-      ["run", "check:changed", config.base],
-      {
-        CHECK_CHANGED_TIMEOUT: String(config.timeoutSeconds),
-        CI: `nuko-nightly-${config.upstreamMain}`,
-        NUKO_VERIFIED_UPSTREAM_FAILURES: (allowance ?? []).join("\n"),
-      },
-      4 * 3_600_000,
-    ),
-  );
-  const bots = config.botsAndNuko.filter((file) => !(allowance ?? []).includes(file));
-  await next("Bot and Nuko tests", bots.length > 0 ? command(["test", "run", ...bots]) : () => {});
-  // As the instabox build box does: the candidate upgrades a database the base build made, and
-  // the build before this one reopens it.
-  await next("build and database upgrade", () =>
-    verifyUpgrade({ repo, cwd: cwd!, scratch, base: config.base, rollback: config.rollback }),
-  );
+    if (check.name === "upstream baseline" && record.status === "passed") {
+      const read = sh("docker", ["exec", container, "cat", "/tmp/nuko-allowance.json"], { env });
+      if (read.status === 0) state.allowance = JSON.parse(read.stdout) as string[];
+    }
+    console.log(`[mac-worker] ${check.name}: ${record.status} in ${record.seconds} s`);
+    writeStatus(dir, state);
+  }
   state.seconds = Math.round((Date.now() - startedAt) / 1000);
   state.done = true;
   writeStatus(dir, state);
-  try {
-    removeWorktree(repo, cwd);
-  } catch {}
-  for (const entry of NodeFS.readdirSync(scratch)) {
-    // Baseline and base checkouts are worktrees of the clone; prune drops their records.
-    NodeFS.rmSync(NodePath.join(scratch, entry), { recursive: true, force: true });
-  }
-  NodeFS.rmSync(scratch, { recursive: true, force: true });
-  sh("git", ["-C", repo, "worktree", "prune"]);
-  NodeFS.rmSync(NodePath.join(dir, "candidate.bundle"), { force: true });
+  removeContainer(container);
+  if (startedDocker) sh("docker", ["desktop", "stop"], { env, timeoutMs: 120_000 });
 }
 
 /** Keeps the last 5 runs' logs and the candidate refs they pinned. */
@@ -498,7 +655,7 @@ switch (command) {
     }
     break;
   case undefined:
-    // Imported for its types and step names.
+    // Imported for its types.
     break;
   default:
     throw new Error("Use probe, refs, receive, start, status or stop.");

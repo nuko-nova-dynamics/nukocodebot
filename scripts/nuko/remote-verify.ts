@@ -167,14 +167,25 @@ export function failures(results: readonly ShardResult[], root: string) {
 }
 
 /** Where this host's maintenance scripts go on a box; the checks run this host's copy. */
-const hostScripts = "/data/tmp/nuko-host/scripts/nuko";
+export const hostScripts = "/data/tmp/nuko-host/scripts/nuko";
+/** The maintenance files a remote check runs from this host, not from the candidate. */
+export const hostScriptFiles = [
+  "maintenance.ts",
+  "test-baseline.ts",
+  "upstream-test-failures.json",
+  "runtime.sh",
+] as const;
 const nodeRuntimes = "/data/home/.local/share/vite-plus/js_runtime/node";
 
 /**
  * Each script's shell. `pins` are commits whose own Node pin must resolve too (an older base or
  * upstream checkout), as runtime.sh finds it under FNM_DIR.
  */
-const header = (node: string, umask: number, pins: readonly string[] = []) => `set -uo pipefail
+export const header = (
+  node: string,
+  umask: number,
+  pins: readonly string[] = [],
+) => `set -uo pipefail
 export PATH=${nodeBin(node)}:${vpBin}:$PATH NUKO_NODE=${nodeBin(node)}/node FNM_DIR=/data/tmp/fnm
 umask ${umask.toString(8).padStart(3, "0")}
 cd ${boxRepo}
@@ -224,7 +235,7 @@ vp test run scripts/lib/nuko/rebrand.test.ts || status=1
 exit $status
 `;
 
-const baselineScript = (node: string, umask: number, upstreamMain: string) =>
+export const baselineScript = (node: string, umask: number, upstreamMain: string) =>
   `${header(node, umask, [upstreamMain])}
 mkdir -p /data/tmp/nuko-baseline
 node --input-type=module -e '
@@ -237,7 +248,7 @@ console.log("allowance: " + JSON.stringify(allowance));
 '
 `;
 
-const buildScript = (node: string, umask: number, base: string, rollback: string | null) =>
+export const buildScript = (node: string, umask: number, base: string, rollback: string | null) =>
   `${header(node, umask, [...new Set([base, ...(rollback === null ? [] : [rollback])])])}
 mkdir -p /data/tmp/nuko-build
 node --input-type=module -e '
@@ -249,12 +260,7 @@ console.log("upgraded a database the base build made, and the build before this 
 
 /** Copies this host's maintenance scripts to a box, so a candidate cannot change its own checks. */
 async function sendHostScripts(box: Box) {
-  for (const name of [
-    "maintenance.ts",
-    "test-baseline.ts",
-    "upstream-test-failures.json",
-    "runtime.sh",
-  ]) {
+  for (const name of hostScriptFiles) {
     const text = NodeFS.readFileSync(NodePath.join(import.meta.dirname, name), "utf8");
     const sent = await instaboxRetry(
       ["exec", box.id, "--stdin", "--", `mkdir -p ${hostScripts} && cat > ${hostScripts}/${name}`],
