@@ -136,7 +136,7 @@ export function lastJson<T>(stdout: string): T | undefined {
 
 /** Test files whose code reads the platform: the Mac may skip or change what they assert. */
 const platformCheck =
-  /\b(?:skipIf|runIf)\b|process\.platform|Platform\.defaultValue|\bos\.platform\(|\bplatform\(\)/;
+  /\b(?:skipIf|runIf)\b|process\.platform|HostProcess\.Platform|Platform\.defaultValue|\bos\.platform\(|\bplatform\(\)|[=!]==? ?["'](?:darwin|linux|win32)["']/;
 
 export function platformTests(cwd: string, files: Iterable<string>) {
   return [...new Set(files)]

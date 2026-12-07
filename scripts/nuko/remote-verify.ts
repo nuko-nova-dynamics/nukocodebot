@@ -294,7 +294,8 @@ export async function probeHostDatabase(options: {
     const child = NodeChildProcess.spawn(
       process.execPath,
       ["--input-type=module", "-e", probe, input],
-      { cwd, env, stdio: ["ignore", "pipe", "pipe"] },
+      // Its own process group, so the deadline also ends the install or server it started.
+      { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true },
     );
     let text = "";
     child.stdout.on("data", (chunk) => (text += chunk));
@@ -302,7 +303,11 @@ export async function probeHostDatabase(options: {
     // A live database that keeps changing can restart the backup without end.
     const timer = setTimeout(() => {
       text += "\nstopped after 30 minutes";
-      child.kill("SIGKILL");
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
     }, 30 * 60_000);
     child.on("error", (error) => {
       clearTimeout(timer);

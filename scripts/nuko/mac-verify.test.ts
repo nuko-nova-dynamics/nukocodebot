@@ -1,6 +1,11 @@
+// @effect-diagnostics nodeBuiltinImport:off - Maintenance script tests use Node built-ins, as the scripts do.
 import { describe, expect, it } from "vite-plus/test";
 
-import { busyReason, lastJson, macLimits, macPassed } from "./mac-verify.ts";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { busyReason, lastJson, macLimits, macPassed, platformTests } from "./mac-verify.ts";
 import { macSteps, type Probe, type Step } from "./mac-worker.ts";
 
 const idle: Probe = {
@@ -70,5 +75,25 @@ describe("lastJson", () => {
     expect(lastJson<{ a: number }>('Welcome back\n{"a":1}\n')).toEqual({ a: 1 });
     expect(lastJson("not json")).toBeUndefined();
     expect(lastJson("3")).toBeUndefined();
+  });
+});
+
+describe("platformTests", () => {
+  it("selects test files whose code reads the platform", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-platform-"));
+    const files: Record<string, string> = {
+      "skip.test.ts": 'describe.skipIf(process.platform === "darwin")("x", () => {});',
+      "service.test.ts": 'if ((yield* HostProcess.Platform) !== "linux") return;',
+      "compare.test.ts": 'if (os === "win32") return;',
+      "plain.test.ts": 'expect(platformName).toBe("Linux desktop");',
+    };
+    for (const [name, text] of Object.entries(files))
+      NodeFS.writeFileSync(NodePath.join(root, name), text);
+    expect(platformTests(root, [...Object.keys(files), "missing.test.ts"])).toEqual([
+      "compare.test.ts",
+      "service.test.ts",
+      "skip.test.ts",
+    ]);
+    NodeFS.rmSync(root, { recursive: true, force: true });
   });
 });
