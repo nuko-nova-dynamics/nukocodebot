@@ -1,5 +1,9 @@
 import { nukoForwardBotTurn, nukoLinkedBot } from "../nuko/botTurnNote.ts"; // nuko:
 import {
+  nukoEnsureForwardedRequestId,
+  nukoForwardRuleBundlePayload,
+} from "../nuko/constitution/propagate.ts"; // nuko:
+import {
   type EnvironmentId,
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinksResult,
@@ -183,8 +187,13 @@ const make = Effect.gen(function* () {
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {
       return yield* linkedAttachmentError(toolName); // nuko:
     }
-    if (typeof args.clientRequestId === "string") {
-      args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
+    const nukoRuleBundle = yield* nukoForwardRuleBundlePayload(caller, toolName); // nuko:
+    const requestId = nukoEnsureForwardedRequestId(
+      args.clientRequestId,
+      nukoRuleBundle !== undefined,
+    ); // nuko:
+    if (requestId !== undefined) {
+      args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, requestId);
     }
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
     const sender =
@@ -203,6 +212,7 @@ const make = Effect.gen(function* () {
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
+      ...(nukoRuleBundle === undefined ? {} : { nukoRuleBundle }), // nuko:
       success: success as Schema.Decoder<A>,
     });
   });

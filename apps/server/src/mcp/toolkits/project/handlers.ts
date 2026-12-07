@@ -1,6 +1,7 @@
 import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
 import { nukoLinkedBotLaunch } from "../../../nuko/linkedBotLaunchMode.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../../../nuko/botTools/handTools.ts"; // nuko:
+import { nukoPropagateRuleBundleAroundLaunch } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import {
   CommandId,
   linkOriginIsFenced,
@@ -569,6 +570,21 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             return unavailable();
           }),
           // nuko: the worker is new only if its thread still doesn't exist once this Bot's turn comes.
+          nukoPropagateRuleBundleAroundLaunch(
+            caller,
+            threadId,
+            replaying,
+            context.threads.getThreadShell(threadId).pipe(
+              Effect.map((shell) => shell !== null && shell.deletedAt === null),
+              Effect.mapError(unavailable),
+            ),
+            {
+              launchBinding: {
+                tool: "t3_thread_launch",
+                clientRequestId: input.clientRequestId,
+              },
+            },
+          ),
           nukoHandToolsAroundLaunch(
             caller,
             threadId,

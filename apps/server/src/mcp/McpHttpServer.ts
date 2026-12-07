@@ -1,5 +1,6 @@
 import { layerWorkerMoveRecovery } from "../nuko/workerMove/tool.ts"; // nuko:
 import { nukoCaptureBotTurn, nukoReadPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoReadPeerRuleBundleHeader } from "../nuko/constitution/propagate.ts"; // nuko:
 import { nukoCallArrival } from "../nuko/botCallsInFlight.ts"; // nuko:
 // nuko: MCP server display name.
 import * as Cache from "effect/Cache";
@@ -281,6 +282,8 @@ const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSende
 const withSenderThread = (
   invocation: McpInvocationContext.McpInvocationScope,
   request: HttpServerRequest.HttpServerRequest,
+  bearerToken: string,
+  nowMs: number,
 ): McpInvocationContext.McpInvocationScope => {
   const header = request.headers[McpInvocationContext.SENDER_THREAD_HEADER];
   if (header === undefined || invocation.client?.linked !== true) return invocation;
@@ -304,9 +307,23 @@ const withSenderThread = (
   } catch {
     return invocation;
   }
-  return Option.isNone(decoded)
-    ? invocation
-    : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
+  if (Option.isNone(decoded)) return invocation;
+  const nukoRuleBundle = nukoReadPeerRuleBundleHeader(
+    request.headers,
+    invocation.client.access,
+    invocation.client.peerEnvironmentId,
+    decoded.value.threadId,
+    bearerToken,
+    nowMs,
+  ); // nuko:
+  return {
+    ...invocation,
+    client: {
+      ...invocation.client,
+      senderThread: decoded.value,
+      ...(nukoRuleBundle === undefined ? {} : { nukoRuleBundle }), // nuko:
+    },
+  };
 };
 
 /** Same bound as a client name at registration (`McpOAuth`). */
@@ -429,8 +446,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
+    const nowMs = yield* Clock.currentTimeMillis; // nuko:
     const asked = withModeLimit(
-      withLinkLabel(withSenderThread(invocation, request), request),
+      withLinkLabel(withSenderThread(invocation, request, token, nowMs), request),
       request,
     );
     if (asked === undefined) return invalidModeLimit;

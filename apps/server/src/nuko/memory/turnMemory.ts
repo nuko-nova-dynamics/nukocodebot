@@ -14,6 +14,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
+import { activeConstitutionStore, type ConstitutionStore } from "../constitution/store.ts";
 import * as IntentService from "../intents/IntentService.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { memoryEngines } from "./BotMemory.ts";
@@ -201,7 +202,15 @@ const WAKE_CACHE_MAX_ENTRIES = 64;
 const missedLine = (unavailable: readonly string[]) =>
   unavailable.length === 0 ? "" : `${MISSED}${unavailable.join(", ").slice(0, 200)}\n`;
 
-function recallSections(unavailable: readonly string[]) {
+function recallSections(
+  unavailable: readonly string[],
+  options?: {
+    readonly constitution?: ConstitutionStore | undefined;
+    readonly botThreadId?: ThreadId | undefined;
+  },
+) {
+  const store = options?.constitution ?? activeConstitutionStore();
+  const botThreadId = options?.botThreadId;
   const missed = missedLine(unavailable);
   const memory = {
     data: "",
@@ -210,7 +219,11 @@ function recallSections(unavailable: readonly string[]) {
   const julio = { data: "", budget: ABOUT_JULIO_BUDGET - ABOUT_JULIO.length };
 
   return {
-    accept({ engine, text }: MemoryMatch) {
+    accept({ engine, memory: scope, text }: MemoryMatch) {
+      // Attested shared rules live above NUKO_BOT_RULES in the session channel and are never
+      // wrapped as untrusted data; tombstoned rules stay suppressed even if an engine lags.
+      if (scope === "shared" && store.isAttestedSharedRule(text)) return true;
+      if (store.isTombstonedRule(text, botThreadId)) return true;
       const section = engine === "honcho" ? julio : memory;
       const line = JSON.stringify(clipMemoryText(text, 380)) + "\n";
       if (section.data.length + line.length > section.budget) return false;
@@ -236,8 +249,12 @@ export function appendRecall(
   prompt: string,
   matches: readonly MemoryMatch[],
   unavailable: readonly string[],
+  options?: {
+    readonly constitution?: ConstitutionStore | undefined;
+    readonly botThreadId?: ThreadId | undefined;
+  },
 ) {
-  const sections = recallSections(unavailable);
+  const sections = recallSections(unavailable, options);
   for (const match of matches) sections.accept(match);
   return sections.append(prompt);
 }
@@ -315,6 +332,8 @@ export function makeTurnMemory(
     readonly background?: (write: Effect.Effect<void>) => Effect.Effect<unknown>;
     /** The memory eval passes timed engines here. */
     readonly engines?: ReadonlyArray<MemoryEngine>;
+    /** Optional constitution store override for tests and replay evals. */
+    readonly constitution?: ConstitutionStore | undefined;
   } = {},
 ) {
   const engines = options.engines ?? memoryEngines(settings);
@@ -505,7 +524,10 @@ export function makeTurnMemory(
 
     notified.delete(threadId);
     // A line that ended or reports old work in progress would mislead the turn; a search shows it.
-    const sections = recallSections(freshRecalls.flatMap(({ unavailable }) => unavailable));
+    const sections = recallSections(
+      freshRecalls.flatMap(({ unavailable }) => unavailable),
+      { constitution: options.constitution, botThreadId: threadId },
+    );
     // Check dated starts at prompt assembly, even on cache hits. Neither a future copy nor
     // one that does not fit its section should hide another copy that can enter this prompt.
     mergeRecalls(

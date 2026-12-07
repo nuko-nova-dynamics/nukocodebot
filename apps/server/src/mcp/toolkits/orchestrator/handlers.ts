@@ -1,5 +1,6 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { nukoMarkHandoff } from "../../../nuko/botChat/handoff.ts"; // nuko:
+import { nukoReconcileLinkedWorkerBundle } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -185,6 +186,7 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* nukoReconcileLinkedWorkerBundle(input.threadId, input.clientRequestId); // nuko:
           return yield* service
             .sendToThread(scope, input)
             .pipe(Effect.flatMap((sent) => nukoMarkHandoff(input, sent))); // nuko:

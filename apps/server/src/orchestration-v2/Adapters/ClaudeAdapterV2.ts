@@ -1,5 +1,6 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { nukoClaudeCompactionText } from "../../nuko/botCompaction.ts"; // nuko:
+import { nukoSessionRulesDigest } from "../../nuko/sessionRules.ts"; // nuko:
 import {
   nukoProviderOwnTurn,
   nukoProviderStartedRun,
@@ -15079,15 +15080,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
           // nuko: keyed on the session's list, so a server added to `.mcp.json` never replaces a
           // running process (that would stop its background work); a new process reads it below.
-          const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
+          const nukoRulesKey = nukoSessionRulesDigest(turnInput.nukoSessionInstructions); // nuko:
+          const openedQueryPolicyKey = `${claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverridesWith(),
             turnInput.runtimePolicy.workspace,
-          );
-          const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
+          )}\0${nukoRulesKey}`;
+          const queryPolicyKeyWithoutWorkspace = `${claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverridesWith(),
-          );
+          )}\0${nukoRulesKey}`;
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
           // Continuations keep the live process regardless of selection; one the process can

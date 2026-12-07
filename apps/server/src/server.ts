@@ -19,6 +19,7 @@ import { withCatchUpRoutine } from "./nuko/catchUpRoutine.ts"; // nuko:
 import { startNukoIdleCompaction } from "./nuko/idleCompactionRecovery.ts"; // nuko:
 import * as NukoPush from "./nuko/push/service.ts"; // nuko:
 import { memoryOutboxLayer } from "./nuko/memory/register.ts"; // nuko:
+import { nukoConstitutionLayer } from "./nuko/constitution/store.ts"; // nuko:
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
 import { withBotToolsElsewhere } from "./nuko/botTools/runtime.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
@@ -776,6 +777,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   NukoPush.layer, // nuko:
   memoryOutboxLayer, // nuko: queued memory writes outlive a restart
+  nukoConstitutionLayer, // nuko: attested rules and HMAC-signed lineage bundles
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,

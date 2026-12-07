@@ -20,6 +20,11 @@ import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotInstructionsAction, nukoInstructionsChangeNotice } from "./botInstructionsTool.ts";
+import {
+  createConstitutionStore,
+  resetConstitutionStoreForTest,
+  setConstitutionStoreForTest,
+} from "./constitution/store.ts";
 import { nukoTestBotRun } from "./testing/botRun.ts";
 
 const botId = ThreadId.make("bot-ada");
@@ -298,4 +303,40 @@ describe("t3_bot_instructions", () => {
       );
     }).pipe(withChat, provide);
   });
+
+  it.effect(
+    "accepts a deletion-only forAllBots proposal that retires an attested shared rule",
+    () => {
+      const { asBot, provide } = world(julio);
+      return Effect.gen(function* () {
+        const store = createConstitutionStore();
+        setConstitutionStoreForTest(store);
+        yield* store.recordAttestedRule({
+          scope: "shared",
+          text: "Shared rule to retire",
+          attestation: "julio_card_update",
+        });
+        const bots = yield* BotService.BotService;
+        yield* bots.writePreferences({
+          threadId: botId,
+          contents: "Keep standing line A.\n- Shared rule to retire\n",
+        });
+        const result = yield* asBot(
+          nukoBotInstructionsAction({
+            action: "propose",
+            text: "Keep standing line A.\n",
+            forAllBots: true,
+            reason: "Retire a shared rule",
+          }),
+        );
+        assert.isTrue(
+          result.nukoChat?.kind === "instructions" && result.nukoChat.forAllBots === true,
+        );
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => resetConstitutionStoreForTest())),
+        withChat,
+        provide,
+      );
+    },
+  );
 });

@@ -1,6 +1,10 @@
 import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
 import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 import {
+  type ForwardedLineageBundle,
+  nukoPeerRuleBundleHeader,
+} from "../nuko/constitution/propagate.ts"; // nuko:
+import {
   type EnvironmentId,
   OrchestratorMcpFailure,
   type PeerLinkError,
@@ -52,6 +56,7 @@ export class PeerMcpClient extends Context.Service<
       readonly limits: PeerCallLimits;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      readonly nukoRuleBundle?: ForwardedLineageBundle; // nuko:
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -270,6 +275,16 @@ const make = Effect.gen(function* () {
                 .map((part) => encodeURIComponent(part.toWellFormed()))
                 .join("/"),
               ...nukoPeerTurnHeader(input.sender, resolved.link.access), // nuko:
+              ...(yield* nukoPeerRuleBundleHeader(input.nukoRuleBundle, resolved.link.access, {
+                bearerToken: resolved.token,
+                senderEnvironmentId: input.sender.environmentId,
+                senderThreadId: input.sender.threadId,
+                tool: input.tool,
+                clientRequestId:
+                  typeof input.arguments.clientRequestId === "string"
+                    ? input.arguments.clientRequestId
+                    : undefined,
+              })), // nuko:
             };
       // The peer keeps the name this environment paired with; this one follows a rename.
       const labelHeader = {

@@ -1,4 +1,5 @@
 import type { RunId } from "@t3tools/contracts"; // nuko:
+import type { VerifiedPeerLineageBundle } from "../nuko/constitution/lineage.ts"; // nuko:
 import {
   type AgentFeedbackMode,
   type AuthMcpClientAccess,
@@ -67,6 +68,8 @@ export interface McpClientCaller {
   readonly narrowedTo?: ClientModes | undefined;
   /** A linked environment's thread this request is made for (`T3-Sender-Thread`). */
   readonly senderThread?: OrchestrationV2LinkedSender | undefined;
+  /** nuko: Cryptographically verified peer lineage bundle (`x-nuko-rule-bundle`), full-access links only. */
+  readonly nukoRuleBundle?: VerifiedPeerLineageBundle | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
 }

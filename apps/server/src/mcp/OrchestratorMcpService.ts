@@ -3,6 +3,7 @@ import { nukoAgentText } from "@t3tools/contracts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
+import { nukoPropagateRuleBundleAroundLaunch } from "../nuko/constitution/propagate.ts"; // nuko:
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator"; // nuko:
 import {
   CommandId,
@@ -3282,6 +3283,18 @@ const make = Effect.gen(function* () {
                       "orchestration_error",
                       `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                     ),
+              ),
+              nukoPropagateRuleBundleAroundLaunch(
+                parent.thread,
+                nukoChildThreadId,
+                isRetryOfAcceptedDelegation,
+                threadManagement.hasReceipt(commandId),
+                {
+                  launchBinding: {
+                    tool: "delegate_task",
+                    clientRequestId: input.clientRequestId,
+                  },
+                },
               ),
               nukoHandToolsAroundLaunch(
                 parent.thread,

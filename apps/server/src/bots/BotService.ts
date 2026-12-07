@@ -93,6 +93,7 @@ import {
   nukoWorkerApprovalWake,
 } from "../nuko/approvalWake.ts"; // nuko:
 import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nuko:
+import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
 import { nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { nukoWorkerJulioNote } from "../nuko/workerJulioNote.ts"; // nuko:
 import {
@@ -624,7 +625,11 @@ const make = Effect.gen(function* () {
     "BotService.writePreferences",
   )(function* ({ threadId, contents }) {
     yield* requireBot(threadId);
+    const before = (yield* readText(threadId, preferencesPath(threadId))) ?? ""; // nuko:
     yield* store(threadId, preferencesPath(threadId), contents);
+    yield* activeConstitutionStore()
+      .attestPreferencesSnapshot(threadId, before, contents)
+      .pipe(Effect.mapError(ioError(threadId))); // nuko:
   });
 
   const appendPreference: BotService["Service"]["appendPreference"] = Effect.fn(
@@ -635,7 +640,11 @@ const make = Effect.gen(function* () {
     if (line === "") return;
     const current = (yield* readText(threadId, preferencesPath(threadId))) ?? "";
     const separator = current === "" || current.endsWith("\n") ? "" : "\n";
-    yield* store(threadId, preferencesPath(threadId), `${current}${separator}${line}\n`);
+    const next = `${current}${separator}${line}\n`;
+    yield* activeConstitutionStore()
+      .freezeAttestedPreferencesIfUnset(threadId, current)
+      .pipe(Effect.mapError(ioError(threadId))); // nuko:
+    yield* store(threadId, preferencesPath(threadId), next);
   }, locked);
 
   const readNote: BotService["Service"]["readNote"] = Effect.fn("BotService.readNote")(function* ({

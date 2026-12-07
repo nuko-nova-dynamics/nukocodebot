@@ -31,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { nukoClip } from "./clip.ts";
@@ -653,6 +654,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }
     const at = yield* now;
     let status: Exclude<NukoInstructionsProposal["status"], "open"> = "dismissed";
+    let writtenBase = row.base_text;
     if (input.decision === "update") {
       // A voice profile never saved is written from the starting text its card was built on.
       const base =
@@ -663,6 +665,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
           .pipe(Effect.orElseSucceed(() => true)))
           ? ""
           : row.base_text;
+      writtenBase = base;
+      // Freeze the pre-approval snapshot before touching disk so a concurrent turn starting
+      // before SQLite commits can never read uncommitted proposed_text as owner-attested.
+      if (row.target === "instructions") {
+        yield* activeConstitutionStore()
+          .freezeAttestedPreferencesIfUnset(input.threadId, base)
+          .pipe(Effect.mapError(() => failure("Could not persist attested instructions state.")));
+      }
       const written = yield* nukoStorePreferencesIf(
         { fileSystem, path },
         targetPath(input.threadId, row.target),
@@ -671,7 +681,38 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       ).pipe(Effect.mapError(() => failure("The change could not be saved.")));
       status = written ? "applied" : "outdated";
     }
-    yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(Effect.mapError(unreadable));
+    if (status === "applied") {
+      const rollbackFile = () =>
+        nukoStorePreferencesIf(
+          { fileSystem, path },
+          targetPath(input.threadId, row.target),
+          row.proposed_text,
+          writtenBase,
+        ).pipe(Effect.ignore);
+      if (row.target === "instructions") {
+        yield* activeConstitutionStore()
+          .commitInstructionCardApproval({
+            botThreadId: input.threadId,
+            baseText: row.base_text,
+            proposedText: row.proposed_text,
+            forAllBots: row.for_all_bots === 1,
+            onCommitInTransaction: decideProposalRow(sql, row.proposal_id, status, at).pipe(
+              Effect.asVoid,
+            ),
+          })
+          .pipe(
+            Effect.tapError(rollbackFile),
+            Effect.mapError(() => failure("Could not persist attested instructions state.")),
+          );
+      } else {
+        yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(
+          Effect.tapError(rollbackFile),
+          Effect.mapError(unreadable),
+        );
+      }
+    } else {
+      yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(Effect.mapError(unreadable));
+    }
     if (status === "applied" && row.for_all_bots === 1) {
       const shared = yield* shareRule(row);
       yield* recordProposalShared(sql, row.proposal_id, shared).pipe(Effect.ignore);
