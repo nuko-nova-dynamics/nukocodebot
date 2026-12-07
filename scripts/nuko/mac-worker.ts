@@ -34,6 +34,30 @@ const hostScriptFiles = [
   "upstream-test-failures.json",
   "runtime.sh",
 ];
+/** A Node owned by root, copied before any candidate code runs, for the image's one root step. */
+export const rootNode = "/opt/nuko-root/node";
+
+/**
+ * The root step that installs Chromium's system libraries. Root runs nothing from the box user's
+ * folders, which candidate install hooks can write: it uses the root-owned Node by absolute path,
+ * Playwright from the npm registry at the installed version, an empty environment with root's own
+ * home, npm cache, temporary folder and log, and no NET_ADMIN, so it cannot change the egress rules.
+ */
+export function rootDepsScript(playwright: string) {
+  if (!/^\d+\.\d+\.\d+$/.test(playwright))
+    throw new Error(`Unexpected Playwright version ${JSON.stringify(playwright)}.`);
+  return `set -eu
+mkdir -p -m 700 /root/nuko-tmp
+cd /root
+/usr/bin/env -i PATH=${rootNode}/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TMPDIR=/root/nuko-tmp \\
+  npm_config_cache=/root/.npm npm_config_userconfig=/root/.npmrc npm_config_update_notifier=false \\
+  /usr/bin/setpriv --bounding-set -net_admin --inh-caps -net_admin -- \\
+  ${rootNode}/bin/node ${rootNode}/lib/node_modules/npm/bin/npx-cli.js --yes playwright@${playwright} install-deps chromium \\
+  >/root/nuko-deps.log 2>&1 || { tail -20 /root/nuko-deps.log; exit 1; }
+rm -rf /root/nuko-tmp
+`;
+}
+
 /** A lock older than this belongs to a run that hung; the next start ends it. */
 const staleLockMs = 7 * 3_600_000;
 
@@ -544,6 +568,17 @@ git config --global user.name nuko
 git config --global user.email nuko@localhost
 git clone -q --no-tags ${upstreamUrl} ${boxRepo}`,
           );
+          // Nothing from a candidate has run in this container yet, so this copy can be trusted.
+          exec(
+            builder,
+            `set -euo pipefail
+mkdir -p /opt/nuko-root
+cp -a /data/home/.local/share/vite-plus/js_runtime/node/${config.node} ${rootNode}
+chown -R root:root /opt/nuko-root
+chmod -R go-w /opt/nuko-root
+${rootNode}/bin/node --version >/dev/null`,
+            { root: true },
+          );
           docker([
             "commit",
             "-c",
@@ -573,20 +608,13 @@ CI=1 vp i --frozen-lockfile >/tmp/nuko-install.log 2>&1 || { tail -40 /tmp/nuko-
 node apps/web/node_modules/playwright/cli.js install --only-shell chromium >/tmp/nuko-chromium.log 2>&1
 node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium >>/tmp/nuko-chromium.log 2>&1`,
         );
-        // Chromium's system libraries need root, once per image. Root runs Playwright from the npm
-        // registry at the version installed, never the checkout's code, and without NET_ADMIN, so it
-        // cannot change the egress rules.
+        // Chromium's system libraries need root, once per image. The box user reads the installed
+        // Playwright version; root then runs only root-owned and registry code (rootDepsScript).
         const playwright = exec(
           builder,
           `${nodeBin}/node -p 'require("${boxRepo}/apps/web/node_modules/playwright/package.json").version'`,
         ).trim();
-        if (!/^\d+\.\d+\.\d+$/.test(playwright))
-          throw new Error(`Unexpected Playwright version ${JSON.stringify(playwright)}.`);
-        exec(
-          builder,
-          `cd / && PATH=${nodeBin}:$PATH setpriv --bounding-set -net_admin --inh-caps -net_admin -- npx --yes playwright@${playwright} install-deps chromium >/tmp/nuko-deps.log 2>&1 || { tail -20 /tmp/nuko-deps.log; exit 1; }`,
-          { root: true },
-        );
+        exec(builder, rootDepsScript(playwright), { root: true });
         docker(["commit", builder, config.image]);
       } finally {
         removeContainer(builder);

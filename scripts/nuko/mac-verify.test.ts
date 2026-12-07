@@ -9,7 +9,7 @@ import {
   macPlatform,
   macSteps,
 } from "./mac-verify.ts";
-import type { Probe, Step } from "./mac-worker.ts";
+import { rootDepsScript, rootNode, type Probe, type Step } from "./mac-worker.ts";
 
 const idle: Probe = {
   cores: 18,
@@ -124,5 +124,27 @@ describe("macPlatform", () => {
     expect(macPlatform({})).toBe("linux/amd64");
     expect(macPlatform({ NUKO_MAC_PLATFORM: "linux/arm64" })).toBe("linux/arm64");
     expect(() => macPlatform({ NUKO_MAC_PLATFORM: "darwin" })).toThrow(/NUKO_MAC_PLATFORM/);
+  });
+});
+
+describe("rootDepsScript", () => {
+  const script = rootDepsScript("1.64.1");
+
+  it("runs root's Playwright step only from root-owned paths, in an empty environment", () => {
+    expect(script).toContain("/usr/bin/env -i PATH=/opt/nuko-root/node/bin:");
+    expect(script).toContain("HOME=/root TMPDIR=/root/nuko-tmp");
+    expect(script).toContain("npm_config_userconfig=/root/.npmrc");
+    expect(script).toContain("/usr/bin/setpriv --bounding-set -net_admin --inh-caps -net_admin --");
+    expect(script).toContain(
+      `${rootNode}/bin/node ${rootNode}/lib/node_modules/npm/bin/npx-cli.js`,
+    );
+    expect(script).toContain("playwright@1.64.1 install-deps chromium");
+    expect(script).toContain(">/root/nuko-deps.log");
+    expect(script).not.toContain("/data/home");
+    expect(script).not.toContain("/tmp/");
+  });
+
+  it("refuses a version that is not x.y.z", () => {
+    expect(() => rootDepsScript("1.0.0; rm -rf /")).toThrow(/Unexpected Playwright version/);
   });
 });

@@ -25,7 +25,7 @@ import { makeBundle, snapshotKey } from "./shard-tests.ts";
 const sent = ["mac-worker.ts", ...hostScriptFiles];
 const runnerHome = ".nuko/catch-up-runner";
 /** Bump when the container image's setup in mac-worker.ts changes. */
-const imageRecipe = "r3";
+const imageRecipe = "r4";
 /**
  * The container's platform. x86-64 by default, as the instabox boxes and the Linux hosts run;
  * Docker Desktop runs it under Rosetta. NUKO_MAC_PLATFORM=linux/arm64 runs natively and several
@@ -292,11 +292,17 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
   } catch (error) {
     return skip(`setup failed here: ${error instanceof Error ? error.message : String(error)}`);
   }
+  /** Removes the local scratch folder; a disk error there never stops the fallback. */
+  const removeScratch = () => {
+    try {
+      NodeFS.rmSync(scratch, { recursive: true, force: true });
+    } catch {}
+  };
   const worker = (...args: string[]) =>
     `cd ${scripts} && node mac-worker.ts ${args.map(quote).join(" ")}`;
   const copied = await ssh(host, `mkdir -p ${scripts} && tar -C ${scripts} -xf -`, tar);
   if (copied.code !== 0) {
-    NodeFS.rmSync(scratch, { recursive: true, force: true });
+    removeScratch();
     return skip(`unreachable (${last(copied)})`);
   }
 
@@ -304,7 +310,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
   const probe = probed.code === 0 ? lastJson<Probe>(probed.stdout) : undefined;
   const busy = probe ? busyReason(probe, limits) : `its probe failed (${last(probed)})`;
   if (!probe || busy) {
-    NodeFS.rmSync(scratch, { recursive: true, force: true });
+    removeScratch();
     return skip(busy!);
   }
 
@@ -484,6 +490,6 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
     return skip(`setup failed here: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     keepLogs(scratch, runId, env);
-    NodeFS.rmSync(scratch, { recursive: true, force: true });
+    removeScratch();
   }
 }
