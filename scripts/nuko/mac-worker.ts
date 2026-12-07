@@ -42,37 +42,34 @@ export const nodeVersionPattern = /^\d+\.\d+\.\d+$/;
 export const vitePlusVersionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
 const baseImagePattern = /^nuko-catch-up-base:[a-z0-9._-]+$/;
 const imagePattern = /^nuko-catch-up:[a-z0-9._-]+$/;
-const tzPattern = /^[A-Za-z0-9_/+:-]+$/;
+const tzPattern = /^[A-Za-z0-9_/+:-]*$/;
 
-export function nodeArch(platform: string) {
+export function nodeArch(platform: unknown) {
   if (platform === "linux/amd64") return "x64";
   if (platform === "linux/arm64") return "arm64";
   throw new Error(`Unexpected platform ${JSON.stringify(platform)}.`);
 }
 
+const expectString = (value: unknown, pattern: RegExp, label: string) => {
+  if (typeof value !== "string" || !pattern.test(value))
+    throw new Error(`Unexpected ${label} ${JSON.stringify(value)}.`);
+  return value;
+};
+
 /** Validates candidate-derived and runner fields before any git or Docker command runs. */
 export function validateConfig(config: Config): Config {
-  if (!shaPattern.test(config.commit))
-    throw new Error(`Unexpected commit ${JSON.stringify(config.commit)}.`);
-  if (!shaPattern.test(config.base))
-    throw new Error(`Unexpected base commit ${JSON.stringify(config.base)}.`);
-  if (config.rollback !== null && !shaPattern.test(config.rollback))
-    throw new Error(`Unexpected rollback commit ${JSON.stringify(config.rollback)}.`);
-  if (!shaPattern.test(config.upstreamMain))
-    throw new Error(`Unexpected upstream commit ${JSON.stringify(config.upstreamMain)}.`);
-  if (!shaPattern.test(config.imageFrom))
-    throw new Error(`Unexpected image commit ${JSON.stringify(config.imageFrom)}.`);
-  if (!nodeVersionPattern.test(config.node))
-    throw new Error(`Unexpected Node version ${JSON.stringify(config.node)}.`);
-  if (!vitePlusVersionPattern.test(config.vitePlus))
-    throw new Error(`Unexpected Vite+ version ${JSON.stringify(config.vitePlus)}.`);
+  if (!config || typeof config !== "object") throw new Error("Unexpected config.");
+  expectString(config.commit, shaPattern, "commit");
+  expectString(config.base, shaPattern, "base commit");
+  if (config.rollback !== null) expectString(config.rollback, shaPattern, "rollback commit");
+  expectString(config.upstreamMain, shaPattern, "upstream commit");
+  expectString(config.imageFrom, shaPattern, "image commit");
+  expectString(config.node, nodeVersionPattern, "Node version");
+  expectString(config.vitePlus, vitePlusVersionPattern, "Vite+ version");
   nodeArch(config.platform);
-  if (!baseImagePattern.test(config.baseImage))
-    throw new Error(`Unexpected base image ${JSON.stringify(config.baseImage)}.`);
-  if (!imagePattern.test(config.image))
-    throw new Error(`Unexpected image ${JSON.stringify(config.image)}.`);
-  if (config.tz !== undefined && !tzPattern.test(config.tz))
-    throw new Error(`Unexpected timezone ${JSON.stringify(config.tz)}.`);
+  expectString(config.baseImage, baseImagePattern, "base image");
+  expectString(config.image, imagePattern, "image");
+  if (config.tz !== undefined) expectString(config.tz, tzPattern, "timezone");
   return config;
 }
 
@@ -126,7 +123,7 @@ git clone -q --no-tags ${upstreamUrl} ${boxRepo}
  * home, npm cache, temporary folder and log, and no NET_ADMIN, so it cannot change the egress rules.
  */
 export function rootDepsScript(playwright: string) {
-  if (!/^\d+\.\d+\.\d+$/.test(playwright))
+  if (typeof playwright !== "string" || !/^\d+\.\d+\.\d+$/.test(playwright))
     throw new Error(`Unexpected Playwright version ${JSON.stringify(playwright)}.`);
   return `set -eu
 mkdir -p -m 700 /root/nuko-tmp
@@ -765,6 +762,8 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
         "nuko",
         "-e",
         `TZ=${config.tz ?? "UTC"}`,
+        "-e",
+        `NODE_VERSION=${config.node}`,
         container,
         "bash",
         "-c",

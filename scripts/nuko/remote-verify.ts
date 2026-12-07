@@ -181,23 +181,27 @@ const nodeRuntimes = "/data/home/.local/share/vite-plus/js_runtime/node";
  * Each script's shell. `pins` are commits whose own Node pin must resolve too (an older base or
  * upstream checkout), as runtime.sh finds it under FNM_DIR.
  */
-export const header = (
-  node: string,
-  umask: number,
-  pins: readonly string[] = [],
-) => `set -uo pipefail
-export PATH=${nodeBin(node)}:${vpBin}:$PATH NUKO_NODE=${nodeBin(node)}/node FNM_DIR=/data/tmp/fnm
+export const header = (node: string | null, umask: number, pins: readonly string[] = []) => {
+  const binDir = node === null ? `${nodeRuntimes}/$NODE_VERSION/bin` : nodeBin(node);
+  const checkNodeEnv =
+    node === null
+      ? `[[ "\${NODE_VERSION:-}" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || { echo "Unexpected Node version" >&2; exit 1; }\n`
+      : "";
+  return `set -uo pipefail
+${checkNodeEnv}export PATH="${binDir}":${vpBin}:$PATH NUKO_NODE="${binDir}/node" FNM_DIR=/data/tmp/fnm
 umask ${umask.toString(8).padStart(3, "0")}
 cd ${boxRepo}
 need_node() {
   local v
   v=$(git show "$1:package.json" | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>process.stdout.write(JSON.parse(s).engines.node))') || return 1
-  [ -x ${nodeRuntimes}/$v/bin/node ] || vp env install "$v" >/dev/null || return 1
+  [[ "$v" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || return 1
+  [ -x "${nodeRuntimes}/$v/bin/node" ] || vp env install "$v" >/dev/null || return 1
   mkdir -p "$FNM_DIR/node-versions/v$v"
-  ln -sfn ${nodeRuntimes}/$v "$FNM_DIR/node-versions/v$v/installation"
+  ln -sfn "${nodeRuntimes}/$v" "$FNM_DIR/node-versions/v$v/installation"
 }
 for pin in ${pins.join(" ")}; do need_node "$pin" || { echo "no Node for $pin"; exit 1; }; done
 `;
+};
 
 /** check:changed hands its main test step to this host through files, and the rest runs here. */
 const checksScript = (
@@ -236,7 +240,7 @@ exit $status
 `;
 
 export const baselineScript = (
-  node: string,
+  node: string | null,
   umask: number,
   upstreamMain: string,
   scripts: string = hostScripts,
@@ -254,7 +258,7 @@ console.log("allowance: " + JSON.stringify(allowance));
 `;
 
 export const buildScript = (
-  node: string,
+  node: string | null,
   umask: number,
   base: string,
   rollback: string | null,

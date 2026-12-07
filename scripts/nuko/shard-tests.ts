@@ -139,14 +139,32 @@ const hash = (...parts: string[]) => {
 export const nodeVersionPattern = /^\d+\.\d+\.\d+$/;
 export const vitePlusVersionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
 
+/** Reads the catalog's vite-plus YAML scalar, unwrapping single/double quotes and inline comments. */
+export function extractVitePlusPin(workspaceYaml: string): string | undefined {
+  const raw = /^ {2}vite-plus:[ \t]+(.+)$/m.exec(workspaceYaml)?.[1]?.trim();
+  if (!raw) return undefined;
+  const doubleQuoted = /^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$/.exec(raw);
+  if (doubleQuoted) {
+    try {
+      const parsed: unknown = JSON.parse(`"${doubleQuoted[1]}"`);
+      return typeof parsed === "string" ? parsed : undefined;
+    } catch {
+      return raw;
+    }
+  }
+  const singleQuoted = /^'((?:[^']|'')*)'(?:[ \t]+#.*)?$/.exec(raw);
+  if (singleQuoted) return singleQuoted[1]!.replaceAll("''", "'");
+  return raw.replace(/[ \t]+#.*$/, "").trim();
+}
+
 /** Pins that need a new snapshot when they change, and the lockfile, hashed separately. */
 function snapshotKey(root: string) {
   const read = (file: string) => NodeFS.readFileSync(NodePath.join(root, file), "utf8");
   const manifest = JSON.parse(read("package.json")) as {
-    engines?: { node?: string };
+    engines?: { node?: unknown };
     packageManager?: string;
   };
-  const vitePlus = /^ {2}vite-plus:[ \t]+(.+)$/m.exec(read("pnpm-workspace.yaml"))?.[1]?.trim();
+  const vitePlus = extractVitePlusPin(read("pnpm-workspace.yaml"));
   if (!vitePlus) throw new Error("pnpm-workspace.yaml names no vite-plus version.");
   if (!vitePlusVersionPattern.test(vitePlus))
     throw new Error(`Unexpected vite-plus version ${JSON.stringify(vitePlus)}.`);

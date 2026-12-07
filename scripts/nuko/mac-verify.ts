@@ -26,7 +26,7 @@ import {
   probeHostDatabase,
   type RemoteVerifyOptions,
 } from "./remote-verify.ts";
-import { makeBundle, snapshotKey } from "./shard-tests.ts";
+import { extractVitePlusPin, makeBundle, snapshotKey } from "./shard-tests.ts";
 
 /** The files the Mac runs: this host's copies, so a candidate cannot change its own checks. */
 const sent = ["mac-worker.ts", ...hostScriptFiles];
@@ -171,7 +171,6 @@ export const macSteps = [
  * use CI's umask 022, as the instabox shards and check:changed do.
  */
 export function checkSteps(input: {
-  node: string;
   base: string;
   rollback: string | null;
   upstreamMain: string;
@@ -179,9 +178,9 @@ export function checkSteps(input: {
   umask: number;
   timeoutSeconds: number;
 }): CheckStep[] {
-  const { node, base, rollback, upstreamMain, botsAndNuko, umask, timeoutSeconds } = input;
-  const plain = header(node, umask);
-  const tests = header(node, 0o022);
+  const { base, rollback, upstreamMain, botsAndNuko, umask, timeoutSeconds } = input;
+  const plain = header(null, umask);
+  const tests = header(null, 0o022);
   const allowed = `node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("/tmp/nuko-allowance.json", "utf8")).join("\\n"))'`;
   const steps: CheckStep[] = [
     {
@@ -201,7 +200,7 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     },
     {
       name: "upstream baseline",
-      script: baselineScript(node, umask, upstreamMain, containerScripts),
+      script: baselineScript(null, umask, upstreamMain, containerScripts),
       timeoutSeconds,
     },
     {
@@ -226,7 +225,7 @@ if [ \${#files[@]} -gt 0 ]; then vp test run "\${files[@]}"; fi
     },
     {
       name: "build and database upgrade",
-      script: buildScript(node, umask, base, rollback, containerScripts),
+      script: buildScript(null, umask, base, rollback, containerScripts),
       timeoutSeconds,
     },
   ];
@@ -397,9 +396,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
           engines?: { node?: string };
           packageManager?: string;
         };
-        const vitePlus = /^ {2}vite-plus:[ \t]+(.+)$/m
-          .exec(show("pnpm-workspace.yaml"))?.[1]
-          ?.trim();
+        const vitePlus = extractVitePlusPin(show("pnpm-workspace.yaml"));
         return JSON.stringify([manifest.engines?.node, manifest.packageManager, vitePlus, lock]);
       } catch {
         return undefined;
@@ -420,7 +417,6 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
       platform,
       selected: [...selected],
       steps: checkSteps({
-        node: key.node,
         base,
         rollback,
         upstreamMain,

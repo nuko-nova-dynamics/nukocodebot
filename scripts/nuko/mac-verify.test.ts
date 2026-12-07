@@ -25,7 +25,7 @@ import {
   type Probe,
   type Step,
 } from "./mac-worker.ts";
-import { snapshotKey } from "./shard-tests.ts";
+import { extractVitePlusPin, snapshotKey } from "./shard-tests.ts";
 
 const idle: Probe = {
   cores: 18,
@@ -104,7 +104,6 @@ describe("lastJson", () => {
 
 describe("checkSteps", () => {
   const steps = checkSteps({
-    node: "26.13.1",
     base: "b".repeat(40),
     rollback: "r".repeat(40),
     upstreamMain: "u".repeat(40),
@@ -113,8 +112,12 @@ describe("checkSteps", () => {
     timeoutSeconds: 7200,
   });
 
-  it("builds one script per check, in the host's order", () => {
+  it("builds one script per check, in the host's order, reading NODE_VERSION from the environment", () => {
     expect(steps.map((step) => step.name)).toEqual([...macSteps]);
+    for (const step of steps) {
+      expect(step.script).toContain("/js_runtime/node/$NODE_VERSION/bin");
+      expect(step.script).not.toContain("26.13.1");
+    }
   });
 
   it("runs tests with CI's umask and gives check:changed the baseline's allowance", () => {
@@ -183,20 +186,29 @@ describe("validateConfig", () => {
     tz: "America/New_York",
   };
 
-  it("accepts a valid config including prerelease Vite+ pins", () => {
+  it("accepts a valid config including prerelease Vite+ pins and empty TZ", () => {
     expect(validateConfig(valid)).toEqual(valid);
-    expect(validateConfig({ ...valid, vitePlus: "1.8.0-beta.1", rollback: null }).vitePlus).toBe(
-      "1.8.0-beta.1",
-    );
+    expect(validateConfig({ ...valid, vitePlus: "1.8.0-beta.1", rollback: null, tz: "" })).toEqual({
+      ...valid,
+      vitePlus: "1.8.0-beta.1",
+      rollback: null,
+      tz: "",
+    });
   });
 
-  it("refuses crafted Vite+ and Node pins and unexpected fields", () => {
+  it("refuses crafted Vite+ and Node pins, non-string JSON values, and unexpected fields", () => {
     for (const bad of ["$(id)", "1.8.0;id", "1.8.0 `id`", "1.8.0-..", '"1.8.0"', "not-a-version"])
       expect(() => validateConfig({ ...valid, vitePlus: bad })).toThrow(
         /Unexpected Vite\+ version/,
       );
     for (const bad of ["26.13.1;id", "$(id)", "26.13", "v26.13.1"])
       expect(() => validateConfig({ ...valid, node: bad })).toThrow(/Unexpected Node version/);
+    expect(() => validateConfig({ ...valid, node: ["26.13.1"] as unknown as string })).toThrow(
+      /Unexpected Node version/,
+    );
+    expect(() => validateConfig({ ...valid, vitePlus: ["1.8.0"] as unknown as string })).toThrow(
+      /Unexpected Vite\+ version/,
+    );
     expect(() => validateConfig({ ...valid, commit: "HEAD" })).toThrow(/Unexpected commit/);
     expect(() => validateConfig({ ...valid, platform: "linux/386" })).toThrow(
       /Unexpected platform/,
@@ -244,14 +256,31 @@ describe("snapshotKey pin validation", () => {
     return dir;
   };
 
-  it("accepts exact Node and semver Vite+ pins and refuses crafted ones", () => {
-    const good = makeCheckout("26.13.1", "1.8.0-beta.1");
-    try {
-      expect(snapshotKey(good)).toMatchObject({ node: "26.13.1", vitePlus: "1.8.0-beta.1" });
-    } finally {
-      NodeFS.rmSync(good, { recursive: true, force: true });
+  it("accepts exact Node and plain or quoted semver Vite+ pins and refuses crafted ones", () => {
+    for (const [yamlValue, expected] of [
+      ["1.8.0", "1.8.0"],
+      ['"1.8.0"', "1.8.0"],
+      ["'1.8.0'", "1.8.0"],
+      ['"1.8.0-beta.1" # pinned', "1.8.0-beta.1"],
+      ["1.8.0-beta.1 # pinned", "1.8.0-beta.1"],
+    ] as const) {
+      expect(extractVitePlusPin(`catalog:\n  vite-plus: ${yamlValue}\n`)).toBe(expected);
+      const good = makeCheckout("26.13.1", yamlValue);
+      try {
+        expect(snapshotKey(good)).toMatchObject({ node: "26.13.1", vitePlus: expected });
+      } finally {
+        NodeFS.rmSync(good, { recursive: true, force: true });
+      }
     }
-    for (const bad of ["$(id)", "1.8.0;id", "1.8.0; echo pwned", '"1.8.0"', "1.8.0-.."]) {
+    for (const bad of [
+      "$(id)",
+      '"$(id)"',
+      "'$(id)'",
+      "1.8.0;id",
+      "1.8.0; echo pwned",
+      '"catalog:"',
+      "1.8.0-..",
+    ]) {
       const dir = makeCheckout("26.13.1", bad);
       try {
         expect(() => snapshotKey(dir)).toThrow(/Unexpected vite-plus version/);
