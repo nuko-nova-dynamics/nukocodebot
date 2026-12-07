@@ -248,13 +248,16 @@ const WORKER_EVIDENCE_RE = /\b(?:worker|thread|running|active|working)\b/iu;
 const DEPLOY_EVIDENCE_RE =
   /\b(?:deploy(?:ed)?|live|healthy|ready|running|active|status|200|ok\b)\b/iu;
 interface ClaimedPullRequestRef {
+  readonly host: string | null;
   readonly repo: string | null;
   readonly number: number;
 }
 
 const CLAIMED_PR_URL_RE =
-  /https?:\/\/[^/\s]+\/(?:([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)\/-\/merge_requests\/(\d+)|([a-z0-9_.-]+\/[a-z0-9_.-]+)\/(?:pull|pull-requests)\/(\d+)|([a-z0-9_.-]+\/[a-z0-9_.-]+\/_git\/[a-z0-9_.-]+)\/pullrequest\/(\d+))\b|\b([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)[#!](\d+)\b/giu;
-const CLAIMED_PR_NUM_RE = /(?:\b(?:pr|mr)\s*[#!]?|\b(?:pull|merge_requests)\/|#)(\d+)\b/giu;
+  /(?<![a-z0-9_./-])(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?)\/([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*?)\/(?:-\/merge_requests|pull|pull-requests|pullrequest)\/(\d+)\b/giu;
+const CLAIMED_PR_SHORT_RE = /(?<![a-z0-9_./-])([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)[#!](\d+)\b/giu;
+const CLAIMED_PR_NUM_RE =
+  /(?:\b(?:pr|mr)\s*[#!]?|\b(?:pull|merge_requests|pull-requests|pullrequest)\/|#)(\d+)\b/giu;
 const STRUCTURED_TOOL_ERROR_RE = /^(?:timedOut=true|exitCode=[1-9]\d*|error: tool failed)\b/u;
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
@@ -263,28 +266,43 @@ const claimedPullRequestRefs = (message: string): ReadonlyArray<ClaimedPullReque
   const refs = new Map<string, ClaimedPullRequestRef>();
   const numsWithRepo = new Set<number>();
   for (const match of message.matchAll(CLAIMED_PR_URL_RE)) {
-    const repo = (match[1] ?? match[3] ?? match[5] ?? match[7] ?? "").toLowerCase();
-    const parsed = Number.parseInt(match[2] ?? match[4] ?? match[6] ?? match[8] ?? "", 10);
-    if (repo !== "" && Number.isInteger(parsed) && parsed > 0) {
-      refs.set(`${repo}#${parsed}`, { repo, number: parsed });
+    const host = (match[1] ?? "").toLowerCase();
+    const repo = (match[2] ?? "").toLowerCase();
+    const parsed = Number.parseInt(match[3] ?? "", 10);
+    if (host !== "" && repo !== "" && Number.isInteger(parsed) && parsed > 0) {
+      refs.set(`${host}:${repo}#${parsed}`, { host, repo, number: parsed });
       numsWithRepo.add(parsed);
     }
   }
-  for (const match of message.matchAll(CLAIMED_PR_NUM_RE)) {
+  const withoutUrls = message.replace(CLAIMED_PR_URL_RE, " ");
+  for (const match of withoutUrls.matchAll(CLAIMED_PR_SHORT_RE)) {
+    const repo = (match[1] ?? "").toLowerCase();
+    const parsed = Number.parseInt(match[2] ?? "", 10);
+    if (repo !== "" && Number.isInteger(parsed) && parsed > 0) {
+      refs.set(`*:${repo}#${parsed}`, { host: null, repo, number: parsed });
+      numsWithRepo.add(parsed);
+    }
+  }
+  for (const match of withoutUrls.matchAll(CLAIMED_PR_NUM_RE)) {
     const parsed = Number.parseInt(match[1] ?? "", 10);
     if (Number.isInteger(parsed) && parsed > 0 && !numsWithRepo.has(parsed)) {
-      refs.set(`#${parsed}`, { repo: null, number: parsed });
+      refs.set(`*:*#${parsed}`, { host: null, repo: null, number: parsed });
     }
   }
   return [...refs.values()];
 };
 
 const prEntryMatchesRef = (
-  pr: { readonly repo: string | null; readonly number: number | null },
+  pr: {
+    readonly host: string | null;
+    readonly repo: string | null;
+    readonly number: number | null;
+  },
   ref: ClaimedPullRequestRef,
 ): boolean => {
   if (pr.number !== ref.number) return false;
-  if (ref.repo !== null) return pr.repo === ref.repo;
+  if (ref.host !== null && pr.host !== ref.host) return false;
+  if (ref.repo !== null && pr.repo !== ref.repo) return false;
   return true;
 };
 
@@ -293,7 +311,10 @@ const summaryMentionsPrRef = (summary: string, ref: ClaimedPullRequestRef): bool
   const repoQualifiedSummaryRefs = summaryRefs.filter((entry) => entry.repo !== null);
   if (repoQualifiedSummaryRefs.length > 0) {
     return repoQualifiedSummaryRefs.some(
-      (entry) => entry.number === ref.number && (ref.repo === null || entry.repo === ref.repo),
+      (entry) =>
+        entry.number === ref.number &&
+        (ref.host === null || entry.host === ref.host) &&
+        (ref.repo === null || entry.repo === ref.repo),
     );
   }
   const numRe = new RegExp(
@@ -301,9 +322,16 @@ const summaryMentionsPrRef = (summary: string, ref: ClaimedPullRequestRef): bool
     "iu",
   );
   if (!numRe.test(summary)) return false;
+  if (ref.host !== null) {
+    const hostBoundaryRe = new RegExp(
+      `(?:^|[^a-z0-9_.-])${escapeRegExp(ref.host)}(?:$|[^a-z0-9_.-])`,
+      "iu",
+    );
+    if (!hostBoundaryRe.test(summary)) return false;
+  }
   if (ref.repo === null) return true;
   const repoBoundaryRe = new RegExp(
-    `(?:^|[^a-z0-9_.-])${escapeRegExp(ref.repo)}(?:$|[^a-z0-9_.-])`,
+    `(?:^|[^a-z0-9_./-])${escapeRegExp(ref.repo)}(?:$|[^a-z0-9_./-])`,
     "iu",
   );
   return repoBoundaryRe.test(summary);
@@ -383,10 +411,13 @@ const hasUnresolvedStructuredPrFailure = (
     if (obs.pullRequests === undefined) continue;
     for (const pr of obs.pullRequests) {
       if (pr.number === null) continue;
-      const key = `${pr.repo ?? "*"}#${pr.number}`;
+      const key = `${pr.host ?? "*"}:${pr.repo ?? "*"}#${pr.number}`;
       latestStateByPr.set(key, pr.state);
-      if (pr.repo !== null && latestStateByPr.has(`*#${pr.number}`)) {
-        latestStateByPr.delete(`*#${pr.number}`);
+      if (pr.host !== null && pr.repo !== null) {
+        latestStateByPr.delete(`*:${pr.repo}#${pr.number}`);
+        latestStateByPr.delete(`*:*#${pr.number}`);
+      } else if (pr.repo !== null) {
+        latestStateByPr.delete(`*:*#${pr.number}`);
       }
     }
   }

@@ -3,6 +3,7 @@ import type { RunId, ThreadId } from "@t3tools/contracts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 
 export interface PullRequestCheckObservation {
+  readonly host: string | null;
   readonly repo: string | null;
   readonly number: number | null;
   readonly state: "passing" | "pending" | "failing" | "unknown";
@@ -71,17 +72,27 @@ const unwrapPayload = (output: unknown): Readonly<Record<string, unknown>> | und
   return asRecord(outer.structuredContent) ?? outer;
 };
 
-const PR_URL_REPO_NUM_RE =
-  /https?:\/\/[^/\s]+\/(?:([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)\/-\/merge_requests\/(\d+)|([a-z0-9_.-]+\/[a-z0-9_.-]+)\/(?:pull|pull-requests)\/(\d+)|([a-z0-9_.-]+\/[a-z0-9_.-]+\/_git\/[a-z0-9_.-]+)\/pullrequest\/(\d+))\b/iu;
+const PR_URL_PARTS_RE =
+  /(?<![a-z0-9_./-])(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?)\/([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*?)\/(?:-\/merge_requests|pull|pull-requests|pullrequest)\/(\d+)\b/iu;
+
+const hostFrom = (hostVal: unknown, urlVal: unknown): string | null => {
+  if (typeof hostVal === "string" && hostVal.trim() !== "") {
+    return hostVal.trim().toLowerCase();
+  }
+  if (typeof urlVal === "string") {
+    const match = PR_URL_PARTS_RE.exec(urlVal);
+    if (match?.[1] !== undefined) return match[1].toLowerCase();
+  }
+  return null;
+};
 
 const repoFrom = (repoVal: unknown, urlVal: unknown): string | null => {
   if (typeof repoVal === "string" && repoVal.trim() !== "") {
     return repoVal.trim().toLowerCase();
   }
   if (typeof urlVal === "string") {
-    const match = PR_URL_REPO_NUM_RE.exec(urlVal);
-    const repo = match?.[1] ?? match?.[3] ?? match?.[5];
-    if (repo !== undefined) return repo.toLowerCase();
+    const match = PR_URL_PARTS_RE.exec(urlVal);
+    if (match?.[2] !== undefined) return match[2].toLowerCase();
   }
   return null;
 };
@@ -91,10 +102,9 @@ const prNumberFrom = (numberVal: unknown, urlVal: unknown): number | null => {
     return numberVal;
   }
   if (typeof urlVal === "string") {
-    const match = PR_URL_REPO_NUM_RE.exec(urlVal);
-    const numStr = match?.[2] ?? match?.[4] ?? match?.[6];
-    if (numStr !== undefined) {
-      const parsed = Number.parseInt(numStr, 10);
+    const match = PR_URL_PARTS_RE.exec(urlVal);
+    if (match?.[3] !== undefined) {
+      const parsed = Number.parseInt(match[3], 10);
       if (Number.isInteger(parsed) && parsed > 0) return parsed;
     }
   }
@@ -143,6 +153,7 @@ const extractPullRequestObservations = (
         : stateFromChecksString(payload.checksState);
     return [
       {
+        host: hostFrom(payload.host, payload.url),
         repo: repoFrom(payload.repository ?? payload.repo, payload.url),
         number: prNumberFrom(payload.number, payload.url),
         state,
@@ -162,12 +173,15 @@ const extractPullRequestObservations = (
           ? stateFromChecksObject(checks)
           : stateFromChecksString(entry.checksState);
       if (state === "unknown" && toolName === "t3_bot_open_prs") {
-        // "ready" can mean no checks exist; never treat it as proof of passing CI.
-        if (entry.state === "working") state = "pending";
-        else if (entry.state === "blocked") state = "failing";
+        // Only treat check/CI reasons as CI state; ignore draft, merge conflicts, review requests, and "ready".
+        const why = typeof entry.why === "string" ? entry.why : "";
+        const aboutChecks = /\b(?:check|ci\b|workflow|build|test)/iu.test(why);
+        if (entry.state === "working" && aboutChecks) state = "pending";
+        else if (entry.state === "blocked" && aboutChecks) state = "failing";
         else continue;
       }
       entries.push({
+        host: hostFrom(entry.host, entry.url),
         repo: repoFrom(entry.repository ?? entry.repo, entry.url),
         number: prNumberFrom(entry.number, entry.url),
         state,
@@ -178,18 +192,19 @@ const extractPullRequestObservations = (
 
   if (toolName === "t3_bot_merge_check") {
     const pr = asRecord(payload.pullRequest);
+    const host = hostFrom(pr?.host, pr?.url);
     const repo = repoFrom(pr?.repository ?? pr?.repo, pr?.url);
     const number = prNumberFrom(pr?.number, pr?.url);
     const checks = asRecord(payload.checks);
-    if (checks !== undefined) return [{ repo, number, state: stateFromChecksObject(checks) }];
+    if (checks !== undefined) return [{ host, repo, number, state: stateFromChecksObject(checks) }];
     const reasons = Array.isArray(payload.reasons)
       ? payload.reasons.filter((r): r is string => typeof r === "string").join(" ")
       : "";
     if (/\b(?:fail|failed|failing|error|red)\b/iu.test(reasons)) {
-      return [{ repo, number, state: "failing" }];
+      return [{ host, repo, number, state: "failing" }];
     }
     if (/\b(?:pending|running|in.progress|waiting)\b/iu.test(reasons)) {
-      return [{ repo, number, state: "pending" }];
+      return [{ host, repo, number, state: "pending" }];
     }
     // autoMerge=true can be satisfied by local proof without CI checks; emit no CI proof.
     return [];

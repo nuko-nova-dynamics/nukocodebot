@@ -191,7 +191,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       ciBot,
       ciRun,
       "t3_bot_run",
-      "CI checks passed for acme/app-web#473 and https://gitlab.com/acme/other/-/merge_requests/473",
+      "CI checks passed for acme/app-web#473 and https://github.com/acme/app/pull/473 and platform/acme/app PR #473",
       1_250,
     );
     expect(
@@ -205,7 +205,8 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         message: "CI is green for acme/app#473.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
-    ).toBe(false);
+    ).toBe(true);
+    // GitHub passing cannot verify a GitLab MR URL or an Azure DevOps visualstudio.com PR URL.
     expect(
       evaluateSendToUserPreAction({
         message: "CI is green for https://gitlab.com/acme/app/-/merge_requests/473.",
@@ -214,11 +215,30 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     ).toBe(false);
     expect(
       evaluateSendToUserPreAction({
+        message:
+          "CI is green for https://acme.visualstudio.com/platform/_git/t3code/pullrequest/17.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for acme/app#473.",
+        observations: [
+          {
+            toolName: "t3_bot_run",
+            summary: "CI checks passed for platform/acme/app PR #473",
+            observedAtMs: 1_260,
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
         message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(false);
-    // ready/autoMerge without explicit passing CI cannot clear a CI claim.
+    // ready/autoMerge/merge-conflict without explicit passing CI cannot clear or falsely fail CI.
     recordTurnObservation(
       ciBot,
       ciRun,
@@ -229,6 +249,11 @@ describe("Nuko pre-action checks & verifyEffect", () => {
             url: "https://github.com/nuko-nova-dynamics/nuko/pull/473",
             state: "ready",
             why: "no checks",
+          },
+          {
+            url: "https://github.com/nuko-nova-dynamics/nuko/pull/474",
+            state: "blocked",
+            why: "merge conflicts",
           },
         ],
       },
@@ -264,6 +289,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       "pull_request_read",
       {
         structuredContent: {
+          host: "github.com",
           repository: "nuko-nova-dynamics/nuko",
           number: 473,
           checks: { passed: 4, pending: 0, failed: [], incomplete: false },
@@ -275,6 +301,13 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(
       evaluateSendToUserPreAction({
         message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(true);
+    // Unscoped CI is green succeeds once the failing pull request passes (merge conflicts elsewhere do not fail CI).
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(true);
