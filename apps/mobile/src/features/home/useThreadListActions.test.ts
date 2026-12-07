@@ -584,6 +584,18 @@ describe("bulk thread actions", () => {
     expect(keys.get("a")! < keys.get("b")!).toBe(true);
     expect(keys.get("b")! < "m").toBe(true);
     expect(keys.get("bot")! > "m").toBe(true);
+
+    // With no keyed pins, the Bot still sorts after the ordinary threads pinned with it.
+    state.requests = [];
+    state.shells = [a, bot, b];
+    expect(await useThreadListActions().pinThreads([a, bot, b])).toBe(3);
+    const fresh = new Map(
+      state.requests
+        .filter(({ action }) => action === "pin")
+        .map(({ input }) => [input.threadId, input.orderKey]),
+    );
+    expect(fresh.get("a")! < fresh.get("b")!).toBe(true);
+    expect(fresh.get("b")! < fresh.get("bot")!).toBe(true);
   });
 
   it("confirms bulk delete, rechecks permissions, clears drafts, and reports deleted keys", async () => {

@@ -1307,8 +1307,8 @@ export function useThreadListActions(): {
       if (index > 0 && top !== null) top = topOfPinnedRunOrderKey([top]);
     }
     // nuko: new pinned Bots join the end of the pinned run, in the selected order, so earlier pins
-    // keep their places.
-    let end = endOfPinnedRunOrderKey(pinnedKeys);
+    // keep their places. The keys just given above count, so a Bot never ties an ordinary thread.
+    let end = endOfPinnedRunOrderKey([...pinnedKeys, ...orderKeys.values()]);
     for (const thread of eligible.filter((candidate) => nukoIsBot(candidate))) {
       orderKeys.set(scopedThreadKey(thread.environmentId, thread.id), end ?? undefined);
       if (end !== null) end = endOfPinnedRunOrderKey([end]);
