@@ -15,13 +15,13 @@ import {
   boxRepo,
   boxScript,
   Boxes,
+  cleanupLater,
   credentialCheck,
   describeResults,
   findSnapshot,
   forkBoxes,
   hasUnhandledError,
   instabox,
-  instaboxEnv,
   instaboxRetry,
   lastLine,
   mergeShardReports,
@@ -343,12 +343,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
   const deleteAfter = `${Math.min(24 * 60, Math.max(4 * 60, Math.ceil((2 * timeoutSeconds) / 60)) + 30)}m`;
   const umask = process.umask();
   const onSignal = (signal: NodeJS.Signals) => {
-    const child = NodeChildProcess.spawn(
-      process.execPath,
-      [NodePath.join(import.meta.dirname, "shard-tests.ts"), "cleanup", runId],
-      { detached: true, stdio: "ignore", env: instaboxEnv() },
-    );
-    child.unref();
+    cleanupLater(runId);
     void boxes.removeAll().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, onSignal);

@@ -133,6 +133,14 @@ describe("shard-tests", () => {
       end("1/1"),
     ].join("\n");
     expect(timedOutFiles(browser("failed", "failed"), "/data/home/nuko", shared)).toEqual(rerun);
+    // A Playwright timeout printed once for two tests may hide the second test's other error.
+    const sharedAction = shared.replace(
+      /TestTimeoutError.*/,
+      "TimeoutError: locator.click: Timeout 540ms exceeded.",
+    );
+    expect(
+      timedOutFiles(browser("failed", "failed"), "/data/home/nuko", sharedAction),
+    ).toBeUndefined();
 
     // An assertion that failed at once stands, though the code frame under it shows a polled
     // matcher and a wait that passed, and the page quotes a timeout.

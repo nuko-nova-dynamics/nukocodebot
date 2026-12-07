@@ -366,7 +366,18 @@ class Boxes {
     await Promise.all([...this.all.values()].map((box) => this.remove(box)));
     // Boxes whose create was cut short appear only in the server's list.
     await sweepRun(this.runId, this.log);
+    // A delete instabox refused is tried again for four minutes after this process ends.
+    if (this.all.size > 0) cleanupLater(this.runId);
   }
+}
+
+/** Starts a process of its own that keeps deleting a run's boxes after this one has ended. */
+function cleanupLater(runId: string) {
+  NodeChildProcess.spawn(process.execPath, [import.meta.filename, "cleanup", runId], {
+    detached: true,
+    stdio: "ignore",
+    env: instaboxEnv(),
+  }).unref();
 }
 
 async function listTagged(...meta: string[]) {
@@ -720,8 +731,14 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
     node,
     2,
   );
-  // A retry that lost its box reruns the whole shard on a new one, as any lost box does.
-  if (retry.code !== 0 && retry.code !== 1) return retry;
+  if (retry.code !== 0 && retry.code !== 1) {
+    // A retry that lost its box reruns the whole shard on a new one, as any lost box does, unless
+    // another file failed too: that failure stands, so the first result does.
+    const failed = result.report!.testResults.filter(
+      (suite) => suite.status !== "passed" && suite.status !== "skipped",
+    );
+    return failed.length > timedOut.length ? result : retry;
+  }
   const report = withRetry(result.report!, retry.report!);
   // Other files' failures and any error the retry hit still fail the shard.
   const code =
@@ -777,9 +794,11 @@ async function runLocalShard(
 }
 
 const ansi = /\u001b\[[0-9;]*m/g;
-/** An error's own first line when a test, a hook, `vi.waitFor` or a Playwright action ran out of time. */
-const outOfTime =
-  /^(?:TestTimeoutError: |(?:[A-Za-z]*Error: )?(?:Test|Hook) timed out in \d+ms|(?:[A-Za-z]*Error: )?Timed out in waitFor!|TimeoutError: .*\bTimeout \d+ms exceeded)/;
+/** An error's own first line when a test, a hook or `vi.waitFor` ran out of time. */
+const waitTimedOut =
+  /^(?:TestTimeoutError: |(?:[A-Za-z]*Error: )?(?:Test|Hook) timed out in \d+ms|(?:[A-Za-z]*Error: )?Timed out in waitFor!)/;
+/** The same for a Playwright action. */
+const actionTimedOut = /^TimeoutError: .*\bTimeout \d+ms exceeded/;
 /** A polled matcher (`expect.element`, `expect.poll`) that gave up, which only the console says. */
 const pollGaveUp = /^Caused by: (?:[A-Za-z]*Error: )?Matcher did not succeed in time/;
 
@@ -797,17 +816,20 @@ function printedErrors(log: string, file: string) {
   // Vitest prints the path from the test's package; the report has it from the repo.
   const failedFile = (line: string | undefined) =>
     /^\s*FAIL\s.*?\s(\S+\.test\.[cm]?[jt]sx?)\s+>/.exec(line ?? "")?.[1];
-  const errors: string[][] = [];
+  const errors: Array<{ first: string; causes: string[]; shared: boolean }> = [];
   for (let index = 0; index < lines.length; index++) {
     const printed = failedFile(lines[index]);
     if (!printed || !file.endsWith(`/${printed}`)) continue;
-    // Tests that failed with the same error share one block: their " FAIL " lines, then the error.
+    // Tests whose errors have the same stack share one block: their " FAIL " lines, then the
+    // first test's error.
+    const shared = Boolean(failedFile(lines[index - 1]) ?? failedFile(lines[index + 1]));
     let next = index + 1;
     while (failedFile(lines[next])) next++;
-    const error = [lines[next] ?? ""];
+    const first = lines[next] ?? "";
+    const causes: string[] = [];
     for (next++; next < lines.length && !lines[next]!.includes("⎯⎯⎯"); next++)
-      if (lines[next]!.startsWith("Caused by: ")) error.push(lines[next]!);
-    errors.push(error);
+      if (lines[next]!.startsWith("Caused by: ")) causes.push(lines[next]!);
+    errors.push({ first, causes, shared });
   }
   return errors;
 }
@@ -830,8 +852,12 @@ export function timedOutFiles(report: Report, boxRoot: string, log = "") {
           errors.length > 0 &&
           errors.length >= failedTests.length &&
           errors.every(
-            ([first, ...causes]) =>
-              outOfTime.test(first!) || causes.some((line) => pollGaveUp.test(line)),
+            ({ first, causes, shared }) =>
+              waitTimedOut.test(first) ||
+              // A Playwright error's stack leaves its message out, so an action timeout printed
+              // for several tests may stand for another test's different error.
+              (!shared && actionTimedOut.test(first)) ||
+              causes.some((line) => pollGaveUp.test(line)),
           )
         );
       }
@@ -841,7 +867,9 @@ export function timedOutFiles(report: Report, boxRoot: string, log = "") {
       ];
       return (
         messages.length > 0 &&
-        messages.every((message) => outOfTime.test(message.replace(ansi, "").trimStart()))
+        messages
+          .map((message) => message.replace(ansi, "").trimStart())
+          .every((message) => waitTimedOut.test(message) || actionTimedOut.test(message))
       );
     })
     .map((suite) => NodePath.posix.relative(boxRoot, suite.name));
@@ -954,16 +982,7 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
   const onSignal = (signal: NodeJS.Signals) => {
     log(`${signal}: deleting ${boxes.all.size} boxes`);
     // A detached process finishes the deletes if this one is killed first.
-    const child = NodeChildProcess.spawn(
-      process.execPath,
-      [import.meta.filename, "cleanup", runId],
-      {
-        detached: true,
-        stdio: "ignore",
-        env: instaboxEnv(),
-      },
-    );
-    child.unref();
+    cleanupLater(runId);
     void cleanUp().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, onSignal);
@@ -1141,6 +1160,7 @@ export {
   boxRepo,
   boxScript,
   Boxes,
+  cleanupLater,
   type Box,
   describe as describeResults,
   findSnapshot,
