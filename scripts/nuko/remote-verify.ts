@@ -268,33 +268,63 @@ try {
 
 /** Credentials a database copy must not carry to a box: webhook, hook and pairing secrets. */
 const credentialColumn = /token|secret|credential|password|api_?key|private_?key/i;
+/** A JSON value stored under a secret-looking key, such as a webhook's Authorization header. */
+const secretJsonValue =
+  /("[^"\\]*(?:authorization|token|secret|password|passwd|api[-_]?key|signature|cookie|credential)[^"\\]*"\s*:\s*")((?:[^"\\]|\\.)*)"/gi;
+/** Token formats that stand out in free text. */
+const knownTokens =
+  /\b(?:pm_[A-Za-z0-9_]{12,}|sk-(?:ant-)?[A-Za-z0-9_-]{16,}|ibk_[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|whsec_[A-Za-z0-9+/=]{16,})/g;
 
-/** Overwrites every non-empty value in a credential-named text column of a database copy. */
+/** Masks credentials inside a stored text value, keeping JSON valid. */
+export function scrubText(text: string) {
+  return maskSecrets(
+    text
+      .replace(secretJsonValue, '$1***"')
+      .replace(knownTokens, "***")
+      .replace(/\b(Bearer|Basic|token)\s+(?!\*\*\*)[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"),
+  );
+}
+
+/**
+ * Prepares a database copy for a box: credential columns get fresh random values, every other
+ * text value has its secrets masked, and the contentless search index, whose tokens are drawn
+ * from message text, is emptied. Returns the values changed.
+ */
 export function redactCredentials(file: string) {
   using db = new NodeSqlite.DatabaseSync(file);
+  db.function("nuko_scrub", { deterministic: true }, (value) =>
+    typeof value === "string" ? scrubText(value) : value,
+  );
+  const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
   const tables = db
     .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'",
+      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
     )
-    .all() as Array<{ name: string }>;
+    .all() as Array<{ name: string; sql: string | null }>;
+  const virtual = tables
+    .filter((table) => /^CREATE VIRTUAL/i.test(table.sql ?? ""))
+    .map((t) => t.name);
   let cleared = 0;
+  for (const name of virtual) {
+    // FTS5 shadow tables are rebuilt from their virtual table, never edited directly.
+    const rows = Number(
+      (db.prepare(`SELECT count(*) AS n FROM ${quote(name)}`).get() as { n: number }).n,
+    );
+    db.exec(`DELETE FROM ${quote(name)}`);
+    cleared += rows;
+  }
   for (const { name } of tables) {
-    const columns = db
-      .prepare(`PRAGMA table_info("${name.replaceAll('"', '""')}")`)
-      .all() as Array<{
+    if (virtual.includes(name) || virtual.some((parent) => name.startsWith(`${parent}_`))) continue;
+    const columns = db.prepare(`PRAGMA table_info(${quote(name)})`).all() as Array<{
       name: string;
       type: string;
     }>;
-    for (const column of columns.filter(
-      (item) => credentialColumn.test(item.name) && !/INT|REAL|NUM/i.test(item.type),
-    )) {
-      const quoted = `"${column.name.replaceAll('"', '""')}"`;
-      const result = db
-        .prepare(
-          `UPDATE "${name.replaceAll('"', '""')}" SET ${quoted} = 'redacted-' || lower(hex(randomblob(12))) WHERE ${quoted} IS NOT NULL AND ${quoted} != ''`,
-        )
-        .run();
-      cleared += Number(result.changes);
+    for (const column of columns.filter((item) => !/INT|REAL|NUM|BLOB/i.test(item.type))) {
+      const target = quote(column.name);
+      const update = credentialColumn.test(column.name)
+        ? `UPDATE ${quote(name)} SET ${target} = 'redacted-' || lower(hex(randomblob(12))) WHERE ${target} IS NOT NULL AND ${target} != ''`
+        : `UPDATE ${quote(name)} SET ${target} = nuko_scrub(${target}) WHERE typeof(${target}) = 'text' AND nuko_scrub(${target}) != ${target}`;
+      cleared += Number(db.prepare(update).run().changes);
     }
   }
   db.exec("VACUUM");
@@ -380,7 +410,8 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
   const boxes = new Boxes(runId, log);
   const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-remote-"));
   const timeoutSeconds = Number(env.CHECK_CHANGED_TIMEOUT ?? 7200);
-  const deleteAfter = `${Math.min(24 * 60, Math.ceil((2 * timeoutSeconds) / 60) + 30)}m`;
+  // The checks box may run four hours, as check:changed may on the host.
+  const deleteAfter = `${Math.min(24 * 60, Math.max(4 * 60, Math.ceil((2 * timeoutSeconds) / 60)) + 30)}m`;
   const umask = process.umask();
   const onSignal = (signal: NodeJS.Signals) => {
     const child = NodeChildProcess.spawn(
@@ -453,16 +484,18 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     }
     const seedReady = Promise.resolve(seedBox);
     const needed = testPlan.length + botPlan.length + 3;
-    const forked = (async () => {
-      const seed = await seedReady;
-      const forkStarted = Date.now();
-      const made = await forkBoxes(boxes, seed, needed, deleteAfter, log);
-      if (made.length === 0) throw new Error("No box could be forked from the seed.");
-      log(
-        `forked ${made.length} of ${needed} boxes in ${secondsSince(forkStarted)}; ${made.length + 1} box starts`,
-      );
-      return made;
-    })();
+    const forkStarted = Date.now();
+    const forkedBoxes = await forkBoxes(boxes, seedBox, needed, deleteAfter, log);
+    if (forkedBoxes.length === 0) {
+      // Quota or capacity ran out after the seed started: the checks run on this host.
+      log("running the checks on this host: no box could be forked from the seed");
+      liveCopy.catch(() => {});
+      return false;
+    }
+    log(
+      `forked ${forkedBoxes.length} of ${needed} boxes in ${secondsSince(forkStarted)}; ${forkedBoxes.length + 1} box starts`,
+    );
+    const forked = Promise.resolve(forkedBoxes);
     // The seed's disks become the new snapshot when the lockfile or toolchain changed.
     const refresh = (async () => {
       if (snapshots.exact) return;

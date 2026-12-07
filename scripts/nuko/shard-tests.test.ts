@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
-import { failures, redactCredentials } from "./remote-verify.ts";
+import { failures, redactCredentials, scrubText } from "./remote-verify.ts";
 import {
   hasUnhandledError,
   mergeReports,
@@ -179,9 +179,11 @@ describe("shard-tests", () => {
         CREATE TABLE workflow_hooks (hook_id TEXT PRIMARY KEY, token TEXT NOT NULL);
         INSERT INTO workflow_hooks VALUES ('h1', 'hook-secret');
         CREATE TABLE usage (input_tokens INTEGER);
-        INSERT INTO usage VALUES (42);`);
+        INSERT INTO usage VALUES (42);
+        CREATE TABLE workflow_runs (id TEXT, input_json TEXT);
+        INSERT INTO workflow_runs VALUES ('r1', '{"headers":{"Authorization":"Bearer live-abc","x-api-key":"k-123"},"body":"hello"}');`);
     }
-    expect(redactCredentials(file)).toBe(2);
+    expect(redactCredentials(file)).toBe(3);
     using db = new NodeSqlite.DatabaseSync(file, { readOnly: true });
     const task = db.prepare("SELECT * FROM scheduled_tasks").get() as Record<string, unknown>;
     expect(task.title).toBe("nightly");
@@ -193,6 +195,17 @@ describe("shard-tests", () => {
     expect(
       (db.prepare("SELECT input_tokens FROM usage").get() as { input_tokens: number }).input_tokens,
     ).toBe(42);
+    const input = (
+      db.prepare("SELECT input_json FROM workflow_runs").get() as { input_json: string }
+    ).input_json;
+    expect(JSON.parse(input)).toEqual({
+      headers: { Authorization: "***", "x-api-key": "***" },
+      body: "hello",
+    });
+    expect(scrubText("key sk-ant-abcdefghijklmnopqrstuv and https://user:pw@host/x")).toBe(
+      "key *** and https://***@host/x",
+    );
+    expect(scrubText("send Bearer pm_abcdefghijklmnop to it")).toBe("send Bearer *** to it");
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 });

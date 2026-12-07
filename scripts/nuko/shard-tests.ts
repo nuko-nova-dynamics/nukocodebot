@@ -692,7 +692,8 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
   );
   // An error outside any test (Vitest leaves it out of its report) is never retried away.
   const timedOut =
-    result.code === 1 && result.report && !hasUnhandledError(result.log)
+    // Without the log there is no telling whether an error outside any test also failed it.
+    result.code === 1 && result.report && result.log !== undefined && !hasUnhandledError(result.log)
       ? timedOutFiles(result.report, boxRepo)
       : undefined;
   if (!timedOut || shard.files.length === 0) return result;
@@ -713,7 +714,10 @@ export async function runShard(box: Box, shard: Shard, context: ShardContext) {
   if (retry.code !== 0 && retry.code !== 1) return result;
   const report = withRetry(result.report!, retry.report!);
   // Other files' failures and any error the retry hit still fail the shard.
-  const code = report.success && !hasUnhandledError(retry.log) ? 0 : 1;
+  const code =
+    retry.code === 0 && report.success && retry.log !== undefined && !hasUnhandledError(retry.log)
+      ? 0
+      : 1;
   log(`shard ${shard.index + 1}: the retry ${retry.code === 0 ? "passed" : "failed again"}`);
   return {
     ...result,
