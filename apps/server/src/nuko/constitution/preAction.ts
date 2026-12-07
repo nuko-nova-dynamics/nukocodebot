@@ -15,6 +15,7 @@ import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 import {
   getTurnObservations,
   observationContradictsLiveClaim,
+  parseCanonicalPullRequestUrl,
   type TurnObservation,
 } from "./turnObservations.ts";
 
@@ -253,8 +254,8 @@ interface ClaimedPullRequestRef {
   readonly number: number;
 }
 
-const CLAIMED_PR_URL_RE =
-  /(?<![a-z0-9_./-])(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?)\/([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*?)\/(?:-\/merge_requests|pull|pull-requests|pullrequest)\/(\d+)\b/giu;
+const CANDIDATE_URL_RE =
+  /(?<![a-z0-9_./-])(?:https?:\/\/[^\s"'<>()]+|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?\/[^\s"'<>()]+)/giu;
 const CLAIMED_PR_SHORT_RE = /(?<![a-z0-9_./-])([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)[#!](\d+)\b/giu;
 const CLAIMED_PR_NUM_RE =
   /(?:\b(?:pr|mr)\s*[#!]?|\b(?:pull|merge_requests|pull-requests|pullrequest)\/|#)(\d+)\b/giu;
@@ -265,16 +266,13 @@ const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\
 const claimedPullRequestRefs = (message: string): ReadonlyArray<ClaimedPullRequestRef> => {
   const refs = new Map<string, ClaimedPullRequestRef>();
   const numsWithRepo = new Set<number>();
-  for (const match of message.matchAll(CLAIMED_PR_URL_RE)) {
-    const host = (match[1] ?? "").toLowerCase();
-    const repo = (match[2] ?? "").toLowerCase();
-    const parsed = Number.parseInt(match[3] ?? "", 10);
-    if (host !== "" && repo !== "" && Number.isInteger(parsed) && parsed > 0) {
-      refs.set(`${host}:${repo}#${parsed}`, { host, repo, number: parsed });
-      numsWithRepo.add(parsed);
-    }
-  }
-  const withoutUrls = message.replace(CLAIMED_PR_URL_RE, " ");
+  const withoutUrls = message.replace(CANDIDATE_URL_RE, (token) => {
+    const parsed = parseCanonicalPullRequestUrl(token);
+    if (parsed === null) return token;
+    refs.set(`${parsed.host}:${parsed.repo}#${parsed.number}`, parsed);
+    numsWithRepo.add(parsed.number);
+    return " ";
+  });
   for (const match of withoutUrls.matchAll(CLAIMED_PR_SHORT_RE)) {
     const repo = (match[1] ?? "").toLowerCase();
     const parsed = Number.parseInt(match[2] ?? "", 10);

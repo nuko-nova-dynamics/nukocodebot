@@ -1,5 +1,7 @@
 import type { RunId, ThreadId } from "@t3tools/contracts";
 
+import { sourceControlDefinitions } from "../../sourceControl/sourceControlDefinitions.ts";
+import { normalizeThreadPullRequestKey } from "../../sourceControl/threadPullRequests.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 
 export interface PullRequestCheckObservation {
@@ -72,43 +74,88 @@ const unwrapPayload = (output: unknown): Readonly<Record<string, unknown>> | und
   return asRecord(outer.structuredContent) ?? outer;
 };
 
-const PR_URL_PARTS_RE =
-  /(?<![a-z0-9_./-])(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?)\/([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*?)\/(?:-\/merge_requests|pull|pull-requests|pullrequest)\/(\d+)\b/iu;
+const FALLBACK_PR_URL_RE =
+  /^https?:\/\/([^/\s?#]+)\/([^\s?#]+?)\/(?:-\/merge_requests|pull|pull-requests|pullrequest)\/(\d+)(?:[/?#].*)?$/iu;
 
-const hostFrom = (hostVal: unknown, urlVal: unknown): string | null => {
-  if (typeof hostVal === "string" && hostVal.trim() !== "") {
-    return hostVal.trim().toLowerCase();
+export const parseCanonicalPullRequestUrl = (
+  rawUrl: string,
+): { readonly host: string; readonly repo: string; readonly number: number } | null => {
+  const trimmed = rawUrl.trim().replace(/[.,;:!?)}\]]+$/u, "");
+  if (trimmed === "") return null;
+  const withScheme = /^https?:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = sourceControlDefinitions.parseChangeRequestUrl(withScheme)?.link;
+  if (parsed !== undefined) {
+    const key = normalizeThreadPullRequestKey(parsed);
+    return {
+      host: key.host.toLowerCase(),
+      repo: key.repository.toLowerCase(),
+      number: key.number,
+    };
   }
-  if (typeof urlVal === "string") {
-    const match = PR_URL_PARTS_RE.exec(urlVal);
-    if (match?.[1] !== undefined) return match[1].toLowerCase();
+  const fallback = FALLBACK_PR_URL_RE.exec(withScheme);
+  if (fallback === null) return null;
+  const host = fallback[1]?.toLowerCase() ?? "";
+  const rawRepo = fallback[2] ?? "";
+  const parsedNum = Number.parseInt(fallback[3] ?? "", 10);
+  if (host === "" || rawRepo === "" || !Number.isInteger(parsedNum) || parsedNum <= 0) {
+    return null;
   }
-  return null;
+  let decodedRepo = rawRepo;
+  try {
+    decodedRepo = rawRepo
+      .split("/")
+      .map((segment) => decodeURIComponent(segment))
+      .join("/");
+  } catch {
+    decodedRepo = rawRepo;
+  }
+  const key = normalizeThreadPullRequestKey({
+    host,
+    repository: decodedRepo,
+    number: parsedNum,
+  });
+  return {
+    host: key.host.toLowerCase(),
+    repo: key.repository.toLowerCase(),
+    number: key.number,
+  };
 };
 
-const repoFrom = (repoVal: unknown, urlVal: unknown): string | null => {
-  if (typeof repoVal === "string" && repoVal.trim() !== "") {
-    return repoVal.trim().toLowerCase();
+const parsePrIdentity = (input: {
+  readonly host?: unknown;
+  readonly repo?: unknown;
+  readonly number?: unknown;
+  readonly url?: unknown;
+}): {
+  readonly host: string | null;
+  readonly repo: string | null;
+  readonly number: number | null;
+} => {
+  if (typeof input.url === "string") {
+    const fromUrl = parseCanonicalPullRequestUrl(input.url);
+    if (fromUrl !== null) return fromUrl;
   }
-  if (typeof urlVal === "string") {
-    const match = PR_URL_PARTS_RE.exec(urlVal);
-    if (match?.[2] !== undefined) return match[2].toLowerCase();
+  const host =
+    typeof input.host === "string" && input.host.trim() !== ""
+      ? input.host.trim().toLowerCase()
+      : null;
+  const repo =
+    typeof input.repo === "string" && input.repo.trim() !== ""
+      ? input.repo.trim().toLowerCase()
+      : null;
+  const number =
+    typeof input.number === "number" && Number.isInteger(input.number) && input.number > 0
+      ? input.number
+      : null;
+  if (host !== null && repo !== null && number !== null) {
+    const key = normalizeThreadPullRequestKey({ host, repository: repo, number });
+    return {
+      host: key.host.toLowerCase(),
+      repo: key.repository.toLowerCase(),
+      number: key.number,
+    };
   }
-  return null;
-};
-
-const prNumberFrom = (numberVal: unknown, urlVal: unknown): number | null => {
-  if (typeof numberVal === "number" && Number.isInteger(numberVal) && numberVal > 0) {
-    return numberVal;
-  }
-  if (typeof urlVal === "string") {
-    const match = PR_URL_PARTS_RE.exec(urlVal);
-    if (match?.[3] !== undefined) {
-      const parsed = Number.parseInt(match[3], 10);
-      if (Number.isInteger(parsed) && parsed > 0) return parsed;
-    }
-  }
-  return null;
+  return { host, repo, number };
 };
 
 const stateFromChecksObject = (
@@ -153,9 +200,12 @@ const extractPullRequestObservations = (
         : stateFromChecksString(payload.checksState);
     return [
       {
-        host: hostFrom(payload.host, payload.url),
-        repo: repoFrom(payload.repository ?? payload.repo, payload.url),
-        number: prNumberFrom(payload.number, payload.url),
+        ...parsePrIdentity({
+          host: payload.host,
+          repo: payload.repository ?? payload.repo,
+          number: payload.number,
+          url: payload.url,
+        }),
         state,
       },
     ];
@@ -181,9 +231,12 @@ const extractPullRequestObservations = (
         else continue;
       }
       entries.push({
-        host: hostFrom(entry.host, entry.url),
-        repo: repoFrom(entry.repository ?? entry.repo, entry.url),
-        number: prNumberFrom(entry.number, entry.url),
+        ...parsePrIdentity({
+          host: entry.host,
+          repo: entry.repository ?? entry.repo,
+          number: entry.number,
+          url: entry.url,
+        }),
         state,
       });
     }
@@ -192,19 +245,22 @@ const extractPullRequestObservations = (
 
   if (toolName === "t3_bot_merge_check") {
     const pr = asRecord(payload.pullRequest);
-    const host = hostFrom(pr?.host, pr?.url);
-    const repo = repoFrom(pr?.repository ?? pr?.repo, pr?.url);
-    const number = prNumberFrom(pr?.number, pr?.url);
+    const identity = parsePrIdentity({
+      host: pr?.host,
+      repo: pr?.repository ?? pr?.repo,
+      number: pr?.number,
+      url: pr?.url,
+    });
     const checks = asRecord(payload.checks);
-    if (checks !== undefined) return [{ host, repo, number, state: stateFromChecksObject(checks) }];
+    if (checks !== undefined) return [{ ...identity, state: stateFromChecksObject(checks) }];
     const reasons = Array.isArray(payload.reasons)
       ? payload.reasons.filter((r): r is string => typeof r === "string").join(" ")
       : "";
     if (/\b(?:fail|failed|failing|error|red)\b/iu.test(reasons)) {
-      return [{ host, repo, number, state: "failing" }];
+      return [{ ...identity, state: "failing" }];
     }
     if (/\b(?:pending|running|in.progress|waiting)\b/iu.test(reasons)) {
-      return [{ host, repo, number, state: "pending" }];
+      return [{ ...identity, state: "pending" }];
     }
     // autoMerge=true can be satisfied by local proof without CI checks; emit no CI proof.
     return [];

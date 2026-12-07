@@ -206,7 +206,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(true);
-    // GitHub passing cannot verify a GitLab MR URL or an Azure DevOps visualstudio.com PR URL.
+    // GitHub passing cannot verify a GitLab MR URL, an Azure DevOps visualstudio.com PR URL, or a percent-encoded Azure URL.
     expect(
       evaluateSendToUserPreAction({
         message: "CI is green for https://gitlab.com/acme/app/-/merge_requests/473.",
@@ -220,6 +220,35 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message:
+          "CI is green for https://dev.azure.com/acme/My%20Project/_git/My%20Repo/pullrequest/473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    // Canonical dev.azure.com pull_request_read verifies a legacy visualstudio.com claim for the same PR.
+    const azBot = ThreadId.make("bot-az-obs");
+    const azRun = RunId.make("run-az-obs");
+    recordTurnObservation(
+      azBot,
+      azRun,
+      "pull_request_read",
+      {
+        host: "dev.azure.com",
+        repository: "acme/platform/_git/t3code",
+        number: 17,
+        checks: { passed: 2, pending: 0, failed: [] },
+      },
+      1_000,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message:
+          "CI is green for https://acme.visualstudio.com/platform/_git/t3code/pullrequest/17.",
+        observations: getTurnObservations(azBot, azRun),
+      }).ok,
+    ).toBe(true);
     expect(
       evaluateSendToUserPreAction({
         message: "CI is green for acme/app#473.",
