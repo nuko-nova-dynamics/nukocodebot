@@ -1728,19 +1728,19 @@ NodeTest.test("copies a database while another connection keeps committing", asy
     };
     setImmediate(write);
     let stalled;
-    try {
-      const copied = await Promise.race([
-        copyDatabase(source, target).then(() => true),
-        new Promise((resolve) => {
-          stalled = setTimeout(() => resolve(false), 20_000);
-        }),
-      ]);
-      NodeAssert.strict.equal(copied, true, "the copy did not finish while the database was busy");
-    } finally {
-      clearTimeout(stalled);
-      writing = false;
-      db.close();
-    }
+    const copying = copyDatabase(source, target);
+    const copied = await Promise.race([
+      copying.then(() => true),
+      new Promise((resolve) => {
+        stalled = setTimeout(() => resolve(false), 20_000);
+      }),
+    ]);
+    clearTimeout(stalled);
+    // With the writer stopped even a batched copy ends, so nothing still holds the files when
+    // the folder is removed.
+    writing = false;
+    await copying.finally(() => db.close());
+    NodeAssert.strict.equal(copied, true, "the copy did not finish while the database was busy");
     const copy = new NodeSqlite.DatabaseSync(target, { readOnly: true });
     try {
       NodeAssert.strict.equal(copy.prepare("PRAGMA quick_check").get().quick_check, "ok");

@@ -1167,8 +1167,19 @@ function activeThreadIds(db: NodeSqlite.DatabaseSync) {
  * snapshot; the database is in WAL mode, so the server keeps writing meanwhile.
  */
 export async function copyDatabase(source: string, target: string) {
-  using db = new NodeSqlite.DatabaseSync(source, { readOnly: true, timeout: 5_000 });
-  await NodeSqlite.backup(db, target, { rate: 2 ** 31 - 1 });
+  for (let attempt = 1; ; attempt++) {
+    try {
+      using db = new NodeSqlite.DatabaseSync(source, { readOnly: true, timeout: 5_000 });
+      await NodeSqlite.backup(db, target, { rate: 2 ** 31 - 1 });
+      return;
+    } catch (error) {
+      // The server's WAL recovery or a checkpoint can refuse the first read. A failed update is
+      // not tried again that day, so a refusal that passes gets two more tries.
+      if (attempt === 3) throw error;
+      NodeFS.rmSync(target, { force: true });
+      await NodeTimersPromises.setTimeout(1_000);
+    }
+  }
 }
 
 /** Opens `database` with `build`'s own startup migrator, as its server would at boot. */
