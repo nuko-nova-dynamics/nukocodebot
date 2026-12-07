@@ -790,20 +790,31 @@ export function busyThreads(root: string, routineThread?: string) {
     .map((row) => ({ project: String(row.project), continued: Number(row.continued) === 1 }));
 }
 
+/** Whether a thread has work a restart would cut short (see `busyWork`). */
+function threadBusy(root: string, threadId: string) {
+  using db = new NodeSqlite.DatabaseSync(databasePath(root), { readOnly: true, timeout: 2_000 });
+  return (
+    db.prepare(`${busyWork} SELECT 1 FROM busy WHERE thread_id = ? LIMIT 1`).get(threadId) !==
+    undefined
+  );
+}
+
 /**
- * Holds the catch-up back while threads run, until the night's quiet time (NUKO_UPDATE_QUIET_TIME,
- * 04:00 by default). The catch-up works in its own worktree and never restarts the server, and a
- * host whose Bots run all night would otherwise never catch up. Returns how many threads were
- * busy when it went ahead anyway.
+ * Busy threads hold the catch-up back until the night's quiet time (NUKO_UPDATE_QUIET_TIME), since
+ * it never restarts the server. The fallback's own agent (`worker`) holds it back at any time.
+ * Returns how many threads were busy when it went ahead anyway.
  */
 export function assertIdle(
   root: string,
   allowMissing: boolean,
   routineThread?: string,
+  worker?: string,
   now = new Date(),
   env = process.env,
 ) {
   if (allowMissing && !NodeFS.existsSync(databasePath(root))) return 0;
+  if (worker !== undefined && worker !== routineThread && threadBusy(root, worker))
+    throw new Skip("The catch-up agent is still working.");
   const busy = busyThreads(root, routineThread).length;
   if (busy === 0) return 0;
   const quiet = nextQuietTime(new Date(now.getFullYear(), now.getMonth(), now.getDate()), env);

@@ -759,13 +759,19 @@ NodeTest.test("busy threads hold the catch-up back only until the night's quiet 
       const env = { NUKO_UPDATE_QUIET_TIME: "04:00" };
       const at = (hour, minute) => new Date(2026, 11, 7, hour, minute);
       NodeAssert.throws(
-        () => assertIdle(root, false, undefined, at(1, 30), env),
+        () => assertIdle(root, false, undefined, undefined, at(1, 30), env),
         (error) => error instanceof Skip && /waiting until 04:00/.test(error.message),
       );
       // Past the quiet time it goes ahead and reports how many threads it went past.
-      NodeAssert.strict.equal(assertIdle(root, false, undefined, at(4, 0), env), 2);
+      NodeAssert.strict.equal(assertIdle(root, false, undefined, undefined, at(4, 0), env), 2);
+      // The catch-up's own agent holds it back whatever the time; another thread does not.
+      NodeAssert.throws(
+        () => assertIdle(root, false, undefined, "one", at(5, 0), env),
+        (error) => error instanceof Skip && /catch-up agent is still working/.test(error.message),
+      );
+      NodeAssert.strict.equal(assertIdle(root, false, undefined, "three", at(5, 0), env), 2);
       db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed'");
-      NodeAssert.strict.equal(assertIdle(root, false, undefined, at(1, 30), env), 0);
+      NodeAssert.strict.equal(assertIdle(root, false, undefined, undefined, at(1, 30), env), 0);
     } finally {
       db.close();
     }

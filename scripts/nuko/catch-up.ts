@@ -290,7 +290,14 @@ await job(
     if (state && state.repo !== repo)
       throw new Error("The prepared worktree belongs to another repository.");
     const idle = () => {
-      const busy = assertIdle(root, allowedMissing, result.threadId);
+      // The agent this cycle's fallback started works in the prepared worktree between commands.
+      const worker =
+        action === "fallback" && NodeFS.existsSync(launchFile)
+          ? json<{ launches: AgentLaunch[] }>(launchFile)
+              .launches.filter((launch) => launch.cycle === cycle)
+              .at(-1)?.threadId
+          : undefined;
+      const busy = assertIdle(root, allowedMissing, result.threadId, worker);
       if (busy > 0) note(`Went ahead past the quiet time while ${busy} threads were busy.`);
     };
     const save = (prepared: Prepared) => atomicJson(stateFile, prepared);
