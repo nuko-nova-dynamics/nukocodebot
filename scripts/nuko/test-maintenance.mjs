@@ -25,6 +25,7 @@ import {
   catchUpCycle,
   commandLog,
   continuesAfterRestart,
+  copyDatabase,
   existingBuild,
   git,
   gitFetch,
@@ -1706,6 +1707,54 @@ export function layerFromPath(file) {
     });
   },
 );
+
+NodeTest.test("copies a database while another connection keeps committing", async () => {
+  await withTempDir("nuko-copy-", async (dir) => {
+    const source = NodePath.join(dir, "live.sqlite");
+    const target = NodePath.join(dir, "copy.sqlite");
+    const db = new NodeSqlite.DatabaseSync(source);
+    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT);");
+    const insert = db.prepare("INSERT INTO t (body) VALUES (?)");
+    db.exec("BEGIN");
+    for (let row = 0; row < 2_000; row++) insert.run("x".repeat(2_000));
+    db.exec("COMMIT");
+    // A commit on every turn of the event loop: a copy made in batches starts over after each
+    // batch and never ends.
+    let writing = true;
+    const write = () => {
+      if (!writing) return;
+      insert.run("written during the copy");
+      setImmediate(write);
+    };
+    setImmediate(write);
+    let stalled;
+    let copied = false;
+    const copying = copyDatabase(source, target);
+    try {
+      copied = await Promise.race([
+        copying.then(() => true),
+        new Promise((resolve) => {
+          stalled = setTimeout(() => resolve(false), 20_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(stalled);
+      // With the writer stopped even a batched copy ends, so nothing still holds the files
+      // when the folder is removed. A copy that failed has already failed the test above.
+      writing = false;
+      await copying.catch(() => {});
+      db.close();
+    }
+    NodeAssert.strict.equal(copied, true, "the copy did not finish while the database was busy");
+    const copy = new NodeSqlite.DatabaseSync(target, { readOnly: true });
+    try {
+      NodeAssert.strict.equal(copy.prepare("PRAGMA quick_check").get().quick_check, "ok");
+      NodeAssert.strict.ok(copy.prepare("SELECT count(*) AS rows FROM t").get().rows >= 2_000);
+    } finally {
+      copy.close();
+    }
+  });
+});
 
 const exitProbe = () => {
   const calls = { exit: [], cleanUp: 0 };
