@@ -61,3 +61,13 @@ Then run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/nuko/insta
 ## Live model evals & acceptance
 
 `vp run nuko:evals` and `vp run nuko:acceptance` run against the local subscription proxy (consuming live quota; keep combined concurrency <= ~12 in-flight samples). Use `vp run nuko:test-acceptance` for offline harness tests.
+
+## Sharded test runs
+
+`nightly.sh accept` and the nightly catch-up's `verify` run every heavy check on instabox boxes at once (`scripts/nuko/remote-verify.ts`); the host only runs the git checks, launches, collects and publishes. One seed box starts from the snapshot `nuko-test-base-<toolchain>-<lockfile>`, takes the candidate as a git bundle of the commits it lacks (an unpushed merge works too), installs, and is forked into 21 boxes: 16 run `check:changed`'s test files, 2 the Bot and Nuko tests, and one each `check:changed`'s other steps with `i18n:check` and the rebrand test, the upstream baseline, and the build with both database upgrade probes (a copy of this host's database goes along). On the checks box a `vp` shim hands the main test step to the 16 shards, so `check:changed` reports their result.
+
+- Files whose only failures are timeouts (a busy browser test) run once more on their box; a second failure stands. A box that fails to start or is lost is replaced once by a new fork. Nightly test runs use CI's umask 022, as `check:changed` does.
+- The snapshot holds the repo, Node, Vite+, the installed dependencies and Chromium, and no credentials: boxes are created with `--no-vault --secrets none`, and a credential scan runs before each save. When the lockfile or a toolchain pin changes, the seed is saved as the new snapshot and older `nuko-test-base-*` snapshots are deleted. Without a snapshot for the toolchain, the seed is built from the template first, which adds about two minutes.
+- Each run's box logs, secrets masked, stay in `~/.nuko/test-shards/runs` (the last 5 runs).
+- Every box has `--delete-after` as a backstop and is deleted when its work ends, on failure, and on SIGINT, SIGTERM or SIGHUP. A later run deletes boxes left by a run from this host that died.
+- Without the `instabox` CLI, a sign-in or quota, or with a dirty checkout, the checks run on this host as before and the log says why. `NUKO_TEST_SHARDS_ORG` names the instabox org.

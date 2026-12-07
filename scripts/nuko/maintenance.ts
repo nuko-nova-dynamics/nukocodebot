@@ -62,6 +62,8 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
     "acceptance.ts",
     "install-routine.ts",
     "test-baseline.ts",
+    "shard-tests.ts",
+    "remote-verify.ts",
     "upstream-test-failures.json",
     "windows-task.ps1",
     "windows-launch.ps1",

@@ -44,6 +44,7 @@ import {
 } from "./maintenance.ts";
 import { startCatchUpAgent } from "./install-routine.ts";
 import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
+import { verifyOnBoxes } from "./remote-verify.ts";
 import { verifyBaseline } from "./test-baseline.ts";
 
 const [phase] = process.argv[2]?.startsWith("--") ? [] : process.argv.splice(2, 1);
@@ -123,6 +124,8 @@ await job(
       upstreamMain: string;
       scratch: string;
       migrationParents?: readonly string[];
+      /** Install dependencies before checking here; boxes install their own. */
+      install?: boolean;
     }) {
       const { cwd, base, upstreamMain, scratch, migrationParents } = options;
       const { vp, env } = toolchain(cwd);
@@ -136,10 +139,6 @@ await job(
       if (markers.length > 0) {
         throw new Error(`The merge contains conflict markers: ${markers.slice(0, 5).join("; ")}`);
       }
-      vp(["run", "i18n:check"]);
-      vp(["test", "run", rebrandTest]);
-
-      step("Compare known test failures with upstream main");
       const tracked = splitFiles(git(cwd, "ls-files", "-z"));
       const botsAndNuko = tracked.filter(
         (file) =>
@@ -160,6 +159,31 @@ await job(
             testFile.test(file) && sources.has(file.replace(/(?:\.browser)?\.test\.[^.]+$/, "")),
         ),
       ]);
+      // Every heavy check runs on instabox boxes; this host runs them only without instabox, and
+      // for a sandbox, whose remotes boxes cannot reach.
+      const live = databasePath(root);
+      const remote =
+        sandbox === undefined &&
+        (await verifyOnBoxes({
+          cwd,
+          base,
+          upstreamMain,
+          selected,
+          botsAndNuko,
+          database: NodeFS.existsSync(live) ? live : undefined,
+          env,
+          step,
+          note,
+        }));
+      if (remote) return;
+      if (options.install) {
+        step("Install dependencies");
+        vp(["i", "--frozen-lockfile"]);
+      }
+      vp(["run", "i18n:check"]);
+      vp(["test", "run", rebrandTest]);
+
+      step("Compare known test failures with upstream main");
       const allowance = verifyBaseline(repo, scratch, cwd, upstreamMain, selected, note);
       step("Run changed-file checks");
       checked(
@@ -227,9 +251,7 @@ await job(
       const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "accept-"));
       const cwd = worktree(repo, scratch, commit);
       try {
-        step("Install dependencies");
-        toolchain(cwd).vp(["i", "--frozen-lockfile"]);
-        await verifyChecks({ cwd, base, upstreamMain, scratch });
+        await verifyChecks({ cwd, base, upstreamMain, scratch, install: true });
         if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
           throw new Error("The worktree changed during verification.");
         if (dryRun) {
