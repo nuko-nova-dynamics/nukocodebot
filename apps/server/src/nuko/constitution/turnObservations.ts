@@ -3,6 +3,7 @@ import type { RunId, ThreadId } from "@t3tools/contracts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 
 export interface PullRequestCheckObservation {
+  readonly repo: string | null;
   readonly number: number | null;
   readonly state: "passing" | "pending" | "failing" | "unknown";
 }
@@ -70,6 +71,17 @@ const unwrapPayload = (output: unknown): Readonly<Record<string, unknown>> | und
   return asRecord(outer.structuredContent) ?? outer;
 };
 
+const repoFrom = (repoVal: unknown, urlVal: unknown): string | null => {
+  if (typeof repoVal === "string" && repoVal.trim() !== "") {
+    return repoVal.trim().toLowerCase();
+  }
+  if (typeof urlVal === "string") {
+    const match = /https?:\/\/[^/\s]+\/([a-z0-9_.-]+\/[a-z0-9_.-]+)\/pull\/\d+\b/iu.exec(urlVal);
+    if (match?.[1] !== undefined) return match[1].toLowerCase();
+  }
+  return null;
+};
+
 const prNumberFrom = (numberVal: unknown, urlVal: unknown): number | null => {
   if (typeof numberVal === "number" && Number.isInteger(numberVal) && numberVal > 0) {
     return numberVal;
@@ -124,7 +136,13 @@ const extractPullRequestObservations = (
       checks !== undefined
         ? stateFromChecksObject(checks)
         : stateFromChecksString(payload.checksState);
-    return [{ number: prNumberFrom(payload.number, payload.url), state }];
+    return [
+      {
+        repo: repoFrom(payload.repository ?? payload.repo, payload.url),
+        number: prNumberFrom(payload.number, payload.url),
+        state,
+      },
+    ];
   }
 
   if (toolName === "pull_request_list" || toolName === "t3_bot_open_prs") {
@@ -139,29 +157,37 @@ const extractPullRequestObservations = (
           ? stateFromChecksObject(checks)
           : stateFromChecksString(entry.checksState);
       if (state === "unknown" && toolName === "t3_bot_open_prs") {
-        if (entry.state === "ready") state = "passing";
-        else if (entry.state === "working") state = "pending";
+        // "ready" can mean no checks exist; never treat it as proof of passing CI.
+        if (entry.state === "working") state = "pending";
         else if (entry.state === "blocked") state = "failing";
+        else continue;
       }
-      entries.push({ number: prNumberFrom(entry.number, entry.url), state });
+      entries.push({
+        repo: repoFrom(entry.repository ?? entry.repo, entry.url),
+        number: prNumberFrom(entry.number, entry.url),
+        state,
+      });
     }
     return entries;
   }
 
   if (toolName === "t3_bot_merge_check") {
     const pr = asRecord(payload.pullRequest);
+    const repo = repoFrom(pr?.repository ?? pr?.repo, pr?.url);
     const number = prNumberFrom(pr?.number, pr?.url);
-    if (payload.autoMerge === true) return [{ number, state: "passing" }];
+    const checks = asRecord(payload.checks);
+    if (checks !== undefined) return [{ repo, number, state: stateFromChecksObject(checks) }];
     const reasons = Array.isArray(payload.reasons)
       ? payload.reasons.filter((r): r is string => typeof r === "string").join(" ")
       : "";
     if (/\b(?:fail|failed|failing|error|red)\b/iu.test(reasons)) {
-      return [{ number, state: "failing" }];
+      return [{ repo, number, state: "failing" }];
     }
     if (/\b(?:pending|running|in.progress|waiting)\b/iu.test(reasons)) {
-      return [{ number, state: "pending" }];
+      return [{ repo, number, state: "pending" }];
     }
-    return [{ number, state: "unknown" }];
+    // autoMerge=true can be satisfied by local proof without CI checks; emit no CI proof.
+    return [];
   }
 
   return undefined;

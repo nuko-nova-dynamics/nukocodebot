@@ -157,7 +157,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       }).ok,
     ).toBe(false);
 
-    // pull_request_read is recorded and evaluates structured checks; pull_request_list checks the claimed PR.
+    // pull_request_read is recorded and evaluates structured checks; pull_request_list checks the claimed PR + repo.
     const ciBot = ThreadId.make("bot-ci-obs");
     const ciRun = RunId.make("run-ci-obs");
     recordTurnObservation(
@@ -166,15 +166,63 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       "pull_request_list",
       {
         pullRequests: [
-          { number: 472, checksState: "passing" },
-          { number: 473, checksState: "pending" },
+          {
+            number: 472,
+            url: "https://github.com/nuko-nova-dynamics/nuko/pull/472",
+            checksState: "passing",
+          },
+          {
+            number: 473,
+            url: "https://github.com/other/repo/pull/473",
+            checksState: "passing",
+          },
+          {
+            number: 473,
+            url: "https://github.com/nuko-nova-dynamics/nuko/pull/473",
+            checksState: "failing",
+          },
         ],
       },
       1_000,
     );
+    // Same PR number in another repo or an unrelated local test run cannot clear a pending/failing PR.
+    recordTurnObservation(ciBot, ciRun, "t3_bot_run", "vitest: 18 tests passed, 0 failed", 1_200);
     expect(
       evaluateSendToUserPreAction({
-        message: "CI is green for PR #473.",
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    // ready/autoMerge without explicit passing CI cannot clear a CI claim.
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "t3_bot_open_prs",
+      {
+        pullRequests: [
+          {
+            url: "https://github.com/nuko-nova-dynamics/nuko/pull/473",
+            state: "ready",
+            why: "no checks",
+          },
+        ],
+      },
+      1_400,
+    );
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "t3_bot_merge_check",
+      {
+        pullRequest: { url: "https://github.com/nuko-nova-dynamics/nuko/pull/473" },
+        autoMerge: true,
+        reasons: [],
+      },
+      1_500,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(false);
@@ -184,12 +232,14 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(true);
+    // A fresh passing pull_request_read supersedes an earlier failing pull_request_list for the same PR.
     recordTurnObservation(
       ciBot,
       ciRun,
       "pull_request_read",
       {
         structuredContent: {
+          repository: "nuko-nova-dynamics/nuko",
           number: 473,
           checks: { passed: 4, pending: 0, failed: [], incomplete: false },
         },
@@ -199,7 +249,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     );
     expect(
       evaluateSendToUserPreAction({
-        message: "CI is green for PR #473.",
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(true);

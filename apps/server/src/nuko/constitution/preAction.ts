@@ -245,16 +245,49 @@ const BOX_ACTIVE_RE = /\b(?:running|active|ready|passed|succeeded|booted|online)
 const WORKER_EVIDENCE_RE = /\b(?:worker|thread|running|active|working)\b/iu;
 const DEPLOY_EVIDENCE_RE =
   /\b(?:deploy(?:ed)?|live|healthy|ready|running|active|status|200|ok\b)\b/iu;
+interface ClaimedPullRequestRef {
+  readonly repo: string | null;
+  readonly number: number;
+}
+
+const CLAIMED_PR_URL_RE =
+  /https?:\/\/[^/\s]+\/([a-z0-9_.-]+\/[a-z0-9_.-]+)\/pull\/(\d+)\b|\b([a-z0-9_.-]+\/[a-z0-9_.-]+)#(\d+)\b/giu;
 const CLAIMED_PR_NUM_RE = /(?:\bpr\s*#?|\bpull\/|#)(\d+)\b/giu;
 const STRUCTURED_TOOL_ERROR_RE = /^(?:timedOut=true|exitCode=[1-9]\d*|error: tool failed)\b/u;
 
-const claimedPullRequestNumbers = (message: string): ReadonlyArray<number> => {
-  const nums = new Set<number>();
+const claimedPullRequestRefs = (message: string): ReadonlyArray<ClaimedPullRequestRef> => {
+  const refs = new Map<string, ClaimedPullRequestRef>();
+  const numsWithRepo = new Set<number>();
+  for (const match of message.matchAll(CLAIMED_PR_URL_RE)) {
+    const repo = (match[1] ?? match[3] ?? "").toLowerCase();
+    const parsed = Number.parseInt(match[2] ?? match[4] ?? "", 10);
+    if (repo !== "" && Number.isInteger(parsed) && parsed > 0) {
+      refs.set(`${repo}#${parsed}`, { repo, number: parsed });
+      numsWithRepo.add(parsed);
+    }
+  }
   for (const match of message.matchAll(CLAIMED_PR_NUM_RE)) {
     const parsed = Number.parseInt(match[1] ?? "", 10);
-    if (Number.isInteger(parsed) && parsed > 0) nums.add(parsed);
+    if (Number.isInteger(parsed) && parsed > 0 && !numsWithRepo.has(parsed)) {
+      refs.set(`#${parsed}`, { repo: null, number: parsed });
+    }
   }
-  return [...nums];
+  return [...refs.values()];
+};
+
+const prEntryMatchesRef = (
+  pr: { readonly repo: string | null; readonly number: number | null },
+  ref: ClaimedPullRequestRef,
+): boolean => {
+  if (pr.number !== ref.number) return false;
+  if (ref.repo !== null) return pr.repo === ref.repo;
+  return true;
+};
+
+const summaryMentionsPrRef = (summary: string, ref: ClaimedPullRequestRef): boolean => {
+  const numRe = new RegExp(`(?:#|\\bpr\\s*#?|\\/pull\\/)${ref.number}\\b`, "iu");
+  if (!numRe.test(summary)) return false;
+  return ref.repo === null || summary.toLowerCase().includes(ref.repo);
 };
 
 const claimedLiveStatusKinds = (message: string): ReadonlyArray<LiveStatusClaimKind> => {
@@ -269,19 +302,20 @@ const claimedLiveStatusKinds = (message: string): ReadonlyArray<LiveStatusClaimK
 const observationMatchesLiveDomain = (
   obs: TurnObservation,
   kind: LiveStatusClaimKind,
-  claimedPrs: ReadonlyArray<number>,
+  claimedPrs: ReadonlyArray<ClaimedPullRequestRef>,
 ): boolean => {
   if (kind === "ci") {
     if (obs.pullRequests !== undefined) {
       return claimedPrs.length === 0
         ? obs.pullRequests.length > 0
-        : obs.pullRequests.some((pr) => pr.number !== null && claimedPrs.includes(pr.number));
+        : claimedPrs.some((ref) => obs.pullRequests!.some((pr) => prEntryMatchesRef(pr, ref)));
     }
     if (PR_LIST_TOOLS.has(obs.toolName)) return false;
-    return (
+    const isCiTool =
       CI_NATIVE_TOOLS.has(obs.toolName) ||
-      (RUN_OR_READ_TOOLS.has(obs.toolName) && CI_EVIDENCE_TOPIC_RE.test(obs.summary))
-    );
+      (RUN_OR_READ_TOOLS.has(obs.toolName) && CI_EVIDENCE_TOPIC_RE.test(obs.summary));
+    if (!isCiTool) return false;
+    return claimedPrs.every((ref) => summaryMentionsPrRef(obs.summary, ref));
   }
   if (kind === "box") {
     return RUN_OR_READ_TOOLS.has(obs.toolName) && BOX_EVIDENCE_RE.test(obs.summary);
@@ -301,7 +335,7 @@ const observationMatchesLiveDomain = (
 const observationSupportsLiveClaim = (
   obs: TurnObservation,
   kind: LiveStatusClaimKind,
-  claimedPrs: ReadonlyArray<number>,
+  claimedPrs: ReadonlyArray<ClaimedPullRequestRef>,
 ): boolean => {
   if (!observationMatchesLiveDomain(obs, kind, claimedPrs)) return false;
   if (kind === "ci" && obs.pullRequests !== undefined) {
@@ -309,9 +343,10 @@ const observationSupportsLiveClaim = (
     if (claimedPrs.length === 0) {
       return obs.pullRequests.length > 0 && obs.pullRequests.every((pr) => pr.state === "passing");
     }
-    return claimedPrs.every((num) =>
-      obs.pullRequests!.some((pr) => pr.number === num && pr.state === "passing"),
-    );
+    return claimedPrs.every((ref) => {
+      const matching = obs.pullRequests!.filter((pr) => prEntryMatchesRef(pr, ref));
+      return matching.length > 0 && matching.every((pr) => pr.state === "passing");
+    });
   }
   if (observationContradictsLiveClaim(obs.summary)) return false;
   if (kind === "ci") return CI_EVIDENCE_PASS_RE.test(obs.summary);
@@ -646,21 +681,12 @@ export const evaluateSendToUserPreAction = (input: {
       : [];
   if (claimedKinds.length > 0) {
     const observations = input.observations ?? [];
-    const claimedPrs = claimedPullRequestNumbers(input.message);
+    const claimedPrs = claimedPullRequestRefs(input.message);
     const latestByTool = new Map<string, TurnObservation>();
     for (const obs of observations) latestByTool.set(obs.toolName, obs);
     if (
       [...latestByTool.values()].some((obs) => {
-        if (obs.pullRequests !== undefined) {
-          if (STRUCTURED_TOOL_ERROR_RE.test(obs.summary)) return true;
-          const relevant =
-            claimedPrs.length > 0
-              ? obs.pullRequests.filter(
-                  (pr) => pr.number !== null && claimedPrs.includes(pr.number),
-                )
-              : obs.pullRequests;
-          return relevant.some((pr) => pr.state === "failing");
-        }
+        if (obs.pullRequests !== undefined) return STRUCTURED_TOOL_ERROR_RE.test(obs.summary);
         return observationContradictsLiveClaim(obs.summary);
       })
     ) {
@@ -673,17 +699,17 @@ export const evaluateSendToUserPreAction = (input: {
     }
     for (const kind of claimedKinds) {
       if (kind === "ci" && claimedPrs.length > 0) {
-        const allPrsVerified = claimedPrs.every((prNum) => {
+        const allPrsVerified = claimedPrs.every((prRef) => {
           let latestForPr: TurnObservation | undefined;
           for (let i = observations.length - 1; i >= 0; i -= 1) {
             const obs = observations[i];
-            if (obs !== undefined && observationMatchesLiveDomain(obs, "ci", [prNum])) {
+            if (obs !== undefined && observationMatchesLiveDomain(obs, "ci", [prRef])) {
               latestForPr = obs;
               break;
             }
           }
           return (
-            latestForPr !== undefined && observationSupportsLiveClaim(latestForPr, "ci", [prNum])
+            latestForPr !== undefined && observationSupportsLiveClaim(latestForPr, "ci", [prRef])
           );
         });
         if (!allPrsVerified) {
