@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { busyReason, checkSteps, lastJson, macLimits, macPassed, macSteps } from "./mac-verify.ts";
+import {
+  busyReason,
+  checkSteps,
+  lastJson,
+  macLimits,
+  macPassed,
+  macPlatform,
+  macSteps,
+} from "./mac-verify.ts";
 import type { Probe, Step } from "./mac-worker.ts";
 
 const idle: Probe = {
@@ -108,5 +116,13 @@ describe("checkSteps", () => {
     const script = steps.find((step) => step.name === "Bot and Nuko tests")!.script;
     expect(script).toContain("> /tmp/nuko-bots.txt || exit 1");
     expect(script).not.toContain("< <(");
+  });
+});
+
+describe("macPlatform", () => {
+  it("runs the fleet's x86-64 unless the service environment asks for arm64", () => {
+    expect(macPlatform({})).toBe("linux/amd64");
+    expect(macPlatform({ NUKO_MAC_PLATFORM: "linux/arm64" })).toBe("linux/arm64");
+    expect(() => macPlatform({ NUKO_MAC_PLATFORM: "darwin" })).toThrow(/NUKO_MAC_PLATFORM/);
   });
 });

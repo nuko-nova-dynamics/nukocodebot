@@ -26,8 +26,17 @@ const sent = ["mac-worker.ts", ...hostScriptFiles];
 const runnerHome = ".nuko/catch-up-runner";
 /** Bump when the container image's setup in mac-worker.ts changes. */
 const imageRecipe = "r2";
-/** The fleet's platform: the instabox boxes and the Linux hosts are x86-64. */
-const platform = "linux/amd64";
+/**
+ * The container's platform. x86-64 by default, as the instabox boxes and the Linux hosts run;
+ * Docker Desktop runs it under Rosetta. NUKO_MAC_PLATFORM=linux/arm64 runs natively and several
+ * times faster, but does not catch a regression only x86-64 has.
+ */
+export function macPlatform(env: NodeJS.ProcessEnv) {
+  const value = env.NUKO_MAC_PLATFORM?.trim() || "linux/amd64";
+  if (value !== "linux/amd64" && value !== "linux/arm64")
+    throw new Error("NUKO_MAC_PLATFORM must be linux/amd64 or linux/arm64.");
+  return value;
+}
 /** Where the container holds this host's scripts, owned by root. */
 const containerScripts = "/opt/nuko-host/scripts/nuko";
 
@@ -345,6 +354,8 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
       );
     }
     const key = snapshotKey(cwd);
+    const platform = macPlatform(env);
+    const arch = platform.slice("linux/".length);
     // A new image installs the base's dependencies when its lockfile is the candidate's, so the
     // candidate's install hooks run only in its own container.
     const lockAt = (commit: string) => git("show", `${commit}:pnpm-lock.yaml`);
@@ -357,8 +368,8 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
       upstreamMain,
       node: key.node,
       vitePlus: key.vitePlus,
-      baseImage: `nuko-catch-up-base:${key.toolchain}-amd64-${imageRecipe}`,
-      image: `nuko-catch-up:${key.toolchain}-${key.lock}-amd64-${imageRecipe}`,
+      baseImage: `nuko-catch-up-base:${key.toolchain}-${arch}-${imageRecipe}`,
+      image: `nuko-catch-up:${key.toolchain}-${key.lock}-${arch}-${imageRecipe}`,
       imageFrom,
       platform,
       selected: [...selected],
