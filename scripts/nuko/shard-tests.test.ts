@@ -78,57 +78,93 @@ describe("shard-tests", () => {
       suite("/data/home/nuko/a.browser.test.tsx", ["failed"], ["Error: Timed out in waitFor!"]),
       suite("/data/home/nuko/b.test.ts", ["passed"]),
     ]);
-    expect(timedOutFiles(timedOut, "/data/home/nuko")).toEqual(["a.browser.test.tsx"]);
     const mixed = report([
       suite(
         "/data/home/nuko/a.test.ts",
         ["failed"],
-        ["TestTimeoutError: Test timed out in 15000ms."],
+        ["TestTimeoutError: Test timed out in 15000ms.\n    at file.ts:1:1"],
       ),
       suite("/data/home/nuko/c.test.ts", ["failed"], ["AssertionError: expected 1 to be 2"]),
-    ]);
-    // A polled browser matcher that gave up, as Vitest's JSON reports it (with its colors).
-    const focus = report([
+      // The words of a timeout further down an assertion's message are not a timeout.
       suite(
-        "/data/home/nuko/b.browser.test.tsx",
+        "/data/home/nuko/e.test.ts",
         ["failed"],
-        [
-          "\u001b[31m\u001b[1mError\u001b[22m\u001b[39m: \u001b[2mexpect(\u001b[22m\u001b[31melement\u001b[39m\u001b[2m).toHaveFocus()\u001b[22m\n\nExpected element with focus",
-        ],
+        ["AssertionError: expected 'Test timed out in 5ms' to be 'ok'\nTimed out in waitFor!"],
       ),
     ]);
-    expect(timedOutFiles(focus, "/data/home/nuko")).toEqual(["b.browser.test.tsx"]);
-    // A browser file reruns only when the console shows its failure ran out of time.
-    const browser = report([
-      suite(
-        "/data/home/nuko/apps/web/src/d.browser.test.tsx",
-        ["failed"],
-        ["Error: STACK_TRACE_ERROR"],
-      ),
-    ]);
-    const timeoutLog = [
-      " FAIL  @t3tools/web (browser) (chromium)  src/d.browser.test.tsx > opens",
-      "TimeoutError: locator.click: Timeout 540ms exceeded.",
-      "⎯⎯⎯⎯⎯⎯[1/1]⎯",
-    ].join("\n");
-    const assertionLog = [
-      " FAIL  @t3tools/web (browser) (chromium)  src/d.browser.test.tsx > opens",
-      "AssertionError: expected 'a' to be 'b'",
-      "⎯⎯⎯⎯⎯⎯[1/1]⎯",
-    ].join("\n");
-    expect(timedOutFiles(browser, "/data/home/nuko", timeoutLog)).toEqual([
-      "apps/web/src/d.browser.test.tsx",
-    ]);
-    expect(timedOutFiles(browser, "/data/home/nuko", assertionLog)).toBeUndefined();
-    expect(timedOutFiles(browser, "/data/home/nuko")).toBeUndefined();
-    // Only the timed-out file reruns; the assertion failure stands.
+    // Only the timed-out file reruns; the assertion failures stand.
     expect(timedOutFiles(mixed, "/data/home/nuko")).toEqual(["a.test.ts"]);
+
+    // A browser file is judged by the errors the console prints, as these shards printed them.
+    const file = "/data/home/nuko/apps/web/src/d.browser.test.tsx";
+    const fail = (name: string) =>
+      ` \u001b[41m FAIL \u001b[49m  @t3tools/web (browser) (chromium)  src/d.browser.test.tsx > ${name}`;
+    const end = (index: string) => `⎯⎯⎯⎯⎯⎯[${index}]⎯`;
+    const browser = (...statuses: string[]) =>
+      report([suite(file, statuses, ["Error: STACK_TRACE_ERROR"])]);
+    const rerun = ["apps/web/src/d.browser.test.tsx"];
+    const locatorTimeout = [
+      fail("opens"),
+      "TimeoutError: locator.click: Timeout 540ms exceeded.",
+      "Call log:",
+      " ❯ src/d.browser.test.tsx:88:16",
+      "     88|   await search.click();",
+      end("1/1"),
+    ].join("\n");
+    expect(timedOutFiles(browser("failed"), "/data/home/nuko", locatorTimeout)).toEqual(rerun);
+    const polledMatcher = [
+      fail("focuses"),
+      "Error: expect(element).toHaveFocus()",
+      "",
+      "Expected element with focus:",
+      "  <button>",
+      " ❯ src/d.browser.test.tsx:80:34",
+      "     80|     await expect.element(button).toHaveFocus();",
+      "",
+      "Caused by: Error: Matcher did not succeed in time.",
+      end("1/1"),
+    ].join("\n");
+    expect(timedOutFiles(browser("failed"), "/data/home/nuko", polledMatcher)).toEqual(rerun);
+    // Two tests that timed out the same way share one block.
+    const shared = [
+      fail("one"),
+      fail("two"),
+      "TestTimeoutError: Test timed out in 15000ms while waiting for click.",
+      end("1/1"),
+    ].join("\n");
+    expect(timedOutFiles(browser("failed", "failed"), "/data/home/nuko", shared)).toEqual(rerun);
+
+    // An assertion that failed at once stands, though the code frame under it shows a polled
+    // matcher and a wait that passed, and the page quotes a timeout.
+    const assertion = [
+      fail("layers"),
+      "AssertionError: expected 3 to be greater than 4",
+      "  <p>Timeout 500ms exceeded</p>",
+      " ❯ src/d.browser.test.tsx:37:59",
+      "     35|   await expect.element(find).toBeVisible();",
+      "     36|   await vi.waitFor(() => find.element());",
+      "     37|   expect(Number(layer && getComputedStyle(layer).zIndex)).toBeGreaterThan(z);",
+      end("1/1"),
+    ].join("\n");
+    expect(timedOutFiles(browser("failed"), "/data/home/nuko", assertion)).toBeUndefined();
+    // So does a matcher that did not poll, which prints as a polled one does, less its cause.
+    const immediate = polledMatcher.replace(
+      "Caused by: Error: Matcher did not succeed in time.",
+      "",
+    );
+    expect(timedOutFiles(browser("failed"), "/data/home/nuko", immediate)).toBeUndefined();
+    // And a file with one failure of each kind, or one whose failure the console does not show.
     expect(
       timedOutFiles(
-        report([suite("/data/home/nuko/c.test.ts", ["failed"], ["AssertionError"])]),
+        browser("failed", "failed"),
         "/data/home/nuko",
+        `${locatorTimeout}\n${assertion}`,
       ),
     ).toBeUndefined();
+    expect(
+      timedOutFiles(browser("failed", "failed"), "/data/home/nuko", locatorTimeout),
+    ).toBeUndefined();
+    expect(timedOutFiles(timedOut, "/data/home/nuko")).toBeUndefined();
 
     const passed = withRetry(
       timedOut,

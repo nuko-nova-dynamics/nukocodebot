@@ -30,6 +30,7 @@ import {
   planShards,
   prepareBox,
   readDurations,
+  repoPath,
   runShard,
   saveDurations,
   secondsSince,
@@ -153,12 +154,7 @@ export function failures(results: readonly ShardResult[], root: string) {
     const failed = (result.report?.testResults ?? []).filter(
       (suite) => suite.status !== "passed" && suite.status !== "skipped",
     );
-    for (const suite of failed)
-      files.add(
-        suite.name.startsWith(`${boxRepo}/`)
-          ? NodePath.posix.relative(boxRepo, suite.name)
-          : NodePath.relative(root, suite.name),
-      );
+    for (const suite of failed) files.add(repoPath(suite.name, root));
     // Vitest leaves errors outside any test out of its report; an excused file cannot hide one.
     // A log that could not be read may hide one too.
     if (
@@ -401,6 +397,13 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       log(`the candidate upgraded a copy of this host's database (${secondsSince(started)})`);
     })();
     liveProbe.catch(() => {});
+    // The probe installs in this checkout and works in the scratch folder, so the checks start
+    // on this host only once it has ended. They run it again themselves.
+    const onThisHost = async (why: string) => {
+      log(`running the checks on this host: ${why}`);
+      await liveProbe.catch(() => {});
+      return false;
+    };
 
     // One seed box takes the candidate and installs; forks copy its disks on its host in seconds,
     // so the other boxes skip that work and instabox sees far fewer calls.
@@ -430,20 +433,16 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       log(`seed box ready in ${seed.seconds.toFixed(0)} s (boot ${seed.boot.toFixed(0)} s)`);
       seedBox = seed.box;
     } catch (error) {
-      log(
-        `running the checks on this host: no seed box (${error instanceof Error ? error.message : String(error)})`,
+      return await onThisHost(
+        `no seed box (${error instanceof Error ? error.message : String(error)})`,
       );
-      return false;
     }
     const seedReady = Promise.resolve(seedBox);
     const needed = testPlan.length + botPlan.length + 3;
     const forkStarted = Date.now();
     const forkedBoxes = await forkBoxes(boxes, seedBox, needed, deleteAfter, log);
-    if (forkedBoxes.length === 0) {
-      // Quota or capacity ran out after the seed started: the checks run on this host.
-      log("running the checks on this host: no box could be forked from the seed");
-      return false;
-    }
+    // Quota or capacity ran out after the seed started: the checks run on this host.
+    if (forkedBoxes.length === 0) return await onThisHost("no box could be forked from the seed");
     log(
       `forked ${forkedBoxes.length} of ${needed} boxes in ${secondsSince(forkStarted)}; ${forkedBoxes.length + 1} box starts`,
     );
@@ -523,12 +522,18 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         `${name} failed twice on instabox: ${result?.log?.split("\n")[0] ?? "no box"}`,
       );
     };
+    /** As Promise.all, but it waits for every job, so no shard outlives the cleanup below. */
+    const every = async (jobs: ReadonlyArray<Promise<ShardResult>>) =>
+      (await Promise.allSettled(jobs)).map((job) => {
+        if (job.status === "rejected") throw job.reason;
+        return job.value;
+      });
     let allowance: string[] | undefined;
     let checksDone = false;
-    const testRun = Promise.all(
+    const testRun = every(
       testPlan.map((files, index) => shardJob(`${runId}-t${index + 1}`, files, index, testEnv)),
     );
-    const botRun = Promise.all(
+    const botRun = every(
       botPlan.map((files, index) => shardJob(`${runId}-b${index + 1}`, files, index, boxEnv)),
     );
     const baseline = (async () => {

@@ -218,12 +218,18 @@ function readDurations(env: NodeJS.ProcessEnv): Record<string, number> {
   }
 }
 
+/** A suite's path from the repo root, whether it ran on a box or on this host. */
+export const repoPath = (name: string, root: string) =>
+  name.startsWith(`${boxRepo}/`)
+    ? NodePath.posix.relative(boxRepo, name)
+    : NodePath.relative(root, name);
+
 function saveDurations(env: NodeJS.ProcessEnv, root: string, results: readonly ShardResult[]) {
   const durations = readDurations(env);
   for (const { report } of results)
     for (const suite of report?.testResults ?? [])
       if (suite.startTime !== undefined && suite.endTime !== undefined)
-        durations[NodePath.relative(root, suite.name)] = suite.endTime - suite.startTime;
+        durations[repoPath(suite.name, root)] = suite.endTime - suite.startTime;
   const file = NodePath.join(stateDir(env), "durations.json");
   NodeFS.writeFileSync(`${file}.tmp`, JSON.stringify(durations), { mode: 0o600 });
   NodeFS.renameSync(`${file}.tmp`, file);
@@ -770,45 +776,47 @@ async function runLocalShard(
   };
 }
 
-// `expect.element` polls until its timeout; Vitest's JSON keeps only the matcher's name, and the
-// "Matcher did not succeed in time" cause goes to the console.
-const timeoutFailure =
-  /Timed out in waitFor|TestTimeoutError|Test timed out in|Hook timed out in|Matcher did not succeed in time|^Error: expect\(element\)\./;
 const ansi = /\u001b\[[0-9;]*m/g;
-const isTimeout = (message: string) => timeoutFailure.test(message.replace(ansi, "").trimStart());
+/** An error's own first line when a test, a hook, `vi.waitFor` or a Playwright action ran out of time. */
+const outOfTime =
+  /^(?:TestTimeoutError: |(?:[A-Za-z]*Error: )?(?:Test|Hook) timed out in \d+ms|(?:[A-Za-z]*Error: )?Timed out in waitFor!|TimeoutError: .*\bTimeout \d+ms exceeded)/;
+/** A polled matcher (`expect.element`, `expect.poll`) that gave up, which only the console says. */
+const pollGaveUp = /^Caused by: (?:[A-Za-z]*Error: )?Matcher did not succeed in time/;
 
 /** Vitest's report of an error outside any test, which its JSON report leaves out. */
 const unhandledError = /Unhandled (?:Errors?|Rejection)|unhandled errors? during the test run/;
 export const hasUnhandledError = (log: string | undefined) => unhandledError.test(log ?? "");
 
-/** A browser test's failure as Vitest prints it, when it ran out of time or waiting. */
-const browserTiming =
-  /TimeoutError|Timeout \d+ms exceeded|Timed out in|Test timed out|Matcher did not succeed in time|vi\.waitFor\(|expect\.element\(/;
-
 /**
- * The console's failure blocks for a test file: each starts at its " FAIL " line and ends at
- * Vitest's separator. Vitest's JSON keeps less (a Playwright timeout reaches it as
- * STACK_TRACE_ERROR), so browser failures are judged here.
+ * The errors the console prints for a test file: for each " FAIL " line, the error's own first
+ * line and its "Caused by:" lines. The code frame, DOM and trace under it quote the test's source
+ * and page, so they are left out. Vitest's JSON drops a Playwright timeout and a matcher's cause.
  */
-function failureBlocks(log: string, file: string) {
+function printedErrors(log: string, file: string) {
   const lines = log.replace(ansi, "").split("\n");
-  const blocks: string[] = [];
+  // Vitest prints the path from the test's package; the report has it from the repo.
+  const failedFile = (line: string | undefined) =>
+    /^\s*FAIL\s.*?\s(\S+\.test\.[cm]?[jt]sx?)\s+>/.exec(line ?? "")?.[1];
+  const errors: string[][] = [];
   for (let index = 0; index < lines.length; index++) {
-    // Vitest prints the path from the test's package; the report has it from the repo.
-    const printed = /^\s*FAIL\s.*?\s(\S+\.test\.[cm]?[jt]sx?)\s+>/.exec(lines[index]!)?.[1];
+    const printed = failedFile(lines[index]);
     if (!printed || !file.endsWith(`/${printed}`)) continue;
-    const block = [lines[index]!];
-    for (let next = index + 1; next < lines.length && !lines[next]!.includes("⎯⎯⎯"); next++)
-      block.push(lines[next]!);
-    blocks.push(block.join("\n"));
+    // Tests that failed with the same error share one block: their " FAIL " lines, then the error.
+    let next = index + 1;
+    while (failedFile(lines[next])) next++;
+    const error = [lines[next] ?? ""];
+    for (next++; next < lines.length && !lines[next]!.includes("⎯⎯⎯"); next++)
+      if (lines[next]!.startsWith("Caused by: ")) error.push(lines[next]!);
+    errors.push(error);
   }
-  return blocks;
+  return errors;
 }
 
 /**
- * Failed files that run once more: files whose every failure is a timeout, and browser test
- * files whose every failure the console shows running out of time (a Playwright locator
- * timeout, `vi.waitFor`, a polled matcher). Other failed files stand as they are.
+ * Failed files that run once more: files whose every failure ran out of time (a test or hook
+ * timeout, a Playwright action timeout, a polled matcher or `vi.waitFor` that gave up). Any other
+ * failure in a file makes it stand as it is, as does a `vi.waitFor` that rethrew its callback's
+ * error, which reads like that error thrown at once.
  */
 export function timedOutFiles(report: Report, boxRoot: string, log = "") {
   const files = report.testResults
@@ -816,20 +824,25 @@ export function timedOutFiles(report: Report, boxRoot: string, log = "") {
     .filter((suite) => {
       const failedTests = suite.assertionResults.filter((test) => test.status === "failed");
       if (/\.browser\.test\.[cm]?[jt]sx?$/.test(suite.name)) {
-        const blocks = failureBlocks(log, suite.name);
-        if (
+        const errors = printedErrors(log, suite.name);
+        return (
           !suite.message &&
-          blocks.length >= failedTests.length &&
-          blocks.length > 0 &&
-          blocks.every((block) => browserTiming.test(block))
-        )
-          return true;
+          errors.length > 0 &&
+          errors.length >= failedTests.length &&
+          errors.every(
+            ([first, ...causes]) =>
+              outOfTime.test(first!) || causes.some((line) => pollGaveUp.test(line)),
+          )
+        );
       }
       const messages = [
         ...(suite.message ? [suite.message] : []),
         ...failedTests.flatMap((test) => test.failureMessages),
       ];
-      return messages.length > 0 && messages.every(isTimeout);
+      return (
+        messages.length > 0 &&
+        messages.every((message) => outOfTime.test(message.replace(ansi, "").trimStart()))
+      );
     })
     .map((suite) => NodePath.posix.relative(boxRoot, suite.name));
   return files.length > 0 ? files : undefined;
