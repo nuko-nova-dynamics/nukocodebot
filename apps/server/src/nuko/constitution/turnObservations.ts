@@ -71,13 +71,17 @@ const unwrapPayload = (output: unknown): Readonly<Record<string, unknown>> | und
   return asRecord(outer.structuredContent) ?? outer;
 };
 
+const PR_URL_REPO_NUM_RE =
+  /https?:\/\/[^/\s]+\/(?:([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)\/-\/merge_requests\/(\d+)|([a-z0-9_.-]+\/[a-z0-9_.-]+)\/(?:pull|pull-requests)\/(\d+)|([a-z0-9_.-]+\/[a-z0-9_.-]+\/_git\/[a-z0-9_.-]+)\/pullrequest\/(\d+))\b/iu;
+
 const repoFrom = (repoVal: unknown, urlVal: unknown): string | null => {
   if (typeof repoVal === "string" && repoVal.trim() !== "") {
     return repoVal.trim().toLowerCase();
   }
   if (typeof urlVal === "string") {
-    const match = /https?:\/\/[^/\s]+\/([a-z0-9_.-]+\/[a-z0-9_.-]+)\/pull\/\d+\b/iu.exec(urlVal);
-    if (match?.[1] !== undefined) return match[1].toLowerCase();
+    const match = PR_URL_REPO_NUM_RE.exec(urlVal);
+    const repo = match?.[1] ?? match?.[3] ?? match?.[5];
+    if (repo !== undefined) return repo.toLowerCase();
   }
   return null;
 };
@@ -87,9 +91,10 @@ const prNumberFrom = (numberVal: unknown, urlVal: unknown): number | null => {
     return numberVal;
   }
   if (typeof urlVal === "string") {
-    const match = /\/pull\/(\d+)\b/u.exec(urlVal);
-    if (match?.[1] !== undefined) {
-      const parsed = Number.parseInt(match[1], 10);
+    const match = PR_URL_REPO_NUM_RE.exec(urlVal);
+    const numStr = match?.[2] ?? match?.[4] ?? match?.[6];
+    if (numStr !== undefined) {
+      const parsed = Number.parseInt(numStr, 10);
       if (Number.isInteger(parsed) && parsed > 0) return parsed;
     }
   }

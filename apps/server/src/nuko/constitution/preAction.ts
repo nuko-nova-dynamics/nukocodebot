@@ -205,9 +205,10 @@ const HUMAN_TIME_RE =
   /\b(?:\d+\s*(?:-|to|–)\s*\d+|\d+|a\s+few|several|couple\s+of)\s+(?:engineering\s+|dev(?:eloper)?\s+|person\s+|work\s+)?(?:weeks?|months?|sprints?|quarters?)\b/iu;
 const HUMAN_TIME_EXEMPT_RE =
   /\b(?:ago|last\s+\d|past\s+\d|every\s+\d|expires?\s+in|ttl|retention|retained\s+for|lookback|billing\s+cycle|human\s+team|traditional\s+team|uncalibrated|measured\s+agent\s+runs?)\b/iu;
-type LiveStatusClaimKind = "ci" | "box" | "worker" | "deploy";
+type LiveStatusClaimKind = "ci" | "tests" | "box" | "worker" | "deploy";
 const CI_STATUS_CLAIM_RE =
-  /\b(?:ci\s+is\s+(?:all\s+)?green|all\s+(?:\d+\s+)?(?:checks?|tests?)\s+(?:are\s+)?(?:passing|passed|green))\b/iu;
+  /\b(?:ci\s+is\s+(?:all\s+)?green|all\s+(?:\d+\s+)?checks?\s+(?:are\s+)?(?:passing|passed|green))\b/iu;
+const TEST_STATUS_CLAIM_RE = /\ball\s+(?:\d+\s+)?tests?\s+(?:are\s+)?(?:passing|passed|green)\b/iu;
 const BOX_STATUS_CLAIM_RE =
   /\b(?:all\s+\d+\s+(?:instabox\s+(?:boxes?|shards?|workers?)|boxes?|shards?)\s+(?:are\s+)?running|\d+\s+of\s+\d+\s+(?:instabox\s+(?:boxes?|shards?|workers?)|boxes?|shards?)\s+(?:are\s+)?running|split\s+across\s+\d+\s+(?:instabox\s+)?boxes?)\b/iu;
 const WORKER_STATUS_CLAIM_RE =
@@ -237,7 +238,8 @@ const DEPLOY_NATIVE_TOOLS: ReadonlySet<string> = new Set([
   "t3_bot_nuko_status",
   "t3_environment_read",
 ]);
-const CI_EVIDENCE_TOPIC_RE = /\b(?:ci\b|checks?|tests?|vitest|build|workflow|pipeline|pr\b)\b/iu;
+const CI_EVIDENCE_TOPIC_RE = /\b(?:ci\b|checks?|workflow|pipeline|gh\s+pr)\b/iu;
+const TEST_EVIDENCE_TOPIC_RE = /\b(?:ci\b|checks?|tests?|vitest|build|workflow|pipeline)\b/iu;
 const CI_EVIDENCE_PASS_RE =
   /\b(?:pass(?:ed|ing)?|green|success|succeeded|0\s+(?:[a-z]+\s+)?failed|ok\b)\b/iu;
 const BOX_EVIDENCE_RE = /\b(?:instabox|box(?:es)?|shards?|sandboxes?)\b/iu;
@@ -251,16 +253,18 @@ interface ClaimedPullRequestRef {
 }
 
 const CLAIMED_PR_URL_RE =
-  /https?:\/\/[^/\s]+\/([a-z0-9_.-]+\/[a-z0-9_.-]+)\/pull\/(\d+)\b|\b([a-z0-9_.-]+\/[a-z0-9_.-]+)#(\d+)\b/giu;
-const CLAIMED_PR_NUM_RE = /(?:\bpr\s*#?|\bpull\/|#)(\d+)\b/giu;
+  /https?:\/\/[^/\s]+\/(?:([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)\/-\/merge_requests\/(\d+)|([a-z0-9_.-]+\/[a-z0-9_.-]+)\/(?:pull|pull-requests)\/(\d+)|([a-z0-9_.-]+\/[a-z0-9_.-]+\/_git\/[a-z0-9_.-]+)\/pullrequest\/(\d+))\b|\b([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)[#!](\d+)\b/giu;
+const CLAIMED_PR_NUM_RE = /(?:\b(?:pr|mr)\s*[#!]?|\b(?:pull|merge_requests)\/|#)(\d+)\b/giu;
 const STRUCTURED_TOOL_ERROR_RE = /^(?:timedOut=true|exitCode=[1-9]\d*|error: tool failed)\b/u;
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 const claimedPullRequestRefs = (message: string): ReadonlyArray<ClaimedPullRequestRef> => {
   const refs = new Map<string, ClaimedPullRequestRef>();
   const numsWithRepo = new Set<number>();
   for (const match of message.matchAll(CLAIMED_PR_URL_RE)) {
-    const repo = (match[1] ?? match[3] ?? "").toLowerCase();
-    const parsed = Number.parseInt(match[2] ?? match[4] ?? "", 10);
+    const repo = (match[1] ?? match[3] ?? match[5] ?? match[7] ?? "").toLowerCase();
+    const parsed = Number.parseInt(match[2] ?? match[4] ?? match[6] ?? match[8] ?? "", 10);
     if (repo !== "" && Number.isInteger(parsed) && parsed > 0) {
       refs.set(`${repo}#${parsed}`, { repo, number: parsed });
       numsWithRepo.add(parsed);
@@ -285,14 +289,30 @@ const prEntryMatchesRef = (
 };
 
 const summaryMentionsPrRef = (summary: string, ref: ClaimedPullRequestRef): boolean => {
-  const numRe = new RegExp(`(?:#|\\bpr\\s*#?|\\/pull\\/)${ref.number}\\b`, "iu");
+  const summaryRefs = claimedPullRequestRefs(summary);
+  const repoQualifiedSummaryRefs = summaryRefs.filter((entry) => entry.repo !== null);
+  if (repoQualifiedSummaryRefs.length > 0) {
+    return repoQualifiedSummaryRefs.some(
+      (entry) => entry.number === ref.number && (ref.repo === null || entry.repo === ref.repo),
+    );
+  }
+  const numRe = new RegExp(
+    `(?:#|!|\\b(?:pr|mr)\\s*[#!]?|\\/(?:pull|merge_requests|pull-requests|pullrequest)\\/)${ref.number}\\b`,
+    "iu",
+  );
   if (!numRe.test(summary)) return false;
-  return ref.repo === null || summary.toLowerCase().includes(ref.repo);
+  if (ref.repo === null) return true;
+  const repoBoundaryRe = new RegExp(
+    `(?:^|[^a-z0-9_.-])${escapeRegExp(ref.repo)}(?:$|[^a-z0-9_.-])`,
+    "iu",
+  );
+  return repoBoundaryRe.test(summary);
 };
 
 const claimedLiveStatusKinds = (message: string): ReadonlyArray<LiveStatusClaimKind> => {
   const kinds: Array<LiveStatusClaimKind> = [];
   if (CI_STATUS_CLAIM_RE.test(message)) kinds.push("ci");
+  if (TEST_STATUS_CLAIM_RE.test(message)) kinds.push("tests");
   if (BOX_STATUS_CLAIM_RE.test(message)) kinds.push("box");
   if (WORKER_STATUS_CLAIM_RE.test(message)) kinds.push("worker");
   if (DEPLOY_STATUS_CLAIM_RE.test(message)) kinds.push("deploy");
@@ -304,16 +324,17 @@ const observationMatchesLiveDomain = (
   kind: LiveStatusClaimKind,
   claimedPrs: ReadonlyArray<ClaimedPullRequestRef>,
 ): boolean => {
-  if (kind === "ci") {
+  if (kind === "ci" || kind === "tests") {
     if (obs.pullRequests !== undefined) {
       return claimedPrs.length === 0
         ? obs.pullRequests.length > 0
         : claimedPrs.some((ref) => obs.pullRequests!.some((pr) => prEntryMatchesRef(pr, ref)));
     }
     if (PR_LIST_TOOLS.has(obs.toolName)) return false;
+    const topicRe = kind === "ci" ? CI_EVIDENCE_TOPIC_RE : TEST_EVIDENCE_TOPIC_RE;
     const isCiTool =
       CI_NATIVE_TOOLS.has(obs.toolName) ||
-      (RUN_OR_READ_TOOLS.has(obs.toolName) && CI_EVIDENCE_TOPIC_RE.test(obs.summary));
+      (RUN_OR_READ_TOOLS.has(obs.toolName) && topicRe.test(obs.summary));
     if (!isCiTool) return false;
     return claimedPrs.every((ref) => summaryMentionsPrRef(obs.summary, ref));
   }
@@ -338,7 +359,7 @@ const observationSupportsLiveClaim = (
   claimedPrs: ReadonlyArray<ClaimedPullRequestRef>,
 ): boolean => {
   if (!observationMatchesLiveDomain(obs, kind, claimedPrs)) return false;
-  if (kind === "ci" && obs.pullRequests !== undefined) {
+  if ((kind === "ci" || kind === "tests") && obs.pullRequests !== undefined) {
     if (STRUCTURED_TOOL_ERROR_RE.test(obs.summary)) return false;
     if (claimedPrs.length === 0) {
       return obs.pullRequests.length > 0 && obs.pullRequests.every((pr) => pr.state === "passing");
@@ -349,9 +370,27 @@ const observationSupportsLiveClaim = (
     });
   }
   if (observationContradictsLiveClaim(obs.summary)) return false;
-  if (kind === "ci") return CI_EVIDENCE_PASS_RE.test(obs.summary);
+  if (kind === "ci" || kind === "tests") return CI_EVIDENCE_PASS_RE.test(obs.summary);
   if (kind === "box") return BOX_ACTIVE_RE.test(obs.summary);
   return true;
+};
+
+const hasUnresolvedStructuredPrFailure = (
+  observations: ReadonlyArray<TurnObservation>,
+): boolean => {
+  const latestStateByPr = new Map<string, "passing" | "pending" | "failing" | "unknown">();
+  for (const obs of observations) {
+    if (obs.pullRequests === undefined) continue;
+    for (const pr of obs.pullRequests) {
+      if (pr.number === null) continue;
+      const key = `${pr.repo ?? "*"}#${pr.number}`;
+      latestStateByPr.set(key, pr.state);
+      if (pr.repo !== null && latestStateByPr.has(`*#${pr.number}`)) {
+        latestStateByPr.delete(`*#${pr.number}`);
+      }
+    }
+  }
+  return [...latestStateByPr.values()].some((state) => state === "failing");
 };
 const JULIO_ATTRIBUTION_RE =
   /\b(?:your\s+(?:standing\s+)?(?:rule|policy|requirement)|per\s+your\s+(?:standing\s+)?(?:rule|policy))\b/iu;
@@ -698,18 +737,30 @@ export const evaluateSendToUserPreAction = (input: {
       };
     }
     for (const kind of claimedKinds) {
-      if (kind === "ci" && claimedPrs.length > 0) {
+      if (
+        kind === "ci" &&
+        claimedPrs.length === 0 &&
+        hasUnresolvedStructuredPrFailure(observations)
+      ) {
+        return {
+          ok: false,
+          code: "unverified_live_status",
+          message:
+            "Blocked: your live status claim contradicts an observed failing PR check in this turn. Report the observed state honestly.",
+        };
+      }
+      if ((kind === "ci" || kind === "tests") && claimedPrs.length > 0) {
         const allPrsVerified = claimedPrs.every((prRef) => {
           let latestForPr: TurnObservation | undefined;
           for (let i = observations.length - 1; i >= 0; i -= 1) {
             const obs = observations[i];
-            if (obs !== undefined && observationMatchesLiveDomain(obs, "ci", [prRef])) {
+            if (obs !== undefined && observationMatchesLiveDomain(obs, kind, [prRef])) {
               latestForPr = obs;
               break;
             }
           }
           return (
-            latestForPr !== undefined && observationSupportsLiveClaim(latestForPr, "ci", [prRef])
+            latestForPr !== undefined && observationSupportsLiveClaim(latestForPr, kind, [prRef])
           );
         });
         if (!allPrsVerified) {

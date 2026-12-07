@@ -185,8 +185,33 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       },
       1_000,
     );
-    // Same PR number in another repo or an unrelated local test run cannot clear a pending/failing PR.
+    // Same PR number in another repo, prefix-similar repo (acme/app-web vs acme/app), or unrelated Vitest cannot clear CI.
     recordTurnObservation(ciBot, ciRun, "t3_bot_run", "vitest: 18 tests passed, 0 failed", 1_200);
+    recordTurnObservation(
+      ciBot,
+      ciRun,
+      "t3_bot_run",
+      "CI checks passed for acme/app-web#473 and https://gitlab.com/acme/other/-/merge_requests/473",
+      1_250,
+    );
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for acme/app#473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateSendToUserPreAction({
+        message: "CI is green for https://gitlab.com/acme/app/-/merge_requests/473.",
+        observations: getTurnObservations(ciBot, ciRun),
+      }).ok,
+    ).toBe(false);
     expect(
       evaluateSendToUserPreAction({
         message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
