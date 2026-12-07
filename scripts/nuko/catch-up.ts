@@ -22,12 +22,9 @@ import {
   assertIdle,
   assertRemote,
   atomicJson,
-  build,
   catchUpCycle,
   checked,
   commandError,
-  databasePath,
-  existingBuild,
   git,
   gitFetch,
   job,
@@ -39,12 +36,12 @@ import {
   type Result,
   Skip,
   toolchain,
-  upgradeProbe,
-  withServer,
+  verifyUpgrade,
   worktree,
 } from "./maintenance.ts";
 import { startCatchUpAgent } from "./install-routine.ts";
 import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
+import { verifyOnBoxes } from "./remote-verify.ts";
 import { verifyBaseline } from "./test-baseline.ts";
 
 const [phase] = process.argv[2]?.startsWith("--") ? [] : process.argv.splice(2, 1);
@@ -125,6 +122,8 @@ await job(
       upstreamMain: string;
       scratch: string;
       migrationParents?: readonly string[];
+      /** Install dependencies before checking here; boxes install their own. */
+      install?: boolean;
       /** The Nuko main a host runs before this build, when it is not `base`; null for none. */
       rollback?: string | null;
     }) {
@@ -140,10 +139,6 @@ await job(
       if (markers.length > 0) {
         throw new Error(`The merge contains conflict markers: ${markers.slice(0, 5).join("; ")}`);
       }
-      vp(["run", "i18n:check"]);
-      vp(["test", "run", rebrandTest]);
-
-      step("Compare known test failures with upstream main");
       const tracked = splitFiles(git(cwd, "ls-files", "-z"));
       const botsAndNuko = tracked.filter(
         (file) =>
@@ -164,6 +159,33 @@ await job(
             testFile.test(file) && sources.has(file.replace(/(?:\.browser)?\.test\.[^.]+$/, "")),
         ),
       ]);
+      // Every heavy check runs on instabox boxes; this host runs them only without instabox, and
+      // for a sandbox, whose remotes boxes cannot reach.
+      const remote =
+        sandbox === undefined &&
+        (await verifyOnBoxes({
+          repo,
+          cwd,
+          base,
+          rollback,
+          upstreamMain,
+          selected,
+          botsAndNuko,
+          home: root,
+          hostScratch: scratch,
+          env,
+          step,
+          note,
+        }));
+      if (remote) return;
+      if (options.install) {
+        step("Install dependencies");
+        vp(["i", "--frozen-lockfile"]);
+      }
+      vp(["run", "i18n:check"]);
+      vp(["test", "run", rebrandTest]);
+
+      step("Compare known test failures with upstream main");
       const allowance = verifyBaseline(repo, scratch, cwd, upstreamMain, selected, note);
       step("Run changed-file checks");
       checked(
@@ -183,56 +205,7 @@ await job(
       const tests = botsAndNuko.filter((file) => !allowance.includes(file));
       if (tests.length > 0) vp(["test", "run", ...tests]);
       step("Build and test the database upgrade");
-      build(cwd);
-      const old = worktree(repo, scratch, base);
-      const home = NodeFS.mkdtempSync(NodePath.join(scratch, "old-home-"));
-      let before: string | undefined;
-      let seeded: string | undefined;
-      try {
-        build(old);
-        await withServer(old, home, async () => {});
-        // A failed update rolls a host back to the build it ran: Nuko main before this build, or
-        // the older build installed here. Each must reopen the database this build migrates,
-        // or no host could install it. The updater makes the same check, too late.
-        if (rollback !== null && rollback !== base) {
-          before = worktree(repo, scratch, rollback);
-          build(before);
-        }
-        const main = rollback === null ? undefined : (before ?? old);
-        if (before) {
-          // The rollback build gets a database it created itself: one from the older baseline
-          // can hold migrations that this build would skip on a host.
-          seeded = NodeFS.mkdtempSync(NodePath.join(scratch, "main-home-"));
-          await withServer(before, seeded, async () => {});
-          await upgradeProbe(cwd, scratch, databasePath(home));
-        }
-        await upgradeProbe(cwd, scratch, databasePath(seeded ?? home), main);
-        if (NodeFS.existsSync(databasePath(root))) {
-          const here = existingBuild(root, "current");
-          // An installed build whose commit cannot be read is checked too.
-          const head = (build: string) => {
-            const found = run(build, "git", ["rev-parse", "HEAD"]);
-            return found.status === 0 ? found.stdout.trim() : undefined;
-          };
-          const same = here !== undefined && main !== undefined && head(here) === head(main);
-          const installed = [
-            ...(main ? [main] : []),
-            ...(here && !(same && head(here) !== undefined) ? [here] : []),
-          ];
-          await upgradeProbe(cwd, scratch, databasePath(root), installed);
-        }
-        if (main) {
-          // The same rollback with real servers, on the empty home: this build migrates it, then
-          // the Nuko main from before has to start on it.
-          await withServer(cwd, seeded ?? home, async () => {});
-          await withServer(main, seeded ?? home, async () => {});
-        }
-      } finally {
-        if (before) removeWorktree(repo, before);
-        removeWorktree(repo, old);
-        if (seeded) NodeFS.rmSync(seeded, { force: true, recursive: true });
-        NodeFS.rmSync(home, { force: true, recursive: true });
-      }
+      await verifyUpgrade({ repo, cwd, scratch, base, rollback, root });
     }
 
     /** Verifies current Nuko main and publishes only its upstream acceptance record. */
@@ -268,10 +241,15 @@ await job(
       const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "accept-"));
       const cwd = worktree(repo, scratch, commit);
       try {
-        step("Install dependencies");
-        toolchain(cwd).vp(["i", "--frozen-lockfile"]);
-        // Without an acceptance record `base` is upstream's commit, which no host runs.
-        await verifyChecks({ cwd, base, upstreamMain, scratch, rollback: record?.commit ?? null });
+        await verifyChecks({
+          cwd,
+          base,
+          upstreamMain,
+          scratch,
+          install: true,
+          // Without an acceptance record `base` is upstream's commit, which no host runs.
+          rollback: record?.commit ?? null,
+        });
         if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
           throw new Error("The worktree changed during verification.");
         if (dryRun) {

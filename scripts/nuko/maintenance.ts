@@ -62,6 +62,8 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
     "acceptance.ts",
     "install-routine.ts",
     "test-baseline.ts",
+    "shard-tests.ts",
+    "remote-verify.ts",
     "upstream-test-failures.json",
     "windows-task.ps1",
     "windows-launch.ps1",
@@ -1250,6 +1252,98 @@ export async function upgradeProbe(
     }
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The builds that must reopen this host's database after an update: `main`, the Nuko main from
+ * before the candidate, and the build installed here when it is another commit.
+ */
+function rollbackBuilds(root: string, main: string | undefined) {
+  const here = existingBuild(root, "current");
+  // An installed build whose commit cannot be read is checked too.
+  const head = (build: string) => {
+    const found = run(build, "git", ["rev-parse", "HEAD"]);
+    return found.status === 0 ? found.stdout.trim() : undefined;
+  };
+  const same = here !== undefined && main !== undefined && head(here) === head(main);
+  return [...(main ? [main] : []), ...(here && !(same && head(here) !== undefined) ? [here] : [])];
+}
+
+/**
+ * Builds the candidate in `cwd` and the builds a host runs before it, then checks that the
+ * candidate upgrades their databases and that a failed update could roll back. `rollback` is the
+ * Nuko main a host runs before the candidate, null for none. With `root`, that Nuko home's
+ * database and installed build are checked too; a box has none.
+ */
+export async function verifyUpgrade(options: {
+  repo: string;
+  cwd: string;
+  scratch: string;
+  base: string;
+  rollback: string | null;
+  root?: string | undefined;
+}) {
+  const { repo, cwd, scratch, base, rollback, root } = options;
+  build(cwd);
+  const old = worktree(repo, scratch, base);
+  const home = NodeFS.mkdtempSync(NodePath.join(scratch, "old-home-"));
+  let before: string | undefined;
+  let seeded: string | undefined;
+  try {
+    build(old);
+    await withServer(old, home, async () => {});
+    // A failed update rolls a host back to the build it ran: Nuko main before this build, or
+    // the older build installed here. Each must reopen the database this build migrates,
+    // or no host could install it. The updater makes the same check, too late.
+    if (rollback !== null && rollback !== base) {
+      before = worktree(repo, scratch, rollback);
+      build(before);
+    }
+    const main = rollback === null ? undefined : (before ?? old);
+    if (before) {
+      // The rollback build gets a database it created itself: one from the older baseline
+      // can hold migrations that this build would skip on a host.
+      seeded = NodeFS.mkdtempSync(NodePath.join(scratch, "main-home-"));
+      await withServer(before, seeded, async () => {});
+      await upgradeProbe(cwd, scratch, databasePath(home));
+    }
+    await upgradeProbe(cwd, scratch, databasePath(seeded ?? home), main);
+    if (root !== undefined && NodeFS.existsSync(databasePath(root)))
+      await upgradeProbe(cwd, scratch, databasePath(root), rollbackBuilds(root, main));
+    if (main) {
+      // The same rollback with real servers, on the empty home: this build migrates it, then
+      // the Nuko main from before has to start on it.
+      await withServer(cwd, seeded ?? home, async () => {});
+      await withServer(main, seeded ?? home, async () => {});
+    }
+  } finally {
+    if (before) removeWorktree(repo, before);
+    removeWorktree(repo, old);
+    if (seeded) NodeFS.rmSync(seeded, { force: true, recursive: true });
+    NodeFS.rmSync(home, { force: true, recursive: true });
+  }
+}
+
+/**
+ * The part of `verifyUpgrade` that reads this host's database, for when boxes do the rest. A
+ * build opens a database with its dependencies installed, so nothing is built here.
+ */
+export async function verifyLiveUpgrade(options: {
+  repo: string;
+  cwd: string;
+  scratch: string;
+  rollback: string | null;
+  root: string;
+}) {
+  const { repo, cwd, scratch, rollback, root } = options;
+  toolchain(cwd).vp(["i", "--frozen-lockfile"]);
+  const main = rollback === null ? undefined : worktree(repo, scratch, rollback);
+  try {
+    if (main) toolchain(main).vp(["i", "--frozen-lockfile"]);
+    await upgradeProbe(cwd, scratch, databasePath(root), rollbackBuilds(root, main));
+  } finally {
+    if (main) removeWorktree(repo, main);
   }
 }
 
