@@ -64,6 +64,8 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
     "test-baseline.ts",
     "shard-tests.ts",
     "remote-verify.ts",
+    "mac-verify.ts",
+    "mac-worker.ts",
     "upstream-test-failures.json",
     "windows-task.ps1",
     "windows-launch.ps1",

@@ -514,7 +514,7 @@ async function boxCommits(box: Box, root: string) {
 }
 
 /** A bundle of HEAD without the commits a box has, or undefined when the box has HEAD. */
-function makeBundle(root: string, scratch: string, known: readonly string[]) {
+export function makeBundle(root: string, scratch: string, known: readonly string[]) {
   if (known.includes(git(root, "rev-parse", "HEAD"))) return undefined;
   const excluded = known;
   const bundle = NodePath.join(scratch, `${hash(...excluded).slice(0, 12)}.bundle`);
