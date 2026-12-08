@@ -4,7 +4,7 @@ import {
   type RsiTelemetrySummary,
 } from "@t3tools/contracts";
 
-import { clipMemoryText, factWords, nearDuplicate } from "../memory/hygiene.ts";
+import { clipMemoryText, factWords, isStatusLine, nearDuplicate } from "../memory/hygiene.ts";
 import {
   detectClaimRelationship,
   hasReorderedRelationalTerms,
@@ -75,6 +75,7 @@ const STATUS_PREFIX = /^(?:status|wip|currently|in progress)\s*:/iu;
 const looksLikeTransientStatus = (text: string): boolean => {
   const body = text.replace(DATE_SUFFIX, "").replace(UNTIL_SUFFIX, "").trim();
   return (
+    isStatusLine(body) ||
     STATUS_CLAUSE.test(body) ||
     SPANISH_PROGRESS.test(body) ||
     TRANSIENT_JOB_PROGRESS.test(body) ||

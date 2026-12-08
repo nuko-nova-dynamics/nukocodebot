@@ -19,6 +19,7 @@ import { withCatchUpRoutine } from "./nuko/catchUpRoutine.ts"; // nuko:
 import { startNukoIdleCompaction } from "./nuko/idleCompactionRecovery.ts"; // nuko:
 import * as NukoPush from "./nuko/push/service.ts"; // nuko:
 import { memoryOutboxLayer } from "./nuko/memory/register.ts"; // nuko:
+import { threadStateSyncLayer } from "./nuko/memory/threadStateSync.ts"; // nuko:
 import { nukoConstitutionLayer } from "./nuko/constitution/store.ts"; // nuko:
 import { nukoWorldFactsLayer } from "./nuko/constitution/preAction.ts"; // nuko:
 import { nukoLaunchEffectProbesLayer } from "./nuko/constitution/verifyEffect.ts"; // nuko:
@@ -1057,8 +1058,16 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(PreviewBrowser.layer),
     // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
     Layer.provide(
-      // nuko: follow linked launches from the home Bot.
-      Layer.mergeAll(LinkedWorkers.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
+      // nuko: follow linked launches from the home Bot and sync owned thread state changes into Bot memory.
+      Layer.mergeAll(
+        LinkedWorkers.layer,
+        threadStateSyncLayer().pipe(
+          Layer.provide(LinkedWorkers.layer),
+          Layer.provide(ProjectionStoreV2.layer),
+        ),
+        PeerThreadRelay.layer,
+        PeerClientPairing.layer,
+      ).pipe(
         Layer.provideMerge(PeerMcpClient.layer),
         Layer.provideMerge(PeerLinks.layer),
       ),

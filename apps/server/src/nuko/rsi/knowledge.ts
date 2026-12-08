@@ -14,6 +14,11 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { factWords, nearDuplicate } from "../memory/hygiene.ts";
 import { holdsSecret } from "../memory/secrets.ts";
+import {
+  isCompletedStateClaim,
+  isPendingStateClaim,
+  supersedesPendingState,
+} from "../memory/stateTransition.ts";
 import { encodeRsiJson, knowledgeFromRow, type KnowledgeRow } from "./store.ts";
 
 const STOPWORDS = new Set([
@@ -434,6 +439,20 @@ export function detectClaimRelationship(
 
   if (nearDuplicate(existingTrimmed, candidateTrimmed)) return "duplicate";
 
+  // 0. Pending/uncompleted state vs completed/live state on the same subject, milestone, and
+  // environment. When one claim is pending and the other is completed but does NOT supersede it
+  // (e.g. "was approved" vs "is not yet set up", or production vs staging), treat them as
+  // coexisting facts rather than falling through to raw negation-polarity contradiction.
+  const isPendingVsCompleted =
+    (isPendingStateClaim(existingTrimmed) && isCompletedStateClaim(candidateTrimmed)) ||
+    (isPendingStateClaim(candidateTrimmed) && isCompletedStateClaim(existingTrimmed));
+  if (
+    supersedesPendingState(existingTrimmed, candidateTrimmed) ||
+    supersedesPendingState(candidateTrimmed, existingTrimmed)
+  ) {
+    return "contradiction";
+  }
+
   const rawA = tokenizeRaw(existingTrimmed);
   const rawB = tokenizeRaw(candidateTrimmed);
   const rawSetA = new Set(rawA);
@@ -448,7 +467,7 @@ export function detectClaimRelationship(
   const antonymConflict = hasAntonymConflict(rawSetA, rawSetB);
 
   // 1. Opposing polarity / negation or direct antonyms on shared subject tokens.
-  if (negA !== negB || antonymConflict) {
+  if (!isPendingVsCompleted && (negA !== negB || antonymConflict)) {
     const subjectA = new Set(
       rawA
         .filter((t) => !STOPWORDS.has(t) && !POLARITY_STRIP_TOKENS.has(t) && t !== "on")
@@ -552,7 +571,12 @@ export function detectClaimRelationship(
   // 3. Key-value disagreement on shared subject tokens.
   const kvA = extractKeyValue(existingTrimmed);
   const kvB = extractKeyValue(candidateTrimmed);
-  if (kvA !== null && kvB !== null && !hasConflictingScopeQualifier(kvA.key, kvB.key)) {
+  if (
+    !isPendingVsCompleted &&
+    kvA !== null &&
+    kvB !== null &&
+    !hasConflictingScopeQualifier(kvA.key, kvB.key)
+  ) {
     const keyJaccard = setJaccard(kvA.key, kvB.key);
     if (keyJaccard >= 0.75) {
       const valShared = setIntersectionSize(kvA.value, kvB.value);

@@ -16,6 +16,8 @@ export interface StoredItem {
   readonly seq: number;
   readonly item: unknown;
   readonly attempted: boolean;
+  /** Acknowledged durable writes (via `stage`) stay protected from eviction across restarts. */
+  readonly durable?: boolean | undefined;
 }
 
 /**
@@ -59,9 +61,14 @@ export const makeOutboxStore = Effect.fn("NukoMemory.outboxStore")(function* () 
       seq INTEGER NOT NULL,
       item_json TEXT NOT NULL,
       attempted INTEGER NOT NULL DEFAULT 0,
+      durable INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (engine, destination, key, id)
     )
   `;
+  // Add `durable` to existing databases created before durable outbox staging existed.
+  yield* sql`ALTER TABLE nuko_memory_outbox ADD COLUMN durable INTEGER NOT NULL DEFAULT 0`.pipe(
+    Effect.ignore,
+  );
   const quietly = <A, E>(what: string, effect: Effect.Effect<A, E>, fallback: A) =>
     effect.pipe(
       Effect.catchCause((cause) =>
@@ -98,26 +105,29 @@ export const makeOutboxStore = Effect.fn("NukoMemory.outboxStore")(function* () 
             seq: number;
             itemJson: string;
             attempted: number;
+            durable: number;
           }>`
-            SELECT key, id, seq, item_json AS "itemJson", attempted FROM nuko_memory_outbox
+            SELECT key, id, seq, item_json AS "itemJson", attempted, durable FROM nuko_memory_outbox
             WHERE engine = ${engine} AND destination = ${destination} ORDER BY seq
           `;
-          return rows.map(({ itemJson, attempted, ...row }) => ({
+          return rows.map(({ itemJson, attempted, durable, ...row }) => ({
             ...row,
             item: parse(itemJson),
             attempted: attempted !== 0,
+            ...(durable !== 0 ? { durable: true } : {}),
           }));
         }),
         undefined,
       ),
     add: (engine, destination, items) => {
-      const rows = items.map(({ key, id, seq, item }): Record<string, unknown> => ({
+      const rows = items.map(({ key, id, seq, item, durable }): Record<string, unknown> => ({
         engine,
         destination,
         key,
         id,
         seq,
         item_json: JSON.stringify(item),
+        durable: durable === true ? 1 : 0,
       }));
       return Arr.isReadonlyArrayNonEmpty(rows)
         ? quietly(
@@ -203,6 +213,8 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     seq: number;
     /** The store holds it. */
     saved: boolean;
+    /** Acknowledged durable writes (via `stage`) are protected from eviction. */
+    readonly durable?: boolean | undefined;
   }
   interface Outbox {
     entries: Entry[];
@@ -227,28 +239,35 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
   // Before the store's items are read, a cancel cannot find them; they must not be sent later.
   const cancelledEarly = new Set<string>();
 
-  /** Takes the oldest items past each key's limit and the engine's total out of memory. */
+  /** Takes the oldest non-durable items past each key's limit and the engine's total out of memory. */
   const evict = (key?: K) => {
     const dropped = new Map<K, Entry[]>();
     const drop = (box: K, entries: Entry[]) =>
       dropped.set(box, [...(dropped.get(box) ?? []), ...entries]);
     for (const [boxKey, box] of outboxes) {
       if (key !== undefined && boxKey !== key) continue;
-      const overflow = box.entries.length - options.limit;
-      if (overflow > 0) drop(boxKey, box.entries.splice(0, overflow));
+      while (box.entries.length > options.limit) {
+        const idx = box.entries.findIndex((entry) => entry.durable !== true);
+        if (idx === -1) break;
+        const [removed] = box.entries.splice(idx, 1);
+        if (removed !== undefined) drop(boxKey, [removed]);
+      }
     }
     let total = 0;
     for (const box of outboxes.values()) total += box.entries.length;
     while (total > totalLimit) {
-      let oldest: [K, Outbox] | undefined;
-      for (const entry of outboxes) {
-        const head = entry[1].entries[0];
-        if (head !== undefined && (oldest === undefined || head.seq < oldest[1].entries[0]!.seq)) {
-          oldest = entry;
+      let oldest: { readonly key: K; readonly box: Outbox; readonly idx: number; readonly seq: number } | undefined;
+      for (const [boxKey, box] of outboxes) {
+        const idx = box.entries.findIndex((entry) => entry.durable !== true);
+        if (idx === -1) continue;
+        const head = box.entries[idx]!;
+        if (oldest === undefined || head.seq < oldest.seq) {
+          oldest = { key: boxKey, box, idx, seq: head.seq };
         }
       }
       if (oldest === undefined) break;
-      drop(oldest[0], oldest[1].entries.splice(0, 1));
+      const [removed] = oldest.box.entries.splice(oldest.idx, 1);
+      if (removed !== undefined) drop(oldest.key, [removed]);
       total -= 1;
     }
     return dropped;
@@ -277,7 +296,13 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
       const added = yield* store.add(
         engine,
         destination,
-        unsaved.map(({ item, seq }) => ({ key, id: item.id, seq, item })),
+        unsaved.map(({ item, seq, durable }) => ({
+          key,
+          id: item.id,
+          seq,
+          item,
+          ...(durable === true ? { durable: true } : {}),
+        })),
       );
       if (!added) continue;
       // Cancelled, evicted or sent while the insert ran: its row must not outlive it.
@@ -406,7 +431,12 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
       }
       earlier.set(key, [
         ...(earlier.get(key) ?? []),
-        { item: row.item, seq: row.seq, saved: true },
+        {
+          item: row.item,
+          seq: row.seq,
+          saved: true,
+          ...(row.durable === true ? { durable: true } : {}),
+        },
       ]);
       nextSeq = Math.max(nextSeq, row.seq + 1);
     }
@@ -482,6 +512,51 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     yield* sync(evict(key));
     if (!outbox.holding) yield* drain(key, outbox);
   });
+  /**
+   * Durably persists `items` into the backing store (when attached) and starts draining in the
+   * background without blocking on remote delivery. Returns true only when every item is either
+   * already accepted or safely staged (persisted in SQLite when a store is attached).
+   */
+  const stage = Effect.fn("NukoMemory.outboxStage")(function* (key: K, items: ReadonlyArray<T>) {
+    if (store === undefined && shared !== undefined) yield* attach(shared);
+    if (store === undefined && shared !== undefined) return false;
+    const outbox = outboxFor(key);
+    const toAdd = items.filter(
+      (item) =>
+        !accepted.has(item.id) &&
+        !inFlight.has(item.id) &&
+        !outbox.entries.some((entry) => entry.item.id === item.id),
+    );
+    if (toAdd.length > 0) {
+      // Apply backpressure rather than evicting previously acknowledged durable entries.
+      const durableInKey = outbox.entries.filter((entry) => entry.durable === true).length;
+      if (durableInKey + toAdd.length > options.limit) return false;
+      let durableTotal = 0;
+      for (const box of outboxes.values()) {
+        durableTotal += box.entries.filter((entry) => entry.durable === true).length;
+      }
+      if (durableTotal + toAdd.length > totalLimit) return false;
+      for (const item of toAdd) {
+        outbox.entries.push({ item, seq: nextSeq++, saved: false, durable: true });
+      }
+    }
+    yield* sync(evict(key));
+    const durable = items.every((item) => {
+      if (accepted.has(item.id) || inFlight.has(item.id)) return true;
+      const entry = outbox.entries.find((candidate) => candidate.item.id === item.id);
+      if (entry === undefined) return false;
+      return store === undefined ? true : entry.saved;
+    });
+    if (!durable && store !== undefined && toAdd.length > 0) {
+      const addedIds = new Set(toAdd.map((item) => item.id));
+      outbox.entries = outbox.entries.filter(
+        (entry) => !(addedIds.has(entry.item.id) && !entry.saved),
+      );
+      return false;
+    }
+    if (!outbox.holding) yield* Effect.forkDetach(drain(key, outbox));
+    return durable;
+  });
   /** What is still waiting to reach the engine under `key`, including what is being sent. */
   const pending = (key: K): ReadonlyArray<T> => {
     const queued = (outboxes.get(key)?.entries ?? []).map(({ item }) => item);
@@ -491,5 +566,5 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     );
     return [...queued, ...sending];
   };
-  return Object.assign(enqueue, { cancel, pending, attach });
+  return Object.assign(enqueue, { stage, cancel, pending, attach });
 }

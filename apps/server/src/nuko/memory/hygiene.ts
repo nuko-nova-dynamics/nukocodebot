@@ -70,6 +70,15 @@ export function formatWithUntil(text: string, until?: string | undefined): strin
 const STATUS =
   /\b(?:is|are|was|were) (?:still |now |currently )?(?:(?:running|in progress|in flight|underway|ongoing|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|(?:pending|queued)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|waiting(?=\s*(?:$|[.,;:!)]|(?:on|for|since|until)\b)))/iu;
 
+// Negative-readiness phrases explicitly marked temporary with "yet" ("is not yet set up",
+// "isn't live yet", "has not yet been purchased"); durable negations without "yet" stay kept.
+const NOT_YET_MILESTONE =
+  "(?:set\\s+up|configured|deployed|built|live|up|running|ready|purchased|bought|paid|approved|confirmed|enabled|active|operational|installed|migrated|completed|finished|merged|shipped)";
+const NOT_YET_STATUS = new RegExp(
+  String.raw`(?:\b(?:is|are|was|were)\s+(?:still\s+|currently\s+)?(?:not\s+yet\s+${NOT_YET_MILESTONE}|not\s+${NOT_YET_MILESTONE}\s+yet)|\b(?:isn't|aren't|wasn't|weren't)\s+(?:yet\s+${NOT_YET_MILESTONE}|${NOT_YET_MILESTONE}\s+yet)|\b(?:has|have|had)\s+not\s+(?:yet\s+been\s+${NOT_YET_MILESTONE}|been\s+${NOT_YET_MILESTONE}\s+yet)|\b(?:hasn't|haven't|hadn't)\s+(?:yet\s+been\s+${NOT_YET_MILESTONE}|been\s+${NOT_YET_MILESTONE}\s+yet))\b`,
+  "iu",
+);
+
 // Keep Spanish recognition to atomic progress reports, not embedded quotes or conditionals.
 const SPANISH_PROGRESS =
   /^(?:la (?:migración|transferencia) (?:sigue|está)|estado de la (?:migración|transferencia):) en curso\.?$/iu;
@@ -310,9 +319,45 @@ export interface StalenessFact {
   readonly expiresAtMs?: number | null | undefined;
 }
 
-const isStatusLine = (text: string): boolean => {
-  const body = text.replace(DATE_SUFFIX, "").replace(UNTIL_SUFFIX, "");
-  return STATUS.test(body) || SPANISH_PROGRESS.test(body.trim());
+const CONDITIONAL_OR_INSTRUCTION_PREFIX =
+  /^(?:if|when|whenever|unless|until|while|in\s+case|assuming|provided(?:\s+that)?|always|never|remember\s+to|make\s+sure|be\s+sure\s+to|check\s+(?:whether|if)|verify\s+(?:whether|if))\b/iu;
+
+const CONDITIONAL_BEFORE_MATCH =
+  /\b(?:if|when|whenever|unless|until|while|whether|in\s+case)\b[^.!?;]*$/iu;
+
+const hasAssertedStatus = (text: string, pattern: RegExp): boolean => {
+  const match = pattern.exec(text);
+  if (match === null) return false;
+  const before = text.slice(0, match.index);
+  return !CONDITIONAL_BEFORE_MATCH.test(before);
+};
+
+export const isStatusLine = (text: string): boolean => {
+  const body = stripRecallMetaSuffix(text)
+    .replace(DATE_SUFFIX, "")
+    .replace(UNTIL_SUFFIX, "")
+    .replace(/’/gu, "'")
+    .trim()
+    .replace(/^(?:\[(?:Scope|Source):[^\]]*\]\s*)+/iu, "")
+    .trim();
+  if (body === "") return false;
+  const sentences = body
+    .split(/(?:(?<=[.!?])(?:\s+|$)|[\n;]+|\s+\|\s+)/u)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence.length > 0);
+  if (sentences.length === 0) return false;
+  let statusSentences = 0;
+  for (const sentence of sentences) {
+    if (sentence.endsWith("?")) return false;
+    if (CONDITIONAL_OR_INSTRUCTION_PREFIX.test(sentence)) return false;
+    const isStatus =
+      hasAssertedStatus(sentence, STATUS) ||
+      hasAssertedStatus(sentence, NOT_YET_STATUS) ||
+      SPANISH_PROGRESS.test(sentence);
+    if (!isStatus) return false;
+    statusSentences += 1;
+  }
+  return statusSentences > 0;
 };
 
 const effectiveUntil = (fact: StalenessFact): number | undefined =>
