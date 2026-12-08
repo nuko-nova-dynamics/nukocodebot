@@ -592,6 +592,7 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
   /** When this dream's routine run started; the next dream reads from here. */
   readonly startedAt: string;
   readonly dreamPolicy?: RsiDreamPolicy;
+  readonly minOwnerMessages?: number;
 }) {
   const now = yield* DateTime.now;
   const nowIso = DateTime.formatIso(now);
@@ -611,14 +612,6 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     (yield* getActiveDreamPolicy(input.sql, input.botThreadId).pipe(
       Effect.orElseSucceed(() => ({ version: 0, policy: DEFAULT_RSI_DREAM_POLICY })),
     )).policy;
-  const rsiContext = yield* readDreamRsiContext(
-    input.sql,
-    input.botThreadId,
-    dreamPolicy,
-    since,
-    undefined,
-    allowedProjectIds,
-  ).pipe(Effect.orElseSucceed(() => null));
 
   const promptBudgetChars = dreamPromptCharBudget(dreamPolicy.maxTokenBudgetPerDream);
   const materialBudgetChars = Math.max(600, promptBudgetChars - DREAM_HEADER_RESERVE_CHARS);
@@ -632,12 +625,37 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
   );
 
   const botName = bot?.title ?? "your Bot";
+  // Check the owner-message activity gate BEFORE loading RSI context, reading Bot files, or
+  // running self-play (which may boot an off-host Instabox VM), so skipped dreams do minimal work.
   const { ownerMessageCount, ownerMessages, exchanges } = yield* readDreamExchanges(
     input.sql,
     input.botThreadId,
     { since, until: input.startedAt },
     exchangeBudgetChars,
   );
+  if (input.minOwnerMessages !== undefined && ownerMessageCount < input.minOwnerMessages) {
+    return {
+      at: nowIso,
+      botName,
+      since,
+      ownerMessageCount,
+      ownerMessages,
+      exchanges,
+      preferences: "",
+      notes: [],
+      settledWork: [],
+      workerThreadsReviewed: 0,
+    } satisfies DreamSnapshot;
+  }
+
+  const rsiContext = yield* readDreamRsiContext(
+    input.sql,
+    input.botThreadId,
+    dreamPolicy,
+    since,
+    undefined,
+    allowedProjectIds,
+  ).pipe(Effect.orElseSucceed(() => null));
 
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const path = yield* Effect.serviceOption(Path.Path);
@@ -866,7 +884,7 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   );
   const minOwnerMessages = Math.max(1, dreamPolicy.minOwnerMessages ?? DREAM_MIN_JULIO_MESSAGES);
 
-  const snapshot = yield* dreamSnapshot({ ...input, dreamPolicy });
+  const snapshot = yield* dreamSnapshot({ ...input, dreamPolicy, minOwnerMessages });
   if (snapshot.ownerMessageCount < minOwnerMessages) {
     return yield* persistSkip(
       `Fewer than ${minOwnerMessages} messages from Julio since the last dream.`,

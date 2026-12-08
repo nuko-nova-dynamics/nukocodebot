@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { NukoGh, NukoGhError } from "./github.ts";
+import { NukoMergeLagRetryDelaysMs } from "./recheck.ts";
 import { nukoBotMergeCheckAction, nukoBotMergeRecheckAction } from "./tools.ts";
 
 const BASE = "b".repeat(40);
@@ -315,9 +316,52 @@ it.effect("handles queued merges, GitHub outages, and lagging merge confirmation
 
     const lagging = yield* nukoBotMergeRecheckAction({ ...recheck, merged: true }).pipe(
       withGh(merged({}, { merged: false })).provide,
+      Effect.provideService(NukoMergeLagRetryDelaysMs, [0, 0]),
     );
     assert.isTrue(lagging.merged);
     assert.include(lagging.next, "GitHub does not show it yet");
+
+    // When GitHub lags on the first read and catches up on retry, one tool call resolves it.
+    let pullReads = 0;
+    const delayed = withGh((args) => {
+      const endpoint = args[1] ?? "";
+      if (endpoint.includes("/pulls/")) {
+        pullReads += 1;
+        if (pullReads === 1) return merged({}, { merged: false })(args);
+      }
+      return merged({ [MERGE]: [BASE, HEAD] })(args);
+    });
+    const recovered = yield* nukoBotMergeRecheckAction({ ...recheck, merged: true }).pipe(
+      delayed.provide,
+      Effect.provideService(NukoMergeLagRetryDelaysMs, [0, 0]),
+    );
+    assert.isTrue(recovered.merged);
+    assert.isFalse(recovered.baseMoved);
+    assert.strictEqual(pullReads, 2);
+    assert.include(recovered.next, "Report it merged");
+
+    // If attempt 1 already confirmed a wrong target branch without a merge SHA, a failed retry
+    // must never discard that evidence.
+    let mismatchReads = 0;
+    const mismatchThenFail = withGh((args) => {
+      mismatchReads += 1;
+      if (mismatchReads === 1) {
+        return JSON.stringify({
+          merged: true,
+          merge_commit_sha: null,
+          commits: 1,
+          base: { ref: "release" },
+          head: { sha: HEAD },
+        });
+      }
+      throw new Error(`HTTP 503 on ${args.join(" ")}`);
+    });
+    const mismatch = yield* nukoBotMergeRecheckAction({ ...recheck, merged: true }).pipe(
+      mismatchThenFail.provide,
+      Effect.provideService(NukoMergeLagRetryDelaysMs, [0, 0]),
+    );
+    assert.strictEqual(mismatchReads, 1);
+    assert.include(mismatch.next, "not main, the branch the check allowed");
   }),
 );
 

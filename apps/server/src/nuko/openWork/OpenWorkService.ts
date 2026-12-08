@@ -161,7 +161,17 @@ export class OpenWork extends Context.Service<
       readonly botThreadId: ThreadId;
       readonly environmentId: string;
       readonly threadId: ThreadId;
+      readonly runId?: RunId | null | undefined;
+      readonly lastActivityAtMs?: number | undefined;
+      readonly expectedRound?: number | undefined;
+      readonly maxActivityAt?: string | undefined;
     }) => Effect.Effect<void>;
+    /** Captures a running item's current round and `last_activity_at` before delivering a stall wake. */
+    readonly snapshotStallGuard?: (input: {
+      readonly botThreadId: ThreadId;
+      readonly environmentId: string;
+      readonly threadId: ThreadId;
+    }) => Effect.Effect<{ readonly round: number; readonly lastActivityAt: string } | undefined>;
     /** True when OpenWork already sent its own 45-minute stall wake for this quiet stretch. */
     readonly hasStallAlerted: (input: {
       readonly botThreadId: ThreadId;
@@ -1309,22 +1319,51 @@ const make = Effect.gen(function* () {
     markReported,
     close,
     dismissListed,
+    snapshotStallGuard: Effect.fn("OpenWork.snapshotStallGuard")(
+      function* (input) {
+        const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
+        if (row === undefined || row.state !== "running") return undefined;
+        return { round: row.round, lastActivityAt: row.last_activity_at };
+      },
+      Effect.orElseSucceed(() => undefined),
+    ),
     noteStallAlerted: Effect.fn("OpenWork.noteStallAlerted")(
       function* (input) {
         const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
         if (row === undefined || row.state !== "running" || row.stalled_woken !== 0) return;
-        yield* store.markActiveStallAlerted(row.id, row.round);
+        if (input.expectedRound !== undefined && row.round !== input.expectedRound) return;
+        if (input.runId != null && row.run_id !== null && row.run_id !== input.runId) return;
+        const maxActivityAt =
+          input.maxActivityAt ??
+          (input.lastActivityAtMs === undefined ? undefined : iso(input.lastActivityAtMs));
+        if (maxActivityAt !== undefined && row.last_activity_at > maxActivityAt) {
+          return;
+        }
+        yield* store.markActiveStallAlerted(row.id, input.expectedRound ?? row.round, {
+          expectedRunId: input.runId ?? null,
+          maxActivityAt,
+        });
       },
       Effect.ignoreCause({ log: true }),
     ),
     hasStallAlerted: Effect.fn("OpenWork.hasStallAlerted")(
       function* (input) {
         const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
-        if (row === undefined || row.state !== "running" || row.stalled_woken !== 1) return false;
+        if (
+          row === undefined ||
+          row.state !== "running" ||
+          (row.stalled_woken !== 1 && row.stalled_woken !== 2)
+        ) {
+          return false;
+        }
         const rowActivityMs = ms(row.last_activity_at);
         if (input.lastActivityAtMs > rowActivityMs) return false;
         const now = yield* Clock.currentTimeMillis;
-        return now - rowActivityMs >= OPEN_WORK_THRESHOLDS.stalledMs;
+        const thresholdMs =
+          row.stalled_woken === 2
+            ? OPEN_WORK_THRESHOLDS.activeRunStalledMs
+            : OPEN_WORK_THRESHOLDS.stalledMs;
+        return now - rowActivityMs >= thresholdMs;
       },
       Effect.orElseSucceed(() => false),
     ),

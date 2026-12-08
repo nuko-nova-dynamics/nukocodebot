@@ -80,7 +80,12 @@ import {
   nukoBriefReadsMail,
 } from "../morningBrief.ts";
 import * as ServerConfig from "../../config.ts";
-import { failureSignature, routineParts, stripWebhookData } from "./checklist.ts";
+import {
+  attentionSignature,
+  failureSignature,
+  routineParts,
+  stripWebhookData,
+} from "./checklist.ts";
 import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
@@ -168,6 +173,8 @@ const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
 // Clients keep runs this recent quiet; a run's thread finishes long before.
 const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const ROUTINE_AUTO_PAUSE_FAILURES = 5;
+/** Suppress consecutive identical non-urgent attention wakes within this cooldown window. */
+const ROUTINE_ATTENTION_DEDUP_WINDOW_MS = 6 * 60 * 60_000;
 
 const BACKGROUND_REPORT_SOURCES = new Set<OrchestrationV2Notification["source"]["kind"]>([
   "command",
@@ -1171,6 +1178,13 @@ const make = Effect.gen(function* () {
               outcome: result,
               heartbeat,
             });
+    const dedupAttentionSig =
+      result.kind === "attention" &&
+      !brief &&
+      owner?.kind !== "dream" &&
+      !routineNeedsJulioNow(result.text)
+        ? attentionSignature(result.text)
+        : null;
     const settlement = yield* saveLock.withPermit(
       Effect.gen(function* () {
         const outcomeRow = yield* settleOccurrence(sql, occurrence, {
@@ -1191,6 +1205,10 @@ const make = Effect.gen(function* () {
           dream: owner?.kind === "dream",
           failureSig,
           autoPauseAt: !isBuiltIn && owner !== null ? ROUTINE_AUTO_PAUSE_FAILURES : null,
+          suppressRepeatFailureWake: !isBuiltIn && owner !== null,
+          attentionSig: dedupAttentionSig,
+          attentionDedupWindowMs:
+            dedupAttentionSig === null ? 0 : ROUTINE_ATTENTION_DEDUP_WINDOW_MS,
         });
         if (!outcomeRow.settled) {
           return { settled: false as const, completedPauseId: null as string | null };
@@ -1502,7 +1520,14 @@ const make = Effect.gen(function* () {
                   botThreadId: owner.botThreadId,
                   botModel: bot.modelSelection,
                   taskId: task.id,
-                })
+                  isManual: true,
+                }).pipe(
+                  Effect.map((res) =>
+                    "skipReason" in res
+                      ? null
+                      : { builtIn: res.builtIn, modelSelection: res.modelSelection },
+                  ),
+                )
               : null;
           // One-time dream recovery reuses the persisted launch decision and enforces tool-free isolation fail-closed.
           let dreamRecovery:

@@ -38,6 +38,9 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_epoch", "INTEGER NOT NULL DEFAULT 0"],
   ["auto_pause_occurrence_id", "TEXT"],
   ["last_auto_paused_occurrence_id", "TEXT"],
+  ["last_heartbeat_hash", "TEXT"],
+  ["last_attention_sig", "TEXT"],
+  ["last_attention_at", "TEXT"],
 ];
 const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["result_run_ordinal", "INTEGER"],
@@ -46,6 +49,7 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["checklist_parts_json", "TEXT"],
   ["failure_sig", "TEXT"],
   ["failure_epoch", "INTEGER"],
+  ["heartbeat_hash", "TEXT"],
 ];
 
 export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(function* (
@@ -127,6 +131,9 @@ interface RoutineRow {
   readonly last_failure_sig: string | null;
   readonly failure_epoch: number;
   readonly auto_pause_occurrence_id: string | null;
+  readonly last_heartbeat_hash?: string | null;
+  readonly last_attention_sig?: string | null;
+  readonly last_attention_at?: string | null;
 }
 
 export interface RoutineOwnerRow {
@@ -159,6 +166,12 @@ export interface RoutineOwnerRow {
   readonly failureEpoch: number;
   /** Occurrence awaiting task disable before its auto-pause wake is queued. */
   readonly autoPauseOccurrenceId: string | null;
+  /** Snapshot fingerprint of the last non-failed settled heartbeat; skips unchanged ticks. */
+  readonly lastHeartbeatHash: string | null;
+  /** Normalized signature of the last delivered attention wake, for duplicate-wake suppression. */
+  readonly lastAttentionSig: string | null;
+  /** ISO timestamp of the last delivered attention wake. */
+  readonly lastAttentionAt: string | null;
 }
 
 const PendingJson = Schema.fromJsonString(RoutinePendingChange);
@@ -197,6 +210,9 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   lastFailureSig: row.last_failure_sig ?? null,
   failureEpoch: row.failure_epoch ?? 0,
   autoPauseOccurrenceId: row.auto_pause_occurrence_id ?? null,
+  lastHeartbeatHash: row.last_heartbeat_hash ?? null,
+  lastAttentionSig: row.last_attention_sig ?? null,
+  lastAttentionAt: row.last_attention_at ?? null,
 });
 
 export const listRoutineOwners = (sql: SqlClient.SqlClient) =>
@@ -286,6 +302,9 @@ export const resetRoutineFailures = Effect.fn("RoutineStore.resetFailures")(func
       UPDATE nuko_routines
       SET consecutive_failures = 0,
           last_failure_sig = NULL,
+          last_heartbeat_hash = NULL,
+          last_attention_sig = NULL,
+          last_attention_at = NULL,
           failure_epoch = COALESCE(failure_epoch, 0) + 1
       WHERE task_id = ${taskId}
     `.pipe(Effect.asVoid);
@@ -295,6 +314,9 @@ export const resetRoutineFailures = Effect.fn("RoutineStore.resetFailures")(func
     UPDATE nuko_routines
     SET consecutive_failures = 0,
         last_failure_sig = NULL,
+        last_heartbeat_hash = NULL,
+        last_attention_sig = NULL,
+        last_attention_at = NULL,
         failure_epoch = COALESCE(failure_epoch, 0) + 1,
         auto_pause_occurrence_id = NULL,
         last_auto_paused_occurrence_id = NULL
@@ -414,6 +436,7 @@ interface OccurrenceRow {
   readonly wake_summary: string | null;
   readonly wake_id: string | null;
   readonly checklist_parts_json: string | null;
+  readonly heartbeat_hash?: string | null;
 }
 
 export interface Occurrence {
@@ -433,6 +456,8 @@ export interface Occurrence {
   readonly wakeId: string;
   /** Checklist parts captured from the saved routine template at launch; null for legacy rows. */
   readonly checklistParts: ReadonlyArray<string> | null;
+  /** Snapshot fingerprint captured at launch for heartbeat runs; committed on clean settlement. */
+  readonly heartbeatHash: string | null;
 }
 
 const occurrenceFromRow = (row: OccurrenceRow): Occurrence => ({
@@ -453,6 +478,7 @@ const occurrenceFromRow = (row: OccurrenceRow): Occurrence => ({
     row.checklist_parts_json === null
       ? null
       : Option.getOrNull(decodeChecklistParts(row.checklist_parts_json)),
+  heartbeatHash: row.heartbeat_hash ?? null,
 });
 
 export const insertOccurrence = (
@@ -466,6 +492,7 @@ export const insertOccurrence = (
     readonly startedAt: string;
     readonly skipReason?: string;
     readonly checklistParts?: ReadonlyArray<string>;
+    readonly heartbeatHash?: string | null;
   },
 ) => {
   const partsJson =
@@ -473,11 +500,12 @@ export const insertOccurrence = (
   return sql`
     INSERT INTO nuko_routine_runs
       (occurrence_id, task_id, thread_id, message_id, state, started_at, skip_reason,
-       checklist_parts_json, failure_epoch)
+       checklist_parts_json, failure_epoch, heartbeat_hash)
     VALUES (${occurrence.occurrenceId}, ${occurrence.taskId}, ${occurrence.threadId},
       ${occurrence.messageId}, ${occurrence.state},
       ${occurrence.startedAt}, ${occurrence.skipReason ?? null}, ${partsJson},
-      COALESCE((SELECT failure_epoch FROM nuko_routines WHERE task_id = ${occurrence.taskId}), 0))
+      COALESCE((SELECT failure_epoch FROM nuko_routines WHERE task_id = ${occurrence.taskId}), 0),
+      ${occurrence.heartbeatHash ?? null})
     ON CONFLICT (occurrence_id) DO NOTHING
   `.pipe(Effect.andThen(pruneOccurrences(sql, occurrence.taskId)));
 };
@@ -612,10 +640,45 @@ export const settleOccurrence = (
     readonly failureSig?: string | null;
     /** Auto-pause threshold for custom routines; null/undefined for built-in routines. */
     readonly autoPauseAt?: number | null;
+    /** Suppresses duplicate Bot wakes for repeated identical failures (2..autoPauseAt-1). */
+    readonly suppressRepeatFailureWake?: boolean;
+    /** Normalized signature for non-urgent attention findings, to suppress repeated identical wakes. */
+    readonly attentionSig?: string | null;
+    /** Cooldown window (ms) during which an identical attention signature does not re-wake the Bot. */
+    readonly attentionDedupWindowMs?: number;
   },
 ) =>
   sql.withTransaction(
     Effect.gen(function* () {
+      const ownersBefore = yield* sql<{
+        failure_epoch: number | null;
+        auto_pause_occurrence_id: string | null;
+        last_auto_paused_occurrence_id: string | null;
+        last_attention_sig: string | null;
+        last_attention_at: string | null;
+      }>`
+        SELECT failure_epoch, auto_pause_occurrence_id, last_auto_paused_occurrence_id,
+               last_attention_sig, last_attention_at
+        FROM nuko_routines
+        WHERE task_id = ${occurrence.taskId}
+      `;
+      const prevAttentionSig = ownersBefore[0]?.last_attention_sig ?? null;
+      const prevAttentionAt = ownersBefore[0]?.last_attention_at ?? null;
+      const dedupWindowMs = result.attentionDedupWindowMs ?? 0;
+      const nowMs = Date.parse(result.at);
+      const prevAttentionMs = prevAttentionAt === null ? Number.NaN : Date.parse(prevAttentionAt);
+      const duplicateAttentionWake =
+        result.kind === "attention" &&
+        result.wakeText !== null &&
+        result.attentionSig != null &&
+        dedupWindowMs > 0 &&
+        prevAttentionSig === result.attentionSig &&
+        Number.isFinite(nowMs) &&
+        Number.isFinite(prevAttentionMs) &&
+        nowMs >= prevAttentionMs &&
+        nowMs - prevAttentionMs < dedupWindowMs;
+      const effectiveWakeText = duplicateAttentionWake ? null : result.wakeText;
+      const effectiveWakeSummary = duplicateAttentionWake ? null : result.wakeSummary;
       const listOnlyPrefix = result.listOnly === true ? NUKO_LIST_ONLY_MESSAGE_PREFIX : "";
       const dreamWakeId =
         result.dream === true ? `${DREAM_WAKE_ID_PREFIX}${occurrence.occurrenceId}` : null;
@@ -634,8 +697,8 @@ export const settleOccurrence = (
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             failure_sig = ${failureSig},
-            wake_state = ${result.wakeText === null ? "none" : "pending"},
-            wake_text = ${result.wakeText}, wake_summary = ${result.wakeSummary},
+            wake_state = ${effectiveWakeText === null ? "none" : "pending"},
+            wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
             handled_at = NULL,
             -- A replaced result's wake is a new message; the first one's id is already used.
             wake_id = CASE WHEN state = 'settled'
@@ -660,22 +723,32 @@ export const settleOccurrence = (
         UPDATE nuko_routines
         SET last_result_kind = ${result.kind}, last_result_text = ${result.text},
             last_result_at = ${result.at}, last_result_thread_id = ${occurrence.threadId},
-            last_result_started_at = ${occurrence.startedAt}
+            last_result_started_at = ${occurrence.startedAt},
+            last_heartbeat_hash = CASE
+              WHEN ${result.kind} <> 'failed' AND ${occurrence.heartbeatHash} IS NOT NULL
+                THEN ${occurrence.heartbeatHash}
+              WHEN ${result.kind} = 'failed'
+                THEN NULL
+              ELSE last_heartbeat_hash
+            END,
+            last_attention_sig = CASE
+              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
+                THEN ${result.attentionSig ?? null}
+              ELSE last_attention_sig
+            END,
+            last_attention_at = CASE
+              WHEN ${result.kind} = 'nothing' THEN NULL
+              WHEN ${result.kind} = 'attention' AND ${result.attentionSig ?? null} IS NOT NULL AND ${effectiveWakeText !== null ? 1 : 0} = 1
+                THEN ${result.at}
+              ELSE last_attention_at
+            END
         WHERE task_id = ${occurrence.taskId}
           AND (last_result_started_at IS NULL OR last_result_started_at <= ${occurrence.startedAt})
       `;
-      const owners = yield* sql<{
-        failure_epoch: number | null;
-        auto_pause_occurrence_id: string | null;
-        last_auto_paused_occurrence_id: string | null;
-      }>`
-        SELECT failure_epoch, auto_pause_occurrence_id, last_auto_paused_occurrence_id
-        FROM nuko_routines
-        WHERE task_id = ${occurrence.taskId}
-      `;
-      const epoch = owners[0]?.failure_epoch ?? 0;
-      const existingPendingId = owners[0]?.auto_pause_occurrence_id ?? null;
-      const lastAutoPausedId = owners[0]?.last_auto_paused_occurrence_id ?? null;
+      const epoch = ownersBefore[0]?.failure_epoch ?? 0;
+      const existingPendingId = ownersBefore[0]?.auto_pause_occurrence_id ?? null;
+      const lastAutoPausedId = ownersBefore[0]?.last_auto_paused_occurrence_id ?? null;
       // Include unsettled started runs so an in-flight run blocks bridging older and newer failures.
       const recent = yield* sql<{
         occurrence_id: string;
@@ -742,6 +815,20 @@ export const settleOccurrence = (
           WHERE task_id = ${occurrence.taskId}
         `;
       } else {
+        if (
+          result.suppressRepeatFailureWake === true &&
+          result.kind === "failed" &&
+          failureSig !== null &&
+          latestSig === failureSig &&
+          streak >= 2 &&
+          newest?.occurrence_id === occurrence.occurrenceId
+        ) {
+          yield* sql`
+            UPDATE nuko_routine_runs
+            SET wake_state = 'none', wake_text = NULL, wake_summary = NULL
+            WHERE occurrence_id = ${occurrence.occurrenceId}
+          `;
+        }
         // Preserve a pending auto-pause independently of transient streak changes, and never
         // discard its notice once the task is already disabled; cancel only if the task is still
         // enabled and the pending occurrence itself or a newer occurrence completed cleanly.

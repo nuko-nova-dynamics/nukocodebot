@@ -1,5 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - Synchronous SHA-256 hashing for pure snapshot fingerprints.
+import * as NodeCrypto from "node:crypto";
 import {
   type ModelSelection,
+  NUKO_HEARTBEAT_CHECKLIST,
   type NukoBotGoal,
   nukoOpenBotGoals,
   type NukoOpenWorkItem,
@@ -454,6 +457,218 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
   return snapshot;
 });
 
+/** Skip reason recorded when a scheduled heartbeat's deterministic area fingerprint is unchanged. */
+export const HEARTBEAT_UNCHANGED_SKIP_REASON =
+  "Nothing changed in the Bot's area since the last heartbeat.";
+
+/**
+ * Deterministic SHA-256 fingerprint of a heartbeat's observable state, excluding wall-clock `at`,
+ * `lastHeartbeat`, and `lastReportedHeartbeat` while keeping `today` (so day-boundary overdue
+ * goal transitions always invalidate the hash).
+ */
+export const heartbeatSnapshotFingerprint = (
+  snapshot: HeartbeatSnapshot,
+  checklistPrompt: string,
+  extras?: {
+    readonly workerStates?: ReadonlyArray<string>;
+    readonly linkStates?: ReadonlyArray<string>;
+  },
+): string => {
+  const canonical = {
+    checklist: checklistPrompt.trim(),
+    today: snapshot.today ?? localDayFor(snapshot.at),
+    openWorkHidden: snapshot.openWorkHidden,
+    openWork: [...snapshot.openWork]
+      .map((item) => ({
+        id: item.id,
+        threadId: item.threadId,
+        environmentId: item.environmentId ?? null,
+        state: item.state,
+        outcome: item.outcome ?? null,
+        stalled: item.stalled ?? false,
+        unreported: item.unreported ?? false,
+        changedAt: item.changedAt,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    goals: [...(snapshot.goals ?? [])]
+      .map((goal) => ({
+        id: goal.id,
+        state: goal.state,
+        priority: goal.priority,
+        due: goal.due ?? null,
+        changedAt: goal.changedAt,
+        cadence: goal.cadence ?? null,
+        waitingOn: goal.waitingOn ?? null,
+        criteria: goal.criteria ?? null,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    projects: [...snapshot.projects].sort(),
+    routines: [...snapshot.routines]
+      .map((routine) => ({
+        title: routine.title,
+        kind: routine.result?.kind ?? null,
+        at: routine.result?.at ?? null,
+        text: routine.result?.text ?? null,
+        consecutiveFailures: routine.consecutiveFailures ?? 0,
+      }))
+      .sort((a, b) => a.title.localeCompare(b.title)),
+    nuko: snapshot.nuko === null ? null : [...snapshot.nuko].sort(),
+    rsiSummary: snapshot.rsiSummary ?? null,
+    pullRequests:
+      snapshot.pullRequests === undefined || snapshot.pullRequests === null
+        ? null
+        : "error" in snapshot.pullRequests
+          ? { error: snapshot.pullRequests.error }
+          : {
+              total: snapshot.pullRequests.total,
+              open: [...snapshot.pullRequests.open]
+                .map((pr) => ({ url: pr.url, state: pr.state, why: pr.why, title: pr.title }))
+                .sort((a, b) => a.url.localeCompare(b.url)),
+            },
+    workerStates: [...(extras?.workerStates ?? [])].sort(),
+    linkStates: [...(extras?.linkStates ?? [])].sort(),
+  };
+  return NodeCrypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+};
+
+/**
+ * Whether an automatic heartbeat tick can skip launching an LLM worker cleanly with zero loss of
+ * coverage: never skips manual `runNow`, custom checklists, Bots with assigned projects (whose
+ * teammates' PRs or review requests are outside Julio-authored `openPullRequests`), first-ever
+ * heartbeats, prior failed heartbeats, or PR lookup errors.
+ */
+export const canSkipUnchangedHeartbeat = (input: {
+  readonly isManual: boolean;
+  readonly checklistPrompt: string;
+  readonly isChief: boolean;
+  readonly hasProjects: boolean;
+  readonly lastHeartbeat: HeartbeatSnapshot["lastHeartbeat"];
+  readonly pullRequests: HeartbeatSnapshot["pullRequests"];
+  readonly previousHash: string | null;
+  readonly currentHash: string;
+}): boolean => {
+  if (input.isManual) return false;
+  if (input.checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim()) return false;
+  if (input.hasProjects) return false;
+  if (input.lastHeartbeat === null || input.lastHeartbeat.kind === "failed") return false;
+  if (
+    input.pullRequests !== undefined &&
+    input.pullRequests !== null &&
+    "error" in input.pullRequests
+  ) {
+    return false;
+  }
+  return input.previousHash !== null && input.previousHash === input.currentHash;
+};
+
+/**
+ * Reads compact deterministic status signatures for local workers grouped under `botThreadId`,
+ * excluding this heartbeat's own historical worker threads so a quiet heartbeat never invalidates
+ * the next tick's fingerprint.
+ */
+const readLocalWorkerStates = (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  heartbeatTaskId: ScheduledTaskId,
+) =>
+  sql<{
+    readonly thread_id: string;
+    readonly updated_at: string;
+    readonly run_status: string | null;
+    readonly has_pending_req: number;
+  }>`
+    SELECT t.thread_id,
+           t.updated_at,
+           (SELECT r.status FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id
+            ORDER BY r.ordinal DESC LIMIT 1) AS run_status,
+           (SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END
+            FROM orchestration_v2_projection_runtime_requests req
+            WHERE req.thread_id = t.thread_id) AS has_pending_req
+    FROM orchestration_v2_projection_threads t
+    WHERE t.deleted_at IS NULL
+      AND t.archived_at IS NULL
+      AND (
+        json_extract(t.payload_json, '$.groupedUnderThreadId') = ${botThreadId}
+        OR json_extract(t.payload_json, '$.lineage.parentThreadId') = ${botThreadId}
+      )
+      AND t.thread_id NOT IN (
+        SELECT rr.thread_id FROM nuko_routine_runs rr
+        WHERE rr.task_id = ${heartbeatTaskId} AND rr.thread_id IS NOT NULL
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id = t.thread_id
+          AND json_extract(m.payload_json, '$.scheduledTaskId') = ${heartbeatTaskId}
+      )
+    ORDER BY t.thread_id ASC
+    LIMIT 64
+  `.pipe(
+    Effect.map((rows) =>
+      rows.map(
+        (row) =>
+          `${row.thread_id}|${row.run_status ?? "none"}|${row.has_pending_req}|${row.updated_at}`,
+      ),
+    ),
+    Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+  );
+
+const LINK_EXPIRING_SOON_MS = 3 * 86_400_000;
+
+/**
+ * Reads deterministic peer-link health & expiry signatures from `peer_environment_links` and
+ * `nuko_link_health` so a peer going offline, fencing, erroring, or entering the expiry warning
+ * window immediately invalidates the heartbeat fingerprint.
+ */
+const readPeerLinkStates = Effect.fn("Heartbeat.readPeerLinkStates")(function* (
+  sql: SqlClient.SqlClient,
+  nowMs: number,
+) {
+  const links = yield* sql<{
+    readonly environment_id: string;
+    readonly label: string | null;
+    readonly access: string | null;
+    readonly expires_at: string | null;
+    readonly last_error: string | null;
+    readonly fenced: number | null;
+  }>`
+    SELECT environment_id, label, access, expires_at, last_error, fenced
+    FROM peer_environment_links
+    ORDER BY environment_id ASC
+  `.pipe(Effect.orElseSucceed(() => []));
+  if (links.length === 0) return [] as ReadonlyArray<string>;
+  const healthRows = yield* sql<{
+    readonly environment_id: string;
+    readonly unreachable_since: string | null;
+  }>`
+    SELECT environment_id, unreachable_since FROM nuko_link_health
+  `.pipe(Effect.orElseSucceed(() => []));
+  const unreachableByEnv = new Map(
+    healthRows.map((row) => [row.environment_id, row.unreachable_since]),
+  );
+  return links.map((row) => {
+    const expiresMs = row.expires_at === null ? Number.NaN : Date.parse(row.expires_at);
+    const expiryBucket = !Number.isFinite(expiresMs)
+      ? "unknown"
+      : expiresMs <= nowMs
+        ? "expired"
+        : expiresMs - nowMs <= LINK_EXPIRING_SOON_MS
+          ? "expiring"
+          : "ok";
+    const unreachableSince = unreachableByEnv.get(row.environment_id) ?? null;
+    return [
+      row.environment_id,
+      row.label ?? "",
+      row.access ?? "",
+      row.expires_at ?? "",
+      expiryBucket,
+      row.last_error ?? "",
+      String(row.fenced ?? 0),
+      unreachableSince ?? "",
+    ].join("|");
+  });
+});
+
 /**
  * What a heartbeat run adds to its routine's launch: the snapshot of the Bot's area and the model
  * Settings name now. Scheduled launches and restart recovery both use it.
@@ -466,11 +681,48 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   readonly botModel: ModelSelection;
   readonly taskId: ScheduledTaskId;
   readonly models?: Parameters<typeof heartbeatModel>[1];
+  readonly checklistPrompt?: string | undefined;
+  readonly previousHash?: string | null | undefined;
+  readonly isManual?: boolean | undefined;
 }) {
+  const snapshot = yield* heartbeatSnapshot(input);
+  const bot = yield* input.projections
+    .findThread(input.botThreadId)
+    .pipe(Effect.orElseSucceed(() => null));
+  const isChief = bot?.botConfig?.chief === true;
+  const hasProjects = (bot?.botConfig?.projects?.length ?? 0) > 0;
+  const checklistPrompt = input.checklistPrompt ?? NUKO_HEARTBEAT_CHECKLIST;
+  const parsedNowMs = Date.parse(snapshot.at);
+  const nowMs = Number.isFinite(parsedNowMs)
+    ? parsedNowMs
+    : DateTime.toEpochMillis(yield* DateTime.now);
+  const [workerStates, linkStates] = yield* Effect.all([
+    readLocalWorkerStates(input.sql, input.botThreadId, input.taskId),
+    readPeerLinkStates(input.sql, nowMs),
+  ]);
+  const snapshotHash = heartbeatSnapshotFingerprint(snapshot, checklistPrompt, {
+    workerStates,
+    linkStates,
+  });
+  if (
+    canSkipUnchangedHeartbeat({
+      isManual: input.isManual ?? true,
+      checklistPrompt,
+      isChief,
+      hasProjects,
+      lastHeartbeat: snapshot.lastHeartbeat,
+      pullRequests: snapshot.pullRequests,
+      previousHash: input.previousHash ?? null,
+      currentHash: snapshotHash,
+    })
+  ) {
+    return { skipReason: HEARTBEAT_UNCHANGED_SKIP_REASON, snapshotHash } as const;
+  }
   return {
-    builtIn: heartbeatRunText(yield* heartbeatSnapshot(input)),
+    builtIn: heartbeatRunText(snapshot),
     modelSelection: yield* heartbeatModel(input.botModel, input.models),
-  };
+    snapshotHash,
+  } as const;
 });
 
 /**

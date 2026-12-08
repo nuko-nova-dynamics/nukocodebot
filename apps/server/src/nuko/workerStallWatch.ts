@@ -579,7 +579,10 @@ export const makeLocalWorkerStallWatcher = (deps: {
   >;
   readonly homeEnvironmentId: Effect.Effect<EnvironmentId>;
   readonly commandOutput?: Pick<CommandOutputHub.CommandOutputHub["Service"], "lastOutputAt">;
-  readonly openWork?: Pick<OpenWork.OpenWork["Service"], "noteStallAlerted" | "hasStallAlerted">;
+  readonly openWork?: Pick<
+    OpenWork.OpenWork["Service"],
+    "noteStallAlerted" | "hasStallAlerted" | "snapshotStallGuard"
+  >;
   readonly sql?: SqlClient.SqlClient;
   readonly thresholdMs?: number;
 }) => {
@@ -689,6 +692,14 @@ export const makeLocalWorkerStallWatcher = (deps: {
           ) {
             continue;
           }
+          const stallGuard =
+            deps.openWork?.snapshotStallGuard === undefined
+              ? undefined
+              : yield* deps.openWork.snapshotStallGuard({
+                  botThreadId: botId,
+                  environmentId: "",
+                  threadId: workerId,
+                });
           const formatted = formatWorkerStallDetail({
             title: shell.title,
             threadId: workerId,
@@ -709,6 +720,8 @@ export const makeLocalWorkerStallWatcher = (deps: {
               },
               ends: [],
               urgent: true,
+              releaseBatchWatches: false,
+              supersedable: true,
               subject: { environmentId: home, threadId: workerId },
             })
             .pipe(Effect.orElseSucceed(() => false));
@@ -721,6 +734,9 @@ export const makeLocalWorkerStallWatcher = (deps: {
               botThreadId: botId,
               environmentId: "",
               threadId: workerId,
+              ...(stallGuard === undefined
+                ? { lastActivityAtMs: alert.lastActivityAtMs }
+                : { expectedRound: stallGuard.round, maxActivityAt: stallGuard.lastActivityAt }),
             });
           }
         }

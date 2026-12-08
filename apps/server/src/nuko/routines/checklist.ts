@@ -187,3 +187,27 @@ export function failureSignature(text: string): string {
     .trim();
   return NodeCrypto.createHash("sha256").update(normalized).digest("hex");
 }
+
+/**
+ * Hashes a routine attention message while preserving case, worker/thread IDs, UUIDs, PR numbers,
+ * measured numeric values, and unlabeled timestamps/deadlines. Only strips explicitly labeled
+ * observation-time prefixes (e.g. `Checked at 2026-12-08T10:00:00Z: ...`) and normalizes
+ * whitespace so distinct findings never collide.
+ */
+export function attentionSignature(text: string): string {
+  const normalized = text
+    .split("\n")
+    .map((line) =>
+      line
+        .trim()
+        .replace(
+          /^(?:checked|observed|snapshot|updated|as\s+of)(?:\s+at)?\s+\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?(?:\s*:\s*|\s+-\s+|\s+)/iu,
+          "",
+        )
+        .replace(/\s+/gu, " ")
+        .trim(),
+    )
+    .filter((line) => line !== "")
+    .join("\n");
+  return NodeCrypto.createHash("sha256").update(normalized).digest("hex");
+}
