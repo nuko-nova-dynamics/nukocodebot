@@ -189,6 +189,7 @@ export const make = Effect.gen(function* () {
   const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
     id: UsageLimitSourceId,
     config: UsageLimitSourceConfig,
+    refreshAccountId?: string,
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const url = URL.parse(config.url);
@@ -245,7 +246,14 @@ export const make = Effect.gen(function* () {
       return { ...base, accounts: [], error: missingManagementKey(config) };
     }
     const accounts = yield* api
-      .readAccounts({ url: config.url, managementKey })
+      .readAccounts(
+        { url: config.url, managementKey },
+        // nuko: only the environment marked as usage reader reads the provider through the hub.
+        {
+          upstream: config.usageReader === true,
+          ...(refreshAccountId === undefined ? {} : { refreshAccountId }),
+        },
+      )
       .pipe(Effect.result);
     if (accounts._tag === "Failure") {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
@@ -308,7 +316,8 @@ export const make = Effect.gen(function* () {
       input.creditId,
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
-    const snapshot = yield* readSource(input.sourceId, config);
+    // nuko: the redeemed account is read from the provider now, whichever environment reads usage.
+    const snapshot = yield* readSource(input.sourceId, config, input.accountId);
     const previous = yield* Ref.get(stateRef);
     yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
     return result;

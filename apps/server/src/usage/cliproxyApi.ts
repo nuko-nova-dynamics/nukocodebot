@@ -49,12 +49,20 @@ const AuthFile = Schema.Struct({
       plan_type: Schema.optional(Schema.String),
     }),
   ),
+  // nuko: the quota headers of the account's last real response, which the hub records itself.
+  // Read leniently so an unexpected shape costs only this shortcut, never the account list.
+  quota: Schema.optional(Schema.Unknown),
 });
 const AuthFiles = Schema.Struct({ files: Schema.Array(AuthFile) });
 const AuthFileModels = Schema.Struct({
   models: Schema.Array(Schema.Struct({ id: Schema.String })),
 });
-const ApiResponse = Schema.Struct({ status_code: Schema.Number, body: Schema.String });
+const ApiResponse = Schema.Struct({
+  status_code: Schema.Number,
+  body: Schema.String,
+  // nuko: upstream response headers, read for Retry-After.
+  header: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))),
+});
 const CodexWindow = Schema.Struct({
   used_percent: Schema.Number,
   reset_at: Schema.optional(Schema.NullOr(Schema.Number)),
@@ -272,6 +280,54 @@ interface HubProvider {
     readonly call: HubCall;
     readonly checkedAt: string;
   }) => Effect.Effect<HubReading, UsageLimitSourceError | Schema.SchemaError>;
+  /** nuko: builds a reading from the quota headers the hub recorded, without an upstream call. */
+  readonly passive?: (input: {
+    readonly account: AuthFile;
+    readonly signals: ReadonlyMap<string, string>;
+    readonly checkedAt: string;
+    readonly nowMs: number;
+  }) => HubReading | undefined;
+}
+
+// nuko: Anthropic throttles its usage endpoint per account, and every environment polling it
+// kept Julio's accounts at HTTP 429. One environment reads upstream, at most once per account per
+// interval, and backs off on a 429; the others use the quota headers the hub saw on real traffic.
+const UPSTREAM_READ_INTERVAL_MS = 30 * 60_000;
+const RATE_LIMIT_BACKOFF_BASE_MS = 15 * 60_000;
+const RATE_LIMIT_BACKOFF_MAX_MS = 4 * 60 * 60_000;
+const RETRY_AFTER_MAX_MS = 24 * 60 * 60_000;
+
+/** nuko: the hub's record of the account's last real response: when, and its quota headers. */
+function observedQuota(account: AuthFile) {
+  const quota = account.quota;
+  if (typeof quota !== "object" || quota === null) return undefined;
+  const { observed_at: observedAt, signals } = quota as Record<string, unknown>;
+  if (typeof observedAt !== "string" || typeof signals !== "object" || signals === null) {
+    return undefined;
+  }
+  const observedAtMs = Date.parse(observedAt);
+  if (!Number.isFinite(observedAtMs)) return undefined;
+  const lower = new Map<string, string>();
+  for (const [key, value] of Object.entries(signals)) {
+    if (typeof value === "string" && value.trim()) lower.set(key.toLowerCase(), value.trim());
+  }
+  return lower.size > 0 ? { observedAtMs, signals: lower } : undefined;
+}
+
+function signalNumber(signals: ReadonlyMap<string, string>, key: string) {
+  const value = signals.get(key);
+  const parsed = value === undefined ? Number.NaN : Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** nuko: Retry-After as delay seconds or an HTTP date; only a positive delay counts. */
+function retryAfterMs(header: Readonly<Record<string, unknown>> | null | undefined, nowMs: number) {
+  const entry = Object.entries(header ?? {}).find(([key]) => key.toLowerCase() === "retry-after");
+  const raw = Array.isArray(entry?.[1]) ? entry[1][0] : entry?.[1];
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const value = raw.trim();
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - nowMs;
+  return Number.isFinite(delay) && delay > 0 ? Math.min(delay, RETRY_AFTER_MAX_MS) : undefined;
 }
 
 const listedIdentity = (account: AuthFile) => ({
@@ -358,6 +414,40 @@ const CODEX_HUB: HubProvider = {
       },
     };
   }),
+  // nuko: the same windows from the X-Codex-* headers of the account's last response.
+  passive: ({ account, signals, checkedAt, nowMs }) => {
+    const active = signals.get("x-codex-active-limit");
+    // Headers scoped to another limit do not describe the account's Codex windows.
+    if (active && active !== "codex" && active !== "default") return undefined;
+    const toWindow = (slot: "primary" | "secondary") => {
+      const usedPercent = signalNumber(signals, `x-codex-${slot}-used-percent`);
+      if (usedPercent === undefined) return null;
+      const resetAt = signalNumber(signals, `x-codex-${slot}-reset-at`);
+      const windowDurationMins = signalNumber(signals, `x-codex-${slot}-window-minutes`);
+      // A window that reset after the observation starts over.
+      const elapsed = resetAt !== undefined && resetAt * 1000 <= nowMs;
+      return {
+        usedPercent: elapsed ? 0 : usedPercent,
+        resetsAt: elapsed ? null : (resetAt ?? null),
+        ...(windowDurationMins === undefined ? {} : { windowDurationMins }),
+      };
+    };
+    const primary = toWindow("primary");
+    const secondary = toWindow("secondary");
+    if (!primary && !secondary) return undefined;
+    const planType =
+      signals.get("x-codex-plan-type") ??
+      account.id_token?.plan_type ??
+      account.id_token?.chatgpt_plan_type;
+    return {
+      ...listedIdentity(account),
+      plan: codexPlanLabel(planType),
+      usageLimits: codexRateLimitsToLimits({
+        checkedAt,
+        snapshot: { planType: planType ?? null, primary, secondary },
+      }),
+    };
+  },
 };
 
 const GROK_CLI_VERSION = "1.0.77";
@@ -406,6 +496,39 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
           }).limits,
         };
       }),
+      // nuko: the session and weekly windows from the anthropic-ratelimit-unified-* headers of the
+      // account's last response; utilization there is a fraction and the reset is epoch seconds.
+      passive: ({ account, signals, checkedAt, nowMs }) => {
+        const toWindow = (window: "5h" | "7d") => {
+          const utilization = signalNumber(
+            signals,
+            `anthropic-ratelimit-unified-${window}-utilization`,
+          );
+          const reset = signalNumber(signals, `anthropic-ratelimit-unified-${window}-reset`);
+          if (utilization === undefined || reset === undefined) return null;
+          // A window that reset after the observation starts over.
+          return reset * 1000 <= nowMs
+            ? { utilization: 0, resets_at: null }
+            : {
+                utilization: utilization * 100,
+                resets_at: DateTime.formatIso(DateTime.makeUnsafe(reset * 1000)),
+              };
+        };
+        const fiveHour = toWindow("5h");
+        const sevenDay = toWindow("7d");
+        if (!fiveHour && !sevenDay) return undefined;
+        return {
+          ...listedIdentity(account),
+          plan: "Claude Subscription",
+          usageLimits: claudeUsageResponseToLimits({
+            checkedAt,
+            response: {
+              rate_limits_available: true,
+              rate_limits: { five_hour: fiveHour, seven_day: sevenDay },
+            },
+          }).limits,
+        };
+      },
     },
   ],
   [
@@ -429,9 +552,30 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
   ],
 ]);
 
+/** nuko: how a read may reach the provider through the hub's api-call. */
+export interface CliproxyReadOptions {
+  /** Read usage from the provider; off leaves only the quota headers the hub recorded. */
+  readonly upstream?: boolean;
+  /** Reads this account from the provider now, past its interval and backoff (after a redemption). */
+  readonly refreshAccountId?: string;
+}
+
+interface UpstreamGate {
+  /** No upstream read before this time. */
+  readonly nextReadAt: number;
+  /** Consecutive 429s since the last successful read. */
+  readonly rateLimited: number;
+  /** When the last successful upstream read ran. */
+  readonly readAt: number;
+}
+
 export const makeCliproxyApi = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
+  // nuko: per hub and account; lives as long as the API, so a restart reads each account once.
+  const gates = new Map<string, UpstreamGate>();
+  const gateKey = (hub: CliproxyHub, account: AuthFile) =>
+    JSON.stringify([hub.url, account.id, account.email ?? null]);
 
   const management = Effect.fn("CliproxyApi.management")(function* (
     hub: CliproxyHub,
@@ -489,6 +633,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
     header: Record<string, string>,
     url: string,
     data?: unknown,
+    onRateLimited?: (retryAfterMs: number | undefined) => void,
   ) {
     const raw = yield* management(hub, "api-call", {
       auth_index: account.auth_index,
@@ -498,6 +643,9 @@ export const makeCliproxyApi = Effect.gen(function* () {
       ...(data === undefined ? {} : { data: yield* encodeJson(data) }),
     });
     const response = yield* decodeApiResponse(raw);
+    if (response.status_code === 429 && onRateLimited) {
+      onRateLimited(retryAfterMs(response.header, DateTime.toEpochMillis(yield* DateTime.now)));
+    }
     if (response.status_code < 200 || response.status_code >= 300) {
       return yield* new UsageLimitSourceError({
         detail: `The provider refused the hub request (HTTP ${response.status_code}).`,
@@ -510,29 +658,100 @@ export const makeCliproxyApi = Effect.gen(function* () {
     hub: CliproxyHub,
     account: AuthFile,
     provider: HubProvider,
+    options: CliproxyReadOptions,
   ) {
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    const call: HubCall = (url, data) => apiCall(hub, account, provider.header(account), url, data);
-    const reading = yield* provider.read({ account, call, checkedAt }).pipe(
-      Effect.catch((error) =>
-        Effect.succeed({
-          ...listedIdentity(account),
-          usageLimits: makeUnavailableUsageLimits({
-            checkedAt,
-            reason: "probeFailed",
-            // Source-error details are already credential-free (status codes only).
-            message: isUsageLimitSourceError(error)
-              ? error.detail
-              : "The hub could not read this account's usage.",
-          }),
-        }),
-      ),
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const unread = (message: string) => ({
+      id: account.id,
+      driver: provider.driver,
+      ...listedIdentity(account),
+      // A probeFailed reading lets the caller keep this account's last good reading.
+      usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message }),
+    });
+    // nuko: a reading from the hub's record is stamped with when the hub saw it, so its age shows
+    // and a fresher upstream reading from another environment wins the client-side merge.
+    const observed = provider.passive ? observedQuota(account) : undefined;
+    const recorded = observed
+      ? provider.passive?.({
+          account,
+          signals: observed.signals,
+          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(observed.observedAtMs)),
+          nowMs,
+        })
+      : undefined;
+    const passive =
+      observed && recorded
+        ? {
+            at: observed.observedAtMs,
+            account: { id: account.id, driver: provider.driver, ...recorded },
+          }
+        : undefined;
+    const refresh = options.refreshAccountId === account.id;
+    if (!refresh && passive && nowMs - passive.at < UPSTREAM_READ_INTERVAL_MS) {
+      return passive.account;
+    }
+    if (!refresh && options.upstream === false) {
+      return (
+        passive?.account ??
+        unread(
+          "Another environment reads this account's usage, and the hub has no quota recorded for it.",
+        )
+      );
+    }
+    const key = gateKey(hub, account);
+    const gate = gates.get(key);
+    // The newer of the hub's record and this environment's last upstream reading wins.
+    const recordedIsNewer = passive !== undefined && passive.at > (gate?.readAt ?? 0);
+    if (!refresh && gate && nowMs < gate.nextReadAt) {
+      if (recordedIsNewer) return passive.account;
+      return unread(
+        gate.rateLimited > 0
+          ? "The provider is rate limiting usage reads; this account is read again later."
+          : "This account's usage was read recently.",
+      );
+    }
+    let rateLimited = false;
+    let wait: number | undefined;
+    const call: HubCall = (url, data) =>
+      apiCall(hub, account, provider.header(account), url, data, (retryAfter) => {
+        rateLimited = true;
+        wait ??= retryAfter;
+      });
+    const reading = yield* provider.read({ account, call, checkedAt }).pipe(Effect.result);
+    if (reading._tag === "Success") {
+      gates.set(key, {
+        nextReadAt: nowMs + UPSTREAM_READ_INTERVAL_MS,
+        rateLimited: 0,
+        readAt: nowMs,
+      });
+      return { id: account.id, driver: provider.driver, ...reading.success };
+    }
+    if (rateLimited) {
+      const count = (gate?.rateLimited ?? 0) + 1;
+      const backoff = Math.min(
+        RATE_LIMIT_BACKOFF_BASE_MS * 2 ** (count - 1),
+        RATE_LIMIT_BACKOFF_MAX_MS,
+      );
+      gates.set(key, {
+        nextReadAt: nowMs + (wait ?? backoff),
+        rateLimited: count,
+        readAt: gate?.readAt ?? 0,
+      });
+    }
+    if (recordedIsNewer) return passive.account;
+    const error = reading.failure;
+    // Source-error details are already credential-free (status codes only).
+    return unread(
+      isUsageLimitSourceError(error)
+        ? error.detail
+        : "The hub could not read this account's usage.",
     );
-    return { id: account.id, driver: provider.driver, ...reading };
   });
 
   const readAccounts = Effect.fn("CliproxyApi.readAccounts")(function* (
     hub: CliproxyHub,
+    options: CliproxyReadOptions = {},
   ): Effect.fn.Return<
     {
       readonly accounts: ReadonlyArray<UsageLimitSourceAccount>;
@@ -564,9 +783,13 @@ export const makeCliproxyApi = Effect.gen(function* () {
     // short deadline; a slow lookup must not push a refresh past its budget.
     const [readings, models] = yield* Effect.all(
       [
-        Effect.forEach(readable, ({ account, provider }) => readAccount(hub, account, provider), {
-          concurrency: 16,
-        }),
+        Effect.forEach(
+          readable,
+          ({ account, provider }) => readAccount(hub, account, provider, options),
+          {
+            concurrency: 16,
+          },
+        ),
         Effect.forEach(
           readable,
           ({ account }) =>
