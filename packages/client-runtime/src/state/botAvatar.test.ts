@@ -4,8 +4,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_GALLERY,
+  BOT_NEEDS_YOU_STATE,
   botAvatarColorName,
+  botAvatarEngineState,
   botAvatarFor,
+  botAvatarStillSvg,
 } from "./botAvatar.ts";
 
 describe("botAvatarColorName", () => {
@@ -28,5 +31,16 @@ describe("botAvatarFor", () => {
     }
     const chosen = botAvatarFor("thread-a", { shape: "cat", color: "#123456" });
     expect([chosen.definition.id, chosen.color]).toEqual(["cat", "#123456"]);
+  });
+});
+
+describe("botAvatarEngineState", () => {
+  it("draws a Bot that needs Julio with open eyes on him, not the renderer's bored slits", () => {
+    expect(botAvatarEngineState("waiting")).toBe(BOT_NEEDS_YOU_STATE);
+    expect(botAvatarEngineState("idle")).toBe("idle");
+    const avatar = botAvatarFor("bot-1", { shape: "cat", color: "#f8a01c" });
+    expect(botAvatarStillSvg(avatar, "waiting", "neutral")).not.toBe(
+      botAvatarStillSvg(avatar, "idle", "neutral"),
+    );
   });
 });

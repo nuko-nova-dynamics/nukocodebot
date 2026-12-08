@@ -9,14 +9,15 @@ import {
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import { T } from "gt-react";
 import { PlusIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useScratchProject } from "~/hooks/useScratchProject";
 import { cn } from "~/lib/utils";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { BotAvatar } from "../bot/BotAvatar";
-import { botLiveMomentMs, resolveBotStatus } from "../bot/botStatus";
+import { resolveBotStatus } from "../bot/botStatus";
+import { useBotFidget } from "../bot/useBotFidget";
 import { useBotAvatarReaction } from "../bot/useBotAvatarReaction";
 import { openNewBotDialog } from "../chat/NewBotDialog";
 import { ThreadRenameInput } from "./SidebarThreadRow";
@@ -32,12 +33,6 @@ import { NukoBotRoster } from "~/nuko/botUi/NukoBotRoster"; // nuko: pinned tile
 import { useNukoSidebarLayout } from "~/nuko/botUi/sidebarLayout"; // nuko:
 import { nukoArrangeRoster, type NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; // nuko:
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort"; // nuko:
-
-// Long enough for a state change to read as the Bot reacting, short enough not to keep painting.
-// Now and then each avatar comes alive for a moment, then settles; never a running loop.
-const FIDGET_EVERY_MS = 7000;
-const FIDGET_SPREAD_MS = 4000;
-const jitter = (maxMs: number) => Math.random() * maxMs;
 
 type ThreadContextMenuHandler = (
   threadRef: ScopedThreadRef,
@@ -72,29 +67,8 @@ function BotRow(props: {
   const status = resolveBotStatus(props.bot, props.board);
   const [hovered, setHovered] = useState(false);
   const reaction = useBotAvatarReaction(scopedThreadKey(threadRef), status.state); // nuko: a finished Bot celebrates once
-  const [fidgeting, setFidgeting] = useState(false);
-  const state = status.state;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer chain wakes the avatar briefly every few seconds
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    const rest = () => {
-      timer = setTimeout(wake, FIDGET_EVERY_MS + jitter(FIDGET_SPREAD_MS));
-    };
-    const wake = () => {
-      if (document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        rest();
-        return;
-      }
-      setFidgeting(true);
-      timer = setTimeout(() => {
-        setFidgeting(false);
-        rest();
-      }, botLiveMomentMs(state));
-    };
-    // A random first wait spreads the Bots so they rarely move together.
-    timer = setTimeout(wake, jitter(FIDGET_EVERY_MS + FIDGET_SPREAD_MS));
-    return () => clearTimeout(timer);
-  }, [state]);
+  // nuko: now and then the avatar plays one of its acts, and greets the pointer.
+  const fidgeting = useBotFidget(status.state !== "thinking" && status.state !== "blocked");
   const avatarPx = NukoBotRow.nukoBotAvatarSize(props.tile); // nuko:
   const guides = <NukoTreeGuides guide={props.guide} avatarPx={avatarPx} />; // nuko:
   const avatar = nukoTreeIndent(
@@ -105,7 +79,8 @@ function BotRow(props: {
       state={reaction.pose}
       mood={status.mood}
       size={avatarPx} // nuko:
-      live={hovered || reaction.reacting || fidgeting}
+      live={hovered || reaction.reacting}
+      act={hovered ? "greet" : fidgeting ? "idle" : null}
     />,
   );
   // An input cannot sit inside the row's button, so renaming swaps the row for a plain one.

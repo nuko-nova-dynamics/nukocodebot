@@ -15,6 +15,7 @@ import {
   type AvatarMood,
   type AvatarMotionBlend,
   type AvatarState,
+  type AvatarStateDefinition,
 } from "open-bot-avatar";
 
 // Gallery shapes and colors from github.com/DominikScholz/open-bot-avatar (MIT, © 2026 Dominik Scholz).
@@ -332,6 +333,37 @@ export function botAvatarThinkingBadge(state: AvatarState, size: number): boolea
   return botAvatarShownState(state, size) !== state;
 }
 
+const PERK_S = 3.2;
+
+/**
+ * A Bot that needs Julio: eyes open and on him, head a little tilted, and every few seconds a
+ * small perk up onto its toes, like a raised hand. It replaces the renderer's `waiting` pose, whose
+ * slit eyes and sighs read as bored.
+ */
+export const BOT_NEEDS_YOU_STATE: AvatarStateDefinition = {
+  id: "nuko-needs-you",
+  pose(ctx) {
+    const pose = ctx.rest();
+    const p = ctx.reducedMotion ? 0.5 : (((ctx.t % PERK_S) + PERK_S) % PERK_S) / PERK_S;
+    const perk = p < 0.22 ? Math.sin((Math.PI * p) / 0.22) : 0;
+    return {
+      ...pose,
+      roll: 5 + 0.4 * pose.roll,
+      lift: pose.lift - 3 * perk,
+      sy: pose.sy * (1 + 0.04 * perk),
+      sx: pose.sx * (1 - 0.02 * perk),
+      gazeX: 0.05,
+      gazeY: 0.12,
+      eyes: { arc: pose.eyes.arc, slit: 0 },
+    };
+  },
+};
+
+/** What the renderer draws for a state: Nuko's own pose where it has one. */
+export function botAvatarEngineState(state: AvatarState): AvatarState | AvatarStateDefinition {
+  return state === "waiting" ? BOT_NEEDS_YOU_STATE : state;
+}
+
 /** Eases an avatar between poses for a host that draws its own frames, as mobile does. */
 export const createBotAvatarAnimator = createAnimator;
 
@@ -351,7 +383,7 @@ export function botAvatarFrameSvg(
 ): string {
   return renderAvatarSvg(avatar.definition, {
     color: avatar.color,
-    state: frame.state,
+    state: botAvatarEngineState(frame.state),
     mood: frame.mood,
     time: frame.time,
     stateAge: frame.stateAge,
@@ -372,16 +404,28 @@ const STILL_TIME: Record<AvatarState, number> = {
 
 const stillSvgs = new Map<string, string>();
 
-/** A Bot avatar's still pose as SVG markup, cached per look. */
-export function botAvatarStillSvg(avatar: BotAvatar, state: AvatarState, mood: AvatarMood): string {
-  const key = `${avatar.definition.id}:${avatar.color}:${state}:${mood}`;
+/**
+ * A Bot avatar's still pose as SVG markup, cached per look. `centered` holds the eyes straight
+ * ahead, where a live avatar settles before it hands over to its still pose.
+ */
+export function botAvatarStillSvg(
+  avatar: BotAvatar,
+  state: AvatarState,
+  mood: AvatarMood,
+  options?: { readonly centered?: boolean },
+): string {
+  const centered = options?.centered === true;
+  const key = `${avatar.definition.id}:${avatar.color}:${state}:${mood}:${centered}`;
   let svg = stillSvgs.get(key);
   if (svg === undefined) {
     svg = renderAvatarSvg(avatar.definition, {
       color: avatar.color,
-      state,
+      state: botAvatarEngineState(state),
       mood,
       time: STILL_TIME[state],
+      ...(centered ? { gaze: { x: 0, y: 0 } } : {}),
+      // The "!" jumps and the body sways in motion; a still one stands upright at full size.
+      ...(state === "blocked" ? { reducedMotion: true } : {}),
     });
     stillSvgs.set(key, svg);
   }
