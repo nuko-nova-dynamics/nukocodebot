@@ -22,6 +22,7 @@ import { NUKO_STANDBY_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/standby.ts"; // n
 import { NUKO_THREAD_MOVE_RPC_SCOPES } from "./nuko/threadMove.ts"; // nuko:
 import { NUKO_STANDBY_CHAT_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/standbyChat.ts"; // nuko:
 import { NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/botChat.ts"; // nuko:
+import { NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/rsi.ts"; // nuko:
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
@@ -132,6 +133,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   ...NUKO_STANDBY_CHAT_CLIENT_GUARDED_RPC_SCOPES, // nuko:
   ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES, // nuko:
   ...NUKO_THREAD_MOVE_RPC_SCOPES, // nuko:
+  ...NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES, // nuko:
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

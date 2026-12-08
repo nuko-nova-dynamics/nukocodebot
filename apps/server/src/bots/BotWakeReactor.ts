@@ -21,7 +21,8 @@ import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { makeNukoBotChatLine } from "../nuko/botChatLine.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
-import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
+import { NukoBotToolsService } from "../nuko/botTools/tag.ts";
+import { RsiService } from "../nuko/rsi/RsiService.ts"; // nuko:
 import { nukoToolsRefusalTeller } from "../nuko/botTools/deferred.ts"; // nuko:
 import { nukoPlaceAdd } from "../nuko/botTools/place.ts"; // nuko:
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts"; // nuko:
@@ -90,6 +91,7 @@ const make = Effect.gen(function* () {
 
   // nuko: optional, so tests built without it still wake Bots.
   const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService);
+  const nukoRsi = yield* Effect.serviceOption(RsiService);
   // nuko: a moved home ends sessions; a waiting tool change is placed again before it saves, and
   // the Bot that asked hears when it is refused.
   const nukoHomeMoves = yield* nukoFollowHomeMoves(projections, engine.dispatch, {
@@ -173,6 +175,11 @@ const make = Effect.gen(function* () {
           Effect.andThen(nukoBackup.onDomainEvent(event)), // nuko:
           Effect.andThen(
             Option.isSome(nukoQuestions) ? nukoQuestions.value.onDomainEvent(event) : Effect.void,
+          ), // nuko:
+          Effect.andThen(
+            Option.isSome(nukoRsi)
+              ? nukoRsi.value.handleDomainEvent(event).pipe(Effect.ignoreCause({ log: true }))
+              : Effect.void,
           ), // nuko:
           Effect.andThen(bots.settledAfterBackgroundWork(event)),
           Effect.flatMap((settled) =>

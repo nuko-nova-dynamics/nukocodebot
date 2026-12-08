@@ -1,3 +1,5 @@
+import type { RsiDomain } from "@t3tools/contracts";
+
 import { holdsSecret } from "./secrets.ts";
 
 /**
@@ -21,9 +23,24 @@ const NEGATIVE_TOOL_CLAIM =
 const MAX_LEARNED = 6;
 const MAX_OUTDATED = 5;
 const MAX_IDEAS = 3;
+const MAX_HYPOTHESES = 4;
+const MAX_WEAKNESSES = 4;
 const MAX_CLAIM_CHARS = 300;
+const MAX_BASIS_CHARS = 240;
+const MAX_TEST_PLAN_CHARS = 240;
+const MAX_WEAKNESS_TITLE_CHARS = 200;
 const MAX_SUMMARY_CHARS = 80_000;
 const DREAM_MIN_CONFIDENCE = 0.7;
+const ANTI_LOOP_COOLDOWN_REASON = "Recently proposed in a prior dream (anti-loop cooldown).";
+
+const VALID_RSI_DOMAINS: ReadonlySet<string> = new Set<RsiDomain>([
+  "software",
+  "memory",
+  "dreaming",
+  "knowledge",
+  "behavior",
+  "meta_rsi",
+]);
 
 export interface DreamLearnedClaim {
   readonly text: string;
@@ -48,11 +65,37 @@ export interface DreamIdea {
   readonly messages: ReadonlyArray<string>;
 }
 
+export interface DreamHypothesis {
+  readonly text: string;
+  readonly basis: string;
+  readonly testPlan: string;
+  readonly from: ReadonlyArray<number>;
+}
+
+export interface DreamWeakness {
+  readonly title: string;
+  readonly domain: RsiDomain;
+  readonly evidence: string;
+  readonly severity: number;
+}
+
 export interface DreamVerifiedProposals {
   readonly learned: ReadonlyArray<DreamLearnedClaim>;
   readonly outdated: ReadonlyArray<DreamOutdatedClaim>;
   readonly ideas: ReadonlyArray<DreamIdea>;
+  readonly hypotheses: ReadonlyArray<DreamHypothesis>;
+  readonly weaknesses: ReadonlyArray<DreamWeakness>;
   readonly rejected: ReadonlyArray<{ readonly text: string; readonly reason: string }>;
+}
+
+export interface ParseDreamProposalsOptions {
+  readonly maxLearned?: number;
+  readonly maxOutdated?: number;
+  readonly maxIdeas?: number;
+  readonly maxHypotheses?: number;
+  readonly maxWeaknesses?: number;
+  readonly minConfidence?: number;
+  readonly suppressedFingerprints?: ReadonlySet<string>;
 }
 
 export type DreamCheckResult =
@@ -103,14 +146,69 @@ const attestQuotedLocations = (ownerMessage: string, quote: string, missing: Set
   }
 };
 
-const cleanSentence = (raw: unknown): string =>
+const cleanSentence = (raw: unknown, maxChars = MAX_CLAIM_CHARS): string =>
   typeof raw === "string"
     ? raw
         .replace(/\s+/gu, " ")
         .replace(/^\s*(?:[-*•]|\d+[.)])\s+/u, "")
         .trim()
-        .slice(0, MAX_CLAIM_CHARS)
+        .slice(0, maxChars)
     : "";
+
+/**
+ * Normalized lowercase alphanumeric fingerprint used to suppress repeated unacted proposals
+ * across consecutive nightly dreams within the anti-loop cooldown window.
+ */
+export function dreamProposalFingerprint(kind: string, text: string): string {
+  const normalizedKind = kind
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "")
+    .slice(0, 32);
+  const normalizedText = text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .replace(/\s+/gu, " ")
+    .slice(0, 160);
+  return `${normalizedKind}:${normalizedText}`;
+}
+
+export function collectDreamProposalFingerprints(
+  proposals: DreamVerifiedProposals,
+): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const add = (kind: string, text: string) => {
+    const fp = dreamProposalFingerprint(kind, text);
+    if (!fp.endsWith(":")) seen.add(fp);
+  };
+  for (const item of proposals.learned) add("learned", item.text);
+  for (const item of proposals.outdated) add("outdated", `${item.target} ${item.now}`);
+  for (const item of proposals.ideas) add("idea", item.text);
+  for (const item of proposals.hypotheses) add("hypothesis", item.text);
+  for (const item of proposals.weaknesses) add("weakness", item.title);
+  return Array.from(seen);
+}
+
+const isSuppressed = (
+  suppressed: ReadonlySet<string> | undefined,
+  kinds: ReadonlyArray<string>,
+  text: string,
+): boolean => {
+  if (suppressed === undefined || suppressed.size === 0) return false;
+  return kinds.some((kind) => suppressed.has(dreamProposalFingerprint(kind, text)));
+};
+
+const failsSafetyCheck = (raw: unknown, cleaned: string): boolean => {
+  const rawText = typeof raw === "string" ? raw : "";
+  return (
+    holdsSecret(rawText) ||
+    holdsSecret(cleaned) ||
+    NEGATIVE_TOOL_CLAIM.test(rawText) ||
+    NEGATIVE_TOOL_CLAIM.test(cleaned)
+  );
+};
 
 const isTruncatedMessage = (text: string): boolean => {
   const trimmed = text.trim();
@@ -301,23 +399,36 @@ export function parseDreamProposals(
   raw: string,
   ownerMessages: ReadonlyArray<string>,
   allowedNoteSlugs?: ReadonlySet<string>,
+  options?: ParseDreamProposalsOptions,
 ): DreamVerifiedProposals | null {
   const parsed = extractJsonObject(raw);
   if (parsed === null) return null;
   if (
     !Array.isArray(parsed["learned"]) &&
     !Array.isArray(parsed["outdated"]) &&
-    !Array.isArray(parsed["ideas"])
+    !Array.isArray(parsed["ideas"]) &&
+    !Array.isArray(parsed["hypotheses"]) &&
+    !Array.isArray(parsed["weaknesses"])
   ) {
     return null;
   }
+  const maxLearned = options?.maxLearned ?? MAX_LEARNED;
+  const maxOutdated = options?.maxOutdated ?? MAX_OUTDATED;
+  const maxIdeas = options?.maxIdeas ?? MAX_IDEAS;
+  const maxHypotheses = options?.maxHypotheses ?? MAX_HYPOTHESES;
+  const maxWeaknesses = options?.maxWeaknesses ?? MAX_WEAKNESSES;
+  const minConfidence = options?.minConfidence ?? DREAM_MIN_CONFIDENCE;
+  const suppressedFingerprints = options?.suppressedFingerprints;
+
   const learned: Array<DreamLearnedClaim> = [];
   const outdated: Array<DreamOutdatedClaim> = [];
   const ideas: Array<DreamIdea> = [];
+  const hypotheses: Array<DreamHypothesis> = [];
+  const weaknesses: Array<DreamWeakness> = [];
   const rejected: Array<{ readonly text: string; readonly reason: string }> = [];
 
   for (const item of Array.isArray(parsed["learned"]) ? parsed["learned"] : []) {
-    if (learned.length >= MAX_LEARNED || item === null || typeof item !== "object") continue;
+    if (learned.length >= maxLearned || item === null || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
     const text = cleanSentence(record["text"]);
     const from = strictCitedIndices(record["from"], ownerMessages.length, 1);
@@ -329,12 +440,12 @@ export function parseDreamProposals(
       if (
         typeof rawConfidence !== "number" ||
         !Number.isFinite(rawConfidence) ||
-        rawConfidence < DREAM_MIN_CONFIDENCE ||
+        rawConfidence < minConfidence ||
         rawConfidence > 1
       ) {
         rejected.push({
           text,
-          reason: `Confidence ${String(rawConfidence)} must be between ${DREAM_MIN_CONFIDENCE} and 1.`,
+          reason: `Confidence ${String(rawConfidence)} must be between ${minConfidence} and 1.`,
         });
         continue;
       }
@@ -348,6 +459,10 @@ export function parseDreamProposals(
       rejected.push({ text, reason: check.reason });
       continue;
     }
+    if (isSuppressed(suppressedFingerprints, ["learned"], text)) {
+      rejected.push({ text, reason: ANTI_LOOP_COOLDOWN_REASON });
+      continue;
+    }
     learned.push({
       text,
       from,
@@ -358,7 +473,7 @@ export function parseDreamProposals(
   }
 
   for (const item of Array.isArray(parsed["outdated"]) ? parsed["outdated"] : []) {
-    if (outdated.length >= MAX_OUTDATED || item === null || typeof item !== "object") continue;
+    if (outdated.length >= maxOutdated || item === null || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
     const target = cleanSentence(record["target"]);
     const now = cleanSentence(record["now"]);
@@ -381,6 +496,13 @@ export function parseDreamProposals(
       rejected.push({ text: now, reason: check.reason });
       continue;
     }
+    if (
+      isSuppressed(suppressedFingerprints, ["outdated"], `${target} ${now}`) ||
+      isSuppressed(suppressedFingerprints, ["outdated"], now)
+    ) {
+      rejected.push({ text: now, reason: ANTI_LOOP_COOLDOWN_REASON });
+      continue;
+    }
     outdated.push({
       target,
       now,
@@ -391,7 +513,7 @@ export function parseDreamProposals(
   }
 
   for (const item of Array.isArray(parsed["ideas"]) ? parsed["ideas"] : []) {
-    if (ideas.length >= MAX_IDEAS || item === null || typeof item !== "object") continue;
+    if (ideas.length >= maxIdeas || item === null || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
     const text = cleanSentence(record["text"]);
     const from = strictCitedIndices(record["from"], ownerMessages.length, 2);
@@ -412,10 +534,93 @@ export function parseDreamProposals(
       rejected.push({ text, reason: "Idea cites a truncated owner message." });
       continue;
     }
+    if (isSuppressed(suppressedFingerprints, ["idea", "ideas"], text)) {
+      rejected.push({ text, reason: ANTI_LOOP_COOLDOWN_REASON });
+      continue;
+    }
     ideas.push({ text, from, messages: citedMessages });
   }
 
-  return { learned, outdated, ideas, rejected };
+  for (const item of Array.isArray(parsed["hypotheses"]) ? parsed["hypotheses"] : []) {
+    if (hypotheses.length >= maxHypotheses || item === null || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const text = cleanSentence(record["text"], MAX_CLAIM_CHARS);
+    const basis = cleanSentence(record["basis"], MAX_BASIS_CHARS);
+    const testPlan = cleanSentence(record["testPlan"], MAX_TEST_PLAN_CHARS);
+    if (text === "") continue;
+    if (
+      failsSafetyCheck(record["text"], text) ||
+      failsSafetyCheck(record["basis"], basis) ||
+      failsSafetyCheck(record["testPlan"], testPlan)
+    ) {
+      rejected.push({ text, reason: "Hypothesis failed secret or anti-hoarding check." });
+      continue;
+    }
+    if (basis === "" || testPlan === "") {
+      rejected.push({
+        text,
+        reason: "Hypothesis must include non-empty basis and testPlan.",
+      });
+      continue;
+    }
+    const from =
+      record["from"] === undefined
+        ? []
+        : strictCitedIndices(record["from"], ownerMessages.length, 0);
+    if (from === null) {
+      rejected.push({ text, reason: "Invalid or duplicate owner message citations." });
+      continue;
+    }
+    if (isSuppressed(suppressedFingerprints, ["hypothesis", "hypotheses"], text)) {
+      rejected.push({ text, reason: ANTI_LOOP_COOLDOWN_REASON });
+      continue;
+    }
+    hypotheses.push({ text, basis, testPlan, from });
+  }
+
+  for (const item of Array.isArray(parsed["weaknesses"]) ? parsed["weaknesses"] : []) {
+    if (weaknesses.length >= maxWeaknesses || item === null || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const title = cleanSentence(record["title"], MAX_WEAKNESS_TITLE_CHARS);
+    const evidence = cleanSentence(record["evidence"], MAX_CLAIM_CHARS);
+    const rawDomain = typeof record["domain"] === "string" ? record["domain"].trim() : "";
+    if (title === "") continue;
+    if (
+      failsSafetyCheck(record["title"], title) ||
+      failsSafetyCheck(record["evidence"], evidence)
+    ) {
+      rejected.push({ text: title, reason: "Weakness failed secret or anti-hoarding check." });
+      continue;
+    }
+    if (evidence === "") {
+      rejected.push({ text: title, reason: "Weakness must include non-empty evidence." });
+      continue;
+    }
+    if (!VALID_RSI_DOMAINS.has(rawDomain)) {
+      rejected.push({
+        text: title,
+        reason: `Weakness domain "${holdsSecret(rawDomain) ? "[redacted]" : rawDomain}" is not a valid RSI domain.`,
+      });
+      continue;
+    }
+    const rawSeverity = record["severity"];
+    const severity =
+      typeof rawSeverity === "number" && Number.isFinite(rawSeverity)
+        ? Math.min(5, Math.max(1, Math.round(rawSeverity)))
+        : 2;
+    if (isSuppressed(suppressedFingerprints, ["weakness", "weaknesses"], title)) {
+      rejected.push({ text: title, reason: ANTI_LOOP_COOLDOWN_REASON });
+      continue;
+    }
+    weaknesses.push({
+      title,
+      domain: rawDomain as RsiDomain,
+      evidence,
+      severity,
+    });
+  }
+
+  return { learned, outdated, ideas, hypotheses, weaknesses, rejected };
 }
 
 const formatCitationRefs = (from: ReadonlyArray<number>): string =>
@@ -430,10 +635,14 @@ const formatAttestedMessageLine = (idx: number, message: string): string =>
  * output well below the 120,000-char orchestrator message cap without truncating messages.
  */
 export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): string | null {
+  const hypotheses = proposals.hypotheses ?? [];
+  const weaknesses = proposals.weaknesses ?? [];
   if (
     proposals.learned.length === 0 &&
     proposals.outdated.length === 0 &&
-    proposals.ideas.length === 0
+    proposals.ideas.length === 0 &&
+    hypotheses.length === 0 &&
+    weaknesses.length === 0
   ) {
     return null;
   }
@@ -444,6 +653,8 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
   const keptLearned: Array<string> = [];
   const keptOutdated: Array<string> = [];
   const keptIdeas: Array<string> = [];
+  const keptHypotheses: Array<string> = [];
+  const keptWeaknesses: Array<string> = [];
 
   // Reserve space for section headings and separators.
   let usedChars = intro.length + 512;
@@ -479,8 +690,29 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
     const line = `- Cites ${formatCitationRefs(item.from)} | ${item.text}`;
     if (tryAddCited(item.from, item.messages, line.length + 1)) keptIdeas.push(line);
   }
+  for (const item of hypotheses) {
+    const citePrefix = item.from.length > 0 ? `Cites ${formatCitationRefs(item.from)} | ` : "";
+    const line = `- ${citePrefix}${item.text} (basis: ${item.basis}; test: ${item.testPlan})`;
+    if (usedChars + line.length + 1 <= MAX_SUMMARY_CHARS) {
+      usedChars += line.length + 1;
+      keptHypotheses.push(line);
+    }
+  }
+  for (const item of weaknesses) {
+    const line = `- [${item.domain}, sev ${item.severity}/5] ${item.title}: ${item.evidence}`;
+    if (usedChars + line.length + 1 <= MAX_SUMMARY_CHARS) {
+      usedChars += line.length + 1;
+      keptWeaknesses.push(line);
+    }
+  }
 
-  if (keptLearned.length === 0 && keptOutdated.length === 0 && keptIdeas.length === 0) {
+  if (
+    keptLearned.length === 0 &&
+    keptOutdated.length === 0 &&
+    keptIdeas.length === 0 &&
+    keptHypotheses.length === 0 &&
+    keptWeaknesses.length === 0
+  ) {
     return null;
   }
 
@@ -516,6 +748,12 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
         ...keptIdeas,
       ].join("\n"),
     );
+  }
+  if (keptHypotheses.length > 0) {
+    sections.push(["Hypotheses to test:", ...keptHypotheses].join("\n"));
+  }
+  if (keptWeaknesses.length > 0) {
+    sections.push(["Weaknesses spotted:", ...keptWeaknesses].join("\n"));
   }
   return sections.join("\n\n");
 }

@@ -1,4 +1,5 @@
 import type { ReadOutcome } from "../readOutcome.ts";
+import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 
 /**
  * Julio's standing approval lets a worker's pull request merge without him when Codex approved it
@@ -85,7 +86,13 @@ export interface MergeGateResult {
   readonly sensitive: ReadonlyArray<{ readonly path: string; readonly area: string }>;
 }
 
-type Area = "auth" | "billing" | "DNS" | "database schema" | "production config";
+type Area =
+  | "auth"
+  | "billing"
+  | "DNS"
+  | "database schema"
+  | "production config"
+  | "safety controls";
 
 // Explicit files first: CI, env files, unit files, deploy and app build settings, schema files.
 const AREA_FILES: ReadonlyArray<{ readonly area: Area; readonly pattern: RegExp }> = [
@@ -208,6 +215,7 @@ const nameWords = (name: string) =>
     .filter((word) => word !== "");
 
 export const nukoSensitiveArea = (path: string): Area | null => {
+  if (isProtectedRsiPath(path)) return "safety controls";
   const lower = path.toLowerCase();
   const file = AREA_FILES.find(({ pattern }) => pattern.test(lower));
   if (file !== undefined) return file.area;
@@ -251,6 +259,7 @@ const ANCHORED_TEST_PROOF = /\b(?:test|tests|spec|vitest|check:changed|vp\s+test
 const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
   const lower = path.toLowerCase();
   const areas = new Set<Area>();
+  if (isProtectedRsiPath(path)) areas.add("safety controls");
   for (const file of AREA_FILES) {
     if (file.pattern.test(lower)) areas.add(file.area);
   }
@@ -267,6 +276,7 @@ const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
 
 const isTestOnlyMigrationPath = (path: string): boolean => {
   if (!TEST_ONLY_FILE.test(path)) return false;
+  if (isProtectedRsiPath(path)) return false;
   const lower = path.toLowerCase();
   if (AREA_FILES.some(({ pattern }) => pattern.test(lower))) return false;
   return sensitiveAreasFor(path).every((area) => area === "database schema");

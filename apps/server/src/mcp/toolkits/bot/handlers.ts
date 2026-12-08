@@ -18,6 +18,7 @@ import {
   nukoGuardDreamNoteDelete,
   nukoGuardDreamNoteWrite,
   nukoGuardDreamSharedWrite,
+  nukoRecordDreamWakeApplication,
 } from "../../../nuko/memory/dream.ts"; // nuko:
 import {
   nukoReadServiceAccountsNote,
@@ -135,8 +136,9 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
         );
         return { saved: true };
       }
-      yield* nukoGuardDreamNoteWrite(bots, threadId, note); // nuko:
+      const changedDuringDream = yield* nukoGuardDreamNoteWrite(bots, threadId, note); // nuko:
       yield* bots.writeNote({ threadId, ...note }).pipe(Effect.mapError(botFailure));
+      if (changedDuringDream) yield* nukoRecordDreamWakeApplication(threadId); // nuko:
       return { saved: true };
     }),
   ),

@@ -29,6 +29,7 @@ import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { enabledForThreadOrLinked, mcpFailure } from "./mcpHelpers.ts";
 import { nukoMarkHandoff } from "./botChat/handoff.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
+import { RsiService } from "./rsi/RsiService.ts";
 
 const BotEntry = Schema.Struct({
   name: Schema.String,
@@ -292,6 +293,17 @@ const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
 export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendInput) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const bot = yield* findBot(scope, input.bot, input.machine);
+  const rsiOpt = yield* Effect.serviceOption(RsiService);
+  const callerThreadId = scope.thread?.threadId;
+  if (Option.isSome(rsiOpt) && callerThreadId !== undefined && callerThreadId !== bot.threadId) {
+    const pingPong = yield* rsiOpt.value.checkBotPingPong(callerThreadId, bot.threadId);
+    if (!pingPong.allowed) {
+      return yield* failure(
+        "invalid_request",
+        pingPong.reason ?? "Bot-to-Bot message rate limit reached; wait or ask Julio.",
+      );
+    }
+  }
   const message = yield* nukoPrepareBotMessage(input.message);
   const target = PeerForwarding.remoteTarget(scope, bot.environmentId);
   const read = `read ${bot.name}'s answer with t3_thread_read, threadId ${bot.threadId}`;

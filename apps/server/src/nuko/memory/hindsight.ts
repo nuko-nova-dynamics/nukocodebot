@@ -672,7 +672,9 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
             ...(merged.source === undefined ? {} : { source: merged.source }),
             ...(stale === undefined ? {} : { stale }),
             ...(stale === "ended" && expiresAt !== undefined ? { endedAt: expiresAt } : {}),
-            ...(Number.isFinite(mentionedMs) ? { observedAt: mentionedMs } : {}),
+            ...(Number.isFinite(mentionedMs)
+              ? { observedAt: mentionedMs, reportedAt: mentionedMs }
+              : {}),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
               ? { expiresAt }
               : stale === undefined && resolvedExpiry === null

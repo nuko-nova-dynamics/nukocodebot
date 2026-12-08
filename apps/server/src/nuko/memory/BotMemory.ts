@@ -236,6 +236,7 @@ export function make(
     const annotated = merged.matches.map(
       ({
         validFrom: _validFrom,
+        reportedAt: _reportedAt,
         expiresAt: _expiresAt,
         endedAt: _endedAt,
         observedAt: _observedAt,
