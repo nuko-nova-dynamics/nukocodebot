@@ -165,10 +165,24 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
     target.runId !== undefined &&
     latestRun !== undefined &&
     (watchedRun === undefined || latestRun.ordinal > watchedRun.ordinal);
+  // nuko: a queued run cancelled before it started never ran: its message joined the running turn,
+  // or was dropped. The work ends with the newest run that did start, as for a local worker.
+  const startedRun =
+    watchedRun?.status === "cancelled" && watchedRun.startedAt === null
+      ? first.recentRuns.reduce<(typeof first.recentRuns)[number] | undefined>(
+          (newest, candidate) =>
+            candidate.startedAt !== null &&
+            (newest === undefined || candidate.ordinal > newest.ordinal)
+              ? candidate
+              : newest,
+          undefined,
+        )
+      : undefined;
   const run =
-    watchedRun?.status === "interrupted" || target.runId === undefined || followsLater
+    startedRun ??
+    (watchedRun?.status === "interrupted" || target.runId === undefined || followsLater
       ? latestRun
-      : watchedRun;
+      : watchedRun);
   const observed =
     firstRun === undefined
       ? run === undefined

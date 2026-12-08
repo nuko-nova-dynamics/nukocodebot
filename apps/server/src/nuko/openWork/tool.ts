@@ -79,7 +79,7 @@ export const NukoBotOpenWorkReported = Tool.make("t3_bot_open_work_reported", {
     BotService.BotService,
   ],
   description:
-    "Mark one ended item of your open work as reported, after you told Julio its outcome in this turn (with send_to_user, or in your reply when he wrote to you). Refused when he has not heard from you in this turn since it ended.",
+    "Mark one ended item of your open work as reported once Julio has its outcome from you (with send_to_user, or in your reply when he wrote to you), in this turn or an earlier one. Refused when nothing from you reached him since it ended.",
   parameters: ReportedParameters,
   success: Schema.Struct({ status: Schema.Literals(["reported", "pending"]) }),
 })

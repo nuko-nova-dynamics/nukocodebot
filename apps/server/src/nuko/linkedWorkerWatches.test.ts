@@ -358,11 +358,13 @@ const run = (
   ordinal: number,
   status: string,
   completedAt: string | null = null,
+  startedAt?: string | null,
 ) => ({
   runId,
   ordinal,
   status,
   completedAt,
+  ...(startedAt === undefined ? {} : { startedAt }),
 });
 const worker = (
   runs: ReadonlyArray<ReturnType<typeof run>>,
@@ -376,7 +378,7 @@ const worker = (
     nextPosition: null,
   }) as unknown as OrchestratorMcpThreadReadResult;
 
-const following = () => {
+const following = (watched: typeof followed = followed) => {
   const wakes: BotWake[] = [];
   const ended: string[] = [];
   const follow = (reply: OrchestratorMcpThreadReadResult) =>
@@ -390,7 +392,7 @@ const following = () => {
       },
       scope,
       botThreadId,
-      followed,
+      watched,
       0,
       {
         linkedRead: () => Effect.void,
@@ -488,6 +490,36 @@ it.effect(
       yield* uncontinued.follow(reply);
       expect(uncontinued.ended).toEqual(["cancelled"]);
     }),
+);
+
+// nuko: a follow-up sent while the worker was busy is queued as run 2, then joins run 1 as a
+// steer; run 2 is cancelled without ever starting while run 1 keeps working.
+it.effect("keeps following a worker whose queued follow-up joined its running turn", () =>
+  Effect.gen(function* () {
+    const { wakes, ended, follow } = following({ ...target, runId: RunId.make("run-2") });
+    const at = "1970-01-01T00:00:00.000Z";
+    const folded = run("run-2", 2, "cancelled", at, null);
+    // Past the recovery grace, so only the folded run's start decides.
+    yield* TestClock.adjust("5 minutes");
+    yield* follow(
+      worker([folded, run("run-1", 1, "running", null, at)], {
+        latestRunId: "run-2",
+        activeRunId: "run-1",
+        pendingBackgroundTasks: [],
+      }),
+    );
+    expect(ended).toEqual([]);
+    expect(wakes).toEqual([]);
+    yield* follow(
+      worker([folded, run("run-1", 1, "completed", at, at)], {
+        latestRunId: "run-2",
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      }),
+    );
+    expect(ended).toEqual(["completed"]);
+    expect(wakes.map((wake) => wake.key.includes("run:run-1"))).toEqual([true]);
+  }),
 );
 
 const endedItem = (environmentId: EnvironmentId, id = `item-${environmentId}`) => ({
