@@ -70,31 +70,35 @@ export const filterDiscoveredPullRequestRepos = Effect.fn("Nuko.filterDiscovered
       ("kind" in filter && (filter.kind === "labels" || filter.kind === "authors"));
     if (!isListing) return Effect.succeed({ projects, remoteHosts });
 
-    const provider = registry.kinds.find((kind) => kind === "github");
-    const api = provider === undefined ? null : registry.get(provider);
-    const canPush = api === null ? undefined : repositoryPushLookup(api);
-    if (canPush === undefined) {
-      return Effect.succeed({ projects, remoteHosts });
-    }
+    return registry.get("github").pipe(
+      Effect.flatMap((api) => {
+        const canPush = api === null ? undefined : repositoryPushLookup(api);
+        if (canPush === undefined) {
+          return Effect.succeed({ projects, remoteHosts });
+        }
 
-    return filterDiscoveredRepositories(
-      projects,
-      (project) => {
-        const identity = project.repositoryIdentity;
-        const repository = sourceControlDefinitions.repositorySelector(identity);
-        if (!identity || repository === null) return undefined;
-        const { remoteUrl } = identity.locator;
-        const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
-        const remote =
-          recognized === null ? undefined : remoteHosts.get(remoteHostKey(recognized, remoteUrl));
-        const kind = remote?.kind ?? identity.provider;
-        if (kind !== "github") return undefined;
-        const host = remote?.host ?? sourceControlDefinitions.changeRequestHost(identity, kind);
-        if (filter.host !== undefined && host !== filter.host.toLowerCase()) return undefined;
-        return { host, repository };
-      },
-      canPush,
-      concurrency,
-    ).pipe(Effect.map((projects) => ({ projects, remoteHosts })));
+        return filterDiscoveredRepositories(
+          projects,
+          (project) => {
+            const identity = project.repositoryIdentity;
+            const repository = sourceControlDefinitions.repositorySelector(identity);
+            if (!identity || repository === null) return undefined;
+            const { remoteUrl } = identity.locator;
+            const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
+            const remote =
+              recognized === null
+                ? undefined
+                : remoteHosts.get(remoteHostKey(recognized, remoteUrl));
+            const kind = remote?.kind ?? identity.provider;
+            if (kind !== "github") return undefined;
+            const host = remote?.host ?? sourceControlDefinitions.changeRequestHost(identity, kind);
+            if (filter.host !== undefined && host !== filter.host.toLowerCase()) return undefined;
+            return { host, repository };
+          },
+          canPush,
+          concurrency,
+        ).pipe(Effect.map((projects) => ({ projects, remoteHosts })));
+      }),
+    );
   },
 );
