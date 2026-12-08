@@ -7,11 +7,7 @@ import * as Option from "effect/Option";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDeveloperInstructions.ts";
-import {
-  BOT_AUTHORITY_FOOTER,
-  renderBotAuthorityBlock,
-  renderWorkerLineageBlock,
-} from "./constitution/lineage.ts";
+import { renderBotAuthorityBlock, renderWorkerLineageBlock } from "./constitution/lineage.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./constitution/store.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 
@@ -118,9 +114,6 @@ export const nukoSessionRulesFor = <E>(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-const BASE_SECTION_HEADER = "[Nuko Bot rules]";
-const RSI_SECTION_HEADER = "[Bot Verified Self-Improvement Strategies";
-
 const splitLinesIntoBoundedChunks = (lines: ReadonlyArray<string>): string[] => {
   const pieces: string[] = [];
   let current: string | undefined;
@@ -141,38 +134,19 @@ type CodexRuleSectionKind = "authority" | "base" | "rsi";
 
 /**
  * Codex truncates a context entry over its cap, so the rules go in line-aligned pieces.
- * Using section-local keys (`authority`, `base`, `rsi`) and keeping blank-line separators on the
- * dynamic `authority`/`rsi` sections guarantees every `nuko_bot_rules_base_*` key and value stays
- * byte-identical across any authority chunk growth or RSI toggle, while joining back verbatim with "\n".
+ * Matching the exact static `botSessionInstructions()` body isolates `authority`, `base`, and `rsi`
+ * under section-local keys so `nuko_bot_rules_base_*` keys and values stay byte-identical across
+ * any authority growth, quoted headings/footers, or RSI toggles, while joining verbatim with "\n".
  */
 export const nukoCodexRuleEntries = (
   rules: string | undefined,
 ): Record<string, { readonly kind: "application"; readonly value: string }> => {
   if (rules === undefined || rules.trim() === "") return {};
-  const allLines = rules.split("\n");
-  // Locate `[Nuko Bot rules]` strictly after the LAST attested authority footer when present
-  // (so a quoted footer or heading inside owner preferences can never be mistaken for a boundary),
-  // and locate RSI strategies strictly after `baseIdx`.
-  const authorityFooterIdx = allLines.lastIndexOf(BOT_AUTHORITY_FOOTER);
-  const baseSearchFrom = authorityFooterIdx === -1 ? 0 : authorityFooterIdx + 1;
-  let baseIdx = -1;
-  for (let i = baseSearchFrom; i < allLines.length; i += 1) {
-    if (allLines[i]!.startsWith(BASE_SECTION_HEADER)) {
-      baseIdx = i;
-      break;
-    }
-  }
-  let rsiIdx = -1;
-  const rsiSearchFrom = baseIdx !== -1 ? baseIdx + 1 : baseSearchFrom;
-  for (let i = allLines.length - 1; i >= rsiSearchFrom; i -= 1) {
-    if (allLines[i]!.startsWith(RSI_SECTION_HEADER)) {
-      rsiIdx = i;
-      break;
-    }
-  }
+  const baseBody = botSessionInstructions();
+  const baseOffset = rules.indexOf(baseBody);
 
-  if (baseIdx === -1 && rsiIdx === -1) {
-    const pieces = splitLinesIntoBoundedChunks(allLines);
+  if (baseOffset === -1) {
+    const pieces = splitLinesIntoBoundedChunks(rules.split("\n"));
     return Object.fromEntries(
       pieces.map((value, index) => [
         `nuko_bot_rules_${String(index + 1).padStart(2, "0")}`,
@@ -181,28 +155,20 @@ export const nukoCodexRuleEntries = (
     );
   }
 
+  const beforeBase = rules.slice(0, baseOffset);
+  const afterBase = rules.slice(baseOffset + baseBody.length);
   const sections: Array<{ readonly kind: CodexRuleSectionKind; readonly lines: string[] }> = [];
-  const firstStaticIdx = baseIdx !== -1 ? baseIdx : rsiIdx;
-  if (firstStaticIdx > 0) {
-    // Authority block precedes base/rsi; keep any trailing blank separator line inside authority
-    // so base starts cleanly at `[Nuko Bot rules]` whether or not authority is present.
-    sections.push({ kind: "authority", lines: allLines.slice(0, firstStaticIdx) });
+
+  if (beforeBase !== "") {
+    // Joining with "\n" re-inserts one newline between authority and base, so strip one trailing "\n" if present.
+    const authorityText = beforeBase.endsWith("\n") ? beforeBase.slice(0, -1) : beforeBase;
+    sections.push({ kind: "authority", lines: authorityText.split("\n") });
   }
-  if (baseIdx !== -1) {
-    if (rsiIdx !== -1 && rsiIdx > baseIdx) {
-      // Keep the blank separator line(s) before RSI on the RSI section so toggling RSI never
-      // mutates the final static `base` chunk.
-      let baseEnd = rsiIdx;
-      while (baseEnd > baseIdx + 1 && allLines[baseEnd - 1] === "") {
-        baseEnd -= 1;
-      }
-      sections.push({ kind: "base", lines: allLines.slice(baseIdx, baseEnd) });
-      sections.push({ kind: "rsi", lines: allLines.slice(baseEnd) });
-    } else {
-      sections.push({ kind: "base", lines: allLines.slice(baseIdx) });
-    }
-  } else if (rsiIdx !== -1) {
-    sections.push({ kind: "rsi", lines: allLines.slice(rsiIdx) });
+  sections.push({ kind: "base", lines: baseBody.split("\n") });
+  if (afterBase !== "") {
+    // Joining with "\n" re-inserts one newline between base and rsi, so strip one leading "\n" if present.
+    const rsiText = afterBase.startsWith("\n") ? afterBase.slice(1) : afterBase;
+    sections.push({ kind: "rsi", lines: rsiText.split("\n") });
   }
 
   const entries: Array<

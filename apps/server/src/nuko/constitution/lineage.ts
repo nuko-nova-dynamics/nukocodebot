@@ -64,7 +64,7 @@ export interface VerifiedPeerLineageBundle {
 }
 
 export const BOT_AUTHORITY_HEADER = "[Julio's Attested Rules: Highest Authority]";
-export const BOT_AUTHORITY_FOOTER = "[End of Julio's Attested Rules]";
+const BOT_AUTHORITY_FOOTER = "[End of Julio's Attested Rules]";
 export const WORKER_LINEAGE_HEADER_PREFIX = "[Nuko Inherited Owner Rules: Signed Lineage Bundle";
 const WORKER_LINEAGE_FOOTER = "[End of Inherited Owner Rules]";
 export const PEER_RULE_BUNDLE_HEADER = "x-nuko-rule-bundle";

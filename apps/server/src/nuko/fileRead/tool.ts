@@ -602,7 +602,7 @@ const callerBot = Effect.gen(function* () {
 
 const TOO_OLD = /'t3_bot_file_read' not found|Unknown tool:? '?t3_bot_file_read/u;
 const UNSUPPORTED_TARGETED_ARG =
-  /Unknown arguments?|unexpected (?:key|property|field|argument)|unknown (?:key|property|field|argument)|additional properties/iu;
+  /^(?:Unknown arguments?\s+"(?:tailBytes|startLine|endLine|pattern|maxMatches)"|(?:Invalid|Unexpected)\s+(?:tool\s+)?(?:arguments?|parameters?|properties?)\b.*\b(?:tailBytes|startLine|endLine|pattern|maxMatches)\b)/iu;
 
 const usesTargetedReadOption = (input: Parameters): boolean =>
   input.tailBytes !== undefined ||

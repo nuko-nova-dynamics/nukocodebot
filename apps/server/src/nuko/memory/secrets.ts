@@ -228,6 +228,93 @@ export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
 
 const MAX_WINDOWED_BASE64_CANDIDATES = 2_048;
 
+const isBase64CharCode = (code: number): boolean =>
+  (code >= 0x41 && code <= 0x5a) || // A-Z
+  (code >= 0x61 && code <= 0x7a) || // a-z
+  (code >= 0x30 && code <= 0x39) || // 0-9
+  code === 0x2b || // +
+  code === 0x2f || // /
+  code === 0x5f || // _
+  code === 0x2d; // -
+
+const isEncodedB64EscapeAt = (text: string, index: number): boolean => {
+  if (index < 0 || index + 2 >= text.length || text.charCodeAt(index) !== 0x25) return false;
+  const h1 = text.charCodeAt(index + 1);
+  const h2 = text.charCodeAt(index + 2);
+  return h1 === 0x32 && (h2 === 0x62 || h2 === 0x42 || h2 === 0x66 || h2 === 0x46); // %2b/%2f
+};
+
+const isEncodedEqualsAt = (text: string, index: number): boolean => {
+  if (index < 0 || index + 2 >= text.length || text.charCodeAt(index) !== 0x25) return false;
+  const h1 = text.charCodeAt(index + 1);
+  const h2 = text.charCodeAt(index + 2);
+  return h1 === 0x33 && (h2 === 0x64 || h2 === 0x44); // %3d
+};
+
+/** Linear-time scan of a contiguous base64/percent-escaped run starting at index 0. */
+const leadingEdgeBase64End = (text: string): number => {
+  let i = 0;
+  let units = 0;
+  // Buffer cut mid-escape at start (e.g. `2b...`, `2f...`, `3d`, `b...`, `f...`, `d`).
+  if (
+    /^(?:2[bBfF]|3[dD]|[bBfFdD])(?=[A-Za-z0-9+/_-]|%2[bBfF]|%3[dD])/u.test(text) &&
+    text.length > 0
+  ) {
+    i = /^[23][bBfFdD]/u.test(text) ? 2 : 1;
+    units += 1;
+  }
+  while (i < text.length) {
+    if (isBase64CharCode(text.charCodeAt(i))) {
+      i += 1;
+      units += 1;
+    } else if (isEncodedB64EscapeAt(text, i)) {
+      i += 3;
+      units += 1;
+    } else {
+      break;
+    }
+  }
+  for (let pad = 0; pad < 2 && i < text.length; pad += 1) {
+    if (text.charCodeAt(i) === 0x3d) i += 1;
+    else if (isEncodedEqualsAt(text, i)) i += 3;
+    else break;
+  }
+  return units >= 16 ? i : 0;
+};
+
+/** Linear-time scan of a contiguous base64/percent-escaped run ending at `text.length`. */
+const trailingEdgeBase64Start = (text: string): number => {
+  let i = text.length;
+  // Allow a partial percent escape at the exact cut edge (`%`, `%2`, `%3`).
+  if (
+    i >= 2 &&
+    text.charCodeAt(i - 2) === 0x25 &&
+    (text.charCodeAt(i - 1) === 0x32 || text.charCodeAt(i - 1) === 0x33)
+  ) {
+    i -= 2;
+  } else if (i >= 1 && text.charCodeAt(i - 1) === 0x25) {
+    i -= 1;
+  }
+  for (let pad = 0; pad < 2 && i > 0; pad += 1) {
+    if (text.charCodeAt(i - 1) === 0x3d) i -= 1;
+    else if (i >= 3 && isEncodedEqualsAt(text, i - 3)) i -= 3;
+    else break;
+  }
+  let units = 0;
+  while (i > 0) {
+    if (i >= 3 && isEncodedB64EscapeAt(text, i - 3)) {
+      i -= 3;
+      units += 1;
+    } else if (isBase64CharCode(text.charCodeAt(i - 1))) {
+      i -= 1;
+      units += 1;
+    } else {
+      break;
+    }
+  }
+  return units >= 16 ? i : text.length;
+};
+
 /**
  * Whole-buffer fail-closed secret masking: withholds overlong (>64 KB) or edge-cut base64 runs
  * and any tail past the 2,048-candidate cap, optionally preserving line numbers across redactions.
@@ -248,18 +335,17 @@ export const maskSecretsInWindowed = (
       spans.push([match.index, match.index + match[0].length]);
     }
   }
-  // Fail closed on any contiguous base64 run truncated by the read buffer edge so partial
-  // credentials cut by a fixed read window can never survive unrecognized.
+  // Fail closed on any contiguous base64 run truncated by the read buffer edge in linear O(k) time.
   if (options?.cutAtStart === true) {
-    const lead = /^(?:[A-Za-z0-9+/_-]|%2[bBfF]){16,}(?:=|%3[dD]){0,2}/u.exec(text);
-    if (lead !== null && lead[0].length > from) {
-      spans.push([0, lead[0].length]);
+    const leadEnd = leadingEdgeBase64End(text);
+    if (leadEnd > from) {
+      spans.push([0, leadEnd]);
     }
   }
   if (options?.cutAtEnd === true) {
-    const tail = /(?:[A-Za-z0-9+/_-]|%2[bBfF]){16,}(?:=|%3[dD]){0,2}$/u.exec(text);
-    if (tail !== null && tail.index < to) {
-      spans.push([tail.index, text.length]);
+    const tailStart = trailingEdgeBase64Start(text);
+    if (tailStart < to) {
+      spans.push([tailStart, text.length]);
     }
   }
   const { spans: b64Spans, exhaustedAt } = base64SecretSpansWithStatus(
