@@ -101,7 +101,7 @@ const KnowledgeParameters = Schema.Struct({
   evidenceLimit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
   evidenceCharOffset: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   evidenceCharLimit: Schema.optional(
-    Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 12_000 })),
+    Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 8_000 })),
   ),
   sourceType: Schema.optional(RsiKnowledgeSourceType),
   sourceRef: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
@@ -571,8 +571,17 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
           itemsConsumed += 1;
         } else {
           if (pagedEvidence.length === 0) {
-            const cut = Math.max(1, spaceLeft);
-            const part = remaining.slice(0, cut).toWellFormed();
+            let cut = Math.max(1, Math.min(spaceLeft, remaining.length));
+            // Never split a UTF-16 surrogate pair across pages so reassembly is lossless.
+            if (
+              cut < remaining.length &&
+              cut > 1 &&
+              remaining.charCodeAt(cut - 1) >= 0xd800 &&
+              remaining.charCodeAt(cut - 1) <= 0xdbff
+            ) {
+              cut -= 1;
+            }
+            const part = remaining.slice(0, cut);
             pagedEvidence.push(part);
             nextEvidenceCharOffset = startAt + part.length;
           }

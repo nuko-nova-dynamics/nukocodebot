@@ -19,6 +19,8 @@ const holdsSecretValuePlain = (text: string): boolean =>
 // encoded credentials are caught and masked in prose, assignments, and URL query parameters.
 const BASE64_CANDIDATE =
   /(?<![A-Za-z0-9+/_-])(?:[A-Za-z0-9+/_-]|%2[bBfF]){16,65536}(?:=|%3[dD]){0,2}(?![A-Za-z0-9+/=_-]|%2[bBfF]|%3[dD])/gu;
+const OVERLONG_BASE64_CANDIDATE =
+  /(?<![A-Za-z0-9+/_-])(?:[A-Za-z0-9+/_-]|%2[bBfF]){65537,}(?:=|%3[dD]){0,2}(?![A-Za-z0-9+/=_-]|%2[bBfF]|%3[dD])/gu;
 const MAX_BASE64_CANDIDATES = 64;
 
 const decodeBase64Candidate = (token: string): string | undefined => {
@@ -227,21 +229,37 @@ export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
 const MAX_WINDOWED_BASE64_CANDIDATES = 2_048;
 
 /**
- * Masks secrets over large text buffers in a single whole-buffer pass (no boundary cuts that
- * could split a long base64 credential) with a generous candidate cap, failing closed by
- * withholding `[exhaustedAt, text.length]` if the cap is reached. Optionally preserves original
- * newline counts so downstream 1-indexed line numbers stay accurate across multiline secret blocks.
+ * Whole-buffer fail-closed secret masking: withholds overlong (>64 KB) or edge-cut base64 runs
+ * and any tail past the 2,048-candidate cap, optionally preserving line numbers across redactions.
  */
 export const maskSecretsInWindowed = (
   text: string,
   from = 0,
   to = text.length,
-  options?: { readonly preserveNewlines?: boolean | undefined },
+  options?: {
+    readonly preserveNewlines?: boolean | undefined;
+    readonly cutAtStart?: boolean | undefined;
+    readonly cutAtEnd?: boolean | undefined;
+  },
 ) => {
   const spans: Array<Span> = [];
-  for (const shape of [PRIVATE_KEY_BLOCK, ...GLOBAL_SHAPES]) {
+  for (const shape of [PRIVATE_KEY_BLOCK, ...GLOBAL_SHAPES, OVERLONG_BASE64_CANDIDATE]) {
     for (const match of text.matchAll(shape)) {
       spans.push([match.index, match.index + match[0].length]);
+    }
+  }
+  // Fail closed on any contiguous base64 run truncated by the read buffer edge so partial
+  // credentials cut by a fixed read window can never survive unrecognized.
+  if (options?.cutAtStart === true) {
+    const lead = /^(?:[A-Za-z0-9+/_-]|%2[bBfF]){16,}(?:=|%3[dD]){0,2}/u.exec(text);
+    if (lead !== null && lead[0].length > from) {
+      spans.push([0, lead[0].length]);
+    }
+  }
+  if (options?.cutAtEnd === true) {
+    const tail = /(?:[A-Za-z0-9+/_-]|%2[bBfF]){16,}(?:=|%3[dD]){0,2}$/u.exec(text);
+    if (tail !== null && tail.index < to) {
+      spans.push([tail.index, text.length]);
     }
   }
   const { spans: b64Spans, exhaustedAt } = base64SecretSpansWithStatus(
@@ -256,10 +274,20 @@ export const maskSecretsInWindowed = (
   return applyMaskedSpans(text, from, to, merged, options?.preserveNewlines === true);
 };
 
+const holdsSecretValueFailClosed = (text: string): boolean => {
+  if (holdsSecretValuePlain(text)) return true;
+  if (OVERLONG_BASE64_CANDIDATE.test(text)) {
+    OVERLONG_BASE64_CANDIDATE.lastIndex = 0;
+    return true;
+  }
+  const { spans, exhaustedAt } = base64SecretSpansWithStatus(text, MAX_WINDOWED_BASE64_CANDIDATES);
+  return spans.length > 0 || exhaustedAt !== null;
+};
+
 const MAX_CITATION_DEPTH = 4;
 
 const citationTextHoldsSecret = (text: string, depth = 0): boolean => {
-  if (holdsSecretValue(text)) return true;
+  if (holdsSecretValueFailClosed(text)) return true;
   const nested = collectAssistantCitations(text);
   if (nested.length === 0) return false;
   // Fail closed if nested citations exceed the recursion cap.

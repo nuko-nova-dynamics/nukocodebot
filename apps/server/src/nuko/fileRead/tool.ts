@@ -313,6 +313,10 @@ const readFilePart = Effect.fn("Nuko.botFileReadPart")(function* (
     whole,
     beforeText.length,
     beforeText.length + raw.length,
+    {
+      cutAtStart: beforeStart > 0,
+      cutAtEnd: partEnd + after.length < size,
+    },
   );
   return {
     kind: "file" as const,
@@ -366,6 +370,7 @@ const readFilteredFilePart = Effect.fn("Nuko.botFileReadFilteredPart")(function*
   // pattern can never probe secrets, and preserve newlines so 1-indexed line numbers stay exact.
   const { text: maskedText, masked } = maskSecretsInWindowed(whole, 0, raw.length, {
     preserveNewlines: true,
+    cutAtEnd: rawBytes.length + trailing.length < size,
   });
   const lines = maskedText.split(/\r?\n/u);
   const totalLines = lines.length;
@@ -597,7 +602,7 @@ const callerBot = Effect.gen(function* () {
 
 const TOO_OLD = /'t3_bot_file_read' not found|Unknown tool:? '?t3_bot_file_read/u;
 const UNSUPPORTED_TARGETED_ARG =
-  /unexpected|unknown (?:key|property|field|argument)|additional properties|tailBytes|startLine|endLine|pattern|maxMatches/iu;
+  /Unknown arguments?|unexpected (?:key|property|field|argument)|unknown (?:key|property|field|argument)|additional properties/iu;
 
 const usesTargetedReadOption = (input: Parameters): boolean =>
   input.tailBytes !== undefined ||

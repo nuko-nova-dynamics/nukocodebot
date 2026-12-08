@@ -150,10 +150,10 @@ export const nukoCodexRuleEntries = (
 ): Record<string, { readonly kind: "application"; readonly value: string }> => {
   if (rules === undefined || rules.trim() === "") return {};
   const allLines = rules.split("\n");
-  // Locate `[Nuko Bot rules]` strictly after the attested authority footer when present,
-  // and locate RSI strategies strictly after `baseIdx` so owner preferences quoting either
-  // heading can never be mistaken for a section boundary.
-  const authorityFooterIdx = allLines.indexOf(BOT_AUTHORITY_FOOTER);
+  // Locate `[Nuko Bot rules]` strictly after the LAST attested authority footer when present
+  // (so a quoted footer or heading inside owner preferences can never be mistaken for a boundary),
+  // and locate RSI strategies strictly after `baseIdx`.
+  const authorityFooterIdx = allLines.lastIndexOf(BOT_AUTHORITY_FOOTER);
   const baseSearchFrom = authorityFooterIdx === -1 ? 0 : authorityFooterIdx + 1;
   let baseIdx = -1;
   for (let i = baseSearchFrom; i < allLines.length; i += 1) {
