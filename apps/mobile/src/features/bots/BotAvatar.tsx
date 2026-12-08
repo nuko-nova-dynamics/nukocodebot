@@ -2,6 +2,7 @@ import {
   type AvatarMood,
   type AvatarState,
   type BotAvatar as BotAvatarLook,
+  botAvatarEngineState,
   botAvatarFor,
   botAvatarFrameSvg,
   botAvatarShownState,
@@ -59,7 +60,14 @@ function LiveAvatarSvg(props: {
       frame = requestAnimationFrame(draw);
       if (now - lastDrawnAt < FRAME_MS) return;
       lastDrawnAt = now;
-      const step = animator.step({ now, state, mood, target: gaze, reducedMotion: false });
+      // The same pose the frame draws (Nuko's own "needs you" for waiting), so blends line up.
+      const step = animator.step({
+        now,
+        state: botAvatarEngineState(state),
+        mood,
+        target: gaze,
+        reducedMotion: false,
+      });
       setXml(
         botAvatarFrameSvg(
           { definition, color },

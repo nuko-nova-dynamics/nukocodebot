@@ -115,5 +115,10 @@ workers stay out of the thread list.
 - The panel beside a Bot's conversation holds its avatar, instructions and notes, which you can
   edit, and can mute worker notifications other than requests for input. Its workers are listed
   there too. You can also ask the Bot to pick its own avatar.
+- A Bot's avatar shows what it is doing, in the way of what it is: a cat kneads while it works, a
+  rocket burns its engine, a mug steams. Three dots on its corner mean it is thinking, a "!" means
+  it stopped, and an amber dot or a raised paw, leaf or hand means it needs you. Now and then an
+  avatar at rest does something of its own, and it greets your pointer. With your system's Reduce
+  Motion setting on, avatars hold still poses that show the same states.
 - Archive a Bot when you are done: its workers go back to the thread list and it stops being
   woken. Unarchive it to take them back.

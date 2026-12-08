@@ -5,10 +5,16 @@ import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
 import { botWorkersBoard, groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
 import { useNavigate, useParams } from "@tanstack/react-router";
+import type { AvatarMood } from "@t3tools/client-runtime/state/bot-avatar";
+import type { BotAvatarChoice } from "@t3tools/contracts";
 import { useGT } from "gt-react";
+import { useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, SettingsIcon } from "lucide-react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
+import { type BotAvatarState } from "~/components/bot/botStatus";
+import { useBotFidget } from "~/components/bot/useBotFidget";
+import { botMarkClass, useBotMarkPresence } from "~/components/bot/useBotMarkPresence";
 import { resolveBotStatus } from "~/components/bot/botStatus";
 import { openNewBotDialog } from "~/components/chat/NewBotDialog";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
@@ -48,6 +54,55 @@ function RailNewBot() {
     >
       <PlusIcon aria-hidden className="size-4" />
     </SharedTooltipTrigger>
+  );
+}
+
+/** A rail avatar: still, playing one of its acts now and then and greeting the pointer. */
+function RailBotAvatar(props: {
+  bot: { id: string; botConfig?: { avatar?: BotAvatarChoice | undefined } | null | undefined };
+  state: BotAvatarState;
+  mood: AvatarMood;
+}) {
+  const [hovered, setHovered] = useState(false);
+  // A thinking or stopped Bot holds still, so it leaves its turn to the others.
+  const fidgeting = useBotFidget(
+    props.state !== "thinking" && props.state !== "blocked",
+    12000,
+    10000,
+  );
+  return (
+    <span
+      className="flex"
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+    >
+      <BotAvatar
+        threadId={props.bot.id}
+        choice={props.bot.botConfig?.avatar}
+        state={props.state}
+        mood={props.mood}
+        size={RAIL_AVATAR_PX}
+        act={hovered ? "greet" : fidgeting ? "idle" : null}
+      />
+    </span>
+  );
+}
+
+/** The dot on a rail avatar's corner: amber when the Bot needs Julio, else unread. */
+function RailDot(props: { unread: boolean; needsYou: boolean }) {
+  const phase = useBotMarkPresence(props.unread);
+  // The dot keeps its color while it leaves, so a cleared request does not fade through blue.
+  const [amber, setAmber] = useState(props.needsYou);
+  if (props.unread && amber !== props.needsYou) setAmber(props.needsYou);
+  if (phase === null) return null;
+  return (
+    <span
+      className={cn(
+        "absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar transition-colors duration-200 motion-reduce:transition-none",
+        amber ? "bg-warning" : "bg-primary",
+        botMarkClass(phase),
+      )}
+    />
   );
 }
 
@@ -102,21 +157,8 @@ export function NukoBotRail() {
           side="right"
         >
           <span className={cn("relative flex", NUKO_AVATAR_EDGE_CLASS)}>
-            <BotAvatar
-              threadId={bot.id}
-              choice={bot.botConfig?.avatar}
-              state={status.state}
-              mood={status.mood}
-              size={RAIL_AVATAR_PX}
-            />
-            {unread ? (
-              <span
-                className={cn(
-                  "absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar",
-                  status.needsYou > 0 ? "bg-warning" : "bg-primary",
-                )}
-              />
-            ) : null}
+            <RailBotAvatar bot={bot} state={status.state} mood={status.mood} />
+            <RailDot unread={unread} needsYou={status.needsYou > 0} />
           </span>
         </SharedTooltipTrigger>
       </li>
