@@ -1698,8 +1698,16 @@ const delegateB = ThreadId.make("thread-delegate-neon");
 const delegateRunA = RunId.make("run-delegate-opus");
 const delegateRunB = RunId.make("run-delegate-neon");
 
-/** Julio's turn starts both delegates, and both end five minutes later. */
-const startDelegates = (w: ReturnType<typeof world>, service: OpenWork.OpenWork["Service"]) =>
+/**
+ * Julio's turn starts both delegates, and both end five minutes later. A delegate's own settle
+ * never reaches open work (its milestones skip delegate children), so unless `seen` the items
+ * stay running until something reconciles them.
+ */
+const startDelegates = (
+  w: ReturnType<typeof world>,
+  service: OpenWork.OpenWork["Service"],
+  seen = true,
+) =>
   Effect.gen(function* () {
     w.julioRuns.add(botRun);
     for (const [thread, run, title] of [
@@ -1725,13 +1733,17 @@ const startDelegates = (w: ReturnType<typeof world>, service: OpenWork.OpenWork[
       [delegateA, delegateRunA],
       [delegateB, delegateRunB],
     ] as const) {
-      w.runs.set(`${thread}:${run}`, { ordinal: 1, status: "completed" });
+      w.runs.set(`${thread}:${run}`, {
+        ordinal: 1,
+        status: "completed",
+        completedAt: DateTime.makeUnsafe(START + 5 * MINUTE),
+      });
       w.shells.get(thread)!.activeRunId = null;
-      yield* service.onMilestone(settled(thread, run));
+      if (seen) yield* service.onMilestone(settled(thread, run));
     }
     assert.deepStrictEqual(
       openWorkOf(w.shells.get(bot)).map((item) => item.state),
-      ["ended", "ended"],
+      seen ? ["ended", "ended"] : ["running", "running"],
     );
     return ids;
   });
@@ -1744,7 +1756,7 @@ it.effect("reports delegates whose results Julio's own turn already gave him", (
     let ids: ReadonlyArray<string> = [];
     yield* w.start((service) =>
       Effect.gen(function* () {
-        ids = yield* startDelegates(w, service);
+        ids = yield* startDelegates(w, service, false);
         // One result reached the Bot by task_status in Julio's turn, the other by its completion
         // notice steered into the same turn.
         w.tasks.set(bot, [
@@ -1760,10 +1772,11 @@ it.effect("reports delegates whose results Julio's own turn already gave him", (
           },
         ]);
         w.notices.set(bot, [{ runId: botRun, delegatedCompletion: { taskIds: ["task-neon"] } }]);
-        yield* TestClock.adjust(MINUTE);
+        // The reply reaches Julio 30 seconds after the delegates ended, before any sweep.
         w.replies.set(`${bot}:${botRun}`, [
-          { text: "Both research runs are done. Combined answer: ...", at: START + 6 * MINUTE },
+          { text: "Both research runs are done. Combined answer: ...", at: START + 5.5 * MINUTE },
         ]);
+        yield* TestClock.adjust(MINUTE);
         w.runs.set(`${bot}:${botRun}`, {
           ordinal: 1,
           status: "completed",
