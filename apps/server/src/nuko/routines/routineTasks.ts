@@ -680,7 +680,12 @@ export const routineLaunches = Layer.effect(
             )
           : null;
       if (dreamPrepared !== null && "skipReason" in dreamPrepared) {
-        yield* noteAvoidedWork("dream_skip", 35_000, 0.08, dreamPrepared.skipReason);
+        yield* noteAvoidedWork(
+          "dream_skip",
+          dreamPrepared.avoidedEligibleRun ? 35_000 : 0,
+          dreamPrepared.avoidedEligibleRun ? 0.08 : 0,
+          dreamPrepared.skipReason,
+        );
         return yield* skip(input, owner, startedAt, dreamPrepared.skipReason);
       }
 

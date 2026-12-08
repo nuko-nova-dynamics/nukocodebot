@@ -243,6 +243,7 @@ const RSI_EXPERIMENT_TITLE_PATTERN =
 export type TelemetryRoutineKind = "heartbeat" | "dream" | "routine";
 
 export interface ClassifyTelemetryTriggerInput extends ClassifyTelemetryCategoryInput {
+  readonly isInteractiveUserMessage?: boolean | undefined;
   readonly isWakeNotification?: boolean | undefined;
   readonly isCompactionFlush?: boolean | undefined;
 }
@@ -267,6 +268,7 @@ export function classifyTelemetryTriggerKind(
     if (HEARTBEAT_TASK_PATTERN.test(scheduledTaskId)) return "heartbeat";
     return "routine";
   }
+  if (input.isInteractiveUserMessage === true) return "user";
   if (input.isSubagent === true || !input.isBotThread) return "worker";
   if (input.isWakeNotification === true) return "wake";
   return "user";
@@ -717,6 +719,7 @@ const resolveRoutineKindForTurn = Effect.fn("NukoRsi.resolveRoutineKindForTurn")
   input: {
     readonly threadId: ThreadId;
     readonly scheduledTaskId: string | null;
+    readonly allowThreadHistoryFallback: boolean;
   },
 ) {
   const mapRow = (
@@ -735,6 +738,8 @@ const resolveRoutineKindForTurn = Effect.fn("NukoRsi.resolveRoutineKindForTurn")
     const mapped = mapRow(byTask[0]);
     if (mapped !== null) return mapped;
   }
+
+  if (!input.allowThreadHistoryFallback) return null;
 
   const byThread = yield* sql<{ readonly kind: string | null }>`
     SELECT r.kind AS kind
@@ -846,6 +851,7 @@ export function handleOrchestrationDomainEventForRsi(
       const routineKind = yield* resolveRoutineKindForTurn(deps.sql, {
         threadId: event.threadId,
         scheduledTaskId,
+        allowThreadHistoryFallback: initiatingTrigger === null || initiatingTrigger === "scheduled",
       });
       const durationMs =
         turn.startedAt !== null && turn.completedAt !== null
@@ -873,6 +879,7 @@ export function handleOrchestrationDomainEventForRsi(
         routineKind,
         isSubagent: thread.lineage.relationshipToParent === "subagent",
         isRsiExperiment,
+        isInteractiveUserMessage: initiatingTrigger === "user",
         isWakeNotification: initiatingTrigger === "wake",
         isCompactionFlush: initiatingTrigger === "compaction",
       });

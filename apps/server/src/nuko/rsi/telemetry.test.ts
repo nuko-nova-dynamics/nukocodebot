@@ -926,6 +926,83 @@ describe("Nuko RSI telemetry & cost observer", () => {
           { id: "turn:pt-user-stophook", trigger_kind: "user" },
           { id: "turn:pt-wake-steered", trigger_kind: "wake" },
         ]);
+
+        // R5-7: A user follow-up turn inside a thread previously created by a heartbeat routine
+        // must be classified as "user" (initiating input takes precedence over thread routine history).
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS nuko_routines (
+            task_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS nuko_routine_runs (
+            occurrence_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            thread_id TEXT,
+            started_at TEXT NOT NULL
+          )
+        `;
+        const hbWorkerId = ThreadId.make("worker-hb-followup");
+        yield* sql`INSERT OR REPLACE INTO nuko_routines (task_id, kind) VALUES ('task-hb-1', 'heartbeat')`;
+        yield* sql`
+          INSERT OR REPLACE INTO nuko_routine_runs (occurrence_id, task_id, thread_id, started_at)
+          VALUES ('occ-hb-1', 'task-hb-1', ${hbWorkerId}, '2026-12-08T10:00:00.000Z')
+        `;
+        const hbWorkerThread = makeThread({
+          id: hbWorkerId,
+          botConfig: null,
+          lineage: {
+            parentThreadId: botId,
+            rootThreadId: botId,
+            relationshipToParent: null,
+          },
+        });
+        const followupTurnId = ProviderTurnId.make("pt-user-in-hb-worker");
+        const hbHandler = handleOrchestrationDomainEventForRsi({
+          sql,
+          projections: makeMockProjections({
+            threads: new Map([
+              [botId, botThread],
+              [hbWorkerId, hbWorkerThread],
+            ]),
+            turnItemsByThread: new Map([
+              [
+                hbWorkerId,
+                [
+                  {
+                    id: TurnItemId.make("item-hb-user-followup"),
+                    threadId: hbWorkerId,
+                    runId: RunId.make("run-hb-user"),
+                    nodeId: NodeId.make("node-hb-user"),
+                    providerThreadId: ProviderThreadId.make("pthread-hb"),
+                    providerTurnId: followupTurnId,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 1,
+                    status: "completed",
+                    title: null,
+                    startedAt: T0_DT,
+                    completedAt: T1_DT,
+                    updatedAt: T1_DT,
+                    type: "user_message",
+                    createdBy: "user",
+                    creationSource: "web",
+                    messageId: MessageId.make("msg-hb-followup"),
+                    inputIntent: "turn_start",
+                    text: "Can you inspect that alert closer?",
+                    attachments: [],
+                  },
+                ],
+              ],
+            ]),
+          }),
+        });
+        yield* hbHandler(makeProviderTurnEvent(hbWorkerId, { id: followupTurnId }));
+        const hbFollowupRow = yield* sql<{ readonly trigger_kind: string }>`
+          SELECT trigger_kind FROM nuko_rsi_telemetry WHERE id = 'turn:pt-user-in-hb-worker'
+        `;
+        assert.deepStrictEqual(hbFollowupRow, [{ trigger_kind: "user" }]);
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

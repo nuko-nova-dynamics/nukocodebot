@@ -400,9 +400,10 @@ export function appendRecall(
     if (filterCorrection !== null && memoryContradictsCorrection(match.text, filterCorrection)) {
       continue;
     }
-    if (alreadyInjected?.has(canonicalRecallLine(match.text)) === true) {
+    const encodedRecallLine = canonicalRecallLine(match.text);
+    if (alreadyInjected?.has(encodedRecallLine) === true) {
       sessionDuplicatesFiltered += 1;
-      sessionDuplicatesChars += match.text.length;
+      sessionDuplicatesChars += encodedRecallLine.length + 1;
       continue;
     }
     const timestampMs = match.reportedAt ?? match.validFrom;
@@ -981,7 +982,7 @@ export function makeTurnMemory(
               .recordAvoidedWork({
                 botThreadId: threadId,
                 kind: "recall_dedup",
-                measuredTokensSaved: Math.max(1, Math.round(dupChars / 4)),
+                estimatedTokensSaved: Math.max(1, Math.round(dupChars / 4)),
                 detail: `Suppressed ${dupFiltered} repeated recall line(s) in live context`,
               })
               .pipe(Effect.ignore),
@@ -1062,7 +1063,7 @@ export function makeTurnMemory(
               .recordAvoidedWork({
                 botThreadId: threadId,
                 kind: "recall_dedup",
-                measuredTokensSaved: Math.max(1, Math.round(sessionDuplicatesChars / 4)),
+                estimatedTokensSaved: Math.max(1, Math.round(sessionDuplicatesChars / 4)),
                 detail: `Suppressed ${sessionDuplicatesFiltered} repeated recall line(s) in live context`,
               })
               .pipe(Effect.ignore),

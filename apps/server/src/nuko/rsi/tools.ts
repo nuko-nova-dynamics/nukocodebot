@@ -20,7 +20,7 @@ import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { FileReadParameters, nukoBotFileRead } from "../fileRead/tool.ts";
+import { FileReadParameters } from "../fileRead/params.ts";
 
 const decodeFileReadParams = Schema.decodeUnknownEffect(FileReadParameters);
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
@@ -913,11 +913,15 @@ const nukoBotRecipeAction = Effect.fn("NukoRsi.botRecipeTool")(function* (
             }),
         ),
         Effect.flatMap((decoded) =>
-          nukoBotFileRead(decoded).pipe(
-            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-            Effect.provideService(BotService.BotService, botService),
-            Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
-            Effect.mapError((err) => new NukoRsiError({ message: err.message })),
+          Effect.promise(() => import("../fileRead/tool.ts")).pipe(
+            Effect.flatMap(({ nukoBotFileRead }) =>
+              nukoBotFileRead(decoded).pipe(
+                Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+                Effect.provideService(BotService.BotService, botService),
+                Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
+                Effect.mapError((err) => new NukoRsiError({ message: err.message })),
+              ),
+            ),
           ),
         ),
       );

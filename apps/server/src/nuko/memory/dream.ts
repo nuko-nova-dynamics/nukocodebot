@@ -814,18 +814,26 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   readonly onClaude: boolean;
   readonly managedHooks: Effect.Effect<boolean>;
 }) {
+  const isIneligibleSkipReason = (reason: string): boolean =>
+    reason === DREAM_NEEDS_CLAUDE_REASON ||
+    reason === DREAM_MANAGED_HOOKS_REASON ||
+    reason === "Dream launch snapshot is incomplete.";
+
   yield* ensureDreamTable(input.sql);
   const existing = yield* findDreamRun(input.sql, input.occurrenceId);
   if (existing !== null) {
     if (existing.skipReason !== null) {
-      return { skipReason: existing.skipReason } as const;
+      return {
+        skipReason: existing.skipReason,
+        avoidedEligibleRun: !isIneligibleSkipReason(existing.skipReason),
+      } as const;
     }
     // Always recheck current isolation constraints even when reusing a persisted launch snapshot.
     if (!input.onClaude) {
-      return { skipReason: DREAM_NEEDS_CLAUDE_REASON } as const;
+      return { skipReason: DREAM_NEEDS_CLAUDE_REASON, avoidedEligibleRun: false } as const;
     }
     if (yield* input.managedHooks) {
-      return { skipReason: DREAM_MANAGED_HOOKS_REASON } as const;
+      return { skipReason: DREAM_MANAGED_HOOKS_REASON, avoidedEligibleRun: false } as const;
     }
     if (existing.builtInText !== null && existing.modelSelection !== null) {
       return {
@@ -833,12 +841,16 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
         modelSelection: existing.modelSelection,
       } as const;
     }
-    return { skipReason: "Dream launch snapshot is incomplete." } as const;
+    return {
+      skipReason: "Dream launch snapshot is incomplete.",
+      avoidedEligibleRun: false,
+    } as const;
   }
 
   const createdAt = DateTime.formatIso(yield* DateTime.now);
   const persistSkip = Effect.fn("Dream.persistSkip")(function* (
     skipReason: string,
+    avoidedEligibleRun: boolean,
     counts?: { readonly exchangesReviewed?: number; readonly workerThreadsReviewed?: number },
   ) {
     const exchangesReviewed = counts?.exchangesReviewed ?? 0;
@@ -869,14 +881,14 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
         nowIso: createdAt,
       }).pipe(Effect.ignore);
     }
-    return { skipReason } as const;
+    return { skipReason, avoidedEligibleRun } as const;
   });
 
   if (!input.onClaude) {
-    return yield* persistSkip(DREAM_NEEDS_CLAUDE_REASON);
+    return yield* persistSkip(DREAM_NEEDS_CLAUDE_REASON, false);
   }
   if (yield* input.managedHooks) {
-    return yield* persistSkip(DREAM_MANAGED_HOOKS_REASON);
+    return yield* persistSkip(DREAM_MANAGED_HOOKS_REASON, false);
   }
 
   const { policy: dreamPolicy } = yield* getActiveDreamPolicy(input.sql, input.botThreadId).pipe(
@@ -888,6 +900,7 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   if (snapshot.ownerMessageCount < minOwnerMessages) {
     return yield* persistSkip(
       `Fewer than ${minOwnerMessages} messages from Julio since the last dream.`,
+      true,
       {
         exchangesReviewed: snapshot.exchanges.length,
         workerThreadsReviewed: snapshot.workerThreadsReviewed ?? 0,
@@ -910,7 +923,10 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
     createdAt,
   });
   if (persisted.skipReason !== null) {
-    return { skipReason: persisted.skipReason } as const;
+    return {
+      skipReason: persisted.skipReason,
+      avoidedEligibleRun: !isIneligibleSkipReason(persisted.skipReason),
+    } as const;
   }
   return {
     builtIn: persisted.builtInText ?? builtIn,

@@ -7,6 +7,7 @@ import {
   type RsiRecipeSummary,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -14,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import { FileReadParameters, validateFileReadParams } from "../fileRead/tool.ts";
+import { FileReadParameters, validateFileReadParams } from "../fileRead/params.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import {
   encodeRsiJson,
@@ -155,15 +156,23 @@ const readDotPath = (value: unknown, dotPath: string): unknown => {
   return cursor;
 };
 
-const applyProjectionAndFilter = (raw: unknown, step: RecipeStepSpec): unknown => {
+const applyProjectionAndFilter = (
+  raw: unknown,
+  step: RecipeStepSpec,
+): { readonly value: unknown; readonly missingProjections: ReadonlyArray<string> } => {
   let value = maskValueSecrets(raw);
+  const missingProjections: Array<string> = [];
 
   if (step.project !== undefined && step.project.length > 0) {
     const projected = Object.create(null) as Record<string, unknown>;
     for (const path of step.project.slice(0, 16)) {
       if (RESERVED_OBJECT_KEYS.has(path) || parseSafeDotPath(path) === null) continue;
       const hit = readDotPath(value, path);
-      if (hit !== undefined) projected[path] = hit;
+      if (hit !== undefined) {
+        projected[path] = hit;
+      } else {
+        missingProjections.push(`${step.id}.${path}`);
+      }
     }
     value = projected;
   }
@@ -195,7 +204,7 @@ const applyProjectionAndFilter = (raw: unknown, step: RecipeStepSpec): unknown =
     }
   }
 
-  return value;
+  return { value, missingProjections };
 };
 
 const fitTruncatedPreview = (serialized: string, maxSerializedChars: number): unknown => {
@@ -300,7 +309,9 @@ export function validateRecipeSpec(
           reason: `Step "${id}" has invalid file_read params (must satisfy file-read path, integer, and byte limits).`,
         };
       }
-      const paramProblem = validateFileReadParams(decoded.value);
+      const paramProblem = validateFileReadParams(decoded.value, {
+        allowRemotePathSyntax: decoded.value.environmentId !== undefined,
+      });
       if (paramProblem !== undefined) {
         return {
           ok: false,
@@ -397,10 +408,10 @@ const fitResultsToBudget = (
   fullResults: Readonly<Record<string, unknown>>,
   stepById: ReadonlyMap<string, RecipeStepSpec>,
 ): { readonly results: Readonly<Record<string, unknown>>; readonly totalChars: number } => {
-  const results = Object.create(null) as Record<string, unknown>;
-  let currentResultsChars = 2; // "{}"
-  for (const stepId of stepIds) {
-    if (RESERVED_OBJECT_KEYS.has(stepId)) continue;
+  const safeIds = stepIds.filter((stepId) => !RESERVED_OBJECT_KEYS.has(stepId));
+  if (safeIds.length === 0) return { results: {}, totalChars: 2 };
+
+  const entries = safeIds.map((stepId) => {
     const hasCurrent = Object.prototype.hasOwnProperty.call(fullResults, stepId);
     const step = stepById.get(stepId);
     const candidate = hasCurrent
@@ -408,27 +419,62 @@ const fitResultsToBudget = (
         ? clipStepOutput(fullResults[stepId], step)
         : fullResults[stepId]
       : null;
-    const entryOverhead = encodeRsiJson(stepId).length + (currentResultsChars > 2 ? 2 : 1);
-    const candidateChars = encodeRsiJson(candidate).length;
-    if (currentResultsChars + entryOverhead + candidateChars <= MAX_TOTAL_OUTPUT_CHARS) {
-      results[stepId] = candidate;
-      currentResultsChars = encodeRsiJson(results).length;
-      continue;
-    }
-    if (hasCurrent) {
-      const remainingForValue = MAX_TOTAL_OUTPUT_CHARS - currentResultsChars - entryOverhead;
-      if (remainingForValue >= 18) {
-        const fitted = fitTruncatedPreview(encodeRsiJson(candidate), remainingForValue);
-        const fittedChars = encodeRsiJson(fitted).length;
-        if (currentResultsChars + entryOverhead + fittedChars <= MAX_TOTAL_OUTPUT_CHARS) {
-          results[stepId] = fitted;
-          currentResultsChars = encodeRsiJson(results).length;
-        }
+    const serialized = encodeRsiJson(candidate);
+    return { stepId, hasCurrent, candidate, serialized };
+  });
+
+  // Fast path: all clipped candidates fit within MAX_TOTAL_OUTPUT_CHARS.
+  const fullMap = Object.create(null) as Record<string, unknown>;
+  for (const entry of entries) fullMap[entry.stepId] = entry.candidate;
+  const fullChars = encodeRsiJson(fullMap).length;
+  if (fullChars <= MAX_TOTAL_OUTPUT_CHARS) {
+    return { results: fullMap, totalChars: fullChars };
+  }
+
+  // Water-filling allocation: every step (up to MAX_STEPS = 8) receives a fair share so no
+  // changed step is silently omitted, while smaller steps retain their full unclipped value.
+  let totalOverhead = 2; // "{}"
+  for (let i = 0; i < entries.length; i += 1) {
+    totalOverhead += encodeRsiJson(entries[i]!.stepId).length + (i > 0 ? 2 : 1);
+  }
+  let remainingBudget = Math.max(0, MAX_TOTAL_OUTPUT_CHARS - totalOverhead);
+  const assigned = new Map<string, unknown>();
+  let unassigned = [...entries];
+
+  let progress = true;
+  while (progress && unassigned.length > 0) {
+    progress = false;
+    const fairShare = Math.floor(remainingBudget / unassigned.length);
+    const stillOversized: typeof unassigned = [];
+    for (const entry of unassigned) {
+      if (entry.serialized.length <= fairShare) {
+        assigned.set(entry.stepId, entry.candidate);
+        remainingBudget = Math.max(0, remainingBudget - entry.serialized.length);
+        progress = true;
+      } else {
+        stillOversized.push(entry);
       }
     }
-    break;
+    unassigned = stillOversized;
   }
-  return { results, totalChars: currentResultsChars };
+
+  for (let i = 0; i < unassigned.length; i += 1) {
+    const entry = unassigned[i]!;
+    const remainingCount = unassigned.length - i;
+    const share = Math.floor(remainingBudget / remainingCount);
+    const fitted = entry.hasCurrent
+      ? fitTruncatedPreview(entry.serialized, Math.max(18, share))
+      : null;
+    const fittedChars = encodeRsiJson(fitted).length;
+    assigned.set(entry.stepId, fitted);
+    remainingBudget = Math.max(0, remainingBudget - fittedChars);
+  }
+
+  const results = Object.create(null) as Record<string, unknown>;
+  for (const entry of entries) {
+    results[entry.stepId] = assigned.get(entry.stepId);
+  }
+  return { results, totalChars: encodeRsiJson(results).length };
 };
 
 function diffRecipeSnapshots(
@@ -487,12 +533,16 @@ const executeSteps = Effect.fn("NukoRsi.executeRecipeSteps")(function* (
   const fullResults = Object.create(null) as Record<string, unknown>;
   const stepHashes = Object.create(null) as Record<string, string>;
   const stepById = new Map<string, RecipeStepSpec>();
+  const missingProjections: Array<string> = [];
   for (const step of steps) {
     stepById.set(step.id, step);
     const raw = yield* executor.executeStep(botThreadId, step);
-    const fullProjected = applyProjectionAndFilter(raw, step);
-    fullResults[step.id] = fullProjected;
-    stepHashes[step.id] = canonicalSnapshotHash(fullProjected);
+    const projected = applyProjectionAndFilter(raw, step);
+    fullResults[step.id] = projected.value;
+    stepHashes[step.id] = canonicalSnapshotHash(projected.value);
+    for (const missing of projected.missingProjections) {
+      missingProjections.push(missing);
+    }
   }
   const { results, totalChars } = fitResultsToBudget(
     steps.map((step) => step.id),
@@ -500,7 +550,15 @@ const executeSteps = Effect.fn("NukoRsi.executeRecipeSteps")(function* (
     stepById,
   );
   const snapshotHash = canonicalSnapshotHash(stepHashes);
-  return { results, fullResults, stepHashes, stepById, snapshotHash, totalChars };
+  return {
+    results,
+    fullResults,
+    stepHashes,
+    stepById,
+    missingProjections,
+    snapshotHash,
+    totalChars,
+  };
 });
 
 interface RecipeRow {
@@ -654,33 +712,75 @@ export const testRecipe = Effect.fn("NukoRsi.testRecipe")(function* (
     });
   }
   const startedMs = yield* Clock.currentTimeMillis;
-  const { results, fullResults, snapshotHash, totalChars } = yield* executeSteps(
-    input.botThreadId,
-    validated.spec.steps,
-    input.executor,
+  const execExit = yield* Effect.exit(
+    executeSteps(input.botThreadId, validated.spec.steps, input.executor),
   );
   const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
+  if (execExit._tag === "Failure") {
+    const errMsg =
+      Cause.prettyErrors(execExit.cause)[0]?.message ?? "Recipe step execution failed.";
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const runId = yield* makeId("rrun");
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const live = yield* loadRecipeRow(sql, input.botThreadId, row.id);
+        const stale =
+          live.current_version !== row.current_version ||
+          live.status !== row.status ||
+          live.spec_json !== row.spec_json;
+        yield* sql`
+          INSERT INTO nuko_rsi_recipe_runs (
+            id, recipe_id, bot_thread_id, version, mode, unchanged, snapshot_hash,
+            diff_summary, output_chars, estimated_tokens_saved, duration_ms, created_at
+          ) VALUES (
+            ${runId}, ${row.id}, ${input.botThreadId}, ${row.current_version}, 'test', 0,
+            '', ${
+              stale
+                ? `Superseded test run for v${row.current_version} (current is v${live.current_version} ${live.status}).`
+                : `Test execution failed: ${errMsg}`.slice(0, 320)
+            },
+            0, 0, ${durationMs}, ${nowIso}
+          )
+        `;
+        if (stale) return;
+        const nextStatus: RsiRecipeStatus =
+          live.status === "tested" ? "draft" : (live.status as RsiRecipeStatus);
+        yield* sql`
+          UPDATE nuko_rsi_recipes
+          SET status = ${nextStatus},
+              last_outcome = 'test_failed',
+              updated_at = ${nowIso}
+          WHERE id = ${row.id}
+            AND current_version = ${row.current_version}
+            AND status = ${row.status}
+        `;
+      }),
+    );
+    return yield* Effect.failCause(execExit.cause);
+  }
+  const { results, fullResults, missingProjections, snapshotHash, totalChars } = execExit.value;
   const stepById = new Map(validated.spec.steps.map((step) => [step.id, step]));
-  const missingExpected: Array<string> = [];
+  const missingSet = new Set<string>(missingProjections);
   for (const stepId of validated.spec.expectedStepIds ?? []) {
     const fullVal = fullResults[stepId];
     if (fullVal === undefined || fullVal === null) {
-      missingExpected.push(stepId);
+      missingSet.add(stepId);
       continue;
     }
     const step = stepById.get(stepId);
     if (step?.project !== undefined && step.project.length > 0) {
       if (typeof fullVal !== "object" || Array.isArray(fullVal)) {
-        missingExpected.push(stepId);
+        missingSet.add(stepId);
       } else {
         for (const path of step.project) {
           if (!Object.prototype.hasOwnProperty.call(fullVal, path)) {
-            missingExpected.push(`${stepId}.${path}`);
+            missingSet.add(`${stepId}.${path}`);
           }
         }
       }
     }
   }
+  const missingExpected = [...missingSet];
   const passed = missingExpected.length === 0;
   const nowIso = DateTime.formatIso(yield* DateTime.now);
   const runId = yield* makeId("rrun");
@@ -938,33 +1038,38 @@ export const rollbackRecipe = Effect.fn("NukoRsi.rollbackRecipe")(function* (
   },
 ) {
   yield* ensureRsiTables(sql);
-  const row = yield* loadRecipeRow(sql, input.botThreadId, input.recipeId);
-  const desiredVersion = input.targetVersion ?? Math.max(1, row.current_version - 1);
-  const versions = yield* sql<{ readonly version: number; readonly spec_json: string }>`
-    SELECT version, spec_json
-    FROM nuko_rsi_recipe_versions
-    WHERE recipe_id = ${row.id} AND version = ${desiredVersion}
-    LIMIT 1
-  `;
-  const target = versions[0];
-  if (target === undefined) {
-    return yield* new NukoRsiError({
-      message: `Recipe "${row.id}" version v${desiredVersion} not found.`,
-    });
-  }
   const nowIso = DateTime.formatIso(yield* DateTime.now);
-  yield* sql`
-    UPDATE nuko_rsi_recipes
-    SET status = 'rolled_back',
-        current_version = ${target.version},
-        spec_json = ${target.spec_json},
-        last_snapshot_hash = NULL,
-        last_snapshot_json = NULL,
-        last_outcome = ${`rolled_back_to_v${target.version}`},
-        updated_at = ${nowIso}
-    WHERE id = ${row.id}
-  `;
-  return summaryFromRow(yield* loadRecipeRow(sql, input.botThreadId, row.id));
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const row = yield* loadRecipeRow(sql, input.botThreadId, input.recipeId);
+      const desiredVersion = input.targetVersion ?? Math.max(1, row.current_version - 1);
+      const versions = yield* sql<{ readonly version: number; readonly spec_json: string }>`
+        SELECT version, spec_json
+        FROM nuko_rsi_recipe_versions
+        WHERE recipe_id = ${row.id} AND version = ${desiredVersion}
+        LIMIT 1
+      `;
+      const target = versions[0];
+      if (target === undefined) {
+        return yield* new NukoRsiError({
+          message: `Recipe "${row.id}" version v${desiredVersion} not found.`,
+        });
+      }
+      yield* sql`
+        UPDATE nuko_rsi_recipes
+        SET status = 'rolled_back',
+            current_version = ${target.version},
+            spec_json = ${target.spec_json},
+            last_snapshot_hash = NULL,
+            last_snapshot_json = NULL,
+            last_outcome = ${`rolled_back_to_v${target.version}`},
+            updated_at = ${nowIso}
+        WHERE id = ${row.id}
+          AND current_version = ${row.current_version}
+      `;
+      return summaryFromRow(yield* loadRecipeRow(sql, input.botThreadId, row.id));
+    }),
+  );
 });
 
 export const invalidateRecipe = Effect.fn("NukoRsi.invalidateRecipe")(function* (
