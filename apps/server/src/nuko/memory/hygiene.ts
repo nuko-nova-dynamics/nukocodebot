@@ -1,4 +1,13 @@
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import {
+  accountsMatch,
+  evaluateMemoryScope,
+  extractAccountTokens,
+  extractMachineMentions,
+  extractPurposeCategories,
+  extractServiceMentions,
+  stripMemoryEnvelope,
+} from "./scope.ts";
 
 /** Clips text to at most `limit` UTF-16 code units without splitting a UTF-16 surrogate pair. */
 export function clipMemoryText(text: string, limit: number): string {
@@ -13,8 +22,15 @@ const STATUS_LIFETIME_MS = 24 * 60 * 60 * 1_000;
 
 // Graphiti's dates, which `datedFact` appends, are not part of what a fact says.
 const DATE_SUFFIX = /\s*\((?:true from|true since|no longer true since|learned) [^)]*\)$/u;
+// Hindsight recall displays optional `| When: ... | Where: ...` context after the fact text.
+const RECALL_META_SUFFIX = /\s*\|\s*(?:When|Where):[\s\S]*$/iu;
 // Trailing temporary-fact expiry written by `t3_bot_remember` / `t3_bot_share`.
 const UNTIL_SUFFIX = /\s*\(until\s+(\d{4}-\d{2}-\d{2})\)\.?\s*$/iu;
+
+/** Removes trailing `| When: ... | Where: ...` recall annotations when quoting a line to forget. */
+export function stripRecallMetaSuffix(text: string): string {
+  return text.replace(RECALL_META_SUFFIX, "").trim();
+}
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
 /**
@@ -160,6 +176,125 @@ export function sameFact(a: ReadonlyArray<string>, b: ReadonlyArray<string>, pur
 /** The same words in the same order, filler aside: what a write may treat as one fact. */
 export function sameWording(a: string, b: string) {
   return factWords(a).join(" ") === factWords(b).join(" ");
+}
+
+const SUMMARY_GLUE = new Set([
+  "on",
+  "by",
+  "from",
+  "with",
+  "both",
+  "and",
+  "or",
+  "into",
+  "over",
+  "after",
+  "before",
+  "about",
+  "using",
+  "use",
+  "avoid",
+  "any",
+  "all",
+  "so",
+  "as",
+  "per",
+  "via",
+]);
+
+const NEGATION_WORDS = new Set([
+  "not",
+  "no",
+  "never",
+  "without",
+  "nor",
+  "don't",
+  "doesn't",
+  "isn't",
+  "aren't",
+]);
+
+const summaryContentWords = (text: string): ReadonlySet<string> =>
+  new Set(
+    factWords(stripRecallMetaSuffix(text)).filter(
+      (word) => !SUMMARY_GLUE.has(word) && !NEGATION_WORDS.has(word) && word.length >= 2,
+    ),
+  );
+
+const hasNegation = (text: string): boolean =>
+  factWords(stripRecallMetaSuffix(text)).some((word) => NEGATION_WORDS.has(word));
+
+/**
+ * True when a Hindsight observation's source fact actually supports the compressed summary text
+ * within the same service/account/machine/purpose scope, rejecting unrelated or differently scoped sources.
+ */
+export function supportsObservationSummary(sourceText: string, summaryText: string): boolean {
+  const cleanSource = stripRecallMetaSuffix(sourceText);
+  const cleanSummary = stripRecallMetaSuffix(summaryText);
+
+  // Reject a source whose explicit scope or service/account/machine/purpose disagrees with the summary.
+  if (evaluateMemoryScope(cleanSource, cleanSummary).status === "out_of_scope") return false;
+  if (evaluateMemoryScope(cleanSummary, cleanSource).status === "out_of_scope") return false;
+  const sourceServices = extractServiceMentions(cleanSource);
+  const summaryServices = extractServiceMentions(cleanSummary);
+  if (
+    sourceServices.length > 0 &&
+    summaryServices.length > 0 &&
+    !sourceServices.some((s) => summaryServices.includes(s))
+  ) {
+    return false;
+  }
+  const sourceMachines = extractMachineMentions(cleanSource);
+  const summaryMachines = extractMachineMentions(cleanSummary);
+  if (
+    sourceMachines.length > 0 &&
+    summaryMachines.length > 0 &&
+    !sourceMachines.some((m) => summaryMachines.includes(m))
+  ) {
+    return false;
+  }
+  const sourceAccounts = extractAccountTokens(cleanSource);
+  const summaryAccounts = extractAccountTokens(cleanSummary);
+  if (
+    sourceAccounts.length > 0 &&
+    summaryAccounts.length > 0 &&
+    !sourceAccounts.some((sa) => summaryAccounts.some((qa) => accountsMatch(sa, qa)))
+  ) {
+    return false;
+  }
+  const sourcePurposes = extractPurposeCategories(cleanSource);
+  const summaryPurposes = extractPurposeCategories(cleanSummary);
+  if (
+    sourcePurposes.length > 0 &&
+    summaryPurposes.length > 0 &&
+    !sourcePurposes.some((p) => summaryPurposes.includes(p))
+  ) {
+    return false;
+  }
+
+  // Compare only claim bodies after scope checks so shared `[Scope: ... | Source: ...]` headers
+  // never inflate word overlap between unrelated facts in the same scope.
+  const sourceBody = stripMemoryEnvelope(cleanSource);
+  const summaryBody = stripMemoryEnvelope(cleanSummary);
+  if (nearDuplicate(sourceBody, summaryBody)) return true;
+
+  const sourceWords = summaryContentWords(sourceBody);
+  const summaryWords = summaryContentWords(summaryBody);
+  const smaller = Math.min(sourceWords.size, summaryWords.size);
+  if (smaller < 3) return false;
+  // When the source is no longer than the summary, do not match across a polarity flip.
+  if (
+    sourceWords.size <= summaryWords.size &&
+    hasNegation(sourceBody) !== hasNegation(summaryBody)
+  ) {
+    return false;
+  }
+  let shared = 0;
+  for (const word of sourceWords) {
+    if (summaryWords.has(word)) shared += 1;
+  }
+  if (smaller === 3) return shared >= 3;
+  return shared >= 4 && shared / smaller >= 0.65;
 }
 
 export type Staleness = "ended" | "old status";

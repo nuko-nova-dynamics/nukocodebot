@@ -29,7 +29,21 @@ import {
   sameWording,
   staleness,
   stalenessDeadlineMs,
+  stripRecallMetaSuffix,
+  supportsObservationSummary,
 } from "./hygiene.ts";
+import {
+  consensusScope,
+  type MemoryScopeMetadata,
+  mergeRecoveredScope,
+  normalizeMemoryScope,
+  parseScopedMemory,
+  scopeFromEngineMetadata,
+  scopesEqualForRetire,
+  scopeToEngineMetadata,
+  sourceScopeCoveredByTarget,
+  stripMemoryEnvelope,
+} from "./scope.ts";
 import { holdsSecret } from "./secrets.ts";
 
 export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
@@ -80,7 +94,13 @@ const isRetainResponse = Schema.is(RetainResponse);
 const isObservationDetail = Schema.is(
   Schema.Struct({
     source_memories: Schema.optional(
-      Schema.Array(Schema.Struct({ id: Schema.String, text: Schema.String })),
+      Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          text: Schema.String,
+          metadata: MetadataRecord,
+        }),
+      ),
     ),
   }),
 );
@@ -112,6 +132,33 @@ interface BankRecall {
   readonly sourceFacts: Readonly<Record<string, SourceFact>> | undefined;
   readonly partial?: true;
 }
+
+const resolveMatchScope = (
+  match: Recalled,
+  sourceFacts: Readonly<Record<string, SourceFact>> | undefined,
+): MemoryScopeMetadata => {
+  const direct = scopeFromEngineMetadata(match.metadata);
+  if (direct.scope !== undefined && direct.source !== undefined) return direct;
+  const sourceIds = match.source_fact_ids;
+  if (sourceIds == null || sourceIds.length === 0 || sourceFacts == null) return direct;
+  const scopes: Array<MemoryScopeMetadata["scope"]> = [];
+  const sources = new Set<string>();
+  for (const id of sourceIds) {
+    const src = sourceFacts[id];
+    if (src === undefined) return direct;
+    const fromMeta = scopeFromEngineMetadata(src.metadata);
+    const fromText = parseScopedMemory(src.text);
+    scopes.push(normalizeMemoryScope({ ...fromMeta.scope, ...fromText.scope }));
+    const srcLabel = fromText.source ?? fromMeta.source;
+    if (srcLabel !== undefined) sources.add(srcLabel);
+  }
+  const agreedScope = direct.scope ?? consensusScope(scopes);
+  const agreedSource = direct.source ?? (sources.size === 1 ? [...sources][0] : undefined);
+  return {
+    ...(agreedScope === undefined ? {} : { scope: agreedScope }),
+    ...(agreedSource === undefined ? {} : { source: agreedSource }),
+  };
+};
 
 const metadataUntil = (
   metadata: Readonly<Record<string, unknown>> | null | undefined,
@@ -380,11 +427,23 @@ const memoryUrl = (config: MemoryConfig, bank: string, id: string) =>
   );
 
 /**
- * An observation is derived: Hindsight retires it through the facts it was drawn from. Only those
- * that repeat `text` go; an observation built from facts that say other things stays.
+ * An observation is derived: Hindsight retires it through the facts it was drawn from. Sources
+ * that repeat or directly support the summarized claim go; unrelated facts stay untouched.
  */
-const sourcesRepeating = (config: MemoryConfig, bank: string, match: Recalled, text: string) =>
-  sendJson({
+const sourcesRepeating = (
+  config: MemoryConfig,
+  bank: string,
+  match: Recalled,
+  text: string,
+  sourceMetaById: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
+  sourceFactsState: {
+    readonly truncated: boolean;
+    readonly hasSourceFactsMap: boolean;
+    readonly knownSourceIds: ReadonlySet<string>;
+  },
+) => {
+  const targetScope = parseScopedMemory(text).scope;
+  return sendJson({
     url: memoryUrl(config, bank, match.id),
     key: config.key,
     body: {},
@@ -393,9 +452,28 @@ const sourcesRepeating = (config: MemoryConfig, bank: string, match: Recalled, t
   }).pipe(
     Effect.filterOrFail(isObservationDetail, () => new MemoryUnavailable()),
     Effect.map(({ source_memories }) =>
-      (source_memories ?? []).filter((source) => nearDuplicate(source.text, text)),
+      (source_memories ?? []).filter((source) => {
+        // Hindsight's GET /memories/{id} omits metadata on nested source_memories; recover it
+        // from recall's `source_facts` / raw results when absent on the detail item.
+        const meta = source.metadata ?? sourceMetaById.get(source.id);
+        const textScope = parseScopedMemory(source.text).scope;
+        // If recall truncated/omitted this source from source_facts and we have no metadata or
+        // text scope for it, fail safe instead of treating an unknown-scope fact as unscoped.
+        const metadataUnavailable =
+          meta == null &&
+          textScope === undefined &&
+          (sourceFactsState.truncated ||
+            (sourceFactsState.hasSourceFactsMap &&
+              !sourceFactsState.knownSourceIds.has(source.id)));
+        if (metadataUnavailable) return false;
+        const metaScope = scopeFromEngineMetadata(meta);
+        const merged = mergeRecoveredScope(source.text, metaScope);
+        if (!sourceScopeCoveredByTarget(merged.scope, targetScope)) return false;
+        return supportsObservationSummary(merged.text, text);
+      }),
     ),
   );
+};
 
 const invalidate = (config: MemoryConfig, bank: string, id: string, reason: string) =>
   sendJson({
@@ -422,12 +500,13 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
   reason: string,
   replacing?: { readonly document: string },
 ) {
+  const queryText = stripRecallMetaSuffix(text);
   // Raw facts, so one an observation stands in for can be found too.
   const recalled = yield* post(
     config,
     bank,
     true,
-    { ...recallBody(text, 1_000), prefer_observations: false },
+    { ...recallBody(queryText, 1_000), prefer_observations: false },
     10_000,
   ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
   const retired: string[] = [];
@@ -445,10 +524,16 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
     // Older than every new fact, so two saves of one text close together cannot retire each other.
     if (fresh.length === 0) return { retired, failures: [] };
     const newest = Math.min(...fresh.map(({ mentioned_at }) => Date.parse(mentioned_at ?? "")));
+    const targetScope = parseScopedMemory(queryText).scope;
     const references = [text, ...fresh.map((match) => match.text)];
     for (const match of recalled.results) {
       if (fresh.includes(match) || match.type === "observation") continue;
       if (!(Date.parse(match.mentioned_at ?? "") < newest)) continue;
+      const storedScope = normalizeMemoryScope({
+        ...resolveMatchScope(match, recalled.source_facts ?? undefined).scope,
+        ...parseScopedMemory(stripRecallMetaSuffix(match.text)).scope,
+      });
+      if (!scopesEqualForRetire(targetScope, storedScope)) continue;
       if (!references.some((reference) => sameWording(match.text, reference))) continue;
       yield* retireIds(match.text, [match.id]);
     }
@@ -456,14 +541,48 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
   }
 
   // Every observation's facts are read before any is invalidated, which redraws observations.
+  const targetParsed = parseScopedMemory(queryText);
+  const targetBody = stripMemoryEnvelope(queryText);
+  const matchesRecalled = (match: Recalled): boolean => {
+    const cleanMatch = stripRecallMetaSuffix(match.text);
+    const matchParsed = parseScopedMemory(cleanMatch);
+    const metaScope = resolveMatchScope(match, recalled.source_facts ?? undefined).scope;
+    const storedScope = normalizeMemoryScope({ ...metaScope, ...matchParsed.scope });
+    // Never cross scope boundaries: unscoped only matches unscoped; scoped only matches the same scope.
+    if (!scopesEqualForRetire(targetParsed.scope, storedScope)) return false;
+    if (nearDuplicate(cleanMatch, queryText)) return true;
+    return nearDuplicate(stripMemoryEnvelope(cleanMatch), targetBody);
+  };
+  const sourceMetaById = new Map<string, Readonly<Record<string, unknown>>>();
+  const knownSourceIds = new Set<string>();
+  for (const item of recalled.results) {
+    knownSourceIds.add(item.id);
+    if (item.metadata != null) sourceMetaById.set(item.id, item.metadata);
+  }
+  for (const [id, fact] of Object.entries(recalled.source_facts ?? {})) {
+    knownSourceIds.add(id);
+    if (fact.metadata != null) sourceMetaById.set(id, fact.metadata);
+  }
+  const sourceFactsState = {
+    truncated: recalled.source_facts_truncated === true,
+    hasSourceFactsMap: recalled.source_facts != null,
+    knownSourceIds,
+  };
   const targets: { readonly shown: string; readonly ids: readonly string[] }[] = [];
   for (const match of recalled.results) {
-    if (!nearDuplicate(match.text, text)) continue;
+    if (!matchesRecalled(match)) continue;
     if (match.type !== "observation") {
       targets.push({ shown: match.text, ids: [match.id] });
       continue;
     }
-    const sources = yield* sourcesRepeating(config, bank, match, text).pipe(Effect.option);
+    const sources = yield* sourcesRepeating(
+      config,
+      bank,
+      match,
+      queryText,
+      sourceMetaById,
+      sourceFactsState,
+    ).pipe(Effect.option);
     if (sources._tag === "None") failures.add("Hindsight did not retire every match.");
     else if (sources.value.length === 0) failures.add(SUMMARY_KEPT);
     else targets.push({ shown: match.text, ids: sources.value.map(({ id }) => id) });
@@ -533,6 +652,8 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
             memory: label.memory,
             bot: label.bot,
           });
+          const metaScope = resolveMatchScope(match, sourceFacts);
+          const merged = mergeRecoveredScope(match.text, metaScope);
           const stalenessInput = {
             text: match.text,
             said: match.mentioned_at,
@@ -544,7 +665,9 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
             engine: "hindsight" as const,
             memory: label.memory,
             ...(label.bot === undefined ? {} : { bot: label.bot }),
-            text: match.text,
+            text: merged.text,
+            ...(merged.scope === undefined ? {} : { scope: merged.scope }),
+            ...(merged.source === undefined ? {} : { source: merged.source }),
             ...(stale === undefined ? {} : { stale }),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
               ? { expiresAt }
@@ -641,6 +764,11 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
   until?: string,
 ) {
   const documentId = saveDocumentId ?? (yield* hindsightDocumentId(bank, content));
+  const parsedScope = parseScopedMemory(content);
+  const metadata = {
+    ...scopeToEngineMetadata(parsedScope.scope, parsedScope.source),
+    ...(until === undefined ? {} : { nuko_until: until }),
+  };
   const response = yield* post(
     config,
     bank,
@@ -650,7 +778,7 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
         {
           content,
           document_id: documentId,
-          ...(until === undefined ? {} : { metadata: { nuko_until: until } }),
+          ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
         },
       ],
     },

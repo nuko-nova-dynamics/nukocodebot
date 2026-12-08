@@ -14,7 +14,17 @@ import {
   nukoSettleInstructionCards,
 } from "../../../nuko/botChat/BotChatService.ts"; // nuko:
 import { nukoBotHandlers } from "../../../nuko/botTools.ts"; // nuko:
-import { nukoGuardDreamNoteDelete, nukoGuardDreamNoteWrite } from "../../../nuko/memory/dream.ts"; // nuko:
+import {
+  nukoGuardDreamNoteDelete,
+  nukoGuardDreamNoteWrite,
+  nukoGuardDreamSharedWrite,
+} from "../../../nuko/memory/dream.ts"; // nuko:
+import {
+  nukoReadServiceAccountsNote,
+  nukoSearchServiceAccountsNote,
+  nukoWriteServiceAccountsNote,
+  SERVICE_ACCOUNTS_NOTE_SLUG,
+} from "../../../nuko/serviceAccounts.ts"; // nuko:
 import { readingBotOf } from "../../../nuko/routines/heartbeatCaller.ts"; // nuko:
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts"; // nuko:
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -109,12 +119,22 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
   t3_bot_note_read: McpToolAccess.readsAsCaller(({ slug }) =>
     Effect.gen(function* () {
       const { bots, threadId } = yield* callerBot;
+      if (slug === SERVICE_ACCOUNTS_NOTE_SLUG) return yield* nukoReadServiceAccountsNote(); // nuko:
       return yield* bots.readNote({ threadId, slug }).pipe(Effect.mapError(botFailure));
     }),
   ),
   t3_bot_note_write: McpToolAccess.actsAsCaller((note) =>
     Effect.gen(function* () {
       const { bots, threadId } = yield* callerBot;
+      if (note.slug === SERVICE_ACCOUNTS_NOTE_SLUG) {
+        yield* nukoGuardDreamSharedWrite(threadId); // nuko:
+        yield* nukoWriteServiceAccountsNote(note).pipe(
+          Effect.mapError(
+            (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+          ),
+        );
+        return { saved: true };
+      }
       yield* nukoGuardDreamNoteWrite(bots, threadId, note); // nuko:
       yield* bots.writeNote({ threadId, ...note }).pipe(Effect.mapError(botFailure));
       return { saved: true };
@@ -123,6 +143,13 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
   t3_bot_note_delete: McpToolAccess.actsAsCaller(({ slug }) =>
     Effect.gen(function* () {
       const { bots, threadId } = yield* callerBot;
+      if (slug === SERVICE_ACCOUNTS_NOTE_SLUG) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "service-accounts is a shared note for all Bots; update it with t3_bot_note_write instead of deleting it.",
+        });
+      }
       yield* nukoGuardDreamNoteDelete(bots, threadId, slug); // nuko:
       yield* bots.deleteNote({ threadId, slug }).pipe(Effect.mapError(botFailure));
       return { saved: true };
@@ -134,6 +161,13 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
       const matches = yield* bots
         .searchNotes({ threadId, query })
         .pipe(Effect.mapError(botFailure));
+      const sharedMatch = yield* nukoSearchServiceAccountsNote(query); // nuko:
+      if (
+        sharedMatch !== null &&
+        !matches.some((entry) => entry.slug === SERVICE_ACCOUNTS_NOTE_SLUG)
+      ) {
+        return { matches: [sharedMatch, ...matches] };
+      }
       return { matches };
     }),
   ),

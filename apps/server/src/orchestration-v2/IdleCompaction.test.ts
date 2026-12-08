@@ -524,7 +524,7 @@ describe("IdleCompactionService on a Bot", () => {
           ...base.messages[0]!,
           id: flushMessageId,
           runId: flushRun.id,
-          text: "[Pre-compaction memory flush, from Nuko]\nThis chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Julio. When done, reply FLUSHED.",
+          text: "[Pre-compaction memory flush, from Nuko]\nThis chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember (include scope and source for service/account/machine rules) or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Julio. When done, reply FLUSHED.",
           createdBy: "agent" as const,
           creationSource: "server" as const,
         };

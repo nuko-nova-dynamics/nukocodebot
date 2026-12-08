@@ -15,6 +15,7 @@ import { attachExpiryStore } from "./expiries.ts";
 import { nukoGuardDreamSharedWrite, nukoIsDreamWakeTurn } from "./dream.ts";
 import { formatWithUntil } from "./hygiene.ts";
 import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
+import { formatMemoryWithScope } from "./scope.ts";
 import { BotMemoryToolkit } from "./tools.ts";
 
 const caller = Effect.gen(function* () {
@@ -44,10 +45,11 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
         .pipe(Effect.mapError(toolError));
     }),
   ),
-  t3_bot_remember: McpToolAccess.actsAsCaller(({ text, until }) =>
+  t3_bot_remember: McpToolAccess.actsAsCaller(({ text, scope, source, until }) =>
     Effect.gen(function* () {
       const threadId = yield* caller;
-      const body = formatWithUntil(text, until);
+      const scoped = formatMemoryWithScope(text, { scope, source });
+      const body = formatWithUntil(scoped, until);
       if (body === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -61,11 +63,12 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
       return { saved: true as const, nukoChat };
     }),
   ),
-  t3_bot_share: McpToolAccess.actsAsCaller(({ text, until }) =>
+  t3_bot_share: McpToolAccess.actsAsCaller(({ text, scope, source, until }) =>
     Effect.gen(function* () {
       const threadId = yield* caller;
       yield* nukoGuardDreamSharedWrite(threadId);
-      const body = formatWithUntil(text, until);
+      const scoped = formatMemoryWithScope(text, { scope, source });
+      const body = formatWithUntil(scoped, until);
       if (body === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",

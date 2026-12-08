@@ -8,6 +8,7 @@ episode by the caller's id, for a Bot's Undo, and ends a fact a Bot says is no l
 
 import asyncio
 import hmac
+import json
 import os
 import re
 from collections import defaultdict
@@ -102,6 +103,8 @@ class Episode(BaseModel):
     description: str = Field(default='', max_length=200)
     # The Bot that wrote or saved it, returned with the facts drawn from it.
     author: str | None = Field(default=None, max_length=200)
+    scope: dict[str, str] | None = Field(default=None)
+    source_label: str | None = Field(default=None, max_length=200)
     at: AwareDatetime
 
 
@@ -140,11 +143,30 @@ async def add_episode(episode: Episode, client: Client):
                 source=EpisodeType.message if episode.source == 'message' else EpisodeType.text,
                 group_id=episode.group,
             )
-        if episode.author is not None:
+        if episode.author is not None or episode.scope is not None or episode.source_label is not None:
+            scope_json = (
+                json.dumps(
+                    {
+                        k: v[:200]
+                        for k, v in episode.scope.items()
+                        if k in ('service', 'account', 'machine', 'purpose')
+                        and isinstance(v, str)
+                        and v.strip()
+                    },
+                    sort_keys=True,
+                )
+                if episode.scope
+                else None
+            )
             await client.driver.clone(database=episode.group).execute_query(
-                'MATCH (e:Episodic {uuid: $uuid}) SET e.nuko_author = $author',
+                'MATCH (e:Episodic {uuid: $uuid}) '
+                'SET e.nuko_author = COALESCE($author, e.nuko_author), '
+                'e.nuko_scope = COALESCE($scope_json, e.nuko_scope), '
+                'e.nuko_source = COALESCE($source_label, e.nuko_source)',
                 uuid=added.episode.uuid,
                 author=episode.author,
+                scope_json=scope_json,
+                source_label=episode.source_label,
             )
     return {'added': True}
 
@@ -214,10 +236,13 @@ async def search(query: Query, client: Client):
     episodes = sorted({uuid for edge in results.edges for uuid in edge.episodes or []})
     authors: dict[str, str] = {}
     episode_ids: dict[str, str] = {}
+    episode_scopes: dict[str, dict[str, str]] = {}
+    episode_sources: dict[str, str] = {}
     if episodes:
         records, _, _ = await client.driver.clone(database=query.group).execute_query(
             'MATCH (e:Episodic) WHERE e.uuid IN $uuids '
-            'RETURN e.uuid AS uuid, e.nuko_author AS author, e.name AS name',
+            'RETURN e.uuid AS uuid, e.nuko_author AS author, e.name AS name, '
+            'e.nuko_scope AS scope_json, e.nuko_source AS source_label',
             uuids=episodes,
         )
         for record in records or []:
@@ -226,6 +251,17 @@ async def search(query: Query, client: Client):
             name = record.get('name')
             if isinstance(name, str) and name:
                 episode_ids[record['uuid']] = name[5:] if name.startswith('nuko:') else name
+            raw_scope = record.get('scope_json')
+            if isinstance(raw_scope, str) and raw_scope:
+                try:
+                    parsed_scope = json.loads(raw_scope)
+                    if isinstance(parsed_scope, dict) and parsed_scope:
+                        episode_scopes[record['uuid']] = parsed_scope
+                except json.JSONDecodeError:
+                    pass
+            source_label = record.get('source_label')
+            if isinstance(source_label, str) and source_label:
+                episode_sources[record['uuid']] = source_label
     return {
         'facts': [
             {
@@ -240,6 +276,14 @@ async def search(query: Query, client: Client):
                 ),
                 'episodes': sorted(
                     {episode_ids[uuid] for uuid in edge.episodes or [] if uuid in episode_ids}
+                ),
+                'scopes': [
+                    episode_scopes[uuid]
+                    for uuid in edge.episodes or []
+                    if uuid in episode_scopes
+                ],
+                'sources': sorted(
+                    {episode_sources[uuid] for uuid in edge.episodes or [] if uuid in episode_sources}
                 ),
             }
             for edge in results.edges
