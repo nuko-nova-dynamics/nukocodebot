@@ -572,19 +572,24 @@ const evaluateEfficiencyDomain = (
         ...(entry.otherUsage === undefined ? {} : { otherUsage: entry.otherUsage }),
       },
     });
+    // Match production `recordTurnTelemetryAndDetectWeaknesses`: price full budget tokens
+    // (`inputTokens` / `outputTokens` including `otherUsage`), while measuring `cacheHitRate`
+    // strictly on `cacheEligibleInputTokens` (usage with a known cache breakdown).
     const pricing = estimateTurnPricing({
       model: entry.model ?? "claude-sonnet-4-6",
-      inputTokens: normalizedUsage.cacheEligibleInputTokens,
-      outputTokens: normalizedUsage.primaryOutputTokens,
+      inputTokens: normalizedUsage.inputTokens,
+      outputTokens: normalizedUsage.outputTokens,
       cachedTokens: normalizedUsage.cachedTokens,
       cacheCreationTokens: normalizedUsage.cacheCreationTokens,
       overrides: entry.priceOverrides,
     });
     const withinCost = pricing.usdCost <= entry.usdBudgetPerTurn;
+    const costMatchesFixture = Math.abs(pricing.usdCost - entry.turnUsdCost) <= 0.002;
     const checks = [
       skipRecall === entry.expectedSkipRecall,
       withinPrompt === entry.expectedWithinPromptBudget,
       withinCost === entry.expectedWithinCostBudget,
+      costMatchesFixture,
     ];
     if (
       entry.minCacheHitRate !== undefined &&

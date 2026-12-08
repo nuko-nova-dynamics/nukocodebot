@@ -247,6 +247,8 @@ export interface TurnRecallStats {
   readonly staleFiltered: number;
   readonly duplicatesFiltered: number;
   readonly selectedCount: number;
+  readonly sessionDuplicatesFiltered?: number | undefined;
+  readonly sessionDuplicatesChars?: number | undefined;
 }
 
 function recallSections(
@@ -359,12 +361,15 @@ export function appendRecall(
     options?.onAccepted?.(sections.accepted);
     const result = sections.append(prompt);
     if (statsCallback !== undefined) {
-      const { injectedChars, selectedCount, sessionDuplicatesFiltered } = sections.stats();
+      const { injectedChars, selectedCount, sessionDuplicatesFiltered, sessionDuplicatesChars } =
+        sections.stats();
       statsCallback({
         injectedChars,
         staleFiltered: 0,
         duplicatesFiltered: sessionDuplicatesFiltered,
         selectedCount,
+        sessionDuplicatesFiltered,
+        sessionDuplicatesChars,
       });
     }
     return result;
@@ -380,6 +385,7 @@ export function appendRecall(
   const memoryCandidates: MemoryCandidate[] = [];
   const honchoCandidates: MemoryCandidate[] = [];
   let sessionDuplicatesFiltered = 0;
+  let sessionDuplicatesChars = 0;
 
   for (let index = 0; index < matches.length; index += 1) {
     const match = matches[index]!;
@@ -396,6 +402,7 @@ export function appendRecall(
     }
     if (alreadyInjected?.has(canonicalRecallLine(match.text)) === true) {
       sessionDuplicatesFiltered += 1;
+      sessionDuplicatesChars += match.text.length;
       continue;
     }
     const timestampMs = match.reportedAt ?? match.validFrom;
@@ -457,15 +464,24 @@ export function appendRecall(
   options?.onAccepted?.(sections.accepted);
   const result = sections.append(prompt);
   if (statsCallback !== undefined) {
-    const { injectedChars, selectedCount } = sections.stats();
+    const {
+      injectedChars,
+      selectedCount,
+      sessionDuplicatesFiltered: sectionsDupFiltered,
+      sessionDuplicatesChars: sectionsDupChars,
+    } = sections.stats();
+    const totalSessionDupFiltered = sessionDuplicatesFiltered + sectionsDupFiltered;
+    const totalSessionDupChars = sessionDuplicatesChars + sectionsDupChars;
     statsCallback({
       injectedChars,
       staleFiltered: memoryOpt.stats.staleFiltered + julioOpt.stats.staleFiltered,
       duplicatesFiltered:
         memoryOpt.stats.duplicatesFiltered +
         julioOpt.stats.duplicatesFiltered +
-        sessionDuplicatesFiltered,
+        totalSessionDupFiltered,
       selectedCount,
+      sessionDuplicatesFiltered: totalSessionDupFiltered,
+      sessionDuplicatesChars: totalSessionDupChars,
     });
   }
   return result;
@@ -957,6 +973,20 @@ export function makeTurnMemory(
             })
             .pipe(Effect.ignore),
         );
+        const dupFiltered = captured.sessionDuplicatesFiltered ?? 0;
+        const dupChars = captured.sessionDuplicatesChars ?? 0;
+        if (dupFiltered > 0 && dupChars > 0) {
+          yield* background(
+            rsiOpt.value
+              .recordAvoidedWork({
+                botThreadId: threadId,
+                kind: "recall_dedup",
+                measuredTokensSaved: Math.max(1, Math.round(dupChars / 4)),
+                detail: `Suppressed ${dupFiltered} repeated recall line(s) in live context`,
+              })
+              .pipe(Effect.ignore),
+          );
+        }
       }
       return result;
     }

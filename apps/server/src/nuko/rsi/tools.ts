@@ -970,9 +970,11 @@ const nukoBotRecipeAction = Effect.fn("NukoRsi.botRecipeTool")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         ok: result.passed,
-        summary: result.passed
-          ? `Recipe ${result.recipeId} v${result.version} dry-run passed (${result.outputChars} chars, ${result.durationMs}ms).`
-          : `Recipe ${result.recipeId} v${result.version} dry-run failed: missing ${result.missingExpected.join(", ")}.`,
+        summary: result.superseded
+          ? `Recipe ${result.recipeId} v${result.version} dry-run was superseded by v${result.currentVersion} (${result.status}); re-test current revision before adopting.`
+          : result.passed
+            ? `Recipe ${result.recipeId} v${result.version} dry-run passed (${result.outputChars} chars, ${result.durationMs}ms).`
+            : `Recipe ${result.recipeId} v${result.version} dry-run failed: missing ${result.missingExpected.join(", ")}.`,
         dataJson: encodeRsiJson(result),
       };
     }

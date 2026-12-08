@@ -805,6 +805,9 @@ export function handleOrchestrationDomainEventForRsi(
       for (const item of matchingItems) {
         if (isFailedToolItem(item)) toolErrors += 1;
         if (item.type === "compaction") compactionOccurred = true;
+        if (item.type === "notification") {
+          isWakeNotification = true;
+        }
         if (item.type === "user_message") {
           if (item.scheduledTaskId !== undefined) {
             scheduledTaskId = item.scheduledTaskId;

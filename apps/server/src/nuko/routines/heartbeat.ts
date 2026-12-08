@@ -747,13 +747,17 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   const isCustomChecklist = checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim();
   const hadPriorGap =
     snapshot.lastHeartbeat !== null && /(?:^|\n)\s*Gap:/iu.test(snapshot.lastHeartbeat.text);
+  const hasCurrentPrError =
+    snapshot.pullRequests !== undefined &&
+    snapshot.pullRequests !== null &&
+    "error" in snapshot.pullRequests;
   const adapted = resolveAdaptiveInferencePolicy({
     taskKind: "heartbeat",
     modelSelection: baseHeartbeatModel,
     providers: providerList,
     priorFailure: snapshot.lastHeartbeat?.kind === "failed",
     consecutiveFailures: input.consecutiveFailures,
-    lowConfidence: hadPriorGap,
+    lowConfidence: hadPriorGap || hasCurrentPrError || workerResult.truncated,
     unknownRisk: isCustomChecklist,
     preserveExplicitEffort: true,
   });

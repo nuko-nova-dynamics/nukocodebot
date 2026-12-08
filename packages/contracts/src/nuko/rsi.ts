@@ -398,6 +398,7 @@ export const RsiTelemetryTriggerSummary = Schema.Struct({
   outputTokens: Schema.Int,
   cachedTokens: Schema.Int,
   cacheCreationTokens: Schema.Int,
+  cacheHitRate: Schema.optional(Schema.Number),
   usdCost: Schema.Number,
   cacheSavingsUsd: Schema.Number,
 });
@@ -409,6 +410,7 @@ export const RsiTelemetryModelSummary = Schema.Struct({
   inputTokens: Schema.Int,
   outputTokens: Schema.Int,
   cachedTokens: Schema.Int,
+  cacheHitRate: Schema.optional(Schema.Number),
   usdCost: Schema.Number,
   cacheSavingsUsd: Schema.Number,
 });

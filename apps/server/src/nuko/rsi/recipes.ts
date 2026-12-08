@@ -14,7 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import { FileReadParameters } from "../fileRead/tool.ts";
+import { FileReadParameters, validateFileReadParams } from "../fileRead/tool.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import {
   encodeRsiJson,
@@ -242,6 +242,12 @@ export function validateRecipeSpec(
         reason: `Invalid step id "${id}". Use 1-40 alphanumeric/underscore/dash chars.`,
       };
     }
+    if (RESERVED_OBJECT_KEYS.has(id)) {
+      return {
+        ok: false,
+        reason: `Step id "${id}" is reserved.`,
+      };
+    }
     if (seenIds.has(id)) {
       return { ok: false, reason: `Duplicate step id "${id}".` };
     }
@@ -268,6 +274,13 @@ export function validateRecipeSpec(
         return {
           ok: false,
           reason: `Step "${id}" has invalid file_read params (must satisfy file-read path, integer, and byte limits).`,
+        };
+      }
+      const paramProblem = validateFileReadParams(decoded.value);
+      if (paramProblem !== undefined) {
+        return {
+          ok: false,
+          reason: `Step "${id}" has invalid file_read params: ${paramProblem}`,
         };
       }
     }
@@ -306,9 +319,23 @@ export function validateRecipeSpec(
     });
   }
 
-  const expectedStepIds = Array.isArray(obj["expectedStepIds"])
-    ? obj["expectedStepIds"].filter((id): id is string => typeof id === "string" && seenIds.has(id))
-    : undefined;
+  let expectedStepIds: ReadonlyArray<string> | undefined;
+  if (obj["expectedStepIds"] !== undefined) {
+    if (!Array.isArray(obj["expectedStepIds"])) {
+      return { ok: false, reason: "expectedStepIds must be an array of defined step IDs." };
+    }
+    const parsedExpected: Array<string> = [];
+    for (const rawId of obj["expectedStepIds"]) {
+      if (typeof rawId !== "string" || !seenIds.has(rawId)) {
+        return {
+          ok: false,
+          reason: `Unknown expectedStepId "${String(rawId)}" not found in recipe steps.`,
+        };
+      }
+      parsedExpected.push(rawId);
+    }
+    expectedStepIds = parsedExpected;
+  }
 
   return {
     ok: true,
@@ -584,7 +611,7 @@ export const testRecipe = Effect.fn("NukoRsi.testRecipe")(function* (
   const passed = missingExpected.length === 0;
   const nowIso = DateTime.formatIso(yield* DateTime.now);
   const runId = yield* makeId("rrun");
-  const finalStatus = yield* sql.withTransaction(
+  const testOutcome = yield* sql.withTransaction(
     Effect.gen(function* () {
       const live = yield* loadRecipeRow(sql, input.botThreadId, row.id);
       const stale =
@@ -608,7 +635,11 @@ export const testRecipe = Effect.fn("NukoRsi.testRecipe")(function* (
         )
       `;
       if (stale) {
-        return live.status as RsiRecipeStatus;
+        return {
+          superseded: true,
+          currentVersion: live.current_version,
+          status: live.status as RsiRecipeStatus,
+        };
       }
       const nextStatus: RsiRecipeStatus =
         passed && live.status === "draft" ? "tested" : (live.status as RsiRecipeStatus);
@@ -621,15 +652,21 @@ export const testRecipe = Effect.fn("NukoRsi.testRecipe")(function* (
           AND current_version = ${row.current_version}
           AND status = ${row.status}
       `;
-      return nextStatus;
+      return {
+        superseded: false,
+        currentVersion: row.current_version,
+        status: nextStatus,
+      };
     }),
   );
 
   return {
-    passed,
+    passed: passed && !testOutcome.superseded,
+    superseded: testOutcome.superseded,
+    currentVersion: testOutcome.currentVersion,
     recipeId: row.id,
     version: row.current_version,
-    status: finalStatus,
+    status: testOutcome.status,
     snapshotHash,
     outputChars: totalChars,
     durationMs,
@@ -749,10 +786,13 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
       if (
         live.current_version !== row.current_version ||
         live.status !== "adopted" ||
-        live.spec_json !== row.spec_json
+        live.spec_json !== row.spec_json ||
+        live.last_snapshot_hash !== row.last_snapshot_hash ||
+        live.last_run_at !== row.last_run_at ||
+        live.run_count !== row.run_count
       ) {
         return yield* new NukoRsiError({
-          message: `Recipe "${row.id}" changed concurrently while running (now v${live.current_version} ${live.status}); discarded stale snapshot.`,
+          message: `Recipe "${row.id}" changed concurrently while running (now v${live.current_version} ${live.status}, runs=${live.run_count}); discarded stale snapshot.`,
         });
       }
       yield* sql`
@@ -778,6 +818,7 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
         WHERE id = ${row.id}
           AND current_version = ${row.current_version}
           AND status = 'adopted'
+          AND run_count = ${row.run_count}
       `;
       if (diff.unchanged && measuredTokensSaved > 0) {
         const awId = yield* makeId("aw");

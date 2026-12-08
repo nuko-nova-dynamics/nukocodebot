@@ -465,25 +465,32 @@ const readFolderPartFromFd = Effect.fn("Nuko.botFolderReadPartFromFd")(function*
 const realOrSelf = (path: string) =>
   fs(path, () => NodeFSP.realpath(path)).pipe(Effect.orElseSucceed(() => path));
 
-const validateFileReadInput = (input: Parameters): OrchestratorMcpFailure | undefined => {
+export const validateFileReadParams = (input: Parameters): string | undefined => {
+  const path = input.path;
+  if (path !== "~" && !path.startsWith("~/") && !NodePath.isAbsolute(path)) {
+    return "Give an absolute path, or one that starts with ~.";
+  }
   const hasTargetedLineOrPattern =
     input.startLine !== undefined || input.endLine !== undefined || input.pattern !== undefined;
   if (input.offset !== undefined && (input.tailBytes !== undefined || hasTargetedLineOrPattern)) {
-    return failure(
-      "Do not combine `offset` with `tailBytes`, `startLine`, `endLine`, or `pattern`.",
-    );
+    return "Do not combine `offset` with `tailBytes`, `startLine`, `endLine`, or `pattern`.";
   }
   if (input.tailBytes !== undefined && hasTargetedLineOrPattern) {
-    return failure("Do not combine `tailBytes` with `startLine`, `endLine`, or `pattern`.");
+    return "Do not combine `tailBytes` with `startLine`, `endLine`, or `pattern`.";
   }
   if (
     input.startLine !== undefined &&
     input.endLine !== undefined &&
     input.endLine < input.startLine
   ) {
-    return failure("`endLine` must be greater than or equal to `startLine`.");
+    return "`endLine` must be greater than or equal to `startLine`.";
   }
   return undefined;
+};
+
+const validateFileReadInput = (input: Parameters): OrchestratorMcpFailure | undefined => {
+  const reason = validateFileReadParams(input);
+  return reason === undefined ? undefined : failure(reason);
 };
 
 /** Reads on this machine, for a Bot here or for a linked server's Bot. */

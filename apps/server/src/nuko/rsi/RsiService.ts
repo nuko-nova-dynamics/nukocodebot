@@ -31,6 +31,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
@@ -101,6 +102,7 @@ import {
   recordAvoidedWorkRow,
   saveImprovement,
   savePolicyCheckpoint,
+  subscribeAvoidedWorkRecorded,
   updateWeaknessStatus,
   upsertRsiBudget,
   upsertWeakness,
@@ -341,6 +343,8 @@ export interface RsiServiceShape {
     }) => Effect.Effect<
       {
         readonly passed: boolean;
+        readonly superseded: boolean;
+        readonly currentVersion: number;
         readonly recipeId: string;
         readonly version: number;
         readonly status: import("@t3tools/contracts").RsiRecipeStatus;
@@ -568,9 +572,24 @@ const make = Effect.gen(function* () {
     Stream.unwrap(
       Effect.gen(function* () {
         const sub = yield* PubSub.subscribe(changes);
+        const avoidedStream = Stream.callback<ThreadId>((queue) =>
+          Effect.acquireRelease(
+            Effect.sync(() =>
+              subscribeAvoidedWorkRecorded(sql, (recordedBotId) => {
+                if (recordedBotId === botThreadId) {
+                  Queue.offerUnsafe(queue, recordedBotId);
+                }
+              }),
+            ),
+            (unsubscribe) => Effect.sync(unsubscribe),
+          ),
+        );
         return Stream.concat(
           Stream.make(botThreadId),
-          Stream.fromSubscription(sub).pipe(Stream.filter((id) => id === botThreadId)),
+          Stream.merge(
+            Stream.fromSubscription(sub).pipe(Stream.filter((id) => id === botThreadId)),
+            avoidedStream,
+          ),
         ).pipe(Stream.mapEffect(() => getBotSnapshot(botThreadId)));
       }),
     );

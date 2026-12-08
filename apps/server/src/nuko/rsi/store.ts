@@ -1427,6 +1427,30 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
   `;
 });
 
+const avoidedWorkListenersBySql = new WeakMap<
+  SqlClient.SqlClient,
+  Set<(botThreadId: ThreadId) => void>
+>();
+
+/**
+ * Registers an in-process listener scoped to a `SqlClient` instance so live RSI subscriptions
+ * refresh immediately even when avoided-work rows are persisted outside `RsiService` (e.g. timer skips).
+ */
+export function subscribeAvoidedWorkRecorded(
+  sql: SqlClient.SqlClient,
+  listener: (botThreadId: ThreadId) => void,
+): () => void {
+  let set = avoidedWorkListenersBySql.get(sql);
+  if (set === undefined) {
+    set = new Set();
+    avoidedWorkListenersBySql.set(sql, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+  };
+}
+
 export const recordAvoidedWorkRow = Effect.fn("NukoRsi.recordAvoidedWorkRow")(function* (
   sql: SqlClient.SqlClient,
   entry: {
@@ -1455,6 +1479,17 @@ export const recordAvoidedWorkRow = Effect.fn("NukoRsi.recordAvoidedWorkRow")(fu
       ${entry.createdAt}
     )
   `;
+  const changed = yield* sql<{ readonly changed: number }>`SELECT changes() AS changed`.pipe(
+    Effect.orElseSucceed(() => [{ changed: 1 }]),
+  );
+  if ((changed[0]?.changed ?? 0) > 0) {
+    const listeners = avoidedWorkListenersBySql.get(sql);
+    if (listeners !== undefined) {
+      for (const listener of listeners) {
+        listener(entry.botThreadId);
+      }
+    }
+  }
 });
 
 interface TelemetryAggRow {
@@ -1556,6 +1591,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
         readonly trigger_kind: string;
         readonly turns: number;
         readonly input_tokens: number;
+        readonly cache_eligible_input_tokens: number;
         readonly output_tokens: number;
         readonly cached_tokens: number;
         readonly cache_creation_tokens: number;
@@ -1566,6 +1602,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           COALESCE(NULLIF(trigger_kind, ''), 'other') AS trigger_kind,
           COUNT(*) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS cache_eligible_input_tokens,
           COALESCE(SUM(output_tokens), 0) AS output_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
@@ -1583,6 +1620,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
         readonly model: string;
         readonly turns: number;
         readonly input_tokens: number;
+        readonly cache_eligible_input_tokens: number;
         readonly output_tokens: number;
         readonly cached_tokens: number;
         readonly usd_cost: number;
@@ -1592,6 +1630,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           COALESCE(NULLIF(TRIM(model), ''), 'unknown') AS model,
           COUNT(*) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS cache_eligible_input_tokens,
           COALESCE(SUM(output_tokens), 0) AS output_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(usd_cost), 0) AS usd_cost,
@@ -1721,6 +1760,13 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
     outputTokens: row.output_tokens,
     cachedTokens: row.cached_tokens,
     cacheCreationTokens: row.cache_creation_tokens,
+    cacheHitRate:
+      row.cache_eligible_input_tokens === 0
+        ? 0
+        : Math.min(
+            1,
+            Math.round((row.cached_tokens / row.cache_eligible_input_tokens) * 10_000) / 10_000,
+          ),
     usdCost: roundUsd4(row.usd_cost),
     cacheSavingsUsd: roundUsd4(row.cache_savings_usd),
   }));
@@ -1731,6 +1777,13 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
     inputTokens: row.input_tokens,
     outputTokens: row.output_tokens,
     cachedTokens: row.cached_tokens,
+    cacheHitRate:
+      row.cache_eligible_input_tokens === 0
+        ? 0
+        : Math.min(
+            1,
+            Math.round((row.cached_tokens / row.cache_eligible_input_tokens) * 10_000) / 10_000,
+          ),
     usdCost: roundUsd4(row.usd_cost),
     cacheSavingsUsd: roundUsd4(row.cache_savings_usd),
   }));

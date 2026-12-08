@@ -99,16 +99,42 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
             }),
         };
 
-        // Unsafe / unknown step kinds, oversized file_read limits, and reserved projection keys are rejected.
+        // Unsafe / unknown step kinds, reserved step IDs, invalid file_read params, unknown expectedStepIds,
+        // and reserved projection keys are rejected up front.
         expect(
           validateRecipeSpec({ steps: [{ id: "bad", kind: "shell", params: { cmd: "rm -rf /" } }] })
             .ok,
+        ).toBe(false);
+        expect(
+          validateRecipeSpec({ steps: [{ id: "constructor", kind: "bot_memory_read" }] }).ok,
         ).toBe(false);
         expect(
           validateRecipeSpec({
             steps: [
               { id: "bigread", kind: "file_read", params: { path: "/tmp/a.txt", limit: 999_999 } },
             ],
+          }).ok,
+        ).toBe(false);
+        expect(
+          validateRecipeSpec({
+            steps: [{ id: "relpath", kind: "file_read", params: { path: "relative/file.txt" } }],
+          }).ok,
+        ).toBe(false);
+        expect(
+          validateRecipeSpec({
+            steps: [
+              {
+                id: "conflict",
+                kind: "file_read",
+                params: { path: "/tmp/a.txt", offset: 0, tailBytes: 100 },
+              },
+            ],
+          }).ok,
+        ).toBe(false);
+        expect(
+          validateRecipeSpec({
+            steps: [{ id: "ok", kind: "bot_memory_read" }],
+            expectedStepIds: ["typo_id"],
           }).ok,
         ).toBe(false);
         expect(
@@ -216,6 +242,42 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         expect(longRun2.unchanged).toBe(false);
         expect(longRun2.changedStepIds).toEqual(["doc"]);
 
+        // R2-1: Concurrent runRecipe with stale baseline must fail instead of overwriting a newer snapshot.
+        const slowStarted = yield* Deferred.make<void>();
+        const slowRelease = yield* Deferred.make<void>();
+        const slowRunFiber = yield* Effect.forkChild(
+          runRecipe(sql, {
+            botThreadId: botA,
+            recipeId: longRecipe.id,
+            executor: {
+              executeStep: () =>
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(slowStarted, undefined);
+                  yield* Deferred.await(slowRelease);
+                  return { text: `${"a".repeat(300)}TAIL_STALE` };
+                }),
+            },
+          }),
+        );
+        yield* Deferred.await(slowStarted);
+        longBody = `${"a".repeat(300)}TAIL_NEWER`;
+        const fastRun = yield* runRecipe(sql, {
+          botThreadId: botA,
+          recipeId: longRecipe.id,
+          executor: longExecutor,
+        });
+        expect(fastRun.unchanged).toBe(false);
+        yield* Deferred.succeed(slowRelease, undefined);
+        const slowExit = yield* Effect.exit(Fiber.join(slowRunFiber));
+        expect(slowExit._tag).toBe("Failure");
+        // Subsequent run matching TAIL_NEWER sees unchanged: true (newer snapshot was NOT clobbered).
+        const verifyNewer = yield* runRecipe(sql, {
+          botThreadId: botA,
+          recipeId: longRecipe.id,
+          executor: longExecutor,
+        });
+        expect(verifyNewer.unchanged).toBe(true);
+
         // S2 & S3: Propose v2, rollback to v1, propose v3 without unique-constraint collision;
         // stale concurrent v1 test cannot promote v2; invalidated recipe cannot be adopted.
         const v2 = yield* proposeRecipe(sql, {
@@ -270,6 +332,8 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         yield* Deferred.succeed(gate, undefined);
         const staleTestResult = yield* Fiber.join(testFiber);
         expect(staleTestResult.status).toBe("draft");
+        expect(staleTestResult.superseded).toBe(true);
+        expect(staleTestResult.passed).toBe(false);
         const adoptUntestedV4 = yield* Effect.exit(
           adoptRecipe(sql, { botThreadId: botA, recipeId: draft.id }),
         );
@@ -585,7 +649,8 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
               ('eval-tie-2', ${botA}, 'all', 'holdout', 0.5, 0.87, 0.37, 1, 5, 5, '{}', 'tie 2', ${nowIso})
           `;
 
-          // Bot B has high cache hit rate.
+          // Bot B has high cache hit rate (92%) PLUS mixed otherUsage (40k) that must NOT dilute headline,
+          // byTrigger, or byModel cache hit rates.
           yield* recordTurnTelemetryAndDetectWeaknesses(sql, {
             id: "turn-warm-b",
             botThreadId: botB,
@@ -594,12 +659,18 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
             triggerKind: "user",
             provider: "claude-1",
             model: "claude-opus-5-5",
-            inputTokens: 100_000,
+            inputTokens: 140_000,
+            cacheEligibleInputTokens: 100_000,
             cachedTokens: 92_000,
             outputTokens: 600,
             rateTable: table,
             createdAt: nowIso,
           });
+
+          const snapB = yield* rsi.getBotSnapshot(botB);
+          expect(snapB.telemetry.cacheHitRate).toBeCloseTo(0.92, 2);
+          expect(snapB.telemetry.byTrigger?.[0]?.cacheHitRate).toBeCloseTo(0.92, 2);
+          expect(snapB.telemetry.byModel?.[0]?.cacheHitRate).toBeCloseTo(0.92, 2);
 
           const weaknesses = yield* listWeaknesses(sql, botA, 20);
           const fingerprints = new Set(weaknesses.map((w) => w.fingerprint));

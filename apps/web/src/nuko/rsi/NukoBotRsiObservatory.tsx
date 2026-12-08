@@ -2182,7 +2182,7 @@ function DailyEfficiencyChart(props: {
             <T>Spend (USD)</T>
           </span>
           <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-xs bg-success/75" />
+            <span aria-hidden className="size-2 rounded-xs bg-success opacity-75" />
             <T>Cache discount</T>
           </span>
           <span className="inline-flex items-center gap-1">
@@ -2201,7 +2201,7 @@ function DailyEfficiencyChart(props: {
           y1={padY + innerH}
           x2={width - padX}
           y2={padY + innerH}
-          className="stroke-border"
+          stroke="var(--border)"
           strokeWidth="1"
         />
         {points.map((point, idx) => {
@@ -2216,7 +2216,8 @@ function DailyEfficiencyChart(props: {
                 width={barW}
                 height={Math.max(1, spendH)}
                 rx="2"
-                className="fill-info/85"
+                fill="var(--info)"
+                fillOpacity={0.85}
               />
               {saveH > 0.5 ? (
                 <rect
@@ -2225,14 +2226,16 @@ function DailyEfficiencyChart(props: {
                   width={barW}
                   height={saveH}
                   rx="2"
-                  className="fill-success/55"
+                  fill="var(--success)"
+                  fillOpacity={0.65}
                 />
               ) : null}
               <text
                 x={cx}
                 y={height + 12}
                 textAnchor="middle"
-                className="fill-muted-foreground text-3xs tabular-nums"
+                fill="var(--muted-foreground)"
+                className="text-3xs tabular-nums"
               >
                 {point.day.slice(5)}
               </text>
@@ -2243,7 +2246,7 @@ function DailyEfficiencyChart(props: {
           <polyline
             fill="none"
             points={cacheLinePoints}
-            className="stroke-warning"
+            stroke="var(--warning)"
             strokeWidth="2"
             strokeLinejoin="round"
             strokeLinecap="round"
@@ -2258,7 +2261,8 @@ function DailyEfficiencyChart(props: {
               cx={cx}
               cy={cy}
               r="3"
-              className="fill-warning stroke-background"
+              fill="var(--warning)"
+              stroke="var(--background)"
               strokeWidth="1"
             />
           );
@@ -2577,9 +2581,11 @@ function CostsPanel(props: {
                   <tbody className="divide-y divide-border/35 tabular-nums">
                     {byTrigger.map((row) => {
                       const hit =
-                        row.inputTokens === 0
-                          ? null
-                          : Math.min(1, row.cachedTokens / row.inputTokens);
+                        row.cacheHitRate !== undefined
+                          ? row.cacheHitRate
+                          : row.inputTokens === 0
+                            ? null
+                            : Math.min(1, row.cachedTokens / row.inputTokens);
                       return (
                         <tr key={row.triggerKind}>
                           <td className="py-1.5 pr-2 font-medium text-foreground">
@@ -2629,9 +2635,11 @@ function CostsPanel(props: {
                   <tbody className="divide-y divide-border/35 tabular-nums">
                     {byModel.map((row) => {
                       const hit =
-                        row.inputTokens === 0
-                          ? null
-                          : Math.min(1, row.cachedTokens / row.inputTokens);
+                        row.cacheHitRate !== undefined
+                          ? row.cacheHitRate
+                          : row.inputTokens === 0
+                            ? null
+                            : Math.min(1, row.cachedTokens / row.inputTokens);
                       return (
                         <tr key={row.model}>
                           <td className="max-w-[11rem] truncate py-1.5 pr-2 font-mono text-foreground">
