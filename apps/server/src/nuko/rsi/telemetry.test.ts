@@ -4,6 +4,7 @@ import {
   MessageId,
   NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
@@ -790,6 +791,219 @@ describe("Nuko RSI telemetry & cost observer", () => {
       });
       assert.strictEqual(rows[0]!.usd_cost, expectedCost);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "classifies trigger_kind from the initiating item so user steers keep wake and stop-hooks keep user",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const botId = ThreadId.make("bot-trigger-initiating");
+        const botThread = makeThread({
+          id: botId,
+          botConfig: { enabled: true, muteChildren: false, chief: true },
+        });
+        const wakeTurnId = ProviderTurnId.make("pt-wake-steered");
+        const userTurnId = ProviderTurnId.make("pt-user-stophook");
+        const turnItemsByThread = new Map<ThreadId, ReadonlyArray<OrchestrationV2TurnItem>>([
+          [
+            botId,
+            [
+              // Deliberately supply steer (ordinal 2) before wake notification (ordinal 1) to verify ordinal sort.
+              {
+                id: TurnItemId.make("item-steer-later"),
+                threadId: botId,
+                runId: RunId.make("run-wake"),
+                nodeId: NodeId.make("node-wake"),
+                providerThreadId: ProviderThreadId.make("pthread-w"),
+                providerTurnId: wakeTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: null,
+                startedAt: T0_DT,
+                completedAt: T1_DT,
+                updatedAt: T1_DT,
+                type: "user_message",
+                createdBy: "user",
+                creationSource: "web",
+                messageId: MessageId.make("msg-steer-1"),
+                inputIntent: "steer",
+                text: "Also check staging while you're in there",
+                attachments: [],
+              },
+              {
+                id: TurnItemId.make("item-wake-first"),
+                threadId: botId,
+                runId: RunId.make("run-wake"),
+                nodeId: NodeId.make("node-wake"),
+                providerThreadId: ProviderThreadId.make("pthread-w"),
+                providerTurnId: wakeTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: "Worker finished",
+                startedAt: T0_DT,
+                completedAt: T1_DT,
+                updatedAt: T1_DT,
+                type: "notification",
+                source: { kind: "background_task" },
+                outcome: "completed",
+                summary: "Worker thread completed",
+              },
+              // Interactive user turn (ordinal 1) followed by Claude stop-hook notification (nativeItemRef !== null).
+              {
+                id: TurnItemId.make("item-user-first"),
+                threadId: botId,
+                runId: RunId.make("run-user"),
+                nodeId: NodeId.make("node-user"),
+                providerThreadId: ProviderThreadId.make("pthread-u"),
+                providerTurnId: userTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                startedAt: T0_DT,
+                completedAt: T1_DT,
+                updatedAt: T1_DT,
+                type: "user_message",
+                createdBy: "user",
+                creationSource: "web",
+                messageId: MessageId.make("msg-user-1"),
+                inputIntent: "turn_start",
+                text: "Summarize today's deploys",
+                attachments: [],
+              },
+              {
+                id: TurnItemId.make("item-stophook-later"),
+                threadId: botId,
+                runId: RunId.make("run-user"),
+                nodeId: NodeId.make("node-user"),
+                providerThreadId: ProviderThreadId.make("pthread-u"),
+                providerTurnId: userTurnId,
+                nativeItemRef: {
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  nativeId: "hook-stop-1",
+                  strength: "strong",
+                },
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: "Stop hook",
+                startedAt: T0_DT,
+                completedAt: T1_DT,
+                updatedAt: T1_DT,
+                type: "notification",
+                source: { kind: "system" },
+                outcome: "completed",
+                summary: "Stop hook continuation",
+              },
+            ],
+          ],
+        ]);
+
+        const handler = handleOrchestrationDomainEventForRsi({
+          sql,
+          projections: makeMockProjections({
+            threads: new Map([[botId, botThread]]),
+            turnItemsByThread,
+          }),
+        });
+
+        yield* handler(makeProviderTurnEvent(botId, { id: wakeTurnId }));
+        yield* handler(makeProviderTurnEvent(botId, { id: userTurnId }));
+
+        const rows = yield* sql<{ readonly id: string; readonly trigger_kind: string }>`
+          SELECT id, trigger_kind
+          FROM nuko_rsi_telemetry
+          WHERE bot_thread_id = ${botId}
+          ORDER BY id ASC
+        `;
+        assert.deepStrictEqual(rows, [
+          { id: "turn:pt-user-stophook", trigger_kind: "user" },
+          { id: "turn:pt-wake-steered", trigger_kind: "wake" },
+        ]);
+
+        // R5-7: A user follow-up turn inside a thread previously created by a heartbeat routine
+        // must be classified as "user" (initiating input takes precedence over thread routine history).
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS nuko_routines (
+            task_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS nuko_routine_runs (
+            occurrence_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            thread_id TEXT,
+            started_at TEXT NOT NULL
+          )
+        `;
+        const hbWorkerId = ThreadId.make("worker-hb-followup");
+        yield* sql`INSERT OR REPLACE INTO nuko_routines (task_id, kind) VALUES ('task-hb-1', 'heartbeat')`;
+        yield* sql`
+          INSERT OR REPLACE INTO nuko_routine_runs (occurrence_id, task_id, thread_id, started_at)
+          VALUES ('occ-hb-1', 'task-hb-1', ${hbWorkerId}, '2026-12-08T10:00:00.000Z')
+        `;
+        const hbWorkerThread = makeThread({
+          id: hbWorkerId,
+          botConfig: null,
+          lineage: {
+            parentThreadId: botId,
+            rootThreadId: botId,
+            relationshipToParent: null,
+          },
+        });
+        const followupTurnId = ProviderTurnId.make("pt-user-in-hb-worker");
+        const hbHandler = handleOrchestrationDomainEventForRsi({
+          sql,
+          projections: makeMockProjections({
+            threads: new Map([
+              [botId, botThread],
+              [hbWorkerId, hbWorkerThread],
+            ]),
+            turnItemsByThread: new Map([
+              [
+                hbWorkerId,
+                [
+                  {
+                    id: TurnItemId.make("item-hb-user-followup"),
+                    threadId: hbWorkerId,
+                    runId: RunId.make("run-hb-user"),
+                    nodeId: NodeId.make("node-hb-user"),
+                    providerThreadId: ProviderThreadId.make("pthread-hb"),
+                    providerTurnId: followupTurnId,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 1,
+                    status: "completed",
+                    title: null,
+                    startedAt: T0_DT,
+                    completedAt: T1_DT,
+                    updatedAt: T1_DT,
+                    type: "user_message",
+                    createdBy: "user",
+                    creationSource: "web",
+                    messageId: MessageId.make("msg-hb-followup"),
+                    inputIntent: "turn_start",
+                    text: "Can you inspect that alert closer?",
+                    attachments: [],
+                  },
+                ],
+              ],
+            ]),
+          }),
+        });
+        yield* hbHandler(makeProviderTurnEvent(hbWorkerId, { id: followupTurnId }));
+        const hbFollowupRow = yield* sql<{ readonly trigger_kind: string }>`
+          SELECT trigger_kind FROM nuko_rsi_telemetry WHERE id = 'turn:pt-user-in-hb-worker'
+        `;
+        assert.deepStrictEqual(hbFollowupRow, [{ trigger_kind: "user" }]);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });
 

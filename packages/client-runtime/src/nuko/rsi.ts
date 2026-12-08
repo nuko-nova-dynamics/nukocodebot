@@ -144,6 +144,69 @@ export function summarizeRsiSnapshot(
   };
 }
 
+export interface RsiEfficiencySummary {
+  readonly cacheHitRate: number | null;
+  readonly cachedTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly cacheSavingsUsd: number;
+  readonly avoidedWorkCount: number;
+  readonly measuredTokensSaved: number;
+  readonly estimatedTokensSaved: number;
+  readonly estimatedUsdSaved: number;
+  readonly totalRecipesCount: number;
+  readonly activeRecipesCount: number;
+  readonly recipeUnchangedCount: number;
+}
+
+export function summarizeRsiEfficiency(
+  snapshot: RsiBotSnapshot | null | undefined,
+): RsiEfficiencySummary {
+  if (snapshot === null || snapshot === undefined) {
+    return {
+      cacheHitRate: null,
+      cachedTokens: 0,
+      cacheCreationTokens: 0,
+      cacheSavingsUsd: 0,
+      avoidedWorkCount: 0,
+      measuredTokensSaved: 0,
+      estimatedTokensSaved: 0,
+      estimatedUsdSaved: 0,
+      totalRecipesCount: 0,
+      activeRecipesCount: 0,
+      recipeUnchangedCount: 0,
+    };
+  }
+  const tel = snapshot.telemetry;
+  const cachedTokens =
+    tel.cachedTokens ?? tel.byCategory.reduce((sum, row) => sum + row.cachedTokens, 0);
+  const totalInputTokens = tel.byCategory.reduce((sum, row) => sum + row.inputTokens, 0);
+  const cacheHitRate =
+    tel.cacheHitRate !== undefined
+      ? totalInputTokens === 0 && tel.totalTurns === 0
+        ? null
+        : tel.cacheHitRate
+      : cachedTokens > 0 && totalInputTokens > 0
+        ? Math.min(1, cachedTokens / totalInputTokens)
+        : null;
+  const recipes = snapshot.recipes ?? [];
+  const recipeTotals = snapshot.recipeTotals;
+  return {
+    cacheHitRate,
+    cachedTokens,
+    cacheCreationTokens: tel.cacheCreationTokens ?? 0,
+    cacheSavingsUsd: tel.cacheSavingsUsd ?? 0,
+    avoidedWorkCount: tel.avoidedWork?.totalEvents ?? 0,
+    measuredTokensSaved: tel.avoidedWork?.measuredTokensSaved ?? 0,
+    estimatedTokensSaved: tel.avoidedWork?.estimatedTokensSaved ?? 0,
+    estimatedUsdSaved: tel.avoidedWork?.estimatedUsdSaved ?? 0,
+    totalRecipesCount: recipeTotals?.totalCount ?? recipes.length,
+    activeRecipesCount:
+      recipeTotals?.adoptedCount ?? recipes.filter((r) => r.status === "adopted").length,
+    recipeUnchangedCount:
+      recipeTotals?.unchangedCount ?? recipes.reduce((sum, r) => sum + r.unchangedCount, 0),
+  };
+}
+
 export function formatRsiPercent(score: number | null | undefined): string {
   if (score === null || score === undefined || !Number.isFinite(score)) return "-";
   return `${Math.round(score * 100)}%`;

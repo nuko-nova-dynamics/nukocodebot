@@ -52,7 +52,11 @@ import {
 import { clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
 import { evaluateMemoryScope } from "./scope.ts";
 import { holdsSecret, quotesHoldSecret } from "./secrets.ts";
-import { type MemoryCandidate, rankAndReconcileMemories } from "../rsi/memoryOptimizer.ts";
+import {
+  isStaleCandidate,
+  type MemoryCandidate,
+  rankAndReconcileMemories,
+} from "../rsi/memoryOptimizer.ts";
 
 type TurnMessage = Pick<
   OrchestrationV2ConversationMessage,
@@ -248,6 +252,8 @@ export interface TurnRecallStats {
   readonly staleFiltered: number;
   readonly duplicatesFiltered: number;
   readonly selectedCount: number;
+  readonly sessionDuplicatesFiltered?: number | undefined;
+  readonly sessionDuplicatesChars?: number | undefined;
 }
 
 function recallSections(
@@ -278,6 +284,7 @@ function recallSections(
   const accepted: MemoryMatch[] = [];
   let selectedCount = 0;
   let sessionDuplicatesFiltered = 0;
+  let sessionDuplicatesChars = 0;
 
   return {
     accept(match: MemoryMatch) {
@@ -299,6 +306,7 @@ function recallSections(
       const encoded = canonicalRecallLine(text);
       if (alreadyInjected?.has(encoded) === true) {
         sessionDuplicatesFiltered += 1;
+        sessionDuplicatesChars += encoded.length + 1;
         return true;
       }
       const section = engine === "honcho" ? julio : memory;
@@ -327,6 +335,7 @@ function recallSections(
         injectedChars: memory.data.length + julio.data.length,
         selectedCount,
         sessionDuplicatesFiltered,
+        sessionDuplicatesChars,
       };
     },
   };
@@ -357,12 +366,15 @@ export function appendRecall(
     options?.onAccepted?.(sections.accepted);
     const result = sections.append(prompt);
     if (statsCallback !== undefined) {
-      const { injectedChars, selectedCount, sessionDuplicatesFiltered } = sections.stats();
+      const { injectedChars, selectedCount, sessionDuplicatesFiltered, sessionDuplicatesChars } =
+        sections.stats();
       statsCallback({
         injectedChars,
         staleFiltered: 0,
         duplicatesFiltered: sessionDuplicatesFiltered,
         selectedCount,
+        sessionDuplicatesFiltered,
+        sessionDuplicatesChars,
       });
     }
     return result;
@@ -378,6 +390,7 @@ export function appendRecall(
   const memoryCandidates: MemoryCandidate[] = [];
   const honchoCandidates: MemoryCandidate[] = [];
   let sessionDuplicatesFiltered = 0;
+  let sessionDuplicatesChars = 0;
 
   for (let index = 0; index < matches.length; index += 1) {
     const match = matches[index]!;
@@ -390,10 +403,6 @@ export function appendRecall(
       continue;
     }
     if (filterCorrection !== null && memoryContradictsCorrection(match.text, filterCorrection)) {
-      continue;
-    }
-    if (alreadyInjected?.has(canonicalRecallLine(match.text)) === true) {
-      sessionDuplicatesFiltered += 1;
       continue;
     }
     const timestampMs = match.reportedAt ?? match.validFrom;
@@ -410,6 +419,14 @@ export function appendRecall(
       ...(ageHours === undefined ? {} : { ageHours }),
       baseRank: index,
     };
+    if (!isStaleCandidate(candidate, policy)) {
+      const encodedRecallLine = canonicalRecallLine(match.text);
+      if (alreadyInjected?.has(encodedRecallLine) === true) {
+        sessionDuplicatesFiltered += 1;
+        sessionDuplicatesChars += encodedRecallLine.length + 1;
+        continue;
+      }
+    }
     candidateToMatch.set(candidate, match);
     if (match.engine === "honcho") {
       honchoCandidates.push(candidate);
@@ -455,15 +472,24 @@ export function appendRecall(
   options?.onAccepted?.(sections.accepted);
   const result = sections.append(prompt);
   if (statsCallback !== undefined) {
-    const { injectedChars, selectedCount } = sections.stats();
+    const {
+      injectedChars,
+      selectedCount,
+      sessionDuplicatesFiltered: sectionsDupFiltered,
+      sessionDuplicatesChars: sectionsDupChars,
+    } = sections.stats();
+    const totalSessionDupFiltered = sessionDuplicatesFiltered + sectionsDupFiltered;
+    const totalSessionDupChars = sessionDuplicatesChars + sectionsDupChars;
     statsCallback({
       injectedChars,
       staleFiltered: memoryOpt.stats.staleFiltered + julioOpt.stats.staleFiltered,
       duplicatesFiltered:
         memoryOpt.stats.duplicatesFiltered +
         julioOpt.stats.duplicatesFiltered +
-        sessionDuplicatesFiltered,
+        totalSessionDupFiltered,
       selectedCount,
+      sessionDuplicatesFiltered: totalSessionDupFiltered,
+      sessionDuplicatesChars: totalSessionDupChars,
     });
   }
   return result;
@@ -965,6 +991,20 @@ export function makeTurnMemory(
             })
             .pipe(Effect.ignore),
         );
+        const dupFiltered = captured.sessionDuplicatesFiltered ?? 0;
+        const dupChars = captured.sessionDuplicatesChars ?? 0;
+        if (dupFiltered > 0 && dupChars > 0) {
+          yield* background(
+            rsiOpt.value
+              .recordAvoidedWork({
+                botThreadId: threadId,
+                kind: "recall_dedup",
+                estimatedTokensSaved: Math.max(1, Math.round(dupChars / 4)),
+                detail: `Suppressed ${dupFiltered} repeated recall line(s) in live context`,
+              })
+              .pipe(Effect.ignore),
+          );
+        }
       }
       return result;
     }
@@ -1015,7 +1055,8 @@ export function makeTurnMemory(
           }
         }
       }
-      const { injectedChars, selectedCount, sessionDuplicatesFiltered } = sections.stats();
+      const { injectedChars, selectedCount, sessionDuplicatesFiltered, sessionDuplicatesChars } =
+        sections.stats();
       const stats: TurnRecallStats = {
         injectedChars,
         staleFiltered,
@@ -1035,6 +1076,18 @@ export function makeTurnMemory(
             })
             .pipe(Effect.ignore),
         );
+        if (sessionDuplicatesFiltered > 0 && sessionDuplicatesChars > 0) {
+          yield* background(
+            rsiOpt.value
+              .recordAvoidedWork({
+                botThreadId: threadId,
+                kind: "recall_dedup",
+                estimatedTokensSaved: Math.max(1, Math.round(sessionDuplicatesChars / 4)),
+                detail: `Suppressed ${sessionDuplicatesFiltered} repeated recall line(s) in live context`,
+              })
+              .pipe(Effect.ignore),
+          );
+        }
       }
     }
     return result;

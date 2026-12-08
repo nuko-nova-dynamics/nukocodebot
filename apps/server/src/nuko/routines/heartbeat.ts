@@ -9,6 +9,7 @@ import {
   ROUTINE_NEEDS_JULIO_NOW,
   ROUTINE_NOTHING_TO_REPORT,
   type ScheduledTaskId,
+  type ServerProvider,
   textGeneratorForSelection,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -23,7 +24,9 @@ import * as ServerConfig from "../../config.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import type * as ProjectService from "../../project/ProjectService.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { heartbeatMaintenanceResults, type NukoMaintenanceResult } from "../maintenanceStatus.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { openPullRequests, type OpenPullRequest } from "../pullRequests/github.ts";
@@ -690,6 +693,8 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   readonly botModel: ModelSelection;
   readonly taskId: ScheduledTaskId;
   readonly models?: Parameters<typeof heartbeatModel>[1];
+  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  readonly consecutiveFailures?: number | undefined;
   readonly checklistPrompt?: string | undefined;
   readonly previousHash?: string | null | undefined;
   readonly isManual?: boolean | undefined;
@@ -728,9 +733,37 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   ) {
     return { skipReason: HEARTBEAT_UNCHANGED_SKIP_REASON, snapshotHash } as const;
   }
+  const baseHeartbeatModel = yield* heartbeatModel(input.botModel, input.models);
+  const providerList =
+    input.providers !== undefined
+      ? input.providers
+      : yield* Effect.serviceOption(ProviderRegistry).pipe(
+          Effect.flatMap((registryOpt) =>
+            Option.isSome(registryOpt)
+              ? registryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
+              : Effect.undefined,
+          ),
+        );
+  const isCustomChecklist = checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim();
+  const hadPriorGap =
+    snapshot.lastHeartbeat !== null && /(?:^|\n)\s*Gap:/iu.test(snapshot.lastHeartbeat.text);
+  const hasCurrentPrError =
+    snapshot.pullRequests !== undefined &&
+    snapshot.pullRequests !== null &&
+    "error" in snapshot.pullRequests;
+  const adapted = resolveAdaptiveInferencePolicy({
+    taskKind: "heartbeat",
+    modelSelection: baseHeartbeatModel,
+    providers: providerList,
+    priorFailure: snapshot.lastHeartbeat?.kind === "failed",
+    consecutiveFailures: input.consecutiveFailures,
+    lowConfidence: hadPriorGap || hasCurrentPrError || workerResult.truncated,
+    unknownRisk: isCustomChecklist,
+    preserveExplicitEffort: true,
+  });
   return {
     builtIn: heartbeatRunText(snapshot),
-    modelSelection: yield* heartbeatModel(input.botModel, input.models),
+    modelSelection: adapted.modelSelection,
     snapshotHash,
   } as const;
 });

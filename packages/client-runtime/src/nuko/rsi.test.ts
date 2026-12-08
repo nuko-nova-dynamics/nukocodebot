@@ -12,6 +12,7 @@ import {
   formatRsiDelta,
   formatRsiPercent,
   isRsiAwaitingOwnerDecision,
+  summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "./rsi.ts";
 
@@ -195,5 +196,71 @@ describe("client-runtime RSI helpers", () => {
     expect(formatRsiDelta(0.125)).toBe("+12.5%");
     expect(formatRsiDelta(-0.04)).toBe("-4.0%");
     expect(formatRsiDelta(0)).toBe("0.0%");
+  });
+
+  it("summarizes cache efficiency, avoided work split, and active recipes cleanly", () => {
+    expect(summarizeRsiEfficiency(null).cacheHitRate).toBeNull();
+
+    const rich = makeSnapshot({
+      telemetry: {
+        ...makeSnapshot().telemetry,
+        cachedTokens: 84_000,
+        cacheCreationTokens: 6_000,
+        cacheHitRate: 0.84,
+        cacheSavingsUsd: 1.12,
+        avoidedWork: {
+          totalEvents: 7,
+          measuredTokensSaved: 2_400,
+          estimatedTokensSaved: 90_000,
+          estimatedUsdSaved: 0.22,
+          byKind: [],
+        },
+      },
+      recipes: [
+        {
+          id: "rcp-1",
+          botThreadId: BOT_ID,
+          name: "Ops diff",
+          description: "Checks status",
+          status: "adopted",
+          version: 2,
+          stepCount: 3,
+          runCount: 10,
+          unchangedCount: 8,
+          estimatedTokensSaved: 4_800,
+          lastRunAt: "2026-12-08T00:50:00.000Z",
+          lastOutcome: "unchanged",
+          updatedAt: "2026-12-08T00:50:00.000Z",
+        },
+      ],
+    });
+    expect(summarizeRsiEfficiency(rich)).toEqual({
+      cacheHitRate: 0.84,
+      cachedTokens: 84_000,
+      cacheCreationTokens: 6_000,
+      cacheSavingsUsd: 1.12,
+      avoidedWorkCount: 7,
+      measuredTokensSaved: 2_400,
+      estimatedTokensSaved: 90_000,
+      estimatedUsdSaved: 0.22,
+      totalRecipesCount: 1,
+      activeRecipesCount: 1,
+      recipeUnchangedCount: 8,
+    });
+
+    // Missing cacheHitRate with 0 cached tokens stays null (not 0%); recipeTotals overrides capped list length.
+    const uncapped = makeSnapshot({
+      telemetry: {
+        ...makeSnapshot().telemetry,
+        cachedTokens: 0,
+      },
+      recipes: rich.recipes,
+      recipeTotals: { totalCount: 41, adoptedCount: 41, unchangedCount: 120 },
+    });
+    const uncappedSummary = summarizeRsiEfficiency(uncapped);
+    expect(uncappedSummary.cacheHitRate).toBeNull();
+    expect(uncappedSummary.totalRecipesCount).toBe(41);
+    expect(uncappedSummary.activeRecipesCount).toBe(41);
+    expect(uncappedSummary.recipeUnchangedCount).toBe(120);
   });
 });

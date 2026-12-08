@@ -20,7 +20,7 @@ import { nukoBotIntentHandler } from "../intents/tool.ts";
 import { heartbeatMaintenanceView } from "../maintenanceStatus.ts";
 import { nukoBotHistorySearchHandler } from "../memory/historySearch.ts";
 import { nukoBotProposeHandler } from "../proposals/tool.ts";
-import { nukoBotKnowledgeHandler, nukoBotRsiHandler } from "../rsi/tools.ts";
+import { nukoBotKnowledgeHandler, nukoBotRecipeHandler, nukoBotRsiHandler } from "../rsi/tools.ts";
 import { nukoBotWaitHandler } from "../waits/tool.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import { readingBotOf } from "./heartbeatCaller.ts";
@@ -254,6 +254,7 @@ export const layer = McpToolAccess.toLayer(
     t3_bot_propose: nukoBotProposeHandler,
     t3_bot_rsi: nukoBotRsiHandler,
     t3_bot_knowledge: nukoBotKnowledgeHandler,
+    t3_bot_recipe: nukoBotRecipeHandler,
   })),
 );
 

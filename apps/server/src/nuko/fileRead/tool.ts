@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import { EnvironmentId, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { type EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -22,12 +22,18 @@ import { readOpenedDirectoryPage, verifyOpenedFdPath } from "../fileProbe.ts";
 import { enabledForBotOrLinked, mcpFailure } from "../mcpHelpers.ts";
 import { refusedPathReason } from "./refusedPaths.ts";
 import { resolveServerProtectedFolders } from "./serverProtectedFolders.ts";
+import {
+  DEFAULT_MAX_MATCHES,
+  FILE_READ_MAX_BYTES,
+  FileReadParameters,
+  type FileReadInput,
+  MIN_LIMIT_BYTES,
+  validateFileReadOptions,
+  validateFileReadParams,
+} from "./params.ts";
 
-/**
- * One call's text: the cut a worker's thread items already get, about 5,000 tokens, so a Bot's
- * context takes several parts in a turn and a 450 KB report takes about 23 calls.
- */
-export const FILE_READ_MAX_BYTES = 20_000;
+export { FILE_READ_MAX_BYTES, FileReadParameters, validateFileReadParams };
+
 const FOLDER_READ_MAX_ENTRIES = 500;
 /** A folder is read this far and no further, so one page never costs a huge folder's scan. */
 export const FOLDER_SCAN_MAX_ENTRIES = 10_000;
@@ -39,60 +45,11 @@ const SNIFF_BYTES = 8_192;
 export const IMAGE_READ_MAX_BYTES = 3_750_000;
 /** Text read around a part, so a secret or key block that crosses its edge is still found. */
 const MASK_CONTEXT_BYTES = 16_384;
-/** The widest UTF-8 character, so a part always advances by at least one. */
-const MIN_LIMIT_BYTES = 4;
 /** Maximum bytes scanned in one targeted line-slice or pattern-filter call. */
 const FILE_SCAN_MAX_BYTES = 512_000;
-const DEFAULT_MAX_MATCHES = 50;
-const MAX_MATCHES_CAP = 200;
 
-const Parameters = Schema.Struct({
-  path: TrimmedNonEmptyString.annotate({ description: "Absolute, or starting with ~." }),
-  environmentId: Schema.optional(
-    EnvironmentId.annotate({ description: "A linked machine. Omit for this one." }),
-  ),
-  offset: Schema.optional(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-      description: "Where to start: nextOffset from the previous part.",
-    }),
-  ),
-  limit: Schema.optional(
-    Schema.Int.check(
-      Schema.isBetween({ minimum: MIN_LIMIT_BYTES, maximum: FILE_READ_MAX_BYTES }),
-    ).annotate({
-      description: `Bytes to read, at most ${FILE_READ_MAX_BYTES}.`,
-    }),
-  ),
-  tailBytes: Schema.optional(
-    Schema.Int.check(
-      Schema.isBetween({ minimum: MIN_LIMIT_BYTES, maximum: FILE_READ_MAX_BYTES }),
-    ).annotate({
-      description: `Read only the last N bytes of a text file (at most ${FILE_READ_MAX_BYTES}).`,
-    }),
-  ),
-  startLine: Schema.optional(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
-      description: "1-indexed start line for targeted line reading.",
-    }),
-  ),
-  endLine: Schema.optional(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
-      description: "1-indexed inclusive end line for targeted line reading.",
-    }),
-  ),
-  pattern: Schema.optional(
-    TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
-      description:
-        "Case-insensitive substring filter returning only matching numbered lines (after secret masking).",
-    }),
-  ),
-  maxMatches: Schema.optional(
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_MATCHES_CAP })).annotate({
-      description: `Max matching lines returned with pattern (default ${DEFAULT_MAX_MATCHES}, max ${MAX_MATCHES_CAP}).`,
-    }),
-  ),
-});
-type Parameters = typeof Parameters.Type;
+const Parameters = FileReadParameters;
+type Parameters = FileReadInput;
 
 const Entry = Schema.Struct({
   name: Schema.String,
@@ -464,25 +421,12 @@ const readFolderPartFromFd = Effect.fn("Nuko.botFolderReadPartFromFd")(function*
 const realOrSelf = (path: string) =>
   fs(path, () => NodeFSP.realpath(path)).pipe(Effect.orElseSucceed(() => path));
 
-const validateFileReadInput = (input: Parameters): OrchestratorMcpFailure | undefined => {
-  const hasTargetedLineOrPattern =
-    input.startLine !== undefined || input.endLine !== undefined || input.pattern !== undefined;
-  if (input.offset !== undefined && (input.tailBytes !== undefined || hasTargetedLineOrPattern)) {
-    return failure(
-      "Do not combine `offset` with `tailBytes`, `startLine`, `endLine`, or `pattern`.",
-    );
-  }
-  if (input.tailBytes !== undefined && hasTargetedLineOrPattern) {
-    return failure("Do not combine `tailBytes` with `startLine`, `endLine`, or `pattern`.");
-  }
-  if (
-    input.startLine !== undefined &&
-    input.endLine !== undefined &&
-    input.endLine < input.startLine
-  ) {
-    return failure("`endLine` must be greater than or equal to `startLine`.");
-  }
-  return undefined;
+const validateFileReadInput = (
+  input: Parameters,
+  options?: { readonly allowRemotePathSyntax?: boolean | undefined },
+): OrchestratorMcpFailure | undefined => {
+  const reason = validateFileReadParams(input, options);
+  return reason === undefined ? undefined : failure(reason);
 };
 
 /** Reads on this machine, for a Bot here or for a linked server's Bot. */
@@ -496,7 +440,7 @@ const readHere = Effect.fn("Nuko.botFileReadHere")(function* (input: Parameters)
   const written =
     input.path === "~"
       ? home
-      : input.path.startsWith("~/")
+      : input.path.startsWith("~/") || input.path.startsWith("~\\")
         ? NodePath.join(home, input.path.slice(2))
         : input.path;
   if (!NodePath.isAbsolute(written))
@@ -660,8 +604,8 @@ export const nukoBotFileRead = Effect.fn("Nuko.botFileRead")(function* (input: P
     return yield* readHere(input);
   }
   yield* callerBot;
-  const invalid = validateFileReadInput(input);
-  if (invalid !== undefined) return yield* invalid;
+  const optionError = validateFileReadOptions(input);
+  if (optionError !== undefined) return yield* failure(optionError);
   const target =
     input.environmentId === undefined ? undefined : remoteTarget(scope, input.environmentId);
   return target === undefined ? yield* readHere(input) : yield* readLinked(target, input);

@@ -18,6 +18,7 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as BotService from "../bots/BotService.ts";
@@ -29,6 +30,7 @@ import { nukoIsPluginAsyncAnswerMessageId, nukoMcpPluginTurnItemText } from "./p
 import type * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { isRoutineRunThread } from "./routines/routineStore.ts";
+import { RsiService } from "./rsi/RsiService.ts";
 
 /** How long a watched worker's active run can stay quiet before waking its watching Bot once. */
 export const WORKER_STALL_THRESHOLD_MS = OPEN_WORK_THRESHOLDS.activeRunStalledMs;
@@ -728,6 +730,16 @@ export const makeLocalWorkerStallWatcher = (deps: {
           if (!delivered) {
             tracker.clearAlert(key, alert.lastActivityAtMs);
             continue;
+          }
+          const rsiOpt = yield* Effect.serviceOption(RsiService);
+          if (Option.isSome(rsiOpt)) {
+            yield* rsiOpt.value
+              .recordStallEvent({
+                botThreadId: botId,
+                workerThreadId: workerId,
+                detail: formatted.summary,
+              })
+              .pipe(Effect.ignore);
           }
           if (deps.openWork !== undefined) {
             yield* deps.openWork.noteStallAlerted({

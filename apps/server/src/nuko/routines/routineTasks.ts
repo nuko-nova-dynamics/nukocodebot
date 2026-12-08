@@ -44,6 +44,8 @@ import { behestAccess, findBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
+import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
+import { ensureRsiTables, recordAvoidedWorkRow } from "../rsi/store.ts";
 import {
   DREAM_MANAGED_HOOKS_REASON,
   DREAM_NEEDS_CLAUDE_REASON,
@@ -379,6 +381,10 @@ export const routineLaunches = Layer.effect(
           readonly fallbackNote?: string | undefined;
         },
       ) {
+        const providerListForHeartbeat =
+          precomputed === undefined && owner.kind === "heartbeat" && Option.isSome(providers)
+            ? yield* providers.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
+            : undefined;
         const parts =
           precomputed !== undefined
             ? precomputed
@@ -391,6 +397,8 @@ export const routineLaunches = Layer.effect(
                   botModel: bot.modelSelection,
                   taskId,
                   models,
+                  providers: providerListForHeartbeat,
+                  consecutiveFailures: owner.consecutiveFailures,
                   checklistPrompt: message.text,
                   previousHash: null,
                   isManual: true,
@@ -485,9 +493,17 @@ export const routineLaunches = Layer.effect(
           owner.ownModel !== false && bot !== null && Option.isSome(providers)
             ? nukoRoutineModelFallback(providerList, input.modelSelection, bot.modelSelection)
             : null;
-        const selection =
+        const rawSelection =
           fallback?.modelSelection ??
           (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
+        // Adapt BEFORE dreamLaunchParts persists the launch snapshot so retries/replays use the exact same effort.
+        const selection = resolveAdaptiveInferencePolicy({
+          taskKind: "dream",
+          modelSelection: rawSelection,
+          providers: providerList,
+          consecutiveFailures: owner.consecutiveFailures,
+          preserveExplicitEffort: true,
+        }).modelSelection;
         const onClaude = Option.isSome(providers) && nukoBriefReadsMail(providerList, selection);
         return { modelSelection: selection, onClaude };
       });
@@ -555,6 +571,35 @@ export const routineLaunches = Layer.effect(
         }
       }
 
+      // Persist avoided-work directly via SQLite keyed by occurrence ID so timer-driven skips
+      // (which run inside Scheduler's captured context without RsiService) are recorded idempotently.
+      const noteAvoidedWork = (
+        kind: "heartbeat_skip" | "voice_skip" | "dream_skip",
+        estimatedTokensSaved: number,
+        estimatedUsdSaved: number,
+        detail: string,
+      ) =>
+        ensureRsiTables(sql).pipe(
+          Effect.andThen(
+            recordAvoidedWorkRow(sql, {
+              id: `aw-skip:${input.commandId}`,
+              botThreadId: owner.botThreadId,
+              kind,
+              measuredTokensSaved: 0,
+              estimatedTokensSaved,
+              estimatedUsdSaved,
+              detail,
+              createdAt: startedAt,
+            }),
+          ),
+          Effect.ignore,
+        );
+
+      const heartbeatProviders =
+        owner.kind === "heartbeat" && Option.isSome(providers)
+          ? yield* providers.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+
       // Deterministic unchanged-snapshot gate for scheduled heartbeats: skip with zero LLM cost.
       const heartbeatPrepared =
         owner.kind === "heartbeat" && bot !== null
@@ -566,12 +611,15 @@ export const routineLaunches = Layer.effect(
               botModel: bot.modelSelection,
               taskId,
               models,
+              providers: heartbeatProviders,
+              consecutiveFailures: owner.consecutiveFailures,
               checklistPrompt: message.text,
               previousHash: owner.lastHeartbeatHash,
               isManual: isManualFire(input.commandId),
             })
           : null;
       if (heartbeatPrepared !== null && "skipReason" in heartbeatPrepared) {
+        yield* noteAvoidedWork("heartbeat_skip", 18_000, 0.04, heartbeatPrepared.skipReason);
         return yield* skip(input, owner, startedAt, heartbeatPrepared.skipReason);
       }
 
@@ -601,6 +649,7 @@ export const routineLaunches = Layer.effect(
         if (fetched.ok) {
           const voiceSkip = shouldSkipVoiceCheck(fetched.replies);
           if (voiceSkip !== null) {
+            yield* noteAvoidedWork("voice_skip", 14_000, 0.03, voiceSkip);
             return yield* skip(input, owner, startedAt, voiceSkip);
           }
           preloadedVoice = {
@@ -631,6 +680,12 @@ export const routineLaunches = Layer.effect(
             )
           : null;
       if (dreamPrepared !== null && "skipReason" in dreamPrepared) {
+        yield* noteAvoidedWork(
+          "dream_skip",
+          dreamPrepared.avoidedEligibleRun ? 35_000 : 0,
+          dreamPrepared.avoidedEligibleRun ? 0.08 : 0,
+          dreamPrepared.skipReason,
+        );
         return yield* skip(input, owner, startedAt, dreamPrepared.skipReason);
       }
 
@@ -665,13 +720,14 @@ export const routineLaunches = Layer.effect(
       return yield* routine(
         threadId,
         defaultChecklistParts,
-        dreamPrepared ??
-          (heartbeatPrepared === null
+        dreamPrepared !== null && !("skipReason" in dreamPrepared)
+          ? dreamPrepared
+          : heartbeatPrepared === null
             ? undefined
             : {
                 builtIn: heartbeatPrepared.builtIn,
                 modelSelection: heartbeatPrepared.modelSelection,
-              }),
+              },
         preloadedVoice,
       );
     });

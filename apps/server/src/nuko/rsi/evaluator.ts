@@ -35,6 +35,11 @@ import {
 import { detectClaimRelationship } from "./knowledge.ts";
 import { type MemoryCandidate, rankAndReconcileMemories } from "./memoryOptimizer.ts";
 import { computeEffectiveConfidence } from "./store.ts";
+import {
+  computeCacheHitRate,
+  estimateTurnPricing,
+  normalizeTurnUsageForTelemetry,
+} from "./telemetry.ts";
 
 export interface RsiEvalPolicyBundle {
   readonly memoryPolicy?: RsiMemoryPolicy | undefined;
@@ -551,12 +556,55 @@ const evaluateEfficiencyDomain = (
     const effectivePolicy = activeMemoryPolicy ?? entry.policy;
     const skipRecall = effectivePolicy.skipTrivialQueries && isTrivialTurnQuery(entry.query);
     const withinPrompt = entry.promptCharsUsed <= effectivePolicy.promptBudgetChars;
-    const withinCost = entry.turnUsdCost <= entry.usdBudgetPerTurn;
+    const normalizedUsage = normalizeTurnUsageForTelemetry({
+      turnTokenUsage: {
+        usageScope: "main_agent",
+        usageStatus: "complete",
+        inputTokens: entry.turnInputTokens,
+        outputTokens: entry.turnOutputTokens,
+        hasSubagents: entry.otherUsage !== undefined,
+        ...(entry.turnCachedTokens === undefined
+          ? {}
+          : { cachedInputTokens: entry.turnCachedTokens }),
+        ...(entry.turnCacheCreationTokens === undefined
+          ? {}
+          : { cacheCreationTokens: entry.turnCacheCreationTokens }),
+        ...(entry.otherUsage === undefined ? {} : { otherUsage: entry.otherUsage }),
+      },
+    });
+    // Match production `recordTurnTelemetryAndDetectWeaknesses`: price full budget tokens
+    // (`inputTokens` / `outputTokens` including `otherUsage`), while measuring `cacheHitRate`
+    // strictly on `cacheEligibleInputTokens` (usage with a known cache breakdown).
+    const pricing = estimateTurnPricing({
+      model: entry.model ?? "claude-sonnet-4-6",
+      inputTokens: normalizedUsage.inputTokens,
+      outputTokens: normalizedUsage.outputTokens,
+      cachedTokens: normalizedUsage.cachedTokens,
+      cacheCreationTokens: normalizedUsage.cacheCreationTokens,
+      overrides: entry.priceOverrides,
+    });
+    const withinCost = pricing.usdCost <= entry.usdBudgetPerTurn;
+    const costMatchesFixture = Math.abs(pricing.usdCost - entry.turnUsdCost) <= 0.002;
     const checks = [
       skipRecall === entry.expectedSkipRecall,
       withinPrompt === entry.expectedWithinPromptBudget,
       withinCost === entry.expectedWithinCostBudget,
+      costMatchesFixture,
     ];
+    if (
+      entry.minCacheHitRate !== undefined &&
+      entry.expectedMeetsCacheHitRate !== undefined &&
+      normalizedUsage.cacheEligibleInputTokens > 0
+    ) {
+      const hitRate = computeCacheHitRate(
+        normalizedUsage.cacheEligibleInputTokens,
+        normalizedUsage.cachedTokens,
+      );
+      checks.push(hitRate >= entry.minCacheHitRate === entry.expectedMeetsCacheHitRate);
+    }
+    if (entry.expectedMinCacheSavingsUsd !== undefined) {
+      checks.push(pricing.cacheSavingsUsd >= entry.expectedMinCacheSavingsUsd);
+    }
     const score = round3(checks.filter(Boolean).length / checks.length);
     totalScore += score;
     return {
@@ -565,7 +613,7 @@ const evaluateEfficiencyDomain = (
       split,
       passed: checks.every(Boolean),
       score,
-      detail: `skip=${skipRecall} prompt=${withinPrompt} cost=${withinCost}`,
+      detail: `skip=${skipRecall} prompt=${withinPrompt} cost=${withinCost} usd=${pricing.usdCost.toFixed(4)}`,
     };
   });
 

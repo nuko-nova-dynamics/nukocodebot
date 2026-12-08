@@ -4,6 +4,7 @@ import {
   DEFAULT_RSI_MEMORY_POLICY,
   NukoRsiError,
   type ProjectId,
+  type RsiAvoidedWorkKind,
   RsiBehaviorPolicy,
   type RsiBotSnapshot,
   type RsiBudgetConfig,
@@ -20,6 +21,7 @@ import {
   RsiMemoryPolicy,
   type RsiMetricBag,
   type RsiPolicyKind,
+  type RsiRecipeSummary,
   type RsiWeaknessSource,
   ThreadId,
 } from "@t3tools/contracts";
@@ -29,14 +31,17 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerConfig from "../../config.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import {
   evaluateDreamEffectiveness,
@@ -63,6 +68,16 @@ import {
 } from "./knowledge.ts";
 import { proposeAdaptiveMemoryPolicy } from "./memoryOptimizer.ts";
 import {
+  adoptRecipe,
+  invalidateRecipe,
+  proposeRecipe,
+  type RecipeStepExecutor,
+  rollbackRecipe,
+  runAdHocRecipeBatch,
+  runRecipe,
+  testRecipe,
+} from "./recipes.ts";
+import {
   activatePolicyVersion,
   encodeRsiJson,
   ensureRsiTables,
@@ -81,16 +96,21 @@ import {
   listImprovements,
   listKnownRsiBotIds,
   listPolicyCheckpoints,
+  listRecipeSummaries,
+  readRecipeTotals,
   listWeaknesses,
   readTelemetrySummary,
+  recordAvoidedWorkRow,
   saveImprovement,
   savePolicyCheckpoint,
+  subscribeAvoidedWorkRecorded,
   updateWeaknessStatus,
   upsertRsiBudget,
   upsertWeakness,
 } from "./store.ts";
 import {
   handleOrchestrationDomainEventForRsi,
+  loadCachedUsageRateTable,
   recordTurnTelemetryAndDetectWeaknesses,
 } from "./telemetry.ts";
 
@@ -291,6 +311,101 @@ export interface RsiServiceShape {
     readonly staleFiltered: number;
     readonly duplicatesFiltered: number;
   }) => Effect.Effect<void>;
+  readonly recordAvoidedWork: (input: {
+    readonly botThreadId: ThreadId;
+    readonly kind: RsiAvoidedWorkKind;
+    readonly measuredTokensSaved?: number;
+    readonly estimatedTokensSaved?: number;
+    readonly estimatedUsdSaved?: number;
+    readonly detail?: string;
+  }) => Effect.Effect<void>;
+  readonly recordStallEvent: (input: {
+    readonly botThreadId: ThreadId;
+    readonly workerThreadId: ThreadId;
+    readonly detail?: string;
+  }) => Effect.Effect<void>;
+  readonly recipes: {
+    readonly list: (
+      botThreadId: ThreadId,
+      limit?: number,
+    ) => Effect.Effect<ReadonlyArray<RsiRecipeSummary>, NukoRsiError>;
+    readonly propose: (input: {
+      readonly botThreadId: ThreadId;
+      readonly recipeId?: string | undefined;
+      readonly name: string;
+      readonly description: string;
+      readonly spec: unknown;
+      readonly reason?: string | undefined;
+    }) => Effect.Effect<RsiRecipeSummary, NukoRsiError>;
+    readonly test: (input: {
+      readonly botThreadId: ThreadId;
+      readonly recipeId: string;
+      readonly executor: RecipeStepExecutor;
+    }) => Effect.Effect<
+      {
+        readonly passed: boolean;
+        readonly superseded: boolean;
+        readonly currentVersion: number;
+        readonly recipeId: string;
+        readonly version: number;
+        readonly status: import("@t3tools/contracts").RsiRecipeStatus;
+        readonly snapshotHash: string;
+        readonly outputChars: number;
+        readonly durationMs: number;
+        readonly missingExpected: ReadonlyArray<string>;
+        readonly results: Record<string, unknown>;
+      },
+      NukoRsiError
+    >;
+    readonly adopt: (input: {
+      readonly botThreadId: ThreadId;
+      readonly recipeId: string;
+    }) => Effect.Effect<RsiRecipeSummary, NukoRsiError>;
+    readonly run: (input: {
+      readonly botThreadId: ThreadId;
+      readonly recipeId: string;
+      readonly executor: RecipeStepExecutor;
+      readonly forceFullOutput?: boolean | undefined;
+    }) => Effect.Effect<
+      {
+        readonly recipeId: string;
+        readonly name: string;
+        readonly version: number;
+        readonly unchanged: boolean;
+        readonly snapshotHash: string;
+        readonly changedStepIds: ReadonlyArray<string>;
+        readonly unchangedStepIds: ReadonlyArray<string>;
+        readonly estimatedTokensSaved: number;
+        readonly durationMs: number;
+        readonly summary: string;
+        readonly delta?: Readonly<Record<string, unknown>>;
+      },
+      NukoRsiError
+    >;
+    readonly batch: (input: {
+      readonly botThreadId: ThreadId;
+      readonly steps: unknown;
+      readonly executor: RecipeStepExecutor;
+    }) => Effect.Effect<
+      {
+        readonly stepCount: number;
+        readonly outputChars: number;
+        readonly durationMs: number;
+        readonly results: Record<string, unknown>;
+      },
+      NukoRsiError
+    >;
+    readonly rollback: (input: {
+      readonly botThreadId: ThreadId;
+      readonly recipeId: string;
+      readonly targetVersion?: number | undefined;
+    }) => Effect.Effect<RsiRecipeSummary, NukoRsiError>;
+    readonly invalidate: (input: {
+      readonly botThreadId: ThreadId;
+      readonly recipeId: string;
+      readonly reason?: string | undefined;
+    }) => Effect.Effect<RsiRecipeSummary, NukoRsiError>;
+  };
   readonly handleDomainEvent: (
     event: import("@t3tools/contracts").OrchestrationV2DomainEvent,
   ) => Effect.Effect<void>;
@@ -385,9 +500,12 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const projectionsOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const restartPauseOpt = yield* Effect.serviceOption(NukoRestartPause);
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   yield* ensureRsiTables(sql);
 
   const changes = yield* PubSub.unbounded<ThreadId>();
+  const lastVerifiedPolicyVersion = new Map<string, string>();
   const notify = (botThreadId: ThreadId) =>
     PubSub.publish(changes, botThreadId).pipe(Effect.asVoid);
 
@@ -405,6 +523,8 @@ const make = Effect.gen(function* () {
       evaluations,
       knowledge,
       dreamReports,
+      recipes,
+      recipeTotals,
     ] = yield* Effect.all([
       getRsiBudget(sql, botThreadId),
       readTelemetrySummary(sql, botThreadId, 168),
@@ -417,6 +537,8 @@ const make = Effect.gen(function* () {
       listEvaluations(sql, botThreadId, 40),
       listBotKnowledge(sql, botThreadId, 60),
       listDreamReports(sql, botThreadId, 25),
+      listRecipeSummaries(sql, botThreadId, 40),
+      readRecipeTotals(sql, botThreadId),
     ]).pipe(Effect.mapError(sqlErr));
 
     const hillClimb: ReadonlyArray<RsiHillClimbPoint> = [...evaluations].reverse().map((run) => ({
@@ -445,44 +567,183 @@ const make = Effect.gen(function* () {
       hillClimb,
       knowledge,
       dreamReports,
+      recipes,
+      recipeTotals,
     } satisfies RsiBotSnapshot;
   });
 
   const subscribe = (botThreadId: ThreadId): Stream.Stream<RsiBotSnapshot, NukoRsiError> =>
-    Stream.unwrap(
+    Stream.callback<ThreadId>((queue) =>
       Effect.gen(function* () {
         const sub = yield* PubSub.subscribe(changes);
-        return Stream.concat(
-          Stream.make(botThreadId),
-          Stream.fromSubscription(sub).pipe(Stream.filter((id) => id === botThreadId)),
-        ).pipe(Stream.mapEffect(() => getBotSnapshot(botThreadId)));
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            subscribeAvoidedWorkRecorded(sql, (recordedBotId) => {
+              if (recordedBotId === botThreadId) {
+                Queue.offerUnsafe(queue, recordedBotId);
+              }
+            }),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        );
+        yield* Effect.forkScoped(
+          Stream.fromSubscription(sub).pipe(
+            Stream.filter((id) => id === botThreadId),
+            Stream.runForEach((id) => Queue.offer(queue, id)),
+          ),
+        );
+        // Trigger initial snapshot AFTER both PubSub and avoided-work listeners are active.
+        Queue.offerUnsafe(queue, botThreadId);
       }),
-    );
+    ).pipe(Stream.mapEffect(() => getBotSnapshot(botThreadId)));
 
   const fleetOverview = Effect.fn("NukoRsi.fleetOverview")(function* () {
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const now = yield* DateTime.now;
+    const nowMs = DateTime.toEpochMillis(now);
+    const nowIso = DateTime.formatIso(now);
+    const daySince = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 24 * 3_600_000));
+    const weekSince = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 168 * 3_600_000));
+
     const botIds = yield* listKnownRsiBotIds(sql).pipe(Effect.mapError(sqlErr));
-    const bots: RsiFleetBotSummary[] = [];
-    for (const botId of botIds) {
-      const snap = yield* getBotSnapshot(botId);
-      bots.push({
+    if (botIds.length === 0) return { generatedAt: nowIso, bots: [] } satisfies RsiFleetOverview;
+
+    const [
+      weakRows,
+      impRows,
+      knowRows,
+      evalRows,
+      telDayRows,
+      telWeekRows,
+      budgetRows,
+      avoidedRows,
+      recipeRows,
+    ] = yield* Effect.all([
+      sql<{ readonly bot_thread_id: string; readonly open_count: number }>`
+        SELECT bot_thread_id, COUNT(*) AS open_count
+        FROM nuko_rsi_weaknesses
+        WHERE status = 'open'
+        GROUP BY bot_thread_id
+      `,
+      sql<{
+        readonly bot_thread_id: string;
+        readonly active_experiments: number;
+        readonly awaiting_approval: number;
+        readonly adopted_count: number;
+        readonly reverted_count: number;
+      }>`
+        SELECT
+          bot_thread_id,
+          COALESCE(SUM(CASE WHEN stage = 'experimenting' THEN 1 ELSE 0 END), 0) AS active_experiments,
+          COALESCE(SUM(CASE WHEN requires_owner_approval = 1 AND stage IN ('verified', 'evaluated', 'hypothesized') THEN 1 ELSE 0 END), 0) AS awaiting_approval,
+          COALESCE(SUM(CASE WHEN stage = 'adopted' THEN 1 ELSE 0 END), 0) AS adopted_count,
+          COALESCE(SUM(CASE WHEN stage = 'rolled_back' THEN 1 ELSE 0 END), 0) AS reverted_count
+        FROM nuko_rsi_improvements
+        GROUP BY bot_thread_id
+      `,
+      sql<{ readonly bot_thread_id: string; readonly active_count: number }>`
+        SELECT bot_thread_id, COUNT(*) AS active_count
+        FROM nuko_rsi_knowledge
+        WHERE status = 'active'
+        GROUP BY bot_thread_id
+      `,
+      sql<{ readonly bot_thread_id: string; readonly candidate_score: number }>`
+        SELECT bot_thread_id, candidate_score
+        FROM (
+          SELECT
+            bot_thread_id,
+            candidate_score,
+            ROW_NUMBER() OVER (
+              PARTITION BY bot_thread_id
+              ORDER BY created_at DESC, id DESC
+            ) AS rn
+          FROM nuko_rsi_evaluations
+        )
+        WHERE rn = 1
+      `,
+      sql<{ readonly bot_thread_id: string; readonly tokens: number; readonly usd: number }>`
+        SELECT
+          bot_thread_id,
+          COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+          COALESCE(SUM(usd_cost), 0) AS usd
+        FROM nuko_rsi_telemetry
+        WHERE created_at >= ${daySince}
+        GROUP BY bot_thread_id
+      `,
+      sql<{
+        readonly bot_thread_id: string;
+        readonly input_tokens: number;
+        readonly cached_tokens: number;
+        readonly cache_savings_usd: number;
+      }>`
+        SELECT
+          bot_thread_id,
+          COALESCE(SUM(CASE
+            WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
+            WHEN cached_tokens > 0 OR cache_creation_tokens > 0 THEN input_tokens
+            ELSE 0
+          END), 0) AS input_tokens,
+          COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+          COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd
+        FROM nuko_rsi_telemetry
+        WHERE created_at >= ${weekSince}
+        GROUP BY bot_thread_id
+      `,
+      sql<{ readonly bot_thread_id: string; readonly autonomous_enabled: number }>`
+        SELECT bot_thread_id, autonomous_enabled
+        FROM nuko_rsi_budgets
+      `,
+      sql<{ readonly bot_thread_id: string; readonly avoided_count: number }>`
+        SELECT bot_thread_id, COUNT(*) AS avoided_count
+        FROM nuko_rsi_avoided_work
+        WHERE created_at >= ${weekSince}
+        GROUP BY bot_thread_id
+      `,
+      sql<{ readonly bot_thread_id: string; readonly active_recipes: number }>`
+        SELECT bot_thread_id, COUNT(*) AS active_recipes
+        FROM nuko_rsi_recipes
+        WHERE status = 'adopted'
+        GROUP BY bot_thread_id
+      `,
+    ]).pipe(Effect.mapError(sqlErr));
+
+    const weakMap = new Map(weakRows.map((r) => [r.bot_thread_id, r.open_count]));
+    const impMap = new Map(impRows.map((r) => [r.bot_thread_id, r]));
+    const knowMap = new Map(knowRows.map((r) => [r.bot_thread_id, r.active_count]));
+    const evalMap = new Map(evalRows.map((r) => [r.bot_thread_id, r.candidate_score]));
+    const telDayMap = new Map(telDayRows.map((r) => [r.bot_thread_id, r]));
+    const telWeekMap = new Map(telWeekRows.map((r) => [r.bot_thread_id, r]));
+    const budgetMap = new Map(budgetRows.map((r) => [r.bot_thread_id, r.autonomous_enabled === 1]));
+    const avoidedMap = new Map(avoidedRows.map((r) => [r.bot_thread_id, r.avoided_count]));
+    const recipeMap = new Map(recipeRows.map((r) => [r.bot_thread_id, r.active_recipes]));
+
+    const bots: RsiFleetBotSummary[] = botIds.map((botId) => {
+      const imp = impMap.get(botId);
+      const day = telDayMap.get(botId);
+      const week = telWeekMap.get(botId);
+      const inputTokens = week?.input_tokens ?? 0;
+      const cachedTokens = week?.cached_tokens ?? 0;
+      const cacheHitRate =
+        inputTokens === 0
+          ? undefined
+          : Math.min(1, Math.round((cachedTokens / inputTokens) * 10_000) / 10_000);
+      return {
         botThreadId: botId,
-        openWeaknesses: snap.weaknesses.filter((w) => w.status === "open").length,
-        activeExperiments: snap.improvements.filter((i) => i.stage === "experimenting").length,
-        awaitingApproval: snap.improvements.filter(
-          (i) =>
-            i.requiresOwnerApproval &&
-            (i.stage === "verified" || i.stage === "evaluated" || i.stage === "hypothesized"),
-        ).length,
-        adoptedCount: snap.improvements.filter((i) => i.stage === "adopted").length,
-        revertedCount: snap.improvements.filter((i) => i.stage === "rolled_back").length,
-        knowledgeCount: snap.knowledge.filter((k) => k.status === "active").length,
-        latestEvalScore: snap.evaluations[0]?.candidateScore ?? null,
-        todayTokens: snap.telemetry.todayTokens,
-        todayUsdCost: snap.telemetry.todayUsdCost,
-        autonomousEnabled: snap.budget.autonomousEnabled,
-      });
-    }
+        openWeaknesses: weakMap.get(botId) ?? 0,
+        activeExperiments: imp?.active_experiments ?? 0,
+        awaitingApproval: imp?.awaiting_approval ?? 0,
+        adoptedCount: imp?.adopted_count ?? 0,
+        revertedCount: imp?.reverted_count ?? 0,
+        knowledgeCount: knowMap.get(botId) ?? 0,
+        latestEvalScore: evalMap.get(botId) ?? null,
+        todayTokens: day?.tokens ?? 0,
+        todayUsdCost: Math.round((day?.usd ?? 0) * 10_000) / 10_000,
+        autonomousEnabled: budgetMap.get(botId) ?? true,
+        ...(cacheHitRate === undefined ? {} : { cacheHitRate }),
+        cacheSavingsUsd: Math.round((week?.cache_savings_usd ?? 0) * 10_000) / 10_000,
+        avoidedWorkCount: avoidedMap.get(botId) ?? 0,
+        activeRecipesCount: recipeMap.get(botId) ?? 0,
+      };
+    });
     return { generatedAt: nowIso, bots } satisfies RsiFleetOverview;
   });
 
@@ -1489,19 +1750,25 @@ const make = Effect.gen(function* () {
               ] as const,
           ),
         );
-        const holdout = runRsiSuiteEvaluation({
-          suite: latestAdoptedAuto.targetArtifact === "policy:memory" ? "memory" : "dreaming",
-          split: "holdout",
-          candidate: { memoryPolicy: mem.policy, dreamPolicy: drm.policy },
-        });
-        if (!holdout.passed) {
-          yield* rollbackImprovement(
-            botId,
-            latestAdoptedAuto.id,
-            `Automatic regression rollback: ${holdout.summary}`,
-            false,
-          ).pipe(Effect.ignore);
-          rolledBack += 1;
+        const versionWatermark = `${latestAdoptedAuto.id}:m${mem.version}:d${drm.version}`;
+        if (lastVerifiedPolicyVersion.get(botId) !== versionWatermark) {
+          const holdout = runRsiSuiteEvaluation({
+            suite: latestAdoptedAuto.targetArtifact === "policy:memory" ? "memory" : "dreaming",
+            split: "holdout",
+            candidate: { memoryPolicy: mem.policy, dreamPolicy: drm.policy },
+          });
+          if (!holdout.passed) {
+            yield* rollbackImprovement(
+              botId,
+              latestAdoptedAuto.id,
+              `Automatic regression rollback: ${holdout.summary}`,
+              false,
+            ).pipe(Effect.ignore);
+            lastVerifiedPolicyVersion.delete(botId);
+            rolledBack += 1;
+          } else {
+            lastVerifiedPolicyVersion.set(botId, versionWatermark);
+          }
         }
       }
 
@@ -1620,8 +1887,71 @@ const make = Effect.gen(function* () {
         sql,
         projections: projectionsOpt.value,
         onUpdated: notify,
+        resolveRateTable: () =>
+          Option.isSome(serverConfigOpt)
+            ? loadCachedUsageRateTable(serverConfigOpt.value.stateDir)
+            : undefined,
+        resolvePriceOverrides: Option.isSome(settingsOpt)
+          ? () =>
+              settingsOpt.value.getSettings.pipe(
+                Effect.map((s) => s.usagePriceOverrides),
+                Effect.orElseSucceed(() => undefined),
+              )
+          : undefined,
       })
     : () => Effect.void;
+
+  const recordAvoidedWork = Effect.fn("NukoRsi.recordAvoidedWork")(function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly kind: RsiAvoidedWorkKind;
+    readonly measuredTokensSaved?: number;
+    readonly estimatedTokensSaved?: number;
+    readonly estimatedUsdSaved?: number;
+    readonly detail?: string;
+  }) {
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const id = yield* makeId("aw");
+    yield* recordAvoidedWorkRow(sql, {
+      id,
+      botThreadId: input.botThreadId,
+      kind: input.kind,
+      ...(input.measuredTokensSaved === undefined
+        ? {}
+        : { measuredTokensSaved: input.measuredTokensSaved }),
+      ...(input.estimatedTokensSaved === undefined
+        ? {}
+        : { estimatedTokensSaved: input.estimatedTokensSaved }),
+      ...(input.estimatedUsdSaved === undefined
+        ? {}
+        : { estimatedUsdSaved: input.estimatedUsdSaved }),
+      ...(input.detail === undefined ? {} : { detail: input.detail }),
+      createdAt: nowIso,
+    }).pipe(Effect.ignore);
+    yield* notify(input.botThreadId);
+  });
+
+  const recordStallEvent = Effect.fn("NukoRsi.recordStallEvent")(function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly workerThreadId: ThreadId;
+    readonly detail?: string;
+  }) {
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const id = yield* makeId("stall");
+    yield* recordTurnTelemetryAndDetectWeaknesses(sql, {
+      id,
+      botThreadId: input.botThreadId,
+      threadId: input.workerThreadId,
+      category: "worker",
+      triggerKind: "worker",
+      inputTokens: 0,
+      outputTokens: 0,
+      usdCost: 0,
+      stallOccurred: true,
+      outcome: "stalled",
+      createdAt: nowIso,
+    }).pipe(Effect.ignore);
+    yield* notify(input.botThreadId);
+  });
 
   const recordRecallStats = Effect.fn("NukoRsi.recordRecallStats")(function* (input: {
     readonly botThreadId: ThreadId;
@@ -1687,7 +2017,44 @@ const make = Effect.gen(function* () {
       );
     }),
     recordRecallStats,
+    recordAvoidedWork,
+    recordStallEvent,
     handleDomainEvent,
+    recipes: {
+      list: (botThreadId, limit) =>
+        listRecipeSummaries(sql, botThreadId, limit).pipe(Effect.mapError(sqlErr)),
+      propose: (input) =>
+        proposeRecipe(sql, input).pipe(
+          Effect.tap(() => notify(input.botThreadId)),
+          Effect.mapError(sqlErr),
+        ),
+      test: (input) =>
+        testRecipe(sql, input).pipe(
+          Effect.ensuring(notify(input.botThreadId)),
+          Effect.mapError(sqlErr),
+        ),
+      adopt: (input) =>
+        adoptRecipe(sql, input).pipe(
+          Effect.tap(() => notify(input.botThreadId)),
+          Effect.mapError(sqlErr),
+        ),
+      run: (input) =>
+        runRecipe(sql, input).pipe(
+          Effect.tap(() => notify(input.botThreadId)),
+          Effect.mapError(sqlErr),
+        ),
+      batch: (input) => runAdHocRecipeBatch(input).pipe(Effect.mapError(sqlErr)),
+      rollback: (input) =>
+        rollbackRecipe(sql, input).pipe(
+          Effect.tap(() => notify(input.botThreadId)),
+          Effect.mapError(sqlErr),
+        ),
+      invalidate: (input) =>
+        invalidateRecipe(sql, input).pipe(
+          Effect.tap(() => notify(input.botThreadId)),
+          Effect.mapError(sqlErr),
+        ),
+    },
     knowledge: {
       record: (input) =>
         recordKnowledge(sql, input).pipe(
