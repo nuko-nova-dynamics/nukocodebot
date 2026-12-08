@@ -2147,6 +2147,21 @@ function recipeStatusVariant(
   }
 }
 
+function recipeStatusLabel(status: RsiRecipeStatus, gt: ReturnType<typeof useGT>): string {
+  switch (status) {
+    case "draft":
+      return gt`Draft`;
+    case "tested":
+      return gt`Tested`;
+    case "adopted":
+      return gt`Adopted`;
+    case "rolled_back":
+      return gt`Rolled back`;
+    case "invalidated":
+      return gt`Invalidated`;
+  }
+}
+
 function DailyEfficiencyChart(props: {
   readonly points: ReadonlyArray<RsiTelemetryDailyPoint>;
   readonly locale: string;
@@ -2712,7 +2727,7 @@ function CostsPanel(props: {
                     </td>
                     <td className="px-1.5 py-1.5">
                       <Badge size="sm" variant={recipeStatusVariant(recipe.status)}>
-                        {recipe.status}
+                        {recipeStatusLabel(recipe.status, gt)}
                       </Badge>
                     </td>
                     <td className="px-1.5 py-1.5 text-right font-mono text-muted-foreground">

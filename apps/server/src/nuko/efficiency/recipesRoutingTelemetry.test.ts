@@ -143,13 +143,14 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
           }).ok,
         ).toBe(false);
 
+        // Note: `toString` is an inherited Object.prototype key and not included in expectedStepIds projection.
         const draft = yield* proposeRecipe(sql, {
           botThreadId: botA,
           name: "Daily Ops Diff",
           description: "Check notes & alerts outside LLM context and emit only changes.",
           spec: {
             steps: [
-              { id: "mem", kind: "bot_memory_read", project: ["notes", "extra", "toString"] },
+              { id: "mem", kind: "bot_memory_read", project: ["notes", "extra"] },
               { id: "alerts", kind: "project_snapshot", filterContains: "cert" },
             ],
             expectedStepIds: ["mem", "alerts"],
@@ -367,6 +368,42 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         expect(JSON.stringify(deepBatch.results)).toContain(
           "omitted: max redaction depth exceeded",
         );
+
+        // R3-3: A broken/typo projection on an expected step must fail dry-run (not pass with {}).
+        const brokenProj = yield* proposeRecipe(sql, {
+          botThreadId: botA,
+          name: "Broken Projection",
+          description: "Verifies typo in expected step projection fails dry run.",
+          spec: {
+            steps: [{ id: "mem", kind: "bot_memory_read", project: ["nonexistent_field"] }],
+            expectedStepIds: ["mem"],
+          },
+        });
+        const brokenTest = yield* testRecipe(sql, {
+          botThreadId: botA,
+          recipeId: brokenProj.id,
+          executor,
+        });
+        expect(brokenTest.passed).toBe(false);
+        expect(brokenTest.missingExpected).toContain("mem.nonexistent_field");
+
+        // R3-2: Final serialized step & batch outputs strictly obey 4,000-char step & 12,000-char total caps
+        // even when content contains many quotes that expand on JSON escaping.
+        const heavyQuoted = `"quote"`.repeat(1_500);
+        const heavyBatch = yield* runAdHocRecipeBatch({
+          botThreadId: botA,
+          steps: Array.from({ length: 8 }, (_, idx) => ({
+            id: `s${idx}`,
+            kind: "bot_memory_read" as const,
+            maxChars: 4_000,
+          })),
+          executor: { executeStep: () => Effect.succeed({ blob: heavyQuoted }) },
+        });
+        for (const val of Object.values(heavyBatch.results)) {
+          expect(JSON.stringify(val).length).toBeLessThanOrEqual(4_000);
+        }
+        expect(JSON.stringify(heavyBatch.results).length).toBeLessThanOrEqual(12_000);
+        expect(heavyBatch.outputChars).toBe(JSON.stringify(heavyBatch.results).length);
 
         // Ad-hoc batch runs multiple authorized steps in 1 call.
         const batch = yield* runAdHocRecipeBatch({

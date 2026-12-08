@@ -569,30 +569,29 @@ const make = Effect.gen(function* () {
   });
 
   const subscribe = (botThreadId: ThreadId): Stream.Stream<RsiBotSnapshot, NukoRsiError> =>
-    Stream.unwrap(
+    Stream.callback<ThreadId>((queue) =>
       Effect.gen(function* () {
         const sub = yield* PubSub.subscribe(changes);
-        const avoidedStream = Stream.callback<ThreadId>((queue) =>
-          Effect.acquireRelease(
-            Effect.sync(() =>
-              subscribeAvoidedWorkRecorded(sql, (recordedBotId) => {
-                if (recordedBotId === botThreadId) {
-                  Queue.offerUnsafe(queue, recordedBotId);
-                }
-              }),
-            ),
-            (unsubscribe) => Effect.sync(unsubscribe),
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            subscribeAvoidedWorkRecorded(sql, (recordedBotId) => {
+              if (recordedBotId === botThreadId) {
+                Queue.offerUnsafe(queue, recordedBotId);
+              }
+            }),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        );
+        yield* Effect.forkScoped(
+          Stream.fromSubscription(sub).pipe(
+            Stream.filter((id) => id === botThreadId),
+            Stream.runForEach((id) => Queue.offer(queue, id)),
           ),
         );
-        return Stream.concat(
-          Stream.make(botThreadId),
-          Stream.merge(
-            Stream.fromSubscription(sub).pipe(Stream.filter((id) => id === botThreadId)),
-            avoidedStream,
-          ),
-        ).pipe(Stream.mapEffect(() => getBotSnapshot(botThreadId)));
+        // Trigger initial snapshot AFTER both PubSub and avoided-work listeners are active.
+        Queue.offerUnsafe(queue, botThreadId);
       }),
-    );
+    ).pipe(Stream.mapEffect(() => getBotSnapshot(botThreadId)));
 
   const fleetOverview = Effect.fn("NukoRsi.fleetOverview")(function* () {
     const now = yield* DateTime.now;

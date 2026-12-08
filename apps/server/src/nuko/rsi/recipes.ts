@@ -195,6 +195,31 @@ const applyProjectionAndFilter = (raw: unknown, step: RecipeStepSpec): unknown =
   return value;
 };
 
+const fitTruncatedPreview = (serialized: string, maxSerializedChars: number): unknown => {
+  const minimal = { truncated: true, totalChars: serialized.length };
+  if (JSON.stringify(minimal).length > maxSerializedChars) {
+    return { truncated: true };
+  }
+  let lo = 0;
+  let hi = Math.min(serialized.length, maxSerializedChars);
+  let best: unknown = minimal;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = {
+      truncated: true,
+      totalChars: serialized.length,
+      preview: `${serialized.slice(0, mid).toWellFormed()}…`,
+    };
+    if (JSON.stringify(candidate).length <= maxSerializedChars) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+};
+
 const clipStepOutput = (value: unknown, step: RecipeStepSpec): unknown => {
   const maxChars = Math.min(
     MAX_STEP_MAX_CHARS,
@@ -202,11 +227,7 @@ const clipStepOutput = (value: unknown, step: RecipeStepSpec): unknown => {
   );
   const serialized = JSON.stringify(value) ?? "";
   if (serialized.length <= maxChars) return value;
-  return {
-    truncated: true,
-    totalChars: serialized.length,
-    preview: `${serialized.slice(0, Math.max(40, maxChars - 64)).toWellFormed()}…`,
-  };
+  return fitTruncatedPreview(serialized, maxChars);
 };
 
 export function validateRecipeSpec(
@@ -422,30 +443,39 @@ const executeSteps = Effect.fn("NukoRsi.executeRecipeSteps")(function* (
   executor: RecipeStepExecutor,
 ) {
   const results = Object.create(null) as Record<string, unknown>;
+  const fullResults = Object.create(null) as Record<string, unknown>;
   const stepHashes = Object.create(null) as Record<string, string>;
-  let totalChars = 0;
+  let currentResultsChars = 2; // "{}"
+  let budgetExhausted = false;
   for (const step of steps) {
     const raw = yield* executor.executeStep(botThreadId, step);
     const fullProjected = applyProjectionAndFilter(raw, step);
+    fullResults[step.id] = fullProjected;
     stepHashes[step.id] = canonicalSnapshotHash(fullProjected);
+    if (budgetExhausted) continue;
+
     const clipped = clipStepOutput(fullProjected, step);
-    const size = encodeRsiJson(clipped).length;
-    if (totalChars + size > MAX_TOTAL_OUTPUT_CHARS) {
-      const remaining = Math.max(120, MAX_TOTAL_OUTPUT_CHARS - totalChars);
-      const text = encodeRsiJson(clipped);
-      results[step.id] = {
-        truncated: true,
-        totalChars: text.length,
-        preview: `${text.slice(0, Math.max(40, remaining - 64)).toWellFormed()}…`,
-      };
-      totalChars = MAX_TOTAL_OUTPUT_CHARS;
-    } else {
+    const entryOverhead = encodeRsiJson(step.id).length + (currentResultsChars > 2 ? 2 : 1);
+    const clippedChars = encodeRsiJson(clipped).length;
+    if (currentResultsChars + entryOverhead + clippedChars <= MAX_TOTAL_OUTPUT_CHARS) {
       results[step.id] = clipped;
-      totalChars += size;
+      currentResultsChars = encodeRsiJson(results).length;
+    } else {
+      const remainingForValue = MAX_TOTAL_OUTPUT_CHARS - currentResultsChars - entryOverhead;
+      if (remainingForValue >= 18) {
+        const fitted = fitTruncatedPreview(encodeRsiJson(clipped), remainingForValue);
+        const fittedChars = encodeRsiJson(fitted).length;
+        if (currentResultsChars + entryOverhead + fittedChars <= MAX_TOTAL_OUTPUT_CHARS) {
+          results[step.id] = fitted;
+          currentResultsChars = encodeRsiJson(results).length;
+        }
+      }
+      budgetExhausted = true;
     }
   }
   const snapshotHash = canonicalSnapshotHash(stepHashes);
-  return { results, stepHashes, snapshotHash, totalChars };
+  const totalChars = encodeRsiJson(results).length;
+  return { results, fullResults, stepHashes, snapshotHash, totalChars };
 });
 
 interface RecipeRow {
@@ -599,15 +629,33 @@ export const testRecipe = Effect.fn("NukoRsi.testRecipe")(function* (
     });
   }
   const startedMs = yield* Clock.currentTimeMillis;
-  const { results, snapshotHash, totalChars } = yield* executeSteps(
+  const { results, fullResults, snapshotHash, totalChars } = yield* executeSteps(
     input.botThreadId,
     validated.spec.steps,
     input.executor,
   );
   const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
-  const missingExpected = (validated.spec.expectedStepIds ?? []).filter(
-    (stepId) => results[stepId] === undefined || results[stepId] === null,
-  );
+  const stepById = new Map(validated.spec.steps.map((step) => [step.id, step]));
+  const missingExpected: Array<string> = [];
+  for (const stepId of validated.spec.expectedStepIds ?? []) {
+    const fullVal = fullResults[stepId];
+    if (fullVal === undefined || fullVal === null) {
+      missingExpected.push(stepId);
+      continue;
+    }
+    const step = stepById.get(stepId);
+    if (step?.project !== undefined && step.project.length > 0) {
+      if (typeof fullVal !== "object" || Array.isArray(fullVal)) {
+        missingExpected.push(stepId);
+      } else {
+        for (const path of step.project) {
+          if (!Object.prototype.hasOwnProperty.call(fullVal, path)) {
+            missingExpected.push(`${stepId}.${path}`);
+          }
+        }
+      }
+    }
+  }
   const passed = missingExpected.length === 0;
   const nowIso = DateTime.formatIso(yield* DateTime.now);
   const runId = yield* makeId("rrun");

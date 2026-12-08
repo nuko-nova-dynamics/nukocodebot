@@ -799,6 +799,7 @@ export function handleOrchestrationDomainEventForRsi(
       let toolErrors = 0;
       let compactionOccurred = false;
       let scheduledTaskId: string | null = null;
+      let hasInteractiveUserMessage = false;
       let isWakeNotification = false;
       let isCompactionFlush = false;
 
@@ -806,7 +807,12 @@ export function handleOrchestrationDomainEventForRsi(
         if (isFailedToolItem(item)) toolErrors += 1;
         if (item.type === "compaction") compactionOccurred = true;
         if (item.type === "notification") {
-          isWakeNotification = true;
+          // Provider-emitted mid-turn notifications (such as Claude stop-hook continuations) carry
+          // a `nativeItemRef`, whereas Bot wake notifications converted from the initiating message
+          // have `nativeItemRef === null`.
+          if (item.nativeItemRef === null) {
+            isWakeNotification = true;
+          }
         }
         if (item.type === "user_message") {
           if (item.scheduledTaskId !== undefined) {
@@ -830,6 +836,8 @@ export function handleOrchestrationDomainEventForRsi(
               item.linkedSender !== undefined)
           ) {
             isWakeNotification = true;
+          } else if (item.scheduledTaskId === undefined && item.createdBy === "user") {
+            hasInteractiveUserMessage = true;
           }
         }
       }
@@ -865,7 +873,7 @@ export function handleOrchestrationDomainEventForRsi(
         routineKind,
         isSubagent: thread.lineage.relationshipToParent === "subagent",
         isRsiExperiment,
-        isWakeNotification,
+        isWakeNotification: isWakeNotification && !hasInteractiveUserMessage,
         isCompactionFlush,
       });
       const rateTable = deps.rateTable ?? deps.resolveRateTable?.();
