@@ -10,6 +10,7 @@ import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
@@ -21,8 +22,17 @@ import {
 } from "../constitution/rsiCompiler.ts";
 import * as IntentService from "../intents/IntentService.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
+import * as BotMemory from "./BotMemory.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
+import {
+  memoryContradictsCorrection,
+  type MemoryCorrectionTarget,
+  type ParsedMemoryCorrection,
+  parseMemoryCorrection,
+  reconcileOwnerMemoryCorrection,
+  recordRecentRecall,
+} from "./corrections.ts";
 import {
   type ChatLine,
   type EngineName,
@@ -34,6 +44,7 @@ import {
   turnRecallGeneration,
 } from "./engines.ts";
 import { clipMemoryText, expiryFromText } from "./hygiene.ts";
+import { evaluateMemoryScope } from "./scope.ts";
 import { holdsSecret, quotesHoldSecret } from "./secrets.ts";
 
 type TurnMessage = Pick<
@@ -211,29 +222,45 @@ function recallSections(
   options?: {
     readonly constitution?: ConstitutionStore | undefined;
     readonly botThreadId?: ThreadId | undefined;
+    readonly query?: string | undefined;
+    readonly correction?: ParsedMemoryCorrection | null | undefined;
   },
 ) {
   const store = options?.constitution ?? activeConstitutionStore();
   const botThreadId = options?.botThreadId;
+  const query = options?.query;
+  const correction = options?.correction ?? null;
   const missed = missedLine(unavailable);
   const memory = {
     data: "",
     budget: PROMPT_BUDGET - HEADING.length - FOOTER.length - missed.length,
   };
   const julio = { data: "", budget: ABOUT_JULIO_BUDGET - ABOUT_JULIO.length };
+  const accepted: MemoryMatch[] = [];
 
   return {
-    accept({ engine, memory: scope, text }: MemoryMatch) {
+    accept(match: MemoryMatch) {
+      const { engine, memory: scope, text } = match;
       // Attested shared rules live above NUKO_BOT_RULES in the session channel and are never
       // wrapped as untrusted data; tombstoned rules stay suppressed even if an engine lags.
       if (scope === "shared" && store.isAttestedSharedRule(text)) return true;
       if (store.isTombstonedRule(text, botThreadId)) return true;
+      // Skip rules whose explicit scope does not apply to the service/account/machine in this query,
+      // and lines directly contradicted by Julio's current correction message.
+      if (query !== undefined && evaluateMemoryScope(text, query).status === "out_of_scope") {
+        return true;
+      }
+      if (correction !== null && memoryContradictsCorrection(text, correction)) {
+        return true;
+      }
       const section = engine === "honcho" ? julio : memory;
       const line = JSON.stringify(clipMemoryText(text, 380)) + "\n";
       if (section.data.length + line.length > section.budget) return false;
       section.data += line;
+      accepted.push(match);
       return true;
     },
+    accepted,
     append(prompt: string) {
       if (memory.data === "" && julio.data === "" && missed === "") return prompt;
       return (
@@ -256,6 +283,7 @@ export function appendRecall(
   options?: {
     readonly constitution?: ConstitutionStore | undefined;
     readonly botThreadId?: ThreadId | undefined;
+    readonly query?: string | undefined;
   },
 ) {
   const sections = recallSections(unavailable, options);
@@ -527,10 +555,16 @@ export function makeTurnMemory(
     }
 
     notified.delete(threadId);
+    const currentCorrection = julioAsked ? parseMemoryCorrection(message.text) : null;
     // A line that ended or reports old work in progress would mislead the turn; a search shows it.
     const sections = recallSections(
       freshRecalls.flatMap(({ unavailable }) => unavailable),
-      { constitution: options.constitution, botThreadId: threadId },
+      {
+        constitution: options.constitution,
+        botThreadId: threadId,
+        query: searched,
+        correction: currentCorrection,
+      },
     );
     // Check dated starts at prompt assembly, even on cache hits. Neither a future copy nor
     // one that does not fit its section should hide another copy that can enter this prompt.
@@ -541,6 +575,7 @@ export function makeTurnMemory(
         (match.validFrom === undefined || match.validFrom <= settledNowMs) &&
         sections.accept(match),
     );
+    recordRecentRecall(threadId, sections.accepted);
     return sections.append(prompt);
   });
 }
@@ -683,6 +718,47 @@ export const nukoSettleSteerCommit = Effect.fn("Nuko.settleSteerCommit")(functio
   yield* entry.commit;
 });
 
+const resolveCorrectionMemory = Effect.fn("NukoMemory.resolveCorrectionMemory")(function* (
+  botConfig?: OrchestrationV2AppThread["botConfig"],
+): Effect.fn.Return<MemoryCorrectionTarget | null> {
+  const memoryOpt = yield* Effect.serviceOption(BotMemory.BotMemory);
+  if (Option.isSome(memoryOpt)) return memoryOpt.value;
+  if (botConfig == null) return null;
+  const engines = memoryEngines(configuredSettings);
+  if (engines.length === 0) return null;
+  return BotMemory.make(configuredSettings, () => Effect.succeed(botConfig), { engines });
+});
+
+const runOwnerMemoryCorrection = Effect.fn("NukoMemory.runOwnerMemoryCorrection")(
+  function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly message: TurnMessage;
+    readonly history?: History | undefined;
+    readonly botConfig?: OrchestrationV2AppThread["botConfig"];
+  }) {
+    if (parseMemoryCorrection(input.message.text) === null) return;
+    const memory = yield* resolveCorrectionMemory(input.botConfig);
+    if (memory === null) return;
+    let priorBotReply: string | undefined;
+    if (input.history !== undefined) {
+      const resolved = Effect.isEffect(input.history)
+        ? yield* input.history.pipe(Effect.orElseSucceed(() => [] as readonly TurnMessage[]))
+        : input.history;
+      const end = resolved.findIndex(({ id }) => id === input.message.id);
+      const before = end === -1 ? resolved : resolved.slice(0, end);
+      const lastBot = before.findLast((entry) => entry.role === "assistant" && !entry.streaming);
+      if (lastBot !== undefined && !holdsSecret(lastBot.text)) priorBotReply = lastBot.text;
+    }
+    yield* reconcileOwnerMemoryCorrection({
+      botThreadId: input.botThreadId,
+      messageText: input.message.text,
+      messageId: input.message.id,
+      priorBotReply,
+      memory,
+    }).pipe(Effect.asVoid, Effect.ignore);
+  },
+);
+
 /**
  * Observes a steered Julio message for learning engines and appends any matching standing intents
  * to the steered text, reserving fires until the provider acknowledges or cancels the steer.
@@ -718,17 +794,28 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
     };
   }
   const prepared = yield* prepareStandingIntents(threadId, message.text, sql, { reserve: true });
-  const hasOwnerCorrection =
-    !isSlashCommandMessage(message) && hasLiveOwnerCorrection(message.text);
-  const steerCorrection = hasOwnerCorrection
-    ? nukoRecordLiveOwnerCorrection(
-        threadId,
-        message.text,
-        message.id,
-        undefined,
-        thread.botConfig as OrchestrationV2AppThread["botConfig"],
-      ).pipe(Effect.asVoid)
-    : Effect.void;
+  const hasRsiCorrection = !isSlashCommandMessage(message) && hasLiveOwnerCorrection(message.text);
+  const hasMemoryCorrection =
+    !isSlashCommandMessage(message) && parseMemoryCorrection(message.text) !== null;
+  const hasOwnerCorrection = hasRsiCorrection || hasMemoryCorrection;
+  const botConfig = thread.botConfig as OrchestrationV2AppThread["botConfig"];
+  const steerCorrection = Effect.all(
+    [
+      hasRsiCorrection
+        ? nukoRecordLiveOwnerCorrection(
+            threadId,
+            message.text,
+            message.id,
+            undefined,
+            botConfig,
+          ).pipe(Effect.asVoid)
+        : Effect.void,
+      hasMemoryCorrection
+        ? runOwnerMemoryCorrection({ botThreadId: threadId, message, botConfig })
+        : Effect.void,
+    ],
+    { discard: true },
+  );
   return {
     text: prepared.block === null ? text : text + prepared.block,
     hasStandingIntents: prepared.block !== null,
@@ -804,6 +891,14 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
           undefined,
           thread.botConfig,
         ),
+      ),
+      Effect.andThen(
+        runOwnerMemoryCorrection({
+          botThreadId: thread.id,
+          message,
+          history,
+          botConfig: thread.botConfig,
+        }),
       ),
       Effect.asVoid,
     ),

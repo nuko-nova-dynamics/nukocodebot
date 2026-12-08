@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { factWords, sameFact, type Staleness, type StalenessFact } from "./hygiene.ts";
+import type { MemoryScope } from "./scope.ts";
 import { holdsSecret } from "./secrets.ts";
 
 export type EngineName = "hindsight" | "honcho" | "graphiti";
@@ -16,6 +17,12 @@ export interface MemoryMatch {
   /** The Bot whose memory or chat it came from, when the engine knows. */
   readonly bot?: ThreadId | undefined;
   readonly text: string;
+  /** Structured scope (service, account, machine, purpose) parsed from this memory, when present. */
+  readonly scope?: MemoryScope | undefined;
+  /** Who stated or confirmed this memory, when present. */
+  readonly source?: string | undefined;
+  /** False when this memory's scope does not apply to the current query. */
+  readonly applicable?: boolean | undefined;
   /** Set when the line no longer describes now; turns leave it out, a search ranks it last. */
   readonly stale?: Staleness | undefined;
   /** Earliest time this fact may enter an automatic turn prompt, in epoch ms. */

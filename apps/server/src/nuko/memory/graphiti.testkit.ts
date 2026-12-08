@@ -11,6 +11,8 @@ interface Episode {
   readonly source: string;
   readonly description: string;
   readonly author: string;
+  readonly scope?: Readonly<Record<string, string>> | undefined;
+  readonly source_label?: string | undefined;
   readonly at: string;
 }
 

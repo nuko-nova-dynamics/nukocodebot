@@ -206,7 +206,8 @@ const chat = (id: string, body: string, at: string) => ({
   id,
   body,
   source: "message",
-  description: "Julio's chat with a Nuko bot",
+  description:
+    "Julio's chat with a Nuko bot (preserve service, account, machine, purpose scope and speaker)",
   author: threadId,
   at,
 });

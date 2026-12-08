@@ -60,6 +60,7 @@ import {
 } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 import { resolveServerProtectedFolders } from "./fileRead/serverProtectedFolders.ts";
+import { nukoReadServiceAccountsNote } from "./serviceAccounts.ts";
 import { nukoReadVoice } from "./voice/store.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
@@ -724,6 +725,8 @@ export const NukoMemoryReadFields = {
   ),
   /** Julio's voice: write anything he sends as his own (mail drafts, messages) this way. */
   voice: Schema.optional(Schema.String),
+  /** Shared map of service -> account -> machine -> browser/profile (`service-accounts` note). */
+  serviceAccounts: Schema.optional(Schema.String),
   /** Your own skills, MCP servers and secrets by name. A worker gets only those you hand it. */
   tools: Schema.optional(
     Schema.Struct({
@@ -766,8 +769,10 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   const reports = nukoDirectReports(me, roster);
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const voice = yield* nukoReadVoice();
+  const serviceAccountsNote = yield* nukoReadServiceAccountsNote();
   return {
     voice,
+    serviceAccounts: serviceAccountsNote.body,
     name: me.name,
     ...(me.botConfig?.named === true ? { named: true as const } : {}),
     ...(me.botConfig?.avatarPicked === true ? { avatarPicked: true as const } : {}),

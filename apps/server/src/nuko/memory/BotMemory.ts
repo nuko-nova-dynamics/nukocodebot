@@ -19,6 +19,7 @@ import {
   type RecallScope,
 } from "./engines.ts";
 import { recordMemoryExpiry } from "./expiries.ts";
+import { recordRecentRecall } from "./corrections.ts";
 import { graphitiEngine, graphitiSaveEpisodeId } from "./graphiti.ts";
 import { isoDayEndMs, staleness } from "./hygiene.ts";
 import {
@@ -29,6 +30,7 @@ import {
   retain,
   retireInBank,
 } from "./hindsight.ts";
+import { evaluateMemoryScope, parseScopedMemory } from "./scope.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
 
@@ -223,10 +225,35 @@ export function make(
         ),
       })),
     );
+    const annotated = merged.matches.map(
+      ({ validFrom: _validFrom, expiresAt: _expiresAt, ...match }) => {
+        const parsed = parseScopedMemory(match.text);
+        const evalResult = evaluateMemoryScope(match.text, query);
+        const matchScope = evalResult.status === "unscoped" ? parsed.scope : evalResult.scope;
+        const matchSource =
+          evalResult.status === "unscoped" ? parsed.source : (evalResult.source ?? parsed.source);
+        return {
+          ...match,
+          ...(matchScope === undefined ? {} : { scope: matchScope }),
+          ...(matchSource === undefined ? {} : { source: matchSource }),
+          ...(evalResult.status === "out_of_scope" ? { applicable: false } : {}),
+        };
+      },
+    );
+    // Keep applicable current lines ahead of out-of-scope current lines, and stale lines last.
+    const ordered = [
+      ...annotated.filter((m) => m.stale === undefined && m.applicable !== false),
+      ...annotated.filter((m) => m.stale === undefined && m.applicable === false),
+      ...annotated.filter((m) => m.stale !== undefined),
+    ];
+    if (otherBot === undefined || otherBot === caller) {
+      recordRecentRecall(
+        caller,
+        ordered.filter((m) => m.stale === undefined && m.applicable !== false),
+      );
+    }
     return {
-      matches: merged.matches.map(
-        ({ validFrom: _validFrom, expiresAt: _expiresAt, ...match }) => match,
-      ),
+      matches: ordered,
       unavailable: merged.unavailable,
     };
   });

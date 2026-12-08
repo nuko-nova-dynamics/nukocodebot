@@ -75,7 +75,7 @@ export const nukoIdleCompactionMinTokens = (
 
 /** Silent pre-compaction memory flush prompt sent once before idle compaction on a Bot thread. */
 export const NUKO_PRE_COMPACTION_FLUSH_TEXT = `[Pre-compaction memory flush, from Nuko]
-This chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Julio. When done, reply FLUSHED.`;
+This chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember (include scope and source for service/account/machine rules) or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Julio. When done, reply FLUSHED.`;
 
 /** Minimum remaining prompt-cache TTL required to run a silent flush turn before `/compact`. */
 const NUKO_PRE_COMPACTION_MIN_MARGIN_MS = 45_000;

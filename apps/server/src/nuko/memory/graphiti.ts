@@ -30,6 +30,22 @@ import {
   stalenessDeadlineMs,
 } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
+import {
+  consensusScope,
+  type MemoryScope,
+  mergeRecoveredScope,
+  normalizeMemoryScope,
+  parseScopedMemory,
+  scopesEqualForRetire,
+  stripMemoryEnvelope,
+} from "./scope.ts";
+
+const ScopeRecord = Schema.Struct({
+  service: Schema.optional(Schema.String),
+  account: Schema.optional(Schema.String),
+  machine: Schema.optional(Schema.String),
+  purpose: Schema.optional(Schema.String),
+});
 
 const Facts = Schema.Struct({
   facts: Schema.Array(
@@ -43,6 +59,10 @@ const Facts = Schema.Struct({
       authors: Schema.optional(Schema.Array(Schema.String)),
       /** Supporting episode ids (`nuko:` prefix stripped); absent on older Graphiti servers. */
       episodes: Schema.optional(Schema.Array(Schema.String)),
+      /** Scopes persisted on supporting episodes; absent on older Graphiti servers. */
+      scopes: Schema.optional(Schema.Array(ScopeRecord)),
+      /** Source labels persisted on supporting episodes; absent on older Graphiti servers. */
+      sources: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
 });
@@ -79,6 +99,8 @@ const Episode = Schema.Struct({
   description: Schema.String,
   /** The Bot that wrote or saved it; recall names it for shared facts. */
   author: ThreadId,
+  scope: Schema.optional(ScopeRecord),
+  source_label: Schema.optional(Schema.String),
   at: Schema.String,
 });
 type Episode = typeof Episode.Type;
@@ -181,11 +203,25 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           const stale = staleness(stalenessInput, now);
           const expiresAt = stalenessDeadlineMs(stalenessInput);
           const validFrom = Date.parse(fact.valid_at ?? "");
+          const episodeScope: MemoryScope | undefined =
+            fact.scopes !== undefined &&
+            fact.scopes.length > 0 &&
+            (fact.episodes === undefined || fact.scopes.length === fact.episodes.length)
+              ? consensusScope(fact.scopes.map((s) => normalizeMemoryScope(s)))
+              : undefined;
+          const episodeSource =
+            fact.sources !== undefined && fact.sources.length === 1 ? fact.sources[0] : undefined;
+          const merged = mergeRecoveredScope(fact.fact, {
+            scope: episodeScope,
+            source: episodeSource,
+          });
           return {
             engine: "graphiti" as const,
             memory: label.memory,
             ...(botId === undefined ? {} : { bot: botId }),
-            text: datedFact(fact, now),
+            text: datedFact({ ...fact, fact: merged.text }, now),
+            ...(merged.scope === undefined ? {} : { scope: merged.scope }),
+            ...(merged.source === undefined ? {} : { source: merged.source }),
             ...(stale === undefined ? {} : { stale }),
             ...(Number.isFinite(validFrom) ? { validFrom } : {}),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
@@ -249,7 +285,8 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
                     ? `Julio: ${clipMemoryText(text, LINE_LIMIT)}`
                     : `Bot: ${clipMemoryText(text, BOT_LINE_LIMIT)}`,
                 source: "message" as const,
-                description: "Julio's chat with a Nuko bot",
+                description:
+                  "Julio's chat with a Nuko bot (preserve service, account, machine, purpose scope and speaker)",
                 author: bot,
                 at: at ?? now,
               },
@@ -283,6 +320,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     } else {
       body = clipMemoryText(raw, LINE_LIMIT);
     }
+    const parsedScope = parseScopedMemory(text);
     yield* send(saveGroup(bot, memory), [
       {
         id: savedEpisodeId(bot, saveId ?? `${yield* Clock.currentTimeMillis}-${saves}`),
@@ -290,6 +328,8 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         source: "text",
         description: memory === "own" ? "A Nuko bot's note" : `Shared by ${name}`,
         author: bot,
+        ...(parsedScope.scope === undefined ? {} : { scope: parsedScope.scope }),
+        ...(parsedScope.source === undefined ? {} : { source_label: parsedScope.source }),
         at: DateTime.formatIso(yield* DateTime.now),
       },
     ]);
@@ -340,8 +380,26 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
   ) {
     const group = saveGroup(bot, memory);
     const target = factWords(text, "casefulPaths");
-    const matchesTarget = (candidate: string) =>
-      sameFact(target, factWords(candidate, "casefulPaths"));
+    const targetParsed = parseScopedMemory(text);
+    const targetBodyWords = factWords(stripMemoryEnvelope(text), "casefulPaths");
+    const matchesTarget = (
+      candidate: string,
+      candidateScopes?: ReadonlyArray<MemoryScope>,
+      candidateEpisodes?: ReadonlyArray<string>,
+    ) => {
+      const candParsed = parseScopedMemory(candidate);
+      const episodeScope =
+        candidateScopes !== undefined &&
+        candidateScopes.length > 0 &&
+        (candidateEpisodes === undefined || candidateScopes.length === candidateEpisodes.length)
+          ? consensusScope(candidateScopes)
+          : undefined;
+      const storedScope = normalizeMemoryScope({ ...episodeScope, ...candParsed.scope });
+      // Never cross scope boundaries: unscoped only matches unscoped; scoped only matches the same scope.
+      if (!scopesEqualForRetire(targetParsed.scope, storedScope)) return false;
+      if (sameFact(target, factWords(candidate, "casefulPaths"))) return true;
+      return sameFact(targetBodyWords, factWords(stripMemoryEnvelope(candidate), "casefulPaths"));
+    };
     const retired: string[] = [];
     let failure: string | undefined;
     // A save Graphiti has not received yet would bring the line back after this.
@@ -370,7 +428,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     const matches = found.value.facts.filter(
       (fact) =>
         !(fact.invalid_at !== null && Date.parse(fact.invalid_at) <= now) &&
-        matchesTarget(fact.fact),
+        matchesTarget(fact.fact, fact.scopes, fact.episodes),
     );
     for (const fact of matches) {
       if (fact.uuid === undefined) {
