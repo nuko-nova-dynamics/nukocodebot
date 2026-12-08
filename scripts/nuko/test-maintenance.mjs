@@ -21,6 +21,7 @@ import {
   RESTART_PAUSE_MS,
   Skip,
   agentStep,
+  assertIdle,
   busyThreads,
   catchUpCycle,
   commandLog,
@@ -147,10 +148,16 @@ const publishOptions = (box, absorb) => ({
   absorb,
 });
 
-function catchUpSandbox(sandbox, { conflict }) {
+function catchUpSandbox(sandbox, { conflict, diverge = false }) {
   const work = initGitRepo(NodePath.join(sandbox, "work"));
+  // The merge checks the migration manifest before it commits.
+  if (diverge) commitFile(work, "apps/server/src/persistence/Migrations.ts", '  [1, "Init"],\n');
   const base = commitFile(work, "file.txt", "base\n");
-  const upstreamTip = conflict ? commitFile(work, "file.txt", "upstream\n") : base;
+  const upstreamTip = conflict
+    ? commitFile(work, "file.txt", "upstream\n")
+    : diverge
+      ? commitFile(work, "upstream.txt", "upstream\n")
+      : base;
   git(work, "reset", "--hard", base);
   const mainTip = commitFile(work, "file.txt", "nuko\n");
   const origin = initGitRepo(NodePath.join(sandbox, "origin.git"), true);
@@ -475,6 +482,29 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "fallback hands a merge whose checks fail to the agent instead of ending the night",
+  (t) => {
+    withTempDir("nuko-catch-up-failed-check-", (dir) => {
+      // The upstream change merges cleanly, and the sandbox checkout cannot pass verification.
+      const { sandbox, fallback, cycle } = catchUpSandbox(dir, { conflict: false, diverge: true });
+      const started = cycle();
+      const folder = NodePath.join(sandbox, "catch-up");
+      const res = fallback();
+      if (cycle() !== started) return t.skip("The run crossed into the next catch-up cycle.");
+      NodeAssert.strict.equal(res.status, 1, res.stderr);
+      NodeAssert.match(res.stderr, /Could not start the catch-up agent/);
+      const { launches } = json(NodePath.join(folder, "agents.json"));
+      NodeAssert.strict.equal(launches.length, 1);
+      NodeAssert.strict.equal(launches[0].cycle, started);
+      const log = NodeFS.readFileSync(res.stdout.trim().split("\n").at(-1), "utf8");
+      NodeAssert.match(log, /Starting the catch-up routine's agent for the failed check "/);
+      // The cycle stays open, so the agent's own prepare, verify and publish can finish it.
+      NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(folder, "last.json")), false);
+    });
+  },
+);
+
 NodeTest.test("build pointers, acceptance check, and missing maintenance script guard", () => {
   withTempDir("nuko-pointer-", (root) => {
     const active = NodePath.join(root, "builds", "active");
@@ -756,6 +786,32 @@ NodeTest.test("releaseWindow enforces release gap, manual override, and quiet-ti
   check(d5(21), d6(2, 15), env04, { release: "later", due: d6(3) });
   check(d5(23, 45), d6(4, 10), env04, { release: "quiet time" });
   check(d6(4, 5), d6(4, 10), env04, { release: "later", due: d6(10, 5) });
+});
+
+NodeTest.test("busy threads hold the catch-up back only until the night's quiet time", () => {
+  withTempDir("nuko-catch-up-idle-", (root) => {
+    const db = busyDatabase(root);
+    try {
+      const env = { NUKO_UPDATE_QUIET_TIME: "04:00" };
+      const at = (hour, minute) => new Date(2026, 11, 7, hour, minute);
+      NodeAssert.throws(
+        () => assertIdle(root, false, undefined, undefined, at(1, 30), env),
+        (error) => error instanceof Skip && /waiting until 04:00/.test(error.message),
+      );
+      // Past the quiet time it goes ahead and reports how many threads it went past.
+      NodeAssert.strict.equal(assertIdle(root, false, undefined, undefined, at(4, 0), env), 2);
+      // The catch-up's own agent holds it back whatever the time; another thread does not.
+      NodeAssert.throws(
+        () => assertIdle(root, false, undefined, "one", at(5, 0), env),
+        (error) => error instanceof Skip && /catch-up agent is still working/.test(error.message),
+      );
+      NodeAssert.strict.equal(assertIdle(root, false, undefined, "three", at(5, 0), env), 2);
+      db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed'");
+      NodeAssert.strict.equal(assertIdle(root, false, undefined, undefined, at(1, 30), env), 0);
+    } finally {
+      db.close();
+    }
+  });
 });
 
 NodeTest.test(

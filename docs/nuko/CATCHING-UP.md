@@ -2,6 +2,8 @@
 
 Nightly catch-up runs via `~/.nuko/maintenance/catch-up.ts` (installed copy, since a checkout may lag the running build) in a separate Git worktree.
 
+The nightly run starts the catch-up routine's agent when the merge has unresolved paths or when verification fails. The agent resumes the same worktree with `prepare`, fixes the merge, then runs `verify` and `publish`. A cycle ends as failed only when no agent could be started or the agent it started failed. Running threads hold the catch-up back until the night's quiet time (`NUKO_UPDATE_QUIET_TIME`, 04:00 by default), then it goes ahead: it works in its own worktree and never restarts the server.
+
 ## Resolving a merge
 
 1. Run `node scripts/nuko/catch-up.ts prepare` with the Node version in `package.json` to fetch `origin/main` and `upstream/main` and get the worktree path and unresolved paths.

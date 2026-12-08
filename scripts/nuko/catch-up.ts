@@ -25,6 +25,7 @@ import {
   catchUpCycle,
   checked,
   commandError,
+  commandLog,
   git,
   gitFetch,
   job,
@@ -112,6 +113,8 @@ const maxMainMoves = 3;
 
 let terminal = false;
 let handoff = false;
+/** Set while a verification runs, so the fallback hands only its failures to the agent. */
+let verifying = false;
 await job(
   root,
   "catch-up",
@@ -310,7 +313,17 @@ await job(
     const done = !dryRun && last?.cycle === cycle && last.status !== "skipped";
     if (state && state.repo !== repo)
       throw new Error("The prepared worktree belongs to another repository.");
-    const idle = () => assertIdle(root, allowedMissing, result.threadId);
+    const idle = () => {
+      // The agent this cycle's fallback started works in the prepared worktree between commands.
+      const worker =
+        action === "fallback" && NodeFS.existsSync(launchFile)
+          ? json<{ launches: AgentLaunch[] }>(launchFile)
+              .launches.filter((launch) => launch.cycle === cycle)
+              .at(-1)?.threadId
+          : undefined;
+      const busy = assertIdle(root, allowedMissing, result.threadId, worker);
+      if (busy > 0) note(`Went ahead past the quiet time while ${busy} threads were busy.`);
+    };
     const save = (prepared: Prepared) => atomicJson(stateFile, prepared);
     const pendingMerge = (cwd: string) =>
       NodeFS.existsSync(
@@ -432,6 +445,7 @@ await job(
     }
 
     async function verify(prepared: Prepared) {
+      verifying = true;
       const { cwd, base, checkBase, tips, scratch } = prepared;
       prepared.verdict = null;
       save(prepared);
@@ -485,6 +499,7 @@ await job(
         throw new Error("The worktree changed during verification.");
       prepared.verdict = { commit, tree, passed: true, rollbackChecked: true };
       save(prepared);
+      verifying = false;
       note(`Verified tree ${tree}.`);
       console.log(`Verified tree ${tree}.`);
     }
@@ -560,7 +575,7 @@ await job(
     }
 
     /** Starts the catch-up routine's agent for a merge only it can finish. */
-    function handOff(conflicts: readonly string[]) {
+    function handOff(work: string) {
       terminal = true;
       step("Hand the merge to an agent");
       if (dryRun) throw new Error("The merge needs an agent, and a dry run does not start one.");
@@ -575,10 +590,24 @@ await job(
       if (!next.launch) throw next.quiet ? new Skip(next.reason) : new Error(next.reason);
       launches.push({ cycle, at: new Date().toISOString() });
       atomicJson(launchFile, { launches });
-      note(`Starting the catch-up routine's agent for ${conflicts.length} unresolved paths.`);
+      note(`Starting the catch-up routine's agent for ${work}.`);
       // The agent needs the maintenance lock this job holds, so it starts after the job ends.
       handoff = true;
       terminal = false;
+    }
+
+    /**
+     * Hands a failed check to the agent, as a conflict is: its prompt has it rerun verify, read
+     * the failure and fix the merge. Ending the cycle here left the night's catch-up to a person.
+     * A skip (a running thread, a held lock) still retries on the timer.
+     */
+    function handOffFailedCheck(error: unknown) {
+      if (error instanceof Skip || !(error instanceof Error)) return false;
+      const failed = result.step ?? "verification";
+      // The same output a failed run records, so a check that passes for the agent keeps it.
+      note(`${failed}: ${commandLog(error) ?? error.message}`);
+      handOff(`the failed check "${failed}"`);
+      return true;
     }
 
     if (done) {
@@ -596,10 +625,15 @@ await job(
       const { prepared, conflicts } = ready;
       terminal = true;
       if (conflicts.length > 0) {
-        handOff(conflicts);
+        handOff(`${conflicts.length} unresolved paths`);
         return;
       }
-      await verify(prepared);
+      try {
+        await verify(prepared);
+      } catch (error) {
+        if (handOffFailedCheck(error)) return;
+        throw error;
+      }
     }
     if (!state) throw new Error("Run prepare first.");
     result.upstream = state.tips;
@@ -609,10 +643,17 @@ await job(
       await verify(state);
       return;
     }
-    const conflicts = await publish(state);
+    let conflicts: readonly string[];
+    try {
+      conflicts = await publish(state);
+    } catch (error) {
+      // Nuko main moved during verification, and verifying the newer merge failed.
+      if (action === "fallback" && verifying && handOffFailedCheck(error)) return;
+      throw error;
+    }
     if (conflicts.length > 0) {
       if (action === "fallback") {
-        handOff(conflicts);
+        handOff(`${conflicts.length} unresolved paths`);
         return;
       }
       throw new Error(
