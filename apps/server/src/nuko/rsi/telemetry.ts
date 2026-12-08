@@ -1,3 +1,8 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Reads cached LiteLLM rate table from stateDir with mtime check.
+import * as NodeFS from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds usage-model-rates.json path inside stateDir.
+import * as NodePath from "node:path";
+
 import {
   nukoIsBot,
   type OrchestrationV2AppThread,
@@ -5,7 +10,9 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2TurnItem,
   type RsiTelemetryCategory,
+  type RsiTelemetryTriggerKind,
   type ThreadId,
+  type UsageModelPriceOverride,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -13,10 +20,52 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { lookupRate, priceUsage, type RateTable } from "../../usage/usagePricing.ts";
+import {
+  createOverrideRateTable,
+  lookupRate,
+  parseRateTable,
+  priceUsageWithCacheSavings,
+  type RateTable,
+} from "../../usage/usagePricing.ts";
+import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { ensureRsiTables, recordTelemetryRow, upsertWeakness } from "./store.ts";
 
 export type ModelRateTable = RateTable;
+
+interface CachedRateFile {
+  readonly path: string;
+  readonly mtimeMs: number;
+  readonly table: RateTable;
+}
+
+let cachedRateFile: CachedRateFile | undefined;
+
+/**
+ * Loads the persisted LiteLLM rate table (`usage-model-rates.json`) from `stateDir` with an
+ * mtime cache so RSI telemetry shares upstream Usage pricing without mutating `UsageService.ts`.
+ */
+export function loadCachedUsageRateTable(stateDir: string | undefined): RateTable | undefined {
+  if (stateDir === undefined || stateDir.trim() === "") return undefined;
+  const filePath = NodePath.join(stateDir, "usage-model-rates.json");
+  try {
+    const stat = NodeFS.statSync(filePath);
+    if (
+      cachedRateFile !== undefined &&
+      cachedRateFile.path === filePath &&
+      cachedRateFile.mtimeMs === stat.mtimeMs
+    ) {
+      return cachedRateFile.table;
+    }
+    const raw = NodeFS.readFileSync(filePath, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    const table = parseRateTable(parsed);
+    if (table.size === 0) return undefined;
+    cachedRateFile = { path: filePath, mtimeMs: stat.mtimeMs, table };
+    return table;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface FallbackTokenRate {
   readonly inputPerToken: number;
@@ -111,41 +160,60 @@ export interface EstimateTurnUsdCostInput {
   readonly outputTokens: number;
   readonly cachedTokens?: number | undefined;
   readonly cacheCreationTokens?: number | undefined;
+  readonly reasoningTokens?: number | undefined;
   readonly rateTable?: ModelRateTable | undefined;
+  readonly overrides?: Readonly<Record<string, UsageModelPriceOverride>> | undefined;
 }
 
-export function estimateTurnUsdCost(input: EstimateTurnUsdCostInput): number {
+export interface EstimatedTurnPricing {
+  readonly usdCost: number;
+  readonly cacheSavingsUsd: number;
+}
+
+export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedTurnPricing {
   const inputTokens = safeTokenCount(input.inputTokens);
   const outputTokens = safeTokenCount(input.outputTokens);
   const cachedTokens = safeTokenCount(input.cachedTokens);
   const cacheCreationTokens = safeTokenCount(input.cacheCreationTokens);
+  const reasoningTokens = safeTokenCount(input.reasoningTokens);
 
   if (inputTokens === 0 && outputTokens === 0 && cachedTokens === 0 && cacheCreationTokens === 0) {
-    return 0;
+    return { usdCost: 0, cacheSavingsUsd: 0 };
   }
 
   // Provider turn usage counts `inputTokens` inclusive of cached reads/writes; avoid double billing.
   const uncachedInputTokens = Math.max(0, inputTokens - cachedTokens - cacheCreationTokens);
   const model = (input.model ?? "").trim();
+  const overrideTable =
+    input.overrides !== undefined && Object.keys(input.overrides).length > 0
+      ? createOverrideRateTable(input.overrides)
+      : undefined;
 
   if (
-    input.rateTable !== undefined &&
     model !== "" &&
-    lookupRate(input.rateTable, model) !== null
+    ((overrideTable !== undefined && overrideTable.has(model)) ||
+      (input.rateTable !== undefined && lookupRate(input.rateTable, model) !== null))
   ) {
-    const priced = priceUsage(input.rateTable, {
-      model,
-      totals: {
-        uncachedInputTokens,
-        cachedInputTokens: cachedTokens,
-        cacheCreationTokens,
-        outputTokens,
-        reasoningTokens: 0,
+    const priced = priceUsageWithCacheSavings(
+      input.rateTable ?? new Map(),
+      {
+        model,
+        totals: {
+          uncachedInputTokens,
+          cachedInputTokens: cachedTokens,
+          cacheCreationTokens,
+          outputTokens,
+          reasoningTokens,
+        },
+        speed: "standard",
+        reportedCostUsd: null,
       },
-      speed: "standard",
-      reportedCostUsd: null,
-    });
-    return roundUsd6(priced.costUsd);
+      overrideTable,
+    );
+    return {
+      usdCost: roundUsd6(priced.costUsd),
+      cacheSavingsUsd: roundUsd6(priced.cacheSavingsUsd),
+    };
   }
 
   const fallback = resolveFallbackRate(model);
@@ -154,13 +222,50 @@ export function estimateTurnUsdCost(input: EstimateTurnUsdCostInput): number {
     cachedTokens * fallback.cacheReadPerToken +
     cacheCreationTokens * fallback.cacheCreationPerToken +
     outputTokens * fallback.outputPerToken;
-  return roundUsd6(cost);
+  const cacheSavings =
+    cachedTokens * Math.max(0, fallback.inputPerToken - fallback.cacheReadPerToken);
+  return {
+    usdCost: roundUsd6(cost),
+    cacheSavingsUsd: roundUsd6(cacheSavings),
+  };
+}
+
+export function estimateTurnUsdCost(input: EstimateTurnUsdCostInput): number {
+  return estimateTurnPricing(input).usdCost;
 }
 
 const DREAM_TITLE_PATTERN = /\b(?:nightly\s+)?dream\b/iu;
 const DREAM_TASK_PATTERN = /\bdream\b/iu;
+const HEARTBEAT_TITLE_PATTERN = /\bheartbeat\b/iu;
+const RSI_VERIFIER_TITLE_PATTERN = /\brsi\s+verif(?:ier|ication)\b|\bverifier\b/iu;
 const RSI_EXPERIMENT_TITLE_PATTERN =
   /^(?:\[rsi\]|rsi[\s:_-])|\brsi\s+(?:experiment|improvement|verifier)\b/iu;
+
+export interface ClassifyTelemetryTriggerInput extends ClassifyTelemetryCategoryInput {
+  readonly isWakeNotification?: boolean | undefined;
+  readonly isCompactionFlush?: boolean | undefined;
+}
+
+export function classifyTelemetryTriggerKind(
+  input: ClassifyTelemetryTriggerInput,
+): RsiTelemetryTriggerKind {
+  if (input.isCompactionFlush === true) return "compaction";
+  const title = (input.title ?? "").trim();
+  const scheduledTaskId = (input.scheduledTaskId ?? "").trim();
+  if (input.isRsiExperiment === true || RSI_EXPERIMENT_TITLE_PATTERN.test(title)) {
+    return RSI_VERIFIER_TITLE_PATTERN.test(title) ? "rsi_verifier" : "rsi_experiment";
+  }
+  if (DREAM_TITLE_PATTERN.test(title) || DREAM_TASK_PATTERN.test(scheduledTaskId)) {
+    return "dream";
+  }
+  if (HEARTBEAT_TITLE_PATTERN.test(title) || HEARTBEAT_TITLE_PATTERN.test(scheduledTaskId)) {
+    return "heartbeat";
+  }
+  if (scheduledTaskId !== "") return "routine";
+  if (input.isSubagent === true || !input.isBotThread) return "worker";
+  if (input.isWakeNotification === true) return "wake";
+  return "user";
+}
 
 export interface ClassifyTelemetryCategoryInput {
   readonly isBotThread: boolean;
@@ -203,6 +308,13 @@ const ROLLING_TOOL_ERROR_RATE_THRESHOLD = 0.35;
 const SINGLE_TURN_TOOL_ERROR_THRESHOLD = 2;
 const NOISY_RECALL_CHARS_THRESHOLD = 1_400;
 const NOISY_RECALL_FILTERED_THRESHOLD = 3;
+const LOW_CACHE_MIN_TURNS = 6;
+const LOW_CACHE_MIN_AVG_INPUT_TOKENS = 10_000;
+const LOW_CACHE_HIT_RATE_THRESHOLD = 0.55;
+const FREQUENT_COMPACTIONS_THRESHOLD = 3;
+const HIGH_ROUTINE_SPEND_MIN_TURNS = 8;
+const HIGH_ROUTINE_SPEND_USD_THRESHOLD = 1.5;
+const HIGH_ROUTINE_SPEND_SHARE_THRESHOLD = 0.6;
 
 export interface RecordTurnTelemetryInput {
   readonly id: string;
@@ -211,13 +323,18 @@ export interface RecordTurnTelemetryInput {
   readonly runId?: string | null | undefined;
   readonly providerTurnId?: string | null | undefined;
   readonly category: RsiTelemetryCategory;
+  readonly triggerKind?: RsiTelemetryTriggerKind | undefined;
+  readonly provider?: string | null | undefined;
   readonly model?: string | null | undefined;
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cachedTokens?: number | undefined;
   readonly cacheCreationTokens?: number | undefined;
+  readonly reasoningTokens?: number | undefined;
   readonly usdCost?: number | undefined;
+  readonly cacheSavingsUsd?: number | undefined;
   readonly rateTable?: ModelRateTable | undefined;
+  readonly priceOverrides?: Readonly<Record<string, UsageModelPriceOverride>> | undefined;
   readonly durationMs?: number | undefined;
   readonly toolErrors?: number | undefined;
   readonly compactionOccurred?: boolean | undefined;
@@ -232,11 +349,17 @@ export interface RecordTurnTelemetryInput {
 export interface RecordTurnTelemetryResult {
   readonly recorded: true;
   readonly usdCost: number;
+  readonly cacheSavingsUsd: number;
   readonly weaknessesUpdated: number;
 }
 
 interface RecentTelemetryRow {
   readonly tool_errors: number;
+  readonly input_tokens: number;
+  readonly cached_tokens: number;
+  readonly compaction_occurred: number;
+  readonly category: string;
+  readonly usd_cost: number;
 }
 
 export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
@@ -248,6 +371,7 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
   const outputTokens = safeTokenCount(input.outputTokens);
   const cachedTokens = safeTokenCount(input.cachedTokens);
   const cacheCreationTokens = safeTokenCount(input.cacheCreationTokens);
+  const reasoningTokens = safeTokenCount(input.reasoningTokens);
   const durationMs = safeTokenCount(input.durationMs);
   const toolErrors = safeTokenCount(input.toolErrors);
   const compactionOccurred = input.compactionOccurred === true;
@@ -257,17 +381,19 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
   const recallDuplicatesFiltered = safeTokenCount(input.recallDuplicatesFiltered);
   const outcome = input.outcome ?? "completed";
 
-  const usdCost =
-    input.usdCost === undefined
-      ? estimateTurnUsdCost({
-          model: input.model,
-          inputTokens,
-          outputTokens,
-          cachedTokens,
-          cacheCreationTokens,
-          rateTable: input.rateTable,
-        })
-      : roundUsd6(input.usdCost);
+  const priced = estimateTurnPricing({
+    model: input.model,
+    inputTokens,
+    outputTokens,
+    cachedTokens,
+    cacheCreationTokens,
+    reasoningTokens,
+    rateTable: input.rateTable,
+    overrides: input.priceOverrides,
+  });
+  const usdCost = input.usdCost === undefined ? priced.usdCost : roundUsd6(input.usdCost);
+  const cacheSavingsUsd =
+    input.cacheSavingsUsd === undefined ? priced.cacheSavingsUsd : roundUsd6(input.cacheSavingsUsd);
 
   yield* recordTelemetryRow(sql, {
     id: input.id,
@@ -276,11 +402,16 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     runId: input.runId ?? null,
     providerTurnId: input.providerTurnId ?? null,
     category: input.category,
+    triggerKind: input.triggerKind ?? "other",
+    provider: input.provider ?? null,
     model: input.model ?? null,
     inputTokens,
     outputTokens,
     cachedTokens,
+    cacheCreationTokens,
+    reasoningTokens,
     usdCost,
+    cacheSavingsUsd,
     durationMs,
     toolErrors,
     compactionOccurred,
@@ -293,9 +424,11 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
   });
 
   const recentRows = yield* sql<RecentTelemetryRow>`
-    SELECT tool_errors
+    SELECT tool_errors, input_tokens, cached_tokens, compaction_occurred, category, usd_cost
     FROM nuko_rsi_telemetry
     WHERE bot_thread_id = ${input.botThreadId}
+      AND id NOT LIKE 'rec-%'
+      AND id NOT LIKE 'stall-%'
     ORDER BY created_at DESC, rowid DESC
     LIMIT ${ROLLING_WINDOW_SIZE}
   `;
@@ -373,9 +506,74 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     weaknessesUpdated += 1;
   }
 
+  // Efficiency detector 1: low prompt-cache hit rate on heavy multi-turn sessions.
+  const cacheWindow = recentRows.slice(0, 10);
+  if (cacheWindow.length >= LOW_CACHE_MIN_TURNS) {
+    const windowInput = cacheWindow.reduce((sum, row) => sum + row.input_tokens, 0);
+    const windowCached = cacheWindow.reduce((sum, row) => sum + row.cached_tokens, 0);
+    const avgInput = windowInput / cacheWindow.length;
+    const hitRate = windowInput > 0 ? windowCached / windowInput : 1;
+    if (avgInput >= LOW_CACHE_MIN_AVG_INPUT_TOKENS && hitRate < LOW_CACHE_HIT_RATE_THRESHOLD) {
+      yield* upsertWeakness(sql, {
+        id: yield* nextWeaknessId(),
+        botThreadId: input.botThreadId,
+        domain: "behavior",
+        source: "telemetry",
+        title: "Low prompt-cache hit rate on multi-turn context",
+        evidence: `Last ${cacheWindow.length} turns averaged ${Math.round(avgInput).toLocaleString()} input tokens with ${(hitRate * 100).toFixed(1)}% cache hits (target >=55%). Check volatile prompt prefixes or session restarts.`,
+        fingerprint: "telemetry:low-cache-hit-rate",
+        severity: 3,
+        nowIso: input.createdAt,
+      });
+      weaknessesUpdated += 1;
+    }
+  }
+
+  // Efficiency detector 2: frequent context compactions in the rolling window.
+  const recentCompactions = recentRows.reduce((sum, row) => sum + row.compaction_occurred, 0);
+  if (compactionOccurred && recentCompactions >= FREQUENT_COMPACTIONS_THRESHOLD) {
+    yield* upsertWeakness(sql, {
+      id: yield* nextWeaknessId(),
+      botThreadId: input.botThreadId,
+      domain: "memory",
+      source: "telemetry",
+      title: "Frequent context compactions inflating token usage",
+      evidence: `${recentCompactions} compactions recorded across the last ${recentCount} turns; prefer bounded tool reads, deterministic recipes, and compact recall budgets.`,
+      fingerprint: "telemetry:frequent-compactions",
+      severity: 3,
+      nowIso: input.createdAt,
+    });
+    weaknessesUpdated += 1;
+  }
+
+  // Efficiency detector 3: high routine/background spend share (prime candidate for deterministic recipes).
+  if (recentCount >= HIGH_ROUTINE_SPEND_MIN_TURNS) {
+    const routineRows = recentRows.filter((row) => row.category === "routine");
+    const routineUsd = routineRows.reduce((sum, row) => sum + row.usd_cost, 0);
+    const routineShare = routineRows.length / recentCount;
+    if (
+      routineShare >= HIGH_ROUTINE_SPEND_SHARE_THRESHOLD &&
+      routineUsd >= HIGH_ROUTINE_SPEND_USD_THRESHOLD
+    ) {
+      yield* upsertWeakness(sql, {
+        id: yield* nextWeaknessId(),
+        botThreadId: input.botThreadId,
+        domain: "behavior",
+        source: "telemetry",
+        title: "High routine spend: candidate for deterministic recipe",
+        evidence: `${routineRows.length}/${recentCount} recent turns (${(routineShare * 100).toFixed(0)}%) were routines totaling $${routineUsd.toFixed(2)}. Convert recurring read-and-diff checks into a versioned t3_bot_recipe.`,
+        fingerprint: "telemetry:high-routine-spend",
+        severity: 2,
+        nowIso: input.createdAt,
+      });
+      weaknessesUpdated += 1;
+    }
+  }
+
   return {
     recorded: true,
     usdCost,
+    cacheSavingsUsd,
     weaknessesUpdated,
   } satisfies RecordTurnTelemetryResult;
 });
@@ -432,6 +630,7 @@ const extractTurnTokenUsage = (turn: OrchestrationV2ProviderTurn) => {
     outputTokens: (primary?.outputTokens ?? fallback?.outputTokens ?? 0) + otherOutput,
     cachedTokens: primary?.cachedInputTokens ?? fallback?.cachedInputTokens ?? 0,
     cacheCreationTokens: primary?.cacheCreationTokens ?? 0,
+    reasoningTokens: primary?.reasoningTokens ?? 0,
   };
 };
 
@@ -440,6 +639,10 @@ export interface HandleOrchestrationDomainEventForRsiDeps {
   readonly projections: ProjectionStore.ProjectionStoreV2["Service"];
   readonly onUpdated?: ((botThreadId: ThreadId) => Effect.Effect<void>) | undefined;
   readonly rateTable?: ModelRateTable | undefined;
+  readonly resolveRateTable?: (() => ModelRateTable | undefined) | undefined;
+  readonly resolvePriceOverrides?:
+    | (() => Effect.Effect<Readonly<Record<string, UsageModelPriceOverride>> | undefined>)
+    | undefined;
 }
 
 export function handleOrchestrationDomainEventForRsi(
@@ -483,12 +686,29 @@ export function handleOrchestrationDomainEventForRsi(
       let toolErrors = 0;
       let compactionOccurred = false;
       let scheduledTaskId: string | null = null;
+      let isWakeNotification = false;
+      let isCompactionFlush = false;
 
       for (const item of matchingItems) {
         if (isFailedToolItem(item)) toolErrors += 1;
         if (item.type === "compaction") compactionOccurred = true;
-        if (item.type === "user_message" && item.scheduledTaskId !== undefined) {
-          scheduledTaskId = item.scheduledTaskId;
+        if (item.type === "user_message") {
+          if (item.scheduledTaskId !== undefined) {
+            scheduledTaskId = item.scheduledTaskId;
+          }
+          if (item.creationSource === "server" && item.scheduledTaskId === undefined) {
+            isWakeNotification = true;
+          }
+          if (
+            isServerPreCompactionFlushMessage({
+              id: item.messageId ?? "",
+              createdBy: item.createdBy,
+              creationSource: item.creationSource,
+              text: item.text,
+            })
+          ) {
+            isCompactionFlush = true;
+          }
         }
       }
 
@@ -511,6 +731,20 @@ export function handleOrchestrationDomainEventForRsi(
         isSubagent: thread.lineage.relationshipToParent === "subagent",
         isRsiExperiment,
       });
+      const triggerKind = classifyTelemetryTriggerKind({
+        isBotThread: nukoIsBot(thread),
+        title: thread.title,
+        scheduledTaskId,
+        isSubagent: thread.lineage.relationshipToParent === "subagent",
+        isRsiExperiment,
+        isWakeNotification,
+        isCompactionFlush,
+      });
+      const rateTable = deps.rateTable ?? deps.resolveRateTable?.();
+      const priceOverrides =
+        deps.resolvePriceOverrides === undefined
+          ? undefined
+          : yield* deps.resolvePriceOverrides().pipe(Effect.orElseSucceed(() => undefined));
       const createdAt = DateTime.formatIso(turn.completedAt ?? event.occurredAt);
 
       yield* recordTurnTelemetryAndDetectWeaknesses(deps.sql, {
@@ -520,12 +754,16 @@ export function handleOrchestrationDomainEventForRsi(
         runId: event.runId ?? null,
         providerTurnId: turn.id,
         category,
+        triggerKind,
+        provider: thread.modelSelection.instanceId,
         model,
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         cachedTokens: usage.cachedTokens,
         cacheCreationTokens: usage.cacheCreationTokens,
-        rateTable: deps.rateTable,
+        reasoningTokens: usage.reasoningTokens,
+        rateTable,
+        priceOverrides,
         durationMs,
         toolErrors,
         compactionOccurred,

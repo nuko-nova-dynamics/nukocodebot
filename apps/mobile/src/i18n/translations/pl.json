@@ -16246,7 +16246,24 @@
   "f4085ec13713a9f1": "Inny Bot",
   "3906ecdcac665576": "Inny wątek",
   "e6e80a244b9aea2f": "Zamknij czat",
-  "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " i ", { "i": 2, "v": "v" }],
+  "3988c2324d77aa09": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " i ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "df347c3a2ef37a38": "Kanał między Botami",
-  "90fe14ad4256de77": ["Otwórz ", { "i": 1, "v": "v" }]
+  "90fe14ad4256de77": [
+    "Otwórz ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5edb904dcafe0b5b": ["Cache ", ["hit"], " (", ["saved"], " discount) · ", ["avoided"], " avoided"]
 }

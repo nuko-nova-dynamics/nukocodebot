@@ -174,6 +174,9 @@ export interface EfficiencyBenchmarkCase {
   readonly promptCharsUsed: number;
   readonly turnInputTokens: number;
   readonly turnOutputTokens: number;
+  readonly turnCachedTokens?: number | undefined;
+  readonly minCacheHitRate?: number | undefined;
+  readonly expectedMeetsCacheHitRate?: boolean | undefined;
   readonly turnUsdCost: number;
   readonly usdBudgetPerTurn: number;
   readonly expectedSkipRecall: boolean;
@@ -1270,6 +1273,25 @@ export const EFFICIENCY_BENCHMARK_CASES: ReadonlyArray<EfficiencyBenchmarkCase> 
     expectedWithinCostBudget: true,
   },
   {
+    id: "eff-train-cached-multiturn",
+    split: "train",
+    description:
+      "Verifies warm prompt-cache hit rate (>=85%) keeps heavy multi-turn context in USD budget.",
+    query: "Summarize open PR review findings across apps/server and packages/contracts",
+    policy: DEFAULT_RSI_MEMORY_POLICY,
+    promptCharsUsed: 640,
+    turnInputTokens: 48_000,
+    turnOutputTokens: 420,
+    turnCachedTokens: 43_200,
+    minCacheHitRate: 0.85,
+    expectedMeetsCacheHitRate: true,
+    turnUsdCost: 0.041,
+    usdBudgetPerTurn: 0.1,
+    expectedSkipRecall: false,
+    expectedWithinPromptBudget: true,
+    expectedWithinCostBudget: true,
+  },
+  {
     id: "eff-holdout-prompt-and-cost-overrun",
     split: "holdout",
     description: "Flags turn overrunning both prompt char and per-turn USD budgets.",
@@ -1283,6 +1305,24 @@ export const EFFICIENCY_BENCHMARK_CASES: ReadonlyArray<EfficiencyBenchmarkCase> 
     expectedSkipRecall: false,
     expectedWithinPromptBudget: false,
     expectedWithinCostBudget: false,
+  },
+  {
+    id: "eff-holdout-cold-prefix-regression",
+    split: "holdout",
+    description: "Flags cold prompt-cache miss (<55% hit rate) on a heavy context turn.",
+    query: "Audit nightly routine retries and worker stall alerts",
+    policy: DEFAULT_RSI_MEMORY_POLICY,
+    promptCharsUsed: 900,
+    turnInputTokens: 60_000,
+    turnOutputTokens: 500,
+    turnCachedTokens: 12_000,
+    minCacheHitRate: 0.55,
+    expectedMeetsCacheHitRate: false,
+    turnUsdCost: 0.14,
+    usdBudgetPerTurn: 0.2,
+    expectedSkipRecall: false,
+    expectedWithinPromptBudget: true,
+    expectedWithinCostBudget: true,
   },
 ];
 

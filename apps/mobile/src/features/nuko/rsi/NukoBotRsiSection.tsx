@@ -4,6 +4,7 @@ import {
   formatRsiDelta,
   formatRsiPercent,
   isRsiAwaitingOwnerDecision,
+  summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "@t3tools/client-runtime/nuko/rsi";
 import {
@@ -350,6 +351,7 @@ export function NukoBotRsiSection(props: { readonly threadRef: ScopedThreadRef }
   }
 
   const summary = summarizeRsiSnapshot(snapshot);
+  const efficiency = summarizeRsiEfficiency(snapshot);
   const latestEval = snapshot.evaluations[0] ?? null;
   const awaiting = snapshot.improvements.filter(isRsiAwaitingOwnerDecision);
   const awaitingIds = new Set(awaiting.map((item) => item.id));
@@ -500,6 +502,9 @@ export function NukoBotRsiSection(props: { readonly threadRef: ScopedThreadRef }
               <View className="gap-0.5">
                 <Text textRole="footnote" className="text-foreground-muted">
                   {gt`7d: ${{ tokens7d: formatTokens(snapshot.telemetry.totalTokens) }} tokens (${{ usd7d: formatUsd(snapshot.telemetry.totalUsdCost) }})`}
+                </Text>
+                <Text textRole="caption" className="text-foreground-muted">
+                  {gt`Cache ${{ hit: formatRsiPercent(efficiency.cacheHitRate) }} (${{ saved: formatUsd(efficiency.cacheSavingsUsd) }} discount) · ${{ avoided: efficiency.avoidedWorkCount }} avoided`}
                 </Text>
                 <Text textRole="caption" className="text-foreground-muted">
                   {gt`Daily limit: ${{ tokens: formatTokens(snapshot.budget.dailyTokenBudget) }} tokens / ${{ usd: formatUsd(snapshot.budget.dailyUsdBudget) }}`}

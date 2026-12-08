@@ -4,6 +4,9 @@ import {
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
   ProjectId,
+  type RsiAvoidedWorkKind,
+  type RsiAvoidedWorkKindSummary,
+  type RsiAvoidedWorkSummary,
   RsiBehaviorPolicy,
   type RsiBudgetConfig,
   type RsiDomain,
@@ -21,10 +24,16 @@ import {
   type RsiMetricBag,
   type RsiPolicyCheckpoint,
   type RsiPolicyKind,
+  type RsiRecipeStatus,
+  type RsiRecipeSummary,
   type RsiRiskTier,
   type RsiStage,
   type RsiTelemetryCategory,
+  type RsiTelemetryDailyPoint,
+  type RsiTelemetryModelSummary,
   type RsiTelemetrySummary,
+  type RsiTelemetryTriggerKind,
+  type RsiTelemetryTriggerSummary,
   type RsiVerifierVerdict,
   type RsiWeakness,
   type RsiWeaknessSource,
@@ -89,6 +98,112 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_rsi_telemetry_bot_time_idx
     ON nuko_rsi_telemetry (bot_thread_id, created_at)
+  `;
+  const telemetryCols = new Set(
+    (yield* sql<{ readonly name: string }>`PRAGMA table_info(nuko_rsi_telemetry)`).map(
+      (col) => col.name,
+    ),
+  );
+  if (!telemetryCols.has("cache_creation_tokens")) {
+    yield* sql.unsafe(
+      "ALTER TABLE nuko_rsi_telemetry ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+  if (!telemetryCols.has("reasoning_tokens")) {
+    yield* sql.unsafe(
+      "ALTER TABLE nuko_rsi_telemetry ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+  if (!telemetryCols.has("cache_savings_usd")) {
+    yield* sql.unsafe(
+      "ALTER TABLE nuko_rsi_telemetry ADD COLUMN cache_savings_usd REAL NOT NULL DEFAULT 0",
+    );
+  }
+  if (!telemetryCols.has("trigger_kind")) {
+    yield* sql.unsafe(
+      "ALTER TABLE nuko_rsi_telemetry ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'other'",
+    );
+  }
+  if (!telemetryCols.has("provider")) {
+    yield* sql.unsafe("ALTER TABLE nuko_rsi_telemetry ADD COLUMN provider TEXT");
+  }
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_avoided_work (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      measured_tokens_saved INTEGER NOT NULL DEFAULT 0,
+      estimated_tokens_saved INTEGER NOT NULL DEFAULT 0,
+      estimated_usd_saved REAL NOT NULL DEFAULT 0,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_avoided_work_bot_time_idx
+    ON nuko_rsi_avoided_work (bot_thread_id, created_at)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_recipes (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft',
+      current_version INTEGER NOT NULL DEFAULT 1,
+      spec_json TEXT NOT NULL,
+      last_snapshot_hash TEXT,
+      last_snapshot_json TEXT,
+      run_count INTEGER NOT NULL DEFAULT 0,
+      unchanged_count INTEGER NOT NULL DEFAULT 0,
+      estimated_tokens_saved INTEGER NOT NULL DEFAULT 0,
+      last_run_at TEXT,
+      last_outcome TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_recipes_bot_status_idx
+    ON nuko_rsi_recipes (bot_thread_id, status, updated_at DESC)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_recipe_versions (
+      id TEXT PRIMARY KEY,
+      recipe_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      spec_json TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS nuko_rsi_recipe_versions_unique_idx
+    ON nuko_rsi_recipe_versions (recipe_id, version)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_recipe_runs (
+      id TEXT PRIMARY KEY,
+      recipe_id TEXT NOT NULL,
+      bot_thread_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      mode TEXT NOT NULL,
+      unchanged INTEGER NOT NULL DEFAULT 0,
+      snapshot_hash TEXT,
+      diff_summary TEXT NOT NULL DEFAULT '',
+      output_chars INTEGER NOT NULL DEFAULT 0,
+      estimated_tokens_saved INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_recipe_runs_recipe_time_idx
+    ON nuko_rsi_recipe_runs (recipe_id, created_at DESC)
   `;
 
   yield* sql`
@@ -1249,11 +1364,16 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
     readonly runId?: string | null;
     readonly providerTurnId?: string | null;
     readonly category: RsiTelemetryCategory;
+    readonly triggerKind?: RsiTelemetryTriggerKind;
+    readonly provider?: string | null;
     readonly model?: string | null;
     readonly inputTokens: number;
     readonly outputTokens: number;
     readonly cachedTokens?: number;
+    readonly cacheCreationTokens?: number;
+    readonly reasoningTokens?: number;
     readonly usdCost: number;
+    readonly cacheSavingsUsd?: number;
     readonly durationMs?: number;
     readonly toolErrors?: number;
     readonly compactionOccurred?: boolean;
@@ -1267,17 +1387,21 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
 ) {
   yield* sql`
     INSERT OR REPLACE INTO nuko_rsi_telemetry (
-      id, bot_thread_id, thread_id, run_id, provider_turn_id, category, model,
-      input_tokens, output_tokens, cached_tokens, usd_cost, duration_ms,
-      tool_errors, compaction_occurred, stall_occurred, recall_injected_chars,
-      recall_stale_filtered, recall_duplicates_filtered, outcome, created_at
+      id, bot_thread_id, thread_id, run_id, provider_turn_id, category, trigger_kind, provider,
+      model, input_tokens, output_tokens, cached_tokens, cache_creation_tokens, reasoning_tokens,
+      usd_cost, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
+      recall_injected_chars, recall_stale_filtered, recall_duplicates_filtered, outcome, created_at
     ) VALUES (
       ${entry.id}, ${entry.botThreadId}, ${entry.threadId}, ${entry.runId ?? null},
-      ${entry.providerTurnId ?? null}, ${entry.category}, ${entry.model ?? null},
+      ${entry.providerTurnId ?? null}, ${entry.category}, ${entry.triggerKind ?? "other"},
+      ${entry.provider ?? null}, ${entry.model ?? null},
       ${Math.max(0, Math.round(entry.inputTokens))},
       ${Math.max(0, Math.round(entry.outputTokens))},
       ${Math.max(0, Math.round(entry.cachedTokens ?? 0))},
+      ${Math.max(0, Math.round(entry.cacheCreationTokens ?? 0))},
+      ${Math.max(0, Math.round(entry.reasoningTokens ?? 0))},
       ${Math.max(0, entry.usdCost)},
+      ${Math.max(0, entry.cacheSavingsUsd ?? 0)},
       ${Math.max(0, Math.round(entry.durationMs ?? 0))},
       ${Math.max(0, Math.round(entry.toolErrors ?? 0))},
       ${entry.compactionOccurred ? 1 : 0},
@@ -1291,13 +1415,46 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
   `;
 });
 
+export const recordAvoidedWorkRow = Effect.fn("NukoRsi.recordAvoidedWorkRow")(function* (
+  sql: SqlClient.SqlClient,
+  entry: {
+    readonly id: string;
+    readonly botThreadId: ThreadId;
+    readonly kind: RsiAvoidedWorkKind;
+    readonly measuredTokensSaved?: number;
+    readonly estimatedTokensSaved?: number;
+    readonly estimatedUsdSaved?: number;
+    readonly detail?: string;
+    readonly createdAt: string;
+  },
+) {
+  yield* sql`
+    INSERT OR REPLACE INTO nuko_rsi_avoided_work (
+      id, bot_thread_id, kind, measured_tokens_saved, estimated_tokens_saved,
+      estimated_usd_saved, detail, created_at
+    ) VALUES (
+      ${entry.id},
+      ${entry.botThreadId},
+      ${entry.kind},
+      ${Math.max(0, Math.round(entry.measuredTokensSaved ?? 0))},
+      ${Math.max(0, Math.round(entry.estimatedTokensSaved ?? 0))},
+      ${Math.max(0, entry.estimatedUsdSaved ?? 0)},
+      ${(entry.detail ?? "").slice(0, 320)},
+      ${entry.createdAt}
+    )
+  `;
+});
+
 interface TelemetryAggRow {
   readonly category: string;
   readonly turns: number;
   readonly input_tokens: number;
   readonly output_tokens: number;
   readonly cached_tokens: number;
+  readonly cache_creation_tokens: number;
+  readonly reasoning_tokens: number;
   readonly usd_cost: number;
+  readonly cache_savings_usd: number;
   readonly duration_ms_sum: number;
   readonly tool_errors: number;
   readonly compactions: number;
@@ -1307,6 +1464,34 @@ interface TelemetryAggRow {
   readonly recall_stale: number;
   readonly recall_dups: number;
 }
+
+const VALID_TRIGGER_KINDS: ReadonlySet<string> = new Set<RsiTelemetryTriggerKind>([
+  "user",
+  "wake",
+  "heartbeat",
+  "routine",
+  "dream",
+  "compaction",
+  "worker",
+  "rsi_experiment",
+  "rsi_verifier",
+  "other",
+]);
+
+const VALID_AVOIDED_WORK_KINDS: ReadonlySet<string> = new Set<RsiAvoidedWorkKind>([
+  "heartbeat_skip",
+  "voice_skip",
+  "dream_skip",
+  "wake_coalesced",
+  "wake_superseded",
+  "routine_dedup",
+  "recall_dedup",
+  "skills_note_dedup",
+  "graphiti_dedup",
+  "recipe_unchanged",
+]);
+
+const roundUsd4 = (value: number): number => Math.round(Math.max(0, value) * 10_000) / 10_000;
 
 export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(function* (
   sql: SqlClient.SqlClient,
@@ -1318,41 +1503,159 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
   const windowSince = DateTime.formatIso(DateTime.makeUnsafe(nowMs - windowHours * 3_600_000));
   const daySince = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 24 * 3_600_000));
 
-  const rows = yield* sql<TelemetryAggRow>`
-    SELECT
-      category,
-      COALESCE(SUM(CASE WHEN id LIKE 'rec-%' THEN 0 ELSE 1 END), 0) AS turns,
-      COALESCE(SUM(input_tokens), 0) AS input_tokens,
-      COALESCE(SUM(output_tokens), 0) AS output_tokens,
-      COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-      COALESCE(SUM(usd_cost), 0) AS usd_cost,
-      COALESCE(SUM(CASE WHEN id LIKE 'rec-%' THEN 0 ELSE duration_ms END), 0) AS duration_ms_sum,
-      COALESCE(SUM(CASE WHEN id LIKE 'rec-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
-      COALESCE(SUM(compaction_occurred), 0) AS compactions,
-      COALESCE(SUM(stall_occurred), 0) AS stalls,
-      COALESCE(SUM(CASE WHEN recall_injected_chars > 0 THEN 1 ELSE 0 END), 0) AS recall_count,
-      COALESCE(SUM(recall_injected_chars), 0) AS recall_chars_sum,
-      COALESCE(SUM(recall_stale_filtered), 0) AS recall_stale,
-      COALESCE(SUM(recall_duplicates_filtered), 0) AS recall_dups
-    FROM nuko_rsi_telemetry
-    WHERE bot_thread_id = ${botThreadId} AND created_at >= ${windowSince}
-    GROUP BY category
-  `;
-
-  const dayRows = yield* sql<{
-    readonly tokens: number;
-    readonly usd: number;
-  }>`
-    SELECT
-      COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
-      COALESCE(SUM(usd_cost), 0) AS usd
-    FROM nuko_rsi_telemetry
-    WHERE bot_thread_id = ${botThreadId} AND created_at >= ${daySince}
-  `;
+  const [rows, dayRows, triggerRows, modelRows, dailyTelRows, avoidedRows, dailyAvoidedRows] =
+    yield* Effect.all([
+      sql<TelemetryAggRow>`
+        SELECT
+          category,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' THEN 0 ELSE 1 END), 0) AS turns,
+          COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(output_tokens), 0) AS output_tokens,
+          COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+          COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
+          COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+          COALESCE(SUM(usd_cost), 0) AS usd_cost,
+          COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' THEN 0 ELSE duration_ms END), 0) AS duration_ms_sum,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+          COALESCE(SUM(compaction_occurred), 0) AS compactions,
+          COALESCE(SUM(stall_occurred), 0) AS stalls,
+          COALESCE(SUM(CASE WHEN recall_injected_chars > 0 THEN 1 ELSE 0 END), 0) AS recall_count,
+          COALESCE(SUM(recall_injected_chars), 0) AS recall_chars_sum,
+          COALESCE(SUM(recall_stale_filtered), 0) AS recall_stale,
+          COALESCE(SUM(recall_duplicates_filtered), 0) AS recall_dups
+        FROM nuko_rsi_telemetry
+        WHERE bot_thread_id = ${botThreadId} AND created_at >= ${windowSince}
+        GROUP BY category
+      `,
+      sql<{
+        readonly tokens: number;
+        readonly usd: number;
+      }>`
+        SELECT
+          COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+          COALESCE(SUM(usd_cost), 0) AS usd
+        FROM nuko_rsi_telemetry
+        WHERE bot_thread_id = ${botThreadId} AND created_at >= ${daySince}
+      `,
+      sql<{
+        readonly trigger_kind: string;
+        readonly turns: number;
+        readonly input_tokens: number;
+        readonly output_tokens: number;
+        readonly cached_tokens: number;
+        readonly cache_creation_tokens: number;
+        readonly usd_cost: number;
+        readonly cache_savings_usd: number;
+      }>`
+        SELECT
+          COALESCE(NULLIF(trigger_kind, ''), 'other') AS trigger_kind,
+          COUNT(*) AS turns,
+          COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(output_tokens), 0) AS output_tokens,
+          COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+          COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
+          COALESCE(SUM(usd_cost), 0) AS usd_cost,
+          COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd
+        FROM nuko_rsi_telemetry
+        WHERE bot_thread_id = ${botThreadId}
+          AND created_at >= ${windowSince}
+          AND id NOT LIKE 'rec-%'
+          AND id NOT LIKE 'stall-%'
+        GROUP BY COALESCE(NULLIF(trigger_kind, ''), 'other')
+        ORDER BY usd_cost DESC, turns DESC
+      `,
+      sql<{
+        readonly model: string;
+        readonly turns: number;
+        readonly input_tokens: number;
+        readonly output_tokens: number;
+        readonly cached_tokens: number;
+        readonly usd_cost: number;
+        readonly cache_savings_usd: number;
+      }>`
+        SELECT
+          COALESCE(NULLIF(TRIM(model), ''), 'unknown') AS model,
+          COUNT(*) AS turns,
+          COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(output_tokens), 0) AS output_tokens,
+          COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+          COALESCE(SUM(usd_cost), 0) AS usd_cost,
+          COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd
+        FROM nuko_rsi_telemetry
+        WHERE bot_thread_id = ${botThreadId}
+          AND created_at >= ${windowSince}
+          AND id NOT LIKE 'rec-%'
+          AND id NOT LIKE 'stall-%'
+        GROUP BY COALESCE(NULLIF(TRIM(model), ''), 'unknown')
+        ORDER BY usd_cost DESC, turns DESC
+        LIMIT 12
+      `,
+      sql<{
+        readonly day: string;
+        readonly turns: number;
+        readonly input_tokens: number;
+        readonly output_tokens: number;
+        readonly cached_tokens: number;
+        readonly usd_cost: number;
+        readonly cache_savings_usd: number;
+      }>`
+        SELECT
+          substr(created_at, 1, 10) AS day,
+          COUNT(*) AS turns,
+          COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(output_tokens), 0) AS output_tokens,
+          COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+          COALESCE(SUM(usd_cost), 0) AS usd_cost,
+          COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd
+        FROM nuko_rsi_telemetry
+        WHERE bot_thread_id = ${botThreadId}
+          AND created_at >= ${windowSince}
+          AND id NOT LIKE 'rec-%'
+          AND id NOT LIKE 'stall-%'
+        GROUP BY substr(created_at, 1, 10)
+        ORDER BY day ASC
+        LIMIT 14
+      `,
+      sql<{
+        readonly kind: string;
+        readonly count: number;
+        readonly measured_tokens_saved: number;
+        readonly estimated_tokens_saved: number;
+        readonly estimated_usd_saved: number;
+      }>`
+        SELECT
+          kind,
+          COUNT(*) AS count,
+          COALESCE(SUM(measured_tokens_saved), 0) AS measured_tokens_saved,
+          COALESCE(SUM(estimated_tokens_saved), 0) AS estimated_tokens_saved,
+          COALESCE(SUM(estimated_usd_saved), 0) AS estimated_usd_saved
+        FROM nuko_rsi_avoided_work
+        WHERE bot_thread_id = ${botThreadId} AND created_at >= ${windowSince}
+        GROUP BY kind
+        ORDER BY count DESC
+      `,
+      sql<{
+        readonly day: string;
+        readonly avoided_count: number;
+      }>`
+        SELECT
+          substr(created_at, 1, 10) AS day,
+          COUNT(*) AS avoided_count
+        FROM nuko_rsi_avoided_work
+        WHERE bot_thread_id = ${botThreadId} AND created_at >= ${windowSince}
+        GROUP BY substr(created_at, 1, 10)
+      `,
+    ]);
 
   let totalTurns = 0;
+  let totalInputTokens = 0;
   let totalTokens = 0;
+  let totalCachedTokens = 0;
+  let totalCacheCreationTokens = 0;
+  let totalReasoningTokens = 0;
   let totalUsdCost = 0;
+  let totalCacheSavingsUsd = 0;
   let totalDurationMs = 0;
   let totalToolErrors = 0;
   let compactionCount = 0;
@@ -1365,8 +1668,13 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
   const byCategory: Array<RsiTelemetrySummary["byCategory"][number]> = [];
   for (const row of rows) {
     totalTurns += row.turns;
+    totalInputTokens += row.input_tokens;
     totalTokens += row.input_tokens + row.output_tokens;
+    totalCachedTokens += row.cached_tokens;
+    totalCacheCreationTokens += row.cache_creation_tokens;
+    totalReasoningTokens += row.reasoning_tokens;
     totalUsdCost += row.usd_cost;
+    totalCacheSavingsUsd += row.cache_savings_usd;
     totalDurationMs += row.duration_ms_sum;
     totalToolErrors += row.tool_errors;
     compactionCount += row.compactions;
@@ -1382,19 +1690,96 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
         inputTokens: row.input_tokens,
         outputTokens: row.output_tokens,
         cachedTokens: row.cached_tokens,
-        usdCost: Math.round(row.usd_cost * 10_000) / 10_000,
+        usdCost: roundUsd4(row.usd_cost),
         toolErrors: row.tool_errors,
       });
     }
   }
 
+  const byTrigger: Array<RsiTelemetryTriggerSummary> = triggerRows.map((row) => ({
+    triggerKind: (VALID_TRIGGER_KINDS.has(row.trigger_kind)
+      ? row.trigger_kind
+      : "other") as RsiTelemetryTriggerKind,
+    turns: row.turns,
+    inputTokens: row.input_tokens,
+    outputTokens: row.output_tokens,
+    cachedTokens: row.cached_tokens,
+    cacheCreationTokens: row.cache_creation_tokens,
+    usdCost: roundUsd4(row.usd_cost),
+    cacheSavingsUsd: roundUsd4(row.cache_savings_usd),
+  }));
+
+  const byModel: Array<RsiTelemetryModelSummary> = modelRows.map((row) => ({
+    model: row.model.slice(0, 320),
+    turns: row.turns,
+    inputTokens: row.input_tokens,
+    outputTokens: row.output_tokens,
+    cachedTokens: row.cached_tokens,
+    usdCost: roundUsd4(row.usd_cost),
+    cacheSavingsUsd: roundUsd4(row.cache_savings_usd),
+  }));
+
+  const avoidedByDay = new Map(dailyAvoidedRows.map((r) => [r.day, r.avoided_count]));
+  const allDays = new Set([
+    ...dailyTelRows.map((r) => r.day),
+    ...dailyAvoidedRows.map((r) => r.day),
+  ]);
+  const telByDay = new Map(dailyTelRows.map((r) => [r.day, r]));
+  const dailyTrend: Array<RsiTelemetryDailyPoint> = [...allDays].toSorted().map((day) => {
+    const t = telByDay.get(day);
+    const input = t?.input_tokens ?? 0;
+    const cached = t?.cached_tokens ?? 0;
+    return {
+      day,
+      turns: t?.turns ?? 0,
+      totalTokens: input + (t?.output_tokens ?? 0),
+      cachedTokens: cached,
+      cacheHitRate: input === 0 ? 0 : Math.min(1, Math.round((cached / input) * 10_000) / 10_000),
+      usdCost: roundUsd4(t?.usd_cost ?? 0),
+      cacheSavingsUsd: roundUsd4(t?.cache_savings_usd ?? 0),
+      avoidedCount: avoidedByDay.get(day) ?? 0,
+    };
+  });
+
+  let avoidedTotal = 0;
+  let avoidedMeasured = 0;
+  let avoidedEstimated = 0;
+  let avoidedUsd = 0;
+  const avoidedByKind: Array<RsiAvoidedWorkKindSummary> = [];
+  for (const row of avoidedRows) {
+    if (!VALID_AVOIDED_WORK_KINDS.has(row.kind)) continue;
+    avoidedTotal += row.count;
+    avoidedMeasured += row.measured_tokens_saved;
+    avoidedEstimated += row.estimated_tokens_saved;
+    avoidedUsd += row.estimated_usd_saved;
+    avoidedByKind.push({
+      kind: row.kind as RsiAvoidedWorkKind,
+      count: row.count,
+      measuredTokensSaved: row.measured_tokens_saved,
+      estimatedTokensSaved: row.estimated_tokens_saved,
+      estimatedUsdSaved: roundUsd4(row.estimated_usd_saved),
+    });
+  }
+  const avoidedWork: RsiAvoidedWorkSummary = {
+    totalEvents: avoidedTotal,
+    measuredTokensSaved: avoidedMeasured,
+    estimatedTokensSaved: avoidedEstimated,
+    estimatedUsdSaved: roundUsd4(avoidedUsd),
+    byKind: avoidedByKind,
+  };
+
+  const cacheHitRate =
+    totalInputTokens === 0
+      ? 0
+      : Math.min(1, Math.round((totalCachedTokens / totalInputTokens) * 10_000) / 10_000);
+
   return {
     windowHours,
     totalTurns,
     totalTokens,
-    totalUsdCost: Math.round(totalUsdCost * 10_000) / 10_000,
+    totalUsdCost: roundUsd4(totalUsdCost),
     todayTokens: dayRows[0]?.tokens ?? 0,
-    todayUsdCost: Math.round((dayRows[0]?.usd ?? 0) * 10_000) / 10_000,
+    todayUsdCost: roundUsd4(dayRows[0]?.usd ?? 0),
     avgTurnDurationMs: totalTurns === 0 ? 0 : Math.round(totalDurationMs / totalTurns),
     toolErrorRate: totalTurns === 0 ? 0 : Math.round((totalToolErrors / totalTurns) * 1000) / 1000,
     compactionCount,
@@ -1404,7 +1789,68 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
     recallStaleFiltered,
     recallDuplicatesFiltered,
     byCategory,
+    cachedTokens: totalCachedTokens,
+    cacheCreationTokens: totalCacheCreationTokens,
+    reasoningTokens: totalReasoningTokens,
+    cacheHitRate,
+    cacheSavingsUsd: roundUsd4(totalCacheSavingsUsd),
+    byTrigger,
+    byModel,
+    dailyTrend,
+    avoidedWork,
   } satisfies RsiTelemetrySummary;
+});
+
+interface RecipeSummaryRow {
+  readonly id: string;
+  readonly bot_thread_id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly status: string;
+  readonly current_version: number;
+  readonly spec_json: string;
+  readonly run_count: number;
+  readonly unchanged_count: number;
+  readonly estimated_tokens_saved: number;
+  readonly last_run_at: string | null;
+  readonly last_outcome: string | null;
+  readonly updated_at: string;
+}
+
+export const listRecipeSummaries = Effect.fn("NukoRsi.listRecipeSummaries")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  limit = 40,
+) {
+  const rows = yield* sql<RecipeSummaryRow>`
+    SELECT id, bot_thread_id, name, description, status, current_version, spec_json,
+           run_count, unchanged_count, estimated_tokens_saved, last_run_at, last_outcome, updated_at
+    FROM nuko_rsi_recipes
+    WHERE bot_thread_id = ${botThreadId}
+    ORDER BY
+      CASE status WHEN 'adopted' THEN 0 WHEN 'tested' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END,
+      updated_at DESC
+    LIMIT ${limit}
+  `;
+  return rows.map((row): RsiRecipeSummary => {
+    const parsed = parseRsiJsonObject(row.spec_json);
+    const steps = Array.isArray(parsed?.["steps"]) ? parsed["steps"].length : 0;
+    return {
+      id: row.id,
+      botThreadId: ThreadId.make(row.bot_thread_id),
+      name: row.name,
+      description: row.description,
+      status: row.status as RsiRecipeStatus,
+      version: row.current_version,
+      stepCount: steps,
+      runCount: row.run_count,
+      unchangedCount: row.unchanged_count,
+      estimatedTokensSaved: row.estimated_tokens_saved,
+      lastRunAt: row.last_run_at,
+      lastOutcome: row.last_outcome,
+      updatedAt: row.updated_at,
+    };
+  });
 });
 
 export const listKnownRsiBotIds = Effect.fn("NukoRsi.listKnownBotIds")(function* (
@@ -1422,6 +1868,10 @@ export const listKnownRsiBotIds = Effect.fn("NukoRsi.listKnownBotIds")(function*
     SELECT DISTINCT bot_thread_id FROM nuko_rsi_knowledge
     UNION
     SELECT DISTINCT bot_thread_id FROM nuko_rsi_dream_reports
+    UNION
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_avoided_work
+    UNION
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_recipes
   `;
   return rows.map((row) => ThreadId.make(row.bot_thread_id));
 });

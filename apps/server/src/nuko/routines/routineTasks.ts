@@ -44,6 +44,8 @@ import { behestAccess, findBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
+import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
+import { RsiService } from "../rsi/RsiService.ts";
 import {
   DREAM_MANAGED_HOOKS_REASON,
   DREAM_NEEDS_CLAUDE_REASON,
@@ -555,6 +557,28 @@ export const routineLaunches = Layer.effect(
         }
       }
 
+      const noteAvoidedWork = (
+        kind: "heartbeat_skip" | "voice_skip" | "dream_skip",
+        estimatedTokensSaved: number,
+        estimatedUsdSaved: number,
+        detail: string,
+      ) =>
+        Effect.serviceOption(RsiService).pipe(
+          Effect.flatMap((rsiOpt) =>
+            Option.isSome(rsiOpt)
+              ? rsiOpt.value
+                  .recordAvoidedWork({
+                    botThreadId: owner.botThreadId,
+                    kind,
+                    estimatedTokensSaved,
+                    estimatedUsdSaved,
+                    detail,
+                  })
+                  .pipe(Effect.ignore)
+              : Effect.void,
+          ),
+        );
+
       // Deterministic unchanged-snapshot gate for scheduled heartbeats: skip with zero LLM cost.
       const heartbeatPrepared =
         owner.kind === "heartbeat" && bot !== null
@@ -572,6 +596,7 @@ export const routineLaunches = Layer.effect(
             })
           : null;
       if (heartbeatPrepared !== null && "skipReason" in heartbeatPrepared) {
+        yield* noteAvoidedWork("heartbeat_skip", 18_000, 0.04, heartbeatPrepared.skipReason);
         return yield* skip(input, owner, startedAt, heartbeatPrepared.skipReason);
       }
 
@@ -601,6 +626,7 @@ export const routineLaunches = Layer.effect(
         if (fetched.ok) {
           const voiceSkip = shouldSkipVoiceCheck(fetched.replies);
           if (voiceSkip !== null) {
+            yield* noteAvoidedWork("voice_skip", 14_000, 0.03, voiceSkip);
             return yield* skip(input, owner, startedAt, voiceSkip);
           }
           preloadedVoice = {
@@ -631,6 +657,7 @@ export const routineLaunches = Layer.effect(
             )
           : null;
       if (dreamPrepared !== null && "skipReason" in dreamPrepared) {
+        yield* noteAvoidedWork("dream_skip", 35_000, 0.08, dreamPrepared.skipReason);
         return yield* skip(input, owner, startedAt, dreamPrepared.skipReason);
       }
 
@@ -662,10 +689,21 @@ export const routineLaunches = Layer.effect(
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
       });
       yield* PubSub.publish(events.changed, undefined);
+      const adaptedDreamPrepared =
+        dreamPrepared !== null && !("skipReason" in dreamPrepared)
+          ? {
+              ...dreamPrepared,
+              modelSelection: resolveAdaptiveInferencePolicy({
+                taskKind: "dream",
+                modelSelection: dreamPrepared.modelSelection,
+                consecutiveFailures: owner.consecutiveFailures,
+              }).modelSelection,
+            }
+          : null;
       return yield* routine(
         threadId,
         defaultChecklistParts,
-        dreamPrepared ??
+        adaptedDreamPrepared ??
           (heartbeatPrepared === null
             ? undefined
             : {

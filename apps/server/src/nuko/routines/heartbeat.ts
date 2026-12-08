@@ -24,6 +24,7 @@ import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts
 import type * as ProjectService from "../../project/ProjectService.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { heartbeatMaintenanceResults, type NukoMaintenanceResult } from "../maintenanceStatus.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { openPullRequests, type OpenPullRequest } from "../pullRequests/github.ts";
@@ -728,9 +729,15 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   ) {
     return { skipReason: HEARTBEAT_UNCHANGED_SKIP_REASON, snapshotHash } as const;
   }
+  const baseHeartbeatModel = yield* heartbeatModel(input.botModel, input.models);
+  const adapted = resolveAdaptiveInferencePolicy({
+    taskKind: "heartbeat",
+    modelSelection: baseHeartbeatModel,
+    priorFailure: snapshot.lastHeartbeat?.kind === "failed",
+  });
   return {
     builtIn: heartbeatRunText(snapshot),
-    modelSelection: yield* heartbeatModel(input.botModel, input.models),
+    modelSelection: adapted.modelSelection,
     snapshotHash,
   } as const;
 });

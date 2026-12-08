@@ -3,6 +3,7 @@ import {
   formatRsiDelta,
   formatRsiPercent,
   isRsiAwaitingOwnerDecision,
+  summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "@t3tools/client-runtime/nuko/rsi";
 import type {
@@ -1225,6 +1226,31 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
                 {formatUsd(snapshot.telemetry.totalUsdCost, locale)}
               </span>
             </div>
+            {(() => {
+              const eff = summarizeRsiEfficiency(snapshot);
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2 tabular-nums">
+                    <span className="text-muted-foreground">
+                      <T>Cache hit & saved</T>
+                    </span>
+                    <span className="font-medium text-success-foreground">
+                      {formatRsiPercent(eff.cacheHitRate)} ·{" "}
+                      {formatUsd(eff.cacheSavingsUsd, locale)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 tabular-nums">
+                    <span className="text-muted-foreground">
+                      <T>Avoided work</T>
+                    </span>
+                    <span className="font-medium text-foreground">
+                      {formatCount(eff.avoidedWorkCount, locale)} ·{" "}
+                      {formatTokens(eff.measuredTokensSaved + eff.estimatedTokensSaved, locale)}
+                    </span>
+                  </div>
+                </>
+              );
+            })()}
             <div className="grid grid-cols-3 divide-x divide-border/40 border-t border-border/40 pt-1.5 text-center tabular-nums">
               <span className="flex flex-col px-1">
                 <span className="font-semibold text-success-foreground">
@@ -1271,6 +1297,7 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
         snapshot={snapshot}
         actions={actions}
         permissions={permissions}
+        environmentId={props.threadRef.environmentId}
       />
     </>
   );

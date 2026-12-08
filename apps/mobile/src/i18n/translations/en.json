@@ -14926,7 +14926,24 @@
   "f4085ec13713a9f1": "Another Bot",
   "3906ecdcac665576": "Another thread",
   "e6e80a244b9aea2f": "Close chat",
-  "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " and ", { "i": 2, "v": "v" }],
+  "3988c2324d77aa09": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "df347c3a2ef37a38": "Bot-to-Bot channel",
-  "90fe14ad4256de77": ["Open ", { "i": 1, "v": "v" }]
+  "90fe14ad4256de77": [
+    "Open ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5edb904dcafe0b5b": ["Cache ", ["hit"], " (", ["saved"], " discount) · ", ["avoided"], " avoided"]
 }

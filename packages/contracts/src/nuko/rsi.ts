@@ -95,6 +95,43 @@ export const RsiTelemetryCategory = Schema.Literals([
 ]);
 export type RsiTelemetryCategory = typeof RsiTelemetryCategory.Type;
 
+export const RsiTelemetryTriggerKind = Schema.Literals([
+  "user",
+  "wake",
+  "heartbeat",
+  "routine",
+  "dream",
+  "compaction",
+  "worker",
+  "rsi_experiment",
+  "rsi_verifier",
+  "other",
+]);
+export type RsiTelemetryTriggerKind = typeof RsiTelemetryTriggerKind.Type;
+
+export const RsiAvoidedWorkKind = Schema.Literals([
+  "heartbeat_skip",
+  "voice_skip",
+  "dream_skip",
+  "wake_coalesced",
+  "wake_superseded",
+  "routine_dedup",
+  "recall_dedup",
+  "skills_note_dedup",
+  "graphiti_dedup",
+  "recipe_unchanged",
+]);
+export type RsiAvoidedWorkKind = typeof RsiAvoidedWorkKind.Type;
+
+export const RsiRecipeStatus = Schema.Literals([
+  "draft",
+  "tested",
+  "adopted",
+  "rolled_back",
+  "invalidated",
+]);
+export type RsiRecipeStatus = typeof RsiRecipeStatus.Type;
+
 export const RsiMetricBag = Schema.Record(Schema.String, Schema.Number);
 export type RsiMetricBag = typeof RsiMetricBag.Type;
 
@@ -354,6 +391,76 @@ export const RsiTelemetryCategorySummary = Schema.Struct({
 });
 export type RsiTelemetryCategorySummary = typeof RsiTelemetryCategorySummary.Type;
 
+export const RsiTelemetryTriggerSummary = Schema.Struct({
+  triggerKind: RsiTelemetryTriggerKind,
+  turns: Schema.Int,
+  inputTokens: Schema.Int,
+  outputTokens: Schema.Int,
+  cachedTokens: Schema.Int,
+  cacheCreationTokens: Schema.Int,
+  usdCost: Schema.Number,
+  cacheSavingsUsd: Schema.Number,
+});
+export type RsiTelemetryTriggerSummary = typeof RsiTelemetryTriggerSummary.Type;
+
+export const RsiTelemetryModelSummary = Schema.Struct({
+  model: ShortText,
+  turns: Schema.Int,
+  inputTokens: Schema.Int,
+  outputTokens: Schema.Int,
+  cachedTokens: Schema.Int,
+  usdCost: Schema.Number,
+  cacheSavingsUsd: Schema.Number,
+});
+export type RsiTelemetryModelSummary = typeof RsiTelemetryModelSummary.Type;
+
+export const RsiTelemetryDailyPoint = Schema.Struct({
+  day: ShortText,
+  turns: Schema.Int,
+  totalTokens: Schema.Int,
+  cachedTokens: Schema.Int,
+  cacheHitRate: Schema.Number,
+  usdCost: Schema.Number,
+  cacheSavingsUsd: Schema.Number,
+  avoidedCount: Schema.Int,
+});
+export type RsiTelemetryDailyPoint = typeof RsiTelemetryDailyPoint.Type;
+
+export const RsiAvoidedWorkKindSummary = Schema.Struct({
+  kind: RsiAvoidedWorkKind,
+  count: Schema.Int,
+  measuredTokensSaved: Schema.Int,
+  estimatedTokensSaved: Schema.Int,
+  estimatedUsdSaved: Schema.Number,
+});
+export type RsiAvoidedWorkKindSummary = typeof RsiAvoidedWorkKindSummary.Type;
+
+export const RsiAvoidedWorkSummary = Schema.Struct({
+  totalEvents: Schema.Int,
+  measuredTokensSaved: Schema.Int,
+  estimatedTokensSaved: Schema.Int,
+  estimatedUsdSaved: Schema.Number,
+  byKind: Schema.Array(RsiAvoidedWorkKindSummary),
+});
+export type RsiAvoidedWorkSummary = typeof RsiAvoidedWorkSummary.Type;
+
+export const RsiRecipeSummary = Schema.Struct({
+  id: RsiId,
+  botThreadId: ThreadId,
+  name: ShortText,
+  description: MediumText,
+  status: RsiRecipeStatus,
+  version: Schema.Int,
+  stepCount: Schema.Int,
+  runCount: Schema.Int,
+  unchangedCount: Schema.Int,
+  estimatedTokensSaved: Schema.Int,
+  lastRunAt: Schema.NullOr(IsoDateTime),
+  lastOutcome: Schema.NullOr(ShortText),
+  updatedAt: IsoDateTime,
+});
+export type RsiRecipeSummary = typeof RsiRecipeSummary.Type;
+
 export const RsiTelemetrySummary = Schema.Struct({
   windowHours: Schema.Int,
   totalTurns: Schema.Int,
@@ -370,6 +477,15 @@ export const RsiTelemetrySummary = Schema.Struct({
   recallStaleFiltered: Schema.Int,
   recallDuplicatesFiltered: Schema.Int,
   byCategory: Schema.Array(RsiTelemetryCategorySummary),
+  cachedTokens: Schema.optional(Schema.Int),
+  cacheCreationTokens: Schema.optional(Schema.Int),
+  reasoningTokens: Schema.optional(Schema.Int),
+  cacheHitRate: Schema.optional(Schema.Number),
+  cacheSavingsUsd: Schema.optional(Schema.Number),
+  byTrigger: Schema.optional(Schema.Array(RsiTelemetryTriggerSummary)),
+  byModel: Schema.optional(Schema.Array(RsiTelemetryModelSummary)),
+  dailyTrend: Schema.optional(Schema.Array(RsiTelemetryDailyPoint)),
+  avoidedWork: Schema.optional(RsiAvoidedWorkSummary),
 });
 export type RsiTelemetrySummary = typeof RsiTelemetrySummary.Type;
 
@@ -400,6 +516,7 @@ export const RsiBotSnapshot = Schema.Struct({
   hillClimb: Schema.Array(RsiHillClimbPoint),
   knowledge: Schema.Array(RsiKnowledgeEntry),
   dreamReports: Schema.Array(RsiDreamReport),
+  recipes: Schema.optional(Schema.Array(RsiRecipeSummary)),
 });
 export type RsiBotSnapshot = typeof RsiBotSnapshot.Type;
 
@@ -415,6 +532,10 @@ export const RsiFleetBotSummary = Schema.Struct({
   todayTokens: Schema.Int,
   todayUsdCost: Schema.Number,
   autonomousEnabled: Schema.Boolean,
+  cacheHitRate: Schema.optional(Schema.Number),
+  cacheSavingsUsd: Schema.optional(Schema.Number),
+  avoidedWorkCount: Schema.optional(Schema.Int),
+  activeRecipesCount: Schema.optional(Schema.Int),
 });
 export type RsiFleetBotSummary = typeof RsiFleetBotSummary.Type;
 

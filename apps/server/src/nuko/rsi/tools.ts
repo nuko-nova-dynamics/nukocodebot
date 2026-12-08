@@ -1,4 +1,5 @@
 import {
+  NukoRsiError,
   OrchestratorMcpFailure,
   ProjectId,
   RsiDomain,
@@ -15,12 +16,15 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
 
 import * as BotService from "../../bots/BotService.ts";
+import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoBotFileRead } from "../fileRead/tool.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import { nukoGuardDreamSharedWrite } from "../memory/dream.ts";
 import { tokenizeForMatching } from "./knowledge.ts";
+import type { RecipeStepExecutor, RecipeStepSpec } from "./recipes.ts";
 import * as RsiService from "./RsiService.ts";
 import { encodeRsiJson, parseRsiJsonObject } from "./store.ts";
 
@@ -737,5 +741,317 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
   }
 });
 
+const RecipeParameters = Schema.Struct({
+  action: Schema.Literals([
+    "list",
+    "propose",
+    "test",
+    "adopt",
+    "run",
+    "batch",
+    "rollback",
+    "invalidate",
+  ]),
+  recipeId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(96))),
+  name: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  description: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1_000))),
+  specJson: Schema.optional(Schema.String.check(Schema.isMaxLength(12_000))),
+  targetVersion: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  forceFullOutput: Schema.optional(Schema.Boolean),
+  reason: Schema.optional(Schema.String.check(Schema.isMaxLength(320))),
+  limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 40 }))),
+});
+
+export const NukoBotRecipe = Tool.make("t3_bot_recipe", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    BotService.BotService,
+  ],
+  description:
+    "Manage and run versioned deterministic read+project+diff recipes (or run up to 8 authorized read steps in one batch call). Actions: list, propose (draft/version specJson with steps of kind bot_memory_read|knowledge_search|file_read|project_snapshot), test (dry-run), adopt, run (returns unchanged:true or only changed steps), batch, rollback, invalidate.",
+  parameters: RecipeParameters,
+  success: Schema.Struct({
+    ok: Schema.Boolean,
+    summary: Schema.String,
+    dataJson: Schema.String,
+  }),
+})
+  .annotate(Tool.Title, "Manage deterministic bot recipes")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+const makeAuthorizedRecipeExecutor = (input: {
+  readonly callerId: ThreadId;
+  readonly allowedProjectIds: ReadonlyArray<ProjectId>;
+  readonly rsi: RsiService.RsiService["Service"];
+  readonly botService: BotService.BotService["Service"];
+  readonly runFileRead: (
+    params: Readonly<Record<string, unknown>>,
+  ) => Effect.Effect<unknown, NukoRsiError>;
+}): RecipeStepExecutor => ({
+  executeStep: Effect.fn("NukoRsi.executeRecipeStep")(function* (
+    botThreadId: ThreadId,
+    step: RecipeStepSpec,
+  ) {
+    const params = step.params ?? {};
+    switch (step.kind) {
+      case "bot_memory_read": {
+        const files = yield* input.botService
+          .readFiles({ threadId: botThreadId })
+          .pipe(Effect.mapError((err) => new NukoRsiError({ message: err.message })));
+        const rawSections = Array.isArray(params["sections"])
+          ? params["sections"].filter((s): s is string => typeof s === "string")
+          : ["instructions", "noteSlugs"];
+        const sectionSet = new Set(rawSections);
+        const out: Record<string, unknown> = {};
+        if (sectionSet.has("instructions")) out["instructions"] = files.preferences;
+        if (sectionSet.has("noteSlugs")) out["noteSlugs"] = files.notes.map((n) => n.slug);
+        if (sectionSet.has("notes")) out["notes"] = files.notes;
+        return out;
+      }
+      case "knowledge_search": {
+        const query =
+          typeof params["query"] === "string" && params["query"].trim().length > 0
+            ? params["query"].trim().slice(0, 320)
+            : "";
+        if (query === "") {
+          return yield* new NukoRsiError({
+            message: `Step "${step.id}" (knowledge_search) requires a non-empty params.query.`,
+          });
+        }
+        const limit =
+          typeof params["limit"] === "number" && Number.isFinite(params["limit"])
+            ? Math.min(20, Math.max(1, Math.round(params["limit"])))
+            : 8;
+        const entries = yield* input.rsi.knowledge.search({
+          botThreadId: input.callerId,
+          allowedProjectIds: input.allowedProjectIds,
+          query,
+          includeStale: params["includeStale"] === true,
+          limit,
+        });
+        return entries.map((e) => ({
+          id: e.id,
+          topic: e.topic,
+          claim: e.claim,
+          scope: e.scope,
+          effectiveConfidence: e.effectiveConfidence,
+          status: e.status,
+        }));
+      }
+      case "file_read": {
+        return yield* input.runFileRead(params);
+      }
+      case "project_snapshot": {
+        const snap = yield* input.rsi.getBotSnapshot(input.callerId);
+        return {
+          openWeaknesses: snap.weaknesses
+            .filter((w) => w.status === "open")
+            .slice(0, 8)
+            .map((w) => ({ id: w.id, title: w.title, priorityScore: w.priorityScore })),
+          activeExperiments: snap.improvements
+            .filter((i) => i.stage === "experimenting" || i.stage === "verified")
+            .slice(0, 8)
+            .map((i) => ({ id: i.id, title: i.title, stage: i.stage })),
+          todayUsdCost: snap.telemetry.todayUsdCost,
+          cacheHitRate: snap.telemetry.cacheHitRate ?? 0,
+        };
+      }
+    }
+  }),
+});
+
+const nukoBotRecipeAction = Effect.fn("NukoRsi.botRecipeTool")(function* (
+  input: typeof RecipeParameters.Type,
+) {
+  const {
+    callerId,
+    bots: botService,
+    scope,
+  } = yield* requireBotCaller("Only a Bot can use t3_bot_recipe.");
+  const rsiOpt = yield* Effect.serviceOption(RsiService.RsiService);
+  if (Option.isNone(rsiOpt)) {
+    return yield* mcpFailure("RSI service is not available on this server.");
+  }
+  const rsi = rsiOpt.value;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const caller = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const allowedProjectIds: ReadonlyArray<ProjectId> = [
+    ...(caller?.projectId != null ? [caller.projectId] : []),
+    ...(caller?.botConfig?.projects ?? []).map(
+      (project: { readonly projectId: ProjectId }) => project.projectId,
+    ),
+  ];
+
+  const executor = makeAuthorizedRecipeExecutor({
+    callerId,
+    allowedProjectIds,
+    rsi,
+    botService,
+    runFileRead: (params) => {
+      if (Option.isNone(serverConfigOpt)) {
+        return Effect.fail(
+          new NukoRsiError({
+            message: "file_read recipe step is unavailable in this environment.",
+          }),
+        );
+      }
+      const path = typeof params["path"] === "string" ? params["path"].trim() : "";
+      if (path === "") {
+        return Effect.fail(
+          new NukoRsiError({ message: "file_read recipe step requires params.path." }),
+        );
+      }
+      return nukoBotFileRead({
+        path,
+        ...(typeof params["tailBytes"] === "number" ? { tailBytes: params["tailBytes"] } : {}),
+        ...(typeof params["startLine"] === "number" ? { startLine: params["startLine"] } : {}),
+        ...(typeof params["endLine"] === "number" ? { endLine: params["endLine"] } : {}),
+        ...(typeof params["pattern"] === "string" ? { pattern: params["pattern"] } : {}),
+        ...(typeof params["maxMatches"] === "number" ? { maxMatches: params["maxMatches"] } : {}),
+        ...(typeof params["offset"] === "number" ? { offset: params["offset"] } : {}),
+        ...(typeof params["limit"] === "number" ? { limit: params["limit"] } : {}),
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(BotService.BotService, botService),
+        Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
+        Effect.mapError((err) => new NukoRsiError({ message: err.message })),
+      );
+    },
+  });
+
+  switch (input.action) {
+    case "list": {
+      const recipes = yield* rsi.recipes
+        .list(callerId, input.limit ?? 20)
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: true,
+        summary: `Found ${recipes.length} deterministic recipe(s).`,
+        dataJson: encodeRsiJson(recipes),
+      };
+    }
+    case "propose": {
+      if (
+        input.name === undefined ||
+        input.description === undefined ||
+        input.specJson === undefined
+      ) {
+        return yield* mcpFailure("propose requires name, description, and specJson.");
+      }
+      const parsed = parseRsiJsonObject(input.specJson);
+      if (parsed === null) {
+        return yield* mcpFailure("specJson must be a valid JSON object.");
+      }
+      const recipe = yield* rsi.recipes
+        .propose({
+          botThreadId: callerId,
+          recipeId: input.recipeId,
+          name: input.name,
+          description: input.description,
+          spec: parsed,
+          reason: input.reason,
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: true,
+        summary: `Saved recipe ${recipe.id} v${recipe.version} (${recipe.status}) with ${recipe.stepCount} step(s).`,
+        dataJson: encodeRsiJson(recipe),
+      };
+    }
+    case "test": {
+      if (input.recipeId === undefined) return yield* mcpFailure("test requires recipeId.");
+      const result = yield* rsi.recipes
+        .test({ botThreadId: callerId, recipeId: input.recipeId, executor })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: result.passed,
+        summary: result.passed
+          ? `Recipe ${result.recipeId} v${result.version} dry-run passed (${result.outputChars} chars, ${result.durationMs}ms).`
+          : `Recipe ${result.recipeId} v${result.version} dry-run failed: missing ${result.missingExpected.join(", ")}.`,
+        dataJson: encodeRsiJson(result),
+      };
+    }
+    case "adopt": {
+      if (input.recipeId === undefined) return yield* mcpFailure("adopt requires recipeId.");
+      const recipe = yield* rsi.recipes
+        .adopt({ botThreadId: callerId, recipeId: input.recipeId })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: true,
+        summary: `Adopted recipe ${recipe.id} v${recipe.version}.`,
+        dataJson: encodeRsiJson(recipe),
+      };
+    }
+    case "run": {
+      if (input.recipeId === undefined) return yield* mcpFailure("run requires recipeId.");
+      const result = yield* rsi.recipes
+        .run({
+          botThreadId: callerId,
+          recipeId: input.recipeId,
+          executor,
+          forceFullOutput: input.forceFullOutput,
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: true,
+        summary: result.summary,
+        dataJson: encodeRsiJson(result),
+      };
+    }
+    case "batch": {
+      if (input.specJson === undefined) {
+        return yield* mcpFailure('batch requires specJson (e.g. {"steps":[...]}).');
+      }
+      const parsed = parseRsiJsonObject(input.specJson);
+      if (parsed === null || !Array.isArray(parsed["steps"])) {
+        return yield* mcpFailure('batch specJson must be a JSON object with a "steps" array.');
+      }
+      const result = yield* rsi.recipes
+        .batch({ botThreadId: callerId, steps: parsed["steps"], executor })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: true,
+        summary: `Executed ${result.stepCount} authorized read step(s) in 1 round trip (${result.outputChars} chars, ${result.durationMs}ms).`,
+        dataJson: encodeRsiJson(result),
+      };
+    }
+    case "rollback": {
+      if (input.recipeId === undefined) return yield* mcpFailure("rollback requires recipeId.");
+      const recipe = yield* rsi.recipes
+        .rollback({
+          botThreadId: callerId,
+          recipeId: input.recipeId,
+          targetVersion: input.targetVersion,
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: true,
+        summary: `Rolled back recipe ${recipe.id} to v${recipe.version}.`,
+        dataJson: encodeRsiJson(recipe),
+      };
+    }
+    case "invalidate": {
+      if (input.recipeId === undefined) return yield* mcpFailure("invalidate requires recipeId.");
+      const recipe = yield* rsi.recipes
+        .invalidate({ botThreadId: callerId, recipeId: input.recipeId, reason: input.reason })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        ok: true,
+        summary: `Invalidated recipe ${recipe.id}.`,
+        dataJson: encodeRsiJson(recipe),
+      };
+    }
+  }
+});
+
 export const nukoBotRsiHandler = McpToolAccess.actsAsCaller(nukoBotRsiAction);
 export const nukoBotKnowledgeHandler = McpToolAccess.actsAsCaller(nukoBotKnowledgeAction);
+export const nukoBotRecipeHandler = McpToolAccess.actsAsCaller(nukoBotRecipeAction);

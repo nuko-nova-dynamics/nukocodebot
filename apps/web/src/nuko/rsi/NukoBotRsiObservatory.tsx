@@ -2,10 +2,13 @@ import {
   formatRsiDelta,
   formatRsiPercent,
   isRsiAwaitingOwnerDecision,
+  summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "@t3tools/client-runtime/nuko/rsi";
 import type {
+  EnvironmentId,
   NukoRsiUpdateBudgetInput,
+  RsiAvoidedWorkKind,
   RsiBotSnapshot,
   RsiBudgetConfig,
   RsiDomain,
@@ -19,10 +22,13 @@ import type {
   RsiKnowledgeStatus,
   RsiPolicyCheckpoint,
   RsiPolicyKind,
+  RsiRecipeStatus,
   RsiRiskTier,
   RsiStage,
   RsiTelemetryCategory,
   RsiTelemetryCategorySummary,
+  RsiTelemetryDailyPoint,
+  RsiTelemetryTriggerKind,
   RsiVerifierVerdict,
   RsiWeakness,
   RsiWeaknessSource,
@@ -36,7 +42,7 @@ import {
   formatUsd,
 } from "@t3tools/shared/usageFormat";
 import { Tabs } from "@base-ui/react/tabs";
-import { T, useGT, useLocale, Var } from "gt-react";
+import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
   BookOpenIcon,
@@ -75,7 +81,9 @@ import {
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
 import { cn } from "~/lib/utils";
+import { useEnvironmentQuery } from "~/state/query";
 import { RsiHillClimbChart } from "./RsiHillClimbChart";
+import { rsiEnvironment } from "./state";
 
 export type RsiObservatoryTab = "overview" | "dreaming" | "knowledge" | "improvements" | "costs";
 export type RsiKnowledgeFilter = "all" | RsiKnowledgeScope;
@@ -750,7 +758,12 @@ const TELEMETRY_CATEGORY_BAR_CLASS: Record<RsiTelemetryCategory, string> = {
   worker: "bg-destructive/75",
 };
 
-function KpiCard(props: { label: string; value: string; detail: string; valueToneClass?: string }) {
+function KpiCard(props: {
+  label: string;
+  value: string;
+  detail: string;
+  valueToneClass?: string | undefined;
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border border-border/55 bg-foreground/[0.02] px-3 py-2.5 dark:bg-white/[0.025]">
       <span className="truncate text-2xs text-muted-foreground">{props.label}</span>
@@ -2067,16 +2080,224 @@ function RsiBudgetEditorForm(props: {
   );
 }
 
+function triggerKindLabel(kind: RsiTelemetryTriggerKind, gt: GT): string {
+  switch (kind) {
+    case "user":
+      return gt`Interactive user`;
+    case "wake":
+      return gt`Wake notification`;
+    case "heartbeat":
+      return gt`Heartbeat`;
+    case "routine":
+      return gt`Routine`;
+    case "dream":
+      return gt`Dream`;
+    case "compaction":
+      return gt`Compaction flush`;
+    case "worker":
+      return gt`Worker`;
+    case "rsi_experiment":
+      return gt`RSI experiment`;
+    case "rsi_verifier":
+      return gt`RSI verifier`;
+    case "other":
+      return gt`Other`;
+  }
+}
+
+function avoidedWorkKindLabel(kind: RsiAvoidedWorkKind, gt: GT): string {
+  switch (kind) {
+    case "heartbeat_skip":
+      return gt`Heartbeat skipped`;
+    case "voice_skip":
+      return gt`Voice check skipped`;
+    case "dream_skip":
+      return gt`Dream skipped`;
+    case "wake_coalesced":
+      return gt`Wake coalesced`;
+    case "wake_superseded":
+      return gt`Wake superseded`;
+    case "routine_dedup":
+      return gt`Routine wake deduped`;
+    case "recall_dedup":
+      return gt`Recall lines deduped`;
+    case "skills_note_dedup":
+      return gt`Skills note deduped`;
+    case "graphiti_dedup":
+      return gt`Graphiti save deduped`;
+    case "recipe_unchanged":
+      return gt`Recipe unchanged`;
+  }
+}
+
+function recipeStatusVariant(
+  status: RsiRecipeStatus,
+): "success" | "info" | "warning" | "error" | "secondary" {
+  switch (status) {
+    case "adopted":
+      return "success";
+    case "tested":
+      return "info";
+    case "draft":
+      return "secondary";
+    case "rolled_back":
+      return "warning";
+    case "invalidated":
+      return "error";
+  }
+}
+
+function DailyEfficiencyChart(props: {
+  readonly points: ReadonlyArray<RsiTelemetryDailyPoint>;
+  readonly locale: string;
+}) {
+  const gt = useGT();
+  const { points, locale } = props;
+  if (points.length === 0) return null;
+  const maxUsd = Math.max(0.01, ...points.map((p) => p.usdCost + p.cacheSavingsUsd));
+  const width = 520;
+  const height = 112;
+  const padX = 24;
+  const padY = 14;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+  const slotW = innerW / Math.max(1, points.length);
+  const barW = Math.min(28, Math.max(8, slotW * 0.45));
+  const cacheLinePoints = points
+    .map((p, idx) => {
+      const cx = padX + idx * slotW + slotW / 2;
+      const cy = padY + innerH * (1 - Math.min(1, Math.max(0, p.cacheHitRate)));
+      return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+    })
+    .join(" ");
+
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-xs font-semibold text-foreground">
+          <T>Daily spend vs cache hit rate</T>
+        </h4>
+        <div className="flex items-center gap-3 text-2xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1">
+            <span aria-hidden className="size-2 rounded-xs bg-info" />
+            <T>Spend (USD)</T>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span aria-hidden className="size-2 rounded-xs bg-success/75" />
+            <T>Cache discount</T>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span aria-hidden className="h-0.5 w-3 bg-warning" />
+            <T>Cache hit %</T>
+          </span>
+        </div>
+      </div>
+      <svg
+        role="img"
+        aria-label={gt`Daily spend and prompt cache hit trend`}
+        viewBox={`0 0 ${width} ${height + 18}`}
+        className="h-32 w-full overflow-visible"
+      >
+        <line
+          x1={padX}
+          y1={padY + innerH}
+          x2={width - padX}
+          y2={padY + innerH}
+          className="stroke-border"
+          strokeWidth="1"
+        />
+        {points.map((point, idx) => {
+          const cx = padX + idx * slotW + slotW / 2;
+          const spendH = (point.usdCost / maxUsd) * innerH;
+          const saveH = (point.cacheSavingsUsd / maxUsd) * innerH;
+          return (
+            <g key={point.day}>
+              <rect
+                x={cx - barW / 2}
+                y={padY + innerH - spendH}
+                width={barW}
+                height={Math.max(1, spendH)}
+                rx="2"
+                className="fill-info/85"
+              >
+                <title>
+                  {gt`${{ day: point.day }}: ${{ spend: formatUsd(point.usdCost, locale) }} spend, ${{ saved: formatUsd(point.cacheSavingsUsd, locale) }} cache discount, ${{ hit: formatRsiPercent(point.cacheHitRate) }} cache hit, ${{ avoided: point.avoidedCount }} avoided`}
+                </title>
+              </rect>
+              {saveH > 0.5 ? (
+                <rect
+                  x={cx - barW / 2}
+                  y={padY + innerH - spendH - saveH}
+                  width={barW}
+                  height={saveH}
+                  rx="2"
+                  className="fill-success/55"
+                />
+              ) : null}
+              <text
+                x={cx}
+                y={height + 12}
+                textAnchor="middle"
+                className="fill-muted-foreground text-3xs tabular-nums"
+              >
+                {point.day.slice(5)}
+              </text>
+            </g>
+          );
+        })}
+        {points.length > 1 ? (
+          <polyline
+            fill="none"
+            points={cacheLinePoints}
+            className="stroke-warning"
+            strokeWidth="2"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        ) : null}
+        {points.map((point, idx) => {
+          const cx = padX + idx * slotW + slotW / 2;
+          const cy = padY + innerH * (1 - Math.min(1, Math.max(0, point.cacheHitRate)));
+          return (
+            <circle
+              key={`${point.day}-dot`}
+              cx={cx}
+              cy={cy}
+              r="3"
+              className="fill-warning stroke-background"
+              strokeWidth="1"
+            />
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 function CostsPanel(props: {
   snapshot: RsiBotSnapshot;
   actions: RsiActions;
   permissions: RsiPermissions;
+  environmentId?: EnvironmentId | undefined;
 }) {
   const gt = useGT();
   const locale = useLocale();
-  const { snapshot, actions, permissions } = props;
+  const m = useMessages();
+  const { snapshot, actions, permissions, environmentId } = props;
   const { telemetry } = snapshot;
   const shares = buildRsiTelemetryShares(telemetry.byCategory);
+  const efficiency = summarizeRsiEfficiency(snapshot);
+  const byTrigger = telemetry.byTrigger ?? [];
+  const byModel = telemetry.byModel ?? [];
+  const dailyTrend = telemetry.dailyTrend ?? [];
+  const avoidedWork = telemetry.avoidedWork;
+  const recipes = snapshot.recipes ?? [];
+
+  const fleetQuery = useEnvironmentQuery(
+    environmentId === undefined ? null : rsiEnvironment.fleetOverview({ environmentId, input: {} }),
+    m,
+  );
+  const fleetBots = fleetQuery.data?.bots ?? [];
 
   return (
     <div className="flex flex-col gap-5">
@@ -2092,16 +2313,88 @@ function CostsPanel(props: {
           detail={gt`${{ tokens: formatTokens(telemetry.totalTokens, locale) }} tokens`}
         />
         <KpiCard
-          label={gt`Tool error rate`}
-          value={formatRsiPercent(telemetry.toolErrorRate)}
-          detail={gt`${{ turns: formatCount(telemetry.totalTurns, locale) }} turns · ${{ stalls: telemetry.stallCount }} stalls`}
+          label={gt`Cache hit rate`}
+          value={formatRsiPercent(efficiency.cacheHitRate)}
+          detail={gt`${{ cached: formatTokens(efficiency.cachedTokens, locale) }} cached · ${{ created: formatTokens(efficiency.cacheCreationTokens, locale) }} write`}
+          valueToneClass={
+            efficiency.cacheHitRate !== null && efficiency.cacheHitRate >= 0.75
+              ? "text-success-foreground"
+              : efficiency.cacheHitRate !== null && efficiency.cacheHitRate < 0.55
+                ? "text-warning-foreground"
+                : undefined
+          }
         />
         <KpiCard
-          label={gt`Memory recalls`}
-          value={formatCount(telemetry.recallCount, locale)}
-          detail={gt`${{ stale: telemetry.recallStaleFiltered }} stale · ${{ dupes: telemetry.recallDuplicatesFiltered }} dup filtered`}
+          label={gt`Cache billing savings`}
+          value={formatUsd(efficiency.cacheSavingsUsd, locale)}
+          detail={gt`Provider prompt-cache discount`}
+          valueToneClass={efficiency.cacheSavingsUsd > 0 ? "text-success-foreground" : undefined}
         />
       </div>
+
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <KpiCard
+          label={gt`Avoided work`}
+          value={formatCount(efficiency.avoidedWorkCount, locale)}
+          detail={gt`${{ measured: formatTokens(efficiency.measuredTokensSaved, locale) }} measured · ${{ est: formatTokens(efficiency.estimatedTokensSaved, locale) }} est.`}
+          valueToneClass={efficiency.avoidedWorkCount > 0 ? "text-success-foreground" : undefined}
+        />
+        <KpiCard
+          label={gt`Est. avoided spend`}
+          value={formatUsd(efficiency.estimatedUsdSaved, locale)}
+          detail={gt`Skipped runs & deduped wakes`}
+        />
+        <KpiCard
+          label={gt`Tool error rate`}
+          value={formatRsiPercent(telemetry.toolErrorRate)}
+          detail={gt`${{ turns: formatCount(telemetry.totalTurns, locale) }} turns · ${{ stalls: telemetry.stallCount }} stalls · ${{ compactions: telemetry.compactionCount }} compact`}
+        />
+        <KpiCard
+          label={gt`Active recipes`}
+          value={formatCount(efficiency.activeRecipesCount, locale)}
+          detail={gt`${{ unchanged: formatCount(efficiency.recipeUnchangedCount, locale) }} unchanged skips · ${{ total: recipes.length }} total`}
+        />
+      </div>
+
+      <DailyEfficiencyChart points={dailyTrend} locale={locale} />
+
+      {avoidedWork !== undefined && avoidedWork.byKind.length > 0 ? (
+        <div className="flex flex-col gap-2.5 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold text-foreground">
+              <T>Avoided work breakdown</T>
+            </h4>
+            <span className="text-2xs text-muted-foreground">
+              <T>Measured token cuts separated from estimated skipped-turn savings</T>
+            </span>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {avoidedWork.byKind.map((entry) => {
+              const isMeasured = entry.measuredTokensSaved > 0;
+              return (
+                <div
+                  key={entry.kind}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border/45 bg-background/50 px-2.5 py-2 text-2xs"
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="truncate font-medium text-foreground">
+                      {avoidedWorkKindLabel(entry.kind, gt)}
+                    </span>
+                    <span className="text-3xs text-muted-foreground tabular-nums">
+                      {isMeasured
+                        ? gt`${{ tokens: formatTokens(entry.measuredTokensSaved, locale) }} measured tokens`
+                        : gt`~${{ tokens: formatTokens(entry.estimatedTokensSaved, locale) }} est. · ${{ usd: formatUsd(entry.estimatedUsdSaved, locale) }}`}
+                    </span>
+                  </div>
+                  <Badge size="sm" variant={isMeasured ? "success" : "info"}>
+                    {`${formatCount(entry.count, locale)}×`}
+                  </Badge>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       <div className="flex flex-col gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2194,6 +2487,252 @@ function CostsPanel(props: {
         </div>
       </div>
 
+      {byTrigger.length > 0 || byModel.length > 0 ? (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {byTrigger.length > 0 ? (
+            <div className="flex flex-col gap-2 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
+              <h4 className="text-xs font-semibold text-foreground">
+                <T>Trigger attribution</T>
+              </h4>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-2xs">
+                  <thead className="border-b border-border/45 text-muted-foreground">
+                    <tr>
+                      <th className="py-1 pr-2 font-medium">
+                        <T>Trigger</T>
+                      </th>
+                      <th className="px-1.5 py-1 text-right font-medium">
+                        <T>Turns</T>
+                      </th>
+                      <th className="px-1.5 py-1 text-right font-medium">
+                        <T>Cache %</T>
+                      </th>
+                      <th className="py-1 pl-1.5 text-right font-medium">
+                        <T>USD</T>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/35 tabular-nums">
+                    {byTrigger.map((row) => {
+                      const hit =
+                        row.inputTokens === 0
+                          ? null
+                          : Math.min(1, row.cachedTokens / row.inputTokens);
+                      return (
+                        <tr key={row.triggerKind}>
+                          <td className="py-1.5 pr-2 font-medium text-foreground">
+                            {triggerKindLabel(row.triggerKind, gt)}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-right text-muted-foreground">
+                            {formatCount(row.turns, locale)}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-right text-muted-foreground">
+                            {formatRsiPercent(hit)}
+                          </td>
+                          <td className="py-1.5 pl-1.5 text-right font-medium text-foreground">
+                            {formatUsd(row.usdCost, locale)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          {byModel.length > 0 ? (
+            <div className="flex flex-col gap-2 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
+              <h4 className="text-xs font-semibold text-foreground">
+                <T>Spend by model</T>
+              </h4>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-2xs">
+                  <thead className="border-b border-border/45 text-muted-foreground">
+                    <tr>
+                      <th className="py-1 pr-2 font-medium">
+                        <T>Model</T>
+                      </th>
+                      <th className="px-1.5 py-1 text-right font-medium">
+                        <T>Turns</T>
+                      </th>
+                      <th className="px-1.5 py-1 text-right font-medium">
+                        <T>Cache %</T>
+                      </th>
+                      <th className="py-1 pl-1.5 text-right font-medium">
+                        <T>USD</T>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/35 tabular-nums">
+                    {byModel.map((row) => {
+                      const hit =
+                        row.inputTokens === 0
+                          ? null
+                          : Math.min(1, row.cachedTokens / row.inputTokens);
+                      return (
+                        <tr key={row.model}>
+                          <td className="max-w-[11rem] truncate py-1.5 pr-2 font-mono text-foreground">
+                            {row.model}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-right text-muted-foreground">
+                            {formatCount(row.turns, locale)}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-right text-muted-foreground">
+                            {formatRsiPercent(hit)}
+                          </td>
+                          <td className="py-1.5 pl-1.5 text-right font-medium text-foreground">
+                            {formatUsd(row.usdCost, locale)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {recipes.length > 0 ? (
+        <div className="flex flex-col gap-2 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold text-foreground">
+              <T>Deterministic recipes</T>
+            </h4>
+            <span className="text-2xs text-muted-foreground tabular-nums">
+              {gt`${{ count: efficiency.activeRecipesCount }} adopted · ${{ total: recipes.length }} total`}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-2xs">
+              <thead className="border-b border-border/45 text-muted-foreground">
+                <tr>
+                  <th className="py-1 pr-2 font-medium">
+                    <T>Recipe</T>
+                  </th>
+                  <th className="px-1.5 py-1 font-medium">
+                    <T>Status</T>
+                  </th>
+                  <th className="px-1.5 py-1 text-right font-medium">
+                    <T>Ver.</T>
+                  </th>
+                  <th className="px-1.5 py-1 text-right font-medium">
+                    <T>Runs</T>
+                  </th>
+                  <th className="px-1.5 py-1 text-right font-medium">
+                    <T>Unchanged</T>
+                  </th>
+                  <th className="py-1 pl-1.5 text-right font-medium">
+                    <T>Tokens saved</T>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/35 tabular-nums">
+                {recipes.map((recipe) => (
+                  <tr key={recipe.id}>
+                    <td className="py-1.5 pr-2">
+                      <div className="flex flex-col">
+                        <span className="font-medium text-foreground">{recipe.name}</span>
+                        <span className="max-w-xs truncate text-3xs text-muted-foreground">
+                          {recipe.description}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-1.5 py-1.5">
+                      <Badge size="sm" variant={recipeStatusVariant(recipe.status)}>
+                        {recipe.status}
+                      </Badge>
+                    </td>
+                    <td className="px-1.5 py-1.5 text-right font-mono text-muted-foreground">
+                      {`v${recipe.version}`}
+                    </td>
+                    <td className="px-1.5 py-1.5 text-right text-muted-foreground">
+                      {formatCount(recipe.runCount, locale)}
+                    </td>
+                    <td className="px-1.5 py-1.5 text-right text-success-foreground">
+                      {formatCount(recipe.unchangedCount, locale)}
+                    </td>
+                    <td className="py-1.5 pl-1.5 text-right font-medium text-foreground">
+                      {formatTokens(recipe.estimatedTokensSaved, locale)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
+      {fleetBots.length > 0 ? (
+        <div className="flex flex-col gap-2 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold text-foreground">
+              <T>Fleet efficiency overview</T>
+            </h4>
+            <span className="text-2xs text-muted-foreground tabular-nums">
+              {gt`${{ count: fleetBots.length }} bot(s)`}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-2xs">
+              <thead className="border-b border-border/45 text-muted-foreground">
+                <tr>
+                  <th className="py-1 pr-2 font-medium">
+                    <T>Bot</T>
+                  </th>
+                  <th className="px-1.5 py-1 text-right font-medium">
+                    <T>24h USD</T>
+                  </th>
+                  <th className="px-1.5 py-1 text-right font-medium">
+                    <T>Cache %</T>
+                  </th>
+                  <th className="px-1.5 py-1 text-right font-medium">
+                    <T>Cache saved</T>
+                  </th>
+                  <th className="px-1.5 py-1 text-right font-medium">
+                    <T>Avoided</T>
+                  </th>
+                  <th className="py-1 pl-1.5 text-right font-medium">
+                    <T>Recipes</T>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/35 tabular-nums">
+                {fleetBots.map((bot) => (
+                  <tr
+                    key={bot.botThreadId}
+                    className={
+                      bot.botThreadId === snapshot.botThreadId ? "bg-foreground/[0.03]" : undefined
+                    }
+                  >
+                    <td className="max-w-[10rem] truncate py-1.5 pr-2 font-mono text-foreground">
+                      {bot.botThreadId}
+                    </td>
+                    <td className="px-1.5 py-1.5 text-right text-foreground">
+                      {formatUsd(bot.todayUsdCost, locale)}
+                    </td>
+                    <td className="px-1.5 py-1.5 text-right text-muted-foreground">
+                      {formatRsiPercent(bot.cacheHitRate ?? null)}
+                    </td>
+                    <td className="px-1.5 py-1.5 text-right text-success-foreground">
+                      {formatUsd(bot.cacheSavingsUsd ?? 0, locale)}
+                    </td>
+                    <td className="px-1.5 py-1.5 text-right text-muted-foreground">
+                      {formatCount(bot.avoidedWorkCount ?? 0, locale)}
+                    </td>
+                    <td className="py-1.5 pl-1.5 text-right text-muted-foreground">
+                      {formatCount(bot.activeRecipesCount ?? 0, locale)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
       <RsiBudgetEditorForm
         key={snapshot.budget.updatedAt}
         budget={snapshot.budget}
@@ -2218,6 +2757,7 @@ export function NukoBotRsiObservatory(props: {
   snapshot: RsiBotSnapshot | null;
   actions: RsiActions;
   permissions: RsiPermissions;
+  environmentId?: EnvironmentId | undefined;
 }) {
   const gt = useGT();
   const { snapshot } = props;
@@ -2353,6 +2893,7 @@ export function NukoBotRsiObservatory(props: {
                     snapshot={snapshot}
                     actions={props.actions}
                     permissions={props.permissions}
+                    environmentId={props.environmentId}
                   />
                 </Tabs.Panel>
               </div>

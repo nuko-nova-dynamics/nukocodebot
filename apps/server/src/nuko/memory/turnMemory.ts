@@ -277,6 +277,7 @@ function recallSections(
   const accepted: MemoryMatch[] = [];
   let selectedCount = 0;
   let sessionDuplicatesFiltered = 0;
+  let sessionDuplicatesChars = 0;
 
   return {
     accept(match: MemoryMatch) {
@@ -298,6 +299,7 @@ function recallSections(
       const encoded = canonicalRecallLine(text);
       if (alreadyInjected?.has(encoded) === true) {
         sessionDuplicatesFiltered += 1;
+        sessionDuplicatesChars += encoded.length + 1;
         return true;
       }
       const section = engine === "honcho" ? julio : memory;
@@ -326,6 +328,7 @@ function recallSections(
         injectedChars: memory.data.length + julio.data.length,
         selectedCount,
         sessionDuplicatesFiltered,
+        sessionDuplicatesChars,
       };
     },
   };
@@ -1002,7 +1005,8 @@ export function makeTurnMemory(
           }
         }
       }
-      const { injectedChars, selectedCount, sessionDuplicatesFiltered } = sections.stats();
+      const { injectedChars, selectedCount, sessionDuplicatesFiltered, sessionDuplicatesChars } =
+        sections.stats();
       const stats: TurnRecallStats = {
         injectedChars,
         staleFiltered,
@@ -1022,6 +1026,18 @@ export function makeTurnMemory(
             })
             .pipe(Effect.ignore),
         );
+        if (sessionDuplicatesFiltered > 0 && sessionDuplicatesChars > 0) {
+          yield* background(
+            rsiOpt.value
+              .recordAvoidedWork({
+                botThreadId: threadId,
+                kind: "recall_dedup",
+                measuredTokensSaved: Math.max(1, Math.round(sessionDuplicatesChars / 4)),
+                detail: `Suppressed ${sessionDuplicatesFiltered} repeated recall line(s) in live context`,
+              })
+              .pipe(Effect.ignore),
+          );
+        }
       }
     }
     return result;

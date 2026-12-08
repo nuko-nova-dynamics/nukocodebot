@@ -557,6 +557,14 @@ const evaluateEfficiencyDomain = (
       withinPrompt === entry.expectedWithinPromptBudget,
       withinCost === entry.expectedWithinCostBudget,
     ];
+    if (
+      entry.minCacheHitRate !== undefined &&
+      entry.expectedMeetsCacheHitRate !== undefined &&
+      entry.turnInputTokens > 0
+    ) {
+      const hitRate = (entry.turnCachedTokens ?? 0) / entry.turnInputTokens;
+      checks.push(hitRate >= entry.minCacheHitRate === entry.expectedMeetsCacheHitRate);
+    }
     const score = round3(checks.filter(Boolean).length / checks.length);
     totalScore += score;
     return {
