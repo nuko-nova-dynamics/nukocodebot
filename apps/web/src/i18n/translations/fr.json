@@ -24653,5 +24653,9 @@
   "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " et ", { "i": 2, "v": "v" }],
   "df347c3a2ef37a38": "Canal entre Bots",
   "90fe14ad4256de77": ["Ouvrir ", { "i": 1, "v": "v" }],
-  "7d01985acff81c92": "Fermer la discussion"
+  "7d01985acff81c92": "Fermer la discussion",
+  "99c0961ffe42d09d": "Discussion de groupe de Bots",
+  "84648304ba4712cf": ["Discussion de groupe de Bots : ", ["name"]],
+  "8cbe92676d12f4fe": ["Groupe de Bots · ", { "i": 1, "v": "v" }],
+  "eea27774795b4eae": "Discussion de groupe de Bots"
 }

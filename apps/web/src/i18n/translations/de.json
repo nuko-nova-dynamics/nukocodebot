@@ -24620,5 +24620,9 @@
   "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " und ", { "i": 2, "v": "v" }],
   "df347c3a2ef37a38": "Bot-zu-Bot-Kanal",
   "90fe14ad4256de77": [{ "i": 1, "v": "v" }, " öffnen"],
-  "7d01985acff81c92": "Chat schließen"
+  "7d01985acff81c92": "Chat schließen",
+  "99c0961ffe42d09d": "Bot-Gruppenchat",
+  "84648304ba4712cf": ["Bot-Gruppenchat: ", ["name"]],
+  "8cbe92676d12f4fe": ["Bot-Gruppe · ", { "i": 1, "v": "v" }],
+  "eea27774795b4eae": "Bot-Gruppenchat"
 }

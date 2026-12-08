@@ -16,6 +16,7 @@ import {
   TurnItemId,
 } from "../baseSchemas.ts";
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
+import { NukoBotGroupMember } from "./botGroupChat.ts";
 import {
   NukoBotSecretAddInput,
   NukoBotProjectTools,
@@ -87,6 +88,14 @@ export const NukoBotChatEvent = Schema.Union([
     environmentId: Schema.optional(EnvironmentId),
     name: Line,
     text: Line,
+  }),
+  /** Message posted to a named Bot-to-Bot group chat with t3_bot_group_message. */
+  Schema.Struct({
+    kind: Schema.Literal("group_message"),
+    groupId: Line,
+    groupName: Line,
+    members: Schema.Array(NukoBotGroupMember),
+    text: Schema.String.check(Schema.isMaxLength(4_000)),
   }),
   /** `saveId` only when Julio started the turn: then the chat offers Undo. */
   Schema.Struct({

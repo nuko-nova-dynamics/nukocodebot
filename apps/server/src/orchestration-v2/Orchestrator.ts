@@ -1,5 +1,5 @@
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
-import type { NukoBotTurn } from "@t3tools/contracts"; // nuko:
+import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
@@ -818,6 +818,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "nuko.bot-group.record": // nuko:
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -7306,7 +7307,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly creationSource: OrchestrationV2ConversationMessage["creationSource"];
     readonly scheduledTaskId?: OrchestrationV2ConversationMessage["scheduledTaskId"];
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
-    readonly nukoBotTurn?: NukoBotTurn; // nuko:
+    readonly nukoBotTurn?: NukoBotTurn;
+    readonly nukoBotGroup?: NukoBotGroupMeta;
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
@@ -12641,6 +12643,74 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {}
             : { acceptedEnvironmentId: command.acceptedEnvironmentId }),
           ...(command.acceptedLabel === undefined ? {} : { acceptedLabel: command.acceptedLabel }),
+        },
+      });
+    },
+  );
+
+  /** nuko: records a passive (non-waking) Bot group chat message as a runless notification item. */
+  const dispatchNukoBotGroupRecord = Effect.fn("orchestrationV2.dispatch.nukoBotGroupRecord")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "nuko.bot-group.record" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const thread = yield* projectionStore
+        .findThread(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      if (thread === null || thread.deletedAt !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} was not found.`,
+        });
+      }
+      const ordinal = yield* projectionStore
+        .getNextTurnItemOrdinal(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const now = yield* DateTime.now;
+      const summary = `${command.sender.name} in ${command.groupName}`.trim();
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: command.turnItemId,
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: command.groupName,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "notification",
+          source: {
+            kind: "nuko_bot_group",
+            groupId: command.groupId,
+            groupName: command.groupName,
+            sender: command.sender,
+            members: command.members,
+          },
+          outcome: "completed",
+          summary: summary === "" ? command.groupName : summary,
+          detail: command.text,
         },
       });
     },
@@ -18259,6 +18329,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "nuko.bot-group.record": // nuko:
+        yield* dispatchNukoBotGroupRecord(command, events);
         break;
       default:
         return yield* dispatchUnsupported(command);

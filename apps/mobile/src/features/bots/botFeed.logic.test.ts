@@ -1,4 +1,12 @@
-import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  nukoBotGroupKey,
+  nukoBotGroupMemberKey,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -619,5 +627,121 @@ describe("createBotFeedDeriver", () => {
     expect(
       deriveBotPeerConversations(feed, { latestRun: null })[0]?.messages.map((m) => m.id),
     ).toEqual(["from-nico"]);
+  });
+
+  it("collapses multi-Bot group messages (outbound, woken, and passive) into one mobile group pill and exposes the full transcript", () => {
+    const homeEnv = EnvironmentId.make("env-home");
+    const remoteEnv = EnvironmentId.make("env-buypower");
+    const nicoId = ThreadId.make("bot-nico");
+    const jwcId = ThreadId.make("bot-jwc");
+    const miamiId = ThreadId.make("bot-miami");
+    const groupRun = RunId.make("run-life-chat");
+    const members = [
+      { threadId: nicoId, environmentId: homeEnv, name: "Nico" },
+      { threadId: jwcId, environmentId: homeEnv, name: "JWC" },
+      { threadId: miamiId, environmentId: remoteEnv, name: "Miami Web AI" },
+    ];
+
+    const fromJwcBase = message("g-in", "user", 2, "Should we move Sunday lunch to 1pm?", groupRun);
+    if (fromJwcBase.type !== "message") throw new Error("expected message");
+    const fromJwc: ThreadFeedEntry = {
+      ...fromJwcBase,
+      message: {
+        ...fromJwcBase.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: jwcId,
+        projectedItem: {
+          item: {
+            type: "user_message",
+            nukoBotGroup: {
+              groupId: "life-chat",
+              groupName: "Life chat",
+              sender: members[1]!,
+              members,
+              hop: 0,
+              recentSpeakers: [nukoBotGroupMemberKey(jwcId, homeEnv)],
+            },
+          },
+        } as never,
+      },
+    };
+    const replyOut = group("g-out-group", 3, [
+      {
+        ...(activity("g-out", 3, {
+          type: "dynamic_tool",
+          status: "completed",
+          runId: groupRun,
+          toolName: "mcp__t3-code__t3_bot_group_message",
+          input: { group: "Life chat", message: "1pm works great for me." },
+          output: {
+            nukoChat: {
+              kind: "group_message",
+              groupId: "life-chat",
+              groupName: "Life chat",
+              members,
+              text: "1pm works great for me.",
+            },
+          },
+        }) as object),
+        runId: groupRun,
+      } as never,
+    ]);
+    const passiveMiami = group("g-passive-group", 5, [
+      activity("g-passive", 5, {
+        type: "notification",
+        status: "completed",
+        runId: null,
+        source: {
+          kind: "nuko_bot_group",
+          groupId: "life-chat",
+          groupName: "Life chat",
+          members,
+          sender: {
+            threadId: miamiId,
+            environmentId: remoteEnv,
+            name: "Miami Web AI",
+            avatar: { shape: "rocket", color: "#1f7cf2" },
+          },
+        },
+        summary: "1pm works for me too!",
+        detail: "1pm works for me too!",
+      }),
+    ]);
+
+    const feed: ThreadFeedEntry[] = [
+      message("setup", "user", 0),
+      message("julio-1", "user", 1, "Any plans for Sunday?", RunId.make("run-human")),
+      fromJwc,
+      replyOut,
+      message("a-wrap", "assistant", 4, "Posted in Life chat.", groupRun),
+      passiveMiami,
+    ];
+    const derive = createBotFeedDeriver();
+    const { rows } = derive(feed, { ...settled, homeEnvironmentId: homeEnv });
+    expect(
+      rows.map((row) => {
+        if (row.type === "message") {
+          const marker = nukoPeerChatOf(row.message);
+          if (marker !== null) {
+            return `group:${marker.peer.key}:${marker.peer.name}:${marker.messageCount}`;
+          }
+        }
+        return row.id;
+      }),
+    ).toEqual(["julio-1", `group:${nukoBotGroupKey("life-chat")}:Life chat:3`]);
+
+    const conversations = deriveBotPeerConversations(feed, {
+      latestRun: null,
+      homeEnvironmentId: homeEnv,
+    });
+    expect(conversations).toHaveLength(1);
+    expect(
+      conversations[0]?.messages.map((m) => [m.direction, m.sender?.name ?? "self", m.text]),
+    ).toEqual([
+      ["from-peer", "JWC", "Should we move Sunday lunch to 1pm?"],
+      ["to-peer", "self", "1pm works great for me."],
+      ["from-peer", "Miami Web AI", "1pm works for me too!"],
+    ]);
   });
 });

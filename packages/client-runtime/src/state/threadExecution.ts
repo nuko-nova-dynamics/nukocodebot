@@ -1039,6 +1039,7 @@ export function notificationChildThreadId(
     case "monitor":
     case "background_task":
     case "system":
+    case "nuko_bot_group":
       return undefined;
     default:
       source satisfies never;

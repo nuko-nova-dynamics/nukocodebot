@@ -24387,5 +24387,9 @@
   "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " och ", { "i": 2, "v": "v" }],
   "df347c3a2ef37a38": "Bot-till-Bot-kanal",
   "90fe14ad4256de77": ["Öppna ", { "i": 1, "v": "v" }],
-  "7d01985acff81c92": "Stäng chatt"
+  "7d01985acff81c92": "Stäng chatt",
+  "99c0961ffe42d09d": "Gruppchatt för Bots",
+  "84648304ba4712cf": ["Gruppchatt för Bots: ", ["name"]],
+  "8cbe92676d12f4fe": ["Bot-grupp · ", { "i": 1, "v": "v" }],
+  "eea27774795b4eae": "Gruppchatt för Bots"
 }

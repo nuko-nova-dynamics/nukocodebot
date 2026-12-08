@@ -15131,5 +15131,8 @@
   "e6e80a244b9aea2f": "Fechar chat",
   "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " e ", { "i": 2, "v": "v" }],
   "df347c3a2ef37a38": "Canal entre Bots",
-  "90fe14ad4256de77": ["Abrir ", { "i": 1, "v": "v" }]
+  "90fe14ad4256de77": ["Abrir ", { "i": 1, "v": "v" }],
+  "99c0961ffe42d09d": "Chat em grupo de Bots",
+  "8cbe92676d12f4fe": ["Grupo de Bots · ", { "i": 1, "v": "v" }],
+  "eea27774795b4eae": "Chat em grupo de Bots"
 }

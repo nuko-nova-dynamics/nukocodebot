@@ -1,4 +1,4 @@
-import type { NukoBotTurn } from "@t3tools/contracts"; // nuko:
+import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
 import type {
@@ -166,7 +166,8 @@ export interface ThreadManagementSendInput {
   readonly messageId: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
-  readonly nukoBotTurn?: NukoBotTurn; // nuko:
+  readonly nukoBotTurn?: NukoBotTurn;
+  readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;

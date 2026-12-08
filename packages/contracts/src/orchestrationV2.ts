@@ -4,6 +4,11 @@ import {
   type NukoBotTurn,
   nukoRenderBotTurnNote,
 } from "./nuko/botTurnNote.ts"; // nuko:
+import {
+  NukoBotGroupMeta,
+  NukoBotGroupMember,
+  NukoBotGroupNotificationSource,
+} from "./nuko/botGroupChat.ts"; // nuko:
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
@@ -744,7 +749,8 @@ export function withMessageSenderNote(
     readonly scheduledTaskId?: ScheduledTaskId | undefined;
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
-    readonly nukoBotTurn?: NukoBotTurn | undefined; // nuko:
+    readonly nukoBotTurn?: NukoBotTurn | undefined;
+    readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
   },
   text: string,
 ): string {
@@ -1613,6 +1619,7 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),
+    NukoBotGroupNotificationSource, // nuko:
   ],
   (kind) => Schema.Struct({ kind }),
   () => ({ kind: "background_task" }),
@@ -4569,6 +4576,18 @@ const OrchestrationV2InternalCommand = Schema.Union([
         notification: OrchestrationV2Notification,
       }),
     ),
+  }),
+  /** nuko: records a passive (non-waking) Bot group chat message in a member Bot's thread. */
+  Schema.Struct({
+    type: Schema.Literal("nuko.bot-group.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    groupId: TrimmedNonEmptyString,
+    groupName: TrimmedNonEmptyString,
+    sender: NukoBotGroupMember,
+    members: Schema.Array(NukoBotGroupMember),
+    text: Schema.String,
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

@@ -3,6 +3,7 @@ import {
   MessageId,
   NukoBotTurn,
   type NukoBotCandidate,
+  type NukoBotGroupMeta,
   nukoAgentText,
   nukoIsBot,
   NukoLinkedBot,
@@ -87,7 +88,14 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
 
 export const nukoCopyBotTurn = (source: {
   readonly nukoBotTurn?: NukoBotTurn | undefined;
-}): BotTurnSource => (source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn });
+  readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+}): {
+  readonly nukoBotTurn?: NukoBotTurn;
+  readonly nukoBotGroup?: NukoBotGroupMeta;
+} => ({
+  ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
+  ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
+});
 
 export const nukoLinkedWorkerOrigin = (
   client: McpInvocationContext.McpInvocationScope["client"],
@@ -293,8 +301,15 @@ export function nukoReadPeerTurnHeader(
 }
 
 export function nukoWithoutBotTurn<T extends object>(input: T): T {
-  if (!("nukoBotTurn" in input)) return input;
-  const { nukoBotTurn: _turn, ...rest } = input;
+  if (!("nukoBotTurn" in input) && !("nukoBotGroup" in input)) return input;
+  const {
+    nukoBotTurn: _turn,
+    nukoBotGroup: _group,
+    ...rest
+  } = input as T & {
+    nukoBotTurn?: unknown;
+    nukoBotGroup?: unknown;
+  };
   return rest as T;
 }
 

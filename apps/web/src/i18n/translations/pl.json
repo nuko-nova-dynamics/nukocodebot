@@ -26196,5 +26196,9 @@
   "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " i ", { "i": 2, "v": "v" }],
   "df347c3a2ef37a38": "Kanał między Botami",
   "90fe14ad4256de77": ["Otwórz ", { "i": 1, "v": "v" }],
-  "7d01985acff81c92": "Zamknij czat"
+  "7d01985acff81c92": "Zamknij czat",
+  "99c0961ffe42d09d": "Czat grupowy Botów",
+  "84648304ba4712cf": ["Czat grupowy Botów: ", ["name"]],
+  "8cbe92676d12f4fe": ["Grupa Botów · ", { "i": 1, "v": "v" }],
+  "eea27774795b4eae": "Czat grupowy Botów"
 }

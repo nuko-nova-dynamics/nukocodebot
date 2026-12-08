@@ -14928,5 +14928,8 @@
   "e6e80a244b9aea2f": "Close chat",
   "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " and ", { "i": 2, "v": "v" }],
   "df347c3a2ef37a38": "Bot-to-Bot channel",
-  "90fe14ad4256de77": ["Open ", { "i": 1, "v": "v" }]
+  "90fe14ad4256de77": ["Open ", { "i": 1, "v": "v" }],
+  "99c0961ffe42d09d": "Bot group chat",
+  "8cbe92676d12f4fe": ["Bot group · ", { "i": 1, "v": "v" }],
+  "eea27774795b4eae": "Bot group chat"
 }

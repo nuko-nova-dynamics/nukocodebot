@@ -2,6 +2,8 @@ import {
   EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
+  nukoBotGroupKey,
+  nukoBotGroupMemberKey,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -466,5 +468,123 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.humanAnsweredReplyIds.has("a-clipped-peer")).toBe(false);
     expect(extracted.humanFinalReplyIds.has("a-clipped-peer")).toBe(false);
     expect(extracted.humanFinalReplyIds.has("a-for-julio")).toBe(true);
+  });
+
+  it("extracts named multi-Bot group chats (woken, outbound, and passive) into one group conversation and keeps wrap-up out of main chat", () => {
+    const rGroupWake = RunId.make("run-group-wake");
+    const rGroupOut = RunId.make("run-group-out");
+    const jwcId = ThreadId.make("bot-jwc");
+    const members = [
+      { threadId: nicoId, environmentId: homeEnv, name: "Nico" },
+      { threadId: miamiId, environmentId: remoteEnv, name: "Miami Web AI" },
+      { threadId: jwcId, environmentId: homeEnv, name: "JWC" },
+    ];
+    const groupMeta = {
+      groupId: "life-chat",
+      groupName: "Life chat",
+      sender: members[0]!,
+      members,
+      hop: 0,
+      recentSpeakers: [nukoBotGroupMemberKey(nicoId, homeEnv)],
+    };
+
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "g-in-1",
+        messageId: "g-in-1",
+        runId: rGroupWake,
+        text: "Sunday dinner at 7?",
+        createdAt: at(1),
+        createdBy: "agent",
+        senderThreadId: nicoId,
+        nukoBotGroup: groupMeta,
+      },
+      {
+        kind: "group-outbound",
+        id: "g-out-1",
+        runId: rGroupWake,
+        groupId: "life-chat",
+        groupName: "Life chat",
+        members,
+        text: "Count me in!",
+        createdAt: at(2),
+      },
+      // Raw assistant wrap-up after answering into the group must stay out of main chat AND out of the group transcript.
+      {
+        kind: "assistant",
+        id: "a-group-wrap",
+        runId: rGroupWake,
+        text: "Posted my reply in Life chat.",
+        createdAt: at(3),
+      },
+      // Passive record when Miami Web AI replied without re-waking this Bot.
+      {
+        kind: "group-passive",
+        id: "g-passive-1",
+        groupId: "life-chat",
+        groupName: "Life chat",
+        members,
+        sender: {
+          threadId: miamiId,
+          environmentId: remoteEnv,
+          name: "Miami Web AI",
+          avatar: { shape: "rocket", color: "#528bf8" },
+        },
+        text: "I will bring dessert.",
+        createdAt: at(4),
+      },
+      // Follow-up post initiated in another run.
+      {
+        kind: "group-outbound",
+        id: "g-out-2",
+        runId: rGroupOut,
+        groupId: "life-chat",
+        groupName: "Life chat",
+        members,
+        text: "Bringing sparkling water too.",
+        createdAt: at(5),
+      },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, {
+      activeRunId: null,
+      homeEnvironmentId: homeEnv,
+    });
+
+    expect(extracted.peerOnlyRunIds.has(rGroupWake)).toBe(true);
+    expect(extracted.entryPeerMessage.has("a-group-wrap")).toBe(false);
+    expect(extracted.humanFinalReplyIds.has("a-group-wrap")).toBe(false);
+    expect(extracted.conversations).toHaveLength(1);
+
+    const groupConv = extracted.conversations[0]!;
+    expect(groupConv.peer).toMatchObject({
+      key: nukoBotGroupKey("life-chat"),
+      groupId: "life-chat",
+      name: "Life chat",
+      isBot: true,
+    });
+    expect(groupConv.peer.members).toHaveLength(3);
+    expect(groupConv.messages.map((m) => [m.direction, m.sender?.name ?? "self", m.text])).toEqual([
+      ["from-peer", "Nico", "Sunday dinner at 7?"],
+      ["to-peer", "self", "Count me in!"],
+      ["from-peer", "Miami Web AI", "I will bring dessert."],
+      ["to-peer", "self", "Bringing sparkling water too."],
+    ]);
+
+    const gap = createPeerGapBuffer();
+    for (const id of ["g-in-1", "g-out-1", "g-passive-1", "g-out-2"]) {
+      const msg = extracted.entryPeerMessage.get(id);
+      if (msg) gap.add(msg);
+    }
+    const markers = gap.flush();
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toMatchObject({
+      peer: { key: nukoBotGroupKey("life-chat"), groupId: "life-chat", name: "Life chat" },
+      messageCount: 4,
+      receivedCount: 2,
+      sentCount: 2,
+      anchorMessageId: "g-in-1",
+    });
   });
 });

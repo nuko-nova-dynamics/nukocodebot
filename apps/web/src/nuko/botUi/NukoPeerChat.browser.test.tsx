@@ -2,7 +2,10 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   MessageId,
   NUKO_BOT_CHAT_WS_METHODS,
+  nukoBotGroupKey,
+  nukoBotGroupMemberKey,
   type NukoBotChatState,
+  type NukoBotGroupMember,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   RunId,
@@ -305,6 +308,264 @@ describe("NukoPeerChat browser flow", () => {
       const closeButton = overlay.querySelector<HTMLButtonElement>("[data-nuko-peer-chat-close]");
       expect(closeButton).not.toBeNull();
       await userEvent.click(closeButton!);
+      await vi.waitFor(() => {
+        expect(screen.container.querySelector("[data-nuko-peer-chat-overlay]")).toBeNull();
+      });
+    } finally {
+      await screen[Symbol.asyncDispose]();
+      botChatSub[Symbol.dispose]();
+      env[Symbol.dispose]();
+      style.remove();
+    }
+  });
+
+  it("renders a named multi-Bot group chat as one compact pill and opens its read-only group transcript", async () => {
+    const style = document.createElement("style");
+    style.textContent = stylesheet;
+    document.head.append(style);
+
+    const nicoBase = threadWithHistory("bot-nico-group", 1);
+    const jwcBase = threadWithHistory("bot-jwc-group", 1);
+    const miamiBase = threadWithHistory("bot-miami-group", 1);
+    const at = (minute: number) =>
+      DateTime.makeUnsafe(Date.parse(`2026-12-08T18:${String(minute).padStart(2, "0")}:00.000Z`));
+    const rHuman = RunId.make("group-run-human");
+    const rGroup = RunId.make("group-run-life");
+    const members: ReadonlyArray<NukoBotGroupMember> = [
+      {
+        threadId: nicoBase.id,
+        environmentId: ENVIRONMENT_ID,
+        name: "Nico",
+        avatar: { shape: "cat", color: "#f8a01c" },
+      },
+      {
+        threadId: jwcBase.id,
+        environmentId: ENVIRONMENT_ID,
+        name: "JWC",
+        avatar: { shape: "sprout", color: "#1fbf68" },
+      },
+      {
+        threadId: miamiBase.id,
+        environmentId: ENVIRONMENT_ID,
+        name: "Miami Web AI",
+        avatar: { shape: "rocket", color: "#1f7cf2" },
+      },
+    ];
+
+    const baseItem = (runId: RunId | null, id: string, ordinal: number, minute: number) => ({
+      id: TurnItemId.make(id),
+      threadId: nicoBase.id,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      title: null,
+      ordinal,
+      status: "completed" as const,
+      startedAt: at(minute),
+      completedAt: at(minute),
+      updatedAt: at(minute),
+    });
+
+    const items: OrchestrationV2TurnItem[] = [
+      {
+        ...baseItem(rHuman, "g-julio-1", 0, 10),
+        type: "user_message",
+        messageId: MessageId.make("g-msg-julio-1"),
+        text: "Coordinate Sunday lunch with JWC and Miami Web AI.",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+      },
+      {
+        ...baseItem(rHuman, "g-nico-1", 1, 11),
+        type: "assistant_message",
+        messageId: MessageId.make("g-msg-nico-1"),
+        text: "I started a Life chat group with both of them.",
+        streaming: false,
+      },
+      {
+        ...baseItem(rHuman, "g-out-1", 2, 12),
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__t3_bot_group_message",
+        title: "Post to Life chat",
+        input: {
+          group: "Life chat",
+          bots: ["JWC", "Miami Web AI"],
+          message: "Julio asked about Sunday lunch — does 1pm work?",
+        },
+        output: {
+          nukoChat: {
+            kind: "group_message",
+            groupId: "life-chat",
+            groupName: "Life chat",
+            members,
+            text: "Julio asked about Sunday lunch — does 1pm work?",
+          },
+        },
+      },
+      {
+        ...baseItem(rGroup, "g-in-jwc", 3, 14),
+        type: "user_message",
+        messageId: MessageId.make("g-msg-in-jwc"),
+        text: "1pm works for JWC — I can bring cafecito.",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: jwcBase.id,
+        nukoBotGroup: {
+          groupId: "life-chat",
+          groupName: "Life chat",
+          sender: members[1]!,
+          members,
+          hop: 1,
+          recentSpeakers: [
+            nukoBotGroupMemberKey(nicoBase.id, ENVIRONMENT_ID),
+            nukoBotGroupMemberKey(jwcBase.id, ENVIRONMENT_ID),
+          ],
+        },
+        inputIntent: "turn_start",
+      },
+      {
+        ...baseItem(rGroup, "g-wrap-nico", 4, 15),
+        type: "assistant_message",
+        messageId: MessageId.make("g-msg-wrap-nico"),
+        text: "Internal wrap-up that must stay hidden.",
+        streaming: false,
+      },
+      {
+        ...baseItem(null, "g-passive-miami", 5, 16),
+        type: "notification",
+        source: {
+          kind: "nuko_bot_group",
+          groupId: "life-chat",
+          groupName: "Life chat",
+          members,
+          sender: members[2]!,
+        },
+        outcome: "completed",
+        summary: "1pm works for Miami Web AI too — I will reserve the patio table.",
+        detail: "1pm works for Miami Web AI too — I will reserve the patio table.",
+      },
+    ];
+
+    const nico: FakeThread = {
+      ...nicoBase,
+      title: "Nico",
+      botConfig: {
+        enabled: true,
+        muteChildren: false,
+        greets: true,
+        avatar: { shape: "cat", color: "#f8a01c" },
+      },
+      runs: [
+        {
+          ...nicoBase.runs[0]!,
+          id: rHuman,
+          ordinal: 1,
+          userMessageId: MessageId.make("g-msg-julio-1"),
+          startedAt: at(10),
+          completedAt: at(12),
+        },
+        {
+          ...nicoBase.runs[0]!,
+          id: rGroup,
+          ordinal: 2,
+          userMessageId: MessageId.make("g-msg-in-jwc"),
+          startedAt: at(14),
+          completedAt: at(15),
+        },
+      ],
+      items,
+    };
+
+    const jwc: FakeThread = {
+      ...jwcBase,
+      title: "JWC",
+      botConfig: {
+        enabled: true,
+        muteChildren: false,
+        greets: true,
+        avatar: { shape: "sprout", color: "#1fbf68" },
+      },
+    };
+
+    const miami: FakeThread = {
+      ...miamiBase,
+      title: "Miami Web AI",
+      botConfig: {
+        enabled: true,
+        muteChildren: false,
+        greets: true,
+        avatar: { shape: "rocket", color: "#1f7cf2" },
+      },
+    };
+
+    const env = installFakeEnvironment([nico, jwc, miami], { acceptCommands: true });
+    const botChatSub = answerRpc(NUKO_BOT_CHAT_WS_METHODS.subscribe, () =>
+      Stream.succeed({
+        threadId: nico.id,
+        proposals: [],
+        saves: [],
+        questions: [],
+      } satisfies NukoBotChatState),
+    );
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    await page.viewport(1440, 900);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${nico.id}`] }),
+    );
+    await router.load();
+    const screen = await render(<AppRoot router={router} />, { router: false });
+
+    try {
+      await vi.waitFor(
+        () => {
+          expect(screen.container.textContent).toContain("Coordinate Sunday lunch");
+          expect(screen.container.textContent).toContain("I started a Life chat group");
+        },
+        { timeout: 10_000 },
+      );
+
+      // Group transcript and internal wrap-up stay out of main chat.
+      const mainText = screen.container.textContent ?? "";
+      expect(mainText).not.toContain("1pm works for JWC");
+      expect(mainText).not.toContain("reserve the patio table");
+      expect(mainText).not.toContain("Internal wrap-up that must stay hidden.");
+
+      // One compact pill renders for the group chat.
+      const groupPill = screen.container.querySelector<HTMLButtonElement>(
+        `[data-nuko-peer-chat-marker="${nukoBotGroupKey("life-chat")}"] button`,
+      );
+      expect(groupPill).not.toBeNull();
+      expect(groupPill?.textContent).toContain("Life chat");
+      expect(groupPill?.textContent).toContain("3");
+
+      // Clicking the pill opens the read-only group transcript with all three Bots.
+      await userEvent.click(groupPill!);
+      const overlay = await vi.waitFor(() => {
+        const node = screen.container.querySelector<HTMLElement>("[data-nuko-peer-chat-overlay]");
+        if (node === null) throw new Error("Group chat overlay did not open");
+        return node;
+      });
+      expect(overlay.textContent).toContain("Life chat");
+      expect(overlay.textContent).toContain("Bot group · Nico, JWC, Miami Web AI");
+      expect(overlay.textContent).toContain("Julio asked about Sunday lunch — does 1pm work?");
+      expect(overlay.textContent).toContain("1pm works for JWC — I can bring cafecito.");
+      expect(overlay.textContent).toContain(
+        "1pm works for Miami Web AI too — I will reserve the patio table.",
+      );
+      // Single-peer "Open <Peer>" button is hidden for group chats.
+      expect(overlay.textContent).not.toContain("Open Life chat");
+
+      // Escape closes the read-only overlay cleanly.
+      await userEvent.keyboard("{Escape}");
       await vi.waitFor(() => {
         expect(screen.container.querySelector("[data-nuko-peer-chat-overlay]")).toBeNull();
       });

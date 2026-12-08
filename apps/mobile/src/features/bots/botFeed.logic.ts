@@ -273,6 +273,10 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
       if (message.role === "user") {
         const sender = { ...message, createdBy: message.createdBy ?? "user" };
         const presentation = resolveUserMessagePresentation(sender);
+        const projectedUser =
+          message.projectedItem?.item.type === "user_message"
+            ? message.projectedItem.item
+            : undefined;
         result.push({
           kind: "user",
           id: entry.id,
@@ -284,6 +288,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           scheduledTaskId: message.scheduledTaskId,
           senderThreadId: message.senderThreadId,
           linkedSender: message.linkedSender,
+          nukoBotGroup: projectedUser?.nukoBotGroup,
           inputIntent: message.inputIntent,
         });
       } else if (message.role === "assistant") {
@@ -321,6 +326,19 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           });
           continue;
         }
+        if (item.type === "notification" && item.source?.kind === "nuko_bot_group") {
+          result.push({
+            kind: "group-passive",
+            id: `nuko-group:${activity.id}`,
+            groupId: item.source.groupId,
+            groupName: item.source.groupName,
+            sender: item.source.sender,
+            members: item.source.members,
+            text: item.detail ?? item.summary ?? "",
+            createdAt: activity.createdAt,
+          });
+          continue;
+        }
         const action = nukoBotActionOf(item);
         if (action?.kind === "handoff") {
           result.push({
@@ -330,6 +348,17 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
             threadId: action.threadId,
             environmentId: action.environmentId,
             name: action.name,
+            text: nukoOutboundHandoffText(item, action.text),
+            createdAt: activity.createdAt,
+          });
+        } else if (action?.kind === "group_message") {
+          result.push({
+            kind: "group-outbound",
+            id: `nuko-action:${activity.id}`,
+            runId: activity.runId ?? item.runId ?? null,
+            groupId: action.groupId,
+            groupName: action.groupName,
+            members: action.members,
             text: nukoOutboundHandoffText(item, action.text),
             createdAt: activity.createdAt,
           });
@@ -420,7 +449,17 @@ export function createBotFeedDeriver() {
       kept = [];
     };
     for (const activity of group.activities) {
-      if (nukoBotActionOf(activity.projectedItem.item) !== null) {
+      const item = activity.projectedItem.item;
+      if (item.type === "notification" && item.source?.kind === "nuko_bot_group") {
+        flush();
+        next.push({
+          type: "activity-group",
+          id: `nuko-group:${activity.id}`,
+          createdAt: activity.createdAt,
+          runId: group.runId,
+          activities: [activity],
+        });
+      } else if (nukoBotActionOf(item) !== null) {
         flush();
         next.push({
           type: "activity-group",
