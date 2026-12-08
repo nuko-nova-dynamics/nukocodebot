@@ -541,6 +541,13 @@ it.effect("a card is not stored for a worker question whose answer is still on i
     )(nukoBotAskAction({ question, options, source: { ...source } }));
     assert.isUndefined(late.nukoChat);
     assert.include(late.next, "Julio already answered this worker question on JWC's card");
+    // Codex round 3, M2: the Bot that asked it hears its card was answered, not that it is open.
+    const own = yield* asBot(
+      jwc,
+      worker.port,
+    )(nukoBotAskAction({ question, options, source: { ...source } }));
+    assert.isUndefined(own.nukoChat);
+    assert.include(own.next, "already answered this worker question on your card");
   }).pipe(Effect.provide(chatLayer())),
 );
 
@@ -570,6 +577,7 @@ it.effect("a lost reply that answered the worker tells the Bot it may have been 
     yield* delivery.reconcile;
     assert.strictEqual((yield* chat.delivery.find(questionId))?.sourceState, "unsure");
     const toBot = onServer.dispatched.find((command) => command.type === "message.dispatch");
+    assert.include(toBot?.text, "tried to send this answer");
     assert.include(toBot?.text, "it is not known whether the worker got it");
   }).pipe(Effect.provide(chatLayer())),
 );

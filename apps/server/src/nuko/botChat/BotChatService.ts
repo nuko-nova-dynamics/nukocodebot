@@ -798,7 +798,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const relayedCard = Effect.fnUntraced(function* (key: string) {
       const relayed = yield* findQuestionForSource(sql, key).pipe(Effect.mapError(unreadable));
       if (relayed === null) return undefined;
-      if (relayed.bot_thread_id !== input.botThreadId) {
+      if (relayed.bot_thread_id !== input.botThreadId || relayed.status !== "open") {
         return {
           questionId: relayed.question_id,
           drawn: true,
@@ -808,7 +808,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
           },
         };
       }
-      if (relayed.status !== "open") return { questionId: relayed.question_id, drawn: true };
       return yield* reask(relayed, input);
     });
     if (sourceKey !== null) {

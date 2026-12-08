@@ -108,7 +108,7 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
     case "settled":
       return `the worker's question in ${where} was already answered or closed, so this answer did not go to it.`;
     case "unsure":
-      return `sent this answer to the worker's question in ${where}, but the reply from its machine was lost, so it is not known whether the worker got it. Read that thread first, and answer the question with t3_pending_request only if it is still pending.`;
+      return `tried to send this answer to the worker's question in ${where}, but its machine did not confirm it, so it is not known whether the worker got it. Read that thread first, and answer the question with t3_pending_request only if it is still pending.`;
     case "manual": {
       const mapped = nukoAnswersForSource(source.questions, question.options, answer);
       const reason = "reason" in mapped ? mapped.reason : "the worker's machine did not take it";
