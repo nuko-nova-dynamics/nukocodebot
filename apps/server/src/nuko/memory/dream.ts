@@ -994,36 +994,68 @@ export const verifyDreamReplyAtSettlement = Effect.fn("Dream.verifyReplyAtSettle
   const outcome = dreamReplyOutcome(proposals);
 
   if (sql !== undefined && persisted !== null) {
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const usageRows = yield* sql<{
-      readonly tokens: number;
-      readonly usd: number;
-    }>`
-      SELECT
-        COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS tokens,
-        COALESCE(SUM(t.usd_cost), 0) AS usd
-      FROM nuko_rsi_telemetry t
-      INNER JOIN nuko_routine_runs r ON r.thread_id = t.thread_id
-      WHERE r.occurrence_id = ${persisted.occurrenceId}
-        AND t.bot_thread_id = ${persisted.botThreadId}
-        AND t.category = 'dream'
-    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ tokens: number; usd: number }>));
-    yield* persistDreamSettlement(sql, {
-      occurrenceId: persisted.occurrenceId,
-      botThreadId: persisted.botThreadId,
+    yield* persistDreamUsageReport(sql, persisted, {
       status: "completed",
-      exchangesReviewed: persisted.exchangesReviewed ?? persisted.ownerMessages.length,
-      workerThreadsReviewed: persisted.workerThreadsReviewed ?? 0,
       proposals,
       summary: outcome.text,
-      appliedCount: 0,
-      tokenCost: usageRows[0]?.tokens ?? 0,
-      usdCost: usageRows[0]?.usd ?? 0,
-      nowIso,
-    }).pipe(Effect.ignore);
+    });
   }
 
   return outcome;
+});
+
+const persistDreamUsageReport = Effect.fn("Dream.persistUsageReport")(function* (
+  sql: SqlClient.SqlClient,
+  persisted: PersistedDreamRun,
+  input: {
+    readonly status: "completed" | "failed";
+    readonly proposals: DreamVerifiedProposals | null;
+    readonly summary: string;
+  },
+) {
+  const nowIso = DateTime.formatIso(yield* DateTime.now);
+  const usageRows = yield* sql<{
+    readonly tokens: number;
+    readonly usd: number;
+  }>`
+    SELECT
+      COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS tokens,
+      COALESCE(SUM(t.usd_cost), 0) AS usd
+    FROM nuko_rsi_telemetry t
+    INNER JOIN nuko_routine_runs r ON r.thread_id = t.thread_id
+    WHERE r.occurrence_id = ${persisted.occurrenceId}
+      AND t.bot_thread_id = ${persisted.botThreadId}
+      AND t.category = 'dream'
+  `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ tokens: number; usd: number }>));
+  yield* persistDreamSettlement(sql, {
+    occurrenceId: persisted.occurrenceId,
+    botThreadId: persisted.botThreadId,
+    status: input.status,
+    exchangesReviewed: persisted.exchangesReviewed ?? persisted.ownerMessages.length,
+    workerThreadsReviewed: persisted.workerThreadsReviewed ?? 0,
+    proposals: input.proposals,
+    summary: input.summary,
+    appliedCount: 0,
+    tokenCost: usageRows[0]?.tokens ?? 0,
+    usdCost: usageRows[0]?.usd ?? 0,
+    nowIso,
+  }).pipe(Effect.ignore);
+});
+
+/**
+ * Records RSI dream reports for empty (`ROUTINE_NOTHING_TO_REPORT`) and failed dream settlements
+ * so completion-rate and zero-output effectiveness tracking include every executed dream.
+ */
+export const recordDreamSettlementOutcome = Effect.fn("Dream.recordSettlementOutcome")(function* (
+  persisted: PersistedDreamRun | null,
+  status: "completed" | "failed",
+  summary: string,
+  rsiSql?: SqlClient.SqlClient,
+) {
+  const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const sql = rsiSql ?? Option.getOrUndefined(sqlOpt);
+  if (sql === undefined || persisted === null) return;
+  yield* persistDreamUsageReport(sql, persisted, { status, proposals: null, summary });
 });
 
 /**

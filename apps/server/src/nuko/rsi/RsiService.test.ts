@@ -590,6 +590,36 @@ describe("RsiService persistent lifecycle", () => {
         yield* TestClock.adjust(Duration.minutes(5));
         const defaultSnap2 = yield* rsi.getBotSnapshot(BOT_B);
         assert.strictEqual(defaultSnap1.budget.updatedAt, defaultSnap2.budget.updatedAt);
+
+        // Concurrent experiment starts respect maxConcurrentExperiments atomically
+        yield* rsi.updateBudget(BOT_B, { maxConcurrentExperiments: 1 });
+        const exp1 = yield* rsi.proposeImprovement({
+          botThreadId: BOT_B,
+          domain: "memory",
+          title: "Concurrent experiment 1",
+          hypothesis: "Test 1",
+          targetArtifact: "policy:memory",
+          changeSummary: "Test 1",
+          changePayload: { promptBudgetChars: 1_500 },
+        });
+        const exp2 = yield* rsi.proposeImprovement({
+          botThreadId: BOT_B,
+          domain: "dreaming",
+          title: "Concurrent experiment 2",
+          hypothesis: "Test 2",
+          targetArtifact: "policy:dream",
+          changeSummary: "Test 2",
+          changePayload: { maxIdeas: 2 },
+        });
+        const [exit1, exit2] = yield* Effect.all(
+          [
+            Effect.exit(rsi.startExperiment({ botThreadId: BOT_B, improvementId: exp1.id })),
+            Effect.exit(rsi.startExperiment({ botThreadId: BOT_B, improvementId: exp2.id })),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const successes = [exit1, exit2].filter((e) => e._tag === "Success");
+        assert.strictEqual(successes.length, 1);
       }).pipe(Effect.provide(makeTestLayer())),
   );
 });

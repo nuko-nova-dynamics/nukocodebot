@@ -699,6 +699,44 @@ describe("RSI Continuous Knowledge Engine", () => {
               "Staging API listens on port 4000.",
             ),
           ).toBe("distinct");
+
+          // Sharing a corrected claim to the same destination scope supersedes the prior shared copy
+          const portOld = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "api-port",
+            claim: "API listens on port 3000.",
+            evidence: ["old.env"],
+            sourceType: "experience",
+            confidence: 0.9,
+          });
+          const sharedOld = yield* shareKnowledge(sql, {
+            botThreadId: botA,
+            knowledgeId: portOld.entry.id,
+            targetScope: "shared",
+          });
+          const portNew = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "api-port",
+            claim: "API listens on port 4000.",
+            evidence: ["new.env"],
+            sourceType: "experience",
+            confidence: 0.95,
+          });
+          const sharedNew = yield* shareKnowledge(sql, {
+            botThreadId: botA,
+            knowledgeId: portNew.entry.id,
+            targetScope: "shared",
+          });
+          expect(sharedNew.contradictsId).toBe(sharedOld.id);
+          const peerSearch = yield* searchKnowledge(sql, {
+            botThreadId: botB,
+            allowedProjectIds: [],
+            query: "API listens on port",
+          });
+          expect(peerSearch.map((e) => e.id)).toContain(sharedNew.id);
+          expect(peerSearch.map((e) => e.id)).not.toContain(sharedOld.id);
         }),
       ),
   );

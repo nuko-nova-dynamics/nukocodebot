@@ -64,6 +64,7 @@ import {
   DREAM_NEEDS_CLAUDE_REASON,
   ensureDreamTable,
   findDreamRun,
+  recordDreamSettlementOutcome,
   verifyDreamReplyAtSettlement,
 } from "../memory/dream.ts";
 import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
@@ -1101,23 +1102,30 @@ const make = Effect.gen(function* () {
           ),
         }
       : owner?.kind === "dream"
-        ? classified.kind === "failed"
-          ? { kind: "failed", text: DREAM_FAILED_TEXT }
-          : classified.kind === "nothing"
-            ? { kind: "nothing", text: "" }
-            : yield* verifyDreamReplyAtSettlement(
-                finalReply ?? "",
-                yield* findDreamRun(sql, occurrence.occurrenceId).pipe(
-                  Effect.orElseSucceed(() => null),
-                ),
-                Option.isSome(maintenance)
-                  ? {
-                      botThreadId: owner.botThreadId,
-                      baseDir: maintenance.value.config.baseDir,
-                      path: maintenance.value.path,
-                    }
-                  : undefined,
-              )
+        ? yield* Effect.gen(function* () {
+            const persistedDream = yield* findDreamRun(sql, occurrence.occurrenceId).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (classified.kind === "failed") {
+              yield* recordDreamSettlementOutcome(persistedDream, "failed", DREAM_FAILED_TEXT, sql);
+              return { kind: "failed", text: DREAM_FAILED_TEXT } as const;
+            }
+            if (classified.kind === "nothing") {
+              yield* recordDreamSettlementOutcome(persistedDream, "completed", "", sql);
+              return { kind: "nothing", text: "" } as const;
+            }
+            return yield* verifyDreamReplyAtSettlement(
+              finalReply ?? "",
+              persistedDream,
+              Option.isSome(maintenance)
+                ? {
+                    botThreadId: owner.botThreadId,
+                    baseDir: maintenance.value.config.baseDir,
+                    path: maintenance.value.path,
+                  }
+                : undefined,
+            );
+          })
         : classified;
     const title = shell?.title ?? "A routine";
     // What a Bot raises on its own waits on Julio's list unless the run says he is needed now. A

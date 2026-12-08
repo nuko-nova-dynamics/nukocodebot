@@ -18,6 +18,7 @@ import {
   dreamLaunchParts,
   ensureDreamTable,
   findDreamRun,
+  recordDreamSettlementOutcome,
   verifyDreamReplyAtSettlement,
   type PersistedDreamRun,
 } from "../memory/dream.ts";
@@ -925,6 +926,25 @@ describe("dreamIntegration RSI bridge", () => {
           assert.isAtMost(tightLaunch.builtIn.length, 5_250);
           assert.include(tightLaunch.builtIn, "2000-token budget");
         }
+
+        // Empty (nothing-to-report) and failed dream settlements also persist RSI dream reports.
+        const tightPersisted = yield* findDreamRun(sql, "occ:tight-budget");
+        yield* recordDreamSettlementOutcome(tightPersisted, "completed", "", sql);
+        yield* recordDreamSettlementOutcome(
+          { ...tightPersisted!, occurrenceId: "occ:failed-dream" },
+          "failed",
+          "The nightly dream run failed.",
+          sql,
+        );
+        const allReports = yield* listDreamReports(sql, botThreadId);
+        assert.strictEqual(
+          allReports.find((r) => r.occurrenceId === "occ:tight-budget")?.status,
+          "completed",
+        );
+        assert.strictEqual(
+          allReports.find((r) => r.occurrenceId === "occ:failed-dream")?.status,
+          "failed",
+        );
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 

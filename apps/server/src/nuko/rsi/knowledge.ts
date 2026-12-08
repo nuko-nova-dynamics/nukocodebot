@@ -1337,6 +1337,35 @@ export const shareKnowledge = Effect.fn("NukoRsi.shareKnowledge")(function* (
   const copyId = yield* nextId();
   const evidenceJson = encodeRsiJson(sourceEntry.evidence);
 
+  // Reconcile any active contradictory same-topic copy previously published to this destination scope.
+  const contradictingCopies = existingCopies.filter(
+    (copy) =>
+      normalizeTopic(copy.topic) === normalizedTopic &&
+      detectClaimRelationship(copy.claim, sourceEntry.claim) === "contradiction",
+  );
+  let contradictsId: string | null = null;
+  for (const prior of contradictingCopies) {
+    contradictsId ??= prior.id;
+    const priorNextVersion = prior.version + 1;
+    yield* sql`
+      UPDATE nuko_rsi_knowledge
+      SET status = 'contradicted',
+          version = ${priorNextVersion},
+          updated_at = ${nowIso}
+      WHERE id = ${prior.id}
+    `;
+    yield* insertKnowledgeVersion(sql, {
+      knowledgeId: prior.id,
+      version: priorNextVersion,
+      claim: prior.claim,
+      evidenceJson: prior.evidence_json,
+      confidence: prior.confidence,
+      status: "contradicted",
+      reason: `superseded by shared copy ${copyId}`,
+      createdAt: nowIso,
+    });
+  }
+
   yield* sql`
     INSERT INTO nuko_rsi_knowledge (
       id, bot_thread_id, scope, project_id, topic, claim, evidence_json,
@@ -1348,7 +1377,7 @@ export const shareKnowledge = Effect.fn("NukoRsi.shareKnowledge")(function* (
       ${sourceEntry.topic}, ${sourceEntry.claim}, ${evidenceJson},
       ${sourceEntry.sourceType}, ${sourceEntry.sourceRef}, ${sourceEntry.confidence},
       ${sourceEntry.freshnessDays}, ${sourceEntry.verifiedAt}, ${sourceEntry.expiresAt},
-      1, 'active', NULL, ${input.botThreadId}, ${nowIso}, ${nowIso}
+      1, 'active', ${contradictsId}, ${input.botThreadId}, ${nowIso}, ${nowIso}
     )
   `;
 
@@ -1359,7 +1388,10 @@ export const shareKnowledge = Effect.fn("NukoRsi.shareKnowledge")(function* (
     evidenceJson,
     confidence: sourceEntry.confidence,
     status: "active",
-    reason: `shared from ${sourceEntry.id} to ${input.targetScope}`,
+    reason:
+      contradictsId === null
+        ? `shared from ${sourceEntry.id} to ${input.targetScope}`
+        : `shared from ${sourceEntry.id} to ${input.targetScope} (contradicts ${contradictsId})`,
     createdAt: nowIso,
   });
 
@@ -1380,7 +1412,7 @@ export const shareKnowledge = Effect.fn("NukoRsi.shareKnowledge")(function* (
       expires_at: sourceEntry.expiresAt,
       version: 1,
       status: "active",
-      contradicts_id: null,
+      contradicts_id: contradictsId,
       shared_from_bot_id: input.botThreadId,
       created_at: nowIso,
       updated_at: nowIso,

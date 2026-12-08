@@ -727,37 +727,47 @@ const make = Effect.gen(function* () {
   const startExperiment = Effect.fn("NukoRsi.startExperiment")(function* (
     input: RsiStartExperimentInput,
   ) {
-    const item = yield* getImprovement(sql, input.botThreadId, input.improvementId).pipe(
-      Effect.mapError(sqlErr),
-    );
-    if (item === null) {
-      return yield* new NukoRsiError({
-        message: `Improvement "${input.improvementId}" not found.`,
-      });
-    }
-    if (item.stage !== "hypothesized" && item.stage !== "prioritized") {
-      return yield* new NukoRsiError({
-        message: `Cannot start experiment for improvement "${item.id}" in stage "${item.stage}".`,
-      });
-    }
-    const gate = yield* checkRsiExperimentBudget(sql, input.botThreadId, item.targetArtifact, {
-      recursionDepth: input.recursionDepth,
-      excludeImprovementId: item.id,
-    }).pipe(Effect.mapError(sqlErr));
-    if (!gate.allowed) {
-      return yield* new NukoRsiError({ message: gate.reason });
-    }
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const updated: RsiImprovement = {
-      ...item,
-      stage: "experimenting",
-      workerThreadId: input.workerThreadId ?? item.workerThreadId,
-      worktreePath: input.worktreePath ?? item.worktreePath,
-      prUrl: input.prUrl ?? item.prUrl,
-      commitSha: input.commitSha ?? item.commitSha,
-      updatedAt: nowIso,
-    };
-    yield* saveImprovement(sql, updated).pipe(Effect.mapError(sqlErr));
+    const updated = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const item = yield* getImprovement(sql, input.botThreadId, input.improvementId);
+          if (item === null) {
+            return yield* new NukoRsiError({
+              message: `Improvement "${input.improvementId}" not found.`,
+            });
+          }
+          if (item.stage !== "hypothesized" && item.stage !== "prioritized") {
+            return yield* new NukoRsiError({
+              message: `Cannot start experiment for improvement "${item.id}" in stage "${item.stage}".`,
+            });
+          }
+          const gate = yield* checkRsiExperimentBudget(
+            sql,
+            input.botThreadId,
+            item.targetArtifact,
+            {
+              recursionDepth: input.recursionDepth,
+              excludeImprovementId: item.id,
+            },
+          );
+          if (!gate.allowed) {
+            return yield* new NukoRsiError({ message: gate.reason });
+          }
+          const nextItem: RsiImprovement = {
+            ...item,
+            stage: "experimenting",
+            workerThreadId: input.workerThreadId ?? item.workerThreadId,
+            worktreePath: input.worktreePath ?? item.worktreePath,
+            prUrl: input.prUrl ?? item.prUrl,
+            commitSha: input.commitSha ?? item.commitSha,
+            updatedAt: nowIso,
+          };
+          yield* saveImprovement(sql, nextItem);
+          return nextItem;
+        }),
+      )
+      .pipe(Effect.mapError(sqlErr));
     yield* notify(input.botThreadId);
     return updated;
   });
