@@ -2952,6 +2952,7 @@ export const layerWsRpc = (
                             : projected,
                           snapshotSequence: snapshot.snapshotSequence,
                           pruneOffWindowMessages,
+                          ...(snapshot.hasOlderRows === true ? { hasOlderRows: true } : {}),
                         }).projection;
                         return input.fields !== undefined ? sliceProjection(bounded) : bounded;
                       }),

@@ -541,6 +541,154 @@ describe("threadHistoryMerge", () => {
         EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
       ),
     ).toBeNull();
+
+    // Bot threads stop continuing as soon as a page contains visible Bot chat content (such as a
+    // routine run or send_to_user), even when hasEarlierUserMessage is true across a routine tail.
+    const routineStart = {
+      ...row(2),
+      item: {
+        ...row(2).item,
+        type: "user_message",
+        messageId: "routine-1",
+        createdBy: "system",
+        creationSource: "server",
+        inputIntent: "turn_start",
+        text: "Routine check",
+        attachments: [],
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [routineStart],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).toBeNull();
+    // Still continues when a Bot page holds only hidden background work items.
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [row(1)],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).not.toBeNull();
+    // Stops on completed HTML renders, MCP app cards, and final Bot chat replies even when the
+    // initiating user message lives on another page.
+    const htmlRenderRow = {
+      ...row(2),
+      item: {
+        ...row(2).item,
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__html_render",
+        status: "completed",
+        output: {
+          htmlRender: {
+            attachmentId: "thread-abc-123.html",
+            title: "Chart",
+            height: 420,
+          },
+        },
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [htmlRenderRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).toBeNull();
+    const mcpAppRow = {
+      ...row(3),
+      item: {
+        ...row(3).item,
+        type: "dynamic_tool",
+        toolName: "mcp__bank__transfer",
+        status: "completed",
+        output: {
+          t3McpApp: {
+            attachmentId: "thread-1-abc-html",
+            server: "bank",
+            tool: "transfer",
+            resourceUri: "ui://bank/app",
+          },
+        },
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [mcpAppRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).toBeNull();
+    const chatReplyRow = {
+      ...row(4),
+      item: {
+        ...row(4).item,
+        type: "assistant_message",
+        runId: "run-chat-known",
+        status: "completed",
+        text: "Final Bot answer",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [chatReplyRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true, botChatRunIds: new Set(["run-chat-known"]) },
+      ),
+    ).toBeNull();
+    // Private run assistant messages do not stop continuation.
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [chatReplyRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true, botChatRunIds: new Set(["other-run"]) },
+      ),
+    ).not.toBeNull();
+    // Completed progress assistant messages hidden behind a newer final reply do not stop continuation.
+    const progressReplyRow = {
+      ...row(3),
+      item: {
+        ...row(3).item,
+        id: "item-progress",
+        type: "assistant_message",
+        runId: "run-chat-known",
+        status: "completed",
+        text: "Checking the logs...",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [progressReplyRow, row(4)], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        {
+          botThread: true,
+          botChatRunIds: new Set(["run-chat-known"]),
+          botExistingItems: [chatReplyRow],
+        },
+      ),
+    ).not.toBeNull();
+    // Active run commentary/latest reply is hidden until the turn ends, so it does not stop Load earlier.
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        { items: [chatReplyRow], hasMoreHistory: true, hasEarlierUserMessage: true },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        {
+          botThread: true,
+          botChatRunIds: new Set(["run-chat-known"]),
+          botActiveRunId: "run-chat-known",
+        },
+      ),
+    ).not.toBeNull();
   });
 
   it("restores pruned backing messages from history pages without clobbering retained pending-task or workflow references", () => {

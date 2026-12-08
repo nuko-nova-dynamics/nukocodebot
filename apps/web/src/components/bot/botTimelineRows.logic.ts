@@ -37,6 +37,51 @@ export type BotTimelineRowsInput = Pick<
  */
 const EMPTY_RUN_IDS: ReadonlySet<string> = new Set();
 
+/** Initial number of visible Bot chat rows rendered on open or return-to-bottom. */
+export const BOT_TIMELINE_WINDOW_SIZE = 40;
+/** Number of buffered Bot chat rows revealed per scroll-up step before fetching older server pages. */
+export const BOT_TIMELINE_WINDOW_STEP = 40;
+const BOT_WINDOW_TARGET_LEAD_ROWS = 5;
+
+export interface BotTimelineWindowResult {
+  readonly rows: MessagesTimelineRow[];
+  readonly hiddenCount: number;
+}
+
+/**
+ * Slices a Bot chat's derived rows to its recent window so infinite threads stay O(N) on open and
+ * return. Automatically expands upward when a restored scroll row, Find match, or citation target
+ * lies earlier in the already-loaded rows.
+ */
+export function windowBotTimelineRows(
+  rows: MessagesTimelineRow[],
+  options: {
+    readonly visibleCount: number;
+    readonly requiredRowIds?: ReadonlySet<string> | undefined;
+  },
+): BotTimelineWindowResult {
+  const count = Math.max(BOT_TIMELINE_WINDOW_SIZE, options.visibleCount);
+  let start = Math.max(0, rows.length - count);
+  if (start > 0 && options.requiredRowIds && options.requiredRowIds.size > 0) {
+    const searchLimit = Math.min(rows.length, start + BOT_WINDOW_TARGET_LEAD_ROWS);
+    for (let index = 0; index < searchLimit; index += 1) {
+      const row = rows[index]!;
+      const messageId = row.kind === "message" ? row.message.id : null;
+      if (
+        options.requiredRowIds.has(row.id) ||
+        (messageId !== null && options.requiredRowIds.has(messageId))
+      ) {
+        start = Math.max(0, index - BOT_WINDOW_TARGET_LEAD_ROWS);
+        break;
+      }
+    }
+  }
+  if (start === 0) {
+    return { rows, hiddenCount: 0 };
+  }
+  return { rows: rows.slice(start), hiddenCount: start };
+}
+
 /** The Bot's opening line, shown before the user's first message; no turn ever wrote it. */
 export interface BotGreeting {
   readonly text: string;
@@ -54,6 +99,10 @@ export function deriveBotTimelineRows(
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
   /** Question ids whose drawn card lies outside the loaded history window. */
   knownFoldedQuestionIds: ReadonlySet<string> = EMPTY_RUN_IDS,
+  /** Scopes synthetic greeting/presence row keys per Bot so thread switches never collide in LegendList. */
+  threadId?: string,
+  /** Suppresses rendering the greeting row when earlier history is still unloaded, without changing setup-prompt classification. */
+  suppressGreetingRow = false,
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -95,7 +144,8 @@ export function deriveBotTimelineRows(
     const action = item === undefined ? null : nukoBotActionOf(item);
     if (action?.kind === "question") drawnQuestionIds.add(action.questionId);
   }
-  const rows: MessagesTimelineRow[] = greeting === null ? [] : [greetingRow(greeting)];
+  const rows: MessagesTimelineRow[] =
+    greeting === null || suppressGreetingRow ? [] : [greetingRow(greeting, threadId)];
   for (const entry of input.timelineEntries) {
     if (entry.id === setupPromptId) continue;
     if (entry.kind === "message" && entry.message.role === "user") {
@@ -135,7 +185,7 @@ export function deriveBotTimelineRows(
       : findTurnStart(input.timelineEntries, chatRunId, input.latestRun?.userMessageId);
   rows.push({
     kind: "bot-presence",
-    id: "bot-presence",
+    id: threadId === undefined ? "bot-presence" : `bot-presence:${threadId}`,
     createdAt: null,
     presence: nukoBotPresence({
       running: chatRunId !== null,
@@ -162,9 +212,9 @@ export function deriveBotTimelineRows(
   return nukoMarkTimeGaps(groupOwnUserMessages(rows)); // nuko: times between groups
 }
 
-function greetingRow(greeting: BotGreeting): MessagesTimelineRow {
+function greetingRow(greeting: BotGreeting, threadId?: string): MessagesTimelineRow {
   return botMessageRow(
-    MessageId.make("bot-greeting"),
+    MessageId.make(threadId === undefined ? "bot-greeting" : `bot-greeting:${threadId}`),
     greeting.text,
     greeting.createdAt,
     null,

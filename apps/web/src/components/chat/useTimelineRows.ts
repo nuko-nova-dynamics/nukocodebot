@@ -45,7 +45,9 @@ export function useStableHandoffRuns(
 
 /** A Bot's thread reads as a chat, from its own small set of rows. */
 interface BotTimelineRowsOptions {
+  readonly threadId?: string;
   readonly greeting: BotGreeting | null;
+  readonly suppressGreetingRow?: boolean;
   readonly chatRunIds: ReadonlySet<string>;
   readonly foldedQuestionIds?: ReadonlySet<string>;
 }
@@ -95,7 +97,14 @@ function createRowsProjector() {
       bot !== null
         ? {
             input,
-            rows: deriveBotTimelineRows(input, bot.greeting, bot.chatRunIds, bot.foldedQuestionIds),
+            rows: deriveBotTimelineRows(
+              input,
+              bot.greeting,
+              bot.chatRunIds,
+              bot.foldedQuestionIds,
+              bot.threadId,
+              bot.suppressGreetingRow,
+            ),
           }
         : deriveMessagesTimelineRowsWithState(input, previous, resolve);
     current = { identity, locale, projection, chatRunIds, foldedQuestionIds };

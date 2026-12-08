@@ -1055,6 +1055,7 @@ export interface ProjectionStoreV2Shape {
       readonly schemaVersion: number;
       readonly snapshotSequence: number;
       readonly projection: OrchestrationV2ThreadProjection;
+      readonly hasOlderRows?: boolean | undefined;
     },
     ProjectionStoreV2Error
   >;
@@ -1067,6 +1068,7 @@ type ProjectionWindow = Omit<
   readonly suppressLocal?: boolean | undefined;
   readonly forkRunIdsJson?: string | undefined;
   readonly historyAnchor?: { readonly threadId: ThreadId; readonly itemId: TurnItemId } | undefined;
+  readonly meta?: { hasOlderRows: boolean } | undefined;
 };
 
 export class ProjectionStoreV2 extends Context.Service<ProjectionStoreV2, ProjectionStoreV2Shape>()(
@@ -3790,6 +3792,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const retainedWindowRows = Effect.fn("ProjectionStore.retainedWindowRows")(function* (
       threadId: ThreadId,
       window: ProjectionWindow,
+      isBotThread = false,
     ) {
       const deferWorkMode = normalizeDeferredWorkMode(window.deferWork);
       const deferWorkEnabled = deferWorkMode !== undefined;
@@ -3945,7 +3948,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   LIMIT ${(window.userTurnLimit ?? 0) + 2}
                 ), boundary AS (
                   SELECT CASE
-                    WHEN COUNT(*) >= ${(window.userTurnLimit ?? 0) + 2} THEN MIN(ordinal)
+                    WHEN ${isBotThread ? 0 : 1} = 1 AND COUNT(*) >= ${(window.userTurnLimit ?? 0) + 2} THEN MIN(ordinal)
                     WHEN (SELECT COUNT(*) FROM turn_anchors) >= ${THREAD_HISTORY_MAX_RAW_TURNS + 2}
                       THEN (SELECT MIN(ordinal) FROM turn_anchors)
                     ELSE 0
@@ -4030,9 +4033,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ORDER BY ordinal DESC
                   LIMIT ${tailRows}
                 ), turn AS (
-                  SELECT (
-                    SELECT COUNT(*) FROM visible_tail WHERE ordinal >= ${boundary.latest}
-                  ) > ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems} AS long_turn
+                  SELECT CASE
+                    WHEN ${isBotThread ? 1 : 0} = 1 THEN 0
+                    ELSE (
+                      SELECT COUNT(*) FROM visible_tail WHERE ordinal >= ${boundary.latest}
+                    ) > ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems}
+                  END AS long_turn
                 ), tail AS (
                   SELECT visible_tail.ordinal FROM visible_tail
                   ORDER BY visible_tail.ordinal DESC
@@ -4367,6 +4373,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   LIMIT CASE
                     WHEN ${window.rowLimit} = 0 THEN 0
                     WHEN ${longTurn ? 1 : 0} = 1 THEN ${window.rowLimit}
+                    WHEN ${isBotThread && window.userTurnLimit !== undefined ? 1 : 0} = 1
+                      THEN ${THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT}
                     WHEN (SELECT row_count FROM latest_user_turn)
                       BETWEEN 1 AND ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems}
                       THEN ${THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT}
@@ -4394,6 +4402,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     LIMIT 1
                   ) AS latest
                   ORDER BY ordinal ASC, turn_item_id ASC
+                ), older_probe AS (
+                  SELECT EXISTS (
+                    SELECT 1
+                    FROM eligible AS earlier
+                    CROSS JOIN (
+                      SELECT ordinal, turn_item_id
+                      FROM retained
+                      ORDER BY ordinal ASC, turn_item_id ASC
+                      LIMIT 1
+                    ) AS oldest
+                    WHERE (
+                      earlier.ordinal < oldest.ordinal
+                      OR (earlier.ordinal = oldest.ordinal AND earlier.turn_item_id < oldest.turn_item_id)
+                    )
+                    ${
+                      turnOmittedItemIds.length === 0
+                        ? sql``
+                        : sql`AND earlier.turn_item_id NOT IN (SELECT value FROM json_each(${encodeIdList(turnOmittedItemIds)}))`
+                    }
+                  ) AS has_older_rows
                 )
               `;
       return { query, turnDeferredWorkByAnchorId };
@@ -4677,8 +4705,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         fields?: ReadonlyArray<ProjectionRecordField>,
         filter?: ProjectionRecordFilter,
       ) {
-        const threadRows = yield* sql<PayloadRow>`
-          SELECT payload_json
+        const threadRows = yield* sql<PayloadRow & { readonly is_bot: number | boolean | null }>`
+          SELECT payload_json, json_extract(payload_json, '$.botConfig.enabled') AS is_bot
           FROM orchestration_v2_projection_threads
           WHERE thread_id = ${threadId}
           LIMIT 1
@@ -4687,6 +4715,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         if (!threadRow) {
           return yield* new ProjectionStoreThreadNotFoundError({ threadId });
         }
+        const isBotThread = threadRow.is_bot === 1 || threadRow.is_bot === true;
         const recentRuns =
           window === undefined && filter?.recentCommandRuns !== undefined
             ? yield* recentCommandRunIds(threadId, filter.recentCommandRuns)
@@ -4718,13 +4747,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly work_last_id?: string | null;
           readonly work_last_ordinal?: number | null;
           readonly work_item_count?: number | null;
+          readonly has_older_rows?: number | null;
         };
         const windowPlan =
           window === undefined ||
           (fields !== undefined && !fields.includes("turnItems")) ||
           promptRuns !== null
             ? undefined
-            : yield* retainedWindowRows(threadId, window);
+            : yield* retainedWindowRows(threadId, window, isBotThread);
         const boundedTurnItemRows: ReadonlyArray<WindowPayloadRow> =
           (fields !== undefined && !fields.includes("turnItems")) ||
           // A command read loads its items once its runs are known.
@@ -4770,14 +4800,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 }
                 ORDER BY ordinal ASC, turn_item_id ASC
               `
-              : yield* sql<PayloadRow>`
+              : yield* sql<WindowPayloadRow>`
                 ${windowPlan!.query}
                 -- CROSS JOIN keeps the sorted IDs as the outer loop, so SQLite
                 -- skips sorting again once the payloads are attached. Carry the
                 -- rowid through selection to avoid a second string-key index lookup.
                 SELECT item.payload_json, tail.turn_item_id AS work_last_id,
-                  deferred.last_ordinal AS work_last_ordinal, deferred.item_count AS work_item_count
+                  deferred.last_ordinal AS work_last_ordinal, deferred.item_count AS work_item_count,
+                  older_probe.has_older_rows
                 FROM retained
+                CROSS JOIN older_probe
                 CROSS JOIN orchestration_v2_projection_turn_items AS item
                   ON item.rowid = retained.item_rowid
                 LEFT JOIN deferred_work deferred ON deferred.run_id = item.run_id
@@ -4790,6 +4822,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
                 ORDER BY retained.ordinal ASC, retained.turn_item_id ASC
               `;
+        if (window?.meta && boundedTurnItemRows[0]?.has_older_rows === 1) {
+          window.meta.hasOlderRows = true;
+        }
         // Decode items once for cohort ids and projection; repeated parsing duplicates retained tool output.
         const decodedTurnItems = yield* decodeRows(
           decodeTurnItemPayload,
@@ -6003,6 +6038,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
           const inheritedRowCount = counted[0]?.inherited_rows ?? null;
           if (inheritedRowCount !== null) {
+            if (window.meta && inheritedRowCount > 0) {
+              window.meta.hasOlderRows = true;
+            }
             return {
               ...projection,
               visibleTurnItems: buildVisibleTurnItems({
@@ -10445,11 +10483,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       `).map((row) => ThreadId.make(row.thread_id))[0] ??
                       threadId,
                   };
+            const windowMeta = { hasOlderRows: false };
             const projection = yield* readProjection(threadId, new Set(), {
               rowLimit: options.rowLimit,
               userTurnLimit: options.userTurnLimit,
               deferWork: options.deferWork,
               pruneOffWindowMessages: options.pruneOffWindowMessages,
+              meta: windowMeta,
               ...(historyAnchor?.threadId === threadId
                 ? { anchorItemId: historyAnchor.itemId }
                 : {}),
@@ -10515,6 +10555,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
               snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
               projection: windowProjection,
+              ...(windowMeta.hasOlderRows ? { hasOlderRows: true as const } : {}),
             };
           }),
         )
