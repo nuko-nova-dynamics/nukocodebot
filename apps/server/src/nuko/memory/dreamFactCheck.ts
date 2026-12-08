@@ -29,7 +29,7 @@ const MAX_CLAIM_CHARS = 300;
 const MAX_BASIS_CHARS = 240;
 const MAX_TEST_PLAN_CHARS = 240;
 const MAX_WEAKNESS_TITLE_CHARS = 200;
-const MAX_SUMMARY_CHARS = 80_000;
+const MAX_SUMMARY_CHARS = 24_000;
 const DREAM_MIN_CONFIDENCE = 0.7;
 const ANTI_LOOP_COOLDOWN_REASON = "Recently proposed in a prior dream (anti-loop cooldown).";
 

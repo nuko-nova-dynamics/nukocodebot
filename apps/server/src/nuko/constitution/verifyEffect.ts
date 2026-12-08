@@ -408,6 +408,7 @@ export const makeLaunchEffectWatcher = (deps: {
             },
             ends: [],
             urgent: true,
+            releaseBatchWatches: false,
             subject: { environmentId: home, threadId: probe.workerThreadId },
           })
           .pipe(Effect.orElseSucceed(() => false));

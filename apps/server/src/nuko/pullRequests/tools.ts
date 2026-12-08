@@ -241,7 +241,10 @@ const ASK_JULIO =
 export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(function* (
   input: typeof MergeRecheckParameters.Type,
 ) {
-  const read = yield* mergeRecheck(input).pipe(Effect.result);
+  const read = yield* mergeRecheck({
+    ...input,
+    expectMerged: input.merged === true,
+  }).pipe(Effect.result);
   // pull_request_merge already confirmed the merge: a failed read leaves only its checks unknown.
   if (read._tag === "Failure" && input.merged === true) {
     return {

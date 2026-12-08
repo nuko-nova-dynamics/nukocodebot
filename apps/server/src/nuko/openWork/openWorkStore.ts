@@ -244,6 +244,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         report_run_id = NULL,
         last_activity_at = CASE WHEN ${touchActivity} = 1 AND last_activity_at < ${at}
           THEN ${at} ELSE last_activity_at END,
+        stalled_woken = CASE WHEN ${touchActivity} = 1 AND last_activity_at < ${at} AND stalled_woken = 2
+          THEN 0 ELSE stalled_woken END,
         ended_at = CASE WHEN ${to} = 'ended' THEN ${at} ELSE ended_at END,
         ended_run_id = CASE WHEN ${to} = 'ended'
           THEN COALESCE(${extra.endedRunId ?? null}, run_id) ELSE ended_run_id END
@@ -354,12 +356,30 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       kind === "unreported"
         ? sql`UPDATE nuko_open_work SET unreported_woken = 1 WHERE id = ${id} AND round = ${round}`
         : sql`UPDATE nuko_open_work SET stalled_woken = 1 WHERE id = ${id} AND round = ${round}`,
-    /** Marks an active-run stall already alerted (`2`) without suppressing a later unreachable notice (`1`). */
-    markActiveStallAlerted: (id: string, round: number) =>
-      sql`
+    /**
+     * Marks an active-run stall already alerted (`2`) without suppressing a later unreachable notice (`1`).
+     * When `expectedRunId` / `maxActivityAt` are provided, guards the write so a late delivery after
+     * the worker resumed or moved to a new run cannot poison the resumed activity.
+     */
+    markActiveStallAlerted: (
+      id: string,
+      round: number,
+      guard?: {
+        readonly expectedRunId?: string | null | undefined;
+        readonly maxActivityAt?: string | undefined;
+      },
+    ) => {
+      const checkRun = guard?.expectedRunId != null ? 1 : 0;
+      const expectedRunId = guard?.expectedRunId ?? null;
+      const checkActivity = guard?.maxActivityAt !== undefined ? 1 : 0;
+      const maxActivityAt = guard?.maxActivityAt ?? "";
+      return sql`
         UPDATE nuko_open_work SET stalled_woken = 2
-        WHERE id = ${id} AND round = ${round} AND stalled_woken = 0
-      `,
+        WHERE id = ${id} AND round = ${round} AND state = 'running' AND stalled_woken = 0
+          AND (${checkRun} = 0 OR run_id IS NULL OR run_id = ${expectedRunId})
+          AND (${checkActivity} = 0 OR last_activity_at <= ${maxActivityAt})
+      `;
+    },
     markEscalated: (id: string, round: number, at: string) =>
       sql<{ id: string }>`
         UPDATE nuko_open_work SET escalated_at = ${at}

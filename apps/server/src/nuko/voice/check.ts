@@ -239,6 +239,17 @@ export const readVoiceDrafts = Effect.fn("NukoVoiceCheck.readDrafts")(function* 
     .slice(0, MAX_DRAFTS);
 });
 
+/** Skip reason when fewer than two edited draft pairs exist (zero LLM cost). */
+export const VOICE_CHECK_INSUFFICIENT_PAIRS_REASON = "Fewer than 2 edited draft pairs this week.";
+
+/**
+ * Deterministic pre-gate for weekly voice checks: the prompt requires at least two edited pairs to
+ * propose any style update, so when fewer than two pairs exist and no gap must be surfaced to
+ * Julio, skip launching a worker LLM entirely.
+ */
+export const shouldSkipVoiceCheck = (replies: DraftReplies): string | null =>
+  replies.pairs.length < 2 && replies.gap === null ? VOICE_CHECK_INSUFFICIENT_PAIRS_REASON : null;
+
 /** A run with nothing to compare reports why, so Julio learns the check was skipped. */
 export const voiceCheckSkippedText = (reason: string) => {
   const why = reason.trim().replace(/\.$/, "");

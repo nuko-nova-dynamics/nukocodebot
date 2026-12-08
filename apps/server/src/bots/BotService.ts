@@ -123,6 +123,17 @@ export interface BotWake {
   readonly legacyKey?: string;
   /** Sent at once with whatever waits for the Bot, instead of after the batch window. */
   readonly urgent?: boolean;
+  /**
+   * When `urgent` is true, whether to also release unrelated held `watchBatch` groups on this Bot.
+   * Defaults to true; set false for worker-scoped alerts (e.g. stall or verifyEffect mismatch) so
+   * an alert on worker A does not break an unrelated batch watch holding workers B, C, D.
+   */
+  readonly releaseBatchWatches?: boolean;
+  /**
+   * Explicitly marks a routine progress or stall wake as eligible to be superseded if a later
+   * terminal end wake for the same `subject` joins the same pending batch.
+   */
+  readonly supersedable?: boolean;
   /** The worker a wake that ends nothing reports on, such as a stop recovery may continue. */
   readonly subject?: BatchMember;
   readonly worker?: {
@@ -191,7 +202,7 @@ export class BotService extends Context.Service<
     readonly wakeLinkedLaunch: (input: BotWake) => Effect.Effect<boolean, BotError>;
     readonly wakeLinkedWorker: (
       input: BotWake & { readonly target: WatchTarget },
-    ) => Effect.Effect<void, BotError>;
+    ) => Effect.Effect<boolean | void, BotError>;
     readonly workerReplyStatus: (
       botThreadId: ThreadId,
       environmentId: EnvironmentId,
@@ -944,8 +955,12 @@ const make = Effect.gen(function* () {
             now,
             hold,
             input.worker?.phase === "end" ? input.worker : undefined,
+            input.worker ?? input.subject,
+            input.supersedable === true,
           );
-          if (input.urgent === true) yield* wakeBatch.releaseBot(input.botThreadId);
+          if (input.urgent === true && input.releaseBatchWatches !== false) {
+            yield* wakeBatch.releaseBot(input.botThreadId);
+          }
           return { urgent: urgent || input.urgent === true };
         }),
       );
@@ -1009,6 +1024,8 @@ const make = Effect.gen(function* () {
       },
       ends: [],
       urgent: asks,
+      subject: { environmentId: entry.environmentId, threadId: entry.threadId },
+      supersedable: !asks,
     });
     yield* saveReply(key, { ...rest, deliveredAt: now }, entry.botThreadId);
   });
@@ -1753,15 +1770,16 @@ const make = Effect.gen(function* () {
             watch.runId === input.target.runId,
         )
       )
-        return;
+        return false;
       if (!(yield* wakeable(input.botThreadId))) {
         yield* updateWatches(input.botThreadId, withoutTargets([input.target]));
-        return;
+        return false;
       }
       yield* deliverWorkerWake(input);
       if (input.ends.length > 0) {
         yield* updateWatches(input.botThreadId, withoutTargets(input.ends));
       }
+      return true;
     }, locked),
     addWatch,
     rebindWorkerWatch: Effect.fn("BotService.rebindWorkerWatch")(function* (botThreadId, from, to) {

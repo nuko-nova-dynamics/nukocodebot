@@ -1,4 +1,6 @@
 import type { PullRequestMergeMethod } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -47,6 +49,12 @@ export interface MergeRecheck {
  * two together. Only a merge commit or a squash commit sitting right on the checked commit counts as
  * clean; anything else (a rebase of several commits, a history that does not fit) is unknown.
  */
+/** Bounded backoff delays when GitHub lags behind a confirmed merge (avoids an extra Bot turn). */
+export const NukoMergeLagRetryDelaysMs = Context.Reference<ReadonlyArray<number>>(
+  "t3/nuko/NukoMergeLagRetryDelaysMs",
+  { defaultValue: () => [1_500, 3_000] },
+);
+
 export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   readonly pullRequestUrl: string;
   readonly headSha: string;
@@ -54,6 +62,9 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   readonly baseRef: string;
   /** The method the Bot passed to pull_request_merge; a squash sits right on the base it met. */
   readonly method?: PullRequestMergeMethod | undefined;
+  /** When true, pull_request_merge already confirmed the merge; retry briefly on eventual-consistency lag. */
+  readonly expectMerged?: boolean | undefined;
+  readonly retryDelaysMs?: ReadonlyArray<number> | undefined;
 }) {
   const match = PULL_URL.exec(input.pullRequestUrl.trim());
   if (match === null) {
@@ -74,7 +85,31 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
         ),
       ),
     );
-  const pull = yield* json(["api", `repos/${owner}/${repo}/pulls/${number}`]);
+  const configuredDelays = yield* NukoMergeLagRetryDelaysMs;
+  const delays = input.expectMerged === true ? (input.retryDelaysMs ?? configuredDelays) : [];
+  let pull = yield* json(["api", `repos/${owner}/${repo}/pulls/${number}`]);
+  const isStrongEnough = (candidate: Record<string, unknown>): boolean => {
+    if (candidate.merged !== true) return false;
+    const into = text(record(candidate.base).ref) || null;
+    const head = SHA.test(text(record(candidate.head).sha))
+      ? text(record(candidate.head).sha)
+      : null;
+    if (into !== input.baseRef) return true;
+    if (head !== null && head.toLowerCase() !== input.headSha.toLowerCase()) return true;
+    return SHA.test(text(candidate.merge_commit_sha));
+  };
+  for (const delayMs of delays) {
+    if (isStrongEnough(pull)) break;
+    if (delayMs > 0) yield* Effect.sleep(Duration.millis(delayMs));
+    const retry = yield* json(["api", `repos/${owner}/${repo}/pulls/${number}`]).pipe(
+      Effect.option,
+    );
+    if (retry._tag === "None") continue;
+    const next = retry.value;
+    // Never replace a confirmed merged payload with a weaker unmerged payload.
+    if (pull.merged === true && next.merged !== true) continue;
+    pull = next;
+  }
   const mergeCommit = text(pull.merge_commit_sha);
   const mergedInto = text(record(pull.base).ref) || null;
   const mergedHead = SHA.test(text(record(pull.head).sha)) ? text(record(pull.head).sha) : null;

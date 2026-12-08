@@ -75,6 +75,7 @@ import {
   ensureVoiceCheckTable,
   isVoiceCheck,
   readVoiceDrafts,
+  shouldSkipVoiceCheck,
   VOICE_REPLIES_MANAGED_HOOKS,
   VOICE_REPLIES_NEED_CLAUDE,
   voiceCheckRunText,
@@ -87,6 +88,8 @@ const STALE_LAUNCH_MS = 10 * 60_000;
 
 /** Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`. */
 const isWebhookFire = (commandId: string) => commandId.includes(":webhook:");
+/** Manual "Run now" fires end in `:manual` and always bypass unchanged-state skip gates. */
+const isManualFire = (commandId: string) => commandId.endsWith(":manual");
 
 const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =>
   new ThreadLaunchService.ThreadLaunchError({
@@ -319,27 +322,32 @@ export const routineLaunches = Layer.effect(
         ),
       );
       const voice = yield* isVoiceCheck(sql, taskId).pipe(Effect.orElseSucceed(() => false));
+      const readVoiceRepliesForModel = Effect.fn("RoutineLaunch.readVoiceReplies")(function* (
+        modelSelection: ModelSelection,
+      ) {
+        const drafts = yield* readVoiceDrafts({ projections });
+        const onClaude = nukoBriefReadsMail(
+          Option.isNone(providers) ? [] : yield* providers.value.getProviders,
+          modelSelection,
+        );
+        return yield* nukoVoiceReplies(
+          drafts,
+          onClaude,
+          managedHooks,
+          Effect.gen(function* () {
+            return yield* readDraftReplies(
+              Option.isNone(models.settings)
+                ? null
+                : behestReader(yield* models.settings.value.getSettings).access,
+              drafts,
+            ).pipe(Effect.provide(FetchHttpClient.layer));
+          }),
+        );
+      });
       // Like the brief: Julio's sent mail is untrusted text, read here and only for a Claude run.
       const voiceText = Effect.fn("RoutineLaunch.voiceText")(
-        function* (modelSelection: ModelSelection) {
-          const drafts = yield* readVoiceDrafts({ projections });
-          const onClaude = nukoBriefReadsMail(
-            Option.isNone(providers) ? [] : yield* providers.value.getProviders,
-            modelSelection,
-          );
-          const replies = yield* nukoVoiceReplies(
-            drafts,
-            onClaude,
-            managedHooks,
-            Effect.gen(function* () {
-              return yield* readDraftReplies(
-                Option.isNone(models.settings)
-                  ? null
-                  : behestReader(yield* models.settings.value.getSettings).access,
-                drafts,
-              ).pipe(Effect.provide(FetchHttpClient.layer));
-            }),
-          );
+        function* (modelSelection: ModelSelection, preloadedReplies?: DraftReplies) {
+          const replies = preloadedReplies ?? (yield* readVoiceRepliesForModel(modelSelection));
           return `${message.text}\n\n${voiceCheckRunText({ voice: yield* nukoReadVoice(), replies })}`;
         },
         Effect.catchCause((cause) =>
@@ -361,11 +369,19 @@ export const routineLaunches = Layer.effect(
       const routine = Effect.fn("RoutineLaunch.routine")(function* (
         threadId: ThreadId,
         checklistParts: ReadonlyArray<string>,
-        dreamBuiltIn?: { readonly builtIn: string; readonly modelSelection: ModelSelection },
+        precomputed?: {
+          readonly builtIn: string;
+          readonly modelSelection: ModelSelection;
+        },
+        preloadedVoice?: {
+          readonly replies: DraftReplies;
+          readonly modelSelection: ModelSelection;
+          readonly fallbackNote?: string | undefined;
+        },
       ) {
         const parts =
-          dreamBuiltIn !== undefined
-            ? dreamBuiltIn
+          precomputed !== undefined
+            ? precomputed
             : owner.kind === "heartbeat" && bot !== null
               ? yield* heartbeatLaunchParts({
                   sql,
@@ -375,11 +391,24 @@ export const routineLaunches = Layer.effect(
                   botModel: bot.modelSelection,
                   taskId,
                   models,
-                })
+                  checklistPrompt: message.text,
+                  previousHash: null,
+                  isManual: true,
+                }).pipe(
+                  Effect.map((res) =>
+                    "skipReason" in res
+                      ? null
+                      : { builtIn: res.builtIn, modelSelection: res.modelSelection },
+                  ),
+                )
               : null;
         // A routine's own model that its provider no longer offers runs on the Bot's instead.
         const fallback =
-          parts === null && owner.ownModel !== false && bot !== null && Option.isSome(providers)
+          parts === null &&
+          preloadedVoice === undefined &&
+          owner.ownModel !== false &&
+          bot !== null &&
+          Option.isSome(providers)
             ? nukoRoutineModelFallback(
                 yield* providers.value.getProviders,
                 input.modelSelection,
@@ -388,6 +417,7 @@ export const routineLaunches = Layer.effect(
             : null;
         const modelSelection =
           parts?.modelSelection ??
+          preloadedVoice?.modelSelection ??
           fallback?.modelSelection ??
           (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
         // Marked before the run starts and kept after the routine is gone: brief/voice/dream stay tool-free.
@@ -412,7 +442,7 @@ export const routineLaunches = Layer.effect(
         const text = brief
           ? yield* briefText(modelSelection)
           : voice
-            ? yield* voiceText(modelSelection)
+            ? yield* voiceText(modelSelection, preloadedVoice?.replies)
             : catchUpRunText(message.text);
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
@@ -422,11 +452,14 @@ export const routineLaunches = Layer.effect(
             botName: bot?.title ?? "your Bot",
             builtIn: parts?.builtIn,
             checklistParts,
-            modelFallback: fallback?.note,
+            modelFallback: preloadedVoice?.fallbackNote ?? fallback?.note,
             structuredJsonOnly: owner.kind === "dream",
           },
         );
         if (parts !== null) return { ...launch, modelSelection: parts.modelSelection };
+        if (preloadedVoice !== undefined) {
+          return { ...launch, modelSelection: preloadedVoice.modelSelection };
+        }
         if (fallback !== null) {
           yield* Effect.logInfo("A routine's model is gone; it runs on its Bot's model.", {
             taskId,
@@ -522,6 +555,62 @@ export const routineLaunches = Layer.effect(
         }
       }
 
+      // Deterministic unchanged-snapshot gate for scheduled heartbeats: skip with zero LLM cost.
+      const heartbeatPrepared =
+        owner.kind === "heartbeat" && bot !== null
+          ? yield* heartbeatLaunchParts({
+              sql,
+              projections,
+              projects,
+              botThreadId: owner.botThreadId,
+              botModel: bot.modelSelection,
+              taskId,
+              models,
+              checklistPrompt: message.text,
+              previousHash: owner.lastHeartbeatHash,
+              isManual: isManualFire(input.commandId),
+            })
+          : null;
+      if (heartbeatPrepared !== null && "skipReason" in heartbeatPrepared) {
+        return yield* skip(input, owner, startedAt, heartbeatPrepared.skipReason);
+      }
+
+      // Deterministic pair-count gate for scheduled voice checks: resolve the final model (with
+      // fallback) ONCE before reading private sent mail so mail read on Claude can never be passed
+      // to a fallback non-Claude model.
+      let preloadedVoice:
+        | {
+            readonly replies: DraftReplies;
+            readonly modelSelection: ModelSelection;
+            readonly fallbackNote?: string | undefined;
+          }
+        | undefined;
+      if (voice && !isManualFire(input.commandId)) {
+        const providerList = Option.isNone(providers) ? [] : yield* providers.value.getProviders;
+        const voiceFallback =
+          owner.ownModel !== false && bot !== null && Option.isSome(providers)
+            ? nukoRoutineModelFallback(providerList, input.modelSelection, bot.modelSelection)
+            : null;
+        const resolvedVoiceModel =
+          voiceFallback?.modelSelection ??
+          (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
+        const fetched = yield* readVoiceRepliesForModel(resolvedVoiceModel).pipe(
+          Effect.map((replies) => ({ ok: true as const, replies })),
+          Effect.catchCause(() => Effect.succeed({ ok: false as const, replies: undefined })),
+        );
+        if (fetched.ok) {
+          const voiceSkip = shouldSkipVoiceCheck(fetched.replies);
+          if (voiceSkip !== null) {
+            return yield* skip(input, owner, startedAt, voiceSkip);
+          }
+          preloadedVoice = {
+            replies: fetched.replies,
+            modelSelection: resolvedVoiceModel,
+            ...(voiceFallback?.note === undefined ? {} : { fallbackNote: voiceFallback.note }),
+          };
+        }
+      }
+
       // Tool-isolation and activity gate for nightly dream runs: skip cleanly with zero LLM cost.
       const dreamPrepared =
         owner.kind === "dream" && bot !== null
@@ -570,9 +659,21 @@ export const routineLaunches = Layer.effect(
         state: "launching",
         startedAt,
         checklistParts: defaultChecklistParts,
+        heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
       });
       yield* PubSub.publish(events.changed, undefined);
-      return yield* routine(threadId, defaultChecklistParts, dreamPrepared ?? undefined);
+      return yield* routine(
+        threadId,
+        defaultChecklistParts,
+        dreamPrepared ??
+          (heartbeatPrepared === null
+            ? undefined
+            : {
+                builtIn: heartbeatPrepared.builtIn,
+                modelSelection: heartbeatPrepared.modelSelection,
+              }),
+        preloadedVoice,
+      );
     });
 
     return ThreadLaunchService.ThreadLaunchService.of({
