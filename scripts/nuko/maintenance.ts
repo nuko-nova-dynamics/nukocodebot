@@ -1333,7 +1333,7 @@ export async function verifyUpgrade(options: {
 }) {
   const { repo, cwd, scratch, base, rollback, root } = options;
   build(cwd);
-  const old = worktree(repo, scratch, base);
+  let old: string | undefined = worktree(repo, scratch, base);
   const home = NodeFS.mkdtempSync(NodePath.join(scratch, "old-home-"));
   let before: string | undefined;
   let seeded: string | undefined;
@@ -1344,6 +1344,10 @@ export async function verifyUpgrade(options: {
     // the older build installed here. Each must reopen the database this build migrates,
     // or no host could install it. The updater makes the same check, too late.
     if (rollback !== null && rollback !== base) {
+      // Only `home`'s database is read from here on, so the base build goes before the rollback
+      // build is checked out: a test box's data disk holds two builds, not three.
+      removeWorktree(repo, old);
+      old = undefined;
       before = worktree(repo, scratch, rollback);
       build(before);
     }
@@ -1366,7 +1370,7 @@ export async function verifyUpgrade(options: {
     }
   } finally {
     if (before) removeWorktree(repo, before);
-    removeWorktree(repo, old);
+    if (old) removeWorktree(repo, old);
     if (seeded) NodeFS.rmSync(seeded, { force: true, recursive: true });
     NodeFS.rmSync(home, { force: true, recursive: true });
   }
