@@ -165,7 +165,7 @@ const applyProjectionAndFilter = (
 
   if (step.project !== undefined && step.project.length > 0) {
     const projected = Object.create(null) as Record<string, unknown>;
-    for (const path of step.project.slice(0, 16)) {
+    for (const path of step.project) {
       if (RESERVED_OBJECT_KEYS.has(path) || parseSafeDotPath(path) === null) continue;
       const hit = readDotPath(value, path);
       if (hit !== undefined) {
@@ -320,10 +320,21 @@ export function validateRecipeSpec(
       }
     }
     let project: ReadonlyArray<string> | undefined;
-    if (Array.isArray(rec["project"])) {
+    if (rec["project"] !== undefined) {
+      if (!Array.isArray(rec["project"])) {
+        return { ok: false, reason: `Step "${id}" \`project\` must be an array of dot paths.` };
+      }
+      if (rec["project"].length > 16) {
+        return { ok: false, reason: `Step "${id}" allows at most 16 projection paths.` };
+      }
       const parsedProject: Array<string> = [];
-      for (const rawPath of rec["project"].slice(0, 16)) {
-        if (typeof rawPath !== "string" || rawPath.trim().length === 0) continue;
+      for (const rawPath of rec["project"]) {
+        if (typeof rawPath !== "string" || rawPath.trim().length === 0) {
+          return {
+            ok: false,
+            reason: `Step "${id}" contains an empty or non-string projection path.`,
+          };
+        }
         const trimmed = rawPath.trim();
         if (RESERVED_OBJECT_KEYS.has(trimmed) || parseSafeDotPath(trimmed) === null) {
           return {
@@ -414,13 +425,22 @@ const fitResultsToBudget = (
   const entries = safeIds.map((stepId) => {
     const hasCurrent = Object.prototype.hasOwnProperty.call(fullResults, stepId);
     const step = stepById.get(stepId);
+    const stepCap =
+      step !== undefined
+        ? Math.min(
+            MAX_STEP_MAX_CHARS,
+            Math.max(100, Math.round(step.maxChars ?? DEFAULT_STEP_MAX_CHARS)),
+          )
+        : MAX_STEP_MAX_CHARS;
+    const rawValue = hasCurrent ? fullResults[stepId] : null;
+    const rawSerialized = encodeRsiJson(rawValue);
     const candidate = hasCurrent
       ? step !== undefined
-        ? clipStepOutput(fullResults[stepId], step)
-        : fullResults[stepId]
+        ? clipStepOutput(rawValue, step)
+        : rawValue
       : null;
     const serialized = encodeRsiJson(candidate);
-    return { stepId, hasCurrent, candidate, serialized };
+    return { stepId, hasCurrent, stepCap, rawSerialized, candidate, serialized };
   });
 
   // Fast path: all clipped candidates fit within MAX_TOTAL_OUTPUT_CHARS.
@@ -462,8 +482,12 @@ const fitResultsToBudget = (
     const entry = unassigned[i]!;
     const remainingCount = unassigned.length - i;
     const share = Math.floor(remainingBudget / remainingCount);
+    const targetBudget = Math.min(entry.stepCap, Math.max(18, share));
+    // Fit the original serialized value directly so large outputs are never double-truncated.
     const fitted = entry.hasCurrent
-      ? fitTruncatedPreview(entry.serialized, Math.max(18, share))
+      ? entry.rawSerialized.length <= targetBudget
+        ? entry.candidate
+        : fitTruncatedPreview(entry.rawSerialized, targetBudget)
       : null;
     const fittedChars = encodeRsiJson(fitted).length;
     assigned.set(entry.stepId, fitted);
@@ -949,8 +973,8 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
 
   const outputPayload = diff.unchanged ? {} : diff.delta;
   const returnedChars = encodeRsiJson(outputPayload).length;
-  // Measured token savings: exact chars omitted from LLM context divided by 4.
-  const measuredTokensSaved = Math.max(0, Math.round((totalChars - returnedChars) / 4));
+  // Character-heuristic token estimate (~4 chars/token) for omitted recipe payload.
+  const estimatedTokensSaved = Math.max(0, Math.round((totalChars - returnedChars) / 4));
   const nowIso = DateTime.formatIso(yield* DateTime.now);
   const runId = yield* makeId("rrun");
   const diffSummary = diff.unchanged
@@ -980,7 +1004,7 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
         ) VALUES (
           ${runId}, ${row.id}, ${input.botThreadId}, ${row.current_version}, 'run',
           ${diff.unchanged ? 1 : 0}, ${snapshotHash}, ${diffSummary.slice(0, 320)},
-          ${returnedChars}, ${measuredTokensSaved}, ${durationMs}, ${nowIso}
+          ${returnedChars}, ${estimatedTokensSaved}, ${durationMs}, ${nowIso}
         )
       `;
       yield* sql`
@@ -989,7 +1013,7 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
             last_snapshot_json = ${storedSnapshotJson},
             run_count = run_count + 1,
             unchanged_count = unchanged_count + ${diff.unchanged ? 1 : 0},
-            estimated_tokens_saved = estimated_tokens_saved + ${measuredTokensSaved},
+            estimated_tokens_saved = estimated_tokens_saved + ${estimatedTokensSaved},
             last_run_at = ${nowIso},
             last_outcome = ${diff.unchanged ? "unchanged" : "changed"},
             updated_at = ${nowIso}
@@ -998,14 +1022,14 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
           AND status = 'adopted'
           AND run_count = ${row.run_count}
       `;
-      if (diff.unchanged && measuredTokensSaved > 0) {
+      if (diff.unchanged && estimatedTokensSaved > 0) {
         const awId = yield* makeId("aw");
         yield* recordAvoidedWorkRow(sql, {
           id: awId,
           botThreadId: input.botThreadId,
           kind: "recipe_unchanged",
-          measuredTokensSaved,
-          estimatedTokensSaved: 0,
+          measuredTokensSaved: 0,
+          estimatedTokensSaved,
           estimatedUsdSaved: 0,
           detail: `Recipe "${row.name}" (${row.id}) unchanged across ${validated.spec.steps.length} steps`,
           createdAt: nowIso,
@@ -1022,7 +1046,7 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
     snapshotHash,
     changedStepIds: diff.changedStepIds,
     unchangedStepIds: diff.unchangedStepIds,
-    measuredTokensSaved,
+    estimatedTokensSaved,
     durationMs,
     summary: diffSummary,
     ...(diff.unchanged ? {} : { delta: diff.delta }),

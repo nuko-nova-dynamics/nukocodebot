@@ -400,11 +400,13 @@ export function appendRecall(
     if (filterCorrection !== null && memoryContradictsCorrection(match.text, filterCorrection)) {
       continue;
     }
-    const encodedRecallLine = canonicalRecallLine(match.text);
-    if (alreadyInjected?.has(encodedRecallLine) === true) {
-      sessionDuplicatesFiltered += 1;
-      sessionDuplicatesChars += encodedRecallLine.length + 1;
-      continue;
+    if (match.stale === undefined) {
+      const encodedRecallLine = canonicalRecallLine(match.text);
+      if (alreadyInjected?.has(encodedRecallLine) === true) {
+        sessionDuplicatesFiltered += 1;
+        sessionDuplicatesChars += encodedRecallLine.length + 1;
+        continue;
+      }
     }
     const timestampMs = match.reportedAt ?? match.validFrom;
     const ageHours =

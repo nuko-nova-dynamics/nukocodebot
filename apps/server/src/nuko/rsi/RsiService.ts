@@ -374,7 +374,7 @@ export interface RsiServiceShape {
         readonly snapshotHash: string;
         readonly changedStepIds: ReadonlyArray<string>;
         readonly unchangedStepIds: ReadonlyArray<string>;
-        readonly measuredTokensSaved: number;
+        readonly estimatedTokensSaved: number;
         readonly durationMs: number;
         readonly summary: string;
         readonly delta?: Readonly<Record<string, unknown>>;
@@ -2022,7 +2022,7 @@ const make = Effect.gen(function* () {
         ),
       test: (input) =>
         testRecipe(sql, input).pipe(
-          Effect.tap(() => notify(input.botThreadId)),
+          Effect.ensuring(notify(input.botThreadId)),
           Effect.mapError(sqlErr),
         ),
       adopt: (input) =>

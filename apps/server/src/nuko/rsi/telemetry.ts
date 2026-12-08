@@ -269,8 +269,8 @@ export function classifyTelemetryTriggerKind(
     return "routine";
   }
   if (input.isInteractiveUserMessage === true) return "user";
-  if (input.isSubagent === true || !input.isBotThread) return "worker";
   if (input.isWakeNotification === true) return "wake";
+  if (input.isSubagent === true || !input.isBotThread) return "worker";
   return "user";
 }
 
@@ -384,9 +384,11 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
 
   const inputTokens = safeTokenCount(input.inputTokens);
   const cacheEligibleInputTokens =
-    input.cacheEligibleInputTokens === undefined
-      ? inputTokens
-      : Math.min(inputTokens, safeTokenCount(input.cacheEligibleInputTokens));
+    input.cacheEligibleInputTokens !== undefined
+      ? Math.min(inputTokens, safeTokenCount(input.cacheEligibleInputTokens))
+      : input.cachedTokens !== undefined
+        ? inputTokens
+        : 0;
   const outputTokens = safeTokenCount(input.outputTokens);
   const cachedTokens = safeTokenCount(input.cachedTokens);
   const cacheCreationTokens = safeTokenCount(input.cacheCreationTokens);
@@ -539,7 +541,9 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
   // Rolling provider-turn efficiency detectors run only on real provider-turn observations.
   if (!isSyntheticRow) {
     // Efficiency detector 1: low prompt-cache hit rate on heavy multi-turn sessions.
-    const cacheWindow = recentRows.slice(0, 10);
+    const cacheWindow = recentRows
+      .filter((row) => row.cache_eligible_input_tokens > 0)
+      .slice(0, 10);
     if (cacheWindow.length >= LOW_CACHE_MIN_TURNS) {
       const windowInput = cacheWindow.reduce(
         (sum, row) => sum + row.cache_eligible_input_tokens,
@@ -692,6 +696,8 @@ export function normalizeTurnUsageForTelemetry(
   const primaryOutputTokens = safeTokenCount(primary?.outputTokens ?? fallback?.outputTokens);
   const excludedOtherInputTokens = safeTokenCount(primary?.otherUsage?.inputTokens);
   const excludedOtherOutputTokens = safeTokenCount(primary?.otherUsage?.outputTokens);
+  const hasCacheReadCounter =
+    primary?.cachedInputTokens !== undefined || fallback?.cachedInputTokens !== undefined;
   const cachedTokens = Math.min(
     primaryInputTokens,
     safeTokenCount(primary?.cachedInputTokens ?? fallback?.cachedInputTokens),
@@ -703,7 +709,7 @@ export function normalizeTurnUsageForTelemetry(
   const reasoningTokens = Math.min(primaryOutputTokens, safeTokenCount(primary?.reasoningTokens));
   return {
     inputTokens: primaryInputTokens + excludedOtherInputTokens,
-    cacheEligibleInputTokens: primaryInputTokens,
+    cacheEligibleInputTokens: hasCacheReadCounter ? primaryInputTokens : 0,
     outputTokens: primaryOutputTokens + excludedOtherOutputTokens,
     primaryOutputTokens,
     cachedTokens,

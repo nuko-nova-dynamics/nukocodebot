@@ -204,15 +204,16 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         expect(run1.unchanged).toBe(false);
         expect(run1.changedStepIds).toEqual(["mem", "alerts"]);
 
-        // Run 2: identical state returns unchanged: true with 0 delta payload and logs measured avoided-work!
+        // Run 2: identical state returns unchanged: true with 0 delta payload and logs estimated avoided-work!
         const run2 = yield* runRecipe(sql, { botThreadId: botA, recipeId: draft.id, executor });
         expect(run2.unchanged).toBe(true);
         expect(run2.delta).toBeUndefined();
-        expect(run2.measuredTokensSaved).toBeGreaterThan(0);
+        expect(run2.estimatedTokensSaved).toBeGreaterThan(0);
 
         const telAfterUnchanged = yield* readTelemetrySummary(sql, botA, 168);
         expect(telAfterUnchanged.avoidedWork?.totalEvents).toBe(1);
-        expect(telAfterUnchanged.avoidedWork?.measuredTokensSaved).toBe(run2.measuredTokensSaved);
+        expect(telAfterUnchanged.avoidedWork?.measuredTokensSaved).toBe(0);
+        expect(telAfterUnchanged.avoidedWork?.estimatedTokensSaved).toBe(run2.estimatedTokensSaved);
 
         // Run 3: only `alerts` changed -> `mem` omitted from delta!
         stepState = { ...stepState, alerts: ["disk ok", "cert expires in 5d"] };
@@ -552,11 +553,23 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         expect(omittedExpectedTest.passed).toBe(false);
         expect(omittedExpectedTest.missingExpected).toContain("rows_step.rows.0typo.text");
 
-        // R5-2: All 8 changed steps (4k each) receive fair previews within 12,000 chars (zero silently dropped).
+        // R6-1: Projection lists exceeding 16 paths must be rejected instead of silently truncated.
+        const tooManyProjections = validateRecipeSpec({
+          steps: [
+            {
+              id: "wide",
+              kind: "bot_memory_read",
+              project: Array.from({ length: 17 }, (_, idx) => `f${idx}`),
+            },
+          ],
+        });
+        expect(tooManyProjections.ok).toBe(false);
+
+        // R5-2 & R6-5: All 8 changed steps (6,014 chars each) receive direct non-double-truncated previews within 12,000 chars.
         let eightValues: Record<string, string> = Object.fromEntries(
           Array.from({ length: 8 }, (_, idx) => [
             `s${idx + 1}`,
-            `${String(idx + 1)}`.repeat(3_960),
+            `${String(idx + 1)}`.repeat(6_000),
           ]),
         );
         const eightExecutor: RecipeStepExecutor = {
@@ -565,7 +578,7 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         const eightRecipe = yield* proposeRecipe(sql, {
           botThreadId: botA,
           name: "Eight Step Fair Budget",
-          description: "Ensures all 8 changed steps receive previews within 12k chars.",
+          description: "Ensures all 8 changed steps receive direct previews within 12k chars.",
           spec: {
             steps: Array.from({ length: 8 }, (_, idx) => ({
               id: `s${idx + 1}`,
@@ -587,6 +600,13 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         });
         expect(Object.keys(eightRun1.delta ?? {})).toHaveLength(8);
         expect(JSON.stringify(eightRun1.delta).length).toBeLessThanOrEqual(12_000);
+        // R6-5: Previews wrap original serialized data (totalChars > 6000), never double-truncated metadata.
+        const firstPreview = eightRun1.delta?.["s1"] as {
+          readonly totalChars?: number;
+          readonly preview?: string;
+        };
+        expect(firstPreview?.totalChars).toBeGreaterThan(6_000);
+        expect(firstPreview?.preview).not.toContain('"truncated":true');
         // Only s8 changes -> gets its full clipped output (not truncated down to 1/8th!).
         eightValues = { ...eightValues, s8: "z".repeat(3_960) };
         const eightRun2 = yield* runRecipe(sql, {
@@ -871,6 +891,48 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
           const rsi = yield* RsiService.RsiService;
           const sql = yield* SqlClient.SqlClient;
           const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+          // R6-2: Turns without a cache-read counter preserve inputTokens for budget accounting,
+          // report cacheEligibleInputTokens === 0, and do NOT trigger low-cache-hit-rate alerts.
+          const normalizedNoCache = normalizeTurnUsageForTelemetry({
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              inputTokens: 45_000,
+              outputTokens: 400,
+              hasSubagents: false,
+            },
+          });
+          expect(normalizedNoCache.inputTokens).toBe(45_000);
+          expect(normalizedNoCache.cacheEligibleInputTokens).toBe(0);
+
+          const botNoCache = ThreadId.make("bot-no-cache-counter");
+          for (let i = 0; i < 6; i += 1) {
+            yield* recordTurnTelemetryAndDetectWeaknesses(sql, {
+              id: `turn-nocache-${i}`,
+              botThreadId: botNoCache,
+              threadId: botNoCache,
+              category: "chat",
+              triggerKind: "user",
+              provider: "openai-1",
+              model: "gpt-5",
+              inputTokens: 45_000,
+              outputTokens: 400,
+              createdAt: nowIso,
+            });
+          }
+          const noCacheWeaknesses = yield* listWeaknesses(sql, botNoCache, 20);
+          expect(
+            noCacheWeaknesses.some((w) => w.fingerprint === "telemetry:low-cache-hit-rate"),
+          ).toBe(false);
+
+          // R6-4: Confirmed wake notification in a worker thread keeps category "worker" with triggerKind "wake".
+          expect(
+            classifyTelemetryTriggerKind({
+              isBotThread: false,
+              isWakeNotification: true,
+            }),
+          ).toBe("wake");
 
           // Feed 8 cold-cache routine turns + 3 compactions to trigger efficiency weakness detectors.
           for (let i = 0; i < 8; i += 1) {
