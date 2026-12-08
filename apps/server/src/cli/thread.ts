@@ -39,6 +39,7 @@ import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { nukoThreadSeenCommand } from "../nuko/messageSeenCli.ts"; // nuko:
+import { nukoThreadMoveCommand } from "../nuko/threadMoveCli.ts"; // nuko:
 
 /**
  * Short enough that a run which stops to ask the user something is noticed
@@ -1205,5 +1206,6 @@ export const threadCommand = Command.make("thread").pipe(
     threadSendCommand,
     threadShowCommand,
     nukoThreadSeenCommand, // nuko:
+    nukoThreadMoveCommand, // nuko:
   ]),
 );

@@ -120,6 +120,7 @@ import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { BOT_TOOL_PREFIX, BotToolkit } from "./toolkits/bot/tools.ts";
 import * as BotHandlers from "./toolkits/bot/handlers.ts";
 import * as NukoRoutineTools from "../nuko/routines/mcp.ts";
+import * as NukoThreadMove from "../nuko/threadProjectMove/mcp.ts"; // nuko:
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
@@ -2004,5 +2005,6 @@ export const layer = layerMcpTransport(
     registerNukoMaintenance(toolkitRegistration), // nuko: register status and deliver failed-night wakes
     layerWorkerMoveRecovery, // nuko:
     registerBotMemoryTools(toolkitRegistration), // nuko: register configured bot memory tools
+    toolkitRegistration(NukoThreadMove.ThreadMoveToolkit, NukoThreadMove.threadMoveToolHandlers), // nuko:
   ).pipe(Layer.provide(ToolFailures.layer)),
 );

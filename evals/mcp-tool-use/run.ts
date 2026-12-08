@@ -70,6 +70,7 @@ import {
 import { standbyReplyPrompt } from "../../apps/server/src/nuko/standby/replyPrompt.ts"; // nuko:
 import { standbySummaryPrompt } from "../../apps/server/src/nuko/standby/summaryPrompt.ts"; // nuko:
 import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
+import { ThreadMoveToolkit } from "../../apps/server/src/nuko/threadProjectMove/tools.ts"; // nuko:
 import { heartbeatRunText } from "../../apps/server/src/nuko/routines/heartbeat.ts"; // nuko:
 import { routineRunText } from "../../apps/server/src/nuko/routines/routineRunText.ts"; // nuko:
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
@@ -650,6 +651,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   NukoMaintenanceToolkit, // nuko: include maintenance status in bot evals
   ...botMemoryEvalToolkits(), // nuko: include memory tools in mocked bot evals
   RoutineToolkit, // nuko: a Bot's routine tools
+  ThreadMoveToolkit, // nuko: moving threads between projects
   WorkflowToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
