@@ -280,6 +280,11 @@ interface HubProvider {
     readonly call: HubCall;
     readonly checkedAt: string;
   }) => Effect.Effect<HubReading, UsageLimitSourceError | Schema.SchemaError>;
+  /**
+   * nuko: a fresh record stands in for the upstream read. Off when the read also fetches data the
+   * headers lack (Codex reset credits), so the reader still reads on its interval.
+   */
+  readonly recordReplacesRead?: boolean;
   /** nuko: builds a reading from the quota headers the hub recorded, without an upstream call. */
   readonly passive?: (input: {
     readonly account: AuthFile;
@@ -416,9 +421,6 @@ const CODEX_HUB: HubProvider = {
   }),
   // nuko: the same windows from the X-Codex-* headers of the account's last response.
   passive: ({ account, signals, checkedAt, nowMs }) => {
-    const active = signals.get("x-codex-active-limit");
-    // Headers scoped to another limit do not describe the account's Codex windows.
-    if (active && active !== "codex" && active !== "default") return undefined;
     const toWindow = (slot: "primary" | "secondary") => {
       const usedPercent = signalNumber(signals, `x-codex-${slot}-used-percent`);
       if (usedPercent === undefined) return null;
@@ -496,6 +498,7 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
           }).limits,
         };
       }),
+      recordReplacesRead: true,
       // nuko: the session and weekly windows from the anthropic-ratelimit-unified-* headers of the
       // account's last response; utilization there is a fraction and the reset is epoch seconds.
       passive: ({ account, signals, checkedAt, nowMs }) => {
@@ -565,8 +568,10 @@ interface UpstreamGate {
   readonly nextReadAt: number;
   /** Consecutive 429s since the last successful read. */
   readonly rateLimited: number;
-  /** When the last successful upstream read ran. */
+  /** When the last successful upstream read (or redemption) ran; older hub records are ignored. */
   readonly readAt: number;
+  /** Reset credits from the last upstream read, kept on readings built from hub records. */
+  readonly credits?: UsageLimitSourceAccount["usageLimits"]["resetCredits"];
 }
 
 export const makeCliproxyApi = Effect.gen(function* () {
@@ -633,7 +638,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
     header: Record<string, string>,
     url: string,
     data?: unknown,
-    onRateLimited?: (retryAfterMs: number | undefined) => void,
+    onRateLimited?: (respondedAtMs: number, retryAfterMs: number | undefined) => void,
   ) {
     const raw = yield* management(hub, "api-call", {
       auth_index: account.auth_index,
@@ -644,7 +649,8 @@ export const makeCliproxyApi = Effect.gen(function* () {
     });
     const response = yield* decodeApiResponse(raw);
     if (response.status_code === 429 && onRateLimited) {
-      onRateLimited(retryAfterMs(response.header, DateTime.toEpochMillis(yield* DateTime.now)));
+      const respondedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+      onRateLimited(respondedAtMs, retryAfterMs(response.header, respondedAtMs));
     }
     if (response.status_code < 200 || response.status_code >= 300) {
       return yield* new UsageLimitSourceError({
@@ -669,77 +675,101 @@ export const makeCliproxyApi = Effect.gen(function* () {
       // A probeFailed reading lets the caller keep this account's last good reading.
       usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message }),
     });
+    const key = gateKey(hub, account);
+    const gate = gates.get(key);
     // nuko: a reading from the hub's record is stamped with when the hub saw it, so its age shows
-    // and a fresher upstream reading from another environment wins the client-side merge.
+    // and a fresher upstream reading from another environment wins the client-side merge. A record
+    // older than this environment's last upstream read or redemption is ignored.
     const observed = provider.passive ? observedQuota(account) : undefined;
-    const recorded = observed
-      ? provider.passive?.({
-          account,
-          signals: observed.signals,
-          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(observed.observedAtMs)),
-          nowMs,
-        })
-      : undefined;
+    const recorded =
+      observed && observed.observedAtMs > (gate?.readAt ?? 0)
+        ? provider.passive?.({
+            account,
+            signals: observed.signals,
+            checkedAt: DateTime.formatIso(DateTime.makeUnsafe(observed.observedAtMs)),
+            nowMs,
+          })
+        : undefined;
     const passive =
       observed && recorded
         ? {
             at: observed.observedAtMs,
-            account: { id: account.id, driver: provider.driver, ...recorded },
+            account: {
+              id: account.id,
+              driver: provider.driver,
+              ...recorded,
+              ...(gate?.credits
+                ? { usageLimits: { ...recorded.usageLimits, resetCredits: gate.credits } }
+                : {}),
+            },
           }
         : undefined;
     const refresh = options.refreshAccountId === account.id;
-    if (!refresh && passive && nowMs - passive.at < UPSTREAM_READ_INTERVAL_MS) {
+    if (
+      !refresh &&
+      provider.recordReplacesRead &&
+      passive &&
+      nowMs - passive.at < UPSTREAM_READ_INTERVAL_MS
+    ) {
       return passive.account;
     }
-    if (!refresh && options.upstream === false) {
+    // Providers whose quota the hub does not record (Grok) keep reading on every environment.
+    if (!refresh && options.upstream === false && provider.passive) {
       return (
         passive?.account ??
         unread(
-          "Another environment reads this account's usage, and the hub has no quota recorded for it.",
+          "Another environment reads this account's usage, and the hub has no newer quota recorded for it.",
         )
       );
     }
-    const key = gateKey(hub, account);
-    const gate = gates.get(key);
-    // The newer of the hub's record and this environment's last upstream reading wins.
-    const recordedIsNewer = passive !== undefined && passive.at > (gate?.readAt ?? 0);
     if (!refresh && gate && nowMs < gate.nextReadAt) {
-      if (recordedIsNewer) return passive.account;
-      return unread(
-        gate.rateLimited > 0
-          ? "The provider is rate limiting usage reads; this account is read again later."
-          : "This account's usage was read recently.",
+      return (
+        passive?.account ??
+        unread(
+          gate.rateLimited > 0
+            ? "The provider is rate limiting usage reads; this account is read again later."
+            : "This account's usage was read recently.",
+        )
       );
     }
-    let rateLimited = false;
-    let wait: number | undefined;
+    // Any attempt, failed or not, holds the next one back a full interval; a 429 can extend it.
+    const rateLimitedBefore = gate?.rateLimited ?? 0;
+    gates.set(key, {
+      ...gate,
+      nextReadAt: nowMs + UPSTREAM_READ_INTERVAL_MS,
+      rateLimited: rateLimitedBefore,
+      readAt: gate?.readAt ?? 0,
+    });
+    let limitedUntil: number | undefined;
     const call: HubCall = (url, data) =>
-      apiCall(hub, account, provider.header(account), url, data, (retryAfter) => {
-        rateLimited = true;
-        wait ??= retryAfter;
+      apiCall(hub, account, provider.header(account), url, data, (respondedAtMs, retryAfter) => {
+        const backoff = Math.min(
+          RATE_LIMIT_BACKOFF_BASE_MS * 2 ** rateLimitedBefore,
+          RATE_LIMIT_BACKOFF_MAX_MS,
+        );
+        limitedUntil = Math.max(limitedUntil ?? 0, respondedAtMs + (retryAfter ?? backoff));
       });
     const reading = yield* provider.read({ account, call, checkedAt }).pipe(Effect.result);
     if (reading._tag === "Success") {
+      const credits = reading.success.usageLimits.resetCredits;
       gates.set(key, {
         nextReadAt: nowMs + UPSTREAM_READ_INTERVAL_MS,
         rateLimited: 0,
         readAt: nowMs,
+        ...(credits ? { credits } : {}),
       });
       return { id: account.id, driver: provider.driver, ...reading.success };
     }
-    if (rateLimited) {
-      const count = (gate?.rateLimited ?? 0) + 1;
-      const backoff = Math.min(
-        RATE_LIMIT_BACKOFF_BASE_MS * 2 ** (count - 1),
-        RATE_LIMIT_BACKOFF_MAX_MS,
-      );
+    if (limitedUntil !== undefined) {
+      const current = gates.get(key);
       gates.set(key, {
-        nextReadAt: nowMs + (wait ?? backoff),
-        rateLimited: count,
-        readAt: gate?.readAt ?? 0,
+        ...current,
+        nextReadAt: limitedUntil,
+        rateLimited: rateLimitedBefore + 1,
+        readAt: current?.readAt ?? 0,
       });
     }
-    if (recordedIsNewer) return passive.account;
+    if (passive) return passive.account;
     const error = reading.failure;
     // Source-error details are already credential-free (status codes only).
     return unread(
@@ -846,6 +876,9 @@ export const makeCliproxyApi = Effect.gen(function* () {
         } as const
       )[response.code];
       if (outcome !== "reset" && outcome !== "alreadyRedeemed") return { outcome };
+      // nuko: hub records from before the redemption no longer describe the account.
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      gates.set(gateKey(hub, account), { nextReadAt: 0, rateLimited: 0, readAt: now });
       const cleared = yield* management(hub, "reset-quota", {
         auth_index: account.auth_index,
       }).pipe(Effect.result);

@@ -319,7 +319,18 @@ export const make = Effect.gen(function* () {
     // nuko: the redeemed account is read from the provider now, whichever environment reads usage.
     const snapshot = yield* readSource(input.sourceId, config, input.accountId);
     const previous = yield* Ref.get(stateRef);
-    yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
+    // nuko: accounts held back by their read interval keep their last good readings.
+    const [kept = snapshot] = keepLastGoodReadings(previous, [snapshot]);
+    const merged = {
+      ...kept,
+      accounts: kept.accounts.map(
+        (account) =>
+          (account.id === input.accountId
+            ? snapshot.accounts.find((candidate) => candidate.id === account.id)
+            : undefined) ?? account,
+      ),
+    };
+    yield* publish(previous.map((source) => (source.id === input.sourceId ? merged : source)));
     return result;
   }, refreshLock.withPermits(1));
 

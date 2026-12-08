@@ -509,4 +509,47 @@ describe("CLIProxyAPI upstream usage reads", () => {
       expect(upstreamCalls(test)).toBe(5);
     }),
   );
+
+  it.effect("a failed read other than a 429 also waits a full interval", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      const test = fixture({ accounts: [claude], upstream: () => ({ status: 503, body: {} }) });
+      const api = yield* test.api;
+      yield* api.readAccounts(config);
+      yield* TestClock.adjust("29 minutes");
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(1);
+      yield* TestClock.adjust("1 minute");
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+    }),
+  );
+
+  it.effect("a Codex reading from fresh traffic keeps the reset credits of the last read", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      const codex: NonNullable<Parameters<typeof fixture>[0]>["accounts"] = [{ ...accounts[0]! }];
+      const test = fixture({ accounts: codex });
+      const api = yield* test.api;
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      yield* TestClock.adjust("5 minutes");
+      codex[0] = {
+        ...accounts[0]!,
+        quota: {
+          observed_at: DateTime.formatIso(DateTime.makeUnsafe(START + 4 * 60_000)),
+          signals: {
+            "X-Codex-Active-Limit": "premium",
+            "X-Codex-Secondary-Used-Percent": "81",
+            "X-Codex-Secondary-Window-Minutes": "10080",
+            "X-Codex-Secondary-Reset-At": "4070908800",
+          },
+        },
+      };
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      expect(result[0]?.usageLimits.windows).toMatchObject([{ kind: "weekly", usedPercent: 81 }]);
+      expect(result[0]?.usageLimits.resetCredits?.availableCount).toBe(2);
+    }),
+  );
 });
