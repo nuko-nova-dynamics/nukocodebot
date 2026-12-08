@@ -1,4 +1,10 @@
-import type { RsiDreamPolicy, RsiDreamReport, RsiImprovement, ThreadId } from "@t3tools/contracts";
+import type {
+  ProjectId,
+  RsiDreamPolicy,
+  RsiDreamReport,
+  RsiImprovement,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -169,6 +175,7 @@ export const readDreamRsiContext = Effect.fn("NukoRsi.readDreamRsiContext")(func
   policy: RsiDreamPolicy,
   sinceIso: string,
   excludeOccurrenceId?: string,
+  allowedProjectIds?: ReadonlyArray<ProjectId>,
 ) {
   const now = yield* DateTime.now;
   const nowMs = DateTime.toEpochMillis(now);
@@ -225,19 +232,46 @@ export const readDreamRsiContext = Effect.fn("NukoRsi.readDreamRsiContext")(func
     })
     .slice(0, MAX_WORKER_SUMMARIES);
 
-  const knowledgeRows = policy.includeKnowledgeGaps
-    ? yield* sql<KnowledgeRow>`
-        SELECT *
-        FROM nuko_rsi_knowledge
-        WHERE bot_thread_id = ${botThreadId}
-          AND status IN ('contradicted', 'stale', 'active')
-        ORDER BY
-          CASE status WHEN 'contradicted' THEN 0 WHEN 'stale' THEN 1 ELSE 2 END,
-          confidence ASC,
-          updated_at DESC
-        LIMIT 40
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<KnowledgeRow>))
-    : [];
+  const projectIds = allowedProjectIds === undefined ? undefined : [...new Set(allowedProjectIds)];
+  const knowledgeRows = !policy.includeKnowledgeGaps
+    ? []
+    : projectIds === undefined
+      ? yield* sql<KnowledgeRow>`
+          SELECT *
+          FROM nuko_rsi_knowledge
+          WHERE bot_thread_id = ${botThreadId}
+            AND status IN ('contradicted', 'stale', 'active')
+          ORDER BY
+            CASE status WHEN 'contradicted' THEN 0 WHEN 'stale' THEN 1 ELSE 2 END,
+            confidence ASC,
+            updated_at DESC
+          LIMIT 40
+        `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<KnowledgeRow>))
+      : projectIds.length > 0
+        ? yield* sql<KnowledgeRow>`
+            SELECT *
+            FROM nuko_rsi_knowledge
+            WHERE bot_thread_id = ${botThreadId}
+              AND status IN ('contradicted', 'stale', 'active')
+              AND (scope != 'project' OR ${sql.in("project_id", projectIds)})
+            ORDER BY
+              CASE status WHEN 'contradicted' THEN 0 WHEN 'stale' THEN 1 ELSE 2 END,
+              confidence ASC,
+              updated_at DESC
+            LIMIT 40
+          `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<KnowledgeRow>))
+        : yield* sql<KnowledgeRow>`
+            SELECT *
+            FROM nuko_rsi_knowledge
+            WHERE bot_thread_id = ${botThreadId}
+              AND status IN ('contradicted', 'stale', 'active')
+              AND scope != 'project'
+            ORDER BY
+              CASE status WHEN 'contradicted' THEN 0 WHEN 'stale' THEN 1 ELSE 2 END,
+              confidence ASC,
+              updated_at DESC
+            LIMIT 40
+          `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<KnowledgeRow>));
 
   const knowledgeGaps: Array<string> = [];
   for (const row of knowledgeRows) {

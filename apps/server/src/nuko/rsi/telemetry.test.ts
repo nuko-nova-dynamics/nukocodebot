@@ -735,6 +735,62 @@ describe("Nuko RSI telemetry & cost observer", () => {
       );
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+
+  it.effect("includes turnTokenUsage.otherUsage in RSI token and USD budget accounting", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const botId = ThreadId.make("bot-other-usage");
+      const botThread = makeThread({
+        id: botId,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claude"),
+          model: "claude-sonnet-4-5",
+        },
+        botConfig: { enabled: true, muteChildren: false, chief: true },
+      });
+
+      const handler = handleOrchestrationDomainEventForRsi({
+        sql,
+        projections: makeMockProjections({ threads: new Map([[botId, botThread]]) }),
+      });
+
+      yield* handler(
+        makeProviderTurnEvent(botId, {
+          id: ProviderTurnId.make("pt-subagent-ledger"),
+          turnTokenUsage: {
+            usageScope: "main_agent",
+            usageStatus: "complete",
+            inputTokens: 74_167,
+            outputTokens: 236,
+            hasSubagents: true,
+            otherUsage: {
+              inputTokens: 87_409,
+              outputTokens: 335,
+            },
+          },
+        }),
+      );
+
+      const rows = yield* sql<{
+        readonly input_tokens: number;
+        readonly output_tokens: number;
+        readonly usd_cost: number;
+      }>`
+        SELECT input_tokens, output_tokens, usd_cost
+        FROM nuko_rsi_telemetry
+        WHERE id = 'turn:pt-subagent-ledger'
+      `;
+      assert.lengthOf(rows, 1);
+      assert.strictEqual(rows[0]!.input_tokens, 74_167 + 87_409);
+      assert.strictEqual(rows[0]!.output_tokens, 236 + 335);
+      const expectedCost = estimateTurnUsdCost({
+        model: "claude-sonnet-4-5",
+        inputTokens: 74_167 + 87_409,
+        outputTokens: 236 + 335,
+      });
+      assert.strictEqual(rows[0]!.usd_cost, expectedCost);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });
 
 describe("Nuko RSI protected holdout benchmark fixtures", () => {

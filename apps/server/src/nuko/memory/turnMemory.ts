@@ -36,6 +36,7 @@ import {
   recordRecentRecall,
 } from "./corrections.ts";
 import {
+  buildEndedSuppressor,
   type ChatLine,
   type EngineName,
   type EngineRecall,
@@ -320,6 +321,7 @@ export function appendRecall(
     readonly constitution?: ConstitutionStore | undefined;
     readonly botThreadId?: ThreadId | undefined;
     readonly policy?: RsiMemoryPolicy | undefined;
+    readonly nowMs?: number | undefined;
     readonly query?: string | undefined;
     readonly correction?: ParsedMemoryCorrection | null | undefined;
     readonly onAccepted?: ((accepted: ReadonlyArray<MemoryMatch>) => void) | undefined;
@@ -347,6 +349,7 @@ export function appendRecall(
 
   const store = options?.constitution ?? activeConstitutionStore();
   const botThreadId = options?.botThreadId;
+  const referenceNowMs = options?.nowMs;
   const candidateToMatch = new Map<MemoryCandidate, MemoryMatch>();
   const memoryCandidates: MemoryCandidate[] = [];
   const honchoCandidates: MemoryCandidate[] = [];
@@ -355,12 +358,18 @@ export function appendRecall(
     const match = matches[index]!;
     if (match.memory === "shared" && store.isAttestedSharedRule(match.text)) continue;
     if (store.isTombstonedRule(match.text, botThreadId)) continue;
+    const timestampMs = match.reportedAt ?? match.validFrom;
+    const ageHours =
+      referenceNowMs !== undefined && timestampMs !== undefined && Number.isFinite(timestampMs)
+        ? Math.max(0, (referenceNowMs - timestampMs) / 3_600_000)
+        : undefined;
     const candidate: MemoryCandidate = {
       text: match.text,
       engine: match.engine,
       memory: match.memory === "shared" ? "shared" : "own",
       stale: match.stale !== undefined,
       validFrom: match.validFrom ?? null,
+      ...(ageHours === undefined ? {} : { ageHours }),
       baseRank: index,
     };
     candidateToMatch.set(candidate, match);
@@ -714,13 +723,18 @@ export function makeTurnMemory(
     const callerStatsCallback = options.onRecallStats ?? options.onRecallMetrics;
     if (activePolicy !== undefined) {
       const groups = freshRecalls.flatMap(({ groups }) => groups);
+      const suppressedByEnded = buildEndedSuppressor(groups);
       const interleaved: MemoryMatch[] = [];
       for (let rank = 0; groups.some((group) => rank < group.length); rank += 1) {
         for (const group of groups) {
           const match = group[rank];
           if (match === undefined) continue;
           if (match.validFrom !== undefined && match.validFrom > settledNowMs) continue;
-          interleaved.push(match);
+          interleaved.push(
+            match.stale === undefined && suppressedByEnded(match)
+              ? { ...match, stale: "ended" as const }
+              : match,
+          );
         }
       }
       let recordedStats: TurnRecallStats | null = null;
@@ -728,6 +742,7 @@ export function makeTurnMemory(
         constitution: options.constitution,
         botThreadId: threadId,
         policy: activePolicy,
+        nowMs: settledNowMs,
         query: searched,
         correction: currentCorrection,
         onAccepted: (accepted) => recordRecentRecall(threadId, accepted),

@@ -525,4 +525,65 @@ describe("RsiService persistent lifecycle", () => {
         assert.include(hb!, "Self-improvement (RSI)");
       }).pipe(Effect.provide(makeTestLayer())),
   );
+
+  it.effect(
+    "serializes concurrent policy checkpoint adoptions transactionally without deactivating the active policy",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const propA = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Tighten budget A",
+          hypothesis: "Lower recall budget to 1450",
+          targetArtifact: "policy:memory",
+          changeSummary: "promptBudgetChars -> 1450",
+          changePayload: { promptBudgetChars: 1_450 },
+        });
+        const propB = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Tighten budget B",
+          hypothesis: "Lower staleness window to 18h",
+          targetArtifact: "policy:memory",
+          changeSummary: "stalenessWindowHours -> 18",
+          changePayload: { stalenessWindowHours: 18 },
+        });
+        for (const prop of [propA, propB]) {
+          yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: prop.id });
+          yield* rsi.evaluateImprovement({ botThreadId: BOT_A, improvementId: prop.id });
+          yield* rsi.verifyImprovement({
+            botThreadId: BOT_A,
+            improvementId: prop.id,
+            verifierThreadId: VERIFIER_THREAD,
+            verdict: "approved",
+          });
+        }
+
+        const [adoptedA, adoptedB] = yield* Effect.all(
+          [
+            rsi.adoptImprovement({
+              botThreadId: BOT_A,
+              improvementId: propA.id,
+              ownerApproved: true,
+            }),
+            rsi.adoptImprovement({
+              botThreadId: BOT_A,
+              improvementId: propB.id,
+              ownerApproved: true,
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.strictEqual(adoptedA.stage, "adopted");
+        assert.strictEqual(adoptedB.stage, "adopted");
+
+        const snap = yield* rsi.getBotSnapshot(BOT_A);
+        const memCheckpoints = snap.policyCheckpoints.filter((c) => c.policyKind === "memory");
+        assert.strictEqual(memCheckpoints.filter((c) => c.active).length, 1);
+        assert.strictEqual(memCheckpoints.length, 2);
+        assert.strictEqual(snap.memoryPolicy.promptBudgetChars, 1_450);
+        assert.strictEqual(snap.memoryPolicy.stalenessWindowHours, 18);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
 });

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   DEFAULT_RSI_DREAM_POLICY,
+  ProjectId,
   ProviderInstanceId,
   ScheduledTaskId,
   ThreadId,
@@ -478,6 +479,29 @@ describe("dreamIntegration RSI bridge", () => {
         assert.deepStrictEqual(restricted.workerSummaries, []);
         assert.deepStrictEqual(restricted.knowledgeGaps, []);
         assert.strictEqual(restricted.openWeaknesses.length, 1);
+
+        // Project-scoped knowledge gaps are filtered by current project membership
+        const projAssigned = ProjectId.make("proj-dream-assigned");
+        const projRemoved = ProjectId.make("proj-dream-removed");
+        yield* sql`
+          INSERT INTO nuko_rsi_knowledge (
+            id, bot_thread_id, scope, project_id, topic, claim, evidence_json,
+            source_type, confidence, freshness_days, verified_at, version,
+            status, created_at, updated_at
+          ) VALUES
+            ('k-proj-kept', ${botThreadId}, 'project', ${projAssigned}, 'kept-proj', 'Assigned project stale fact', '[]', 'experience', 0.3, 30, '2026-12-04T00:00:00.000Z', 1, 'stale', '2026-12-04T00:00:00.000Z', '2026-12-04T00:00:00.000Z'),
+            ('k-proj-removed', ${botThreadId}, 'project', ${projRemoved}, 'removed-proj', 'Removed project stale fact', '[]', 'experience', 0.3, 30, '2026-12-04T00:00:00.000Z', 1, 'stale', '2026-12-04T00:00:00.000Z', '2026-12-04T00:00:00.000Z')
+        `;
+        const scopedContext = yield* readDreamRsiContext(
+          sql,
+          botThreadId,
+          DEFAULT_RSI_DREAM_POLICY,
+          "2026-12-04T02:30:00.000Z",
+          undefined,
+          [projAssigned],
+        );
+        assert.isTrue(scopedContext.knowledgeGaps.some((line) => line.includes("kept-proj")));
+        assert.isFalse(scopedContext.knowledgeGaps.some((line) => line.includes("removed-proj")));
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 

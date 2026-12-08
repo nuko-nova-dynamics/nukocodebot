@@ -5,7 +5,11 @@ import {
 } from "@t3tools/contracts";
 
 import { factWords, nearDuplicate } from "../memory/hygiene.ts";
-import { detectClaimRelationship, tokenizeForMatching } from "./knowledge.ts";
+import {
+  detectClaimRelationship,
+  hasReorderedRelationalTerms,
+  tokenizeForMatching,
+} from "./knowledge.ts";
 
 export interface MemoryCandidate {
   readonly text: string;
@@ -303,7 +307,8 @@ export function rankAndReconcileMemories(input: {
       const isDup =
         relationship === "duplicate" ||
         nearDuplicate(existing.candidate.text, item.candidate.text) ||
-        tokenJaccard(existing.tokens, item.tokens) >= policy.dedupThreshold;
+        (!hasReorderedRelationalTerms(existing.candidate.text, item.candidate.text) &&
+          tokenJaccard(existing.tokens, item.tokens) >= policy.dedupThreshold);
 
       if (isDup) {
         if (prefersDuplicateCandidate(item, existing)) {

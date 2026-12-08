@@ -352,6 +352,7 @@ export interface RsiServiceShape {
     readonly gaps: (
       botThreadId: ThreadId,
       limit?: number,
+      allowedProjectIds?: ReadonlyArray<ProjectId>,
     ) => Effect.Effect<ReadonlyArray<import("@t3tools/contracts").RsiKnowledgeEntry>, NukoRsiError>;
   };
 }
@@ -620,12 +621,19 @@ const make = Effect.gen(function* () {
 
   const reflect = Effect.fn("NukoRsi.reflect")(function* (botThreadId: ThreadId) {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const botThread = Option.isSome(projectionsOpt)
+      ? yield* projectionsOpt.value.findThread(botThreadId).pipe(Effect.orElseSucceed(() => null))
+      : null;
+    const allowedProjectIds: ReadonlyArray<ProjectId> | undefined =
+      botThread === null
+        ? undefined
+        : (botThread.botConfig?.projects ?? []).map((project) => project.projectId);
     const [telemetry, memoryActive, dreamActive, dreamReports, gaps] = yield* Effect.all([
       readTelemetrySummary(sql, botThreadId, 168),
       getActiveMemoryPolicy(sql, botThreadId),
       getActiveDreamPolicy(sql, botThreadId),
       listDreamReports(sql, botThreadId, 15),
-      findKnowledgeGaps(sql, botThreadId, 10),
+      findKnowledgeGaps(sql, botThreadId, 10, allowedProjectIds),
     ]).pipe(Effect.mapError(sqlErr));
 
     let weaknessesFound = 0;
@@ -1020,182 +1028,186 @@ const make = Effect.gen(function* () {
   const adoptImprovement = Effect.fn("NukoRsi.adoptImprovement")(function* (
     input: RsiAdoptImprovementInput,
   ) {
-    const item = yield* getImprovement(sql, input.botThreadId, input.improvementId).pipe(
-      Effect.mapError(sqlErr),
-    );
-    if (item === null) {
-      return yield* new NukoRsiError({
-        message: `Improvement "${input.improvementId}" not found.`,
-      });
-    }
-    const explicitOverride = input.ownerApproved === true && input.ownerOverride === true;
-    const validAdoptStage =
-      item.stage === "verified" || (explicitOverride && item.stage === "evaluated");
-    if (!validAdoptStage) {
-      return yield* new NukoRsiError({
-        message: `Improvement "${item.id}" cannot be adopted from stage "${item.stage}". Complete evaluation and independent verification first.`,
-      });
-    }
-    const gate = yield* checkRsiAdoptionGate(sql, input.botThreadId, item, {
-      ownerApproved: input.ownerApproved,
-      ownerOverride: explicitOverride,
-    }).pipe(Effect.mapError(sqlErr));
-    if (!gate.allowed) {
-      return yield* new NukoRsiError({ message: gate.reason });
-    }
-
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-    if (item.targetArtifact.startsWith("hypothesis:")) {
-      return yield* new NukoRsiError({
-        message: `Descriptive hypothesis "${item.id}" cannot be adopted directly; create a concrete policy or code proposal with a validated change payload.`,
-      });
-    }
+    const explicitOverride = input.ownerApproved === true && input.ownerOverride === true;
     const ownerApprovedFlag = input.ownerApproved === true;
-    let rollbackSnapshotJson: string | null =
-      item.rollbackSnapshotJson ??
-      (ownerApprovedFlag ? encodeRsiJson({ kind: "meta", ownerApproved: true }) : null);
-    const payload = parsePayload<Record<string, unknown>>(item.changePayloadJson);
 
-    if (item.targetArtifact === "policy:memory") {
-      const current = yield* getActiveMemoryPolicy(sql, input.botThreadId).pipe(
-        Effect.mapError(sqlErr),
-      );
-      rollbackSnapshotJson = encodeRsiJson({
-        kind: "policy",
-        policyKind: "memory",
-        previousVersion: current.version,
-        previousPolicy: current.policy,
-        ownerApproved: ownerApprovedFlag,
-      });
-      const decodedMemory = decodeMemoryPolicy({
-        ...current.policy,
-        ...(payload as Partial<RsiMemoryPolicy>),
-      });
-      if (Option.isNone(decodedMemory)) {
-        return yield* new NukoRsiError({
-          message: "Invalid memory policy payload: values failed RsiMemoryPolicy schema bounds.",
-        });
-      }
-      const nextPolicy = decodedMemory.value;
-      if (encodeRsiJson(nextPolicy) === encodeRsiJson(current.policy)) {
-        return yield* new NukoRsiError({
-          message: "Policy improvement payload contains no concrete memory policy changes.",
-        });
-      }
-      yield* savePolicyCheckpoint(sql, {
-        id: yield* makeId("pol"),
-        botThreadId: input.botThreadId,
-        policyKind: "memory",
-        policyJson: encodeRsiJson(nextPolicy),
-        improvementId: item.id,
-        reason: item.title,
-        nowIso,
-      }).pipe(Effect.mapError(sqlErr));
-    } else if (item.targetArtifact === "policy:dream") {
-      const current = yield* getActiveDreamPolicy(sql, input.botThreadId).pipe(
-        Effect.mapError(sqlErr),
-      );
-      rollbackSnapshotJson = encodeRsiJson({
-        kind: "policy",
-        policyKind: "dream",
-        previousVersion: current.version,
-        previousPolicy: current.policy,
-        ownerApproved: ownerApprovedFlag,
-      });
-      const decodedDream = decodeDreamPolicy({
-        ...current.policy,
-        ...(payload as Partial<RsiDreamPolicy>),
-      });
-      if (Option.isNone(decodedDream)) {
-        return yield* new NukoRsiError({
-          message: "Invalid dream policy payload: values failed RsiDreamPolicy schema bounds.",
-        });
-      }
-      const nextPolicy = decodedDream.value;
-      if (encodeRsiJson(nextPolicy) === encodeRsiJson(current.policy)) {
-        return yield* new NukoRsiError({
-          message: "Policy improvement payload contains no concrete dream policy changes.",
-        });
-      }
-      yield* savePolicyCheckpoint(sql, {
-        id: yield* makeId("pol"),
-        botThreadId: input.botThreadId,
-        policyKind: "dream",
-        policyJson: encodeRsiJson(nextPolicy),
-        improvementId: item.id,
-        reason: item.title,
-        nowIso,
-      }).pipe(Effect.mapError(sqlErr));
-    } else if (item.targetArtifact === "policy:behavior") {
-      const current = yield* getActiveBehaviorPolicy(sql, input.botThreadId).pipe(
-        Effect.mapError(sqlErr),
-      );
-      const decodedBehavior = decodeBehaviorPolicy({
-        ...current.policy,
-        ...(payload as Partial<RsiBehaviorPolicy>),
-      });
-      if (Option.isNone(decodedBehavior)) {
-        return yield* new NukoRsiError({
-          message:
-            "Invalid behavior policy payload: values failed RsiBehaviorPolicy schema bounds.",
-        });
-      }
-      const nextPolicy = decodedBehavior.value;
-      if (encodeRsiJson(nextPolicy) === encodeRsiJson(current.policy)) {
-        return yield* new NukoRsiError({
-          message: "Policy improvement payload contains no concrete behavior policy changes.",
-        });
-      }
-      const quality = evaluateBehaviorPolicyQuality(nextPolicy);
-      if (!quality.valid && input.ownerApproved !== true) {
-        return yield* new NukoRsiError({
-          message: `Behavior policy rejected by quality guard: ${quality.violations.join(", ")}.`,
-        });
-      }
-      rollbackSnapshotJson = encodeRsiJson({
-        kind: "policy",
-        policyKind: "behavior",
-        previousVersion: current.version,
-        previousPolicy: current.policy,
-        ownerApproved: ownerApprovedFlag,
-      });
-      yield* savePolicyCheckpoint(sql, {
-        id: yield* makeId("pol"),
-        botThreadId: input.botThreadId,
-        policyKind: "behavior",
-        policyJson: encodeRsiJson(nextPolicy),
-        improvementId: item.id,
-        reason: item.title,
-        nowIso,
-      }).pipe(Effect.mapError(sqlErr));
-    }
+    const updated = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const item = yield* getImprovement(sql, input.botThreadId, input.improvementId);
+          if (item === null) {
+            return yield* new NukoRsiError({
+              message: `Improvement "${input.improvementId}" not found.`,
+            });
+          }
+          const validAdoptStage =
+            item.stage === "verified" || (explicitOverride && item.stage === "evaluated");
+          if (!validAdoptStage) {
+            return yield* new NukoRsiError({
+              message: `Improvement "${item.id}" cannot be adopted from stage "${item.stage}". Complete evaluation and independent verification first.`,
+            });
+          }
+          const gate = yield* checkRsiAdoptionGate(sql, input.botThreadId, item, {
+            ownerApproved: input.ownerApproved,
+            ownerOverride: explicitOverride,
+          });
+          if (!gate.allowed) {
+            return yield* new NukoRsiError({ message: gate.reason });
+          }
 
-    const updated: RsiImprovement = {
-      ...item,
-      stage: "adopted",
-      rollbackSnapshotJson,
-      decisionReason:
-        input.reason ??
-        (input.ownerApproved ? "Approved by owner." : "Auto-adopted after verified improvement."),
-      updatedAt: nowIso,
-      decidedAt: nowIso,
-    };
-    yield* saveImprovement(sql, updated).pipe(Effect.mapError(sqlErr));
-    if (item.weaknessId !== null) {
-      yield* updateWeaknessStatus(sql, {
-        botThreadId: input.botThreadId,
-        weaknessId: item.weaknessId,
-        status: "resolved",
-        nowIso,
-      }).pipe(Effect.mapError(sqlErr));
-    }
-    if (
-      item.id.startsWith("dhyp_") &&
-      typeof payload.occurrenceId === "string" &&
-      payload.occurrenceId !== ""
-    ) {
-      yield* incrementDreamReportAppliedCount(sql, input.botThreadId, payload.occurrenceId);
-    }
+          if (item.targetArtifact.startsWith("hypothesis:")) {
+            return yield* new NukoRsiError({
+              message: `Descriptive hypothesis "${item.id}" cannot be adopted directly; create a concrete policy or code proposal with a validated change payload.`,
+            });
+          }
+          let rollbackSnapshotJson: string | null =
+            item.rollbackSnapshotJson ??
+            (ownerApprovedFlag ? encodeRsiJson({ kind: "meta", ownerApproved: true }) : null);
+          const payload = parsePayload<Record<string, unknown>>(item.changePayloadJson);
+
+          if (item.targetArtifact === "policy:memory") {
+            const current = yield* getActiveMemoryPolicy(sql, input.botThreadId);
+            rollbackSnapshotJson = encodeRsiJson({
+              kind: "policy",
+              policyKind: "memory",
+              previousVersion: current.version,
+              previousPolicy: current.policy,
+              ownerApproved: ownerApprovedFlag,
+            });
+            const decodedMemory = decodeMemoryPolicy({
+              ...current.policy,
+              ...(payload as Partial<RsiMemoryPolicy>),
+            });
+            if (Option.isNone(decodedMemory)) {
+              return yield* new NukoRsiError({
+                message:
+                  "Invalid memory policy payload: values failed RsiMemoryPolicy schema bounds.",
+              });
+            }
+            const nextPolicy = decodedMemory.value;
+            if (encodeRsiJson(nextPolicy) === encodeRsiJson(current.policy)) {
+              return yield* new NukoRsiError({
+                message: "Policy improvement payload contains no concrete memory policy changes.",
+              });
+            }
+            yield* savePolicyCheckpoint(sql, {
+              id: yield* makeId("pol"),
+              botThreadId: input.botThreadId,
+              policyKind: "memory",
+              policyJson: encodeRsiJson(nextPolicy),
+              improvementId: item.id,
+              reason: item.title,
+              nowIso,
+            });
+          } else if (item.targetArtifact === "policy:dream") {
+            const current = yield* getActiveDreamPolicy(sql, input.botThreadId);
+            rollbackSnapshotJson = encodeRsiJson({
+              kind: "policy",
+              policyKind: "dream",
+              previousVersion: current.version,
+              previousPolicy: current.policy,
+              ownerApproved: ownerApprovedFlag,
+            });
+            const decodedDream = decodeDreamPolicy({
+              ...current.policy,
+              ...(payload as Partial<RsiDreamPolicy>),
+            });
+            if (Option.isNone(decodedDream)) {
+              return yield* new NukoRsiError({
+                message:
+                  "Invalid dream policy payload: values failed RsiDreamPolicy schema bounds.",
+              });
+            }
+            const nextPolicy = decodedDream.value;
+            if (encodeRsiJson(nextPolicy) === encodeRsiJson(current.policy)) {
+              return yield* new NukoRsiError({
+                message: "Policy improvement payload contains no concrete dream policy changes.",
+              });
+            }
+            yield* savePolicyCheckpoint(sql, {
+              id: yield* makeId("pol"),
+              botThreadId: input.botThreadId,
+              policyKind: "dream",
+              policyJson: encodeRsiJson(nextPolicy),
+              improvementId: item.id,
+              reason: item.title,
+              nowIso,
+            });
+          } else if (item.targetArtifact === "policy:behavior") {
+            const current = yield* getActiveBehaviorPolicy(sql, input.botThreadId);
+            const decodedBehavior = decodeBehaviorPolicy({
+              ...current.policy,
+              ...(payload as Partial<RsiBehaviorPolicy>),
+            });
+            if (Option.isNone(decodedBehavior)) {
+              return yield* new NukoRsiError({
+                message:
+                  "Invalid behavior policy payload: values failed RsiBehaviorPolicy schema bounds.",
+              });
+            }
+            const nextPolicy = decodedBehavior.value;
+            if (encodeRsiJson(nextPolicy) === encodeRsiJson(current.policy)) {
+              return yield* new NukoRsiError({
+                message: "Policy improvement payload contains no concrete behavior policy changes.",
+              });
+            }
+            const quality = evaluateBehaviorPolicyQuality(nextPolicy);
+            if (!quality.valid && input.ownerApproved !== true) {
+              return yield* new NukoRsiError({
+                message: `Behavior policy rejected by quality guard: ${quality.violations.join(", ")}.`,
+              });
+            }
+            rollbackSnapshotJson = encodeRsiJson({
+              kind: "policy",
+              policyKind: "behavior",
+              previousVersion: current.version,
+              previousPolicy: current.policy,
+              ownerApproved: ownerApprovedFlag,
+            });
+            yield* savePolicyCheckpoint(sql, {
+              id: yield* makeId("pol"),
+              botThreadId: input.botThreadId,
+              policyKind: "behavior",
+              policyJson: encodeRsiJson(nextPolicy),
+              improvementId: item.id,
+              reason: item.title,
+              nowIso,
+            });
+          }
+
+          const nextItem: RsiImprovement = {
+            ...item,
+            stage: "adopted",
+            rollbackSnapshotJson,
+            decisionReason:
+              input.reason ??
+              (input.ownerApproved
+                ? "Approved by owner."
+                : "Auto-adopted after verified improvement."),
+            updatedAt: nowIso,
+            decidedAt: nowIso,
+          };
+          yield* saveImprovement(sql, nextItem);
+          if (item.weaknessId !== null) {
+            yield* updateWeaknessStatus(sql, {
+              botThreadId: input.botThreadId,
+              weaknessId: item.weaknessId,
+              status: "resolved",
+              nowIso,
+            });
+          }
+          if (
+            item.id.startsWith("dhyp_") &&
+            typeof payload.occurrenceId === "string" &&
+            payload.occurrenceId !== ""
+          ) {
+            yield* incrementDreamReportAppliedCount(sql, input.botThreadId, payload.occurrenceId);
+          }
+          return nextItem;
+        }),
+      )
+      .pipe(Effect.mapError(sqlErr));
     yield* notify(input.botThreadId);
     return updated;
   });
@@ -1687,8 +1699,8 @@ const make = Effect.gen(function* () {
           Effect.tap(() => notify(input.botThreadId)),
           Effect.mapError(sqlErr),
         ),
-      gaps: (botThreadId, limit) =>
-        findKnowledgeGaps(sql, botThreadId, limit).pipe(Effect.mapError(sqlErr)),
+      gaps: (botThreadId, limit, allowedProjectIds) =>
+        findKnowledgeGaps(sql, botThreadId, limit, allowedProjectIds).pipe(Effect.mapError(sqlErr)),
     },
   });
 });

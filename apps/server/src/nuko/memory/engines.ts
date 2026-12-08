@@ -38,6 +38,8 @@ export interface MemoryMatch {
   readonly stale?: Staleness | undefined;
   /** Earliest time this fact may enter an automatic turn prompt, in epoch ms. */
   readonly validFrom?: number | undefined;
+  /** When this fact was reported or learned, in epoch ms. */
+  readonly reportedAt?: number | undefined;
   /** When this line stops being true, in epoch ms (`null` = explicitly permanent). */
   readonly expiresAt?: number | null | undefined;
 }
@@ -235,15 +237,13 @@ export function interleave<T extends { readonly text: string }>(
   return merged;
 }
 
-/** Lines that still describe now come first; `current` leaves the others out. */
-export function mergeRecalls(
-  recalls: ReadonlyArray<EngineRecall>,
-  keep: "all" | "current" = "all",
-  acceptCurrent?: (match: MemoryMatch) => boolean,
-): RecallResult {
-  const groups = recalls.flatMap(({ groups }) => groups);
-  // A fact marked `ended` by one engine suppresses older un-ended copies of the same fact/scope
-  // in the SAME memory bank across other engines, while allowing genuinely newer re-saves.
+/**
+ * Returns a predicate identifying un-ended matches suppressed by another engine's `ended` record
+ * for the same fact, scope, and memory bank (while letting genuinely newer re-saves through).
+ */
+export function buildEndedSuppressor(
+  groups: ReadonlyArray<ReadonlyArray<EngineMemoryMatch>>,
+): (match: EngineMemoryMatch) => boolean {
   const endedRecords = groups.flatMap((group) =>
     group
       .filter(({ stale }) => stale === "ended")
@@ -255,7 +255,7 @@ export function mergeRecalls(
         endedAt: match.endedAt,
       })),
   );
-  const suppressedByEnded = (match: EngineMemoryMatch): boolean => {
+  return (match: EngineMemoryMatch): boolean => {
     if (endedRecords.length === 0) return false;
     const matchWords = factWords(
       stripMemoryEnvelope(stripRecallMetaSuffix(match.text)),
@@ -277,6 +277,16 @@ export function mergeRecalls(
       return true;
     });
   };
+}
+
+/** Lines that still describe now come first; `current` leaves the others out. */
+export function mergeRecalls(
+  recalls: ReadonlyArray<EngineRecall>,
+  keep: "all" | "current" = "all",
+  acceptCurrent?: (match: MemoryMatch) => boolean,
+): RecallResult {
+  const groups = recalls.flatMap(({ groups }) => groups);
+  const suppressedByEnded = buildEndedSuppressor(groups);
   const current = interleave(
     groups.map((group) => group.filter((match) => !match.stale && !suppressedByEnded(match))),
     [],

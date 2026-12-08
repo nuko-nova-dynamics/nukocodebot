@@ -425,9 +425,11 @@ const resolveOwningBotThreadId = Effect.fn("NukoRsi.resolveOwningBotThreadId")(f
 const extractTurnTokenUsage = (turn: OrchestrationV2ProviderTurn) => {
   const primary = turn.turnTokenUsage;
   const fallback = turn.tokenUsage;
+  const otherInput = primary?.otherUsage?.inputTokens ?? 0;
+  const otherOutput = primary?.otherUsage?.outputTokens ?? 0;
   return {
-    inputTokens: primary?.inputTokens ?? fallback?.inputTokens ?? 0,
-    outputTokens: primary?.outputTokens ?? fallback?.outputTokens ?? 0,
+    inputTokens: (primary?.inputTokens ?? fallback?.inputTokens ?? 0) + otherInput,
+    outputTokens: (primary?.outputTokens ?? fallback?.outputTokens ?? 0) + otherOutput,
     cachedTokens: primary?.cachedInputTokens ?? fallback?.cachedInputTokens ?? 0,
     cacheCreationTokens: primary?.cacheCreationTokens ?? 0,
   };

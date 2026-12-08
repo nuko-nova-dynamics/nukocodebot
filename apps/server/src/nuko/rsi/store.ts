@@ -963,36 +963,40 @@ export const savePolicyCheckpoint = Effect.fn("NukoRsi.savePolicyCheckpoint")(fu
     readonly nowIso: string;
   },
 ) {
-  const maxRows = yield* sql<{ readonly max_ver: number | null }>`
-    SELECT MAX(version) AS max_ver FROM nuko_rsi_policy_versions
-    WHERE bot_thread_id = ${input.botThreadId} AND policy_kind = ${input.policyKind}
-  `;
-  const version = (maxRows[0]?.max_ver ?? 0) + 1;
-  yield* sql`
-    UPDATE nuko_rsi_policy_versions
-    SET active = 0
-    WHERE bot_thread_id = ${input.botThreadId} AND policy_kind = ${input.policyKind}
-  `;
-  yield* sql`
-    INSERT INTO nuko_rsi_policy_versions (
-      id, bot_thread_id, policy_kind, version, policy_json,
-      improvement_id, reason, active, created_at
-    ) VALUES (
-      ${input.id}, ${input.botThreadId}, ${input.policyKind}, ${version},
-      ${input.policyJson}, ${input.improvementId}, ${input.reason.slice(0, 320)},
-      1, ${input.nowIso}
-    )
-  `;
-  return {
-    botThreadId: input.botThreadId,
-    policyKind: input.policyKind,
-    version,
-    policyJson: input.policyJson,
-    improvementId: input.improvementId,
-    reason: input.reason.slice(0, 320),
-    active: true,
-    createdAt: input.nowIso,
-  } satisfies RsiPolicyCheckpoint;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const maxRows = yield* sql<{ readonly max_ver: number | null }>`
+        SELECT MAX(version) AS max_ver FROM nuko_rsi_policy_versions
+        WHERE bot_thread_id = ${input.botThreadId} AND policy_kind = ${input.policyKind}
+      `;
+      const version = (maxRows[0]?.max_ver ?? 0) + 1;
+      yield* sql`
+        UPDATE nuko_rsi_policy_versions
+        SET active = 0
+        WHERE bot_thread_id = ${input.botThreadId} AND policy_kind = ${input.policyKind}
+      `;
+      yield* sql`
+        INSERT INTO nuko_rsi_policy_versions (
+          id, bot_thread_id, policy_kind, version, policy_json,
+          improvement_id, reason, active, created_at
+        ) VALUES (
+          ${input.id}, ${input.botThreadId}, ${input.policyKind}, ${version},
+          ${input.policyJson}, ${input.improvementId}, ${input.reason.slice(0, 320)},
+          1, ${input.nowIso}
+        )
+      `;
+      return {
+        botThreadId: input.botThreadId,
+        policyKind: input.policyKind,
+        version,
+        policyJson: input.policyJson,
+        improvementId: input.improvementId,
+        reason: input.reason.slice(0, 320),
+        active: true,
+        createdAt: input.nowIso,
+      } satisfies RsiPolicyCheckpoint;
+    }),
+  );
 });
 
 export const activatePolicyVersion = Effect.fn("NukoRsi.activatePolicyVersion")(function* (
@@ -1001,24 +1005,28 @@ export const activatePolicyVersion = Effect.fn("NukoRsi.activatePolicyVersion")(
   policyKind: RsiPolicyKind,
   version: number,
 ) {
-  const rows = yield* sql<PolicyRow>`
-    SELECT * FROM nuko_rsi_policy_versions
-    WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind} AND version = ${version}
-    LIMIT 1
-  `;
-  const target = rows[0];
-  if (target === undefined) return null;
-  yield* sql`
-    UPDATE nuko_rsi_policy_versions
-    SET active = 0
-    WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind}
-  `;
-  yield* sql`
-    UPDATE nuko_rsi_policy_versions
-    SET active = 1
-    WHERE id = ${target.id}
-  `;
-  return policyFromRow({ ...target, active: 1 });
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const rows = yield* sql<PolicyRow>`
+        SELECT * FROM nuko_rsi_policy_versions
+        WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind} AND version = ${version}
+        LIMIT 1
+      `;
+      const target = rows[0];
+      if (target === undefined) return null;
+      yield* sql`
+        UPDATE nuko_rsi_policy_versions
+        SET active = 0
+        WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind}
+      `;
+      yield* sql`
+        UPDATE nuko_rsi_policy_versions
+        SET active = 1
+        WHERE id = ${target.id}
+      `;
+      return policyFromRow({ ...target, active: 1 });
+    }),
+  );
 });
 
 interface EvaluationRow {

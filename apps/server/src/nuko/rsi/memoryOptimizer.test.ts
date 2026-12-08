@@ -484,5 +484,57 @@ describe("RSI Recursive Memory Optimizer", () => {
           expect(stats!.selectedCount).toBe(1);
         }),
     );
+
+    it("preserves order-sensitive relational instructions and applies reportedAt age against shortened stalenessWindowHours", () => {
+      const nowMs = Date.parse("2026-12-08T12:00:00.000Z");
+      const matches: MemoryMatch[] = [
+        {
+          engine: "hindsight",
+          memory: "own",
+          text: "Deploy staging before production.",
+          reportedAt: nowMs - 30 * 60_000,
+        },
+        {
+          engine: "graphiti",
+          memory: "own",
+          text: "Deploy production before staging.",
+          reportedAt: nowMs - 20 * 60_000,
+        },
+        {
+          engine: "hindsight",
+          memory: "own",
+          text: "Staging deploy migration is running",
+          reportedAt: nowMs - 6 * 3_600_000,
+        },
+        {
+          engine: "hindsight",
+          memory: "own",
+          text: "Staging deploy build is currently running",
+          reportedAt: nowMs - 30 * 60_000,
+        },
+      ];
+
+      let captured: TurnRecallStats | undefined;
+      const out = appendRecall("Base prompt", matches, [], {
+        policy: {
+          ...DEFAULT_RSI_MEMORY_POLICY,
+          stalenessWindowHours: 1,
+          minRelevanceScore: 0.1,
+        },
+        nowMs,
+        query: "deploy staging production status",
+        onRecallStats: (stats) => {
+          captured = stats;
+        },
+      });
+
+      expect(out).toContain("Deploy staging before production.");
+      expect(out).toContain("Deploy production before staging.");
+      expect(out).not.toContain("Staging deploy migration is running");
+      expect(out).toContain("Staging deploy build is currently running");
+      expect(captured).toBeDefined();
+      expect(captured!.staleFiltered).toBe(1);
+      expect(captured!.duplicatesFiltered).toBe(0);
+    });
   });
 });

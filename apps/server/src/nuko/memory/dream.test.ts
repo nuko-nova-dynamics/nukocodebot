@@ -48,6 +48,8 @@ import { RoutineToolkit } from "../routines/tools.ts";
 import * as WaitService from "../waits/WaitService.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import * as HistorySearchService from "./HistorySearchService.ts";
+import * as RsiService from "../rsi/RsiService.ts";
+import { nukoBotKnowledgeAction } from "../rsi/tools.ts";
 import {
   DREAM_FAILED_TEXT,
   DREAM_MANAGED_HOOKS_REASON,
@@ -962,6 +964,53 @@ describe("nightly dream routine", () => {
           (yield* Effect.flip(run(nukoGuardDreamSharedWrite(botId)))).code,
           "capability_denied",
         );
+
+        // Shared knowledge record & promotion are also blocked during nightly dream wakes.
+        const botLayer = Layer.mergeAll(
+          threadsLayer,
+          RsiService.layer,
+          Layer.mock(BotService.BotService)({ isBot: () => Effect.succeed(true) }),
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            thread: { threadId: botId, bot: true },
+          } as never),
+        );
+        const sharedRecErr = yield* Effect.flip(
+          nukoBotKnowledgeAction({
+            action: "record",
+            scope: "shared",
+            topic: "dream-leak",
+            claim: "Fleet-wide dream claim must be blocked.",
+            evidence: ["dream"],
+          }).pipe(Effect.provide(botLayer)),
+        );
+        assert.strictEqual(sharedRecErr._tag, "OrchestratorMcpFailure");
+        if (sharedRecErr._tag === "OrchestratorMcpFailure") {
+          assert.strictEqual(sharedRecErr.code, "capability_denied");
+          assert.include(sharedRecErr.message, "Nightly dream wakes cannot write to shared memory");
+        }
+        const privateRec = yield* nukoBotKnowledgeAction({
+          action: "record",
+          scope: "private",
+          topic: "dream-private",
+          claim: "Private dream note is allowed.",
+          evidence: ["dream"],
+        }).pipe(Effect.provide(botLayer));
+        const privateId = (JSON.parse(privateRec.dataJson) as { entry: { id: string } }).entry.id;
+        const sharedPromoteErr = yield* Effect.flip(
+          nukoBotKnowledgeAction({
+            action: "share",
+            knowledgeId: privateId,
+            scope: "shared",
+          }).pipe(Effect.provide(botLayer)),
+        );
+        assert.strictEqual(sharedPromoteErr._tag, "OrchestratorMcpFailure");
+        if (sharedPromoteErr._tag === "OrchestratorMcpFailure") {
+          assert.strictEqual(sharedPromoteErr.code, "capability_denied");
+          assert.include(
+            sharedPromoteErr.message,
+            "Nightly dream wakes cannot write to shared memory",
+          );
+        }
         assert.strictEqual(
           (yield* Effect.flip(
             run(nukoGuardDreamPreferencesChange(botId, "a".repeat(100), "a".repeat(100), true)),

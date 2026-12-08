@@ -595,6 +595,10 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     previous ??
     DateTime.formatIso(DateTime.makeUnsafe(DateTime.toEpochMillis(now) - DREAM_FIRST_LOOKBACK_MS));
 
+  const bot = yield* input.projections
+    .findThread(input.botThreadId)
+    .pipe(Effect.orElseSucceed(() => null));
+  const allowedProjectIds = (bot?.botConfig?.projects ?? []).map((project) => project.projectId);
   const dreamPolicy =
     input.dreamPolicy ??
     (yield* getActiveDreamPolicy(input.sql, input.botThreadId).pipe(
@@ -605,11 +609,10 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     input.botThreadId,
     dreamPolicy,
     since,
+    undefined,
+    allowedProjectIds,
   ).pipe(Effect.orElseSucceed(() => null));
 
-  const bot = yield* input.projections
-    .findThread(input.botThreadId)
-    .pipe(Effect.orElseSucceed(() => null));
   const botName = bot?.title ?? "your Bot";
   const { ownerMessageCount, ownerMessages, exchanges } = yield* readDreamExchanges(
     input.sql,

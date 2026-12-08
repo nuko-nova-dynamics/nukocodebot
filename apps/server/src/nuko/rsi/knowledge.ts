@@ -307,6 +307,32 @@ const extractKeyValue = (claim: string): ExtractedKeyValue | null => {
 
 export type ClaimRelationship = "duplicate" | "contradiction" | "distinct";
 
+const ORDER_SENSITIVE_RELATIONAL_TERM =
+  /\b(?:before|after|prior|then|instead|rather|into|onto|above|below|over|under|from|to|until|without|except|versus|vs)\b|->|=>/iu;
+
+const ARTICLE_TOKENS = new Set(["a", "an", "the"]);
+
+/**
+ * True when either claim contains an order-sensitive relational term (e.g. `before`, `after`,
+ * `from`, `to`, `->`) and the two claims do not preserve the same stemmed token order.
+ */
+export function hasReorderedRelationalTerms(a: string, b: string): boolean {
+  if (!ORDER_SENSITIVE_RELATIONAL_TERM.test(a) && !ORDER_SENSITIVE_RELATIONAL_TERM.test(b)) {
+    return false;
+  }
+  const orderedA = tokenizeRaw(a)
+    .filter((token) => !ARTICLE_TOKENS.has(token))
+    .map(lightStem);
+  const orderedB = tokenizeRaw(b)
+    .filter((token) => !ARTICLE_TOKENS.has(token))
+    .map(lightStem);
+  if (orderedA.length !== orderedB.length) return true;
+  for (let i = 0; i < orderedA.length; i += 1) {
+    if (orderedA[i] !== orderedB[i]) return true;
+  }
+  return false;
+}
+
 /**
  * Classifies how a candidate knowledge claim relates to an existing claim.
  * Checks near-duplicate wording, opposing polarity/antonyms, conflicting numeric/version values,
@@ -442,13 +468,14 @@ export function detectClaimRelationship(
     }
   }
 
-  // 4. High lexical equivalence with no polarity or numeric conflict -> duplicate (e.g. reordered phrasing).
+  // 4. High lexical equivalence with no polarity, numeric, or relational-order conflict -> duplicate.
   const factSetA = new Set(factWords(existingTrimmed).map(lightStem));
   const factSetB = new Set(factWords(candidateTrimmed).map(lightStem));
   if (
     negA === negB &&
     !antonymConflict &&
     setsEqual(numsA, numsB) &&
+    !hasReorderedRelationalTerms(existingTrimmed, candidateTrimmed) &&
     setJaccard(factSetA, factSetB) >= 0.85
   ) {
     return "duplicate";
@@ -1466,14 +1493,33 @@ export const findKnowledgeGaps = Effect.fn("NukoRsi.findKnowledgeGaps")(function
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   limit = 30,
+  allowedProjectIds?: ReadonlyArray<ProjectId>,
 ) {
   const now = yield* DateTime.now;
   const nowMs = DateTime.toEpochMillis(now);
-  const rows = yield* sql<KnowledgeRow>`
-    SELECT * FROM nuko_rsi_knowledge
-    WHERE bot_thread_id = ${botThreadId} AND status != 'retracted'
-    ORDER BY updated_at DESC
-  `;
+  const projectIds = allowedProjectIds === undefined ? undefined : [...new Set(allowedProjectIds)];
+  const rows =
+    projectIds === undefined
+      ? yield* sql<KnowledgeRow>`
+          SELECT * FROM nuko_rsi_knowledge
+          WHERE bot_thread_id = ${botThreadId} AND status != 'retracted'
+          ORDER BY updated_at DESC
+        `
+      : projectIds.length > 0
+        ? yield* sql<KnowledgeRow>`
+            SELECT * FROM nuko_rsi_knowledge
+            WHERE bot_thread_id = ${botThreadId}
+              AND status != 'retracted'
+              AND (scope != 'project' OR ${sql.in("project_id", projectIds)})
+            ORDER BY updated_at DESC
+          `
+        : yield* sql<KnowledgeRow>`
+            SELECT * FROM nuko_rsi_knowledge
+            WHERE bot_thread_id = ${botThreadId}
+              AND status != 'retracted'
+              AND scope != 'project'
+            ORDER BY updated_at DESC
+          `;
 
   return rows
     .map((row) => knowledgeFromRow(row, nowMs))

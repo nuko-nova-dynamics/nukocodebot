@@ -625,6 +625,43 @@ describe("RSI Continuous Knowledge Engine", () => {
             }),
           );
           expect(Exit.isFailure(deniedSourceShare)).toBe(true);
+
+          // Gap reads must also enforce current project membership so unassigned project entries are hidden
+          const lowConfProj = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "project",
+            projectId: assignedProj,
+            allowedProjectIds: [assignedProj],
+            topic: "deploy-order",
+            claim: "Deploy staging before production.",
+            evidence: ["runbook.md"],
+            sourceType: "experience",
+            confidence: 0.35,
+          });
+          const reversedOrder = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "project",
+            projectId: assignedProj,
+            allowedProjectIds: [assignedProj],
+            topic: "deploy-order",
+            claim: "Deploy production before staging.",
+            evidence: ["runbook-alt.md"],
+            sourceType: "experience",
+            confidence: 0.35,
+          });
+          expect(
+            detectClaimRelationship(
+              "Deploy staging before production.",
+              "Deploy production before staging.",
+            ),
+          ).toBe("distinct");
+          expect(reversedOrder.action).toBe("created");
+          expect(reversedOrder.entry.id).not.toBe(lowConfProj.entry.id);
+
+          const gapsAssigned = yield* findKnowledgeGaps(sql, botA, 30, [assignedProj]);
+          expect(gapsAssigned.map((e) => e.id)).toContain(lowConfProj.entry.id);
+          const gapsUnassigned = yield* findKnowledgeGaps(sql, botA, 30, []);
+          expect(gapsUnassigned.map((e) => e.id)).not.toContain(lowConfProj.entry.id);
         }),
       ),
   );

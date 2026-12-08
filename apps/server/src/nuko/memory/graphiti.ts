@@ -207,12 +207,13 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           const stale = staleness(stalenessInput, now);
           const expiresAt = stalenessDeadlineMs(stalenessInput);
           const validFrom = Date.parse(fact.valid_at ?? "");
-          const createdMs = Date.parse(fact.created_at);
+          const createdMs = Date.parse(fact.created_at ?? "");
           const observedAt = Number.isFinite(validFrom)
             ? validFrom
             : Number.isFinite(createdMs)
               ? createdMs
               : undefined;
+          const reportedAt = Number.isFinite(createdMs) ? createdMs : undefined;
           const endedAt =
             stale === "ended"
               ? endedIso !== null && Number.isFinite(Date.parse(endedIso))
@@ -242,6 +243,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
             ...(endedAt === undefined ? {} : { endedAt }),
             ...(observedAt === undefined ? {} : { observedAt }),
             ...(Number.isFinite(validFrom) ? { validFrom } : {}),
+            ...(reportedAt === undefined ? {} : { reportedAt }),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
               ? { expiresAt }
               : stale === undefined && storedExpiry === null

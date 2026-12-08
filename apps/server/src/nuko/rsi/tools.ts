@@ -19,6 +19,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
+import { nukoGuardDreamSharedWrite } from "../memory/dream.ts";
 import * as RsiService from "./RsiService.ts";
 import { encodeRsiJson, parseRsiJsonObject } from "./store.ts";
 
@@ -452,7 +453,7 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
   }
 });
 
-const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
+export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
   input: typeof KnowledgeParameters.Type,
 ) {
   const rsiOpt = yield* Effect.serviceOption(RsiService.RsiService);
@@ -475,10 +476,14 @@ const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
       ) {
         return yield* mcpFailure("record requires topic, claim, and at least one evidence item.");
       }
+      const targetScope = input.scope ?? "private";
+      if (targetScope === "shared") {
+        yield* nukoGuardDreamSharedWrite(callerId);
+      }
       const res = yield* rsi.knowledge
         .record({
           botThreadId: callerId,
-          scope: input.scope ?? "private",
+          scope: targetScope,
           projectId: input.projectId ?? null,
           allowedProjectIds,
           topic: input.topic,
@@ -542,6 +547,9 @@ const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
       ) {
         return yield* mcpFailure("share requires knowledgeId and scope ('project' or 'shared').");
       }
+      if (input.scope === "shared") {
+        yield* nukoGuardDreamSharedWrite(callerId);
+      }
       const entry = yield* rsi.knowledge
         .share({
           botThreadId: callerId,
@@ -576,7 +584,7 @@ const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
     }
     case "gaps": {
       const entries = yield* rsi.knowledge
-        .gaps(callerId, input.limit ?? 12)
+        .gaps(callerId, input.limit ?? 12, allowedProjectIds)
         .pipe(Effect.mapError(mapErr));
       return {
         ok: true,
