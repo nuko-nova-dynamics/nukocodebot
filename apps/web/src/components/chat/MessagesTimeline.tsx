@@ -827,6 +827,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
           if (rememberedPosition?.atEnd === false) ids.add(rememberedPosition.rowId);
           if (activeFindMatch !== null) ids.add(activeFindMatch.entryId);
           if (revealedMessageId !== null) ids.add(revealedMessageId);
+          if (fullscreenAppRowId !== null) ids.add(fullscreenAppRowId);
+          for (const [audio, rowId] of playingAudioRows) {
+            if (audio.isConnected) ids.add(rowId);
+          }
           return ids.size > 0 ? ids : undefined;
         })();
   const windowedBot =
