@@ -515,6 +515,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     // under launchd; the detached job still goes.
     const unread = new Map([[1900, "(server)"]]);
     assert.deepStrictEqual(pids(nukoMarkedToKill(marked, marked, unread)), [1800, 1801]);
+    // `comm` is argv[0], so a job started as a bare name is read, and is not an app.
+    const bare = new Map([[1900, "sleep"]]);
+    assert.deepStrictEqual(pids(nukoMarkedToKill([ownGroupJob], [ownGroupJob], bare)), [1900]);
   });
 
   it.effect("reads the process table once per poll for every working CLI", () => {

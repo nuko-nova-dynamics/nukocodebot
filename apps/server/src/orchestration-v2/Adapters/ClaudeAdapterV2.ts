@@ -645,10 +645,9 @@ const nukoLeadsGroupUnderLaunchd = (row: ClaudeProcessRow) =>
   row.ppid === 1 && row.pgid === row.pid;
 
 /**
- * nuko: which marked rows the sweep after a CLI exits kills. An app LaunchServices started from
- * the agent's shell inherits the CLI's marker but belongs to the user, so it is spared with the
- * processes it started (helpers). `executables` maps pids to executable paths. A row that leads its
- * group under launchd and has no readable path (no row, or `ps`'s `(name)` fallback) is spared.
+ * nuko: marked rows the exit sweep kills. An app LaunchServices started from the agent's shell
+ * carries the marker but is the user's, so it and its helpers are spared. `executables` maps pids
+ * to `ps` comm (argv[0]); with none, or `ps`'s `(name)` fallback, a launchd group leader is spared.
  */
 export function nukoMarkedToKill(
   marked: ReadonlyArray<ClaudeProcessRow>,
@@ -660,7 +659,12 @@ export function nukoMarkedToKill(
       .filter((row) => {
         if (!nukoLeadsGroupUnderLaunchd(row)) return false;
         const executable = executables.get(row.pid);
-        return !executable?.startsWith("/") || executable.includes(".app/Contents/MacOS/");
+        // `comm` is argv[0], which launchd sets to the app's full path; `(name)` means unread.
+        return (
+          executable === undefined ||
+          /^\(.*\)$/.test(executable) ||
+          executable.includes(".app/Contents/MacOS/")
+        );
       })
       .map((row) => row.pid),
   );
@@ -1872,7 +1876,7 @@ export const layerQueryRunner: Layer.Layer<
           Effect.orElseSucceed(() => []),
         );
     };
-    // nuko: macOS `ps -o comm=` prints each process's executable path, spaces included. It exits 1
+    // nuko: macOS `ps -o comm=` prints each process's argv[0], spaces included. It exits 1
     // when a pid is gone but still lists the others; a pid it does not list is left unread.
     const executablePaths = (rows: ReadonlyArray<ClaudeProcessRow>) =>
       processRunner
