@@ -4,8 +4,8 @@ import {
   type DragEndEvent,
   type DragOverEvent,
   DragOverlay,
-  PointerSensor,
   pointerWithin,
+  useDraggable,
   useDroppable,
   useSensor,
   useSensors,
@@ -30,21 +30,23 @@ import {
 } from "@t3tools/client-runtime/nuko/bot-roster";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  NUKO_SIDEBAR_SECTION_NAME_MAX,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, NUKO_SIDEBAR_SECTION_NAME_MAX } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { SidebarPointerSensor } from "~/components/Sidebar.pointer";
+import {
+  dropThreadContext,
+  endThreadContextDrag,
+  moveThreadContextDrag,
+} from "~/components/chat/threadContextDrag";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
-import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import { readEnvironmentScope } from "~/state/session";
 import { nukoMoveBotThenUnpin } from "./botMenu";
 import { nukoStartSectionRename, useNukoRenamingSection } from "./sectionRename";
 import { nukoCreateSectionAndRename, nukoEditSidebarLayout } from "./sidebarLayout";
@@ -64,33 +66,32 @@ export interface NukoRosterRender {
   readonly dragged: (bot: Bot) => ReactNode;
 }
 
-/** A Bot, in a list or the pinned row, that can be dragged to another place. */
+/** A Bot, in a list or the pinned row, that can be dragged to another place or into a chat. */
 function SortableBot(props: {
   id: string;
-  environmentId: EnvironmentId;
   container: string;
   tile: boolean;
   dropBefore: boolean;
   reduceMotion: boolean;
-  disabled: boolean;
+  contextDrag: boolean;
   children: ReactNode;
 }) {
-  // Moving a Bot can pin or unpin it, which its own machine must allow.
-  const canChangeThreads = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const { setNodeRef, transform, transition, isDragging, attributes, listeners } = useSortable({
     id: props.id,
     data: { container: props.container },
-    disabled: props.disabled || !canChangeThreads,
     ...(props.reduceMotion ? { transition: null } : {}),
   });
   return (
     <li
       ref={setNodeRef}
-      style={{ transform: CSS.Translate.toString(transform), transition }}
+      style={
+        props.contextDrag ? undefined : { transform: CSS.Translate.toString(transform), transition }
+      }
       className={cn(
         "relative",
-        isDragging && "opacity-40",
-        props.dropBefore &&
+        isDragging && !props.contextDrag && "opacity-40",
+        !props.contextDrag &&
+          props.dropBefore &&
           (props.tile
             ? "before:absolute before:inset-y-2 before:-left-0.5 before:w-0.5 before:rounded-full before:bg-primary"
             : "before:absolute before:inset-x-2 before:-top-px before:h-0.5 before:rounded-full before:bg-primary"),
@@ -101,6 +102,16 @@ function SortableBot(props: {
       role={undefined}
       {...listeners}
     >
+      {props.children}
+    </li>
+  );
+}
+
+/** A hidden Bot row: drags out as chat context without participating in roster sorting. */
+function DraggableBot(props: { id: string; children: ReactNode }) {
+  const { setNodeRef, attributes, listeners } = useDraggable({ id: props.id });
+  return (
+    <li ref={setNodeRef} {...attributes} tabIndex={-1} role={undefined} {...listeners}>
       {props.children}
     </li>
   );
@@ -261,9 +272,12 @@ export function NukoBotRoster(props: {
   const { pinThread, reorderPinnedThread } = useThreadActions();
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [drop, setDrop] = useState<Drop>(null);
+  const [contextDrag, setContextDrag] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const renamingId = useNukoRenamingSection();
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const dragSensorRef = useRef<SidebarPointerSensor | null>(null);
+  const activeBotRef = useRef<Bot | null>(null);
+  const activeCanReorderRef = useRef(false);
 
   const containers = new Map<string, ReadonlyArray<Entry>>([
     [PINNED, roster.pinned],
@@ -275,13 +289,64 @@ export function NukoBotRoster(props: {
     for (const entry of entries) containerOf.set(entry.key, container);
   }
   const entryOf = (key: string) =>
-    [...containers.values()].flat().find((entry) => entry.key === key);
+    [...containers.values(), roster.hidden].flat().find((entry) => entry.key === key);
   const activeEntry = activeKey === null ? undefined : entryOf(activeKey);
   const activeContainer = activeKey === null ? undefined : containerOf.get(activeKey);
 
   const rosterRef = useRef<HTMLDivElement>(null);
   // Found once per drag; the pointer moves many times.
   const viewportRef = useRef<HTMLElement | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the document-level drag sensor if the roster unmounts mid-drag
+  useEffect(() => () => dragSensorRef.current?.cancel(), []);
+  const pointerOutsideRoster = (point: { x: number; y: number }) => {
+    const bounds = rosterRef.current?.getBoundingClientRect();
+    return bounds !== undefined && (point.x < bounds.left || point.x > bounds.right);
+  };
+  const moveBotContextDrag = (point: { x: number; y: number }) => {
+    const bot = activeBotRef.current;
+    if (bot === null) return false;
+    const asContext = !activeCanReorderRef.current || pointerOutsideRoster(point);
+    setContextDrag((current) => (current === asContext ? current : asContext));
+    if (!asContext) {
+      endThreadContextDrag();
+      return false;
+    }
+    setDrop(null);
+    moveThreadContextDrag(point, { title: bot.title.trim() || gt`Thread`, count: 1 });
+    return true;
+  };
+  const dropBotContextDrag = (point: { x: number; y: number }) => {
+    const bot = activeBotRef.current;
+    if (bot === null) return false;
+    const outside = pointerOutsideRoster(point);
+    if (activeCanReorderRef.current && !outside) return false;
+    if (outside) {
+      dropThreadContext(point, [scopeThreadRef(bot.environmentId, bot.id)]);
+    }
+    return true;
+  };
+  const sensors = useSensors(
+    useSensor(SidebarPointerSensor, {
+      distance: 6,
+      onAttach: (sensor) => {
+        dragSensorRef.current = sensor;
+      },
+      onFinish: (started) => {
+        dragSensorRef.current = null;
+        activeBotRef.current = null;
+        activeCanReorderRef.current = false;
+        endThreadContextDrag();
+        if (started) {
+          setActiveKey(null);
+          setDrop(null);
+          setContextDrag(false);
+        }
+      },
+      onMove: moveBotContextDrag,
+      onDrop: dropBotContextDrag,
+      commitReleasePosition: true,
+    }),
+  );
   // The Bot under the pointer wins over the list around it; outside every list, nothing does.
   const collision: CollisionDetection = (args) => {
     // A row scrolled out of the sidebar keeps its box, so a pointer outside the visible list
@@ -354,9 +419,8 @@ export function NukoBotRoster(props: {
   };
 
   const onDragEnd = (event: DragEndEvent) => {
-    setActiveKey(null);
-    setDrop(null);
     const key = String(event.active.id);
+    if (!canEdit || !canChangeThreads(entryOf(key)?.bot)) return;
     const from = containerOf.get(key);
     const to = event.over === null ? null : target(String(event.over.id));
     if (from === undefined || to === null) return;
@@ -413,7 +477,10 @@ export function NukoBotRoster(props: {
   };
 
   const crossDrop = (container: string) =>
-    activeKey !== null && drop?.container === container && activeContainer !== container;
+    activeKey !== null &&
+    !contextDrag &&
+    drop?.container === container &&
+    activeContainer !== container;
 
   const list = (container: string, entries: ReadonlyArray<Entry>, tile = false) => (
     <SortableContext
@@ -428,8 +495,7 @@ export function NukoBotRoster(props: {
           tile={tile}
           dropBefore={crossDrop(container) && drop?.before === entry.key}
           reduceMotion={reduceMotion}
-          environmentId={entry.bot.environmentId}
-          disabled={!canEdit}
+          contextDrag={contextDrag}
         >
           {props.render.bot(entry, tile)}
         </SortableBot>
@@ -479,25 +545,28 @@ export function NukoBotRoster(props: {
     <div
       ref={rosterRef}
       // Tree lines follow the saved order, so they hide while a drag previews another.
-      data-dragging-bot={activeKey === null ? undefined : ""}
+      data-dragging-bot={activeKey === null || contextDrag ? undefined : ""}
       className="mb-2 flex flex-col gap-1 pb-2"
     >
       <DndContext
         sensors={sensors}
+        autoScroll={!contextDrag}
         collisionDetection={collision}
         accessibility={{ announcements }}
         onDragStart={(event) => {
+          const key = String(event.active.id);
+          const entry = entryOf(key);
+          const canReorder = canEdit && containerOf.has(key) && canChangeThreads(entry?.bot);
+          activeBotRef.current = entry?.bot ?? null;
+          activeCanReorderRef.current = canReorder;
           viewportRef.current = scrollViewportOf(rosterRef.current);
-          setActiveKey(String(event.active.id));
+          setActiveKey(key);
+          setContextDrag(!canReorder);
         }}
         onDragOver={onDragOver}
         onDragEnd={onDragEnd}
-        onDragCancel={() => {
-          setActiveKey(null);
-          setDrop(null);
-        }}
       >
-        {roster.pinned.length > 0 || activeKey !== null ? (
+        {roster.pinned.length > 0 || (activeKey !== null && !contextDrag) ? (
           <DropList container={PINNED} tile label={gt`Pinned Bots`} highlight={crossDrop(PINNED)}>
             {roster.pinned.length === 0 ? (
               <li className="w-full rounded-lg border border-dashed border-sidebar-border px-2 py-3 text-center text-2xs text-sidebar-muted-foreground">
@@ -560,27 +629,29 @@ export function NukoBotRoster(props: {
             {props.footer}
           </DropList>
         </section>
+        {roster.hidden.length === 0 ? null : (
+          <section aria-label={gt`Hidden Bots`}>
+            <GroupHeading
+              label={<span className="truncate">{gt`Hidden Bots`}</span>}
+              collapsed={!showHidden}
+              count={roster.hidden.length}
+              onToggle={() => setShowHidden(!showHidden)}
+            />
+            {showHidden ? (
+              <ul className="flex flex-col gap-px opacity-70">
+                {roster.hidden.map((entry) => (
+                  <DraggableBot key={entry.key} id={entry.key}>
+                    {props.render.bot(entry, false)}
+                  </DraggableBot>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        )}
         <DragOverlay dropAnimation={reduceMotion ? null : undefined}>
-          {activeEntry === undefined ? null : props.render.dragged(activeEntry.bot)}
+          {activeEntry === undefined || contextDrag ? null : props.render.dragged(activeEntry.bot)}
         </DragOverlay>
       </DndContext>
-      {roster.hidden.length === 0 ? null : (
-        <section aria-label={gt`Hidden Bots`}>
-          <GroupHeading
-            label={<span className="truncate">{gt`Hidden Bots`}</span>}
-            collapsed={!showHidden}
-            count={roster.hidden.length}
-            onToggle={() => setShowHidden(!showHidden)}
-          />
-          {showHidden ? (
-            <ul className="flex flex-col gap-px opacity-70">
-              {roster.hidden.map((entry) => (
-                <li key={entry.key}>{props.render.bot(entry, false)}</li>
-              ))}
-            </ul>
-          ) : null}
-        </section>
-      )}
     </div>
   );
 }
