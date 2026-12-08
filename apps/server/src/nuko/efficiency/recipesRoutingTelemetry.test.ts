@@ -815,6 +815,10 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
                     output_cost_per_token: 0.000075,
                     cache_read_input_token_cost: 0.0000015,
                     cache_creation_input_token_cost: 0.00001875,
+                    input_cost_per_token_above_200k_tokens: 0.00003,
+                    output_cost_per_token_above_200k_tokens: 0.0001125,
+                    cache_read_input_token_cost_above_200k_tokens: 0.000003,
+                    cache_creation_input_token_cost_above_200k_tokens: 0.0000375,
                   },
                 },
               }),
@@ -834,6 +838,38 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
           expect(priced.usdCost).toBeCloseTo(0.5325, 4);
           // Cache savings: 80k * (15 - 1.5)/M = 1.08 USD
           expect(priced.cacheSavingsUsd).toBeCloseTo(1.08, 4);
+
+          // Multi-call turn (3 x 80k = 240k) stays on base tier (<200k/call); single 240k call hits 200k tier;
+          // otherUsage (120k) does not push a 100k primary call into the 200k tier.
+          const multiCallPriced = estimateTurnPricing({
+            model: "claude-opus-5-5",
+            inputTokens: 240_000,
+            cachedTokens: 180_000,
+            outputTokens: 1_000,
+            modelCalls: 3,
+            rateTable: table,
+          });
+          const singleCallLongPriced = estimateTurnPricing({
+            model: "claude-opus-5-5",
+            inputTokens: 240_000,
+            cachedTokens: 180_000,
+            outputTokens: 1_000,
+            modelCalls: 1,
+            rateTable: table,
+          });
+          expect(multiCallPriced.usdCost).toBeCloseTo(1.245, 4);
+          expect(singleCallLongPriced.usdCost).toBeGreaterThan(multiCallPriced.usdCost * 1.8);
+          const withOtherUsage = estimateTurnPricing({
+            model: "claude-opus-5-5",
+            inputTokens: 220_000,
+            otherInputTokens: 120_000,
+            cachedTokens: 80_000,
+            outputTokens: 1_000,
+            modelCalls: 1,
+            rateTable: table,
+          });
+          // Primary 100k (20k uncached + 80k cached) at base tier + 120k otherUsage at base tier + 1k output.
+          expect(withOtherUsage.usdCost).toBeCloseTo(2.295, 4);
 
           // S9: Trigger attribution follows routine ownership & provenance, not thread titles.
           expect(

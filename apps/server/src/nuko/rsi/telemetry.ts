@@ -160,6 +160,11 @@ export interface EstimateTurnUsdCostInput {
   readonly cachedTokens?: number | undefined;
   readonly cacheCreationTokens?: number | undefined;
   readonly reasoningTokens?: number | undefined;
+  /** Number of LLM requests aggregated into the primary turn tokens (used for per-request context tiers). */
+  readonly modelCalls?: number | undefined;
+  /** Additional provider-ledger tokens (subagents/compaction) priced separately from primary context tiers. */
+  readonly otherInputTokens?: number | undefined;
+  readonly otherOutputTokens?: number | undefined;
   readonly rateTable?: ModelRateTable | undefined;
   readonly overrides?: Readonly<Record<string, UsageModelPriceOverride>> | undefined;
 }
@@ -175,13 +180,24 @@ export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedT
   const cachedTokens = safeTokenCount(input.cachedTokens);
   const cacheCreationTokens = safeTokenCount(input.cacheCreationTokens);
   const reasoningTokens = safeTokenCount(input.reasoningTokens);
+  const otherInputTokens = Math.min(inputTokens, safeTokenCount(input.otherInputTokens));
+  const otherOutputTokens = Math.min(outputTokens, safeTokenCount(input.otherOutputTokens));
+  const primaryInputTokens = inputTokens - otherInputTokens;
+  const primaryOutputTokens = outputTokens - otherOutputTokens;
+  const modelCalls =
+    input.modelCalls !== undefined && Number.isFinite(input.modelCalls) && input.modelCalls >= 1
+      ? Math.round(input.modelCalls)
+      : 1;
 
   if (inputTokens === 0 && outputTokens === 0 && cachedTokens === 0 && cacheCreationTokens === 0) {
     return { usdCost: 0, cacheSavingsUsd: 0 };
   }
 
   // Provider turn usage counts `inputTokens` inclusive of cached reads/writes; avoid double billing.
-  const uncachedInputTokens = Math.max(0, inputTokens - cachedTokens - cacheCreationTokens);
+  const primaryUncachedInputTokens = Math.max(
+    0,
+    primaryInputTokens - cachedTokens - cacheCreationTokens,
+  );
   const model = (input.model ?? "").trim();
   const overrideTable =
     input.overrides !== undefined && Object.keys(input.overrides).length > 0
@@ -193,28 +209,53 @@ export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedT
     ((overrideTable !== undefined && overrideTable.has(model)) ||
       (input.rateTable !== undefined && lookupRate(input.rateTable, model) !== null))
   ) {
-    const priced = priceUsageWithCacheSavings(
-      input.rateTable ?? new Map(),
+    const rateTable = input.rateTable ?? new Map();
+    const primaryPriced = priceUsageWithCacheSavings(
+      rateTable,
       {
         model,
         totals: {
-          uncachedInputTokens,
+          uncachedInputTokens: primaryUncachedInputTokens,
           cachedInputTokens: cachedTokens,
           cacheCreationTokens,
-          outputTokens,
-          reasoningTokens,
+          outputTokens: primaryOutputTokens,
+          reasoningTokens: Math.min(primaryOutputTokens, reasoningTokens),
         },
         speed: "standard",
+        modelCalls,
         reportedCostUsd: null,
       },
       overrideTable,
     );
+    let totalCostUsd = primaryPriced.costUsd;
+    if (otherInputTokens > 0 || otherOutputTokens > 0) {
+      // Price subagent/compaction ledger aggregates separately at base per-request tier.
+      const otherPriced = priceUsageWithCacheSavings(
+        rateTable,
+        {
+          model,
+          totals: {
+            uncachedInputTokens: otherInputTokens,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: otherOutputTokens,
+            reasoningTokens: 0,
+          },
+          speed: "standard",
+          modelCalls: Math.max(1, Math.ceil(otherInputTokens / 100_000)),
+          reportedCostUsd: null,
+        },
+        overrideTable,
+      );
+      totalCostUsd += otherPriced.costUsd;
+    }
     return {
-      usdCost: roundUsd6(priced.costUsd),
-      cacheSavingsUsd: roundUsd6(priced.cacheSavingsUsd),
+      usdCost: roundUsd6(totalCostUsd),
+      cacheSavingsUsd: roundUsd6(primaryPriced.cacheSavingsUsd),
     };
   }
 
+  const uncachedInputTokens = primaryUncachedInputTokens + otherInputTokens;
   const fallback = resolveFallbackRate(model);
   const cost =
     uncachedInputTokens * fallback.inputPerToken +
@@ -346,6 +387,9 @@ export interface RecordTurnTelemetryInput {
   readonly cachedTokens?: number | undefined;
   readonly cacheCreationTokens?: number | undefined;
   readonly reasoningTokens?: number | undefined;
+  readonly modelCalls?: number | undefined;
+  readonly otherInputTokens?: number | undefined;
+  readonly otherOutputTokens?: number | undefined;
   readonly usdCost?: number | undefined;
   readonly cacheSavingsUsd?: number | undefined;
   readonly rateTable?: ModelRateTable | undefined;
@@ -409,6 +453,9 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     cachedTokens,
     cacheCreationTokens,
     reasoningTokens,
+    modelCalls: input.modelCalls,
+    otherInputTokens: input.otherInputTokens,
+    otherOutputTokens: input.otherOutputTokens,
     rateTable: input.rateTable,
     overrides: input.priceOverrides,
   });
@@ -644,6 +691,38 @@ const isFailedToolItem = (item: OrchestrationV2TurnItem): boolean => {
   return false;
 };
 
+/** Estimates the number of primary LLM requests in a turn from tool-call round-trips. */
+export function estimateTurnModelCalls(items: ReadonlyArray<OrchestrationV2TurnItem>): number {
+  let calls = 1;
+  let inToolBatch = false;
+  let lastToolCompletedMs: number | null = null;
+  for (const item of items) {
+    if (TOOL_TURN_ITEM_TYPES.has(item.type)) {
+      const startedMs = item.startedAt === null ? null : DateTime.toEpochMillis(item.startedAt);
+      const completedMs =
+        item.completedAt === null ? null : DateTime.toEpochMillis(item.completedAt);
+      if (!inToolBatch) {
+        calls += 1;
+        inToolBatch = true;
+      } else if (
+        lastToolCompletedMs !== null &&
+        startedMs !== null &&
+        startedMs >= lastToolCompletedMs
+      ) {
+        calls += 1;
+      }
+      if (completedMs !== null) {
+        lastToolCompletedMs =
+          lastToolCompletedMs === null ? completedMs : Math.max(lastToolCompletedMs, completedMs);
+      }
+    } else if (item.type !== "user_message" && item.type !== "notification") {
+      inToolBatch = false;
+      lastToolCompletedMs = null;
+    }
+  }
+  return calls;
+}
+
 const resolveOwningBotThreadId = Effect.fn("NukoRsi.resolveOwningBotThreadId")(function* (
   projections: ProjectionStore.ProjectionStoreV2["Service"],
   thread: OrchestrationV2AppThread,
@@ -858,6 +937,7 @@ export function handleOrchestrationDomainEventForRsi(
       }
 
       const usage = normalizeTurnUsageForTelemetry(turn);
+      const modelCalls = estimateTurnModelCalls(sortedMatchingItems);
       const routineKind = yield* resolveRoutineKindForTurn(deps.sql, {
         threadId: event.threadId,
         scheduledTaskId,
@@ -916,6 +996,9 @@ export function handleOrchestrationDomainEventForRsi(
         cachedTokens: usage.cachedTokens,
         cacheCreationTokens: usage.cacheCreationTokens,
         reasoningTokens: usage.reasoningTokens,
+        modelCalls,
+        otherInputTokens: usage.excludedOtherInputTokens,
+        otherOutputTokens: usage.excludedOtherOutputTokens,
         rateTable,
         priceOverrides,
         durationMs,
