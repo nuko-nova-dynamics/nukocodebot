@@ -249,6 +249,7 @@ export function mergeRecalls(
       .filter(({ stale }) => stale === "ended")
       .map((match) => ({
         memory: match.memory,
+        bot: match.bot,
         words: factWords(stripMemoryEnvelope(stripRecallMetaSuffix(match.text)), "casefulPaths"),
         scope: match.scope ?? parseScopedMemory(match.text).scope,
         endedAt: match.endedAt,
@@ -263,6 +264,7 @@ export function mergeRecalls(
     const matchScope = match.scope ?? parseScopedMemory(match.text).scope;
     return endedRecords.some((ended) => {
       if (ended.memory !== match.memory) return false;
+      if (ended.memory !== "shared" && ended.bot !== match.bot) return false;
       if (!scopesEqualForRetire(ended.scope, matchScope)) return false;
       if (!sameFact(ended.words, matchWords, "recall")) return false;
       if (
