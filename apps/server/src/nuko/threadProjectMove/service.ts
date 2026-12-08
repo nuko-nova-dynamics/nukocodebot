@@ -77,42 +77,43 @@ export const makeThreadProjectMove = Effect.gen(function* () {
     );
   });
 
-  const unarchivedAmong = (threadIds: ReadonlyArray<ThreadId>) =>
-    threadIds.length === 0
-      ? Effect.succeed(new Set<ThreadId>())
-      : threads.getShellSnapshot({ threadIds }).pipe(
-          Effect.map(
-            (snapshot) =>
-              new Set(
-                snapshot.threads
-                  .filter((thread) => threadIds.includes(thread.id) && thread.deletedAt === null)
-                  .map((thread) => thread.id),
-              ),
-          ),
-          Effect.mapError(fail("Could not read the moved threads.")),
-        );
-
-  /** Archives the threads still active. A parent's archive also takes its side chats. */
+  /**
+   * Archives the threads still active and counts the threads archived, side chats a parent's
+   * archive takes included. A failure is recorded, since the threads have already moved.
+   */
   const archiveAll = Effect.fn("ThreadProjectMove.archiveAll")(function* (
     threadIds: ReadonlyArray<ThreadId>,
+    titles: ReadonlyMap<ThreadId, string>,
     failed: Array<ThreadMoveFailure>,
   ) {
+    let archived = 0;
     for (const threadId of threadIds) {
-      const current = yield* threads
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError(fail(`Could not read thread ${threadId}.`)));
-      if (current === null || current.deletedAt !== null || current.archivedAt !== null) continue;
-      const archived = yield* Effect.result(
-        threads.dispatch({
-          type: "thread.archive",
-          commandId: yield* newCommandId("archive"),
-          threadId,
+      const result = yield* Effect.result(
+        Effect.gen(function* () {
+          const current = yield* threads.getThreadShell(threadId);
+          if (current === null || current.deletedAt !== null || current.archivedAt !== null) {
+            return 0;
+          }
+          const dispatched = yield* threads.dispatch({
+            type: "thread.archive",
+            commandId: yield* newCommandId("archive"),
+            threadId,
+          });
+          return dispatched.storedEvents.filter((stored) => stored.event.type === "thread.archived")
+            .length;
         }),
       );
-      if (archived._tag === "Failure") {
-        failed.push({ threadId, title: current.title, reason: reasonOf(archived.failure) });
+      if (result._tag === "Success") {
+        archived += result.success;
+      } else {
+        failed.push({
+          threadId,
+          title: titles.get(threadId) ?? threadId,
+          reason: reasonOf(result.failure),
+        });
       }
     }
+    return archived;
   });
 
   const projectThreads = (projectId: ProjectId) =>
@@ -145,9 +146,6 @@ export const makeThreadProjectMove = Effect.gen(function* () {
     return family;
   };
 
-  const unarchivedCount = (threadIds: ReadonlyArray<ThreadId>) =>
-    unarchivedAmong(threadIds).pipe(Effect.map((ids) => ids.size));
-
   /** Moves one family, then archives it before the next one starts. */
   const moveFamily = Effect.fn("ThreadProjectMove.moveFamily")(function* (
     family: readonly [OrchestrationV2ThreadShell, ...ReadonlyArray<OrchestrationV2ThreadShell>],
@@ -177,10 +175,12 @@ export const makeThreadProjectMove = Effect.gen(function* () {
         reason: "Moved, but its scheduled tasks still belong to the old project.",
       });
     }
-    if (!archive) return { moved: moved.success, archived: 0 };
-    const active = yield* unarchivedCount(ids);
-    yield* archiveAll(ids, failed);
-    return { moved: moved.success, archived: active - (yield* unarchivedCount(ids)) };
+    return {
+      moved: moved.success,
+      archived: archive
+        ? yield* archiveAll(ids, new Map(family.map((thread) => [thread.id, thread.title])), failed)
+        : 0,
+    };
   });
 
   const moveThread = Effect.fn("ThreadProjectMove.moveThread")(function* (input: {
