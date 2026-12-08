@@ -135,7 +135,14 @@ type Threads = Pick<
 
 type Message = Pick<
   OrchestrationV2ConversationMessage,
-  "id" | "role" | "createdBy" | "creationSource" | "senderThreadId" | "linkedSender"
+  | "id"
+  | "role"
+  | "text"
+  | "createdBy"
+  | "creationSource"
+  | "senderThreadId"
+  | "linkedSender"
+  | "nukoBotGroup"
 >;
 
 export class NukoBotReplyNotDeliveredError extends Schema.TaggedError<NukoBotReplyNotDeliveredError>()(
@@ -156,6 +163,7 @@ const isHandoff = (selfId: ThreadId, message: Message) =>
   message.role === "user" &&
   message.createdBy === "agent" &&
   message.creationSource === "mcp" &&
+  message.nukoBotGroup === undefined &&
   (message.linkedSender === undefined
     ? message.senderThreadId !== undefined && message.senderThreadId !== selfId
     : message.linkedSender.nukoBot === undefined);

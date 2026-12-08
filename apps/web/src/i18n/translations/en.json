@@ -24265,6 +24265,16 @@
     }
   ],
   "7d01985acff81c92": "Close chat",
+  "99c0961ffe42d09d": "Bot group chat",
+  "84648304ba4712cf": ["Bot group chat: ", ["name"]],
+  "8cbe92676d12f4fe": [
+    "Bot group · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eea27774795b4eae": "Bot group chat",
   "1adfdd96198cbffa": "Cache hit rate",
   "433265a730ed71e8": [["cached"], " cached · ", ["created"], " write"],
   "0730c83cbb67339a": "Cache billing savings",
@@ -24305,10 +24315,19 @@
   "b725d5af5e6ac805": "Worker",
   "d24ea5811989eb2a": "RSI experiment",
   "16985ba2564a2a64": "RSI verifier",
+  "0f5b427987aa98b9": "Draft",
+  "97340799ddada2af": "Tested",
+  "eae67ee55f02ba4a": "Rolled back",
+  "c041fc527d25e817": "Invalidated",
   "77f3c814788d6834": "Daily spend vs cache hit rate",
   "3f9ae50dfca89485": "Spend (USD)",
   "a552816840d6ee80": "Cache discount",
   "1ab0464b43fb815c": "Cache hit %",
+  "13c36dfbfe886852": "Daily spend and prompt cache hit trend",
+  "eacbcc2b9f1b21e8": "Day",
+  "3c9c17289712bd11": "Spend",
+  "d816bc7b833146bd": "Cache hit",
+  "06e23823f323893f": "Avoided",
   "86eff5a805d487d9": "Avoided work breakdown",
   "44b4819aebcf2916": "Measured token cuts separated from estimated skipped-turn savings",
   "5659105b3365a9b0": "Trigger attribution",
@@ -24324,12 +24343,7 @@
   "4eb9f15722252eaf": "Bot",
   "89bcbb010f46999a": "24h USD",
   "c414b329f8995332": "Cache saved",
-  "06e23823f323893f": "Avoided",
   "c7da941b4eb51721": "Recipes",
   "0d01c1bd0e3da15c": "Cache hit & saved",
-  "71c06ad818656cfd": "Avoided work",
-  "13c36dfbfe886852": "Daily spend and prompt cache hit trend",
-  "eacbcc2b9f1b21e8": "Day",
-  "3c9c17289712bd11": "Spend",
-  "d816bc7b833146bd": "Cache hit"
+  "71c06ad818656cfd": "Avoided work"
 }

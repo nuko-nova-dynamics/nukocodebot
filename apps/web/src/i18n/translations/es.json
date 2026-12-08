@@ -24552,6 +24552,16 @@
     }
   ],
   "7d01985acff81c92": "Cerrar chat",
+  "99c0961ffe42d09d": "Chat grupal de Bots",
+  "84648304ba4712cf": ["Chat grupal de Bots: ", ["name"]],
+  "8cbe92676d12f4fe": [
+    "Grupo de Bots · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eea27774795b4eae": "Chat grupal de Bots",
   "1adfdd96198cbffa": "Tasa de acierto de caché",
   "433265a730ed71e8": [["cached"], " en caché · ", ["created"], " escrit."],
   "0730c83cbb67339a": "Ahorro por caché",
@@ -24592,10 +24602,19 @@
   "b725d5af5e6ac805": "Trabajador",
   "d24ea5811989eb2a": "Experimento RSI",
   "16985ba2564a2a64": "Verificador RSI",
+  "0f5b427987aa98b9": "Borrador",
+  "97340799ddada2af": "Probada",
+  "eae67ee55f02ba4a": "Revertida",
+  "c041fc527d25e817": "Invalidada",
   "77f3c814788d6834": "Gasto diario frente a aciertos de caché",
   "3f9ae50dfca89485": "Gasto (USD)",
   "a552816840d6ee80": "Descuento caché",
   "1ab0464b43fb815c": "% acierto caché",
+  "13c36dfbfe886852": "Tendencia diaria de gasto y aciertos de caché de prompts",
+  "eacbcc2b9f1b21e8": "Día",
+  "3c9c17289712bd11": "Gasto",
+  "d816bc7b833146bd": "Acierto caché",
+  "06e23823f323893f": "Evitado",
   "86eff5a805d487d9": "Desglose de trabajo evitado",
   "44b4819aebcf2916": "Recortes medidos separados del ahorro estimado por turnos omitidos",
   "5659105b3365a9b0": "Atribución por disparador",
@@ -24611,12 +24630,7 @@
   "4eb9f15722252eaf": "Bot",
   "89bcbb010f46999a": "24h USD",
   "c414b329f8995332": "Ahorro caché",
-  "06e23823f323893f": "Evitado",
   "c7da941b4eb51721": "Recetas",
   "0d01c1bd0e3da15c": "Caché y ahorro",
-  "71c06ad818656cfd": "Trabajo evitado",
-  "13c36dfbfe886852": "Tendencia diaria de gasto y aciertos de caché de prompts",
-  "eacbcc2b9f1b21e8": "Día",
-  "3c9c17289712bd11": "Gasto",
-  "d816bc7b833146bd": "Acierto caché"
+  "71c06ad818656cfd": "Trabajo evitado"
 }

@@ -26210,6 +26210,16 @@
     }
   ],
   "7d01985acff81c92": "Zamknij czat",
+  "99c0961ffe42d09d": "Czat grupowy Botów",
+  "84648304ba4712cf": ["Czat grupowy Botów: ", ["name"]],
+  "8cbe92676d12f4fe": [
+    "Grupa Botów · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eea27774795b4eae": "Czat grupowy Botów",
   "1adfdd96198cbffa": "Wskaźnik trafień pamięci podręcznej",
   "433265a730ed71e8": [["cached"], " z pamięci · ", ["created"], " zapis"],
   "0730c83cbb67339a": "Oszczędności z pamięci podręcznej",
@@ -26250,10 +26260,19 @@
   "b725d5af5e6ac805": "Worker",
   "d24ea5811989eb2a": "Eksperyment RSI",
   "16985ba2564a2a64": "Weryfikator RSI",
+  "0f5b427987aa98b9": "Szkic",
+  "97340799ddada2af": "Przetestowana",
+  "eae67ee55f02ba4a": "Cofnięta",
+  "c041fc527d25e817": "Unieważniona",
   "77f3c814788d6834": "Dzienne wydatki a trafienia pamięci podręcznej",
   "3f9ae50dfca89485": "Wydatki (USD)",
   "a552816840d6ee80": "Rabat cache",
   "1ab0464b43fb815c": "Trafienia cache %",
+  "13c36dfbfe886852": "Dzienny trend wydatków i trafień pamięci podręcznej promptów",
+  "eacbcc2b9f1b21e8": "Dzień",
+  "3c9c17289712bd11": "Wydatki",
+  "d816bc7b833146bd": "Trafienia cache",
+  "06e23823f323893f": "Uniknięto",
   "86eff5a805d487d9": "Podział unikniętej pracy",
   "44b4819aebcf2916": "Zmierzone redukcje tokenów oddzielone od szacowanych oszczędności",
   "5659105b3365a9b0": "Przypisanie wyzwalaczy",
@@ -26269,12 +26288,7 @@
   "4eb9f15722252eaf": "Bot",
   "89bcbb010f46999a": "24h USD",
   "c414b329f8995332": "Oszcz. cache",
-  "06e23823f323893f": "Uniknięto",
   "c7da941b4eb51721": "Receptury",
   "0d01c1bd0e3da15c": "Cache i oszczędności",
-  "71c06ad818656cfd": "Uniknięta praca",
-  "13c36dfbfe886852": "Dzienny trend wydatków i trafień pamięci podręcznej promptów",
-  "eacbcc2b9f1b21e8": "Dzień",
-  "3c9c17289712bd11": "Wydatki",
-  "d816bc7b833146bd": "Trafienia cache"
+  "71c06ad818656cfd": "Uniknięta praca"
 }

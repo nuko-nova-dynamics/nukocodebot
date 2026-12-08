@@ -111,6 +111,8 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
       if (message.role === "user") {
         const sender = chatSender(message);
         const presentation = resolveUserMessagePresentation(sender);
+        const projectedUser =
+          entry.projectedItem?.item.type === "user_message" ? entry.projectedItem.item : undefined;
         result.push({
           kind: "user",
           id: entry.id,
@@ -122,6 +124,7 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           scheduledTaskId: message.scheduledTaskId,
           senderThreadId: message.senderThreadId,
           linkedSender: message.linkedSender,
+          nukoBotGroup: projectedUser?.nukoBotGroup,
           inputIntent: message.inputIntent,
         });
       } else if (message.role === "assistant") {
@@ -156,6 +159,19 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         });
         continue;
       }
+      if (item?.type === "notification" && item.source.kind === "nuko_bot_group") {
+        result.push({
+          kind: "group-passive",
+          id: entry.id,
+          groupId: item.source.groupId,
+          groupName: item.source.groupName,
+          sender: item.source.sender,
+          members: item.source.members,
+          text: item.detail ?? item.summary,
+          createdAt: entry.createdAt,
+        });
+        continue;
+      }
       const action = item === undefined ? null : nukoBotActionOf(item);
       if (action?.kind === "handoff") {
         result.push({
@@ -165,6 +181,19 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           threadId: action.threadId,
           environmentId: action.environmentId,
           name: action.name,
+          text: nukoOutboundHandoffText(item, action.text),
+          createdAt: entry.createdAt,
+        });
+        continue;
+      }
+      if (action?.kind === "group_message") {
+        result.push({
+          kind: "group-outbound",
+          id: entry.id,
+          runId: entry.entry.runId ?? null,
+          groupId: action.groupId,
+          groupName: action.groupName,
+          members: action.members,
           text: nukoOutboundHandoffText(item, action.text),
           createdAt: entry.createdAt,
         });
@@ -189,6 +218,19 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
         });
         continue;
       }
+      if (item.type === "notification" && item.source?.kind === "nuko_bot_group") {
+        result.push({
+          kind: "group-passive",
+          id: entry.id,
+          groupId: item.source.groupId,
+          groupName: item.source.groupName,
+          sender: item.source.sender,
+          members: item.source.members,
+          text: item.detail ?? item.summary ?? "",
+          createdAt: entry.createdAt,
+        });
+        continue;
+      }
       const action = nukoBotActionOf(item);
       if (action?.kind === "handoff") {
         result.push({
@@ -198,6 +240,19 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           threadId: action.threadId,
           environmentId: action.environmentId,
           name: action.name,
+          text: nukoOutboundHandoffText(entry.projectedItem.item, action.text),
+          createdAt: entry.createdAt,
+        });
+        continue;
+      }
+      if (action?.kind === "group_message") {
+        result.push({
+          kind: "group-outbound",
+          id: entry.id,
+          runId: entry.projectedItem.item.runId ?? null,
+          groupId: action.groupId,
+          groupName: action.groupName,
+          members: action.members,
           text: nukoOutboundHandoffText(entry.projectedItem.item, action.text),
           createdAt: entry.createdAt,
         });
@@ -250,6 +305,7 @@ export function deriveBotPeerConversationsFromItems(
         scheduledTaskId: item.scheduledTaskId,
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
+        nukoBotGroup: item.nukoBotGroup,
         inputIntent: item.inputIntent,
       });
     } else if (item.type === "assistant_message") {
@@ -266,6 +322,19 @@ export function deriveBotPeerConversationsFromItems(
         delivery: item.delivery,
       });
     } else {
+      if (item.type === "notification" && item.source?.kind === "nuko_bot_group") {
+        entries.push({
+          kind: "group-passive",
+          id: String(item.id),
+          groupId: item.source.groupId,
+          groupName: item.source.groupName,
+          sender: item.source.sender,
+          members: item.source.members,
+          text: item.detail ?? item.summary ?? "",
+          createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
+        });
+        continue;
+      }
       const action = nukoBotActionOf(item);
       if (action?.kind === "handoff") {
         entries.push({
@@ -275,6 +344,17 @@ export function deriveBotPeerConversationsFromItems(
           threadId: action.threadId,
           environmentId: action.environmentId,
           name: action.name,
+          text: nukoOutboundHandoffText(item, action.text),
+          createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
+        });
+      } else if (action?.kind === "group_message") {
+        entries.push({
+          kind: "group-outbound",
+          id: String(item.id),
+          runId: item.runId,
+          groupId: action.groupId,
+          groupName: action.groupName,
+          members: action.members,
           text: nukoOutboundHandoffText(item, action.text),
           createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
         });

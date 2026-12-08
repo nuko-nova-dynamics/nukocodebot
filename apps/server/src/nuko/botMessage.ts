@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  type NukoBotGroupMeta,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
@@ -31,13 +32,13 @@ import { nukoMarkHandoff, nukoMarkLinkedHandoff } from "./botChat/handoff.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 
-const BotEntry = Schema.Struct({
+export const BotEntry = Schema.Struct({
   name: Schema.String,
   threadId: ThreadId,
   environmentId: EnvironmentId,
   machine: Schema.String,
 });
-type BotEntry = typeof BotEntry.Type;
+export type BotEntry = typeof BotEntry.Type;
 
 const Unreachable = Schema.Struct({
   environmentId: EnvironmentId,
@@ -72,7 +73,7 @@ const SendFields = OrchestratorMcpThreadSendInput.fields;
 
 // t3_thread_send as the other machine runs it. Importing the orchestrator toolkit here would make
 // an import cycle through the Bot toolkit.
-const ForwardedThreadSend = Tool.make("t3_thread_send", {
+export const ForwardedThreadSend = Tool.make("t3_thread_send", {
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -216,7 +217,7 @@ const describe = (roster: ReadonlyArray<BotEntry>) =>
  * The Bot a name means: this machine's first, then the linked machines'. The other machines are
  * asked only when this one has no such Bot, or the caller named another machine.
  */
-const findBot = Effect.fn("Nuko.findBot")(function* (
+export const findBot = Effect.fn("Nuko.findBot")(function* (
   scope: McpInvocationContext.McpInvocationScope,
   name: string,
   machine: string | undefined,
@@ -245,10 +246,14 @@ const findBot = Effect.fn("Nuko.findBot")(function* (
 type SendInput = typeof NukoBotMessage.parametersSchema.Type;
 
 /** As t3_thread_send checks a send here: modes, the link fence, and modes again under the lock. */
-const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
+export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
   scope: McpInvocationContext.McpInvocationScope,
   threadId: ThreadId,
-  input: SendInput,
+  input: Pick<SendInput, "message" | "mode" | "clientRequestId">,
+  options?: {
+    readonly markHandoff?: boolean | undefined;
+    readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+  },
 ) {
   const caller = yield* loadCaller();
   const threads = yield* Threads.ThreadManagementService;
@@ -261,10 +266,14 @@ const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
   const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
   const send = { threadId, message: input.message, mode: input.mode ?? "auto" } as const;
   const sent = yield* service
-    .sendToThread(scope, {
-      ...send,
-      ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
-    })
+    .sendToThread(
+      scope,
+      {
+        ...send,
+        ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
+      },
+      options?.nukoBotGroup === undefined ? undefined : { nukoBotGroup: options.nukoBotGroup },
+    )
     .pipe(
       Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
       Effect.catch((error) =>
@@ -286,7 +295,8 @@ const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
     runtimeModeRank(caller.limits.runtimeMode) > runtimeModeRank(target.runtimeMode) ||
     interactionModeRank(caller.limits.interactionMode) >
       interactionModeRank(target.interactionMode);
-  return { sent: yield* nukoMarkHandoff(send, sent), broader };
+  const marked = options?.markHandoff === false ? sent : yield* nukoMarkHandoff(send, sent);
+  return { sent: marked, broader };
 });
 
 /** t3_bot_message after its caller checks: finds the Bot, then sends as t3_thread_send would. */

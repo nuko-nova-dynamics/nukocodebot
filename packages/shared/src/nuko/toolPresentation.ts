@@ -14,6 +14,12 @@ export const NUKO_T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = 
     icon: "t3-code",
     summaryAction: "thread-send",
   },
+  t3_bot_group_message: {
+    displayName: "Post to a Bot group chat",
+    labels: ["Post", "Posting", "Posted", "to a Bot group chat"],
+    icon: "t3-code",
+    summaryAction: "thread-send",
+  },
   t3_thread_move: {
     displayName: "Move threads to another project",
     labels: ["Move", "Moving", "Moved", "threads to another project"],

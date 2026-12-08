@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { RunId, ThreadId } from "../baseSchemas.ts";
+import { NukoBotGroupMeta } from "./botGroupChat.ts";
 
 export const nukoBotLaunchOriginFields = {
   nukoBotThreadId: Schema.optional(ThreadId),
@@ -25,6 +26,8 @@ export const nukoBotTurnFields = {
   nukoBotTurn: Schema.optional(NukoBotTurn),
   /** A prose note servers stored before `nukoBotTurn`. Read only to recognize a worker launched then. */
   nukoBotTurnNote: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
+  /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
+  nukoBotGroup: Schema.optional(NukoBotGroupMeta),
 };
 
 const ENVELOPE_START = /^\s*(?:[\p{Ps}\p{Pi}]\s*)?t3\s+code/u;
@@ -70,6 +73,7 @@ function nukoBotTurnLine(
 export function nukoRenderBotTurnNote(
   message: {
     readonly nukoBotTurn?: NukoBotTurn | undefined;
+    readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?:
       | { readonly environmentId: string; readonly threadId: string }
@@ -83,6 +87,19 @@ export function nukoRenderBotTurnNote(
   if (!agent) return undefined;
   const body = nukoAgentText(text);
   if (leadingCommand || senderNote === undefined) return body === text ? undefined : body;
+  const group = message.nukoBotGroup;
+  if (group !== undefined) {
+    const quoted = (value: string) => nukoAgentText(JSON.stringify(value));
+    const memberNames = group.members.map((member) => member.name).join(", ");
+    const thread =
+      message.linkedSender?.threadId ?? message.senderThreadId ?? group.sender.threadId;
+    const where =
+      message.linkedSender?.environmentId === undefined
+        ? `T3 thread ${quoted(thread)}`
+        : `T3 thread ${quoted(thread)} on linked environment ${quoted(message.linkedSender.environmentId)}`;
+    const line = `[T3 Code: Bot ${quoted(group.sender.name)} in ${where} posted in Bot group chat ${quoted(group.groupName)} (members: ${nukoAgentText(memberNames)}; reply with t3_bot_group_message, mention @BotName to address someone directly) (verified by Nuko).]`;
+    return `${line}\n\n${body}`;
+  }
   const turn = message.nukoBotTurn;
   const thread = message.linkedSender?.threadId ?? message.senderThreadId;
   if (turn === undefined || thread === undefined)

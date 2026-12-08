@@ -24401,6 +24401,16 @@
     }
   ],
   "7d01985acff81c92": "Stäng chatt",
+  "99c0961ffe42d09d": "Gruppchatt för Bots",
+  "84648304ba4712cf": ["Gruppchatt för Bots: ", ["name"]],
+  "8cbe92676d12f4fe": [
+    "Bot-grupp · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eea27774795b4eae": "Gruppchatt för Bots",
   "1adfdd96198cbffa": "Cacheträffprocent",
   "433265a730ed71e8": [["cached"], " cachade · ", ["created"], " skrivn."],
   "0730c83cbb67339a": "Cachebesparing",
@@ -24441,10 +24451,19 @@
   "b725d5af5e6ac805": "Arbetare",
   "d24ea5811989eb2a": "RSI-experiment",
   "16985ba2564a2a64": "RSI-verifierare",
+  "0f5b427987aa98b9": "Utkast",
+  "97340799ddada2af": "Testad",
+  "eae67ee55f02ba4a": "Återställd",
+  "c041fc527d25e817": "Ogiltigförklarad",
   "77f3c814788d6834": "Daglig kostnad vs cacheträffprocent",
   "3f9ae50dfca89485": "Kostnad (USD)",
   "a552816840d6ee80": "Cacherabatt",
   "1ab0464b43fb815c": "Cacheträff %",
+  "13c36dfbfe886852": "Daglig trend för kostnad och promptcacheträffar",
+  "eacbcc2b9f1b21e8": "Dag",
+  "3c9c17289712bd11": "Kostnad",
+  "d816bc7b833146bd": "Cacheträff",
+  "06e23823f323893f": "Undviket",
   "86eff5a805d487d9": "Fördelning av undviket arbete",
   "44b4819aebcf2916": "Uppmätta tokenbesparingar skilda från uppskattade överhoppade turer",
   "5659105b3365a9b0": "Utlösarfördelning",
@@ -24460,12 +24479,7 @@
   "4eb9f15722252eaf": "Bot",
   "89bcbb010f46999a": "24h USD",
   "c414b329f8995332": "Cache sparat",
-  "06e23823f323893f": "Undviket",
   "c7da941b4eb51721": "Recept",
   "0d01c1bd0e3da15c": "Cacheträff & sparat",
-  "71c06ad818656cfd": "Undviket arbete",
-  "13c36dfbfe886852": "Daglig trend för kostnad och promptcacheträffar",
-  "eacbcc2b9f1b21e8": "Dag",
-  "3c9c17289712bd11": "Kostnad",
-  "d816bc7b833146bd": "Cacheträff"
+  "71c06ad818656cfd": "Undviket arbete"
 }

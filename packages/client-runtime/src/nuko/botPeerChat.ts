@@ -3,15 +3,19 @@ import {
   type EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
+  type NukoBotGroupMember,
+  type NukoBotGroupMeta,
+  nukoBotGroupKey,
+  nukoBotGroupMemberKey,
   nukoLinkedBotIdentity,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
 
-/** Identifies the other Bot or thread in a Bot-to-Bot / peer conversation. */
+/** Identifies the other Bot, thread, or named Bot group chat in the peer lane. */
 export interface NukoPeerRef {
-  /** Stable key grouping local and cross-machine traffic for the same peer. */
+  /** Stable key grouping local and cross-machine traffic for the same peer or group. */
   readonly key: string;
   readonly threadId: ThreadId;
   /** Set when the peer lives on a linked machine (different from this Bot's home environment). */
@@ -20,11 +24,15 @@ export interface NukoPeerRef {
   readonly avatar?: BotAvatarChoice | null | undefined;
   /** True when metadata already confirms the peer is a Bot (e.g. handoff or linked nukoBot). */
   readonly isBot?: boolean | undefined;
+  /** Set when this entry represents a named Bot-to-Bot group chat (`key === group:<groupId>`). */
+  readonly groupId?: string | undefined;
+  /** Known members of a group chat, used for stacked avatars and header member names. */
+  readonly members?: ReadonlyArray<NukoBotGroupMember> | undefined;
 }
 
 export type NukoPeerMessageDirection = "from-peer" | "to-peer";
 
-/** One message inside a Bot's separate Bot-to-Bot channel. */
+/** One message inside a Bot's separate Bot-to-Bot channel (1-on-1 or named group). */
 export interface NukoPeerChatMessage {
   readonly id: string;
   readonly peer: NukoPeerRef;
@@ -33,6 +41,8 @@ export interface NukoPeerChatMessage {
   readonly createdAt: string;
   readonly runId: string | null;
   readonly kind: "incoming" | "handoff" | "reply";
+  /** For group chat messages from another member, identifies which member Bot spoke. */
+  readonly sender?: NukoBotGroupMember | undefined;
 }
 
 /**
@@ -71,6 +81,7 @@ export type NukoPeerScanEntry =
       readonly scheduledTaskId?: string | undefined;
       readonly senderThreadId?: ThreadId | undefined;
       readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+      readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
       readonly inputIntent?: string | undefined;
     }
   | {
@@ -91,6 +102,26 @@ export type NukoPeerScanEntry =
       readonly threadId: ThreadId;
       readonly environmentId?: EnvironmentId | undefined;
       readonly name: string;
+      readonly text: string;
+      readonly createdAt: string;
+    }
+  | {
+      readonly kind: "group-outbound";
+      readonly id: string;
+      readonly runId: string | null;
+      readonly groupId: string;
+      readonly groupName: string;
+      readonly members: ReadonlyArray<NukoBotGroupMember>;
+      readonly text: string;
+      readonly createdAt: string;
+    }
+  | {
+      readonly kind: "group-passive";
+      readonly id: string;
+      readonly groupId: string;
+      readonly groupName: string;
+      readonly sender: NukoBotGroupMember;
+      readonly members: ReadonlyArray<NukoBotGroupMember>;
       readonly text: string;
       readonly createdAt: string;
     }
@@ -155,6 +186,34 @@ export function nukoPeerKey(
   return remoteEnv === undefined ? String(threadId) : `${remoteEnv}:${threadId}`;
 }
 
+function mergeGroupMembers(
+  existing: ReadonlyArray<NukoBotGroupMember> | undefined,
+  incoming: ReadonlyArray<NukoBotGroupMember> | undefined,
+): ReadonlyArray<NukoBotGroupMember> | undefined {
+  if (existing === undefined) return incoming;
+  if (incoming === undefined) return existing;
+  const byKey = new Map<string, NukoBotGroupMember>();
+  for (const member of existing) {
+    byKey.set(nukoBotGroupMemberKey(member.threadId, member.environmentId), member);
+  }
+  for (const member of incoming) {
+    const key = nukoBotGroupMemberKey(member.threadId, member.environmentId);
+    const prev = byKey.get(key);
+    byKey.set(
+      key,
+      prev === undefined
+        ? member
+        : {
+            threadId: prev.threadId,
+            environmentId: prev.environmentId ?? member.environmentId,
+            name: member.name || prev.name,
+            avatar: member.avatar ?? prev.avatar,
+          },
+    );
+  }
+  return [...byKey.values()];
+}
+
 function mergePeerRef(existing: NukoPeerRef | undefined, incoming: NukoPeerRef): NukoPeerRef {
   if (existing === undefined) return incoming;
   return {
@@ -164,6 +223,8 @@ function mergePeerRef(existing: NukoPeerRef | undefined, incoming: NukoPeerRef):
     name: incoming.name || existing.name,
     avatar: incoming.avatar ?? existing.avatar,
     isBot: existing.isBot === true || incoming.isBot === true ? true : undefined,
+    groupId: existing.groupId ?? incoming.groupId,
+    members: mergeGroupMembers(existing.members, incoming.members),
   };
 }
 
@@ -180,6 +241,7 @@ type RunReplyOwner =
   | { readonly kind: "human" }
   | { readonly kind: "setup" }
   | { readonly kind: "peer"; readonly peerKey: string }
+  | { readonly kind: "group" }
   | { readonly kind: "other" };
 
 function isEligibleAnswer(
@@ -223,6 +285,10 @@ export function nukoExtractPeerChat(
 
   // First pass: collect run ownership metadata and whether each run has provider phase labels.
   const peerKeyByEntryId = new Map<string, string>();
+  const groupIncomingByEntryId = new Map<
+    string,
+    { readonly body: string; readonly sender: NukoBotGroupMember }
+  >();
   for (const entry of entries) {
     if (entry.kind === "user") {
       const msg = {
@@ -241,16 +307,38 @@ export function nukoExtractPeerChat(
         const rawEnv = linked?.environmentId;
         const environmentId =
           rawEnv !== undefined && rawEnv !== options.homeEnvironmentId ? rawEnv : undefined;
-        const key = nukoPeerKey(threadId, environmentId, options.homeEnvironmentId);
-        registerPeer({
-          key,
-          threadId,
-          environmentId,
-          name: linkedBot?.name ?? linked?.title.trim() ?? undefined,
-          avatar: linkedBot?.avatar,
-          isBot: linkedBot !== null ? true : undefined,
-        });
-        peerKeyByEntryId.set(entry.id, key);
+        const groupMeta = entry.nukoBotGroup;
+        if (groupMeta !== undefined) {
+          const groupKey = nukoBotGroupKey(groupMeta.groupId);
+          const senderEnv = rawEnv ?? options.homeEnvironmentId;
+          const sender: NukoBotGroupMember = {
+            threadId,
+            ...(senderEnv === undefined ? {} : { environmentId: senderEnv }),
+            name: linkedBot?.name ?? linked?.title.trim() ?? groupMeta.sender.name,
+            avatar: linkedBot?.avatar ?? groupMeta.sender.avatar,
+          };
+          registerPeer({
+            key: groupKey,
+            threadId,
+            name: groupMeta.groupName,
+            isBot: true,
+            groupId: groupMeta.groupId,
+            members: groupMeta.members,
+          });
+          peerKeyByEntryId.set(entry.id, groupKey);
+          groupIncomingByEntryId.set(entry.id, { body: entry.text, sender });
+        } else {
+          const key = nukoPeerKey(threadId, environmentId, options.homeEnvironmentId);
+          registerPeer({
+            key,
+            threadId,
+            environmentId,
+            name: linkedBot?.name ?? linked?.title.trim() ?? undefined,
+            avatar: linkedBot?.avatar,
+            isBot: linkedBot !== null ? true : undefined,
+          });
+          peerKeyByEntryId.set(entry.id, key);
+        }
       } else if (entry.id === options.setupPromptId || isBotChatMessage(msg)) {
         if (entry.runId !== null) humanChatRunIds.add(entry.runId);
       }
@@ -269,6 +357,30 @@ export function nukoExtractPeerChat(
         isBot: true,
       });
       peerKeyByEntryId.set(entry.id, key);
+    } else if (entry.kind === "group-outbound") {
+      peerHandoffIds.add(entry.id);
+      const groupKey = nukoBotGroupKey(entry.groupId);
+      registerPeer({
+        key: groupKey,
+        threadId: entry.members[0]?.threadId ?? (entry.groupId as ThreadId),
+        name: entry.groupName,
+        isBot: true,
+        groupId: entry.groupId,
+        members: entry.members,
+      });
+      peerKeyByEntryId.set(entry.id, groupKey);
+    } else if (entry.kind === "group-passive") {
+      peerMessageIds.add(entry.id);
+      const groupKey = nukoBotGroupKey(entry.groupId);
+      registerPeer({
+        key: groupKey,
+        threadId: entry.sender.threadId,
+        name: entry.groupName,
+        isBot: true,
+        groupId: entry.groupId,
+        members: entry.members,
+      });
+      peerKeyByEntryId.set(entry.id, groupKey);
     } else if (entry.kind === "assistant") {
       if (entry.runId !== null && entry.phase !== undefined) {
         runHasPhaseLabel.add(entry.runId);
@@ -344,7 +456,10 @@ export function nukoExtractPeerChat(
         }
         const peerKey = peerKeyByEntryId.get(entry.id);
         if (peerKey !== undefined) {
-          ownerByRun.set(runId, { kind: "peer", peerKey });
+          ownerByRun.set(
+            runId,
+            groupIncomingByEntryId.has(entry.id) ? { kind: "group" } : { kind: "peer", peerKey },
+          );
         } else if (
           isBotChatMessage({
             id: entry.messageId,
@@ -362,8 +477,10 @@ export function nukoExtractPeerChat(
         }
         lastPeerCandidateByRun.delete(runId);
       }
-    } else if (entry.kind === "handoff") {
+    } else if (entry.kind === "handoff" || entry.kind === "group-outbound") {
       noteWork(entry.runId);
+    } else if (entry.kind === "group-passive") {
+      continue;
     } else if (entry.kind === "work") {
       noteWork(entry.runId);
     } else if (entry.kind === "assistant") {
@@ -431,16 +548,19 @@ export function nukoExtractPeerChat(
       const peerKey = peerKeyByEntryId.get(entry.id);
       const peer = peerKey === undefined ? undefined : peersByKey.get(peerKey);
       if (peer === undefined) continue;
+      const groupIncoming = groupIncomingByEntryId.get(entry.id);
       rawMessages.push({
         entryId: entry.id,
         msg: {
           id: entry.id,
           peer,
           direction: "from-peer",
-          text: nukoStripBotAnswerPrefix(entry.text),
+          text:
+            groupIncoming !== undefined ? groupIncoming.body : nukoStripBotAnswerPrefix(entry.text),
           createdAt: entry.createdAt,
           runId: entry.runId,
           kind: "incoming",
+          ...(groupIncoming === undefined ? {} : { sender: groupIncoming.sender }),
         },
       });
     } else if (entry.kind === "handoff") {
@@ -457,6 +577,39 @@ export function nukoExtractPeerChat(
           createdAt: entry.createdAt,
           runId: entry.runId,
           kind: "handoff",
+        },
+      });
+    } else if (entry.kind === "group-outbound") {
+      const peerKey = peerKeyByEntryId.get(entry.id);
+      const peer = peerKey === undefined ? undefined : peersByKey.get(peerKey);
+      if (peer === undefined) continue;
+      rawMessages.push({
+        entryId: entry.id,
+        msg: {
+          id: entry.id,
+          peer,
+          direction: "to-peer",
+          text: entry.text,
+          createdAt: entry.createdAt,
+          runId: entry.runId,
+          kind: "handoff",
+        },
+      });
+    } else if (entry.kind === "group-passive") {
+      const peerKey = peerKeyByEntryId.get(entry.id);
+      const peer = peerKey === undefined ? undefined : peersByKey.get(peerKey);
+      if (peer === undefined) continue;
+      rawMessages.push({
+        entryId: entry.id,
+        msg: {
+          id: entry.id,
+          peer,
+          direction: "from-peer",
+          text: entry.text,
+          createdAt: entry.createdAt,
+          runId: null,
+          kind: "incoming",
+          sender: entry.sender,
         },
       });
     } else if (entry.kind === "assistant") {
@@ -560,15 +713,35 @@ export function createPeerGapBuffer() {
   };
 }
 
+function sameGroupMembers(
+  a: ReadonlyArray<NukoBotGroupMember> | undefined,
+  b: ReadonlyArray<NukoBotGroupMember> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  return a.every((member, index) => {
+    const other = b[index]!;
+    return (
+      member.threadId === other.threadId &&
+      member.environmentId === other.environmentId &&
+      member.name === other.name &&
+      member.avatar?.shape === other.avatar?.shape &&
+      member.avatar?.color === other.avatar?.color
+    );
+  });
+}
+
 /** Structural equality check for row memoization in timelines and feeds. */
 export function nukoSamePeerChatMarker(a: NukoPeerChatMarker, b: NukoPeerChatMarker): boolean {
   return (
     a.id === b.id &&
     a.peer.key === b.peer.key &&
+    a.peer.groupId === b.peer.groupId &&
     a.peer.name === b.peer.name &&
     a.peer.avatar?.shape === b.peer.avatar?.shape &&
     a.peer.avatar?.color === b.peer.avatar?.color &&
     a.peer.isBot === b.peer.isBot &&
+    sameGroupMembers(a.peer.members, b.peer.members) &&
     a.createdAt === b.createdAt &&
     a.lastAt === b.lastAt &&
     a.messageCount === b.messageCount &&

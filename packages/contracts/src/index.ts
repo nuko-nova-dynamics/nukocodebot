@@ -60,6 +60,7 @@ export * from "./nuko/pushStatus.ts"; // nuko:
 export * from "./nuko/standby.ts"; // nuko:
 export * from "./nuko/standbyChat.ts"; // nuko:
 export * from "./nuko/botChat.ts"; // nuko:
+export * from "./nuko/botGroupChat.ts"; // nuko:
 export * from "./nuko/relayHealth.ts"; // nuko:
 export * from "./nuko/threadMove.ts"; // nuko:
 export * from "./nuko/rsi.ts"; // nuko:

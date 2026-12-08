@@ -15202,5 +15202,14 @@
     },
     " öffnen"
   ],
+  "99c0961ffe42d09d": "Bot-Gruppenchat",
+  "8cbe92676d12f4fe": [
+    "Bot-Gruppe · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eea27774795b4eae": "Bot-Gruppenchat",
   "5edb904dcafe0b5b": ["Cache ", ["hit"], " (", ["saved"], " Rabatt) · ", ["avoided"], " vermieden"]
 }

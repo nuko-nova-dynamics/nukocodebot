@@ -24568,6 +24568,16 @@
     }
   ],
   "7d01985acff81c92": "Fechar chat",
+  "99c0961ffe42d09d": "Chat em grupo de Bots",
+  "84648304ba4712cf": ["Chat em grupo de Bots: ", ["name"]],
+  "8cbe92676d12f4fe": [
+    "Grupo de Bots · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eea27774795b4eae": "Chat em grupo de Bots",
   "1adfdd96198cbffa": "Taxa de acerto do cache",
   "433265a730ed71e8": [["cached"], " em cache · ", ["created"], " escrita"],
   "0730c83cbb67339a": "Economia de cache",
@@ -24608,10 +24618,19 @@
   "b725d5af5e6ac805": "Worker",
   "d24ea5811989eb2a": "Experimento RSI",
   "16985ba2564a2a64": "Verificador RSI",
+  "0f5b427987aa98b9": "Rascunho",
+  "97340799ddada2af": "Testada",
+  "eae67ee55f02ba4a": "Revertida",
+  "c041fc527d25e817": "Invalidada",
   "77f3c814788d6834": "Gasto diário vs taxa de acerto de cache",
   "3f9ae50dfca89485": "Gasto (USD)",
   "a552816840d6ee80": "Desconto cache",
   "1ab0464b43fb815c": "Acerto cache %",
+  "13c36dfbfe886852": "Tendência diária de gasto e taxa de acerto de cache de prompt",
+  "eacbcc2b9f1b21e8": "Dia",
+  "3c9c17289712bd11": "Gasto",
+  "d816bc7b833146bd": "Acerto cache",
+  "06e23823f323893f": "Evitado",
   "86eff5a805d487d9": "Detalhamento de trabalho evitado",
   "44b4819aebcf2916": "Cortes medidos separados da economia estimada de turnos ignorados",
   "5659105b3365a9b0": "Atribuição por gatilho",
@@ -24627,12 +24646,7 @@
   "4eb9f15722252eaf": "Bot",
   "89bcbb010f46999a": "24h USD",
   "c414b329f8995332": "Economia cache",
-  "06e23823f323893f": "Evitado",
   "c7da941b4eb51721": "Receitas",
   "0d01c1bd0e3da15c": "Cache e economia",
-  "71c06ad818656cfd": "Trabalho evitado",
-  "13c36dfbfe886852": "Tendência diária de gasto e taxa de acerto de cache de prompt",
-  "eacbcc2b9f1b21e8": "Dia",
-  "3c9c17289712bd11": "Gasto",
-  "d816bc7b833146bd": "Acerto cache"
+  "71c06ad818656cfd": "Trabalho evitado"
 }

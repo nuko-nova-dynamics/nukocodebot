@@ -25,6 +25,12 @@ import {
   nukoBotListHandler,
   nukoBotMessageHandler,
 } from "./botMessage.ts";
+import {
+  NukoBotGroupMessage,
+  NukoPeerGroupDeliver,
+  nukoBotGroupMessageHandler,
+  nukoPeerGroupDeliverHandler,
+} from "./botGroupMessage.ts";
 import { NukoBotCreate, nukoBotCreateHandler } from "./botCreateTool.ts";
 import { NukoBotFileWrite, nukoBotFileWriteHandler } from "./fileWrite/tool.ts";
 import { NukoBotGoalsUpdate, nukoBotGoalsUpdateHandler } from "./botGoalsTool.ts";
@@ -101,6 +107,8 @@ export const NukoBotTools = [
   NukoBotQuestionClose,
   NukoBotList,
   NukoBotMessage,
+  NukoBotGroupMessage,
+  NukoPeerGroupDeliver,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -136,4 +144,6 @@ export const nukoBotHandlers = {
   t3_bot_question_close: nukoBotQuestionCloseHandler,
   t3_bot_list: nukoBotListHandler,
   t3_bot_message: nukoBotMessageHandler,
+  t3_bot_group_message: nukoBotGroupMessageHandler,
+  t3_peer_group_deliver: nukoPeerGroupDeliverHandler,
 };
