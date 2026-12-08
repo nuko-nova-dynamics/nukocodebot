@@ -1,6 +1,7 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useState } from "react";
 
 import { NukoBotChatStyles } from "~/nuko/botUi/NukoBotChat";
 import { NukoDesktopPresence } from "~/nuko/botUi/NukoDesktopPresence"; // nuko:
@@ -15,9 +16,14 @@ export function BotHeaderAvatar(props: { threadRef: ScopedThreadRef }) {
   const board = useBotBoard(props.threadRef);
   const status = bot === null ? null : resolveBotStatus(bot, board);
   const { pose } = useBotAvatarReaction(scopedThreadKey(props.threadRef), status?.state ?? "idle");
+  const [hovered, setHovered] = useState(false);
   if (bot === null || status === null) return null;
   return (
-    <span className="mr-2 shrink-0">
+    <span
+      className="mr-2 shrink-0"
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+    >
       <NukoBotChatStyles color={botAvatarFor(bot.id, bot.botConfig?.avatar).color} bot={bot} />
       {bot.botConfig?.standbyOf === undefined ? (
         <NukoDesktopPresence threadRef={props.threadRef} />
@@ -30,6 +36,7 @@ export function BotHeaderAvatar(props: { threadRef: ScopedThreadRef }) {
         size={22}
         live
         followPointer
+        act={hovered ? "greet" : null}
       />
     </span>
   );

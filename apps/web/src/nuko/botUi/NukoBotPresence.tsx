@@ -10,6 +10,8 @@ import { useGT } from "gt-react";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
+import { useBotFidget } from "~/components/bot/useBotFidget";
+import { botMarkClass, useBotMarkPresence } from "~/components/bot/useBotMarkPresence";
 import { useBotAvatarReaction } from "~/components/bot/useBotAvatarReaction";
 import { ActivityShimmerOverlay } from "~/components/chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
@@ -20,6 +22,8 @@ import { NukoBotWorkingLine } from "./NukoBotSteps";
 
 // Down and toward the composer, where the user is typing.
 const COMPOSER_GAZE = { x: 0.35, y: 0.9 };
+// Up at the reply the Bot is writing above its row.
+const REPLY_GAZE = { x: -0.15, y: -0.85 };
 const GLANCE_MS = 1200;
 
 /** Whether the user typed to this Bot a moment ago, so its avatar looks at the composer. */
@@ -63,7 +67,7 @@ function StatusLine(props: { text: ReactNode; shimmer: boolean }) {
 /**
  * The Bot's living avatar under its latest message, with one line on what it is doing: thinking,
  * typing its reply, or the action it is working on. Idle, it looks around and at the pointer, and
- * glances at the composer while the user types. When a turn ends it celebrates once and settles.
+ * glances at the composer while the user types; typing, it looks up at the reply it writes. When a turn ends it celebrates once and settles.
  */
 export function NukoBotPresenceRow(props: {
   threadId: string;
@@ -75,6 +79,11 @@ export function NukoBotPresenceRow(props: {
   const reaction = useBotAvatarReaction(props.threadId, nukoBotPresenceActivity(props.presence));
   const pose = reaction.pose === "done" ? "done" : nukoBotPresencePose(props.presence);
   const watching = useWatchesComposer(props.threadId);
+  const [hovered, setHovered] = useState(false);
+  // At rest it does something of its own now and then; busy, it shows its work instead.
+  const fidgeting = useBotFidget(props.presence.kind === "idle", 12000, 10000);
+  // Waiting on Julio, the plate gets the amber dot the sidebar uses, as the row has no badge.
+  const needsYou = useBotMarkPresence(props.presence.kind === "waiting");
   const { presence } = props;
   // A round plate, as in the roster, so a white or black Bot stays visible in either theme.
   const color = botAvatarFor(props.threadId, props.avatar).color;
@@ -96,9 +105,10 @@ export function NukoBotPresenceRow(props: {
         avatar={
           <span
             style={plate}
+            onPointerEnter={() => setHovered(true)}
+            onPointerLeave={() => setHovered(false)}
             className={cn(
-              "flex size-7 shrink-0 items-center justify-center rounded-full bg-(--nuko-plate) dark:bg-(--nuko-plate-dark) transition-[opacity,scale] duration-200 ease-out hover:scale-x-110 hover:scale-y-90 motion-reduce:transition-none motion-reduce:hover:scale-100",
-              presence.kind === "typing" && "opacity-50",
+              "relative flex size-7 shrink-0 items-center justify-center rounded-full bg-(--nuko-plate) dark:bg-(--nuko-plate-dark) transition-[opacity,scale] duration-200 ease-out hover:scale-x-110 hover:scale-y-90 motion-reduce:transition-none motion-reduce:hover:scale-100",
               watching && "scale-x-105 scale-y-95 motion-reduce:scale-100",
             )}
           >
@@ -109,8 +119,18 @@ export function NukoBotPresenceRow(props: {
               size={20}
               live
               followPointer
-              lookAt={watching ? COMPOSER_GAZE : null}
+              lookAt={watching ? COMPOSER_GAZE : presence.kind === "typing" ? REPLY_GAZE : null}
+              act={hovered ? "greet" : fidgeting ? "idle" : null}
             />
+            {needsYou === null ? null : (
+              <span
+                aria-hidden
+                className={cn(
+                  "absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-background bg-warning",
+                  botMarkClass(needsYou),
+                )}
+              />
+            )}
           </span>
         }
         line={

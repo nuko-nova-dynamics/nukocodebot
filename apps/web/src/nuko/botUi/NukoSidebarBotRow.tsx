@@ -7,9 +7,10 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { part, plural, T, useGT, Var } from "gt-react";
-import { type ReactNode, useSyncExternalStore } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 
 import type { BotStatus } from "~/components/bot/botStatus";
+import { botMarkClass, useBotMarkPresence } from "~/components/bot/useBotMarkPresence";
 import { Badge } from "~/components/ui/badge";
 import { cn } from "~/lib/utils";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
@@ -103,11 +104,15 @@ function LastMessageTime(props: { at: string }) {
 /** What needs Julio, or that the Bot stopped, at the start of its preview line. */
 function StatusMark(props: { status: BotStatus }) {
   const gt = useGT();
+  const needsYou = useBotMarkPresence(props.status.needsYou > 0);
   if (props.status.needsYou > 0) {
     return (
-      <Badge variant="warning" size="sm" className="shrink-0">
-        {gt`${plural({ count: props.status.needsYou }, { one: part`Needs you`, other: part`${{ count: props.status.needsYou }} need you` })}`}
-      </Badge>
+      // The wrapper grows the badge in when a Bot starts needing Julio.
+      <span className={cn("flex shrink-0 origin-left", botMarkClass(needsYou))}>
+        <Badge variant="warning" size="sm" className="shrink-0">
+          {gt`${plural({ count: props.status.needsYou }, { one: part`Needs you`, other: part`${{ count: props.status.needsYou }} need you` })}`}
+        </Badge>
+      </span>
     );
   }
   if (props.status.state === "blocked") {
@@ -176,16 +181,39 @@ function nukoBotRowHasHover(bot: EnvironmentThreadShell, status: BotStatus): boo
   );
 }
 
-/** A Bot's avatar, with a dot on its corner when it told Julio something he has not opened. */
-function AvatarWithDot(props: { avatar: ReactNode; unread: boolean; className?: string }) {
+/**
+ * A Bot's avatar, with a dot on its corner: blue when it told Julio something he has not opened,
+ * amber when it needs him and no "Needs you" badge sits beside it (a pinned tile).
+ */
+function AvatarWithDot(props: {
+  avatar: ReactNode;
+  unread: boolean;
+  needsYou?: boolean;
+  /** A stopped Bot's "!" says more; its amber dot leaves at once rather than shrink beside it. */
+  stopped?: boolean;
+  className?: string;
+}) {
+  const needsYou = props.needsYou === true && props.stopped !== true;
+  const dot = useBotMarkPresence(props.unread || needsYou);
+  // The dot keeps its color while it leaves, so a cleared request does not flash blue.
+  const [amber, setAmber] = useState(needsYou);
+  if ((props.unread || needsYou) && amber !== needsYou) setAmber(needsYou);
   return (
     <span className={cn("relative flex shrink-0", NUKO_AVATAR_EDGE_CLASS, props.className)}>
       {props.avatar}
-      {props.unread ? (
-        <span className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar bg-primary">
-          <span className="sr-only">
-            <T>New message</T>
-          </span>
+      {dot !== null && !(props.stopped === true && amber) ? (
+        <span
+          className={cn(
+            "absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar transition-colors duration-200 motion-reduce:transition-none",
+            amber ? "bg-warning" : "bg-primary",
+            botMarkClass(dot),
+          )}
+        >
+          {amber ? null : (
+            <span className="sr-only">
+              <T>New message</T>
+            </span>
+          )}
         </span>
       ) : null}
     </span>
@@ -293,7 +321,12 @@ export function NukoSidebarBotTileBody(props: RowBodyProps) {
       label={<NukoBotTileHover {...props} />}
       side="right"
     >
-      <AvatarWithDot avatar={props.avatar} unread={unread} />
+      <AvatarWithDot
+        avatar={props.avatar}
+        unread={unread}
+        needsYou={props.status.needsYou > 0}
+        stopped={props.status.state === "blocked"}
+      />
       <span
         className={cn(
           "line-clamp-2 w-full text-center text-2xs break-words",

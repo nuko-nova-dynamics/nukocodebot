@@ -13,6 +13,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
+import { useBotFidget } from "~/components/bot/useBotFidget";
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { toastManager } from "~/components/ui/toast";
@@ -47,6 +48,7 @@ export function NukoBotAvatarPicker(props: {
     reportFailure: false,
   });
   const [hovered, setHovered] = useState(false);
+  const fidgeting = useBotFidget(props.state !== "thinking" && props.state !== "blocked");
   const { threadId } = props.threadRef;
   const current = botAvatarFor(threadId, props.choice);
   const currentChoice: BotAvatarChoice = {
@@ -88,6 +90,7 @@ export function NukoBotAvatarPicker(props: {
             {...(props.mood === undefined ? {} : { mood: props.mood })}
             size={props.size}
             live={hovered || props.live === true}
+            act={hovered ? "greet" : fidgeting ? "idle" : null}
           />
         </span>
       </PopoverTrigger>
