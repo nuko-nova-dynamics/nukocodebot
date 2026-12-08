@@ -1,3 +1,4 @@
+import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import type { NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
@@ -769,6 +770,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.title.regeneration.complete":
     case "thread.workspace.move":
     case "thread.project.adopt-folder":
+    case "thread.project.move": // nuko:
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
@@ -6721,6 +6723,57 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: { ...thread, projectId: command.projectId, worktreePath: null, updatedAt: now },
     });
   });
+
+  // nuko: the move's rules live in nukoPlanThreadProjectMove; this reads their inputs.
+  const dispatchThreadProjectMove = Effect.fn("orchestrationV2.dispatch.threadProjectMove")(
+    function* (
+      command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.project.move" }>,
+      cascadeIds: ReadonlyArray<ThreadId>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const member = (threadId: ThreadId) =>
+        projectionStore
+          .getThreadRecords(threadId, ["runs", "runtimeRequests"], { turnItemTypes: [] })
+          .pipe(
+            Effect.map((records) => ({
+              thread: records.thread,
+              busy: threadHasUnfinishedWork(records),
+            })),
+            Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+          );
+      const first = yield* member(command.threadId);
+      const rest = yield* Effect.forEach(cascadeIds, member);
+      const parentId = first.thread.lineage.parentThreadId;
+      const plan = nukoPlanThreadProjectMove({
+        projectId: command.projectId,
+        target: Option.getOrUndefined(
+          yield* projects.get(command.projectId).pipe(mapDispatchError(command)),
+        ),
+        parent: parentId === null ? null : yield* findThread(parentId),
+        family: [first, ...rest],
+      });
+      if ("refused" in plan) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} ${plan.refused}`,
+        });
+      }
+      const now = yield* DateTime.now;
+      for (const thread of plan.moved) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: thread.id,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: { ...thread, projectId: command.projectId, updatedAt: now },
+        });
+      }
+    },
+  );
 
   // A turn keeps the modes it started with, so a thread lowered since can hold a broader one.
   // A turn that recorded none is taken as unrestricted.
@@ -17881,6 +17934,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.project.adopt-folder":
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
+      case "thread.project.move": // nuko:
+        yield* dispatchThreadProjectMove(command, cascadeIds, events);
+        break;
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
@@ -18325,6 +18381,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "subagent.stop" ||
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
+          // nuko: a retried move finds its threads already in the project.
+          command.type === "thread.project.move" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -18606,11 +18664,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "thread.delete" ||
       command.type === "thread.archive" ||
-      command.type === "thread.unarchive"
+      command.type === "thread.unarchive" ||
+      command.type === "thread.project.move" // nuko: side chats and subagents move with it
     ) {
       const cascade = threadDispatch.withLock(
         command.threadId,
-        (command.type === "thread.delete"
+        (command.type === "thread.delete" || command.type === "thread.project.move"
           ? liveDeletionCascadeIds(command.threadId)
           : liveSideChatIds(command.threadId)
         ).pipe(
