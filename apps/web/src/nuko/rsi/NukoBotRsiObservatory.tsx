@@ -334,7 +334,7 @@ export function buildRsiTelemetryShares(byCategory: ReadonlyArray<RsiTelemetryCa
     const inputTokens = entry?.inputTokens ?? 0;
     const outputTokens = entry?.outputTokens ?? 0;
     const cachedTokens = entry?.cachedTokens ?? 0;
-    const totalTokens = inputTokens + outputTokens + cachedTokens;
+    const totalTokens = inputTokens + outputTokens;
     return {
       category,
       turns: entry?.turns ?? 0,

@@ -569,5 +569,26 @@ describe("RSI Recursive Memory Optimizer", () => {
       expect(out).not.toContain("Linear");
       expect(out).not.toContain("Stripe");
     });
+
+    it("budgets against the 380-char clipped recall line so long Hindsight facts are kept", () => {
+      const longFact = `Staging deployment checklist: ${"verify database migrations and rollback steps ".repeat(45)}`;
+      expect(longFact.length).toBeGreaterThan(1_800);
+
+      const out = appendRecall(
+        "Base prompt",
+        [{ engine: "hindsight", memory: "own", text: longFact }],
+        [],
+        {
+          policy: {
+            ...DEFAULT_RSI_MEMORY_POLICY,
+            promptBudgetChars: 1_600,
+            minRelevanceScore: 0.1,
+          },
+          query: "staging deployment checklist migrations",
+        },
+      );
+
+      expect(out).toContain("Staging deployment checklist:");
+    });
   });
 });

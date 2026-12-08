@@ -358,16 +358,16 @@ describe("NukoBotRsiObservatory view-model helpers", () => {
         turns: 10,
         inputTokens: 4_000,
         outputTokens: 1_000,
-        cachedTokens: 0,
+        cachedTokens: 3_000,
         usdCost: 0.3,
         toolErrors: 1,
       },
       {
         category: "dream",
         turns: 2,
-        inputTokens: 2_000,
-        outputTokens: 500,
-        cachedTokens: 2_500,
+        inputTokens: 4_000,
+        outputTokens: 1_000,
+        cachedTokens: 0,
         usdCost: 0.1,
         toolErrors: 0,
       },
@@ -375,8 +375,10 @@ describe("NukoBotRsiObservatory view-model helpers", () => {
 
     const shares = buildRsiTelemetryShares(byCategory);
     expect(shares.rows).toHaveLength(6);
+    // cachedTokens is already a subset of inputTokens and must not be double-counted.
     expect(shares.totalTokens).toBe(10_000);
     expect(shares.totalUsdCost).toBeCloseTo(0.4, 5);
+    expect(shares.rows.find((row) => row.category === "chat")?.totalTokens).toBe(5_000);
     expect(shares.rows.find((row) => row.category === "chat")?.tokenShare).toBeCloseTo(0.5, 5);
     expect(shares.rows.find((row) => row.category === "dream")?.tokenShare).toBeCloseTo(0.5, 5);
     expect(shares.rows.find((row) => row.category === "eval")?.totalTokens).toBe(0);

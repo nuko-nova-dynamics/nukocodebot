@@ -691,6 +691,14 @@ describe("RSI Continuous Knowledge Engine", () => {
           expect(reqNode.action).toBe("created");
           expect(reqPnpm.action).toBe("created");
           expect(reqPnpm.contradictedId).toBeNull();
+
+          // Environment-specific numeric claims stay distinct rather than contradicting
+          expect(
+            detectClaimRelationship(
+              "Production API listens on port 3000.",
+              "Staging API listens on port 4000.",
+            ),
+          ).toBe("distinct");
         }),
       ),
   );

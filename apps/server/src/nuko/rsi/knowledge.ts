@@ -130,6 +130,47 @@ const SINGLE_VALUED_CUES = new Set([
   "was",
 ]);
 
+const DISTINCT_SCOPE_QUALIFIERS = new Set([
+  "production",
+  "prod",
+  "staging",
+  "stage",
+  "dev",
+  "development",
+  "local",
+  "test",
+  "testing",
+  "qa",
+  "canary",
+  "sandbox",
+  "preview",
+  "ios",
+  "android",
+  "web",
+  "desktop",
+  "macos",
+  "linux",
+  "windows",
+  "personal",
+  "work",
+  "internal",
+  "external",
+  "secondary",
+  "replica",
+]);
+
+const hasConflictingScopeQualifier = (
+  tokensA: Iterable<string>,
+  tokensB: Iterable<string>,
+): boolean => {
+  const qualA = new Set([...tokensA].filter((t) => DISTINCT_SCOPE_QUALIFIERS.has(t)));
+  const qualB = new Set([...tokensB].filter((t) => DISTINCT_SCOPE_QUALIFIERS.has(t)));
+  if (qualA.size === 0 || qualB.size === 0) return false;
+  const onlyInA = [...qualA].some((q) => !qualB.has(q));
+  const onlyInB = [...qualB].some((q) => !qualA.has(q));
+  return onlyInA && onlyInB;
+};
+
 const NEGATIVE_PHRASES = [
   /\b(?:do|does|did|must|should|can|will|would|could|is|are|was|were|has|have|had)\s+not\b/iu,
   /\bno\s+longer\b/iu,
@@ -430,10 +471,12 @@ export function detectClaimRelationship(
     }
   }
 
-  // 2. Conflicting numbers / versions (e.g. "port 3000" vs "port 4000", "v1" vs "v2").
+  // 2. Conflicting numbers / versions (e.g. "port 3000" vs "port 4000", "v1" vs "v2"),
+  // preserving distinct environment/platform qualifiers (e.g. "Production API" vs "Staging API").
+  const scopeConflict = hasConflictingScopeQualifier(rawA, rawB);
   const numsA = new Set(rawA.filter((t) => NUMERIC_TOKEN.test(t)));
   const numsB = new Set(rawB.filter((t) => NUMERIC_TOKEN.test(t)));
-  if (numsA.size > 0 && numsB.size > 0 && !setsEqual(numsA, numsB)) {
+  if (!scopeConflict && numsA.size > 0 && numsB.size > 0 && !setsEqual(numsA, numsB)) {
     const onlyInA = [...numsA].some((n) => !numsB.has(n));
     const onlyInB = [...numsB].some((n) => !numsA.has(n));
     if (onlyInA && onlyInB) {
@@ -509,7 +552,7 @@ export function detectClaimRelationship(
   // 3. Key-value disagreement on shared subject tokens.
   const kvA = extractKeyValue(existingTrimmed);
   const kvB = extractKeyValue(candidateTrimmed);
-  if (kvA !== null && kvB !== null) {
+  if (kvA !== null && kvB !== null && !hasConflictingScopeQualifier(kvA.key, kvB.key)) {
     const keyJaccard = setJaccard(kvA.key, kvB.key);
     if (keyJaccard >= 0.75) {
       const valShared = setIntersectionSize(kvA.value, kvB.value);

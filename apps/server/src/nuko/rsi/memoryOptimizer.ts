@@ -4,7 +4,7 @@ import {
   type RsiTelemetrySummary,
 } from "@t3tools/contracts";
 
-import { factWords, nearDuplicate } from "../memory/hygiene.ts";
+import { clipMemoryText, factWords, nearDuplicate } from "../memory/hygiene.ts";
 import {
   detectClaimRelationship,
   hasReorderedRelationalTerms,
@@ -331,7 +331,8 @@ export function rankAndReconcileMemories(input: {
   let injectedChars = 0;
   for (const item of reconciled) {
     if (selectedItems.length >= policy.maxLines) break;
-    const textLen = item.candidate.text.length;
+    // Live recall clips each injected memory line to 380 chars; budget against that clipped size.
+    const textLen = clipMemoryText(item.candidate.text, 380).length;
     if (injectedChars + textLen > policy.promptBudgetChars) continue;
     selectedItems.push(item);
     injectedChars += textLen;
