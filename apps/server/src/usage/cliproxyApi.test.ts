@@ -429,31 +429,36 @@ describe("CLIProxyAPI upstream usage reads", () => {
     }),
   );
 
-  it.effect(
-    "the reader uses fresh recorded quota and reads an idle account once per interval",
-    () =>
-      Effect.gen(function* () {
-        yield* TestClock.setTime(START);
-        const test = fixture({
-          accounts: [
-            { ...claude, quota: recorded(START) },
-            { ...claude, id: "idle.json", email: "idle@example.com" },
-          ],
-          upstream: () => ({ status: 200, body: claudeUsage }),
-        });
-        const api = yield* test.api;
-        yield* api.readAccounts(config);
-        expect(
-          test.requests.filter((request) => request.body?.url).map((r) => r.body?.auth_index),
-        ).toEqual(["c"]);
-        yield* TestClock.adjust("29 minutes");
-        yield* api.readAccounts(config);
-        expect(upstreamCalls(test)).toBe(1);
-        yield* TestClock.adjust("1 minute");
-        yield* api.readAccounts(config);
-        // The idle account is due again, and the other one's record is now stale too.
-        expect(upstreamCalls(test)).toBe(3);
-      }),
+  it.effect("the reader reads each account once per interval and shows newer records between", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      const files: NonNullable<Parameters<typeof fixture>[0]>["accounts"] = [
+        { ...claude, quota: recorded(START - 60_000) },
+        { ...claude, id: "idle.json", email: "idle@example.com" },
+      ];
+      const test = fixture({
+        accounts: files,
+        upstream: () => ({ status: 200, body: claudeUsage }),
+      });
+      const api = yield* test.api;
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      // Traffic after the read: the hub's newer record shows until the next read.
+      files[0] = { ...claude, quota: recorded(START + 10 * 60_000) };
+      yield* TestClock.adjust("29 minutes");
+      const { accounts: between } = yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(2);
+      expect(between[0]?.usageLimits.checkedAt).toBe("2026-12-07T12:10:00.000Z");
+      expect(between[0]?.usageLimits.windows[0]).toMatchObject({
+        id: "five_hour",
+        usedPercent: 25,
+      });
+      // The idle account shows its last read, with that read's time.
+      expect(between[1]?.usageLimits.checkedAt).toBe("2026-12-07T12:00:00.000Z");
+      yield* TestClock.adjust("1 minute");
+      yield* api.readAccounts(config);
+      expect(upstreamCalls(test)).toBe(4);
+    }),
   );
 
   it.effect("a 429 waits for its Retry-After before the account is read again", () =>
@@ -481,33 +486,41 @@ describe("CLIProxyAPI upstream usage reads", () => {
     }),
   );
 
-  it.effect("without Retry-After a 429 backs off exponentially, and a success resets it", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(START);
-      let status = 429;
-      const test = fixture({
-        accounts: [claude],
-        upstream: () => ({ status, body: claudeUsage }),
-      });
-      const api = yield* test.api;
-      const readAfter = (wait: Duration.Input) =>
-        TestClock.adjust(wait).pipe(Effect.andThen(api.readAccounts(config)));
-      yield* api.readAccounts(config); // 429: 15 minutes
-      yield* readAfter("14 minutes");
-      expect(upstreamCalls(test)).toBe(1);
-      yield* readAfter("1 minute"); // 429: 30 minutes
-      expect(upstreamCalls(test)).toBe(2);
-      yield* readAfter("29 minutes");
-      expect(upstreamCalls(test)).toBe(2);
-      status = 200;
-      yield* readAfter("1 minute"); // success: next read in 30 minutes
-      expect(upstreamCalls(test)).toBe(3);
-      status = 429;
-      yield* readAfter("30 minutes"); // 429 again: back to 15 minutes, not 60
-      expect(upstreamCalls(test)).toBe(4);
-      yield* readAfter("15 minutes");
-      expect(upstreamCalls(test)).toBe(5);
-    }),
+  it.effect(
+    "without Retry-After a 429 backs off from 30 minutes, doubling, and a success resets it",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(START);
+        let status = 429;
+        const test = fixture({
+          accounts: [claude],
+          upstream: () => ({ status, body: claudeUsage }),
+        });
+        const api = yield* test.api;
+        const readAfter = (wait: Duration.Input) =>
+          TestClock.adjust(wait).pipe(Effect.andThen(api.readAccounts(config)));
+        yield* api.readAccounts(config); // 429: 30 minutes
+        yield* readAfter("29 minutes");
+        expect(upstreamCalls(test)).toBe(1);
+        yield* readAfter("1 minute"); // 429: 60 minutes
+        expect(upstreamCalls(test)).toBe(2);
+        yield* readAfter("59 minutes");
+        expect(upstreamCalls(test)).toBe(2);
+        status = 200;
+        yield* readAfter("1 minute"); // success: next read in 30 minutes
+        expect(upstreamCalls(test)).toBe(3);
+        status = 429;
+        yield* readAfter("30 minutes"); // 429 again: back to 30 minutes, not 120
+        expect(upstreamCalls(test)).toBe(4);
+        yield* readAfter("30 minutes");
+        expect(upstreamCalls(test)).toBe(5);
+        // A refused read shows the last good reading, with its own time, instead of an error.
+        const { accounts: held } = yield* api.readAccounts(config);
+        expect(held[0]?.usageLimits).toMatchObject({
+          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(START + 90 * 60_000)),
+          windows: [{ id: "five_hour", usedPercent: 20 }],
+        });
+      }),
   );
 
   it.effect("a failed read other than a 429 also waits a full interval", () =>

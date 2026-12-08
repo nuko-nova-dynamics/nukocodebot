@@ -317,7 +317,12 @@ export const make = Effect.gen(function* () {
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
     // nuko: the redeemed account is read from the provider now, whichever environment reads usage.
-    const snapshot = yield* readSource(input.sourceId, config, input.accountId);
+    const redeemed = result.outcome === "reset" || result.outcome === "alreadyRedeemed";
+    const snapshot = yield* readSource(
+      input.sourceId,
+      config,
+      redeemed ? input.accountId : undefined,
+    );
     const previous = yield* Ref.get(stateRef);
     // nuko: accounts held back by their read interval keep their last good readings.
     const [kept = snapshot] = keepLastGoodReadings(previous, [snapshot]);
@@ -325,7 +330,7 @@ export const make = Effect.gen(function* () {
       ...kept,
       accounts: kept.accounts.map(
         (account) =>
-          (account.id === input.accountId
+          (redeemed && account.id === input.accountId
             ? snapshot.accounts.find((candidate) => candidate.id === account.id)
             : undefined) ?? account,
       ),

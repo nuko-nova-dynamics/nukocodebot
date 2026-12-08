@@ -280,11 +280,6 @@ interface HubProvider {
     readonly call: HubCall;
     readonly checkedAt: string;
   }) => Effect.Effect<HubReading, UsageLimitSourceError | Schema.SchemaError>;
-  /**
-   * nuko: a fresh record stands in for the upstream read. Off when the read also fetches data the
-   * headers lack (Codex reset credits), so the reader still reads on its interval.
-   */
-  readonly recordReplacesRead?: boolean;
   /** nuko: builds a reading from the quota headers the hub recorded, without an upstream call. */
   readonly passive?: (input: {
     readonly account: AuthFile;
@@ -296,11 +291,11 @@ interface HubProvider {
 
 // nuko: Anthropic throttles its usage endpoint per account, and every environment polling it
 // kept Julio's accounts at HTTP 429. One environment reads upstream, at most once per account per
-// interval, and backs off on a 429; the others use the quota headers the hub saw on real traffic.
+// interval, and backs off on a 429; between its reads, and on every other environment, readings come
+// from the quota headers the hub saw on real traffic.
 const UPSTREAM_READ_INTERVAL_MS = 30 * 60_000;
-const RATE_LIMIT_BACKOFF_BASE_MS = 15 * 60_000;
+const RATE_LIMIT_BACKOFF_BASE_MS = 30 * 60_000;
 const RATE_LIMIT_BACKOFF_MAX_MS = 4 * 60 * 60_000;
-const RETRY_AFTER_MAX_MS = 24 * 60 * 60_000;
 
 /** nuko: the hub's record of the account's last real response: when, and its quota headers. */
 function observedQuota(account: AuthFile) {
@@ -332,7 +327,7 @@ function retryAfterMs(header: Readonly<Record<string, unknown>> | null | undefin
   if (typeof raw !== "string" || !raw.trim()) return undefined;
   const value = raw.trim();
   const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - nowMs;
-  return Number.isFinite(delay) && delay > 0 ? Math.min(delay, RETRY_AFTER_MAX_MS) : undefined;
+  return Number.isFinite(delay) && delay > 0 ? delay : undefined;
 }
 
 const listedIdentity = (account: AuthFile) => ({
@@ -498,7 +493,6 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
           }).limits,
         };
       }),
-      recordReplacesRead: true,
       // nuko: the session and weekly windows from the anthropic-ratelimit-unified-* headers of the
       // account's last response; utilization there is a fraction and the reset is epoch seconds.
       passive: ({ account, signals, checkedAt, nowMs }) => {
@@ -570,8 +564,11 @@ interface UpstreamGate {
   readonly rateLimited: number;
   /** When the last successful upstream read (or redemption) ran; older hub records are ignored. */
   readonly readAt: number;
-  /** Reset credits from the last upstream read, kept on readings built from hub records. */
-  readonly credits?: UsageLimitSourceAccount["usageLimits"]["resetCredits"];
+  /**
+   * The last successful upstream reading. A held-back or refused read shows it with its age, and a
+   * reading from a hub record keeps the parts the headers lack (scoped windows, spend, credits).
+   */
+  readonly last?: UsageLimitSourceAccount;
 }
 
 export const makeCliproxyApi = Effect.gen(function* () {
@@ -690,53 +687,49 @@ export const makeCliproxyApi = Effect.gen(function* () {
             nowMs,
           })
         : undefined;
+    const last = gate?.last;
     const passive =
       observed && recorded
         ? {
-            at: observed.observedAtMs,
-            account: {
-              id: account.id,
-              driver: provider.driver,
-              ...recorded,
-              ...(gate?.credits
-                ? { usageLimits: { ...recorded.usageLimits, resetCredits: gate.credits } }
-                : {}),
-            },
+            id: account.id,
+            driver: provider.driver,
+            ...recorded,
+            usageLimits: last
+              ? {
+                  ...last.usageLimits,
+                  ...recorded.usageLimits,
+                  windows: [
+                    ...recorded.usageLimits.windows,
+                    ...last.usageLimits.windows.filter(
+                      (window) =>
+                        !recorded.usageLimits.windows.some((fresh) => fresh.id === window.id),
+                    ),
+                  ],
+                }
+              : recorded.usageLimits,
           }
         : undefined;
     const refresh = options.refreshAccountId === account.id;
-    if (
-      !refresh &&
-      provider.recordReplacesRead &&
-      passive &&
-      nowMs - passive.at < UPSTREAM_READ_INTERVAL_MS
-    ) {
-      return passive.account;
-    }
+    const held = (message: string) => passive ?? last ?? unread(message);
     // Providers whose quota the hub does not record (Grok) keep reading on every environment.
     if (!refresh && options.upstream === false && provider.passive) {
-      return (
-        passive?.account ??
-        unread(
-          "Another environment reads this account's usage, and the hub has no newer quota recorded for it.",
-        )
+      return held(
+        "Another environment reads this account's usage, and the hub has no newer quota recorded for it.",
       );
     }
     if (!refresh && gate && nowMs < gate.nextReadAt) {
-      return (
-        passive?.account ??
-        unread(
-          gate.rateLimited > 0
-            ? "The provider is rate limiting usage reads; this account is read again later."
-            : "This account's usage was read recently.",
-        )
+      return held(
+        gate.rateLimited > 0
+          ? "The provider is rate limiting usage reads; this account is read again later."
+          : "This account's usage was read recently.",
       );
     }
     // Any attempt, failed or not, holds the next one back a full interval; a 429 can extend it.
     const rateLimitedBefore = gate?.rateLimited ?? 0;
+    const reservedUntil = nowMs + UPSTREAM_READ_INTERVAL_MS;
     gates.set(key, {
       ...gate,
-      nextReadAt: nowMs + UPSTREAM_READ_INTERVAL_MS,
+      nextReadAt: reservedUntil,
       rateLimited: rateLimitedBefore,
       readAt: gate?.readAt ?? 0,
     });
@@ -751,28 +744,22 @@ export const makeCliproxyApi = Effect.gen(function* () {
       });
     const reading = yield* provider.read({ account, call, checkedAt }).pipe(Effect.result);
     if (reading._tag === "Success") {
-      const credits = reading.success.usageLimits.resetCredits;
-      gates.set(key, {
-        nextReadAt: nowMs + UPSTREAM_READ_INTERVAL_MS,
-        rateLimited: 0,
-        readAt: nowMs,
-        ...(credits ? { credits } : {}),
-      });
-      return { id: account.id, driver: provider.driver, ...reading.success };
+      const fresh = { id: account.id, driver: provider.driver, ...reading.success };
+      gates.set(key, { nextReadAt: reservedUntil, rateLimited: 0, readAt: nowMs, last: fresh });
+      return fresh;
     }
     if (limitedUntil !== undefined) {
       const current = gates.get(key);
       gates.set(key, {
         ...current,
-        nextReadAt: limitedUntil,
+        nextReadAt: Math.max(reservedUntil, limitedUntil),
         rateLimited: rateLimitedBefore + 1,
         readAt: current?.readAt ?? 0,
       });
     }
-    if (passive) return passive.account;
     const error = reading.failure;
     // Source-error details are already credential-free (status codes only).
-    return unread(
+    return held(
       isUsageLimitSourceError(error)
         ? error.detail
         : "The hub could not read this account's usage.",
