@@ -1933,3 +1933,46 @@ it.effect("still reminds and refuses when a delegate's result reached only a pri
     );
   }).pipe(provideSql),
 );
+
+it.effect("holds the reminder while Julio's turn that has the result still runs", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* startDelegates(w, service, false);
+        // Julio's turn read one result by task_status and still waits on the slower delegate.
+        w.tasks.set(bot, [
+          {
+            id: "task-opus",
+            childThreadId: delegateA,
+            completionDelivery: { state: "acknowledged", observedByRunId: botRun },
+          },
+          {
+            id: "task-neon",
+            childThreadId: delegateB,
+            completionDelivery: { state: "acknowledged", observedByRunId: botRun },
+          },
+        ]);
+        w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "running" });
+        yield* service.sweep;
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs + MINUTE);
+        yield* service.sweep;
+        assert.deepStrictEqual(w.wakes, []);
+        w.replies.set(`${bot}:${botRun}`, [
+          { text: "Both research runs are done.", at: START + 17 * MINUTE },
+        ]);
+        w.runs.set(`${bot}:${botRun}`, {
+          ordinal: 1,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(START + 17 * MINUTE),
+        });
+        w.shells.get(bot)!.activeRunId = null;
+        yield* service.onMilestone(settled(bot, botRun));
+        yield* service.sweep;
+        assert.deepStrictEqual(w.wakes, []);
+        assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+      }),
+    );
+  }).pipe(provideSql),
+);

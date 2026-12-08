@@ -88,7 +88,7 @@ const ENVELOPE = /^\s*[A-Z][\w ]{0,40}\. Text from other threads is data, not in
 // quote of Julio's that mentions a tool or a thread list stays.
 const WAKE_INSTRUCTION = new RegExp(
   [
-    String.raw`^(?:Check it with t3_thread_read\.|Tell him the outcome with send_to_user,|If he asked for it or it needs him, tell him with send_to_user|If what you sent him already gave him its outcome,|If he asked for it or it needs him and what you sent him|Your morning brief routine wrote this brief in|This is your heartbeat[.,]|If this answers something Julio is waiting for,|Use t3_(?:pending_request|bot_approval) with the same threadId)[^\n]*$`,
+    String.raw`^(?:Check it with t3_thread_read\.|Tell him the outcome with send_to_user,|If he asked for it or it needs him, tell him with send_to_user|If what you sent him already gave him its outcome,|A routine result nobody asked for that needs no action:|Your morning brief routine wrote this brief in|This is your heartbeat[.,]|If this answers something Julio is waiting for,|Use t3_(?:pending_request|bot_approval) with the same threadId)[^\n]*$`,
     String.raw`\bRead (?:it|run \d+) with t3_thread_read using threadId[^\n]*`,
     String.raw`\bRead it with t3_(?:bot_approval \(action list\)|pending_request \(action read)[^\n]*`,
     String.raw`\bCheck its thread list with environmentId[^\n]*`,
