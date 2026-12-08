@@ -878,6 +878,7 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
         item.type === "user_message" &&
         !steer &&
         isBotChatMessage({
+          id: item.messageId,
           createdBy: item.createdBy ?? "user",
           scheduledTaskId: item.scheduledTaskId,
           senderThreadId: item.senderThreadId,

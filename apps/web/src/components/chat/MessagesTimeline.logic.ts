@@ -95,6 +95,10 @@ import {
   type NukoBotPresence,
   nukoSameBotPresence,
 } from "@t3tools/client-runtime/nuko/bot-transcript"; // nuko:
+import {
+  type NukoPeerChatMarker,
+  nukoSamePeerChatMarker,
+} from "@t3tools/client-runtime/nuko/bot-peer-chat"; // nuko:
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -631,6 +635,13 @@ type MessagesTimelineRowContent =
       taskId: ScheduledTaskId;
       runs: number;
       lastRunAt: string;
+    }
+  | {
+      /** nuko: a Bot-to-Bot exchange collapsed into one centered pill that opens the Bot channel. */
+      kind: "nuko-peer-chat";
+      id: string;
+      createdAt: string;
+      marker: NukoPeerChatMarker;
     }
   | {
       kind: "thinking";
@@ -3078,6 +3089,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "nuko-routine-run": {
       const br = b as typeof a;
       return a.taskId === br.taskId && a.runs === br.runs && a.lastRunAt === br.lastRunAt;
+    }
+
+    case "nuko-peer-chat": {
+      const bp = b as typeof a;
+      return a.createdAt === bp.createdAt && nukoSamePeerChatMarker(a.marker, bp.marker);
     }
 
     case "bot-presence": // nuko:

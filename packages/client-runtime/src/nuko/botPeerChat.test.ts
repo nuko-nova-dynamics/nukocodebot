@@ -1,0 +1,470 @@
+import {
+  EnvironmentId,
+  isBotChatMessage,
+  isBotPeerMessage,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  createPeerGapBuffer,
+  nukoExtractPeerChat,
+  nukoOutboundHandoffText,
+  nukoPeerKey,
+  nukoStripBotAnswerPrefix,
+  type NukoPeerScanEntry,
+} from "./botPeerChat.ts";
+
+const at = (minute: number) => `2026-12-08T12:${String(minute).padStart(2, "0")}:00.000Z`;
+const homeEnv = EnvironmentId.make("env-home");
+const remoteEnv = EnvironmentId.make("env-buypower");
+const nicoId = ThreadId.make("bot-nico");
+const miamiId = ThreadId.make("bot-miami");
+
+describe("isBotPeerMessage & isBotChatMessage classification", () => {
+  it("classifies human, guest, routine, wake, thread-move, and peer messages cleanly", () => {
+    expect(isBotChatMessage({ createdBy: "user" })).toBe(true);
+    expect(isBotPeerMessage({ createdBy: "user" } as never)).toBe(false);
+
+    // Routine prompt stays private (neither human chat nor peer).
+    expect(isBotChatMessage({ createdBy: "user", scheduledTaskId: "task-1" })).toBe(false);
+    expect(isBotPeerMessage({ scheduledTaskId: "task-1", senderThreadId: nicoId })).toBe(false);
+
+    // System wake stays private (neither human chat nor peer).
+    expect(isBotChatMessage({ createdBy: "system" })).toBe(false);
+    expect(isBotPeerMessage({})).toBe(false);
+
+    // Incoming Bot-to-Bot message or automatic reply goes to peer lane, not main chat.
+    expect(isBotPeerMessage({ senderThreadId: nicoId })).toBe(true);
+    expect(isBotChatMessage({ createdBy: "agent", senderThreadId: nicoId })).toBe(false);
+    expect(isBotChatMessage({ createdBy: "user", senderThreadId: nicoId })).toBe(false);
+
+    // Linked Bot message goes to peer lane, not main chat.
+    const linked = { environmentId: remoteEnv, threadId: nicoId, title: "Nico" };
+    expect(isBotPeerMessage({ linkedSender: linked })).toBe(true);
+    expect(isBotChatMessage({ createdBy: "agent", linkedSender: linked })).toBe(false);
+
+    // Thread move continuation divider carries linkedSender provenance but is NOT a peer message.
+    const moveMsg = {
+      id: "thread:import:deadbeef01:continue",
+      createdBy: "user",
+      linkedSender: linked,
+    };
+    expect(isBotPeerMessage(moveMsg)).toBe(false);
+    expect(isBotChatMessage(moveMsg)).toBe(true);
+  });
+});
+
+describe("nukoStripBotAnswerPrefix & nukoOutboundHandoffText", () => {
+  it("strips the replyToSender boilerplate while keeping standalone notices intact", () => {
+    expect(nukoStripBotAnswerPrefix("JWC's answer to your message:\n\nDraft is ready.")).toBe(
+      "Draft is ready.",
+    );
+    expect(
+      nukoStripBotAnswerPrefix(
+        "JWC's answer to your message, cut at 20000 characters (read it with t3_thread_read, threadId bot-jwc for the rest):\n\nLong report",
+      ),
+    ).toBe("Long report");
+    const notice =
+      "Miami Web AI finished the turn your message started. It also answered other requests in it, so read it with t3_thread_read, threadId bot-miami.";
+    expect(nukoStripBotAnswerPrefix(notice)).toBe(notice);
+    expect(nukoStripBotAnswerPrefix("Plain message from Nico")).toBe("Plain message from Nico");
+  });
+
+  it("prefers full dynamic_tool input.message over clipped handoff fallback text", () => {
+    expect(
+      nukoOutboundHandoffText(
+        {
+          type: "dynamic_tool",
+          input: { bot: "JWC", message: "Full first line\n\nSecond paragraph details." },
+        } as never,
+        "Full first line",
+      ),
+    ).toBe("Full first line\n\nSecond paragraph details.");
+    expect(nukoOutboundHandoffText(undefined, "Clipped fallback")).toBe("Clipped fallback");
+  });
+});
+
+describe("nukoExtractPeerChat", () => {
+  it("routes incoming Bot messages, outbound handoffs, and peer-turn replies into peer conversations", () => {
+    const rHuman = RunId.make("run-human");
+    const rPeer = RunId.make("run-peer");
+    const rReplyBack = RunId.make("run-reply-back");
+
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "u-1",
+        messageId: "u-1",
+        runId: rHuman,
+        text: "Yes, send it",
+        createdAt: at(1),
+        createdBy: "user",
+      },
+      {
+        kind: "assistant",
+        id: "a-1",
+        runId: rHuman,
+        text: "Sent to Joel.",
+        createdAt: at(2),
+      },
+      // Nico asks JWC -> JWC asks Miami Web AI -> JWC replies to Nico.
+      {
+        kind: "user",
+        id: "p-nico-1",
+        messageId: "p-nico-1",
+        runId: rPeer,
+        text: "Hey JWC! Check Joel's email.",
+        createdAt: at(5),
+        createdBy: "agent",
+        senderThreadId: nicoId,
+      },
+      {
+        kind: "handoff",
+        id: "h-miami-1",
+        runId: rPeer,
+        threadId: miamiId,
+        name: "Miami Web AI",
+        text: "Check the live stream schedule for Joel.",
+        createdAt: at(6),
+      },
+      {
+        kind: "assistant",
+        id: "a-peer-1",
+        runId: rPeer,
+        text: "I sent you the findings and draft reply.",
+        createdAt: at(7),
+      },
+      // Miami Web AI answers JWC back.
+      {
+        kind: "user",
+        id: "p-miami-1",
+        messageId: "p-miami-1",
+        runId: rReplyBack,
+        text: "Miami Web AI's answer to your message:\n\nLive stream is up.",
+        createdAt: at(9),
+        createdBy: "agent",
+        senderThreadId: miamiId,
+      },
+      {
+        kind: "assistant",
+        id: "a-peer-2",
+        runId: rReplyBack,
+        text: "Noted, preparing card for Julio.",
+        createdAt: at(10),
+      },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, {
+      activeRunId: null,
+      homeEnvironmentId: homeEnv,
+    });
+
+    expect([...extracted.peerMessageIds]).toEqual(["p-nico-1", "p-miami-1"]);
+    expect([...extracted.peerHandoffIds]).toEqual(["h-miami-1"]);
+    expect([...extracted.peerOnlyRunIds]).toEqual([rPeer, rReplyBack]);
+    expect(extracted.entryPeerMessage.has("u-1")).toBe(false);
+    expect(extracted.entryPeerMessage.has("a-1")).toBe(false);
+
+    // Most recently active peer first: Miami Web AI (at 10), then Nico (at 7).
+    expect(extracted.conversations.map((c) => c.peer.key)).toEqual([
+      nukoPeerKey(miamiId),
+      nukoPeerKey(nicoId),
+    ]);
+
+    const miamiConv = extracted.conversations[0]!;
+    expect(miamiConv.peer.name).toBe("Miami Web AI");
+    expect(miamiConv.peer.isBot).toBe(true);
+    expect(miamiConv.messages.map((m) => [m.direction, m.kind, m.text])).toEqual([
+      ["to-peer", "handoff", "Check the live stream schedule for Joel."],
+      ["from-peer", "incoming", "Live stream is up."],
+      ["to-peer", "reply", "Noted, preparing card for Julio."],
+    ]);
+
+    const nicoConv = extracted.conversations[1]!;
+    expect(nicoConv.messages.map((m) => [m.direction, m.kind, m.text])).toEqual([
+      ["from-peer", "incoming", "Hey JWC! Check Joel's email."],
+      ["to-peer", "reply", "I sent you the findings and draft reply."],
+    ]);
+
+    // Collapsing the whole contiguous gap produces ONE marker per peer (not 4 interleaved markers).
+    const gap = createPeerGapBuffer();
+    for (const id of ["p-nico-1", "h-miami-1", "a-peer-1", "p-miami-1", "a-peer-2"]) {
+      const msg = extracted.entryPeerMessage.get(id);
+      if (msg) gap.add(msg);
+    }
+    const markers = gap.flush();
+    expect(markers).toHaveLength(2);
+    expect(markers[0]).toMatchObject({
+      peer: { key: nukoPeerKey(nicoId) },
+      messageCount: 2,
+      receivedCount: 1,
+      sentCount: 1,
+      anchorMessageId: "p-nico-1",
+    });
+    expect(markers[1]).toMatchObject({
+      peer: { key: nukoPeerKey(miamiId), name: "Miami Web AI" },
+      messageCount: 3,
+      receivedCount: 1,
+      sentCount: 2,
+      anchorMessageId: "h-miami-1",
+    });
+  });
+
+  it("keeps human steer and final reply in main chat while moving pre-steer peer exchange to peer lane", () => {
+    const rMixed = RunId.make("run-mixed");
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "p-1",
+        messageId: "p-1",
+        runId: rMixed,
+        text: "Status on deploy?",
+        createdAt: at(1),
+        createdBy: "agent",
+        senderThreadId: nicoId,
+      },
+      {
+        kind: "assistant",
+        id: "a-for-nico",
+        runId: rMixed,
+        text: "Deploy is green.",
+        createdAt: at(2),
+      },
+      {
+        kind: "user",
+        id: "julio-steer",
+        messageId: "julio-steer",
+        runId: rMixed,
+        text: "Also check staging for me",
+        createdAt: at(3),
+        createdBy: "user",
+        inputIntent: "steer",
+      },
+      {
+        kind: "assistant",
+        id: "a-for-julio",
+        runId: rMixed,
+        text: "Staging is green too.",
+        createdAt: at(4),
+      },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, { activeRunId: null });
+    expect(extracted.peerRunIds.has(rMixed)).toBe(true);
+    // Mixed run has a human steer, so it is NOT peer-only.
+    expect(extracted.peerOnlyRunIds.has(rMixed)).toBe(false);
+    // Pre-steer answer to Nico stays in the Bot-to-Bot lane; final reply to Julio stays out of it.
+    expect(extracted.entryPeerMessage.has("p-1")).toBe(true);
+    expect(extracted.entryPeerMessage.has("a-for-nico")).toBe(true);
+    expect(extracted.entryPeerMessage.has("julio-steer")).toBe(false);
+    expect(extracted.entryPeerMessage.has("a-for-julio")).toBe(false);
+  });
+
+  it("groups linked cross-machine handoffs and incoming linked replies into one conversation", () => {
+    const rOut = RunId.make("run-out");
+    const rIn = RunId.make("run-in");
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "handoff",
+        id: "h-remote",
+        runId: rOut,
+        threadId: nicoId,
+        environmentId: remoteEnv,
+        name: "Nico",
+        text: "Can you run the build on buypower?",
+        createdAt: at(1),
+      },
+      {
+        kind: "user",
+        id: "p-remote",
+        messageId: "p-remote",
+        runId: rIn,
+        text: "Nico's answer to your message:\n\nBuild passed.",
+        createdAt: at(2),
+        createdBy: "agent",
+        linkedSender: {
+          environmentId: remoteEnv,
+          threadId: nicoId,
+          title: "Nico",
+          nukoBot: { avatar: { shape: "cat", color: "#f8a01c" } },
+        },
+      },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, {
+      activeRunId: null,
+      homeEnvironmentId: homeEnv,
+    });
+    expect(extracted.conversations).toHaveLength(1);
+    const conv = extracted.conversations[0]!;
+    expect(conv.peer).toMatchObject({
+      key: `${remoteEnv}:${nicoId}`,
+      environmentId: remoteEnv,
+      threadId: nicoId,
+      name: "Nico",
+      isBot: true,
+      avatar: { shape: "cat", color: "#f8a01c" },
+    });
+    expect(conv.messages.map((m) => m.text)).toEqual([
+      "Can you run the build on buypower?",
+      "Build passed.",
+    ]);
+  });
+
+  it("keeps Julio's first-steer answer in main chat when Julio steers a peer-started run twice", () => {
+    const rMixed = RunId.make("run-double-steer");
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "p-1",
+        messageId: "p-1",
+        runId: rMixed,
+        text: "Check the logs.",
+        createdAt: at(1),
+        createdBy: "agent",
+        senderThreadId: nicoId,
+      },
+      {
+        kind: "assistant",
+        id: "a-peer",
+        runId: rMixed,
+        text: "Logs are clean.",
+        createdAt: at(2),
+      },
+      {
+        kind: "user",
+        id: "julio-1",
+        messageId: "julio-1",
+        runId: rMixed,
+        text: "What about metrics?",
+        createdAt: at(3),
+        createdBy: "user",
+        inputIntent: "steer",
+      },
+      {
+        kind: "assistant",
+        id: "a-julio-1",
+        runId: rMixed,
+        text: "Metrics are normal.",
+        createdAt: at(4),
+      },
+      {
+        kind: "user",
+        id: "julio-2",
+        messageId: "julio-2",
+        runId: rMixed,
+        text: "And alerts?",
+        createdAt: at(5),
+        createdBy: "user",
+        inputIntent: "steer",
+      },
+      {
+        kind: "assistant",
+        id: "a-julio-2",
+        runId: rMixed,
+        text: "Zero alerts.",
+        createdAt: at(6),
+      },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, { activeRunId: null });
+    expect(extracted.entryPeerMessage.has("p-1")).toBe(true);
+    expect(extracted.entryPeerMessage.has("a-peer")).toBe(true);
+    expect(extracted.entryPeerMessage.has("a-julio-1")).toBe(false);
+    expect(extracted.entryPeerMessage.has("a-julio-2")).toBe(false);
+    expect(extracted.humanAnsweredReplyIds.has("a-julio-1")).toBe(true);
+    expect(extracted.humanFinalReplyIds.has("a-julio-2")).toBe(true);
+  });
+
+  it("does not label peer-run commentary or tool-followed narration as a sent peer reply", () => {
+    const rLabelled = RunId.make("run-commentary-labelled");
+    const rUnlabelled = RunId.make("run-commentary-unlabelled");
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "p-labelled",
+        messageId: "p-labelled",
+        runId: rLabelled,
+        text: "Look up invoice 42.",
+        createdAt: at(1),
+        createdBy: "agent",
+        senderThreadId: nicoId,
+      },
+      {
+        kind: "assistant",
+        id: "a-commentary",
+        runId: rLabelled,
+        text: "Checking the ledger now...",
+        createdAt: at(2),
+        phase: "commentary",
+      },
+      { kind: "work", runId: rLabelled },
+      {
+        kind: "user",
+        id: "p-unlabelled",
+        messageId: "p-unlabelled",
+        runId: rUnlabelled,
+        text: "Look up invoice 43.",
+        createdAt: at(3),
+        createdBy: "agent",
+        senderThreadId: miamiId,
+      },
+      {
+        kind: "assistant",
+        id: "a-narration",
+        runId: rUnlabelled,
+        text: "Opening the invoice table...",
+        createdAt: at(4),
+      },
+      { kind: "work", runId: rUnlabelled },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, { activeRunId: null });
+    expect(extracted.entryPeerMessage.has("a-commentary")).toBe(false);
+    expect(extracted.entryPeerMessage.has("a-narration")).toBe(false);
+    expect(extracted.conversations.map((c) => c.messages.map((m) => m.id))).toEqual([
+      ["p-unlabelled"],
+      ["p-labelled"],
+    ]);
+  });
+
+  it("does not attribute pre-steer clipped replies to Julio when a run's peer opener is above the window", () => {
+    const rClipped = RunId.make("run-clipped-mixed");
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "assistant",
+        id: "a-clipped-peer",
+        runId: rClipped,
+        text: "Replied to peer before window.",
+        createdAt: at(1),
+      },
+      {
+        kind: "user",
+        id: "julio-steer",
+        messageId: "julio-steer",
+        runId: rClipped,
+        text: "Check staging for me",
+        createdAt: at(2),
+        createdBy: "user",
+        inputIntent: "steer",
+      },
+      {
+        kind: "assistant",
+        id: "a-for-julio",
+        runId: rClipped,
+        text: "Staging is green.",
+        createdAt: at(3),
+      },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, {
+      activeRunId: null,
+      knownHumanChatRunIds: new Set([rClipped]),
+    });
+    expect(extracted.humanAnsweredReplyIds.has("a-clipped-peer")).toBe(false);
+    expect(extracted.humanFinalReplyIds.has("a-clipped-peer")).toBe(false);
+    expect(extracted.humanFinalReplyIds.has("a-for-julio")).toBe(true);
+  });
+});

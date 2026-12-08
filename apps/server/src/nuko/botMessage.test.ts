@@ -15,6 +15,7 @@ import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { nukoMarkHandoff, nukoStampForwardedHandoffEnvironment } from "./botChat/handoff.ts";
 import { nukoSendToBot } from "./botMessage.ts";
 
 const home = EnvironmentId.make("env-hermes");
@@ -155,4 +156,54 @@ describe("t3_bot_message", () => {
       assert.strictEqual(sent.bot, "Nico");
     });
   });
+
+  it.effect(
+    "stamps a handoff with the target environmentId for forwarded t3_thread_send from a linked Bot",
+    () =>
+      Effect.gen(function* () {
+        const linkedScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: mac,
+          requestNamespace: "test",
+          thread: undefined,
+          client: {
+            sessionId: "peer-session",
+            label: "hermes",
+            access: "full-access",
+            linked: true,
+            senderThread: {
+              environmentId: home,
+              threadId: jwc,
+              title: "JWC",
+              nukoBot: {},
+            },
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        };
+        const marked = yield* nukoMarkHandoff({ message: "Check the live stream schedule." }, {
+          threadId: macNico,
+        } as { readonly threadId: ThreadId; readonly nukoChat?: never }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, linkedScope),
+          Effect.provideService(
+            Threads.ThreadManagementService,
+            Threads.ThreadManagementService.of({
+              getThreadShell: (threadId: ThreadId) =>
+                Effect.succeed({
+                  ...liveThreadShell(threadId),
+                  title: "Nico",
+                  botConfig: { enabled: true, muteChildren: true },
+                }),
+            } as never),
+          ),
+        );
+        const stamped = nukoStampForwardedHandoffEnvironment(marked, mac);
+        assert.deepStrictEqual(stamped.nukoChat, {
+          kind: "handoff",
+          threadId: macNico,
+          environmentId: mac,
+          name: "Nico",
+          text: "Check the live stream schedule.",
+        });
+      }),
+  );
 });

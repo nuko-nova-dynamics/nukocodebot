@@ -14979,5 +14979,19 @@
   "ee904ce2d9eb12e8": "Det gick inte att läsa in den här bilden.",
   "3b4425712658dc07": "Tillåt T3 Code att lägga till bilder i Inställningar.",
   "9cbfb8fc9be6b579": ["Bevakar pull requests ", ["references"]],
-  "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön."
+  "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön.",
+  "36ef2b597abd98d1": "en annan Bot",
+  "fefea8f634d14e3d": "en annan tråd",
+  "badb48d244b68344": ["Skickade meddelande till ", ["name"]],
+  "e799c1e08e73b080": ["Meddelande från ", ["name"]],
+  "a56a050f3526d7a1": ["Meddelanden från ", ["name"]],
+  "320893870494e943": ["Bot-chatt med ", ["name"]],
+  "42311b0150c637c1": ["Chatt med ", ["name"]],
+  "a4f6ece7b994bc99": [["label"], ", ", ["count"], " meddelanden"],
+  "f4085ec13713a9f1": "En annan Bot",
+  "3906ecdcac665576": "En annan tråd",
+  "e6e80a244b9aea2f": "Stäng chatt",
+  "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " och ", { "i": 2, "v": "v" }],
+  "df347c3a2ef37a38": "Bot-till-Bot-kanal",
+  "90fe14ad4256de77": ["Öppna ", { "i": 1, "v": "v" }]
 }

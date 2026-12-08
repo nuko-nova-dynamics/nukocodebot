@@ -319,7 +319,12 @@ import {
   type GroupedThreadFeedRow,
   type ThreadFeedRow,
 } from "./pending-thread-feed";
-import { createBotFeedDeriver, type BotFeedInput } from "../bots/botFeed.logic";
+import {
+  createBotFeedDeriver,
+  deriveBotPeerConversations,
+  type BotFeedInput,
+} from "../bots/botFeed.logic";
+import { NukoPeerChatSheet } from "../nuko/botChat/NukoPeerChat"; // nuko:
 import { useBotChatRunIds, useBotFoldedQuestionIds } from "../bots/useBotChatRunIds";
 import { BotNameLine } from "../bots/BotFeedRows";
 import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
@@ -3414,6 +3419,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       ? null
       : {
           threadId: props.threadId,
+          homeEnvironmentId: props.environmentId,
           latestRun: props.latestRun,
           chatRunIds: botChatRunIds,
           foldedQuestionIds: botFoldedQuestionIds,
@@ -4160,6 +4166,32 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onHeaderMaterialVisibilityChange?.(visible);
   };
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
+  const [peerChatState, setPeerChatState] = useState<{
+    readonly threadKey: string;
+    readonly peerKey: string;
+    readonly anchorMessageId?: string | undefined;
+  } | null>(null);
+  const botPeerConversations = useMemo(
+    () =>
+      bot === null
+        ? []
+        : deriveBotPeerConversations(props.feed, {
+            latestRun: props.latestRun,
+            homeEnvironmentId: props.environmentId,
+            chatRunIds: botChatRunIds,
+          }),
+    [bot, props.feed, props.latestRun, props.environmentId, botChatRunIds],
+  );
+  const activePeerChat =
+    bot !== null &&
+    peerChatState !== null &&
+    peerChatState.threadKey === feedThreadKey &&
+    botPeerConversations.length > 0
+      ? peerChatState
+      : null;
+  const onOpenPeerChat = (peerKey: string, anchorMessageId?: string) => {
+    setPeerChatState({ threadKey: feedThreadKey, peerKey, anchorMessageId });
+  };
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
   const [landedListKey, setLandedListKey] = useState<string | null>(null);
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
@@ -4989,6 +5021,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             nukoFeed,
             m,
             bot,
+            onOpenPeerChat: bot === null ? undefined : onOpenPeerChat,
             botSenders,
             userMessageGrouping: info.item.userMessageGrouping,
             formatMessageTime,
@@ -5267,6 +5300,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           onRequestClose={closeFilePreview}
           onAttachFile={props.onAttachPreviewFile}
         />
+        {bot !== null && activePeerChat !== null ? (
+          <NukoPeerChatSheet
+            visible
+            homeEnvironmentId={props.environmentId}
+            bot={bot}
+            conversations={botPeerConversations}
+            selectedPeerKey={activePeerChat.peerKey}
+            anchorMessageId={activePeerChat.anchorMessageId}
+            onSelectPeer={(peerKey) => setPeerChatState({ threadKey: feedThreadKey, peerKey })}
+            onClose={() => setPeerChatState(null)}
+          />
+        ) : null}
         <NukoChatBarBackdrop bot={bot} /* nuko: a solid bar over a Bot's chat */ />
         {Platform.OS === "ios" && savedToPhotos ? (
           <View

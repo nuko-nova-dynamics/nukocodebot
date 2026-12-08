@@ -6,6 +6,7 @@ import type { TimelineEntry } from "../../session-logic";
 import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logic";
 import {
   BOT_TIMELINE_WINDOW_SIZE,
+  deriveBotPeerConversations,
   deriveBotTimelineRows,
   windowBotTimelineRows,
 } from "./botTimelineRows.logic";
@@ -603,30 +604,30 @@ describe("deriveBotTimelineRows", () => {
     expect(rowsB.at(-1)?.id).toBe("bot-presence:bot-b");
 
     // Suppressing the greeting row when older history is unloaded must not flip setup-prompt detection.
-    const baseOtherBot = message("from-bot", "user", 2, "Update from JWC");
-    const fromOtherBot: TimelineEntry =
-      baseOtherBot.kind === "message"
+    const baseSystemMsg = message("from-server", "user", 2, "Server note");
+    const fromServer: TimelineEntry =
+      baseSystemMsg.kind === "message"
         ? {
-            ...baseOtherBot,
+            ...baseSystemMsg,
             message: {
-              ...baseOtherBot.message,
+              ...baseSystemMsg.message,
               createdBy: "system",
-              senderThreadId: "thread-jwc" as never,
+              creationSource: "server",
             },
           }
-        : baseOtherBot;
+        : baseSystemMsg;
     // Without greeting config, this first loaded message would be hidden as a setup prompt.
     const withoutGreeting = deriveBotTimelineRows(
-      { timelineEntries: [fromOtherBot], isWorking: false },
+      { timelineEntries: [fromServer], isWorking: false },
       null,
       undefined,
       undefined,
       "bot-a",
     );
-    expect(withoutGreeting.some((row) => row.id === "from-bot")).toBe(false);
-    // With greeting config + suppressGreetingRow, the greeting row is omitted but from-bot stays visible.
+    expect(withoutGreeting.some((row) => row.id === "from-server")).toBe(false);
+    // With greeting config + suppressGreetingRow, the greeting row is omitted but from-server stays visible.
     const suppressed = deriveBotTimelineRows(
-      { timelineEntries: [fromOtherBot], isWorking: false },
+      { timelineEntries: [fromServer], isWorking: false },
       { text: "Hi!", createdAt: at(0) },
       undefined,
       undefined,
@@ -634,7 +635,204 @@ describe("deriveBotTimelineRows", () => {
       true,
     );
     expect(suppressed.some((row) => row.id === "bot-greeting:bot-a")).toBe(false);
-    expect(suppressed.some((row) => row.kind === "message" && row.id === "from-bot")).toBe(true);
+    expect(suppressed.some((row) => row.kind === "message" && row.id === "from-server")).toBe(true);
+  });
+
+  it("moves Bot-to-Bot messages, handoffs, and peer replies to a compact marker while keeping send_to_user in main chat", () => {
+    const peerRun = RunId.make("turn-peer");
+    const replyRun = RunId.make("turn-miami-reply");
+    const baseFromNico = message("from-nico", "user", 2, "Hey JWC, check Joel's email.", peerRun);
+    if (baseFromNico.kind !== "message") throw new Error("expected message");
+    const fromNico: TimelineEntry = {
+      ...baseFromNico,
+      message: {
+        ...baseFromNico.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: "bot-nico" as never,
+      },
+    };
+    const askMiami = work("ask-miami", 3, {
+      runId: peerRun,
+      projectedItem: {
+        item: {
+          type: "dynamic_tool",
+          status: "completed",
+          runId: peerRun,
+          toolName: "mcp__t3-code__t3_bot_message",
+          input: { bot: "Miami Web AI", message: "Check the live stream schedule for Joel." },
+          output: {
+            nukoChat: {
+              kind: "handoff",
+              threadId: "bot-miami",
+              name: "Miami Web AI",
+              text: "Check the live stream schedule for Joel.",
+            },
+          },
+        },
+      } as never,
+    });
+    const peerMemory = work("peer-mem", 4, {
+      runId: peerRun,
+      projectedItem: {
+        item: {
+          type: "dynamic_tool",
+          status: "completed",
+          runId: peerRun,
+          toolName: "mcp__t3-code__t3_bot_remember",
+          output: {
+            nukoChat: {
+              kind: "memory",
+              memory: "own",
+              text: "bot-to-bot memory note",
+            },
+          },
+        },
+      } as never,
+    });
+    const baseMiamiAnswer = message(
+      "from-miami",
+      "user",
+      6,
+      "Miami Web AI's answer to your message:\n\nLive stream is up.",
+      replyRun,
+    );
+    if (baseMiamiAnswer.kind !== "message") throw new Error("expected message");
+    const fromMiami: TimelineEntry = {
+      ...baseMiamiAnswer,
+      message: {
+        ...baseMiamiAnswer.message,
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: "bot-miami" as never,
+      },
+    };
+    const timelineEntries: TimelineEntry[] = [
+      message("setup", "user", 0),
+      message("julio-ask", "user", 1, "Yes, send it"),
+      message("jwc-reply-julio", "assistant", 1, "Sent to Joel."),
+      fromNico,
+      askMiami,
+      peerMemory,
+      message("jwc-reply-nico", "assistant", 5, "Sent you the findings.", peerRun),
+      fromMiami,
+      {
+        id: "sent-to-julio",
+        kind: "sent-message",
+        createdAt: at(7),
+        runId: replyRun,
+        text: "Draft for Joel is ready for your approval.",
+      },
+      message("jwc-internal-after-miami", "assistant", 8, "Told Julio.", replyRun),
+    ];
+
+    const rows = chatRows({ timelineEntries, isWorking: false });
+    // Main chat keeps Julio's exchange, two collapsed peer pills (Nico & Miami Web AI), and send_to_user.
+    expect(
+      rows.map((row) =>
+        row.kind === "nuko-peer-chat"
+          ? `peer:${row.marker.peer.key}:${row.marker.messageCount}`
+          : row.id,
+      ),
+    ).toEqual([
+      "julio-ask",
+      "jwc-reply-julio",
+      "peer:bot-nico:2",
+      "peer:bot-miami:2",
+      "sent-to-julio",
+      "peer:bot-miami:1",
+    ]);
+
+    // Presence stays idle during a peer-started running turn.
+    const runningPeer = deriveBotTimelineRows({
+      timelineEntries: [message("setup", "user", 0), fromNico],
+      latestRun: { runId: peerRun, status: "running", startedAt: at(2), completedAt: null },
+      isWorking: true,
+    });
+    expect(presenceOf(runningPeer)?.presence).toEqual({ kind: "idle" });
+
+    // Peer conversations contain the full Bot-to-Bot transcripts.
+    const conversations = deriveBotPeerConversations(timelineEntries, { activeRunId: null });
+    expect(conversations.map((c) => c.peer.key)).toEqual(["bot-miami", "bot-nico"]);
+    expect(conversations[0]?.messages.map((m) => [m.direction, m.text])).toEqual([
+      ["to-peer", "Check the live stream schedule for Joel."],
+      ["from-peer", "Live stream is up."],
+      ["to-peer", "Told Julio."],
+    ]);
+    expect(conversations[1]?.messages.map((m) => [m.direction, m.text])).toEqual([
+      ["from-peer", "Hey JWC, check Joel's email."],
+      ["to-peer", "Sent you the findings."],
+    ]);
+  });
+
+  it("keeps worker rows and Julio's double-steered replies in main chat during a peer-started run", () => {
+    const mixedRun = RunId.make("run-peer-mixed");
+    const fromNicoBase = message("from-nico", "user", 1, "Check the deploy.", mixedRun);
+    if (fromNicoBase.kind !== "message") throw new Error("expected message");
+    const fromNico: TimelineEntry = {
+      ...fromNicoBase,
+      message: {
+        ...fromNicoBase.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: "bot-nico" as never,
+      },
+    };
+    const peerWorker = work("peer-worker", 2, {
+      runId: mixedRun,
+      projectedItem: {
+        item: {
+          type: "thread_created",
+          id: "peer-worker",
+          status: "completed",
+          runId: mixedRun,
+          targetThreadId: "worker-1",
+          title: "Fix deploy check",
+        },
+      } as never,
+    });
+    const steer1Base = message("julio-steer-1", "user", 4, "Check metrics too", mixedRun);
+    const steer2Base = message("julio-steer-2", "user", 6, "And alerts?", mixedRun);
+    if (steer1Base.kind !== "message" || steer2Base.kind !== "message") {
+      throw new Error("expected messages");
+    }
+    const steer1: TimelineEntry = {
+      ...steer1Base,
+      message: { ...steer1Base.message, inputIntent: "steer" },
+    };
+    const steer2: TimelineEntry = {
+      ...steer2Base,
+      message: { ...steer2Base.message, inputIntent: "steer" },
+    };
+
+    const rows = chatRows({
+      timelineEntries: [
+        message("setup", "user", 0),
+        fromNico,
+        peerWorker,
+        message("a-nico", "assistant", 3, "Deploy checked.", mixedRun),
+        steer1,
+        message("a-julio-1", "assistant", 5, "Metrics look good.", mixedRun),
+        steer2,
+        message("a-julio-2", "assistant", 7, "Zero alerts.", mixedRun),
+      ],
+      isWorking: false,
+    });
+    expect(
+      rows.map((row) =>
+        row.kind === "nuko-peer-chat"
+          ? `peer:${row.marker.peer.key}:${row.marker.messageCount}`
+          : row.id,
+      ),
+    ).toEqual([
+      "peer:bot-nico:1",
+      "peer-worker",
+      "peer:bot-nico:1",
+      "julio-steer-1",
+      "a-julio-1",
+      "julio-steer-2",
+      "a-julio-2",
+    ]);
   });
 
   it("windows long Bot timelines to the recent tail and expands for required restore/find rows", () => {

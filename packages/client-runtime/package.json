@@ -508,6 +508,10 @@
       "types": "./src/nuko/botTranscript.ts",
       "default": "./src/nuko/botTranscript.ts"
     },
+    "./nuko/bot-peer-chat": {
+      "types": "./src/nuko/botPeerChat.ts",
+      "default": "./src/nuko/botPeerChat.ts"
+    },
     "./nuko/composer-typing": {
       "types": "./src/nuko/composerTyping.ts",
       "default": "./src/nuko/composerTyping.ts"

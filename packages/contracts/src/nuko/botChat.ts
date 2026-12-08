@@ -8,6 +8,7 @@ import {
   EnvironmentAuthorizationError,
 } from "../auth.ts";
 import {
+  EnvironmentId,
   IsoDateTime,
   ScheduledTaskId,
   ThreadId,
@@ -78,10 +79,12 @@ export const NukoBotChatEvent = Schema.Union([
     requestedAt: Schema.optional(IsoDateTime),
     requestId: Schema.optional(Id),
   }),
-  /** Work handed to another Bot with t3_thread_send. */
+  /** Work handed to another Bot with t3_thread_send or t3_bot_message. */
   Schema.Struct({
     kind: Schema.Literal("handoff"),
     threadId: ThreadId,
+    /** Set when the target Bot lives on a linked machine. */
+    environmentId: Schema.optional(EnvironmentId),
     name: Line,
     text: Line,
   }),

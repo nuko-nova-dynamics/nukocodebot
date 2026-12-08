@@ -19,8 +19,9 @@ import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-mes
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { BotNameLine } from "../../bots/BotFeedRows";
-import { botFeedOpensTimeGroup, nukoRoutineRunOf } from "../../bots/botFeed.logic";
+import { botFeedOpensTimeGroup, nukoPeerChatOf, nukoRoutineRunOf } from "../../bots/botFeed.logic";
 import { NukoRoutineRunRow } from "../botChat/NukoBotActionRow";
+import { NukoPeerChatRow } from "../botChat/NukoPeerChat";
 import type { BotIdentity } from "../../bots/useBotSenders";
 import { NukoBotBubble } from "./NukoBotBubble";
 import { nukoReplyKind } from "./bubbleMenu";
@@ -58,6 +59,7 @@ interface RowProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly threadTitle: string;
+  readonly onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
 }
 
 function quoteOf(
@@ -211,7 +213,13 @@ export function nukoBotRows<
   Props extends RowProps,
 >(
   render: (info: Info, props: Props) => ReactNode,
-): (info: Info, props: Props & { readonly nukoFeed: string }) => ReactNode {
+): (
+  info: Info,
+  props: Props & {
+    readonly nukoFeed: string;
+    readonly onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
+  },
+) => ReactNode {
   return (info, props) => {
     const message = (info.item as unknown as FeedRow).message;
     // A folded card answer stays in the feed only when it carries a model/session divider above.
@@ -224,6 +232,17 @@ export function nukoBotRows<
           environmentId={props.environmentId}
           botThreadId={props.bot.threadId}
           run={run}
+        />
+      );
+    }
+    // A Bot-to-Bot exchange collapses into one centered pill opening the Bot-to-Bot channel.
+    const peerChat = nukoPeerChatOf(message);
+    if (props.bot !== null && peerChat !== null) {
+      return (
+        <NukoPeerChatRow
+          environmentId={props.environmentId}
+          marker={peerChat}
+          onOpen={(peerKey, anchorMessageId) => props.onOpenPeerChat?.(peerKey, anchorMessageId)}
         />
       );
     }

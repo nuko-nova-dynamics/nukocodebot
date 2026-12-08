@@ -19,6 +19,7 @@ import { T, useGT, Var } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
+  type ReactNode,
   useEffect,
   useRef,
   useState,
@@ -68,6 +69,8 @@ interface ChatHeaderProps {
   onNewThreadInProject: () => void;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  /** Optional Bot header accessory (such as the Bot-to-Bot channel button). */
+  botHeaderAccessory?: ReactNode | undefined;
 }
 
 function resolveRenameCommit(input: {
@@ -93,6 +96,7 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
+  botHeaderAccessory,
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -489,6 +493,7 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {botHeaderAccessory}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

@@ -133,6 +133,7 @@ import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import { useNukoLoadTurnStart } from "~/nuko/botUi/useNukoLoadTurnStart"; // nuko:
 import { NukoRoutineRunTimelineRow } from "~/nuko/botUi/NukoBotActions"; // nuko:
 import { nukoBotTimeAbove } from "~/nuko/botUi/NukoBotChat"; // nuko:
+import { NukoPeerChatTimelineRow } from "~/nuko/botUi/NukoPeerChat"; // nuko:
 import { nukoSentMessageSeen } from "~/nuko/botUi/NukoMessageSeen"; // nuko:
 import {
   type TimelineBot,
@@ -316,6 +317,8 @@ interface MessagesTimelineProps {
   botChatRunIds?: ReadonlySet<string>;
   /** Question ids whose drawn card lies above the loaded rows. */
   botFoldedQuestionIds?: ReadonlySet<string>;
+  /** Opens a Bot's separate Bot-to-Bot conversation channel at a peer exchange. */
+  onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
   routeThreadKey: string;
   displayThreadKey?: string;
   /** Off where another region already speaks the thread's status, like a subagent's bar. */
@@ -496,6 +499,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   bot = null,
   botChatRunIds = EMPTY_BOT_CHAT_RUN_IDS,
   botFoldedQuestionIds = EMPTY_BOT_CHAT_RUN_IDS,
+  onOpenPeerChat,
 }: MessagesTimelineProps) {
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(activeThreadEnvironmentId))?.environment.platform
@@ -796,6 +800,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? null
       : {
           threadId: bot.threadId,
+          environmentId: activeThreadEnvironmentId,
           greeting: bot.greeting,
           suppressGreetingRow: botHasServerHistory,
           chatRunIds: botChatRunIds,
@@ -1563,6 +1568,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
     bot,
+    onOpenPeerChat,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -2192,6 +2198,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                   row.kind === "worktree-setup" ||
                   row.kind === "event" ||
                   row.kind === "nuko-routine-run" || // nuko:
+                  row.kind === "nuko-peer-chat" || // nuko:
                   row.kind === "attempt-fold" ||
                   row.kind === "html-render" ||
                   row.kind === "sent-message" ||
@@ -2256,6 +2263,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
       {row.kind === "bot-presence" ? <BotPresenceTimelineRow row={row} /> : null}
       {row.kind === "nuko-routine-run" ? <NukoRoutineRunTimelineRow row={row} /> : null}
+      {row.kind === "nuko-peer-chat" ? <NukoPeerChatTimelineRow row={row} /> : null}
     </div>
   );
 });

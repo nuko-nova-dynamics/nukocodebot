@@ -15129,5 +15129,19 @@
   "ee904ce2d9eb12e8": "No se pudo cargar esta imagen.",
   "3b4425712658dc07": "Permite que T3 Code añada fotos en Ajustes.",
   "9cbfb8fc9be6b579": ["Siguiendo las solicitudes de incorporación ", ["references"]],
-  "8aa9ad39cfb09049": "El relay está limitando las actualizaciones de actividad del agente de este entorno."
+  "8aa9ad39cfb09049": "El relay está limitando las actualizaciones de actividad del agente de este entorno.",
+  "36ef2b597abd98d1": "otro Bot",
+  "fefea8f634d14e3d": "otro hilo",
+  "badb48d244b68344": ["Mensaje enviado a ", ["name"]],
+  "e799c1e08e73b080": ["Mensaje de ", ["name"]],
+  "a56a050f3526d7a1": ["Mensajes de ", ["name"]],
+  "320893870494e943": ["Chat de Bots con ", ["name"]],
+  "42311b0150c637c1": ["Chat con ", ["name"]],
+  "a4f6ece7b994bc99": [["label"], ", ", ["count"], " mensajes"],
+  "f4085ec13713a9f1": "Otro Bot",
+  "3906ecdcac665576": "Otro hilo",
+  "e6e80a244b9aea2f": "Cerrar chat",
+  "3988c2324d77aa09": [{ "i": 1, "v": "v" }, " y ", { "i": 2, "v": "v" }],
+  "df347c3a2ef37a38": "Canal entre Bots",
+  "90fe14ad4256de77": ["Abrir ", { "i": 1, "v": "v" }]
 }

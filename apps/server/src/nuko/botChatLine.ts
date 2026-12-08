@@ -92,7 +92,7 @@ export const makeNukoBotChatLine = (
   /** A user message once the chat shows it: in its turn, and from Julio or another agent. */
   const userLine = Effect.fnUntraced(function* (item: OrchestrationV2TurnItem) {
     if (item.type !== "user_message" || item.status !== "completed") return null;
-    const sender = { ...item, createdBy: item.createdBy ?? "user" };
+    const sender = { ...item, id: item.messageId, createdBy: item.createdBy ?? "user" };
     if (!isBotChatMessage(sender) || (yield* isSetupPrompt(item))) return null;
     // A stored item can leave out the body its message holds.
     const text =
@@ -148,7 +148,7 @@ export const makeNukoBotChatLine = (
     const chatRun = turnItems.some(
       (item) =>
         item.type === "user_message" &&
-        isBotChatMessage({ ...item, createdBy: item.createdBy ?? "user" }),
+        isBotChatMessage({ ...item, id: item.messageId, createdBy: item.createdBy ?? "user" }),
     );
     let reply: ShownLine | null = null;
     if (ended && chatRun) {

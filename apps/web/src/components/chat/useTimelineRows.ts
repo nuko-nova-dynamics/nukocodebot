@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocale, useMessages } from "gt-react";
 import { useState } from "react";
 import type { MessageResolver } from "../../i18n/messages";
@@ -46,6 +47,7 @@ export function useStableHandoffRuns(
 /** A Bot's thread reads as a chat, from its own small set of rows. */
 interface BotTimelineRowsOptions {
   readonly threadId?: string;
+  readonly environmentId?: EnvironmentId;
   readonly greeting: BotGreeting | null;
   readonly suppressGreetingRow?: boolean;
   readonly chatRunIds: ReadonlySet<string>;
@@ -104,6 +106,7 @@ function createRowsProjector() {
               bot.foldedQuestionIds,
               bot.threadId,
               bot.suppressGreetingRow,
+              bot.environmentId,
             ),
           }
         : deriveMessagesTimelineRowsWithState(input, previous, resolve);

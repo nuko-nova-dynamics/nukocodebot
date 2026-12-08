@@ -1,0 +1,438 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { NukoPeerConversation, NukoPeerRef } from "@t3tools/client-runtime/nuko/bot-peer-chat";
+import type { BotAvatarChoice, EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { ArrowUpRightIcon, MessageSquareIcon, MessagesSquareIcon, XIcon } from "lucide-react";
+import { use, useEffect, useRef } from "react";
+
+import { BotAvatar } from "~/components/bot/BotAvatar";
+import { deriveBotPeerConversationsFromItems } from "~/components/bot/botTimelineRows.logic";
+import ChatMarkdown from "~/components/ChatMarkdown";
+import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowContext";
+import { Button } from "~/components/ui/button";
+import { cn } from "~/lib/utils";
+import { useQuietThreadShell, useThreadVisibleTurnItems } from "~/state/entities";
+import { formatDayAwareTimestamp } from "~/timestampFormat";
+
+function useResolvedPeer(homeEnvironmentId: EnvironmentId, peer: NukoPeerRef) {
+  const peerEnvId = peer.environmentId ?? homeEnvironmentId;
+  const shell = useQuietThreadShell(scopeThreadRef(peerEnvId, peer.threadId));
+  const isBot = shell?.botConfig != null || peer.isBot === true;
+  const name = shell?.title.trim() || peer.name || null;
+  const avatar: BotAvatarChoice | null = shell?.botConfig?.avatar ?? peer.avatar ?? null;
+  return { peerEnvId, isBot, name, avatar };
+}
+
+/**
+ * Centered compact pill inside a Bot's main human chat timeline representing a collapsed
+ * Bot-to-Bot exchange. Clicking opens the dedicated Bot-to-Bot channel at that exchange.
+ */
+export function NukoPeerChatTimelineRow(props: {
+  row: Extract<TimelineRow, { kind: "nuko-peer-chat" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const { marker } = props.row;
+  const resolved = useResolvedPeer(ctx.activeThreadEnvironmentId, marker.peer);
+  const fallbackName = resolved.isBot
+    ? gt({ context: "fallback name for another Bot" })`another Bot`
+    : gt({ context: "fallback name for another thread" })`another thread`;
+  const peerName = resolved.name ?? fallbackName;
+
+  const label =
+    marker.receivedCount === 0
+      ? gt({
+          context: "compact marker when a Bot messaged another Bot",
+        })`Messaged ${{ name: peerName }}`
+      : marker.sentCount === 0
+        ? marker.receivedCount === 1
+          ? gt({
+              context: "compact marker for one message from another Bot",
+            })`Message from ${{ name: peerName }}`
+          : gt({
+              context: "compact marker for messages from another Bot",
+            })`Messages from ${{ name: peerName }}`
+        : resolved.isBot
+          ? gt({
+              context: "compact marker for a two-way Bot-to-Bot chat",
+            })`Bot chat with ${{ name: peerName }}`
+          : gt({
+              context: "compact marker for a two-way exchange with another thread",
+            })`Chat with ${{ name: peerName }}`;
+
+  const onOpen = ctx.onOpenPeerChat;
+
+  return (
+    <div className="flex justify-center py-1" data-nuko-peer-chat-marker={marker.peer.key}>
+      <button
+        type="button"
+        onClick={() => onOpen?.(marker.peer.key, marker.anchorMessageId)}
+        aria-label={
+          marker.messageCount > 1
+            ? gt`${{ label }}, ${{ count: marker.messageCount }} messages`
+            : label
+        }
+        className="group/peer-pill inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-background/80 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {resolved.isBot ? (
+          <span className="shrink-0">
+            <BotAvatar
+              threadId={marker.peer.threadId}
+              choice={resolved.avatar}
+              state="idle"
+              size={16}
+            />
+          </span>
+        ) : (
+          <MessageSquareIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
+        )}
+        <span className="min-w-0 truncate">{label}</span>
+        {marker.messageCount > 1 ? (
+          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.25 text-2xs font-medium tabular-nums text-muted-foreground group-hover/peer-pill:bg-background/70 group-hover/peer-pill:text-foreground">
+            {marker.messageCount}
+          </span>
+        ) : null}
+      </button>
+    </div>
+  );
+}
+
+/** Quiet header button shown in a Bot's chat when it has Bot-to-Bot conversations to inspect. */
+export function NukoPeerChatHeaderButton(props: {
+  readonly count: number;
+  readonly active: boolean;
+  readonly onClick: () => void;
+}) {
+  const gt = useGT();
+  if (props.count === 0) return null;
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      aria-pressed={props.active}
+      aria-label={gt({ context: "header button to open Bot-to-Bot channel" })`Bot chats`}
+      data-nuko-peer-chat-toggle=""
+      className={cn(
+        "me-1.5 inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [-webkit-app-region:no-drag]",
+        props.active
+          ? "border-border bg-accent text-foreground"
+          : "border-border/60 bg-transparent text-muted-foreground hover:border-border hover:bg-accent/70 hover:text-foreground",
+      )}
+    >
+      <MessagesSquareIcon aria-hidden className="size-3.5 shrink-0" />
+      <span className="hidden sm:inline">
+        <T context="header button to open Bot-to-Bot channel">Bot chats</T>
+      </span>
+      <span className="tabular-nums text-2xs opacity-80">{props.count}</span>
+    </button>
+  );
+}
+
+function PeerTabPill(props: {
+  readonly homeEnvironmentId: EnvironmentId;
+  readonly conversation: NukoPeerConversation;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
+}) {
+  const gt = useGT();
+  const resolved = useResolvedPeer(props.homeEnvironmentId, props.conversation.peer);
+  const name =
+    resolved.name ??
+    (resolved.isBot
+      ? gt({ context: "fallback name for another Bot" })`Another Bot`
+      : gt({ context: "fallback name for another thread" })`Another thread`);
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={props.selected}
+      onClick={props.onSelect}
+      className={cn(
+        "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        props.selected
+          ? "border-border bg-accent text-foreground font-medium"
+          : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+      )}
+    >
+      {resolved.isBot ? (
+        <span className="shrink-0">
+          <BotAvatar
+            threadId={props.conversation.peer.threadId}
+            choice={resolved.avatar}
+            state="idle"
+            size={16}
+          />
+        </span>
+      ) : (
+        <MessageSquareIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
+      )}
+      <span className="max-w-32 truncate">{name}</span>
+      <span className="tabular-nums text-2xs text-muted-foreground">
+        {props.conversation.messages.length}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * Dedicated Bot-to-Bot conversation view overlaid over the chat column, keeping Bot-to-Bot
+ * exchanges visibly separate from Julio's human conversation while staying one click away.
+ */
+export function NukoPeerChatOverlay(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly bot: {
+    readonly threadId: ThreadId;
+    readonly name: string;
+    readonly avatar: BotAvatarChoice | null;
+  };
+  readonly activeRunId: string | null;
+  readonly knownChatRunIds: ReadonlySet<string>;
+  readonly selectedPeerKey: string;
+  readonly anchorMessageId?: string | undefined;
+  readonly timestampFormat: TimestampFormat;
+  readonly markdownCwd: string | undefined;
+  readonly onSelectPeer: (peerKey: string) => void;
+  readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const homeEnvironmentId = props.threadRef.environmentId;
+  const turnItems = useThreadVisibleTurnItems(props.threadRef);
+  const conversations = deriveBotPeerConversationsFromItems(turnItems, {
+    activeRunId: props.activeRunId,
+    homeEnvironmentId,
+    knownChatRunIds: props.knownChatRunIds,
+  });
+  const activeConversation =
+    conversations.find((candidate) => candidate.peer.key === props.selectedPeerKey) ??
+    conversations[0];
+  const resolvedPeer = useResolvedPeer(
+    homeEnvironmentId,
+    activeConversation?.peer ?? {
+      key: props.selectedPeerKey,
+      threadId: props.bot.threadId,
+    },
+  );
+
+  const { anchorMessageId, onClose } = props;
+  const activePeerKey = activeConversation?.peer.key;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window Escape keydown while the Bot-to-Bot overlay is mounted
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aligns the DOM scroll position to the clicked exchange message or latest message when switching peer conversations
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (container === null || activePeerKey === undefined) return;
+    if (anchorMessageId !== undefined) {
+      const target = container.querySelector<HTMLElement>(
+        `[data-peer-message-id=${CSS.escape(anchorMessageId)}]`,
+      );
+      if (target !== null) {
+        target.scrollIntoView({ block: "center" });
+        return;
+      }
+    }
+    container.scrollTop = container.scrollHeight;
+  }, [activePeerKey, anchorMessageId]);
+
+  if (activeConversation === undefined) return null;
+
+  const peerName =
+    resolvedPeer.name ??
+    (resolvedPeer.isBot
+      ? gt({ context: "fallback name for another Bot" })`Another Bot`
+      : gt({ context: "fallback name for another thread" })`Another thread`);
+
+  return (
+    <section
+      role="region"
+      aria-label={gt`Bot chat between ${{ bot: props.bot.name }} and ${{ peer: peerName }}`}
+      data-nuko-peer-chat-overlay=""
+      className="absolute inset-0 z-30 flex min-h-0 min-w-0 flex-col bg-background"
+    >
+      <div className="flex shrink-0 flex-col border-b border-border/70 bg-background/95 backdrop-blur-sm">
+        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-2 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex shrink-0 items-center -space-x-1.5">
+              <span className="inline-flex rounded-full bg-background p-0.5 ring-1 ring-border/70">
+                <BotAvatar
+                  threadId={props.bot.threadId}
+                  choice={props.bot.avatar}
+                  state="idle"
+                  size={20}
+                />
+              </span>
+              <span className="inline-flex rounded-full bg-background p-0.5 ring-1 ring-border/70">
+                {resolvedPeer.isBot ? (
+                  <BotAvatar
+                    threadId={activeConversation.peer.threadId}
+                    choice={resolvedPeer.avatar}
+                    state="idle"
+                    size={20}
+                  />
+                ) : (
+                  <span className="flex size-5 items-center justify-center rounded-full bg-muted">
+                    <MessageSquareIcon aria-hidden className="size-3 text-icon-muted" />
+                  </span>
+                )}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <h3 className="truncate text-sm font-medium text-foreground">
+                <T context="heading of a Bot-to-Bot conversation overlay">
+                  <Var>{props.bot.name}</Var> and <Var>{peerName}</Var>
+                </T>
+              </h3>
+              <p className="truncate text-2xs text-muted-foreground">
+                <T context="subtitle explaining the Bot-to-Bot channel is separate from human chat">
+                  Bot-to-Bot channel
+                </T>
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                props.onClose();
+                props.onOpenThread(
+                  activeConversation.peer.threadId,
+                  activeConversation.peer.environmentId,
+                );
+              }}
+            >
+              <span className="max-w-28 truncate">
+                <T context="open the other Bot's own chat">
+                  Open <Var>{peerName}</Var>
+                </T>
+              </span>
+              <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0" />
+            </Button>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Close chat`}
+              onClick={props.onClose}
+            >
+              <XIcon aria-hidden className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+
+        {conversations.length > 1 ? (
+          <div
+            role="tablist"
+            aria-label={gt`Bot conversations`}
+            className="mx-auto flex w-full max-w-(--chat-content-max-width) items-center gap-1 overflow-x-auto px-4 pb-2"
+          >
+            {conversations.map((conversation) => (
+              <PeerTabPill
+                key={conversation.peer.key}
+                homeEnvironmentId={homeEnvironmentId}
+                conversation={conversation}
+                selected={conversation.peer.key === activeConversation.peer.key}
+                onSelect={() => props.onSelectPeer(conversation.peer.key)}
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <div
+        ref={scrollRef}
+        className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-4 py-4"
+      >
+        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-5">
+          {activeConversation.messages.map((message) => {
+            const isSelf = message.direction === "to-peer";
+            const senderName = isSelf ? props.bot.name : peerName;
+            const time = formatDayAwareTimestamp(
+              message.createdAt,
+              props.timestampFormat,
+              undefined,
+              undefined,
+              m,
+            );
+            const isAnchored = props.anchorMessageId === message.id;
+            return (
+              <article
+                key={message.id}
+                data-peer-message-id={message.id}
+                data-peer-direction={message.direction}
+                className={cn(
+                  "flex min-w-0 items-start gap-3 rounded-xl px-2 py-1.5 transition-colors",
+                  isAnchored && "bg-accent/40",
+                )}
+              >
+                <div className="mt-0.5 shrink-0">
+                  {isSelf ? (
+                    <BotAvatar
+                      threadId={props.bot.threadId}
+                      choice={props.bot.avatar}
+                      state="idle"
+                      size={22}
+                    />
+                  ) : resolvedPeer.isBot ? (
+                    <BotAvatar
+                      threadId={activeConversation.peer.threadId}
+                      choice={resolvedPeer.avatar}
+                      state="idle"
+                      size={22}
+                    />
+                  ) : (
+                    <span className="flex size-5.5 items-center justify-center rounded-full bg-muted">
+                      <MessageSquareIcon aria-hidden className="size-3 text-icon-muted" />
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1 flex flex-wrap items-baseline gap-2">
+                    <span className="text-xs font-medium text-foreground">{senderName}</span>
+                    <time
+                      dateTime={message.createdAt}
+                      className="text-2xs tabular-nums text-muted-foreground"
+                    >
+                      {time}
+                    </time>
+                  </div>
+                  <div className="min-w-0 text-sm text-foreground/90">
+                    <ChatMarkdown
+                      text={message.text}
+                      cwd={props.markdownCwd}
+                      environmentId={homeEnvironmentId}
+                    />
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="flex shrink-0 justify-center border-t border-border/60 bg-background/95 px-4 py-3 backdrop-blur-sm">
+        <Button
+          size="sm-pill"
+          variant="outline"
+          onClick={props.onClose}
+          data-nuko-peer-chat-close=""
+        >
+          <T>Close chat</T>
+        </Button>
+      </div>
+    </section>
+  );
+}

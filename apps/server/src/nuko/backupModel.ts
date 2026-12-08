@@ -1,6 +1,7 @@
 import {
   CommandId,
   isBotChatMessage,
+  isBotPeerMessage,
   MessageId,
   type MilestoneEvent,
   type ModelSelection,
@@ -48,9 +49,9 @@ export const nukoBackupStarterOrigin = (
   const message = messages.find((candidate) => candidate.id === run.userMessageId);
   if (message === undefined)
     return { createdBy: "user" as const, creationSource: "server" as const };
-  if (!isBotChatMessage(message))
+  if (!isBotChatMessage(message) && !isBotPeerMessage(message))
     return { createdBy: "system" as const, creationSource: "server" as const };
-  // Another agent's message is known by its sender, so the reply stays in the chat.
+  // Another agent's message keeps its sender so replies still deliver back and stay in the peer lane.
   return {
     createdBy: message.createdBy,
     // A guest's message Julio forwarded is never his own request; written by the server, the

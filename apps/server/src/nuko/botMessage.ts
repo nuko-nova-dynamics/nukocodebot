@@ -27,7 +27,7 @@ import {
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { enabledForThreadOrLinked, mcpFailure } from "./mcpHelpers.ts";
-import { nukoMarkHandoff } from "./botChat/handoff.ts";
+import { nukoMarkHandoff, nukoMarkLinkedHandoff } from "./botChat/handoff.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 
@@ -330,8 +330,12 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
     mode: input.mode ?? "auto",
     ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
   });
+  const marked = yield* nukoMarkLinkedHandoff(
+    { message, name: bot.name, environmentId: bot.environmentId },
+    sent,
+  );
   return {
-    ...sent,
+    ...marked,
     bot: bot.name,
     environmentId: bot.environmentId,
     note: `${bot.name} is on ${bot.machine}. Its answer comes back here when that machine links back to this one; otherwise ${read}, environmentId ${bot.environmentId}.`,
