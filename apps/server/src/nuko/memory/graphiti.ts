@@ -398,6 +398,10 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     botName?: string,
     saveId?: string,
     until?: string,
+    options?: {
+      readonly occurredAt?: string | undefined;
+      readonly durable?: boolean | undefined;
+    },
   ) {
     const name = botName === undefined ? "A Nuko bot" : `The Nuko bot “${botName}”`;
     saves += 1;
@@ -462,25 +466,32 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           // Rebind the deduped save's expiry row to the retained Graphiti episode so undoing the
           // original save preserves authoritative expiry lookup for surviving saves.
           yield* rebindMemoryExpiryEpisode(episodeId, existing.episodeId);
-          return;
+          return true;
         }
         // Historical fact was invalidated, expired, or removed; drop stale hash and re-assert.
         yield* forgetMemoryContentHash(destination, group, contentHash);
       }
     }
-    yield* send(group, [
-      {
-        id: episodeId,
-        body,
-        source: "text",
-        description: memory === "own" ? "A Nuko bot's note" : `Shared by ${name}`,
-        author: bot,
-        ...(parsedScope.scope === undefined ? {} : { scope: parsedScope.scope }),
-        ...(parsedScope.source === undefined ? {} : { source_label: parsedScope.source }),
-        at: DateTime.formatIso(yield* DateTime.now),
-        content_hash: contentHash,
-      },
-    ]);
+    const atIso =
+      options?.occurredAt !== undefined && Number.isFinite(Date.parse(options.occurredAt))
+        ? options.occurredAt
+        : DateTime.formatIso(yield* DateTime.now);
+    const episode: Episode = {
+      id: episodeId,
+      body,
+      source: "text",
+      description: memory === "own" ? "A Nuko bot's note" : `Shared by ${name}`,
+      author: bot,
+      ...(parsedScope.scope === undefined ? {} : { scope: parsedScope.scope }),
+      ...(parsedScope.source === undefined ? {} : { source_label: parsedScope.source }),
+      at: atIso,
+      content_hash: contentHash,
+    };
+    if (options?.durable === true) {
+      return yield* send.stage(group, [episode]);
+    }
+    yield* send(group, [episode]);
+    return true;
   });
 
   /**

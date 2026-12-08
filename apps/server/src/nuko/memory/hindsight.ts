@@ -160,6 +160,14 @@ const resolveMatchScope = (
   };
 };
 
+const metadataOccurredAtMs = (
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+): number | undefined => {
+  if (typeof metadata?.nuko_occurred_at !== "string") return undefined;
+  const parsed = Date.parse(metadata.nuko_occurred_at);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
 const metadataUntil = (
   metadata: Readonly<Record<string, unknown>> | null | undefined,
 ): number | undefined =>
@@ -663,6 +671,9 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
           const expiresAt = stalenessDeadlineMs(stalenessInput);
           const mentionedMs =
             match.mentioned_at == null ? Number.NaN : Date.parse(match.mentioned_at);
+          const occurredMs = metadataOccurredAtMs(match.metadata);
+          const observedMs = occurredMs ?? (Number.isFinite(mentionedMs) ? mentionedMs : undefined);
+          const reportedMs = Number.isFinite(mentionedMs) ? mentionedMs : occurredMs;
           return {
             engine: "hindsight" as const,
             memory: label.memory,
@@ -672,9 +683,8 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
             ...(merged.source === undefined ? {} : { source: merged.source }),
             ...(stale === undefined ? {} : { stale }),
             ...(stale === "ended" && expiresAt !== undefined ? { endedAt: expiresAt } : {}),
-            ...(Number.isFinite(mentionedMs)
-              ? { observedAt: mentionedMs, reportedAt: mentionedMs }
-              : {}),
+            ...(observedMs !== undefined ? { observedAt: observedMs } : {}),
+            ...(reportedMs !== undefined ? { reportedAt: reportedMs } : {}),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
               ? { expiresAt }
               : stale === undefined && resolvedExpiry === null
@@ -768,12 +778,16 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
   content: string,
   saveDocumentId?: string,
   until?: string,
+  occurredAt?: string,
 ) {
   const documentId = saveDocumentId ?? (yield* hindsightDocumentId(bank, content));
   const parsedScope = parseScopedMemory(content);
+  const validOccurredAt =
+    occurredAt !== undefined && Number.isFinite(Date.parse(occurredAt)) ? occurredAt : undefined;
   const metadata = {
     ...scopeToEngineMetadata(parsedScope.scope, parsedScope.source),
     ...(until === undefined ? {} : { nuko_until: until }),
+    ...(validOccurredAt === undefined ? {} : { nuko_occurred_at: validOccurredAt }),
   };
   const response = yield* post(
     config,
@@ -784,6 +798,7 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
         {
           content,
           document_id: documentId,
+          ...(validOccurredAt === undefined ? {} : { timestamp: validOccurredAt }),
           ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
         },
       ],

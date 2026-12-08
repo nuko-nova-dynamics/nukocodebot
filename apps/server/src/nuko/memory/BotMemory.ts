@@ -75,6 +75,13 @@ const MAX_RECALL_LIMIT = 50;
 const DEFAULT_RECALL_MAX_CHARS = 12_000;
 const MAX_RECALL_MAX_CHARS = 24_000;
 
+export interface BotMemorySaveOptions {
+  /** Original ISO timestamp when the event occurred (used by background sync to preserve ordering). */
+  readonly occurredAt?: string | undefined;
+  /** When true, await durable staging/enqueue into every saver before returning. */
+  readonly durable?: boolean | undefined;
+}
+
 export class BotMemory extends Context.Service<
   BotMemory,
   {
@@ -93,12 +100,14 @@ export class BotMemory extends Context.Service<
       text: string,
       saveId?: string,
       until?: string,
+      options?: BotMemorySaveOptions,
     ) => Effect.Effect<SaveReceipt, MemoryError>;
     readonly share: (
       caller: ThreadId,
       text: string,
       saveId?: string,
       until?: string,
+      options?: BotMemorySaveOptions,
     ) => Effect.Effect<SaveReceipt, MemoryError>;
     /**
      * Stops recalling what says nearly the same as `text` in the caller's own and the shared
@@ -245,6 +254,9 @@ export function make(
           }),
         ),
       })),
+      "all",
+      undefined,
+      settledAt,
     );
     const annotated = merged.matches.map(
       ({
@@ -334,6 +346,7 @@ export function make(
     text: string,
     saveId?: string,
     until?: string,
+    options?: BotMemorySaveOptions,
   ) {
     yield* authorize(caller);
     if (holdsSecret(text)) {
@@ -393,7 +406,14 @@ export function make(
       yield* writeExpiry(expiresAtMs).pipe(Effect.mapError(() => new MemoryUnavailable()));
     }
     if (hindsightBank !== undefined) {
-      yield* retain(hindsightBank.config, hindsightBank.bank, text, hindsightDocument, until).pipe(
+      yield* retain(
+        hindsightBank.config,
+        hindsightBank.bank,
+        text,
+        hindsightDocument,
+        until,
+        options?.occurredAt,
+      ).pipe(
         Effect.tapError(() =>
           expiresAtMs === undefined ? Effect.void : writeExpiry(undefined).pipe(Effect.ignore),
         ),
@@ -407,12 +427,27 @@ export function make(
     }
     if (savers.length > 0) {
       const name = yield* botName(caller);
-      yield* background(
-        Effect.forEach(savers, (saveTo) => saveTo(caller, memory, text, name, saverSaveId, until), {
-          concurrency: "unbounded",
-          discard: true,
-        }),
-      );
+      if (options?.durable === true) {
+        const results = yield* Effect.forEach(
+          savers,
+          (saveTo) => saveTo(caller, memory, text, name, saverSaveId, until, options),
+          { concurrency: "unbounded" },
+        );
+        if (results.some((ok) => ok === false)) {
+          return yield* new MemoryUnavailable();
+        }
+      } else {
+        yield* background(
+          Effect.forEach(
+            savers,
+            (saveTo) => saveTo(caller, memory, text, name, saverSaveId, until, options),
+            {
+              concurrency: "unbounded",
+              discard: true,
+            },
+          ),
+        );
+      }
     }
     invalidateTurnRecallCache(caller, memory);
     if (hindsightBank === undefined) {
@@ -440,10 +475,20 @@ export function make(
     } satisfies SaveReceipt;
   });
 
-  const remember = (caller: ThreadId, text: string, saveId?: string, until?: string) =>
-    save(caller, "own", text, saveId, until);
-  const share = (caller: ThreadId, text: string, saveId?: string, until?: string) =>
-    save(caller, "shared", text, saveId, until);
+  const remember = (
+    caller: ThreadId,
+    text: string,
+    saveId?: string,
+    until?: string,
+    options?: BotMemorySaveOptions,
+  ) => save(caller, "own", text, saveId, until, options);
+  const share = (
+    caller: ThreadId,
+    text: string,
+    saveId?: string,
+    until?: string,
+    options?: BotMemorySaveOptions,
+  ) => save(caller, "shared", text, saveId, until, options);
 
   const forget = Effect.fn("BotMemory.forget")(function* (
     caller: ThreadId,

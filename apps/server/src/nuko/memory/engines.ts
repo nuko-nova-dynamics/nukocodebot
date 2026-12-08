@@ -18,6 +18,11 @@ import {
   stripMemoryEnvelope,
 } from "./scope.ts";
 import { holdsSecret } from "./secrets.ts";
+import {
+  isCompletedStateClaim,
+  resolveSupersededMemory,
+  type SupersededResolution,
+} from "./stateTransition.ts";
 
 export type EngineName = "hindsight" | "honcho" | "graphiti";
 
@@ -136,7 +141,11 @@ export interface MemoryEngine {
         botName?: string,
         saveId?: string,
         until?: string,
-      ) => Effect.Effect<void>)
+        options?: {
+          readonly occurredAt?: string | undefined;
+          readonly durable?: boolean | undefined;
+        },
+      ) => Effect.Effect<void | boolean>)
     | undefined;
   /** Removes what one save added, found again from what was saved. Never fails. */
   readonly forget?: ((save: SavedMemory) => Effect.Effect<ForgetResult>) | undefined;
@@ -193,8 +202,10 @@ export function guardSecrets(engine: MemoryEngine): MemoryEngine {
       }),
     save:
       save &&
-      ((bot, memory, text, botName, saveId, until) =>
-        holdsSecret(text) ? Effect.void : save(bot, memory, text, botName, saveId, until)),
+      ((bot, memory, text, botName, saveId, until, options) =>
+        holdsSecret(text)
+          ? Effect.succeed(false)
+          : save(bot, memory, text, botName, saveId, until, options)),
     retire:
       retire &&
       ((bot, memory, text, reason) =>
@@ -280,16 +291,114 @@ export function buildEndedSuppressor(
   };
 }
 
+const UTC_DAY_MS = 86_400_000;
+
+const matchTimestampMs = (match: EngineMemoryMatch): number | undefined => {
+  const observed =
+    match.observedAt !== undefined && Number.isFinite(match.observedAt)
+      ? match.observedAt
+      : undefined;
+  const reported =
+    match.reportedAt !== undefined && Number.isFinite(match.reportedAt)
+      ? match.reportedAt
+      : undefined;
+  if (observed !== undefined) {
+    // Graphiti sometimes rounds same-day valid_at to UTC midnight; use created_at (reportedAt)
+    // for intra-day ordering in that case, while preserving exact event timestamps otherwise.
+    if (
+      reported !== undefined &&
+      observed % UTC_DAY_MS === 0 &&
+      Math.floor(reported / UTC_DAY_MS) === Math.floor(observed / UTC_DAY_MS)
+    ) {
+      return reported;
+    }
+    return observed;
+  }
+  if (reported !== undefined) return reported;
+  return match.validFrom !== undefined && Number.isFinite(match.validFrom)
+    ? match.validFrom
+    : undefined;
+};
+
+const memoryCanSupersede = (
+  newer: Pick<EngineMemoryMatch, "memory" | "bot">,
+  older: Pick<EngineMemoryMatch, "memory" | "bot">,
+): boolean => {
+  if (newer.memory === "shared") return true;
+  if (newer.memory === "own") {
+    return (older.memory === "own" || older.memory === "archive") && newer.bot === older.bot;
+  }
+  return false;
+};
+
+/**
+ * Classifies how newer completed matches supersede an older match (`"superseded"`, `"trimmed"` for
+ * mixed notes, or `"none"`), ignoring future-valid matches (`validFrom > nowMs`).
+ */
+export function buildSupersededResolver(
+  groups: ReadonlyArray<ReadonlyArray<EngineMemoryMatch>>,
+  isAlreadySuppressed?: (match: EngineMemoryMatch) => boolean,
+  nowMs?: number,
+): (match: EngineMemoryMatch) => SupersededResolution {
+  const activeCompletions = groups.flatMap((group) =>
+    group.flatMap((match) => {
+      if (match.stale !== undefined || isAlreadySuppressed?.(match) === true) return [];
+      if (nowMs !== undefined && match.validFrom !== undefined && match.validFrom > nowMs) {
+        return [];
+      }
+      const ts = matchTimestampMs(match);
+      if (ts === undefined || !isCompletedStateClaim(match.text)) return [];
+      return [
+        {
+          memory: match.memory,
+          bot: match.bot,
+          text: match.text,
+          scope: match.scope ?? parseScopedMemory(match.text).scope,
+          ts,
+        },
+      ];
+    }),
+  );
+  if (activeCompletions.length === 0) return () => ({ kind: "none" });
+  return (match: EngineMemoryMatch): SupersededResolution => {
+    const olderTs = matchTimestampMs(match);
+    if (olderTs === undefined) return { kind: "none" };
+    const olderScope = match.scope ?? parseScopedMemory(match.text).scope;
+    const newerMatches = activeCompletions.filter(
+      (newer) => newer.ts > olderTs && memoryCanSupersede(newer, match),
+    );
+    if (newerMatches.length === 0) return { kind: "none" };
+    return resolveSupersededMemory(
+      match.text,
+      newerMatches.map((newer) => newer.text),
+      {
+        olderScope,
+        newerScopes: newerMatches.map((newer) => newer.scope),
+      },
+    );
+  };
+}
+
 /** Lines that still describe now come first; `current` leaves the others out. */
 export function mergeRecalls(
   recalls: ReadonlyArray<EngineRecall>,
   keep: "all" | "current" = "all",
   acceptCurrent?: (match: MemoryMatch) => boolean,
+  nowMs?: number,
 ): RecallResult {
   const groups = recalls.flatMap(({ groups }) => groups);
   const suppressedByEnded = buildEndedSuppressor(groups);
+  const resolveSuperseded = buildSupersededResolver(groups, suppressedByEnded, nowMs);
   const current = interleave(
-    groups.map((group) => group.filter((match) => !match.stale && !suppressedByEnded(match))),
+    groups.map((group) =>
+      group.flatMap((match) => {
+        if (match.stale || suppressedByEnded(match)) return [];
+        const resolution = resolveSuperseded(match);
+        if (resolution.kind === "superseded") return [];
+        if (resolution.kind === "trimmed") return [{ ...match, text: resolution.text }];
+        return [match];
+      }),
+    ),
     [],
     acceptCurrent,
   );
@@ -298,7 +407,15 @@ export function mergeRecalls(
       keep === "current"
         ? current
         : interleave(
-            groups.map((group) => group.filter(({ stale }) => stale)),
+            groups.map((group) =>
+              group.flatMap((match) => {
+                if (match.stale) return [match];
+                if (resolveSuperseded(match).kind === "superseded") {
+                  return [{ ...match, stale: "ended" as const }];
+                }
+                return [];
+              }),
+            ),
             current,
           ),
     unavailable: recalls.flatMap(({ unavailable }) => unavailable),

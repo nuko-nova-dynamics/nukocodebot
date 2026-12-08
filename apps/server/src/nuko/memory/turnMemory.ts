@@ -39,6 +39,7 @@ import {
 } from "./corrections.ts";
 import {
   buildEndedSuppressor,
+  buildSupersededResolver,
   type ChatLine,
   type EngineName,
   type EngineRecall,
@@ -924,17 +925,27 @@ export function makeTurnMemory(
     if (activePolicy !== undefined) {
       const groups = freshRecalls.flatMap(({ groups }) => groups);
       const suppressedByEnded = buildEndedSuppressor(groups);
+      const resolveSuperseded = buildSupersededResolver(groups, suppressedByEnded, settledNowMs);
       const interleaved: MemoryMatch[] = [];
       for (let rank = 0; groups.some((group) => rank < group.length); rank += 1) {
         for (const group of groups) {
           const match = group[rank];
           if (match === undefined) continue;
           if (match.validFrom !== undefined && match.validFrom > settledNowMs) continue;
-          interleaved.push(
-            match.stale === undefined && suppressedByEnded(match)
-              ? { ...match, stale: "ended" as const }
-              : match,
-          );
+          if (match.stale !== undefined) {
+            interleaved.push(match);
+          } else if (suppressedByEnded(match)) {
+            interleaved.push({ ...match, stale: "ended" as const });
+          } else {
+            const resolution = resolveSuperseded(match);
+            if (resolution.kind === "superseded") {
+              interleaved.push({ ...match, stale: "ended" as const });
+            } else if (resolution.kind === "trimmed") {
+              interleaved.push({ ...match, text: resolution.text });
+            } else {
+              interleaved.push(match);
+            }
+          }
         }
       }
       let recordedStats: TurnRecallStats | null = null;
@@ -1014,6 +1025,7 @@ export function makeTurnMemory(
       (match) =>
         (match.validFrom === undefined || match.validFrom <= settledNowMs) &&
         sections.accept(match),
+      settledNowMs,
     );
     recordAccepted(sections.accepted);
     const result = sections.append(prompt);
@@ -1030,6 +1042,7 @@ export function makeTurnMemory(
         (match) =>
           (match.validFrom === undefined || match.validFrom <= settledNowMs) &&
           fullSections.accept(match),
+        settledNowMs,
       );
       return { prompt: fullSections.append(base), accepted: fullSections.accepted };
     });
