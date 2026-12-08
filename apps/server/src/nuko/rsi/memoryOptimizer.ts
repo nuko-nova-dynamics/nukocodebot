@@ -191,7 +191,7 @@ const compareScoredCandidates = (left: ScoredCandidate, right: ScoredCandidate):
   return left.originalIndex - right.originalIndex;
 };
 
-const isStaleCandidate = (candidate: MemoryCandidate, policy: RsiMemoryPolicy): boolean => {
+export const isStaleCandidate = (candidate: MemoryCandidate, policy: RsiMemoryPolicy): boolean => {
   if (candidate.stale === true) return true;
   if (
     candidate.ageHours !== undefined &&

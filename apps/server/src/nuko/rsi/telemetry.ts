@@ -451,7 +451,11 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     : yield* sql<RecentTelemetryRow>`
         SELECT
           tool_errors,
-          COALESCE(cache_eligible_input_tokens, input_tokens) AS cache_eligible_input_tokens,
+          CASE
+            WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
+            WHEN cached_tokens > 0 OR cache_creation_tokens > 0 THEN input_tokens
+            ELSE 0
+          END AS cache_eligible_input_tokens,
           cached_tokens,
           compaction_occurred,
           category,

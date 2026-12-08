@@ -243,8 +243,24 @@ describe("client-runtime RSI helpers", () => {
       measuredTokensSaved: 2_400,
       estimatedTokensSaved: 90_000,
       estimatedUsdSaved: 0.22,
+      totalRecipesCount: 1,
       activeRecipesCount: 1,
       recipeUnchangedCount: 8,
     });
+
+    // Missing cacheHitRate with 0 cached tokens stays null (not 0%); recipeTotals overrides capped list length.
+    const uncapped = makeSnapshot({
+      telemetry: {
+        ...makeSnapshot().telemetry,
+        cachedTokens: 0,
+      },
+      recipes: rich.recipes,
+      recipeTotals: { totalCount: 41, adoptedCount: 41, unchangedCount: 120 },
+    });
+    const uncappedSummary = summarizeRsiEfficiency(uncapped);
+    expect(uncappedSummary.cacheHitRate).toBeNull();
+    expect(uncappedSummary.totalRecipesCount).toBe(41);
+    expect(uncappedSummary.activeRecipesCount).toBe(41);
+    expect(uncappedSummary.recipeUnchangedCount).toBe(120);
   });
 });

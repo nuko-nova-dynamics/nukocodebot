@@ -97,6 +97,7 @@ import {
   listKnownRsiBotIds,
   listPolicyCheckpoints,
   listRecipeSummaries,
+  readRecipeTotals,
   listWeaknesses,
   readTelemetrySummary,
   recordAvoidedWorkRow,
@@ -523,6 +524,7 @@ const make = Effect.gen(function* () {
       knowledge,
       dreamReports,
       recipes,
+      recipeTotals,
     ] = yield* Effect.all([
       getRsiBudget(sql, botThreadId),
       readTelemetrySummary(sql, botThreadId, 168),
@@ -536,6 +538,7 @@ const make = Effect.gen(function* () {
       listBotKnowledge(sql, botThreadId, 60),
       listDreamReports(sql, botThreadId, 25),
       listRecipeSummaries(sql, botThreadId, 40),
+      readRecipeTotals(sql, botThreadId),
     ]).pipe(Effect.mapError(sqlErr));
 
     const hillClimb: ReadonlyArray<RsiHillClimbPoint> = [...evaluations].reverse().map((run) => ({
@@ -565,6 +568,7 @@ const make = Effect.gen(function* () {
       knowledge,
       dreamReports,
       recipes,
+      recipeTotals,
     } satisfies RsiBotSnapshot;
   });
 
@@ -673,7 +677,11 @@ const make = Effect.gen(function* () {
       }>`
         SELECT
           bot_thread_id,
-          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS input_tokens,
+          COALESCE(SUM(CASE
+            WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
+            WHEN cached_tokens > 0 OR cache_creation_tokens > 0 THEN input_tokens
+            ELSE 0
+          END), 0) AS input_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd
         FROM nuko_rsi_telemetry
@@ -716,7 +724,7 @@ const make = Effect.gen(function* () {
       const cachedTokens = week?.cached_tokens ?? 0;
       const cacheHitRate =
         inputTokens === 0
-          ? 0
+          ? undefined
           : Math.min(1, Math.round((cachedTokens / inputTokens) * 10_000) / 10_000);
       return {
         botThreadId: botId,
@@ -730,7 +738,7 @@ const make = Effect.gen(function* () {
         todayTokens: day?.tokens ?? 0,
         todayUsdCost: Math.round((day?.usd ?? 0) * 10_000) / 10_000,
         autonomousEnabled: budgetMap.get(botId) ?? true,
-        cacheHitRate,
+        ...(cacheHitRate === undefined ? {} : { cacheHitRate }),
         cacheSavingsUsd: Math.round((week?.cache_savings_usd ?? 0) * 10_000) / 10_000,
         avoidedWorkCount: avoidedMap.get(botId) ?? 0,
         activeRecipesCount: recipeMap.get(botId) ?? 0,

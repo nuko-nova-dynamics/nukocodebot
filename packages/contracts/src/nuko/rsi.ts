@@ -421,7 +421,7 @@ export const RsiTelemetryDailyPoint = Schema.Struct({
   turns: Schema.Int,
   totalTokens: Schema.Int,
   cachedTokens: Schema.Int,
-  cacheHitRate: Schema.Number,
+  cacheHitRate: Schema.optional(Schema.Number),
   usdCost: Schema.Number,
   cacheSavingsUsd: Schema.Number,
   avoidedCount: Schema.Int,
@@ -503,6 +503,13 @@ export const RsiHillClimbPoint = Schema.Struct({
 });
 export type RsiHillClimbPoint = typeof RsiHillClimbPoint.Type;
 
+export const RsiRecipeTotals = Schema.Struct({
+  totalCount: Schema.Int,
+  adoptedCount: Schema.Int,
+  unchangedCount: Schema.Int,
+});
+export type RsiRecipeTotals = typeof RsiRecipeTotals.Type;
+
 export const RsiBotSnapshot = Schema.Struct({
   botThreadId: ThreadId,
   generatedAt: IsoDateTime,
@@ -519,6 +526,7 @@ export const RsiBotSnapshot = Schema.Struct({
   knowledge: Schema.Array(RsiKnowledgeEntry),
   dreamReports: Schema.Array(RsiDreamReport),
   recipes: Schema.optional(Schema.Array(RsiRecipeSummary)),
+  recipeTotals: Schema.optional(RsiRecipeTotals),
 });
 export type RsiBotSnapshot = typeof RsiBotSnapshot.Type;
 

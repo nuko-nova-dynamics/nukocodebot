@@ -153,6 +153,7 @@ export interface RsiEfficiencySummary {
   readonly measuredTokensSaved: number;
   readonly estimatedTokensSaved: number;
   readonly estimatedUsdSaved: number;
+  readonly totalRecipesCount: number;
   readonly activeRecipesCount: number;
   readonly recipeUnchangedCount: number;
 }
@@ -170,6 +171,7 @@ export function summarizeRsiEfficiency(
       measuredTokensSaved: 0,
       estimatedTokensSaved: 0,
       estimatedUsdSaved: 0,
+      totalRecipesCount: 0,
       activeRecipesCount: 0,
       recipeUnchangedCount: 0,
     };
@@ -183,10 +185,11 @@ export function summarizeRsiEfficiency(
       ? totalInputTokens === 0 && tel.totalTurns === 0
         ? null
         : tel.cacheHitRate
-      : totalInputTokens === 0
-        ? null
-        : Math.min(1, cachedTokens / totalInputTokens);
+      : cachedTokens > 0 && totalInputTokens > 0
+        ? Math.min(1, cachedTokens / totalInputTokens)
+        : null;
   const recipes = snapshot.recipes ?? [];
+  const recipeTotals = snapshot.recipeTotals;
   return {
     cacheHitRate,
     cachedTokens,
@@ -196,8 +199,11 @@ export function summarizeRsiEfficiency(
     measuredTokensSaved: tel.avoidedWork?.measuredTokensSaved ?? 0,
     estimatedTokensSaved: tel.avoidedWork?.estimatedTokensSaved ?? 0,
     estimatedUsdSaved: tel.avoidedWork?.estimatedUsdSaved ?? 0,
-    activeRecipesCount: recipes.filter((r) => r.status === "adopted").length,
-    recipeUnchangedCount: recipes.reduce((sum, r) => sum + r.unchangedCount, 0),
+    totalRecipesCount: recipeTotals?.totalCount ?? recipes.length,
+    activeRecipesCount:
+      recipeTotals?.adoptedCount ?? recipes.filter((r) => r.status === "adopted").length,
+    recipeUnchangedCount:
+      recipeTotals?.unchangedCount ?? recipes.reduce((sum, r) => sum + r.unchangedCount, 0),
   };
 }
 

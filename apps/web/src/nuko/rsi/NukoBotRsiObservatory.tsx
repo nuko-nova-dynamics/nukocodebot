@@ -2177,12 +2177,19 @@ function DailyEfficiencyChart(props: {
   const innerH = height - padY * 2;
   const slotW = innerW / Math.max(1, points.length);
   const barW = Math.min(28, Math.max(8, slotW * 0.45));
-  const cacheLinePoints = points
-    .map((p, idx) => {
-      const cx = padX + idx * slotW + slotW / 2;
-      const cy = padY + innerH * (1 - Math.min(1, Math.max(0, p.cacheHitRate)));
-      return `${cx.toFixed(1)},${cy.toFixed(1)}`;
-    })
+  const measuredCachePoints = points
+    .map((p, idx) =>
+      p.cacheHitRate === undefined
+        ? null
+        : {
+            day: p.day,
+            cx: padX + idx * slotW + slotW / 2,
+            cy: padY + innerH * (1 - Math.min(1, Math.max(0, p.cacheHitRate))),
+          },
+    )
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const cacheLinePoints = measuredCachePoints
+    .map((p) => `${p.cx.toFixed(1)},${p.cy.toFixed(1)}`)
     .join(" ");
 
   return (
@@ -2257,7 +2264,7 @@ function DailyEfficiencyChart(props: {
             </g>
           );
         })}
-        {points.length > 1 ? (
+        {measuredCachePoints.length > 1 ? (
           <polyline
             fill="none"
             points={cacheLinePoints}
@@ -2267,21 +2274,17 @@ function DailyEfficiencyChart(props: {
             strokeLinecap="round"
           />
         ) : null}
-        {points.map((point, idx) => {
-          const cx = padX + idx * slotW + slotW / 2;
-          const cy = padY + innerH * (1 - Math.min(1, Math.max(0, point.cacheHitRate)));
-          return (
-            <circle
-              key={`${point.day}-dot`}
-              cx={cx}
-              cy={cy}
-              r="3"
-              fill="var(--warning)"
-              stroke="var(--background)"
-              strokeWidth="1"
-            />
-          );
-        })}
+        {measuredCachePoints.map((point) => (
+          <circle
+            key={`${point.day}-dot`}
+            cx={point.cx}
+            cy={point.cy}
+            r="3"
+            fill="var(--warning)"
+            stroke="var(--background)"
+            strokeWidth="1"
+          />
+        ))}
       </svg>
       <div className="overflow-x-auto border-t border-border/45 pt-2">
         <table className="w-full text-left text-2xs">
@@ -2433,7 +2436,7 @@ function CostsPanel(props: {
         <KpiCard
           label={gt`Active recipes`}
           value={formatCount(efficiency.activeRecipesCount, locale)}
-          detail={gt`${{ unchanged: formatCount(efficiency.recipeUnchangedCount, locale) }} unchanged skips · ${{ total: recipes.length }} total`}
+          detail={gt`${{ unchanged: formatCount(efficiency.recipeUnchangedCount, locale) }} unchanged skips · ${{ total: efficiency.totalRecipesCount }} total`}
         />
       </div>
 
@@ -2598,9 +2601,9 @@ function CostsPanel(props: {
                       const hit =
                         row.cacheHitRate !== undefined
                           ? row.cacheHitRate
-                          : row.inputTokens === 0
-                            ? null
-                            : Math.min(1, row.cachedTokens / row.inputTokens);
+                          : row.cachedTokens > 0 && row.inputTokens > 0
+                            ? Math.min(1, row.cachedTokens / row.inputTokens)
+                            : null;
                       return (
                         <tr key={row.triggerKind}>
                           <td className="py-1.5 pr-2 font-medium text-foreground">
@@ -2652,9 +2655,9 @@ function CostsPanel(props: {
                       const hit =
                         row.cacheHitRate !== undefined
                           ? row.cacheHitRate
-                          : row.inputTokens === 0
-                            ? null
-                            : Math.min(1, row.cachedTokens / row.inputTokens);
+                          : row.cachedTokens > 0 && row.inputTokens > 0
+                            ? Math.min(1, row.cachedTokens / row.inputTokens)
+                            : null;
                       return (
                         <tr key={row.model}>
                           <td className="max-w-[11rem] truncate py-1.5 pr-2 font-mono text-foreground">
@@ -2687,7 +2690,7 @@ function CostsPanel(props: {
               <T>Deterministic recipes</T>
             </h4>
             <span className="text-2xs text-muted-foreground tabular-nums">
-              {gt`${{ count: efficiency.activeRecipesCount }} adopted · ${{ total: recipes.length }} total`}
+              {gt`${{ count: efficiency.activeRecipesCount }} adopted · ${{ total: efficiency.totalRecipesCount }} total`}
             </span>
           </div>
           <div className="overflow-x-auto">

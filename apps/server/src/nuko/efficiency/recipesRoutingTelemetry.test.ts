@@ -925,6 +925,69 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
           expect(
             noCacheWeaknesses.some((w) => w.fingerprint === "telemetry:low-cache-hit-rate"),
           ).toBe(false);
+          // R7-3: Missing cache counters emit undefined cacheHitRate (not 0%) across KPI, model, trigger, daily, and fleet.
+          const noCacheSnap = yield* rsi.getBotSnapshot(botNoCache);
+          expect(noCacheSnap.telemetry.cacheHitRate).toBeUndefined();
+          expect(noCacheSnap.telemetry.byModel?.[0]?.cacheHitRate).toBeUndefined();
+          expect(noCacheSnap.telemetry.byTrigger?.[0]?.cacheHitRate).toBeUndefined();
+          expect(noCacheSnap.telemetry.dailyTrend?.[0]?.cacheHitRate).toBeUndefined();
+
+          // R7-1: Legacy pre-upgrade rows with NULL cache_eligible_input_tokens and 0 cache counters
+          // must NOT trigger false low-cache-hit-rate warnings on the next turn.
+          const botLegacy = ThreadId.make("bot-legacy-null-cache");
+          for (let i = 0; i < 6; i += 1) {
+            yield* sql`
+              INSERT INTO nuko_rsi_telemetry (
+                id, bot_thread_id, thread_id, category, trigger_kind, model,
+                input_tokens, cache_eligible_input_tokens, output_tokens, cached_tokens,
+                cache_creation_tokens, reasoning_tokens, usd_cost, cache_savings_usd,
+                duration_ms, tool_errors, compaction_occurred, stall_occurred,
+                recall_injected_chars, recall_stale_filtered, recall_duplicates_filtered,
+                outcome, created_at
+              ) VALUES (
+                ${`legacy-null-${i}`}, ${botLegacy}, ${botLegacy}, 'chat', 'user', 'gpt-5',
+                45000, NULL, 400, 0, 0, 0, 0.05, 0, 1000, 0, 0, 0, 0, 0, 0, 'completed', ${nowIso}
+              )
+            `;
+          }
+          yield* recordTurnTelemetryAndDetectWeaknesses(sql, {
+            id: "legacy-next-turn",
+            botThreadId: botLegacy,
+            threadId: botLegacy,
+            category: "chat",
+            triggerKind: "user",
+            model: "gpt-5",
+            inputTokens: 45_000,
+            outputTokens: 400,
+            createdAt: nowIso,
+          });
+          const legacyWeaknesses = yield* listWeaknesses(sql, botLegacy, 20);
+          expect(
+            legacyWeaknesses.some((w) => w.fingerprint === "telemetry:low-cache-hit-rate"),
+          ).toBe(false);
+          const legacySnap = yield* rsi.getBotSnapshot(botLegacy);
+          expect(legacySnap.telemetry.cacheHitRate).toBeUndefined();
+
+          // R7-4: Uncapped recipeTotals accurately reflect > 40 adopted recipes while snapshot list stays capped at 40.
+          const botManyRecipes = ThreadId.make("bot-many-recipes");
+          for (let i = 0; i < 41; i += 1) {
+            yield* sql`
+              INSERT INTO nuko_rsi_recipes (
+                id, bot_thread_id, name, description, status, current_version, spec_json,
+                run_count, unchanged_count, estimated_tokens_saved, created_at, updated_at
+              ) VALUES (
+                ${`rcp-many-${i}`}, ${botManyRecipes}, ${`Recipe ${i}`}, 'desc', 'adopted', 1,
+                '{"steps":[{"id":"s1","kind":"project_snapshot"}]}', 2, 1, 500, ${nowIso}, ${nowIso}
+              )
+            `;
+          }
+          const manySnap = yield* rsi.getBotSnapshot(botManyRecipes);
+          expect(manySnap.recipes).toHaveLength(40);
+          expect(manySnap.recipeTotals).toEqual({
+            totalCount: 41,
+            adoptedCount: 41,
+            unchangedCount: 41,
+          });
 
           // R6-4: Confirmed wake notification in a worker thread keeps category "worker" with triggerKind "wake".
           expect(

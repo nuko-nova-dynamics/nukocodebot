@@ -1556,7 +1556,11 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           category,
           COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' THEN 0 ELSE 1 END), 0) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
-          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS cache_eligible_input_tokens,
+          COALESCE(SUM(CASE
+            WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
+            WHEN cached_tokens > 0 OR cache_creation_tokens > 0 THEN input_tokens
+            ELSE 0
+          END), 0) AS cache_eligible_input_tokens,
           COALESCE(SUM(output_tokens), 0) AS output_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
@@ -1600,7 +1604,11 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           COALESCE(NULLIF(trigger_kind, ''), 'other') AS trigger_kind,
           COUNT(*) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
-          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS cache_eligible_input_tokens,
+          COALESCE(SUM(CASE
+            WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
+            WHEN cached_tokens > 0 OR cache_creation_tokens > 0 THEN input_tokens
+            ELSE 0
+          END), 0) AS cache_eligible_input_tokens,
           COALESCE(SUM(output_tokens), 0) AS output_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
@@ -1628,7 +1636,11 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           COALESCE(NULLIF(TRIM(model), ''), 'unknown') AS model,
           COUNT(*) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
-          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS cache_eligible_input_tokens,
+          COALESCE(SUM(CASE
+            WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
+            WHEN cached_tokens > 0 OR cache_creation_tokens > 0 THEN input_tokens
+            ELSE 0
+          END), 0) AS cache_eligible_input_tokens,
           COALESCE(SUM(output_tokens), 0) AS output_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(usd_cost), 0) AS usd_cost,
@@ -1656,7 +1668,11 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           substr(created_at, 1, 10) AS day,
           COUNT(*) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
-          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS cache_eligible_input_tokens,
+          COALESCE(SUM(CASE
+            WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
+            WHEN cached_tokens > 0 OR cache_creation_tokens > 0 THEN input_tokens
+            ELSE 0
+          END), 0) AS cache_eligible_input_tokens,
           COALESCE(SUM(output_tokens), 0) AS output_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(usd_cost), 0) AS usd_cost,
@@ -1758,13 +1774,14 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
     outputTokens: row.output_tokens,
     cachedTokens: row.cached_tokens,
     cacheCreationTokens: row.cache_creation_tokens,
-    cacheHitRate:
-      row.cache_eligible_input_tokens === 0
-        ? 0
-        : Math.min(
+    ...(row.cache_eligible_input_tokens > 0
+      ? {
+          cacheHitRate: Math.min(
             1,
             Math.round((row.cached_tokens / row.cache_eligible_input_tokens) * 10_000) / 10_000,
           ),
+        }
+      : {}),
     usdCost: roundUsd4(row.usd_cost),
     cacheSavingsUsd: roundUsd4(row.cache_savings_usd),
   }));
@@ -1775,13 +1792,14 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
     inputTokens: row.input_tokens,
     outputTokens: row.output_tokens,
     cachedTokens: row.cached_tokens,
-    cacheHitRate:
-      row.cache_eligible_input_tokens === 0
-        ? 0
-        : Math.min(
+    ...(row.cache_eligible_input_tokens > 0
+      ? {
+          cacheHitRate: Math.min(
             1,
             Math.round((row.cached_tokens / row.cache_eligible_input_tokens) * 10_000) / 10_000,
           ),
+        }
+      : {}),
     usdCost: roundUsd4(row.usd_cost),
     cacheSavingsUsd: roundUsd4(row.cache_savings_usd),
   }));
@@ -1795,17 +1813,16 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
   const dailyTrend: Array<RsiTelemetryDailyPoint> = [...allDays].toSorted().map((day) => {
     const t = telByDay.get(day);
     const input = t?.input_tokens ?? 0;
-    const cacheEligible = t?.cache_eligible_input_tokens ?? input;
+    const cacheEligible = t?.cache_eligible_input_tokens ?? 0;
     const cached = t?.cached_tokens ?? 0;
     return {
       day,
       turns: t?.turns ?? 0,
       totalTokens: input + (t?.output_tokens ?? 0),
       cachedTokens: cached,
-      cacheHitRate:
-        cacheEligible === 0
-          ? 0
-          : Math.min(1, Math.round((cached / cacheEligible) * 10_000) / 10_000),
+      ...(cacheEligible > 0
+        ? { cacheHitRate: Math.min(1, Math.round((cached / cacheEligible) * 10_000) / 10_000) }
+        : {}),
       usdCost: roundUsd4(t?.usd_cost ?? 0),
       cacheSavingsUsd: roundUsd4(t?.cache_savings_usd ?? 0),
       avoidedCount: avoidedByDay.get(day) ?? 0,
@@ -1841,7 +1858,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
 
   const cacheHitRate =
     totalCacheEligibleInputTokens === 0
-      ? 0
+      ? undefined
       : Math.min(
           1,
           Math.round((totalCachedTokens / totalCacheEligibleInputTokens) * 10_000) / 10_000,
@@ -1866,7 +1883,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
     cachedTokens: totalCachedTokens,
     cacheCreationTokens: totalCacheCreationTokens,
     reasoningTokens: totalReasoningTokens,
-    cacheHitRate,
+    ...(cacheHitRate === undefined ? {} : { cacheHitRate }),
     cacheSavingsUsd: roundUsd4(totalCacheSavingsUsd),
     byTrigger,
     byModel,
@@ -1925,6 +1942,30 @@ export const listRecipeSummaries = Effect.fn("NukoRsi.listRecipeSummaries")(func
       updatedAt: row.updated_at,
     };
   });
+});
+
+export const readRecipeTotals = Effect.fn("NukoRsi.readRecipeTotals")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+) {
+  const rows = yield* sql<{
+    readonly total_count: number;
+    readonly adopted_count: number;
+    readonly unchanged_count: number;
+  }>`
+    SELECT
+      COUNT(*) AS total_count,
+      COALESCE(SUM(CASE WHEN status = 'adopted' THEN 1 ELSE 0 END), 0) AS adopted_count,
+      COALESCE(SUM(unchanged_count), 0) AS unchanged_count
+    FROM nuko_rsi_recipes
+    WHERE bot_thread_id = ${botThreadId}
+  `;
+  const row = rows[0];
+  return {
+    totalCount: row?.total_count ?? 0,
+    adoptedCount: row?.adopted_count ?? 0,
+    unchangedCount: row?.unchanged_count ?? 0,
+  };
 });
 
 export const listKnownRsiBotIds = Effect.fn("NukoRsi.listKnownBotIds")(function* (

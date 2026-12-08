@@ -51,7 +51,11 @@ import {
 import { clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
 import { evaluateMemoryScope } from "./scope.ts";
 import { holdsSecret, quotesHoldSecret } from "./secrets.ts";
-import { type MemoryCandidate, rankAndReconcileMemories } from "../rsi/memoryOptimizer.ts";
+import {
+  isStaleCandidate,
+  type MemoryCandidate,
+  rankAndReconcileMemories,
+} from "../rsi/memoryOptimizer.ts";
 
 type TurnMessage = Pick<
   OrchestrationV2ConversationMessage,
@@ -400,14 +404,6 @@ export function appendRecall(
     if (filterCorrection !== null && memoryContradictsCorrection(match.text, filterCorrection)) {
       continue;
     }
-    if (match.stale === undefined) {
-      const encodedRecallLine = canonicalRecallLine(match.text);
-      if (alreadyInjected?.has(encodedRecallLine) === true) {
-        sessionDuplicatesFiltered += 1;
-        sessionDuplicatesChars += encodedRecallLine.length + 1;
-        continue;
-      }
-    }
     const timestampMs = match.reportedAt ?? match.validFrom;
     const ageHours =
       referenceNowMs !== undefined && timestampMs !== undefined && Number.isFinite(timestampMs)
@@ -422,6 +418,14 @@ export function appendRecall(
       ...(ageHours === undefined ? {} : { ageHours }),
       baseRank: index,
     };
+    if (!isStaleCandidate(candidate, policy)) {
+      const encodedRecallLine = canonicalRecallLine(match.text);
+      if (alreadyInjected?.has(encodedRecallLine) === true) {
+        sessionDuplicatesFiltered += 1;
+        sessionDuplicatesChars += encodedRecallLine.length + 1;
+        continue;
+      }
+    }
     candidateToMatch.set(candidate, match);
     if (match.engine === "honcho") {
       honchoCandidates.push(candidate);
