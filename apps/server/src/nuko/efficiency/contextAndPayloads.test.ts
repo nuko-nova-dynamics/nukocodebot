@@ -33,6 +33,7 @@ import { nukoBotFileRead } from "../fileRead/tool.ts";
 import * as BotMemory from "../memory/BotMemory.ts";
 import {
   attachContentHashStore,
+  clearInMemoryContentHashCachesForTest,
   resetMemoryContentHashesForTest,
 } from "../memory/contentHashes.ts";
 import { invalidateTurnRecallCache, type MemoryEngine } from "../memory/engines.ts";
@@ -290,32 +291,55 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
   );
 
   it.effect(
-    "deduplicates identical Graphiti saves via SHA-256 content hashes across restarts and clears on forget",
+    "deduplicates Graphiti saves with live-fact revalidation, preserves independent undoable saves across restarts, and re-ingests after contradiction",
     () =>
       Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-08T15:00:00.000Z"));
         const sql = yield* SqlClient.SqlClient;
         yield* attachContentHashStore(sql);
 
         const episodes: Array<{ readonly id: string; readonly body: string }> = [];
+        const deletedIds: string[] = [];
+        const facts: Array<{
+          readonly fact: string;
+          readonly valid_at: string | null;
+          invalid_at: string | null;
+          readonly created_at: string;
+          readonly episodes: string[];
+        }> = [];
         const fetch: typeof globalThis.fetch = async (input, init) => {
           const req = new Request(input, init);
           const url = new URL(req.url).pathname;
-          const body = (await req.json()) as { id?: string; body?: string };
+          const body = (await req.json()) as { id?: string; body?: string; at?: string };
           if (url.endsWith("/v1/episodes")) {
-            episodes.push({ id: body.id ?? "", body: body.body ?? "" });
+            const id = body.id ?? "";
+            const text = body.body ?? "";
+            episodes.push({ id, body: text });
+            facts.push({
+              fact: text,
+              valid_at: body.at ?? "2026-12-08T15:00:00.000Z",
+              invalid_at: null,
+              created_at: body.at ?? "2026-12-08T15:00:00.000Z",
+              episodes: [id],
+            });
             return Response.json({ added: true });
           }
           if (url.endsWith("/v1/episodes/delete")) {
+            const id = body.id ?? "";
+            deletedIds.push(id);
+            for (let i = facts.length - 1; i >= 0; i -= 1) {
+              if (facts[i]!.episodes.includes(id)) facts.splice(i, 1);
+            }
             return Response.json({ deleted: true });
           }
-          return Response.json({ facts: [] });
+          return Response.json({ facts });
         };
 
         const engine = graphitiEngine({ url: new URL("https://graphiti-dedup.invalid/") });
         yield* engine.save!(botId, "own", "Production uses PostgreSQL 17.", "Nico", "save-1").pipe(
           Effect.provideService(FetchHttpClient.Fetch, fetch),
         );
-        // Duplicate save with different saveId and extra whitespace is skipped (0 extra Graphiti LLM calls).
+        // Duplicate save with different saveId and extra whitespace revalidates against live fact and skips LLM ingest.
         yield* engine.save!(
           botId,
           "own",
@@ -325,28 +349,56 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
         expect(episodes).toHaveLength(1);
 
-        // Undo of the deduped saveId returns removed: true cleanly.
-        const undoDup = yield* engine.forget!({
-          bot: botId,
-          memory: "own",
-          saveId: "save-2",
-          text: "Production   uses PostgreSQL 17.",
-        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-        expect(undoDup.removed).toBe(true);
+        // Simulate server restart: in-memory caches cleared, SQLite ref counts still durable.
+        clearInMemoryContentHashCachesForTest();
 
-        // Undo of the original saveId clears the hash so re-saving later succeeds.
-        const undoOrig = yield* engine.forget!({
+        // Undoing the ORIGINAL save-1 must preserve the Graphiti episode because save-2 still owns it!
+        const undoOrigFirst = yield* engine.forget!({
           bot: botId,
           memory: "own",
           saveId: "save-1",
           text: "Production uses PostgreSQL 17.",
         }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-        expect(undoOrig.removed).toBe(true);
+        expect(undoOrigFirst.removed).toBe(true);
+        expect(deletedIds).toEqual([]);
+        expect(facts).toHaveLength(1);
 
+        // Idempotent retry of save-1 undo still must NOT delete save-2's live Graphiti episode.
+        const undoOrigRetry = yield* engine.forget!({
+          bot: botId,
+          memory: "own",
+          saveId: "save-1",
+          text: "Production uses PostgreSQL 17.",
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+        expect(undoOrigRetry.removed).toBe(true);
+        expect(deletedIds).toEqual([]);
+
+        // Undoing the LAST remaining save-2 deletes the real supporting Graphiti episode (`saved-...-save-1`).
+        const undoSecond = yield* engine.forget!({
+          bot: botId,
+          memory: "own",
+          saveId: "save-2",
+          text: "Production   uses PostgreSQL 17.",
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+        expect(undoSecond.removed).toBe(true);
+        expect(deletedIds).toEqual([`saved-${botId}-save-1`]);
+        expect(facts).toHaveLength(0);
+
+        // Re-saving after full undo ingests cleanly.
         yield* engine.save!(botId, "own", "Production uses PostgreSQL 17.", "Nico", "save-3").pipe(
           Effect.provideService(FetchHttpClient.Fetch, fetch),
         );
         expect(episodes).toHaveLength(2);
+
+        // Contradiction-driven invalidation on the Graphiti server (without Nuko forget/retire)
+        // must NOT be suppressed when the fact becomes true again later!
+        facts[0]!.invalid_at = "2026-12-08T15:05:00.000Z";
+        yield* TestClock.setTime(Date.parse("2026-12-08T15:10:00.000Z"));
+        yield* engine.save!(botId, "own", "Production uses PostgreSQL 17.", "Nico", "save-4").pipe(
+          Effect.provideService(FetchHttpClient.Fetch, fetch),
+        );
+        expect(episodes).toHaveLength(3);
+        expect(episodes[2]!.id).toBe(`saved-${botId}-save-4`);
 
         // Different `until` values on prose mentioning both dates do NOT collide (S4).
         yield* engine.save!(
@@ -365,7 +417,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
           "save-u2",
           "2026-12-25",
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-        expect(episodes).toHaveLength(4);
+        expect(episodes).toHaveLength(5);
 
         // Moving to a different Graphiti destination does NOT inherit old hashes (S5).
         const otherEngine = graphitiEngine({
@@ -378,7 +430,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
           "Nico",
           "save-other-dest",
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-        expect(episodes).toHaveLength(5);
+        expect(episodes).toHaveLength(6);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

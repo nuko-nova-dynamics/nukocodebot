@@ -96,12 +96,40 @@ async function startGraphiti() {
       deletes.push(body);
       const index = episodes.findIndex(({ group, id }) => group === body.group && id === body.id);
       if (index !== -1) episodes.splice(index, 1);
+      const groupFacts = facts.get(body.group);
+      if (groupFacts !== undefined) {
+        facts.set(
+          body.group,
+          groupFacts.filter((entry) => {
+            const eps = (entry as { readonly episodes?: ReadonlyArray<string> }).episodes;
+            return eps === undefined || !eps.includes(body.id) || eps.length > 1;
+          }),
+        );
+      }
       response.end(JSON.stringify({ deleted: true }));
       return;
     }
     // The service skips an episode id it already holds.
     const held = episodes.some(({ group, id }) => group === body.group && id === body.id);
-    if (!held) episodes.push(body);
+    if (!held) {
+      episodes.push(body);
+      if (body.source === "text") {
+        const groupFacts = facts.get(body.group) ?? [];
+        groupFacts.push({
+          fact: String(body.body).replace(
+            /^(?:A Nuko bot|The Nuko bot “.*?”) shared this with every bot: /su,
+            "",
+          ),
+          valid_at: body.at,
+          invalid_at: null,
+          created_at: body.at,
+          episodes: [body.id],
+          ...(body.scope ? { scopes: [body.scope] } : {}),
+          ...(body.source_label ? { sources: [body.source_label] } : {}),
+        });
+        facts.set(body.group, groupFacts);
+      }
+    }
     response.end(JSON.stringify({ added: !held }));
     for (const wake of episodeWaiters.splice(0)) wake();
   });

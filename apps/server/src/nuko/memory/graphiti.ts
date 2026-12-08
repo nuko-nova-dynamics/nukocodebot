@@ -20,14 +20,16 @@ import {
   withinDeadline,
 } from "./engines.ts";
 import {
-  consumeDedupedEpisodeId,
+  addMemoryEpisodeRef,
+  forgetMemoryContentHash,
   forgetMemoryContentHashByEpisode,
   forgetMemoryContentHashesByEpisodes,
   forgetMemoryContentHashesMatching,
-  hasMemoryContentHash,
+  getMemoryContentHash,
   memoryContentHash,
-  recordDedupedEpisodeId,
+  planForgetEpisodeRef,
   recordMemoryContentHash,
+  removeMemoryEpisodeRef,
 } from "./contentHashes.ts";
 import { expiryForEpisodes, expiryForRecalledMemory } from "./expiries.ts";
 import { sendJson } from "./http.ts";
@@ -151,6 +153,51 @@ function datedFact(
 
 const clip = (text: string, limit: number) =>
   text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
+
+const factEndedMs = (fact: {
+  readonly invalid_at: string | null;
+  readonly expired_at?: string | null | undefined;
+}): number | undefined => {
+  const endedIso = fact.invalid_at ?? fact.expired_at ?? null;
+  if (endedIso === null) return undefined;
+  const parsed = Date.parse(endedIso);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
+const isFactEndedAt = (
+  fact: {
+    readonly invalid_at: string | null;
+    readonly expired_at?: string | null | undefined;
+  },
+  now: number,
+): boolean => {
+  const endedMs = factEndedMs(fact);
+  return endedMs !== undefined && endedMs <= now;
+};
+
+function makeFactMatcher(text: string) {
+  const target = factWords(text, "casefulPaths");
+  const targetParsed = parseScopedMemory(text);
+  const targetBodyWords = factWords(stripMemoryEnvelope(text), "casefulPaths");
+  return (
+    candidate: string,
+    candidateScopes?: ReadonlyArray<MemoryScope>,
+    candidateEpisodes?: ReadonlyArray<string>,
+  ) => {
+    const candParsed = parseScopedMemory(candidate);
+    const episodeScope =
+      candidateScopes !== undefined &&
+      candidateScopes.length > 0 &&
+      (candidateEpisodes === undefined || candidateScopes.length === candidateEpisodes.length)
+        ? consensusScope(candidateScopes)
+        : undefined;
+    const storedScope = normalizeMemoryScope({ ...episodeScope, ...candParsed.scope });
+    // Never cross scope boundaries: unscoped only matches unscoped; scoped only matches the same scope.
+    if (!scopesEqualForRetire(targetParsed.scope, storedScope)) return false;
+    if (sameFact(target, factWords(candidate, "casefulPaths"))) return true;
+    return sameFact(targetBodyWords, factWords(stripMemoryEnvelope(candidate), "casefulPaths"));
+  };
+}
 
 export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
   const call = (path: string, body: object, timeoutMs: number) =>
@@ -368,11 +415,51 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     const nowMs = yield* Clock.currentTimeMillis;
     const episodeId = savedEpisodeId(bot, saveId ?? `${nowMs}-${saves}`);
     const contentHash = memoryContentHash(body, parsedScope.scope, parsedScope.source, until);
-    // Deduplicate only against Graphiti-acknowledged hashes (never unacknowledged queued items,
-    // which can still be undone or evicted before reaching Graphiti).
-    if (yield* hasMemoryContentHash(destination, group, contentHash)) {
-      if (saveId !== undefined) recordDedupedEpisodeId(destination, group, episodeId);
-      return;
+    const existing = yield* getMemoryContentHash(destination, group, contentHash);
+    if (existing !== undefined) {
+      // Revalidate against Graphiti before suppressing: a contradictory episode may have
+      // invalidated the earlier fact on the Graphiti server without calling Nuko's forget/retire.
+      const revalidated = yield* call(
+        "v1/search",
+        { group, query: clip(text, 4_000), limit: 10 },
+        5_000,
+      ).pipe(
+        Effect.filterOrFail(isFacts, () => "unexpected response"),
+        Effect.option,
+      );
+      if (revalidated._tag === "Some") {
+        const checkNow = yield* Clock.currentTimeMillis;
+        const facts = revalidated.value.facts;
+        const normalizedExistingId = existing.episodeId.replace(/^nuko:/u, "");
+        const hasEpisodeMetadata = facts.some((fact) => fact.episodes !== undefined);
+        let stillActive = false;
+        if (hasEpisodeMetadata) {
+          const supporting = facts.filter(
+            (fact) =>
+              fact.episodes?.some((ep) => ep.replace(/^nuko:/u, "") === normalizedExistingId) ===
+              true,
+          );
+          stillActive =
+            supporting.length > 0 && supporting.every((fact) => !isFactEndedAt(fact, checkNow));
+        } else {
+          const matchesTarget = makeFactMatcher(text);
+          const matching = facts.filter((fact) =>
+            matchesTarget(fact.fact, fact.scopes, fact.episodes),
+          );
+          stillActive =
+            matching.some((fact) => !isFactEndedAt(fact, checkNow)) &&
+            !matching.some((fact) => {
+              const endedMs = factEndedMs(fact);
+              return endedMs !== undefined && endedMs <= checkNow && endedMs >= existing.savedAt;
+            });
+        }
+        if (stillActive) {
+          yield* addMemoryEpisodeRef(destination, group, episodeId, existing.episodeId);
+          return;
+        }
+        // Historical fact was invalidated, expired, or removed; drop stale hash and re-assert.
+        yield* forgetMemoryContentHash(destination, group, contentHash);
+      }
     }
     yield* send(group, [
       {
@@ -396,28 +483,41 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
   const forget = Effect.fn("Graphiti.forget")(function* (saved: SavedMemory) {
     const group = saveGroup(saved.bot, saved.memory);
     const id = savedEpisodeId(saved.bot, saved.saveId);
-    if (consumeDedupedEpisodeId(destination, group, id)) {
+    const refPlan = yield* planForgetEpisodeRef(destination, group, id);
+    if (refPlan.kind === "shared") {
+      // Another independent save still owns this supporting Graphiti episode; release only this ref.
+      yield* removeMemoryEpisodeRef(destination, group, id);
       return { removed: true } as ForgetResult;
     }
-    // Only a save never sent is gone by taking it back; any other needs Graphiti's own answer.
-    const queued = yield* send.cancel(group, id);
-    if (queued === "queued") {
-      yield* forgetMemoryContentHashByEpisode(destination, group, id);
+    if (refPlan.kind === "already_released") {
       return { removed: true } as ForgetResult;
     }
-    if (queued === "kept") {
-      return {
-        removed: false,
-        reason: "Nuko could not take it out of its queue of writes. Try Undo again.",
-      } as ForgetResult;
+    const targetEpisodeId = refPlan.kind === "last" ? refPlan.graphitiEpisodeId : id;
+    if (refPlan.kind === "untracked") {
+      // Only a save never sent is gone by taking it back; any other needs Graphiti's own answer.
+      const queued = yield* send.cancel(group, id);
+      if (queued === "queued") {
+        yield* forgetMemoryContentHashByEpisode(destination, group, id);
+        return { removed: true } as ForgetResult;
+      }
+      if (queued === "kept") {
+        return {
+          removed: false,
+          reason: "Nuko could not take it out of its queue of writes. Try Undo again.",
+        } as ForgetResult;
+      }
+      if (queued === "sending") {
+        return {
+          removed: false,
+          reason: "Graphiti is still reading it. Try Undo again in a few minutes.",
+        } as ForgetResult;
+      }
     }
-    if (queued === "sending") {
-      return {
-        removed: false,
-        reason: "Graphiti is still reading it. Try Undo again in a few minutes.",
-      } as ForgetResult;
-    }
-    const deleted = yield* call("v1/episodes/delete", { group, id }, WRITE_TIMEOUT_MS).pipe(
+    const deleted = yield* call(
+      "v1/episodes/delete",
+      { group, id: targetEpisodeId },
+      WRITE_TIMEOUT_MS,
+    ).pipe(
       Effect.map((body): ForgetResult =>
         isDeleted(body)
           ? { removed: true }
@@ -429,7 +529,12 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           "Graphiti did not answer, or its service is older than Undo (update scripts/nuko/graphiti).",
       })),
     );
-    if (deleted.removed) yield* forgetMemoryContentHashByEpisode(destination, group, id);
+    if (deleted.removed) {
+      if (refPlan.kind === "last") {
+        yield* removeMemoryEpisodeRef(destination, group, id);
+      }
+      yield* forgetMemoryContentHashByEpisode(destination, group, targetEpisodeId);
+    }
     return deleted;
   });
 
@@ -441,27 +546,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     reason: string,
   ) {
     const group = saveGroup(bot, memory);
-    const target = factWords(text, "casefulPaths");
-    const targetParsed = parseScopedMemory(text);
-    const targetBodyWords = factWords(stripMemoryEnvelope(text), "casefulPaths");
-    const matchesTarget = (
-      candidate: string,
-      candidateScopes?: ReadonlyArray<MemoryScope>,
-      candidateEpisodes?: ReadonlyArray<string>,
-    ) => {
-      const candParsed = parseScopedMemory(candidate);
-      const episodeScope =
-        candidateScopes !== undefined &&
-        candidateScopes.length > 0 &&
-        (candidateEpisodes === undefined || candidateScopes.length === candidateEpisodes.length)
-          ? consensusScope(candidateScopes)
-          : undefined;
-      const storedScope = normalizeMemoryScope({ ...episodeScope, ...candParsed.scope });
-      // Never cross scope boundaries: unscoped only matches unscoped; scoped only matches the same scope.
-      if (!scopesEqualForRetire(targetParsed.scope, storedScope)) return false;
-      if (sameFact(target, factWords(candidate, "casefulPaths"))) return true;
-      return sameFact(targetBodyWords, factWords(stripMemoryEnvelope(candidate), "casefulPaths"));
-    };
+    const matchesTarget = makeFactMatcher(text);
     const retired: string[] = [];
     let failure: string | undefined;
     // A save Graphiti has not received yet would bring the line back after this.
@@ -480,7 +565,11 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.";
       }
     }
-    const found = yield* call("v1/search", { group, query: text, limit: 10 }, 10_000).pipe(
+    const found = yield* call(
+      "v1/search",
+      { group, query: clip(text, 4_000), limit: 10 },
+      10_000,
+    ).pipe(
       Effect.filterOrFail(isFacts, () => "unexpected response"),
       Effect.option,
     );
