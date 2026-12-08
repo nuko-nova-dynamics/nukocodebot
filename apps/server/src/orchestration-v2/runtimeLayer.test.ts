@@ -7038,6 +7038,190 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  // nuko: a checks wake queued behind the run that pushes must not reach the agent after it.
+  it.effect.each([
+    { label: "moves the head", pushedHead: "def456", delivered: false },
+    { label: "leaves the head", pushedHead: "abc123", delivered: true },
+  ] as const)(
+    "reads a watched pull request at once when its thread's push $label",
+    ({ label, pushedHead, delivered }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const { threadId, key } = yield* createWatchedThread(
+          `pushed-${label.replaceAll(" ", "-")}`,
+        );
+        const projectId = ProjectId.make(`${threadId}-project`);
+
+        let headSha = "abc123";
+        const detailReads = yield* Queue.unbounded<string>();
+        const domainEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>({ replay: 16 });
+        const host = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(PullRequestService.PullRequestService)({
+            detail: (input) =>
+              (input.projectId === projectId
+                ? Queue.offer(detailReads, headSha)
+                : Effect.void
+              ).pipe(
+                Effect.as({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: 7,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  headSha,
+                  checks: [
+                    { name: "lint", status: "pending" as const, description: null, url: null },
+                  ],
+                }),
+              ),
+            activity: () =>
+              Effect.succeed({
+                comments: [],
+                commentCount: 0,
+                commentsTruncated: false,
+                reviewThreads: [],
+                commits: [],
+              }),
+            invalidate: () => Effect.void,
+            changes: () => Stream.never,
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            dispatch: orchestrator.dispatch,
+            streamDomainEvents: Stream.fromPubSub(domainEvents),
+          }),
+        );
+        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        yield* reactor.start();
+        // The watch's first read, on the head before the push. The clock never moves after it.
+        yield* reactor.sweep;
+        assert.include(yield* Queue.takeAll(detailReads), "abc123");
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-active`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-active`),
+          text: "Active work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+        assert.isDefined(watch);
+        assert.equal(watch.headSha, "abc123");
+        const wakeMessageId = MessageId.make(`${threadId}-wake`);
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(`${threadId}-wake`),
+          threadId,
+          ...key,
+          startedAt: watch.startedAt,
+          watch: { ...watch, passed: true, passedChecks: ["lint"], checksPending: false },
+          wake: {
+            messageId: wakeMessageId,
+            text: "All 1 check passed on abc123.",
+            notification: {
+              source: { kind: "monitor" },
+              outcome: "completed",
+              summary: "#7: checks passed",
+            },
+          },
+        });
+        const userMessageId = MessageId.make(`${threadId}-user`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-user`),
+          threadId,
+          messageId: userMessageId,
+          text: "User follow-up",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const activeRun = before.runs.find((run) => run.status === "starting");
+        const wakeRun = before.runs.find((run) => run.userMessageId === wakeMessageId);
+        const userRun = before.runs.find((run) => run.userMessageId === userMessageId);
+        assert.isDefined(activeRun);
+        assert.equal(wakeRun?.status, "queued");
+        assert.equal(userRun?.status, "queued");
+
+        // The active run pushes, as the agent does after a review. Another branch's push leaves the
+        // head where it was, and the wake about it still holds.
+        headSha = pushedHead;
+        const pushedAt = yield* orchestrator.getThreadEventSequence(threadId);
+        const pushed = yield* orchestrator.dispatch({
+          type: "thread.pull-request-watch.checks-reopen",
+          commandId: CommandId.make(`${threadId}-push`),
+          threadId,
+        });
+        yield* PubSub.publishAll(
+          domainEvents,
+          pushed.storedEvents.map((stored) => stored.event),
+        );
+        // Only a read since the push answers whether checks run, and the clock stays where it is.
+        const recorded = yield* eventSink.stream({ threadId, afterSequence: pushedAt }).pipe(
+          Stream.filterMap((stored) =>
+            stored.event.type === "thread.pull-request-link-updated" &&
+            stored.event.payload.watch?.checksPending !== undefined
+              ? Result.succeed(stored.event.payload.watch)
+              : Result.failVoid,
+          ),
+          Stream.runHead,
+        );
+        assert.equal(Option.getOrUndefined(recorded)?.headSha, pushedHead);
+
+        const endedAt = yield* orchestrator.getThreadEventSequence(threadId);
+        const completedAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}-completed`),
+              type: "run.updated",
+              threadId,
+              runId: activeRun.id,
+              ...(activeRun.rootNodeId === null ? {} : { nodeId: activeRun.rootNodeId }),
+              providerInstanceId: activeRun.providerInstanceId,
+              occurredAt: completedAt,
+              payload: { ...activeRun, status: "completed", completedAt },
+            },
+          ],
+        });
+        yield* eventSink.stream({ threadId, afterSequence: endedAt }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" && stored.event.payload.status === "starting",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          after.runs.find((run) => run.id === wakeRun?.id)?.status,
+          delivered ? "starting" : "cancelled",
+        );
+        assert.equal(
+          after.runs.find((run) => run.id === userRun?.id)?.status,
+          delivered ? "queued" : "starting",
+        );
+
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`${threadId}-unwatch`),
+          threadId,
+          ...key,
+          watching: false,
+        });
+      }),
+  );
+
   it.effect.each(["open", "merged", "closed", "closed notice", "reopened"] as const)(
     "revalidates a pull-request wake before idle dispatch: %s",
     (mode) =>

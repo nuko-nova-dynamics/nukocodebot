@@ -51,6 +51,36 @@ function isReviewAcknowledgement(remark: PullRequestComment): boolean {
   );
 }
 
+// nuko: The Codex connector edits one summary comment to "Running" when a review starts and again
+// when it finishes, and the finished edit wakes the thread. Only a summary whose state marker and
+// visible status both say every started review is running is quiet; anything else wakes.
+function isCodexReviewRunning(remark: PullRequestComment): boolean {
+  if (remark.author?.login.toLowerCase().replace(/\[bot\]$/, "") !== "chatgpt-codex-connector") {
+    return false;
+  }
+  const head = remark.body.slice(0, 2_000);
+  if (
+    !head.startsWith("<!-- codex-pull-request-review-summary -->") ||
+    !/<summary><strong>Codex Review Summary<\/strong>: 🔄 Running<\/summary>/u.test(head)
+  ) {
+    return false;
+  }
+  const marker = /<!-- codex-review-state:v1 (\{.*?\}) -->/.exec(head)?.[1];
+  if (marker === undefined) return false;
+  let reviews: unknown;
+  try {
+    reviews = JSON.parse(marker);
+  } catch {
+    return false;
+  }
+  if (typeof reviews !== "object" || reviews === null) return false;
+  const statuses = Object.values(reviews).map((review: unknown) =>
+    typeof review === "object" && review !== null && "status" in review ? review.status : null,
+  );
+  const started = statuses.filter((status) => status !== null);
+  return started.length > 0 && started.every((status) => status === "running");
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<
@@ -242,7 +272,9 @@ export function evaluatePullRequestWatch(
       remark.author?.login.toLowerCase() !== own
     );
   });
-  const actionable = fresh.filter((remark) => !isReviewAcknowledgement(remark));
+  const actionable = fresh.filter(
+    (remark) => !isReviewAcknowledgement(remark) && !isCodexReviewRunning(remark), // nuko:
+  );
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
   const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
   const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
