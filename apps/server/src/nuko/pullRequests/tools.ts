@@ -51,6 +51,18 @@ const MergeCheckParameters = Schema.Struct({
     description: "Should findings still open after that round.",
   }),
   proof: Proof,
+  verifiedFlake: Schema.optional(
+    Schema.Struct({
+      checkName: Text,
+      headSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i)),
+      isolatedRerunsPassed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      isolatedRerunsTotal: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      suiteFileCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    }),
+  ).annotate({
+    description:
+      "Evidence for a single verified terminal CI flake at headSha in a >=500-file suite passing >=3/3 isolated reruns.",
+  }),
 });
 
 export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
@@ -114,6 +126,7 @@ export const NukoBotMergeRecheck = Tool.make("t3_bot_merge_recheck", {
     mergedInto: Schema.NullOr(Schema.String),
     mergedHead: Schema.NullOr(Schema.String),
     baseMoved: Schema.NullOr(Schema.Boolean),
+    baseMoveDisjoint: Schema.NullOr(Schema.Boolean),
     landedBetween: Schema.Array(Schema.Struct({ sha: Schema.String, title: Schema.String })),
     landedCount: Schema.NullOr(Schema.Number),
     next: Schema.String,
@@ -194,6 +207,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     openBlockers: input.openBlockers,
     openShould: input.openShould,
     proof: input.proof,
+    ...(input.verifiedFlake === undefined ? {} : { verifiedFlake: input.verifiedFlake }),
   });
   return {
     pullRequest: {
@@ -236,6 +250,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
       mergedInto: null,
       mergedHead: null,
       baseMoved: null,
+      baseMoveDisjoint: null,
       landedBetween: [],
       landedCount: 0,
       next: `It merged (pull_request_merge said so), but GitHub could not be read (${read.failure.message}), so its base and head are not checked. Run t3_bot_merge_recheck again shortly with the same arguments; if it still fails, report it merged with its base and head unverified, and tell Julio.`,
@@ -248,6 +263,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
       mergedInto: null,
       mergedHead: null,
       baseMoved: null,
+      baseMoveDisjoint: null,
       landedBetween: [],
       landedCount: 0,
       next: `GitHub could not be read (${read.failure.message}), so neither the merge nor its base is confirmed. Try again shortly; if it still fails, tell Julio that, and do not report it merged or verified.`,
@@ -286,6 +302,17 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
     return {
       ...shown,
       next: "The approved head merged onto the base commit the check saw. Report it merged.",
+    };
+  }
+  if (
+    shown.baseMoved === true &&
+    !baseRewritten &&
+    intoCheckedBranch === true &&
+    shown.baseMoveDisjoint === true
+  ) {
+    return {
+      ...shown,
+      next: "The base moved while merging, but every commit that landed in between touched strictly disjoint non-sensitive files. Report it merged.",
     };
   }
   return {

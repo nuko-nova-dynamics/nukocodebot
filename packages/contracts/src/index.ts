@@ -1,4 +1,5 @@
 export * from "./baseSchemas.ts";
+export * from "./canonicalDigest.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";
 export * from "./composerContextClipboard.ts";
@@ -59,6 +60,7 @@ export * from "./nuko/pushStatus.ts"; // nuko:
 export * from "./nuko/standby.ts"; // nuko:
 export * from "./nuko/standbyChat.ts"; // nuko:
 export * from "./nuko/botChat.ts"; // nuko:
+export * from "./nuko/relayHealth.ts"; // nuko:
 export { type NukoWorkerLastItem } from "./nuko/workerActivity.ts"; // nuko:
 export * from "./threadTitle.ts";
 export * from "./t3ProjectFile.ts";
@@ -91,3 +93,4 @@ export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 
 export { NukoBotTurn, nukoAgentText } from "./nuko/botTurnNote.ts"; // nuko:
+export * from "./readAloud.ts";

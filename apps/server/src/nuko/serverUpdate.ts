@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import {
   ServerSelfUpdateError,
   type ExecutionEnvironmentDescriptor,
+  type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   type ServerSelfUpdateOutcome,
 } from "@t3tools/contracts";
@@ -512,6 +513,48 @@ export function nukoUpdateTipChanges(
     Stream.map((payload) => ({ version: 1 as const, type: "nukoUpdateTip" as const, payload })),
   );
 }
+
+type NukoUpdateTip = Extract<ServerConfigStreamEvent, { type: "nukoUpdateTip" }>["payload"];
+
+/**
+ * Keeps snapshots sent after connecting on the newest update tip. A rename resends the config
+ * snapshot from the connection's start, and the tip stream sends only changes, so without this a
+ * newer tip would stay overwritten until it changed again.
+ */
+export const keepNukoUpdateTip = <E, R>(events: Stream.Stream<ServerConfigStreamEvent, E, R>) =>
+  events.pipe(
+    Stream.mapAccum(
+      (): NukoUpdateTip | undefined => undefined,
+      (
+        tip,
+        event,
+      ): readonly [NukoUpdateTip | undefined, ReadonlyArray<ServerConfigStreamEvent>] => {
+        if (event.type === "nukoUpdateTip") return [event.payload, [event]];
+        if (event.type !== "snapshot" || tip === undefined) return [tip, [event]];
+        const environment = event.config.environment;
+        const nuko = environment.capabilities.nukoUpdate;
+        if (!nuko) return [tip, [event]];
+        return [
+          tip,
+          [
+            {
+              ...event,
+              config: {
+                ...event.config,
+                environment: {
+                  ...environment,
+                  capabilities: {
+                    ...environment.capabilities,
+                    nukoUpdate: { installedCommit: nuko.installedCommit, ...tip },
+                  },
+                },
+              },
+            },
+          ],
+        ];
+      },
+    ),
+  );
 
 export function nukoUpdateLifecycle(
   nuko: NukoServerUpdate | undefined,

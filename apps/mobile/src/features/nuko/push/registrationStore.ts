@@ -188,10 +188,14 @@ export function withPushCatalogRetention() {
         environmentId,
       );
     },
-    removeConnectionFromCatalog(document: MobileConnectionCatalog, environmentId: EnvironmentId) {
+    removeConnectionFromCatalog(
+      document: MobileConnectionCatalog,
+      environmentId: EnvironmentId,
+      options?: Parameters<typeof removeConnectionFromCatalog>[2],
+    ) {
       return retainDroppedPushSessions(
         document,
-        removeConnectionFromCatalog(document, environmentId),
+        removeConnectionFromCatalog(document, environmentId, options),
         environmentId,
       );
     },

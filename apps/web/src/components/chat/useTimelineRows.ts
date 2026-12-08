@@ -1,5 +1,6 @@
 import { useLocale, useMessages } from "gt-react";
 import { useState } from "react";
+import type { MessageResolver } from "../../i18n/messages";
 import {
   computeStableMessagesTimelineRows,
   handoffRunsSignature,
@@ -14,27 +15,92 @@ import { type HandoffTimelineRun } from "./V2LifecycleRow";
 
 const EMPTY_TIMELINE_RUNS: ReadonlyArray<HandoffTimelineRun> = [];
 
+function createHandoffRunsProjector() {
+  let source: ReadonlyArray<HandoffTimelineRun> | null = null;
+  let signature = "";
+  let value: ReadonlyArray<HandoffTimelineRun> = EMPTY_TIMELINE_RUNS;
+  return (runs: ReadonlyArray<HandoffTimelineRun>): ReadonlyArray<HandoffTimelineRun> => {
+    if (source === runs) return value;
+    const nextSignature = handoffRunsSignature(runs);
+    if (nextSignature !== signature) {
+      signature = nextSignature;
+      value = runs.map((run) => ({
+        id: run.id,
+        ordinal: run.ordinal,
+        providerInstanceId: run.providerInstanceId,
+        modelSelection: run.modelSelection,
+      }));
+    }
+    source = runs;
+    return value;
+  };
+}
+
 export function useStableHandoffRuns(
   runs: ReadonlyArray<HandoffTimelineRun>,
 ): ReadonlyArray<HandoffTimelineRun> {
-  const [state, setState] = useState<{
-    readonly source: ReadonlyArray<HandoffTimelineRun> | null;
-    readonly signature: string;
-    readonly value: ReadonlyArray<HandoffTimelineRun>;
-  }>({ source: null, signature: "", value: EMPTY_TIMELINE_RUNS });
-  if (state.source === runs) return state.value;
-  const signature = handoffRunsSignature(runs);
-  const value =
-    signature === state.signature
-      ? state.value
-      : runs.map((run) => ({
-          id: run.id,
-          ordinal: run.ordinal,
-          providerInstanceId: run.providerInstanceId,
-          modelSelection: run.modelSelection,
-        }));
-  setState({ source: runs, signature, value });
-  return value;
+  const [project] = useState(createHandoffRunsProjector);
+  return project(runs);
+}
+
+/** A Bot's thread reads as a chat, from its own small set of rows. */
+interface BotTimelineRowsOptions {
+  readonly greeting: BotGreeting | null;
+  readonly chatRunIds: ReadonlySet<string>;
+  readonly foldedQuestionIds?: ReadonlySet<string>;
+}
+
+interface TimelineRowsEntry {
+  readonly identity: string;
+  readonly locale: string;
+  readonly projection: ReturnType<typeof deriveMessagesTimelineRowsWithState>;
+  readonly chatRunIds: ReadonlySet<string> | null; // nuko:
+  readonly foldedQuestionIds: ReadonlySet<string> | null; // nuko:
+}
+
+function createRowsProjector() {
+  let current: TimelineRowsEntry | undefined;
+  // Retain derived rows only while their exact timelineEntries array stays alive.
+  const cachedByEntries = new WeakMap<
+    MessagesTimelineRowsInput["timelineEntries"],
+    TimelineRowsEntry
+  >();
+  return (
+    identity: string,
+    locale: string,
+    input: MessagesTimelineRowsInput,
+    resolve: MessageResolver,
+    bot: BotTimelineRowsOptions | null, // nuko:
+  ) => {
+    if (current?.identity !== identity) {
+      if (current && current.projection.input.timelineEntries.length > 0) {
+        cachedByEntries.set(current.projection.input.timelineEntries, current);
+      }
+      current = cachedByEntries.get(input.timelineEntries);
+    }
+    const chatRunIds = bot?.chatRunIds ?? null; // nuko:
+    const foldedQuestionIds = bot?.foldedQuestionIds ?? null; // nuko:
+    const reusable = current?.identity === identity && current.locale === locale ? current : null;
+    const previous = reusable?.projection ?? null;
+    if (
+      reusable &&
+      sameRowsInput(reusable.projection.input, input) &&
+      sameRunIds(reusable.chatRunIds, chatRunIds) && // nuko:
+      sameRunIds(reusable.foldedQuestionIds, foldedQuestionIds) // nuko:
+    ) {
+      return reusable.projection.rows;
+    }
+    // nuko: the identity carries whether this is a Bot thread, so Bot and agent rows never mix.
+    const projection =
+      bot !== null
+        ? {
+            input,
+            rows: deriveBotTimelineRows(input, bot.greeting, bot.chatRunIds, bot.foldedQuestionIds),
+          }
+        : deriveMessagesTimelineRowsWithState(input, previous, resolve);
+    current = { identity, locale, projection, chatRunIds, foldedQuestionIds };
+    return projection.rows;
+  };
 }
 
 /**
@@ -45,44 +111,48 @@ export function useIncrementalTimelineRows(
   identity: string,
   input: MessagesTimelineRowsInput,
   /** A Bot's thread reads as a chat, from its own small set of rows. */
-  bot: {
-    readonly greeting: BotGreeting | null;
-    readonly chatRunIds: ReadonlySet<string>;
-    readonly foldedQuestionIds?: ReadonlySet<string>;
-  } | null,
+  bot: BotTimelineRowsOptions | null,
 ): MessagesTimelineRow[] {
   // Keyed on the locale: without a GTProvider, useMessages() returns a new function every render.
   const locale = useLocale();
   const resolve = useMessages();
-  const chatRunIds = bot?.chatRunIds ?? null;
-  const foldedQuestionIds = bot?.foldedQuestionIds ?? null;
-  const derive = (previous: ReturnType<typeof deriveMessagesTimelineRowsWithState> | null) =>
-    bot !== null
-      ? {
-          input,
-          rows: deriveBotTimelineRows(input, bot.greeting, bot.chatRunIds, bot.foldedQuestionIds),
-        }
-      : deriveMessagesTimelineRowsWithState(input, previous, resolve);
-  const [state, setState] = useState(() => ({
-    identity,
-    input,
-    locale,
-    chatRunIds,
-    foldedQuestionIds,
-    projection: derive(null),
-  }));
-  const reusable = state.identity === identity && state.locale === locale;
-  if (
-    reusable &&
-    sameRowsInput(state.input, input) &&
-    sameRunIds(state.chatRunIds, chatRunIds) &&
-    sameRunIds(state.foldedQuestionIds, foldedQuestionIds)
-  ) {
-    return state.projection.rows;
-  }
-  const projection = derive(reusable ? state.projection : null);
-  setState({ identity, input, locale, chatRunIds, foldedQuestionIds, projection });
-  return projection.rows;
+  const [project] = useState(createRowsProjector);
+  return project(identity, locale, input, resolve, bot);
+}
+
+function createStableRowsProjector() {
+  let currentIdentity = "";
+  let currentSource: MessagesTimelineRow[] | null = null;
+  let currentStable: StableMessagesTimelineRowsState = { byId: new Map(), result: [] };
+  const cachedBySource = new WeakMap<
+    MessagesTimelineRow[],
+    { readonly identity: string; readonly stable: StableMessagesTimelineRowsState }
+  >();
+  return (rows: MessagesTimelineRow[], identity: string): MessagesTimelineRow[] => {
+    if (currentIdentity === identity && currentSource === rows) {
+      return currentStable.result;
+    }
+    if (currentIdentity !== identity) {
+      if (currentSource && currentSource.length > 0) {
+        cachedBySource.set(currentSource, { identity: currentIdentity, stable: currentStable });
+      }
+      const restored = cachedBySource.get(rows);
+      if (restored && restored.identity === identity) {
+        currentIdentity = identity;
+        currentSource = rows;
+        currentStable = restored.stable;
+        return currentStable.result;
+      }
+    }
+    const stable = computeStableMessagesTimelineRows(
+      rows,
+      currentIdentity === identity ? currentStable : { byId: new Map(), result: [] },
+    );
+    currentIdentity = identity;
+    currentSource = rows;
+    currentStable = stable;
+    return stable.result;
+  };
 }
 
 function sameRunIds(left: ReadonlySet<string> | null, right: ReadonlySet<string> | null) {
@@ -96,16 +166,6 @@ export function useStableRows(
   rows: MessagesTimelineRow[],
   identity: string,
 ): MessagesTimelineRow[] {
-  const [state, setState] = useState<{
-    readonly identity: string;
-    readonly source: MessagesTimelineRow[] | null;
-    readonly stable: StableMessagesTimelineRowsState;
-  }>({ identity, source: null, stable: { byId: new Map(), result: [] } });
-  if (state.identity === identity && state.source === rows) return state.stable.result;
-  const stable = computeStableMessagesTimelineRows(
-    rows,
-    state.identity === identity ? state.stable : { byId: new Map(), result: [] },
-  );
-  setState({ identity, source: rows, stable });
-  return stable.result;
+  const [project] = useState(createStableRowsProjector);
+  return project(rows, identity);
 }

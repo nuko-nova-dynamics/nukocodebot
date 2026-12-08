@@ -132,7 +132,7 @@ import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
-import { nukoCodexRuleEntries } from "../../nuko/sessionRules.ts"; // nuko:
+import { nukoCodexRuleEntries, nukoMergeCodexRuleContext } from "../../nuko/sessionRules.ts"; // nuko:
 import {
   describeMcpElicitation,
   toMcpElicitationResponse,
@@ -148,7 +148,10 @@ import {
 } from "../../provider/EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
@@ -2235,10 +2238,15 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     launchArgs: codexHomeLaunchArgs(yield* Path.Path, homeLayout, config.launchArgs),
   } satisfies CodexSettings;
 
+  const mergedEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
   return yield* makeCodexAdapterV2({
     instanceId,
     settings,
-    environment: yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
+    // Managed setup runs its private runtime, so only an existing Codex looks on the vendor PATH.
+    environment:
+      config.setupMode === "managed"
+        ? mergedEnvironment
+        : yield* withVendorCliInstallPath(mergedEnvironment),
     clientFactory,
     digest,
     fileSystem,
@@ -2339,17 +2347,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
         const threadsAwaitingContextRestore = yield* Ref.make(new Set<string>());
+        const threadsWithUpdatedNukoRules = yield* Ref.make(new Set<string>()); // nuko:
         // Codex 0.171 began keeping additionalContext in the compacted history; restoring it there duplicates it.
         let compactionKeepsAdditionalContext = false;
         // Older Codex drops client developer messages during compaction but only resends additionalContext
         // when it changes. Restore after turn/completed: items injected mid-turn make the turn sample again.
         const restoreAdditionalContext = Effect.fn("CodexAdapterV2.restoreAdditionalContext")(
-          function* (threadId: string) {
+          function* (threadId: string, rulesOnly = false) {
             const context = (yield* Ref.get(additionalContextByThread)).get(threadId);
             if (!context) return;
+            const entries = rulesOnly
+              ? Object.entries(context).filter(([key]) => key.startsWith("nuko_bot_rules_"))
+              : Object.entries(context);
+            if (entries.length === 0) return;
             yield* client.request("thread/inject_items", {
               threadId,
-              items: Object.entries(context).map(([key, entry]) =>
+              items: entries.map(([key, entry]) =>
                 entry.kind === "untrusted"
                   ? {
                       type: "message",
@@ -8219,11 +8232,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               next.delete(payload.threadId);
               return [true, next] as const;
             });
-            if (compacted && !compactionKeepsAdditionalContext)
+            const rulesUpdated = yield* Ref.modify(threadsWithUpdatedNukoRules, (current) => {
+              if (!current.has(payload.threadId)) return [false, current] as const;
+              const next = new Set(current);
+              next.delete(payload.threadId);
+              return [true, next] as const;
+            }); // nuko:
+            if (compacted && (!compactionKeepsAdditionalContext || rulesUpdated))
               // Fork requests off the notification reader so it can read their responses.
-              yield* restoreAdditionalContext(payload.threadId).pipe(
-                Effect.forkIn(scope, { startImmediately: true }),
-              );
+              yield* restoreAdditionalContext(
+                payload.threadId,
+                compactionKeepsAdditionalContext && rulesUpdated,
+              ).pipe(Effect.forkIn(scope, { startImmediately: true }));
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
             if (context === undefined) {
               return;
@@ -9108,6 +9128,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
+              // nuko: refresh cached rules before compaction so post-compaction restore uses fresh rules.
+              const rulesChanged = yield* Ref.modify(additionalContextByThread, (current) => {
+                const merged = nukoMergeCodexRuleContext(
+                  current.get(threadId),
+                  turnInput.nukoSessionInstructions,
+                );
+                const next = new Map(current);
+                if (merged.next !== undefined) {
+                  next.set(
+                    threadId,
+                    merged.next as NonNullable<CodexTurnStartParams["additionalContext"]>,
+                  );
+                } else {
+                  next.delete(threadId);
+                }
+                return [merged.rulesChanged, next] as const;
+              });
+              if (rulesChanged) {
+                yield* Ref.update(threadsWithUpdatedNukoRules, (current) =>
+                  new Set(current).add(threadId),
+                );
+              }
               yield* Ref.update(pendingRootTurns, (current) =>
                 new Map(current).set(threadId, { turnInput }),
               );

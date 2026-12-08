@@ -246,6 +246,8 @@ const QUESTION_COLUMNS = [
   ["start_requested", "INTEGER NOT NULL DEFAULT 0"],
   ["list_only", "INTEGER NOT NULL DEFAULT 0"],
   ["multi_select", "INTEGER NOT NULL DEFAULT 0"],
+  ["closed_by", "TEXT"],
+  ["closed_reason", "TEXT"],
 ] as const;
 
 export type QuestionDelivery = "pending" | "sent" | "delivered" | "failed";
@@ -260,7 +262,7 @@ export interface QuestionRow {
   readonly created_at: string;
   readonly question: string;
   readonly options_json: string;
-  readonly status: "open" | "answered";
+  readonly status: "open" | "answered" | "closed";
   readonly answer_json: string | null;
   readonly answered_at: string | null;
   /** The app Julio answered from; his message to the Bot carries it. */
@@ -280,6 +282,10 @@ export interface QuestionRow {
   readonly list_only: number;
   /** Julio may pick several options. */
   readonly multi_select: number;
+  /** Who closed the card without an answer, when `status` is `'closed'`. */
+  readonly closed_by: "julio" | "bot" | null;
+  /** Short reason recorded when the Bot closed the card; null when dismissed by Julio. */
+  readonly closed_reason: string | null;
 }
 
 export const insertQuestion = (
@@ -362,6 +368,36 @@ export const recordAnswerRow = (
     WHERE question_id = ${questionId} AND status = 'open'
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
+
+/**
+ * Closes an open question card (or, when Julio dismisses, a failed-delivery card) without sending
+ * a message to the Bot. Returns false when the card is already settled.
+ */
+export const closeQuestionRow = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly questionId: string;
+    readonly by: "julio" | "bot";
+    readonly reason: string | null;
+    readonly at: string;
+  },
+) =>
+  input.by === "julio"
+    ? sql<{ question_id: string }>`
+        UPDATE nuko_bot_questions
+        SET status = 'closed', answer_json = NULL, answered_at = ${input.at},
+          delivery = NULL, closed_by = 'julio', closed_reason = ${input.reason}
+        WHERE question_id = ${input.questionId}
+          AND (status = 'open' OR (status = 'answered' AND delivery = 'failed'))
+        RETURNING question_id
+      `.pipe(Effect.map((rows) => rows.length > 0))
+    : sql<{ question_id: string }>`
+        UPDATE nuko_bot_questions
+        SET status = 'closed', answer_json = NULL, answered_at = ${input.at},
+          delivery = NULL, closed_by = 'bot', closed_reason = ${input.reason}
+        WHERE question_id = ${input.questionId} AND status = 'open'
+        RETURNING question_id
+      `.pipe(Effect.map((rows) => rows.length > 0));
 
 /** Moves one attempt's delivery on; false when the row was not in any of `from`. */
 export const setDeliveryRow = (
@@ -459,9 +495,25 @@ export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
     FROM nuko_bot_questions WHERE status = 'open' GROUP BY bot_thread_id
   `;
 
+/** Per Bot, its newest failed-delivery card, so Needs you names and can dismiss it when no open card exists. */
+export const listNewestFailedQuestions = (sql: SqlClient.SqlClient) =>
+  sql<{ bot_thread_id: string; question_id: string; question: string; answered_at: string }>`
+    SELECT bot_thread_id, question_id, question, MAX(answered_at) AS answered_at
+    FROM nuko_bot_questions WHERE status = 'answered' AND delivery = 'failed'
+    GROUP BY bot_thread_id
+  `;
+
+/** A Bot's open question cards, oldest first, for `t3_bot_memory_read`. */
+export const listOpenQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<Pick<QuestionRow, "question_id" | "question" | "created_at">>`
+    SELECT question_id, question, created_at FROM nuko_bot_questions
+    WHERE bot_thread_id = ${bot} AND status = 'open'
+    ORDER BY created_at ASC
+  `;
+
 /**
  * Every card that still needs Julio or the server (open, or answered and not delivered), then
- * the newest delivered ones.
+ * the newest delivered or closed ones.
  */
 export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<QuestionRow>`
@@ -471,8 +523,11 @@ export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
     UNION ALL
     SELECT * FROM (
       SELECT * FROM nuko_bot_questions
-      WHERE bot_thread_id = ${bot} AND status = 'answered'
-        AND (delivery IS NULL OR delivery = 'delivered')
+      WHERE bot_thread_id = ${bot}
+        AND (
+          (status = 'answered' AND (delivery IS NULL OR delivery = 'delivered'))
+          OR status = 'closed'
+        )
       ORDER BY answered_at DESC LIMIT ${CARD_LIMIT}
     )
   `;

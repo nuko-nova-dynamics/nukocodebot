@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { nukoLoginPath } from "../loginPath.ts";
+import { recordKnownRepoVisibility } from "../constitution/preAction.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import type { LocalChecksPolicy, MergeGateFile } from "./mergeGate.ts";
 
@@ -100,6 +101,7 @@ export const parseMergePolicy = (content: string): ReadonlyArray<string> | null 
 // next, so anything that lands on the base after it, a new policy included, shows as a moved base.
 const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
+    isPrivate
     defaultBranchRef { name }
     pullRequest(number: $number) {
       url title state isDraft mergeable headRefOid baseRefName changedFiles isMergeQueueEnabled
@@ -189,6 +191,7 @@ export const parsePullRequestQuery = (stdout: string) => {
     checks,
     checksAfter,
     defaultBranch: text(record(repository.defaultBranchRef).name),
+    isPrivate: typeof repository.isPrivate === "boolean" ? repository.isPrivate : null,
     mergeQueue: typeof pull.isMergeQueueEnabled === "boolean" ? pull.isMergeQueueEnabled : null,
     baseReports,
   };
@@ -229,12 +232,33 @@ export const parsePullRequestFiles = (stdout: string): ReadonlyArray<MergeGateFi
   const items = (Array.isArray(pages) ? pages : []).flatMap((page) =>
     Array.isArray(page) ? page : [page],
   );
+  // Never attach unpinned patches from /pulls/{n}/files; workflow cost inspection pins patches to baseSha...headSha.
   return items.map(record).map((file) => ({
     path: text(file.filename),
     ...(text(file.previous_filename) === "" ? {} : { previousPath: text(file.previous_filename) }),
     additions: count(file.additions),
     deletions: count(file.deletions),
   }));
+};
+
+const FILE_REF_SHA_RE = /(?:[?&]ref=|\/raw\/)([0-9a-f]{40})(?:[/?#&]|$)/i;
+
+const extractPullFileRefShas = (stdout: string): ReadonlyArray<string> => {
+  const pages = JSON.parse(stdout) as unknown;
+  const items = (Array.isArray(pages) ? pages : []).flatMap((page) =>
+    Array.isArray(page) ? page : [page],
+  );
+  const refs: Array<string> = [];
+  for (const raw of items) {
+    const file = record(raw);
+    // Deleted files point raw_url/contents_url at the parent commit where they last existed.
+    if (text(file.status).toLowerCase() === "removed") continue;
+    for (const candidate of [text(file.contents_url), text(file.raw_url)]) {
+      const match = FILE_REF_SHA_RE.exec(candidate);
+      if (match?.[1] !== undefined) refs.push(match[1].toLowerCase());
+    }
+  }
+  return refs;
 };
 
 const PULL_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/;
@@ -305,34 +329,36 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   ) {
     const checks = [...first.checks];
     let after = first.checksAfter;
-    while (after !== null && headSha !== "") {
-      const next = yield* gh
-        .run([
-          "api",
-          "graphql",
-          "-f",
-          `query=${CHECKS_PAGE_QUERY}`,
-          "-f",
-          `owner=${owner}`,
-          "-f",
-          `repo=${repo}`,
-          "-f",
-          `oid=${headSha}`,
-          "-f",
-          `after=${after}`,
-        ])
-        .pipe(
-          Effect.flatMap((stdout) =>
-            Effect.try({
-              try: () => parseCheckPage(stdout),
-              catch: readFailed("gh returned checks Nuko could not read."),
-            }),
-          ),
-        );
-      checks.push(...next.checks);
-      // A cursor that does not move would loop for ever: stop, and count the rest as unlisted.
-      if (next.checksAfter === after) break;
-      after = next.checksAfter;
+    if (headSha !== "") {
+      while (after !== null) {
+        const next = yield* gh
+          .run([
+            "api",
+            "graphql",
+            "-f",
+            `query=${CHECKS_PAGE_QUERY}`,
+            "-f",
+            `owner=${owner}`,
+            "-f",
+            `repo=${repo}`,
+            "-f",
+            `oid=${headSha}`,
+            "-f",
+            `after=${after}`,
+          ])
+          .pipe(
+            Effect.flatMap((stdout) =>
+              Effect.try({
+                try: () => parseCheckPage(stdout),
+                catch: readFailed("gh returned checks Nuko could not read."),
+              }),
+            ),
+          );
+        checks.push(...next.checks);
+        // A cursor that does not move would loop for ever: stop, and count the rest as unlisted.
+        if (next.checksAfter === after) break;
+        after = next.checksAfter;
+      }
     }
     if (after !== null) checks.push({ name: "checks GitHub did not list", outcome: "unlisted" });
     return checks;
@@ -347,7 +373,10 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
     .pipe(
       Effect.flatMap((stdout) =>
         Effect.try({
-          try: () => parsePullRequestFiles(stdout),
+          try: () => ({
+            parsed: parsePullRequestFiles(stdout),
+            refShas: extractPullFileRefShas(stdout),
+          }),
           catch: readFailed("gh returned a file list Nuko could not read."),
         }),
       ),
@@ -364,12 +393,23 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
         ],
         { concurrency: "unbounded" },
       ).pipe(
-        Effect.map(([policy, checks, changed]) => ({
-          ...facts,
-          checks,
-          files: changed,
-          localChecksPolicy: policy,
-        })),
+        Effect.flatMap(([policy, checks, fileRead]) =>
+          Effect.gen(function* () {
+            const changed = fileRead.parsed;
+            const expectedHead = facts.headSha.toLowerCase();
+            if (expectedHead !== "" && fileRead.refShas.some((refSha) => refSha !== expectedHead)) {
+              return yield* new NukoGhError({
+                message: "Pull request head changed while reading its file list.",
+              });
+            }
+            return {
+              ...facts,
+              checks,
+              files: changed,
+              localChecksPolicy: policy,
+            };
+          }),
+        ),
       ),
     ),
   );
@@ -393,7 +433,14 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   const [facts, workflows] = yield* Effect.all([withPolicy, activeWorkflows], {
     concurrency: "unbounded",
   });
-  const { baseReports, ...view } = facts;
+  const { baseReports, isPrivate, ...view } = facts;
+  if (isPrivate !== null) {
+    yield* recordKnownRepoVisibility(
+      `${owner}/${repo}`,
+      isPrivate ? "private" : "public",
+      "github",
+    );
+  }
   // A base branch with no check or status has never had CI outside Actions.
   const repositoryHasCi =
     baseReports === null || !Number.isFinite(workflows) ? null : workflows > 0 || baseReports > 0;
@@ -413,7 +460,7 @@ export interface OpenPullRequest {
 
 const OPEN_PRS_LIMIT = 50;
 
-const OPEN_PRS_QUERY = `query { search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: ${OPEN_PRS_LIMIT}) { issueCount nodes { ... on PullRequest { url title isDraft mergeable reviewDecision updatedAt repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }`;
+const OPEN_PRS_QUERY = `query { search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: ${OPEN_PRS_LIMIT}) { issueCount nodes { ... on PullRequest { url title isDraft mergeable reviewDecision updatedAt repository { nameWithOwner isPrivate } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }`;
 
 /** Blocked needs a person or a fix; working is still moving; ready waits only for review or merge. */
 export const classifyOpenPullRequest = (input: {
@@ -468,13 +515,36 @@ export const parseOpenPullRequests = (stdout: string) => {
   return { pullRequests, total: count(search.issueCount) };
 };
 
+const parseOpenPullRequestVisibilities = (
+  stdout: string,
+): ReadonlyArray<{ readonly repo: string; readonly isPrivate: boolean }> => {
+  const search = record(record(record(JSON.parse(stdout) as unknown).data).search);
+  const nodes = Array.isArray(search.nodes) ? search.nodes.map(record) : [];
+  const visibilities: Array<{ readonly repo: string; readonly isPrivate: boolean }> = [];
+  for (const node of nodes) {
+    const repo = record(node.repository);
+    const slug = text(repo.nameWithOwner);
+    if (slug !== "" && typeof repo.isPrivate === "boolean") {
+      visibilities.push({ repo: slug, isPrivate: repo.isPrivate });
+    }
+  }
+  return visibilities;
+};
+
 /** Julio's open pull requests across his repositories, newest change first. */
 export const openPullRequests = Effect.gen(function* () {
   const gh = yield* NukoGh;
   const stdout = yield* gh.run(["api", "graphql", "-f", `query=${OPEN_PRS_QUERY}`]);
-  return yield* Effect.try({
-    try: () => parseOpenPullRequests(stdout),
+  const parsed = yield* Effect.try({
+    try: () => ({
+      result: parseOpenPullRequests(stdout),
+      visibilities: parseOpenPullRequestVisibilities(stdout),
+    }),
     catch: () =>
       new NukoGhError({ message: "gh returned a pull request list Nuko could not read." }),
   });
+  for (const entry of parsed.visibilities) {
+    yield* recordKnownRepoVisibility(entry.repo, entry.isPrivate ? "private" : "public", "github");
+  }
+  return parsed.result;
 });

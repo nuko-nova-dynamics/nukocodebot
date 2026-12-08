@@ -1,6 +1,10 @@
 import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
 import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 import {
+  type ForwardedLineageBundle,
+  nukoPeerRuleBundleHeader,
+} from "../nuko/constitution/propagate.ts"; // nuko:
+import {
   type EnvironmentId,
   OrchestratorMcpFailure,
   type PeerLinkError,
@@ -20,6 +24,7 @@ import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -51,6 +56,7 @@ export class PeerMcpClient extends Context.Service<
       readonly limits: PeerCallLimits;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      readonly nukoRuleBundle?: ForwardedLineageBundle; // nuko:
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -156,6 +162,7 @@ const responseJson = (contentType: string | undefined, text: string) =>
 const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -268,7 +275,23 @@ const make = Effect.gen(function* () {
                 .map((part) => encodeURIComponent(part.toWellFormed()))
                 .join("/"),
               ...nukoPeerTurnHeader(input.sender, resolved.link.access), // nuko:
+              ...(yield* nukoPeerRuleBundleHeader(input.nukoRuleBundle, resolved.link.access, {
+                bearerToken: resolved.token,
+                senderEnvironmentId: input.sender.environmentId,
+                senderThreadId: input.sender.threadId,
+                tool: input.tool,
+                clientRequestId:
+                  typeof input.arguments.clientRequestId === "string"
+                    ? input.arguments.clientRequestId
+                    : undefined,
+              })), // nuko:
             };
+      // The peer keeps the name this environment paired with; this one follows a rename.
+      const labelHeader = {
+        [McpInvocationContext.LINK_LABEL_HEADER]: encodeURIComponent(
+          `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
+        ),
+      };
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
@@ -283,6 +306,7 @@ const make = Effect.gen(function* () {
           {
             ...limitHeader,
             ...senderHeader,
+            ...labelHeader,
             "mcp-session-id": sessionId,
             "mcp-protocol-version": PROTOCOL_VERSION,
           },

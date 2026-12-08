@@ -11,6 +11,7 @@ import {
   type NukoMemorySave,
   type NukoMemoryUndoInput,
   type NukoProposalDecideInput,
+  type NukoQuestionDismissInput,
   type NukoSidebarLayout,
   ThreadId,
 } from "@t3tools/contracts";
@@ -30,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { nukoClip } from "./clip.ts";
@@ -50,13 +52,16 @@ import {
 } from "../memory/engines.ts";
 import { removeMemoryExpiryBySaveId } from "../memory/expiries.ts";
 import {
+  closeQuestionRow,
   decideProposalRow,
   ensureBotChatTables,
   findProposal,
   findOpenQuestionLike,
   findQuestion,
   insertQuestion,
+  listOpenQuestions,
   listQuestions,
+  listNewestFailedQuestions,
   listNewestOpenQuestions,
   listQuestionsWaiting,
   listUnanchoredQuestions,
@@ -174,6 +179,28 @@ export class NukoBotChat extends Context.Service<
     readonly questionState: (
       questionId: string,
     ) => Effect.Effect<NukoBotQuestion | null, NukoBotChatError>;
+    /** Julio dismisses an open or failed question card without messaging the Bot. */
+    readonly dismissQuestion: (
+      input: NukoQuestionDismissInput,
+    ) => Effect.Effect<NukoBotQuestion, NukoBotChatError>;
+    /** The Bot closes one of its own open cards with a short reason; never touches answered cards. */
+    readonly closeQuestion: (input: {
+      readonly botThreadId: ThreadId;
+      readonly questionId: string;
+      readonly reason: string;
+    }) => Effect.Effect<
+      { readonly closed: boolean; readonly question: NukoBotQuestion },
+      NukoBotChatError
+    >;
+    /** Open question cards for one Bot, oldest first, for `t3_bot_memory_read`. */
+    readonly openQuestions: (botThreadId: ThreadId) => Effect.Effect<
+      ReadonlyArray<{
+        readonly questionId: string;
+        readonly question: string;
+        readonly createdAt: string;
+      }>,
+      NukoBotChatError
+    >;
     /** Per Bot, the cards that wait on Julio, now and after every change. */
     readonly questionsWaiting: Stream.Stream<ReadonlyArray<NukoQuestionsWaiting>, NukoBotChatError>;
     /** The stored state `questions.ts` delivers answers from; nothing else writes delivery. */
@@ -238,6 +265,21 @@ export const nukoSettleInstructionCards = (botThreadId: ThreadId) =>
       Option.match({
         onNone: () => Effect.void,
         onSome: (chat) => chat.instructionsChanged(botThreadId).pipe(Effect.ignore),
+      }),
+    ),
+  );
+
+/** Open question cards for `t3_bot_memory_read`; omitted when empty or unavailable. */
+export const nukoReadOpenQuestions = (botThreadId: ThreadId) =>
+  Effect.serviceOption(NukoBotChat).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed({}),
+        onSome: (chat) =>
+          chat.openQuestions(botThreadId).pipe(
+            Effect.map((openQuestions) => (openQuestions.length === 0 ? {} : { openQuestions })),
+            Effect.orElseSucceed(() => ({})),
+          ),
       }),
     ),
   );
@@ -318,7 +360,7 @@ const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
   question: row.question,
   options: parseList<NukoBotQuestionOption>(row.options_json),
   multiSelect: row.multi_select === 1,
-  status: row.status,
+  status: row.status === "open" ? "open" : "answered",
   listOnly: row.list_only === 1,
 });
 
@@ -390,12 +432,21 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
       ? { moreOptions: options.slice(LEGACY_OPTION_MAX + 1) }
       : {}),
     ...(row.multi_select === 1 ? { multiSelect: true } : {}),
-    status: row.status,
+    // Closed cards stay `answered` + `delivered` on the wire so older apps decode and settle them.
+    status: row.status === "open" ? "open" : "answered",
     answer: shown,
     ...(answer === null ? {} : { picked }),
-    answeredAt: row.status === "answered" ? row.answered_at : null,
+    answeredAt: row.status === "open" ? null : row.answered_at,
     // A row an earlier build answered has no delivery: its answer was sent before it was recorded.
-    delivery: row.status === "answered" ? (row.delivery ?? "delivered") : null,
+    delivery: row.status === "open" ? null : (row.delivery ?? "delivered"),
+    ...(row.status === "closed"
+      ? {
+          closed: {
+            by: row.closed_by === "bot" ? ("bot" as const) : ("julio" as const),
+            ...(row.closed_reason ? { reason: nukoClip(row.closed_reason, 300) } : {}),
+          },
+        }
+      : {}),
     // An older app cannot decode the chat event of a card with more than 4 options, so it draws
     // it above the composer. It reads a multiple-choice card with fewer as a one-choice card.
     unanchored: aboveComposer || options.length > LEGACY_OPTION_MAX + 1,
@@ -603,6 +654,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }
     const at = yield* now;
     let status: Exclude<NukoInstructionsProposal["status"], "open"> = "dismissed";
+    let writtenBase = row.base_text;
     if (input.decision === "update") {
       // A voice profile never saved is written from the starting text its card was built on.
       const base =
@@ -613,6 +665,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
           .pipe(Effect.orElseSucceed(() => true)))
           ? ""
           : row.base_text;
+      writtenBase = base;
+      // Freeze the pre-approval snapshot before touching disk so a concurrent turn starting
+      // before SQLite commits can never read uncommitted proposed_text as owner-attested.
+      if (row.target === "instructions") {
+        yield* activeConstitutionStore()
+          .freezeAttestedPreferencesIfUnset(input.threadId, base)
+          .pipe(Effect.mapError(() => failure("Could not persist attested instructions state.")));
+      }
       const written = yield* nukoStorePreferencesIf(
         { fileSystem, path },
         targetPath(input.threadId, row.target),
@@ -621,7 +681,38 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       ).pipe(Effect.mapError(() => failure("The change could not be saved.")));
       status = written ? "applied" : "outdated";
     }
-    yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(Effect.mapError(unreadable));
+    if (status === "applied") {
+      const rollbackFile = () =>
+        nukoStorePreferencesIf(
+          { fileSystem, path },
+          targetPath(input.threadId, row.target),
+          row.proposed_text,
+          writtenBase,
+        ).pipe(Effect.ignore);
+      if (row.target === "instructions") {
+        yield* activeConstitutionStore()
+          .commitInstructionCardApproval({
+            botThreadId: input.threadId,
+            baseText: row.base_text,
+            proposedText: row.proposed_text,
+            forAllBots: row.for_all_bots === 1,
+            onCommitInTransaction: decideProposalRow(sql, row.proposal_id, status, at).pipe(
+              Effect.asVoid,
+            ),
+          })
+          .pipe(
+            Effect.tapError(rollbackFile),
+            Effect.mapError(() => failure("Could not persist attested instructions state.")),
+          );
+      } else {
+        yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(
+          Effect.tapError(rollbackFile),
+          Effect.mapError(unreadable),
+        );
+      }
+    } else {
+      yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(Effect.mapError(unreadable));
+    }
     if (status === "applied" && row.for_all_bots === 1) {
       const shared = yield* shareRule(row);
       yield* recordProposalShared(sql, row.proposal_id, shared).pipe(Effect.ignore);
@@ -742,11 +833,65 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     };
   });
 
-  const readWaiting = Effect.all([listQuestionsWaiting(sql), listNewestOpenQuestions(sql)]).pipe(
-    Effect.map(([rows, newest]) => {
+  const dismissQuestion: NukoBotChat["Service"]["dismissQuestion"] = Effect.fn(
+    "NukoBotChat.dismissQuestion",
+  )(function* (input) {
+    const row = yield* readQuestion(input.questionId);
+    if (row === null || row.bot_thread_id !== input.threadId) {
+      return yield* failure("That question is not this Bot's.");
+    }
+    const closed = yield* closeQuestionRow(sql, {
+      questionId: row.question_id,
+      by: "julio",
+      reason: null,
+      at: yield* now,
+    }).pipe(Effect.mapError(() => failure("The question could not be dismissed. Try again.")));
+    const after = (yield* readQuestion(input.questionId)) ?? row;
+    if (closed) yield* notify(input.threadId);
+    return questionOf(after);
+  });
+
+  const closeQuestion: NukoBotChat["Service"]["closeQuestion"] = Effect.fn(
+    "NukoBotChat.closeQuestion",
+  )(function* (input) {
+    const row = yield* readQuestion(input.questionId);
+    if (row === null || row.bot_thread_id !== input.botThreadId) {
+      return yield* failure("That question is not yours.");
+    }
+    const reason = nukoClip(input.reason.trim(), 300);
+    const closed = yield* closeQuestionRow(sql, {
+      questionId: row.question_id,
+      by: "bot",
+      reason: reason === "" ? null : reason,
+      at: yield* now,
+    }).pipe(Effect.mapError(() => failure("The question could not be closed.")));
+    const after = (yield* readQuestion(input.questionId)) ?? row;
+    if (closed) yield* notify(input.botThreadId);
+    return { closed, question: questionOf(after) };
+  });
+
+  const openQuestions: NukoBotChat["Service"]["openQuestions"] = Effect.fn(
+    "NukoBotChat.openQuestions",
+  )(function* (botThreadId: ThreadId) {
+    const rows = yield* listOpenQuestions(sql, botThreadId).pipe(Effect.mapError(unreadable));
+    return rows.map((row) => ({
+      questionId: row.question_id,
+      question: row.question,
+      createdAt: row.created_at,
+    }));
+  });
+
+  const readWaiting = Effect.all([
+    listQuestionsWaiting(sql),
+    listNewestOpenQuestions(sql),
+    listNewestFailedQuestions(sql),
+  ]).pipe(
+    Effect.map(([rows, newest, failed]) => {
       const newestByBot = new Map(newest.map((row) => [row.bot_thread_id, row]));
+      const failedByBot = new Map(failed.map((row) => [row.bot_thread_id, row]));
       return rows.map((row): NukoQuestionsWaiting => {
         const card = newestByBot.get(row.bot_thread_id);
+        const failedRow = card === undefined ? failedByBot.get(row.bot_thread_id) : undefined;
         return {
           threadId: ThreadId.make(row.bot_thread_id),
           count: row.count,
@@ -761,6 +906,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
                   createdAt: card.created_at,
                   ...(card.list_only === 1 ? { listOnly: true } : {}),
                 },
+          ...(failedRow === undefined
+            ? {}
+            : { failedCard: { questionId: failedRow.question_id, question: failedRow.question } }),
         };
       });
     }),
@@ -946,6 +1094,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       return row === null ? null : askedOf(row);
     }),
     recordAnswer,
+    dismissQuestion,
+    closeQuestion,
+    openQuestions,
     questionsWaiting,
     delivery,
     questionState: Effect.fn("NukoBotChat.questionState")(function* (questionId: string) {

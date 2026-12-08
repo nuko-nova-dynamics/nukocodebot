@@ -37,6 +37,7 @@ import {
   parseDreamProposals,
   type DreamVerifiedProposals,
 } from "./dreamFactCheck.ts";
+import { runDreamSelfPlay } from "../constitution/selfPlay.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 
 /** Minimum retained attested owner messages since the last dream before spending a dream turn. */
@@ -92,6 +93,7 @@ export interface DreamSnapshot {
     readonly outcome: string;
     readonly reason?: string;
   }>;
+  readonly selfPlaySummary?: string | null;
 }
 
 export interface PersistedDreamRun {
@@ -594,6 +596,7 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
       ...(item.reason === undefined ? {} : { reason: cleanLine(item.reason, 120) }),
     }));
 
+  const selfPlaySummary = yield* runDreamSelfPlay(input.botThreadId);
   const snapshot: DreamSnapshot = {
     at: nowIso,
     botName,
@@ -604,6 +607,7 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     preferences,
     notes,
     settledWork,
+    ...(selfPlaySummary === null ? {} : { selfPlaySummary }),
   };
   return snapshot;
 });
@@ -656,6 +660,7 @@ const dreamRunText = (snapshot: DreamSnapshot): string => {
     "",
     noteLines,
     ...workLines,
+    ...(snapshot.selfPlaySummary ? [snapshot.selfPlaySummary] : []),
   ].join("\n");
 };
 

@@ -4,6 +4,7 @@ import {
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type NukoQuestionAnswerInput,
+  type NukoQuestionDismissInput,
   type NukoQuestionRetryInput,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
@@ -399,6 +400,58 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     Effect.uninterruptible,
   );
 
+  /** Julio dismisses an open or failed card; cancels a still-queued failed answer before closing. */
+  const dismiss = Effect.fn("Nuko.questionDelivery.dismiss")(
+    function* (input: NukoQuestionDismissInput) {
+      const question = yield* chat.delivery.find(input.questionId);
+      if (question === null || question.botThreadId !== input.threadId) {
+        return yield* new NukoBotChatError({ message: "That question is not this Bot's." });
+      }
+      if (question.delivery === "failed") {
+        const check = () =>
+          see(question).pipe(
+            Effect.mapError(
+              () => new NukoBotChatError({ message: "Could not check your answer. Try again." }),
+            ),
+          );
+        let seen = yield* check();
+        if (seen.kind === "queued") {
+          yield* Effect.exit(
+            dispatch({
+              type: "queued-run.cancel",
+              commandId: CommandId.make(
+                `nuko-question-dismiss:${question.questionId}:${question.attempt}`,
+              ),
+              threadId: question.botThreadId,
+              runId: seen.run.id,
+            }),
+          );
+          seen = yield* check();
+          if (seen.kind === "queued") {
+            return yield* new NukoBotChatError({
+              message: "Could not cancel the queued answer. Try again.",
+            });
+          }
+        }
+        if (seen.kind === "delivered" || seen.kind === "starting") {
+          yield* chat.delivery.move(
+            question,
+            ["failed"],
+            seen.kind === "delivered" ? "delivered" : "sent",
+          );
+          const state = yield* chat.questionState(input.questionId);
+          if (state === null) {
+            return yield* new NukoBotChatError({ message: "That question is gone." });
+          }
+          return state;
+        }
+      }
+      return yield* chat.dismissQuestion(input);
+    },
+    lock.withPermits(1),
+    Effect.uninterruptible,
+  );
+
   // Untraced: runs for every domain event, and nearly all return at the type check.
   const onDomainEvent = (event: OrchestrationV2DomainEvent) =>
     (event.type === "run.updated" ||
@@ -424,7 +477,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
   }).pipe(Effect.scoped);
 
-  return { answer, retry, reconcile, onDomainEvent, follow };
+  return { answer, retry, dismiss, reconcile, onDomainEvent, follow };
 });
 
 /** Julio's answers to question cards, and their delivery to the Bots that asked. */

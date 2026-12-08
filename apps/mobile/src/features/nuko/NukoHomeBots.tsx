@@ -9,6 +9,7 @@ import {
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope, type ProviderApprovalDecision } from "@t3tools/contracts";
+import { nukoQuestionTicks } from "@t3tools/shared/nuko/chatCards";
 import * as Option from "effect/Option";
 import { part, plural, useGT } from "gt-react-native";
 import { type ReactNode, useEffect, useState } from "react";
@@ -30,7 +31,7 @@ import {
   threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { questionsWaitingAtom } from "./botChat/botChatState";
+import { botChatEnvironment, questionsWaitingAtom } from "./botChat/botChatState";
 import { routineApprovalsAtom } from "./routines/routinesState";
 
 type Pane = "screen" | "sidebar";
@@ -112,6 +113,53 @@ function AnswerApproval(props: {
   );
 }
 
+/** Dismiss an open or failed question card right from Needs you without messaging the Bot. */
+function DismissQuestionAction(props: {
+  readonly bot: EnvironmentThreadShell;
+  readonly questionId: string;
+  readonly pane: Pane;
+}) {
+  const gt = useGT();
+  const { bot, questionId } = props;
+  const dismiss = useAtomCommand(botChatEnvironment.dismissQuestion, {
+    label: "dismiss question",
+  });
+  const canDismiss = useAtomValue(
+    botChatEnvironment.dismissQuestion.permissionAtom(bot.environmentId),
+  );
+  const [busy, setBusy] = useState(false);
+  return (
+    <View
+      className={cn(
+        THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+        "flex-row gap-2 pb-2 ps-[38px]",
+        props.pane === "sidebar" && "px-3 ps-[50px]",
+      )}
+    >
+      <Button
+        size="compact"
+        tone="secondary"
+        label={gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
+        disabled={!canDismiss}
+        loading={busy}
+        onPress={() => {
+          setBusy(true);
+          void dismiss({
+            environmentId: bot.environmentId,
+            input: { threadId: bot.id, questionId },
+          })
+            .then((result) => {
+              if (result._tag === "Success") {
+                nukoQuestionTicks.clear(questionId);
+              }
+            })
+            .finally(() => setBusy(false));
+        }}
+      />
+    </View>
+  );
+}
+
 export function NeedsYouRow(props: {
   readonly item: NukoNeedsYouItem<EnvironmentThreadShell>;
   readonly pane: Pane;
@@ -121,7 +169,9 @@ export function NeedsYouRow(props: {
   const appearance = botRowAppearance(props.pane, false);
   const { bot, worker, kind } = props.item;
   const detail = props.item.answerFailed // nuko: a card's answer that did not reach the Bot
-    ? gt`Your answer did not reach it`
+    ? props.item.question === undefined
+      ? gt`Your answer did not reach it`
+      : gt`Answer did not reach it: ${{ question: props.item.question }}`
     : (props.item.question ??
       (kind === "routine"
         ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
@@ -183,6 +233,9 @@ export function NeedsYouRow(props: {
       {props.item.approval === undefined ||
       (!props.item.approval.yes && !props.item.approval.no) ? null : (
         <AnswerApproval approval={props.item.approval} pane={props.pane} />
+      )}
+      {props.item.questionId === undefined ? null : (
+        <DismissQuestionAction bot={bot} questionId={props.item.questionId} pane={props.pane} />
       )}
     </View>
   );

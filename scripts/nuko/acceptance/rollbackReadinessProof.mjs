@@ -28,7 +28,10 @@ for (const mode of [
     const removalFails =
       mode === "restore-unready-cleanup-fails" || mode === "restored-with-cleanup-failure";
     const resumeFails = mode === "restore-unready-resume-fails";
-    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-rollback-readiness-"));
+    // realpath: macOS tmpdir is a symlink, and existingBuild compares resolved paths.
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-rollback-readiness-")),
+    );
     t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
     NodeFS.mkdirSync(NodePath.join(root, "userdata"));
     for (const sha of [original, candidate])

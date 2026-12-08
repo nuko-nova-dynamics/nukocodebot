@@ -1,12 +1,16 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
+import {
+  clearNukoAnswerChoice,
+  getNukoAnswerChoice,
+} from "@t3tools/client-runtime/nuko/composer-typing";
 import {
   NUKO_BOT_CHAT_WS_METHODS,
   type NukoBotChatState,
   type NukoBotQuestion,
   type NukoQuestionAnswerInput,
   type NukoQuestionAnswerResult,
+  type NukoQuestionDismissInput,
   type ThreadId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -96,6 +100,7 @@ function createBotChatFeed(threadId: ThreadId, initial: ReadonlyArray<NukoBotQue
     for (const queue of queues) Queue.offerUnsafe(queue, snapshot);
   };
   return {
+    getCurrent: () => current,
     push,
     [Symbol.dispose]: () => subscribe[Symbol.dispose](),
   };
@@ -114,6 +119,7 @@ async function openBotChat(name: string, initial: ReadonlyArray<NukoBotQuestion>
   const env = installFakeEnvironment([bot], { acceptCommands: true });
   const feed = createBotChatFeed(bot.id, initial);
   const answers: Array<NukoQuestionAnswerInput> = [];
+  const dismissals: Array<NukoQuestionDismissInput> = [];
   const answerHandler = answerRpc(
     NUKO_BOT_CHAT_WS_METHODS.answerQuestion,
     (input: NukoQuestionAnswerInput) => {
@@ -132,6 +138,25 @@ async function openBotChat(name: string, initial: ReadonlyArray<NukoBotQuestion>
       } satisfies NukoQuestionAnswerResult);
     },
   );
+  const dismissHandler = answerRpc(
+    NUKO_BOT_CHAT_WS_METHODS.dismissQuestion,
+    (input: NukoQuestionDismissInput) => {
+      dismissals.push(input);
+      const existing =
+        feed.getCurrent().find((q) => q.questionId === input.questionId) ?? initial[0]!;
+      const closed: NukoBotQuestion = {
+        ...existing,
+        questionId: input.questionId,
+        status: "answered",
+        answer: null,
+        answeredAt: "2026-12-04T02:05:00.000Z",
+        delivery: "delivered",
+        closed: { by: "julio" },
+      };
+      feed.push(feed.getCurrent().map((q) => (q.questionId === input.questionId ? closed : q)));
+      return Effect.succeed(closed);
+    },
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -146,6 +171,7 @@ async function openBotChat(name: string, initial: ReadonlyArray<NukoBotQuestion>
     clearNukoAnswerChoice(scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, bot.id)));
     useComposerDraftStore.getState().clearComposerContent(scopeThreadRef(ENVIRONMENT_ID, bot.id));
     await screen[Symbol.asyncDispose]();
+    dismissHandler[Symbol.dispose]();
     answerHandler[Symbol.dispose]();
     feed[Symbol.dispose]();
     env[Symbol.dispose]();
@@ -173,6 +199,7 @@ async function openBotChat(name: string, initial: ReadonlyArray<NukoBotQuestion>
     editor,
     feed,
     answers,
+    dismissals,
     [Symbol.asyncDispose]: dispose,
   };
 }
@@ -525,5 +552,63 @@ describe("Bot question card draft targeting on web", () => {
         }),
       ]),
     );
+  });
+
+  it("dismisses an open card directly from the card and holds a bound draft when a Bot closes its card", async () => {
+    const cardA = question("card-dismiss", "Rotate the staging key?", "2026-12-06T14:00:00.000Z", {
+      unanchored: true,
+    });
+    const cardB = question("card-resolve", "Renew the domain?", "2026-12-06T15:00:00.000Z", {
+      unanchored: true,
+    });
+    await using ctx = await openBotChat("bot-card-dismiss", [cardA, cardB]);
+
+    const cardAContainer = page.elementLocator(
+      ctx.screen.container.querySelector(`[data-nuko-question-card="card-dismiss"]`)!,
+    );
+    await userEvent.click(cardAContainer.getByRole("button", { name: "Dismiss question" }));
+    await vi.waitFor(() =>
+      expect(ctx.dismissals).toEqual([{ threadId: ctx.bot.id, questionId: "card-dismiss" }]),
+    );
+    await expect.element(page.getByText("Rotate the staging key?")).not.toBeInTheDocument();
+
+    // Target cardB via Something else, start typing, then have the Bot close cardB remotely.
+    const cardBContainer = page.elementLocator(
+      ctx.screen.container.querySelector(`[data-nuko-question-card="card-resolve"]`)!,
+    );
+    await userEvent.click(cardBContainer.getByRole("button", { name: "Something else" }));
+    await userEvent.type(ctx.editor, "Hold off until Monday");
+    ctx.feed.push([
+      {
+        ...cardB,
+        status: "answered",
+        delivery: "delivered",
+        answeredAt: "2026-12-06T15:05:00.000Z",
+        closed: { by: "bot", reason: "Julio answered in chat" },
+      },
+    ]);
+
+    await expect.element(page.getByText("No longer open: Renew the domain?")).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "This question is no longer open" }))
+      .toBeDisabled();
+    expect(ctx.answers).toEqual([]);
+  });
+
+  it("preserves a card choice across dismissal so an in-flight dictation holds instead of posting plain chat", async () => {
+    const cardA = question("card-dictate", "Ship hotfix?", "2026-12-06T16:00:00.000Z", {
+      unanchored: true,
+    });
+    await using ctx = await openBotChat("bot-dismiss-dictation", [cardA]);
+    const threadKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, ctx.bot.id));
+
+    await userEvent.click(page.getByRole("button", { name: "Something else" }));
+    expect(getNukoAnswerChoice(threadKey)).toEqual({ kind: "card", questionId: "card-dictate" });
+
+    // Dismissing the card leaves the choice intact so nukoResolveDictationBinding keeps the captured card binding,
+    // while an empty composer immediately stops showing the Answering banner.
+    await userEvent.click(page.getByRole("button", { name: "Dismiss question" }));
+    await expect.element(page.getByText("Answering: Ship hotfix?")).not.toBeInTheDocument();
+    expect(getNukoAnswerChoice(threadKey)).toEqual({ kind: "card", questionId: "card-dictate" });
   });
 });

@@ -16,7 +16,7 @@ function ApprovedBy(props: { by: string }) {
 }
 
 /** How often a webhook routine may start, and who let a routine run faster than hourly. */
-export function RoutineRateLine(props: { routine: Routine }) {
+export function RoutineRateLine(props: { routine: Routine; className?: string }) {
   const m = useMessages();
   const { routine } = props;
   // Servers before start limits sent only whether the user allowed more than hourly.
@@ -33,7 +33,7 @@ export function RoutineRateLine(props: { routine: Routine }) {
   const approval = routineRunsFast(routine) ? (routine.approval ?? null) : null;
   if (rate === null && approval === null) return null;
   return (
-    <p className="pl-5.5 text-2xs text-muted-foreground">
+    <p className={props.className ?? "text-2xs text-muted-foreground"}>
       {rate === null ? null : `${rate}.`}
       {rate !== null && approval !== null ? " " : null}
       {approval === null ? null : <ApprovedBy by={approval.by} />}

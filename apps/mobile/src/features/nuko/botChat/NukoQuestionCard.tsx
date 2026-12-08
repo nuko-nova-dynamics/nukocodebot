@@ -193,8 +193,14 @@ function QuestionCard(props: {
   ).data;
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
   const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "question answer retry" });
+  const dismiss = useAtomCommand(botChatEnvironment.dismissQuestion, {
+    label: "question dismiss",
+  });
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
+  );
+  const canDismissOperate = useAtomValue(
+    botChatEnvironment.dismissQuestion.permissionAtom(props.environmentId),
   );
   const [busy, setBusy] = useState(false);
   const listed = state?.questions?.find((q) => q.questionId === props.questionId);
@@ -210,6 +216,7 @@ function QuestionCard(props: {
   const question = listed ?? older ?? undefined;
   const view = nukoQuestionCardView(question);
   const open = view.status === "open";
+  const canDismiss = open || (view.status === "answered" && view.delivery === "failed");
   const ticks = useSyncExternalStore(nukoQuestionTicks.subscribe, () =>
     nukoQuestionTicks.get(props.questionId),
   );
@@ -253,15 +260,57 @@ function QuestionCard(props: {
       input: { threadId: props.botThreadId, questionId: props.questionId },
     }).finally(() => setBusy(false));
   };
+  const dismissCard = () => {
+    setBusy(true);
+    void dismiss({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId: props.questionId },
+    })
+      .then((result) => {
+        const ok = result._tag === "Success";
+        if (ok) {
+          nukoQuestionTicks.clear(props.questionId);
+        }
+        void Haptics.notificationAsync(
+          ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
+        );
+      })
+      .finally(() => setBusy(false));
+  };
   const otherLetter = nukoOptionLetter(props.options.length);
   const somethingElse = gt({
     context: "the last choice on a Bot's question card; it moves to the message box",
   })`Something else`;
   return (
     <View className="mb-3 gap-0.5 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2">
-      <Text selectable className="px-1 pb-1.5 font-t3-bold text-[15px] text-foreground">
-        {props.question}
-      </Text>
+      <View className="flex-row items-start gap-2 px-1 pb-1.5">
+        <Text selectable className="min-w-0 flex-1 font-t3-bold text-[15px] text-foreground">
+          {props.question}
+        </Text>
+        {canDismiss ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt({
+              context: "button: dismiss an open question card",
+            })`Dismiss question`}
+            accessibilityState={{ disabled: !canDismissOperate || busy }}
+            disabled={!canDismissOperate || busy}
+            hitSlop={8}
+            onPress={dismissCard}
+            className={cn(
+              "-me-1 -mt-1 size-8 items-center justify-center rounded-lg active:bg-subtle",
+              (!canDismissOperate || busy) && "opacity-40",
+            )}
+          >
+            <SymbolView
+              name="xmark"
+              size={13}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+          </Pressable>
+        ) : null}
+      </View>
       {props.options.map((option, index) => (
         <OptionRow
           key={option.label}
@@ -374,6 +423,21 @@ function QuestionCard(props: {
             </Text>
           </Pressable>
         </View>
+      ) : null}
+      {view.status === "closed" ? (
+        <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
+          {view.by === "bot" ? (
+            view.reason !== null ? (
+              gt({
+                context: "a Bot's question card that the Bot closed with a reason",
+              })`Resolved: ${{ reason: view.reason }}`
+            ) : (
+              <T context="a Bot's question card that the Bot closed">Resolved</T>
+            )
+          ) : (
+            <T context="a Bot's question card that Julio dismissed">Dismissed</T>
+          )}
+        </Text>
       ) : null}
     </View>
   );
@@ -515,6 +579,7 @@ export type NukoAnswerTarget =
       readonly kind: "answered";
       readonly questionId: string;
       readonly question: string;
+      readonly closed?: true;
       readonly next: { readonly questionId: string; readonly question: string } | null;
       readonly sendAsMessage: () => void;
       readonly answerNext: (() => void) | null;
@@ -571,6 +636,7 @@ export function useNukoAnswerTarget(
     kind: "answered",
     questionId: resolved.questionId,
     question: resolved.question,
+    ...(resolved.closed ? { closed: true as const } : {}),
     next,
     sendAsMessage,
     answerNext:
@@ -620,10 +686,15 @@ export function NukoAnswerLine(props: { readonly target: NukoAnswerTarget }) {
     return (
       <View className="gap-1 bg-screen px-4 py-1.5">
         <Text className="font-sans text-xs text-warning-foreground" numberOfLines={2}>
-          {gt({
-            context:
-              "above the message box: the question card this draft was typed for is no longer open",
-          })`Already answered: ${{ question: props.target.question }}`}
+          {props.target.closed
+            ? gt({
+                context:
+                  "above the message box: the question card this draft was typed for was dismissed or closed",
+              })`No longer open: ${{ question: props.target.question }}`
+            : gt({
+                context:
+                  "above the message box: the question card this draft was typed for is no longer open",
+              })`Already answered: ${{ question: props.target.question }}`}
         </Text>
         <View className="flex-row flex-wrap items-center gap-4">
           {answerNext === null ? null : (

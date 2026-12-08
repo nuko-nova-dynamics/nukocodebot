@@ -201,10 +201,11 @@ it.effect(
         );
         const launch = yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
         const text = launch.initialMessage!.text;
+        assert.include(text, "Also check the open standing goals below");
         assert.include(text, "- Standing goals (open):");
         assert.include(
           text,
-          '"Ship invoice export" (high priority; overdue, due 2026-11-01; no update in 63 days)',
+          '[goal g-overdue] "Ship invoice export" (high priority; overdue, due 2026-11-01; no update in 63 days)',
         );
         assert.notInclude(text, "Already finished goal");
         assert.include(text, '"Flaky feed": failed at');
@@ -276,11 +277,77 @@ it("formats heartbeat snapshot: local due dates, goal ranking, secret masking, v
   assert.notInclude(text, "supersecret123");
   assert.include(
     text,
-    `"Keep nightly evals green" (active cadence; criteria: All eval suites pass; verify: ${exactVerifyCommand})`,
+    `[goal active-ready] "Keep nightly evals green" (active cadence; criteria: All eval suites pass; verify: ${exactVerifyCommand})`,
   );
-  assert.include(text, '"Multiline command goal" (verify: see t3_bot_memory_read)');
+  assert.include(
+    text,
+    '[goal multiline-verify] "Multiline command goal" (verify: see t3_bot_memory_read)',
+  );
   assert.include(text, "and 4 more");
+
+  // Default heartbeat checklist covers standing goals, and heartbeat cadence ranks ahead of manual.
+  assert.include(NUKO_HEARTBEAT_CHECKLIST, "6. Standing goals:");
+  const noGoalsText = heartbeatRunText({
+    at: "2026-12-04T01:00:00.000Z",
+    today: "2026-12-03",
+    openWork: [],
+    openWorkHidden: 0,
+    goals: [],
+    projects: [],
+    routines: [],
+    lastHeartbeat: null,
+    nuko: null,
+  });
+  assert.notInclude(noGoalsText, "Also check the open standing goals below");
+
+  const cadenceText = heartbeatRunText({
+    at: "2026-12-04T01:00:00.000Z",
+    today: "2026-12-03",
+    openWork: [],
+    openWorkHidden: 0,
+    goals: [
+      { ...baseGoal, id: "g-manual", text: "Manual goal", cadence: "manual" },
+      { ...baseGoal, id: "g-heartbeat", text: "Heartbeat goal", cadence: "heartbeat" },
+      { ...baseGoal, id: "g-active", text: "Active goal", cadence: "active" },
+    ],
+    projects: [],
+    routines: [],
+    lastHeartbeat: null,
+    nuko: null,
+  });
+  assert.isBelow(cadenceText.indexOf("[goal g-active]"), cadenceText.indexOf("[goal g-heartbeat]"));
+  assert.isBelow(cadenceText.indexOf("[goal g-heartbeat]"), cadenceText.indexOf("[goal g-manual]"));
 });
+
+it.effect(
+  "a heartbeat keeps the last attention report across quiet runs so overdue goals do not oscillate",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const heartbeat = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "bot" },
+        );
+        yield* runOnce(
+          world,
+          heartbeat.task.id,
+          "Line 6: [goal g-overdue] is overdue since 2026-12-04.",
+        );
+        yield* TestClock.adjust("1 hour");
+        yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
+        yield* TestClock.adjust("1 hour");
+        const thirdPrompt = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"))
+          .initialMessage!.text;
+        assert.include(thirdPrompt, "- Last heartbeat: nothing at ");
+        assert.include(thirdPrompt, "- Last heartbeat report: attention at ");
+        assert.include(thirdPrompt, "Line 6: [goal g-overdue] is overdue since 2026-12-04.");
+      }),
+    );
+  },
+);
 
 it.effect("a heartbeat's finding waits on Julio's list unless it says he is needed now", () => {
   const world = makeRoutineWorld();

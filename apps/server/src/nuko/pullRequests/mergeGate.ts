@@ -16,6 +16,14 @@ export interface MergeGateFile {
 
 export type LocalChecksPolicy = ReadOutcome<ReadonlyArray<string>>;
 
+export interface VerifiedFlakeEvidence {
+  readonly checkName: string;
+  readonly headSha: string;
+  readonly isolatedRerunsPassed: number;
+  readonly isolatedRerunsTotal: number;
+  readonly suiteFileCount: number;
+}
+
 export interface MergeGateInput {
   readonly state: string;
   readonly isDraft: boolean;
@@ -56,6 +64,8 @@ export interface MergeGateInput {
   /** The last review round: 1 reviews the change, 2 only verifies round 1's fixes. */
   readonly reviewRound: number;
   readonly proof: MergeProof;
+  /** Fail-closed clearance for a single verified CI flake in a >=500-file suite (>=3/3 reruns). */
+  readonly verifiedFlake?: VerifiedFlakeEvidence | undefined;
 }
 
 /** What the worker's report attaches, item by item, so a sentence cannot pass for a result. */
@@ -235,6 +245,40 @@ const nukoIsVisualProof = (reference: string) => {
   );
 };
 
+const TEST_ONLY_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/iu;
+const ANCHORED_TEST_PROOF = /\b(?:test|tests|spec|vitest|check:changed|vp\s+test)\b/iu;
+
+const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
+  const lower = path.toLowerCase();
+  const areas = new Set<Area>();
+  for (const file of AREA_FILES) {
+    if (file.pattern.test(lower)) areas.add(file.area);
+  }
+  const segments = path.split("/");
+  const dirs = segments.slice(0, -1).map((dir) => dir.toLowerCase());
+  const words = nameWords(segments.at(-1) ?? "");
+  for (const area of AREA_NAMES) {
+    if (dirs.some((dir) => area.dirs.has(dir)) || words.some((word) => area.words.has(word))) {
+      areas.add(area.area);
+    }
+  }
+  return [...areas];
+};
+
+const isTestOnlyMigrationPath = (path: string): boolean => {
+  if (!TEST_ONLY_FILE.test(path)) return false;
+  const lower = path.toLowerCase();
+  if (AREA_FILES.some(({ pattern }) => pattern.test(lower))) return false;
+  return sensitiveAreasFor(path).every((area) => area === "database schema");
+};
+
+const isTestOnlyMigrationFile = (file: MergeGateFile): boolean => {
+  const paths = [file.path, file.previousPath].filter(
+    (value): value is string => value !== undefined && value !== "",
+  );
+  return paths.length > 0 && paths.every(isTestOnlyMigrationPath);
+};
+
 const UI_FILE = /\.(tsx|jsx|css|scss|sass|less|html|vue|svelte|swift|kt|storyboard)$/i;
 
 export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
@@ -319,8 +363,52 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
         : "Whether the repository runs CI could not be read, and no check has reported.",
     );
   }
+  const TERMINAL_FLAKE_FAILURES = new Set(["failure", "timed_out"]);
   const failing = input.checks.filter((check) => !PASSING.has(check.outcome.toLowerCase()));
-  if (failing.length > 0) {
+  const failed = input.proof.checks.filter((check) => check.result !== "passed");
+  const flake = input.verifiedFlake;
+  const flakeName = flake?.checkName.trim().toLowerCase() ?? "";
+  const fullHead = input.headSha.trim().toLowerCase();
+  const hasPassingRerunProof =
+    flakeName !== "" &&
+    /^[0-9a-f]{40}$/u.test(fullHead) &&
+    input.proof.checks.some((check) => {
+      if (check.result !== "passed") return false;
+      const lower = check.name.trim().toLowerCase();
+      if (!lower.startsWith(flakeName)) return false;
+      const rest = lower.slice(flakeName.length);
+      if (
+        !/^(?:\s*[:–—-]\s*|\s+)(?:isolated\s+)?(?:reruns?|retries|retry|isolated\s+runs?)\b/iu.test(
+          rest,
+        )
+      ) {
+        return false;
+      }
+      const hexTokens = [...rest.matchAll(/(?<![0-9a-f])([0-9a-f]{7,})(?![0-9a-f])/gu)].map(
+        (match) => match[1]!,
+      );
+      return hexTokens.length > 0 && hexTokens.every((token) => fullHead.startsWith(token));
+    });
+  const flakeCleared =
+    flake !== undefined &&
+    flakeName !== "" &&
+    input.headSha !== "" &&
+    flake.headSha.toLowerCase() === input.headSha.toLowerCase() &&
+    flake.suiteFileCount >= 500 &&
+    flake.isolatedRerunsTotal >= 3 &&
+    flake.isolatedRerunsPassed === flake.isolatedRerunsTotal &&
+    failing.length === 1 &&
+    TERMINAL_FLAKE_FAILURES.has(failing[0]!.outcome.toLowerCase()) &&
+    failing[0]!.name.trim().toLowerCase() === flakeName &&
+    failed.length === 1 &&
+    failed[0]!.name.trim().toLowerCase() === flakeName &&
+    hasPassingRerunProof &&
+    input.checks.some(
+      (check) =>
+        check.outcome.toLowerCase() === "success" && check.name.trim().toLowerCase() !== flakeName,
+    );
+
+  if (failing.length > 0 && !flakeCleared) {
     reasons.push(
       `Checks not passed: ${failing.map((check) => `${check.name} (${check.outcome.toLowerCase()})`).join(", ")}.`,
     );
@@ -328,14 +416,20 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (input.changedFiles > input.files.length) {
     reasons.push(`GitHub listed ${input.files.length} of its ${input.changedFiles} files.`);
   }
+  const hasAnchoredTestProof = input.proof.checks.some(
+    (check) => check.result === "passed" && ANCHORED_TEST_PROOF.test(check.name),
+  );
+  // Executable `.github/workflows/*.yml` files always stay gated behind manual approval because
+  // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
-  const sensitive = input.files.flatMap((file) =>
-    [file.path, file.previousPath].flatMap((path) => {
+  const sensitive = input.files.flatMap((file) => {
+    if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
+    return [file.path, file.previousPath].flatMap((path) => {
       if (path === undefined || path === "") return [];
       const area = nukoSensitiveArea(path);
       return area === null ? [] : [{ path, area }];
-    }),
-  );
+    });
+  });
   if (sensitive.length > 0) {
     const areas = [...new Set(sensitive.map((file) => file.area))];
     reasons.push(
@@ -343,8 +437,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     );
   }
   if (input.proof.checks.length === 0) reasons.push("The proof lists no tests or checks that ran.");
-  const failed = input.proof.checks.filter((check) => check.result !== "passed");
-  if (failed.length > 0) {
+  if (failed.length > 0 && !flakeCleared) {
     reasons.push(`The proof lists failed checks: ${failed.map((check) => check.name).join(", ")}.`);
   }
   if (

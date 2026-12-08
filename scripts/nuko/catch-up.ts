@@ -22,12 +22,10 @@ import {
   assertIdle,
   assertRemote,
   atomicJson,
-  build,
   catchUpCycle,
   checked,
   commandError,
   commandLog,
-  databasePath,
   git,
   gitFetch,
   job,
@@ -39,12 +37,13 @@ import {
   type Result,
   Skip,
   toolchain,
-  upgradeProbe,
-  withServer,
+  verifyUpgrade,
   worktree,
 } from "./maintenance.ts";
 import { startCatchUpAgent } from "./install-routine.ts";
 import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
+import { verifyOnMac } from "./mac-verify.ts";
+import { verifyOnBoxes } from "./remote-verify.ts";
 import { verifyBaseline } from "./test-baseline.ts";
 
 const [phase] = process.argv[2]?.startsWith("--") ? [] : process.argv.splice(2, 1);
@@ -103,7 +102,8 @@ type Prepared = {
   cwd: string;
   botPaths?: string[];
   acceptance?: string | undefined;
-  verdict?: { tree: string; commit: string; passed: boolean } | null;
+  /** `rollbackChecked` is absent on a verdict from a script that did not check rollback. */
+  verdict?: { tree: string; commit: string; passed: boolean; rollbackChecked?: boolean } | null;
   /** How many times Nuko main moved after `base` and was merged in. */
   mainMoves?: number;
 };
@@ -126,8 +126,12 @@ await job(
       upstreamMain: string;
       scratch: string;
       migrationParents?: readonly string[];
+      /** Install dependencies before checking here; boxes install their own. */
+      install?: boolean;
+      /** The Nuko main a host runs before this build, when it is not `base`; null for none. */
+      rollback?: string | null;
     }) {
-      const { cwd, base, upstreamMain, scratch, migrationParents } = options;
+      const { cwd, base, upstreamMain, scratch, migrationParents, rollback = base } = options;
       const { vp, env } = toolchain(cwd);
       step("Verify migration manifests and generated files");
       verifyMigrations(cwd, [...new Set(migrationParents ?? [base, upstreamMain])]);
@@ -139,10 +143,6 @@ await job(
       if (markers.length > 0) {
         throw new Error(`The merge contains conflict markers: ${markers.slice(0, 5).join("; ")}`);
       }
-      vp(["run", "i18n:check"]);
-      vp(["test", "run", rebrandTest]);
-
-      step("Compare known test failures with upstream main");
       const tracked = splitFiles(git(cwd, "ls-files", "-z"));
       const botsAndNuko = tracked.filter(
         (file) =>
@@ -163,6 +163,36 @@ await job(
             testFile.test(file) && sources.has(file.replace(/(?:\.browser)?\.test\.[^.]+$/, "")),
         ),
       ]);
+      // Every heavy check runs on the Mac (NUKO_MAC_HOST) when it is idle and passes them, else
+      // on instabox boxes; this host runs them only when neither can, and for a sandbox, whose
+      // remotes neither can reach.
+      const remoteOptions = {
+        repo,
+        cwd,
+        base,
+        rollback,
+        upstreamMain,
+        selected,
+        botsAndNuko,
+        home: root,
+        hostScratch: scratch,
+        env,
+        step,
+        note,
+      };
+      const mac = sandbox === undefined ? await verifyOnMac(remoteOptions) : undefined;
+      const remote =
+        mac !== undefined &&
+        (mac.passed || (await verifyOnBoxes({ ...remoteOptions, hostProbed: mac.hostProbed })));
+      if (remote) return;
+      if (options.install) {
+        step("Install dependencies");
+        vp(["i", "--frozen-lockfile"]);
+      }
+      vp(["run", "i18n:check"]);
+      vp(["test", "run", rebrandTest]);
+
+      step("Compare known test failures with upstream main");
       const allowance = verifyBaseline(repo, scratch, cwd, upstreamMain, selected, note);
       step("Run changed-file checks");
       checked(
@@ -182,19 +212,7 @@ await job(
       const tests = botsAndNuko.filter((file) => !allowance.includes(file));
       if (tests.length > 0) vp(["test", "run", ...tests]);
       step("Build and test the database upgrade");
-      build(cwd);
-      const old = worktree(repo, scratch, base);
-      const home = NodeFS.mkdtempSync(NodePath.join(scratch, "old-home-"));
-      try {
-        build(old);
-        await withServer(old, home, async () => {});
-        await upgradeProbe(cwd, scratch, databasePath(home));
-        if (NodeFS.existsSync(databasePath(root)))
-          await upgradeProbe(cwd, scratch, databasePath(root));
-      } finally {
-        removeWorktree(repo, old);
-        NodeFS.rmSync(home, { force: true, recursive: true });
-      }
+      await verifyUpgrade({ repo, cwd, scratch, base, rollback, root });
     }
 
     /** Verifies current Nuko main and publishes only its upstream acceptance record. */
@@ -230,9 +248,15 @@ await job(
       const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "accept-"));
       const cwd = worktree(repo, scratch, commit);
       try {
-        step("Install dependencies");
-        toolchain(cwd).vp(["i", "--frozen-lockfile"]);
-        await verifyChecks({ cwd, base, upstreamMain, scratch });
+        await verifyChecks({
+          cwd,
+          base,
+          upstreamMain,
+          scratch,
+          install: true,
+          // Without an acceptance record `base` is upstream's commit, which no host runs.
+          rollback: record?.commit ?? null,
+        });
         if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
           throw new Error("The worktree changed during verification.");
         if (dryRun) {
@@ -468,10 +492,12 @@ await job(
         upstreamMain: tips.main,
         scratch,
         migrationParents: [checkBase ?? base, base, tips.main],
+        // `checkBase` is where the changed-file checks start; hosts run the newest main merged.
+        rollback: base,
       });
       if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
         throw new Error("The worktree changed during verification.");
-      prepared.verdict = { commit, tree, passed: true };
+      prepared.verdict = { commit, tree, passed: true, rollbackChecked: true };
       save(prepared);
       verifying = false;
       note(`Verified tree ${tree}.`);
@@ -502,7 +528,8 @@ await job(
     async function publish(prepared: Prepared) {
       const { cwd, base, tips, verdict } = prepared;
       step("Check the verified tree");
-      if (!verdict?.passed) throw new Error("Verify must pass before publishing.");
+      if (!verdict?.passed || !verdict.rollbackChecked)
+        throw new Error("Verify must pass before publishing.");
       const { commit, tree } = verdict;
       if (
         git(cwd, "rev-parse", "HEAD") !== commit ||

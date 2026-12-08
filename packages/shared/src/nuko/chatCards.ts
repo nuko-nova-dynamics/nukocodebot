@@ -167,6 +167,7 @@ export type NukoComposerAnswerState =
       readonly kind: "answered";
       readonly questionId: string;
       readonly question: string;
+      readonly closed?: true;
       readonly next: { readonly questionId: string; readonly question: string } | null;
     };
 
@@ -200,7 +201,7 @@ export function nukoComposerAnswerState(input: {
       : { kind: "loading", questionId: binding.questionId, question: binding.question };
   }
   const bound = input.questions.find((question) => question.questionId === binding.questionId);
-  if (bound?.status === "open") {
+  if (bound?.status === "open" && bound.closed === undefined) {
     return canAnswerByText
       ? { kind: "answering", questionId: bound.questionId, question: bound.question }
       : { kind: "none" };
@@ -211,6 +212,7 @@ export function nukoComposerAnswerState(input: {
     kind: "answered",
     questionId: binding.questionId,
     question: bound?.question ?? binding.question,
+    ...(bound?.closed !== undefined ? { closed: true as const } : {}),
     next:
       nextOpen === null ? null : { questionId: nextOpen.questionId, question: nextOpen.question },
   };
@@ -255,7 +257,7 @@ function newestOpenQuestion(
 ): NukoBotQuestion | null {
   let newest: NukoBotQuestion | null = null;
   for (const question of questions ?? []) {
-    if (question.status !== "open") continue;
+    if (question.status !== "open" || question.closed !== undefined) continue;
     if (newest === null || question.createdAt > newest.createdAt) newest = question;
   }
   return newest;
@@ -269,7 +271,10 @@ export function nukoAnswerTarget(
   if (choice?.kind !== "card") return null;
   return (
     (questions ?? []).find(
-      (question) => question.status === "open" && question.questionId === choice.questionId,
+      (question) =>
+        question.status === "open" &&
+        question.closed === undefined &&
+        question.questionId === choice.questionId,
     ) ?? null
   );
 }
@@ -278,13 +283,16 @@ export function nukoAnswerTarget(
 export const nukoOptionLetter = (index: number) => String.fromCharCode(65 + index);
 
 /**
- * How a question card shows: open with its options, or answered with the options Julio picked
- * and his own words, and whether the Bot has his answer: `waiting` (it has not read it yet),
- * `delivered`, or `failed` (it did not arrive; the card offers Send again). `unknown` while the
- * chat's state has not loaded or an older server sent none.
+ * Card display state: `open`, `closed` (dismissed by Julio or resolved by the Bot), `answered`
+ * (with delivery state), or `unknown` while state has not loaded.
  */
 export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
   | { readonly status: "unknown" | "open" }
+  | {
+      readonly status: "closed";
+      readonly by: "julio" | "bot";
+      readonly reason: string | null;
+    }
   | {
       readonly status: "answered";
       readonly picked: ReadonlyArray<number>;
@@ -292,6 +300,13 @@ export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
       readonly delivery: "waiting" | "delivered" | "failed";
     } {
   if (question === undefined) return { status: "unknown" };
+  if (question.closed !== undefined) {
+    return {
+      status: "closed",
+      by: question.closed.by,
+      reason: question.closed.reason ?? null,
+    };
+  }
   if (question.status === "open") return { status: "open" };
   const answer = question.answer;
   return {
@@ -369,6 +384,7 @@ export const nukoComposerQuestions = (questions: ReadonlyArray<NukoBotQuestion> 
     .filter(
       (question) =>
         (question.aboveComposer ?? question.unanchored) &&
+        question.closed === undefined &&
         (question.status === "open" || question.delivery !== "delivered"),
     )
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt));

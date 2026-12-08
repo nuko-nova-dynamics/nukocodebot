@@ -562,3 +562,79 @@ it.effect(
       assert.strictEqual(reads, 1);
     }),
 );
+
+it.effect(
+  "includes overdue open standing goals in the morning brief and excludes settled or future ones",
+  () => {
+    const world = makeRoutineWorld();
+    world.bot.botConfig = {
+      ...chief,
+      goals: [
+        {
+          id: "g-overdue",
+          text: "Ship catch-up PRs token=supersecret123",
+          priority: "high",
+          due: "2026-12-04",
+          state: "open",
+          setBy: "julio",
+          createdAt: "2026-12-01T10:00:00.000Z",
+          changedAt: "2026-12-02T10:00:00.000Z",
+        },
+        {
+          id: "g-future",
+          text: "Future goal",
+          priority: "normal",
+          due: "2026-12-20",
+          state: "open",
+          setBy: "julio",
+          createdAt: "2026-12-01T10:00:00.000Z",
+          changedAt: "2026-12-02T10:00:00.000Z",
+        },
+        {
+          id: "g-done",
+          text: "Completed overdue goal",
+          priority: "high",
+          due: "2026-12-01",
+          state: "done",
+          setBy: "julio",
+          createdAt: "2026-11-28T10:00:00.000Z",
+          changedAt: "2026-12-02T10:00:00.000Z",
+        },
+      ],
+    };
+    return run(
+      world,
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-06T13:00:00.000Z"));
+        const { routines } = yield* services;
+        yield* routines.reconcile();
+        const prompt = yield* runBrief(world, "Needs you:\n- Ship catch-up PRs is overdue.");
+        assert.include(
+          prompt,
+          'Put only the goals listed under "Overdue standing goals:" below under "Needs you:" with their Bot, even if already overdue yesterday',
+        );
+        assert.include(
+          prompt,
+          "Leave other standing goals (including any mentioned in routine results) and internal goal IDs out of the brief.",
+        );
+        assert.include(prompt, "Overdue standing goals:");
+        assert.include(prompt, '- Scout: "Ship catch-up PRs [secret withheld]"');
+        assert.notInclude(prompt, "g-overdue");
+        assert.include(prompt, "high priority; due 2026-12-04");
+        assert.notInclude(prompt, "supersecret123");
+        assert.notInclude(prompt, "Future goal");
+        assert.notInclude(prompt, "Completed overdue goal");
+
+        // When no standing goals are overdue, the overdue-goal section is omitted and routine-mentioned goals are excluded.
+        world.bot.botConfig = { ...chief, goals: [] };
+        yield* TestClock.adjust("1 day");
+        const cleanPrompt = yield* runBrief(world, "NOTHING TO REPORT");
+        assert.notInclude(cleanPrompt, "Overdue standing goals:");
+        assert.include(
+          cleanPrompt,
+          "Leave standing goals and internal goal IDs out of the brief (even if a routine result mentions one).",
+        );
+      }),
+    );
+  },
+);

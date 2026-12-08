@@ -4,10 +4,18 @@ import * as Schema from "effect/Schema";
 
 import { recordOrEmpty } from "../records.ts";
 import { NukoGh, NukoGhError } from "./github.ts";
+import { nukoSensitiveArea } from "./mergeGate.ts";
 
 const PULL_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/;
 const SHA = /^[0-9a-f]{40}$/i;
 const MAX_LANDED = 10;
+const SHARED_MANIFEST_FILE =
+  /(^|\/)(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|package-lock\.json|tsconfig(?:\.[^/]+)?\.json)$/iu;
+
+const extractFilePaths = (entries: ReadonlyArray<Record<string, unknown>>): ReadonlyArray<string> =>
+  entries.flatMap((entry) =>
+    [text(entry.filename), text(entry.previous_filename)].filter((value) => value !== ""),
+  );
 
 const record = recordOrEmpty;
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -29,6 +37,8 @@ export interface MergeRecheck {
   readonly landedCount: number | null;
   /** The base was force-pushed since the check: the checked commit is no longer under it. */
   readonly baseRewritten: boolean;
+  /** True when baseMoved commits touched strictly disjoint non-sensitive files from the PR; null if unknown. */
+  readonly baseMoveDisjoint: boolean | null;
 }
 
 /**
@@ -80,6 +90,7 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
       landedBetween: [],
       landedCount: 0,
       baseRewritten: false,
+      baseMoveDisjoint: null,
     } satisfies MergeRecheck;
   }
   // Retargeted after the check, even to a branch since made the default: outside the approval.
@@ -96,6 +107,7 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
     landedBetween: [],
     landedCount: 0,
     baseRewritten: false,
+    baseMoveDisjoint: null,
   } satisfies MergeRecheck;
 
   // GitHub can report a merge before it names the merge commit: merged, base unknown.
@@ -138,11 +150,78 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
     } satisfies MergeRecheck;
   }
   const landed = compare.value.commits.map(record);
+  const landedCount =
+    typeof compare.value.ahead_by === "number" ? compare.value.ahead_by : landed.length;
+  const compareFiles = Array.isArray(compare.value.files) ? compare.value.files.map(record) : null;
+  let baseMoveDisjoint: boolean | null = null;
+  if (
+    compareFiles !== null &&
+    compareFiles.length > 0 &&
+    compareFiles.length < 300 &&
+    landedCount <= MAX_LANDED &&
+    landed.length === landedCount
+  ) {
+    // Inspect each landed commit's own files (not just the net compare diff) so a touch-and-revert
+    // commit between the check and merge still counts as overlapping.
+    const landedPathSet = new Set<string>(extractFilePaths(compareFiles));
+    let allCommitFilesComplete = true;
+    for (const entry of landed) {
+      const sha = text(entry.sha);
+      if (!SHA.test(sha)) {
+        allCommitFilesComplete = false;
+        break;
+      }
+      const detail = yield* json(["api", `repos/${owner}/${repo}/commits/${sha}`]).pipe(
+        Effect.option,
+      );
+      if (detail._tag === "None" || !Array.isArray(detail.value.files)) {
+        allCommitFilesComplete = false;
+        break;
+      }
+      const commitFiles = detail.value.files.map(record);
+      if (commitFiles.length === 0 || commitFiles.length >= 300) {
+        allCommitFilesComplete = false;
+        break;
+      }
+      for (const path of extractFilePaths(commitFiles)) landedPathSet.add(path);
+    }
+    const landedPaths = [...landedPathSet];
+    if (!allCommitFilesComplete) {
+      baseMoveDisjoint = null;
+    } else if (
+      landedPaths.some(
+        (path) => nukoSensitiveArea(path) !== null || SHARED_MANIFEST_FILE.test(path),
+      )
+    ) {
+      baseMoveDisjoint = false;
+    } else if (landedPaths.length > 0) {
+      const prFilesRaw = yield* gh
+        .run(["api", `repos/${owner}/${repo}/pulls/${number}/files?per_page=100`])
+        .pipe(
+          Effect.flatMap((stdout) => decodeJson(stdout)),
+          Effect.option,
+        );
+      if (prFilesRaw._tag === "Some" && Array.isArray(prFilesRaw.value)) {
+        const prFiles = prFilesRaw.value.map(record);
+        const expectedChanged = typeof pull.changed_files === "number" ? pull.changed_files : null;
+        const prFilesComplete =
+          expectedChanged !== null
+            ? expectedChanged > 0 && prFiles.length === expectedChanged
+            : prFiles.length < 100;
+        if (prFiles.length > 0 && prFilesComplete) {
+          const prPaths = extractFilePaths(prFiles);
+          baseMoveDisjoint =
+            prPaths.length > 0 &&
+            !prPaths.some((path) => landedPathSet.has(path) || SHARED_MANIFEST_FILE.test(path));
+        }
+      }
+    }
+  }
   return {
     ...result,
     baseMoved: true,
-    landedCount:
-      typeof compare.value.ahead_by === "number" ? compare.value.ahead_by : landed.length,
+    landedCount,
+    baseMoveDisjoint,
     landedBetween: landed.slice(-MAX_LANDED).map((entry) => ({
       sha: text(entry.sha).slice(0, 12),
       title: text(record(entry.commit).message).split("\n")[0] ?? "",

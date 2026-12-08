@@ -23,6 +23,7 @@ import {
 } from "./botChat/BotChatService.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoCallerTurn as callerTurn } from "./callerTurn.ts";
+import { activeConstitutionStore } from "./constitution/store.ts";
 import { lineDiff, lines } from "./lineDiff.ts";
 import {
   nukoListInstructionsVersions,
@@ -259,9 +260,11 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
     }
     if (input.action === "propose" && Option.isSome(chat)) {
       const forAllBots = input.forAllBots === true;
-      if (forAllBots && nukoSharedRuleText(lineDiff(lines(current), lines(next)).added) === "") {
+      const diff = lineDiff(lines(current), lines(next));
+      const retiresActiveShared = activeConstitutionStore().retiresAttestedSharedRule(diff.removed);
+      if (forAllBots && nukoSharedRuleText(diff.added) === "" && !retiresActiveShared) {
         return yield* failure(
-          "forAllBots shares the lines your change adds, and this change adds none. Add the rule as a line.",
+          "forAllBots shares the lines your change adds or retires an attested shared rule, and this change does neither.",
         );
       }
       const reason = nukoClip(input.reason ?? "", 300);
@@ -281,6 +284,11 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
         next: "Julio sees the change with Update and Not now in your chat. Do not apply it yourself; your instructions stay as they are until he picks Update.",
       };
     }
+    // Freeze pre-edit preferences before a Bot tool rewrites preferences.md so unapproved edits
+    // never elevate into owner-attested authority without an explicit Update approval.
+    yield* activeConstitutionStore()
+      .freezeAttestedPreferencesIfUnset(callerId, current)
+      .pipe(Effect.mapError(unreadable));
     const written = yield* nukoStorePreferencesIf(files, preferencesPath, current, next).pipe(
       Effect.mapError(unreadable),
     );
@@ -310,6 +318,9 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
     Effect.mapError(unreadable),
   );
   yield* nukoGuardDreamPreferencesChange(callerId, currentForRestore, restored, false);
+  yield* activeConstitutionStore()
+    .freezeAttestedPreferencesIfUnset(callerId, currentForRestore)
+    .pipe(Effect.mapError(unreadable));
   const before =
     (yield* nukoStorePreferences(files, preferencesPath, restored).pipe(
       Effect.mapError(unreadable),
