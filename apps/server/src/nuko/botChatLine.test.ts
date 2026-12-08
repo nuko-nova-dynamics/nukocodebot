@@ -202,7 +202,7 @@ it.effect("keeps a line that looks like a secret off the config, even past the f
   }),
 );
 
-it.effect("skips workers and the setup prompt, and shows peer and guest messages", () =>
+it.effect("skips workers, the setup prompt, and peer Bot messages, and shows guest messages", () =>
   Effect.gen(function* () {
     const { lines, reactor } = world();
     yield* reactor.onEvent(updated(userItem("w", 1_000, "Run the tests.", { threadId: workerId })));
@@ -215,8 +215,7 @@ it.effect("skips workers and the setup prompt, and shows peer and guest messages
         }),
       ),
     );
-    assert.deepStrictEqual(lines, []);
-    // Another Bot's automatic reply is written by the server but is a chat line.
+    // Another Bot's message or automatic reply belongs in the Bot-to-Bot lane, not Julio's preview.
     yield* reactor.onEvent(
       updated(
         userItem("peer", 2_000, "Review is done.", {
@@ -227,6 +226,7 @@ it.effect("skips workers and the setup prompt, and shows peer and guest messages
         }),
       ),
     );
+    assert.deepStrictEqual(lines, []);
     yield* reactor.onEvent(
       updated(
         userItem("guest", 3_000, "Message from guest Sam, sent by the owner: hi there", {
@@ -234,10 +234,7 @@ it.effect("skips workers and the setup prompt, and shows peer and guest messages
         }),
       ),
     );
-    assert.deepStrictEqual(lines, [
-      { at: iso(2_000), text: "Review is done." },
-      { at: iso(3_000), text: "hi there" },
-    ]);
+    assert.deepStrictEqual(lines, [{ at: iso(3_000), text: "hi there" }]);
   }),
 );
 
@@ -251,4 +248,27 @@ it.effect("gives a Bot without a line the newest one from its latest run at star
     yield* reactor.backfill();
     assert.deepStrictEqual(lines, [{ at: iso(2_000), text: "and v8?", byUser: true }]);
   }),
+);
+
+it.effect(
+  "does not overwrite Julio's sidebar line with a late peer-steered reply in the same run",
+  () =>
+    Effect.gen(function* () {
+      const { lines, reactor } = world({
+        turnItems: [
+          userItem("julio-1", 1_000, "How is staging?"),
+          userItem("peer-steer", 3_000, "Send me the deploy logs.", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: workerId,
+          }),
+        ],
+        replies: [
+          { at: 2_000, text: "Staging is green." },
+          { at: 4_000, text: "Sent deploy logs to peer." },
+        ],
+      });
+      yield* reactor.onRunSettled(settled);
+      assert.deepStrictEqual(lines, [{ at: iso(2_000), text: "Staging is green." }]);
+    }),
 );

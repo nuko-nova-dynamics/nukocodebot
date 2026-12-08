@@ -6,7 +6,12 @@ import type {
   ThreadFeedEntry,
   ThreadFeedLatestRun,
 } from "@t3tools/client-runtime/work-log/thread-feed";
-import { createBotFeedDeriver, nukoRoutineRunOf } from "./botFeed.logic";
+import {
+  createBotFeedDeriver,
+  deriveBotPeerConversations,
+  nukoPeerChatOf,
+  nukoRoutineRunOf,
+} from "./botFeed.logic";
 import { nukoFeedHoldsSentMessage, nukoIsSentMessage } from "../nuko/chat/sentMessageId";
 
 const runId = RunId.make("turn-1");
@@ -374,5 +379,245 @@ describe("createBotFeedDeriver", () => {
     expect(
       derive([routine("run-1", 1), message("ask", "user", 3)], settled).rows.map((r) => r.id),
     ).toEqual(["nuko-routine-run:run-1", "ask"]);
+  });
+
+  it("moves Bot-to-Bot messages, handoffs, and peer replies to a compact marker while keeping send_to_user in main chat", () => {
+    const peerRun = RunId.make("turn-peer");
+    const replyRun = RunId.make("turn-miami-reply");
+    const baseFromNico = message("from-nico", "user", 2, "Hey JWC, check Joel's email.", peerRun);
+    if (baseFromNico.type !== "message") throw new Error("expected message");
+    const fromNico: ThreadFeedEntry = {
+      ...baseFromNico,
+      message: {
+        ...baseFromNico.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("bot-nico"),
+      },
+    };
+    const peerActions = group("peer-actions", 3, [
+      {
+        ...(activity("ask-miami", 3, {
+          type: "dynamic_tool",
+          status: "completed",
+          runId: peerRun,
+          toolName: "mcp__t3-code__t3_bot_message",
+          input: { bot: "Miami Web AI", message: "Check the live stream schedule for Joel." },
+          output: {
+            nukoChat: {
+              kind: "handoff",
+              threadId: "bot-miami",
+              name: "Miami Web AI",
+              text: "Check the live stream schedule for Joel.",
+            },
+          },
+        }) as object),
+        runId: peerRun,
+      } as never,
+      {
+        ...(activity("peer-mem", 4, {
+          type: "dynamic_tool",
+          status: "completed",
+          runId: peerRun,
+          toolName: "mcp__t3-code__t3_bot_remember",
+          output: {
+            nukoChat: {
+              kind: "memory",
+              memory: "own",
+              text: "bot-to-bot memory note",
+            },
+          },
+        }) as object),
+        runId: peerRun,
+      } as never,
+    ]);
+    const baseMiamiAnswer = message(
+      "from-miami",
+      "user",
+      6,
+      "Miami Web AI's answer to your message:\n\nLive stream is up.",
+      replyRun,
+    );
+    if (baseMiamiAnswer.type !== "message") throw new Error("expected message");
+    const fromMiami: ThreadFeedEntry = {
+      ...baseMiamiAnswer,
+      message: {
+        ...baseMiamiAnswer.message,
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: ThreadId.make("bot-miami"),
+      },
+    };
+    const sentToJulio: ThreadFeedEntry = {
+      type: "sent-message",
+      id: "turn-item:tool:9",
+      createdAt: at(7),
+      runId: replyRun,
+      text: "Draft for Joel is ready for your approval.",
+    };
+    const feed: ThreadFeedEntry[] = [
+      message("setup", "user", 0),
+      message("julio-ask", "user", 1, "Yes, send it"),
+      message("jwc-reply-julio", "assistant", 1, "Sent to Joel."),
+      fromNico,
+      peerActions,
+      message("jwc-reply-nico", "assistant", 5, "Sent you the findings.", peerRun),
+      fromMiami,
+      sentToJulio,
+      message("jwc-internal-after-miami", "assistant", 8, "Told Julio.", replyRun),
+    ];
+
+    const derive = createBotFeedDeriver();
+    const { rows } = derive(feed, settled);
+    expect(
+      rows.map((row) => {
+        if (row.type === "message") {
+          const marker = nukoPeerChatOf(row.message);
+          if (marker !== null) return `peer:${marker.peer.key}:${marker.messageCount}`;
+        }
+        return row.id;
+      }),
+    ).toEqual([
+      "julio-ask",
+      "jwc-reply-julio",
+      "peer:bot-nico:2",
+      "peer:bot-miami:2",
+      "turn-item:tool:9",
+      "peer:bot-miami:1",
+    ]);
+    // Re-deriving keeps memo identity for unchanged peer marker rows.
+    expect(derive(feed, settled).rows[2]).toBe(rows[2]);
+
+    const conversations = deriveBotPeerConversations(feed, { latestRun: null });
+    expect(conversations.map((c) => c.peer.key)).toEqual(["bot-miami", "bot-nico"]);
+    expect(conversations[0]?.messages.map((m) => [m.direction, m.text])).toEqual([
+      ["to-peer", "Check the live stream schedule for Joel."],
+      ["from-peer", "Live stream is up."],
+      ["to-peer", "Told Julio."],
+    ]);
+    expect(conversations[1]?.messages.map((m) => [m.direction, m.text])).toEqual([
+      ["from-peer", "Hey JWC, check Joel's email."],
+      ["to-peer", "Sent you the findings."],
+    ]);
+  });
+
+  it("keeps worker rows and Julio's double-steered replies in mobile main feed", () => {
+    const mixedRun = RunId.make("run-peer-mixed");
+    const fromNicoBase = message("from-nico", "user", 1, "Check the deploy.", mixedRun);
+    if (fromNicoBase.type !== "message") throw new Error("expected message");
+    const fromNico: ThreadFeedEntry = {
+      ...fromNicoBase,
+      message: {
+        ...fromNicoBase.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("bot-nico"),
+      },
+    };
+    const peerWorker = group("peer-worker-group", 2, [
+      {
+        ...(activity("peer-worker", 2, {
+          type: "thread_created",
+          status: "completed",
+          runId: mixedRun,
+          targetThreadId: ThreadId.make("worker-1"),
+          title: "Fix deploy check",
+        }) as object),
+        runId: mixedRun,
+      } as never,
+    ]);
+    const steer1Base = message("julio-steer-1", "user", 4, "Check metrics too", mixedRun);
+    const steer2Base = message("julio-steer-2", "user", 6, "And alerts?", mixedRun);
+    if (steer1Base.type !== "message" || steer2Base.type !== "message") {
+      throw new Error("expected messages");
+    }
+    const steer1: ThreadFeedEntry = {
+      ...steer1Base,
+      message: { ...steer1Base.message, inputIntent: "steer" },
+    };
+    const steer2: ThreadFeedEntry = {
+      ...steer2Base,
+      message: { ...steer2Base.message, inputIntent: "steer" },
+    };
+
+    const derive = createBotFeedDeriver();
+    const { rows } = derive(
+      [
+        message("setup", "user", 0),
+        fromNico,
+        peerWorker,
+        message("a-nico", "assistant", 3, "Deploy checked.", mixedRun),
+        steer1,
+        message("a-julio-1", "assistant", 5, "Metrics look good.", mixedRun),
+        steer2,
+        message("a-julio-2", "assistant", 7, "Zero alerts.", mixedRun),
+      ],
+      settled,
+    );
+    expect(
+      rows.map((row) => {
+        if (row.type === "message") {
+          const marker = nukoPeerChatOf(row.message);
+          if (marker !== null) return `peer:${marker.peer.key}:${marker.messageCount}`;
+        }
+        return row.id;
+      }),
+    ).toEqual([
+      "peer:bot-nico:1",
+      "nuko-action:peer-worker",
+      "peer:bot-nico:1",
+      "julio-steer-1",
+      "a-julio-1",
+      "julio-steer-2",
+      "a-julio-2",
+    ]);
+  });
+
+  it("keeps the reply to a folded user_input_request questionAnswer in mobile main feed during a peer-started run", () => {
+    const peerRun = RunId.make("run-peer-q");
+    const fromNicoBase = message("from-nico", "user", 1, "Check Joel's email.", peerRun);
+    if (fromNicoBase.type !== "message") throw new Error("expected message");
+    const fromNico: ThreadFeedEntry = {
+      ...fromNicoBase,
+      message: {
+        ...fromNicoBase.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("bot-nico"),
+      },
+    };
+    const answeredCard = group("q-group", 2, [
+      {
+        ...(activity("q-card", 2, {
+          type: "user_input_request",
+          status: "completed",
+          runId: peerRun,
+          requestId: "req-1",
+          questionAnswer: { requestId: "req-1", answers: { send: "Yes" } },
+        }) as object),
+        runId: peerRun,
+      } as never,
+    ]);
+
+    const feed: ThreadFeedEntry[] = [
+      message("setup", "user", 0),
+      fromNico,
+      answeredCard,
+      message("a-after-answer", "assistant", 3, "Sent to Joel as confirmed.", peerRun),
+    ];
+    const derive = createBotFeedDeriver();
+    const { rows } = derive(feed, settled);
+    expect(
+      rows.map((row) => {
+        if (row.type === "message") {
+          const marker = nukoPeerChatOf(row.message);
+          if (marker !== null) return `peer:${marker.peer.key}:${marker.messageCount}`;
+        }
+        return row.id;
+      }),
+    ).toEqual(["peer:bot-nico:1", "a-after-answer"]);
+    expect(
+      deriveBotPeerConversations(feed, { latestRun: null })[0]?.messages.map((m) => m.id),
+    ).toEqual(["from-nico"]);
   });
 });

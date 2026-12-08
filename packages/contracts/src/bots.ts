@@ -161,29 +161,52 @@ export const ThreadBotConfig = Schema.Struct({
 });
 export type ThreadBotConfig = typeof ThreadBotConfig.Type;
 
+const THREAD_MOVE_MESSAGE_ID = /^thread:import:[0-9a-f]+:continue$/;
+
 /**
- * Whether the message that starts a Bot's turn belongs in its chat: the user's own, or one another
- * agent sent it. Only those turns answer in the chat; turns a wake or routine starts reach the user
- * through `send_to_user` alone.
+ * Whether a user-role message in a Bot's thread came from another Bot or thread (via
+ * `t3_bot_message`, `t3_thread_send`, or an automatic Bot reply) rather than from the human user.
+ * Thread-move markers carry `linkedSender` as provenance, so they are excluded.
+ */
+export function isBotPeerMessage(message: {
+  readonly id?: string | undefined;
+  readonly scheduledTaskId?: string | undefined;
+  readonly senderThreadId?: string | undefined;
+  readonly linkedSender?: unknown;
+}): boolean {
+  if (message.scheduledTaskId !== undefined) return false;
+  if (
+    message.id !== undefined &&
+    message.linkedSender !== undefined &&
+    THREAD_MOVE_MESSAGE_ID.test(message.id)
+  ) {
+    return false;
+  }
+  return message.senderThreadId !== undefined || message.linkedSender !== undefined;
+}
+
+/**
+ * Whether the message that starts a Bot's turn belongs in the human's main chat: the user's own
+ * message (or a forwarded guest message). Scheduled tasks, system wakes, and Bot-to-Bot / peer
+ * messages (`isBotPeerMessage`) stay out of the main chat; those turns reach the user only through
+ * `send_to_user` (or cards like `t3_bot_ask`) unless the user joins the turn.
  */
 export function isBotChatMessage(message: {
+  readonly id?: string | undefined;
   readonly createdBy: string;
   readonly scheduledTaskId?: string | undefined;
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
 }): boolean {
   if (message.scheduledTaskId !== undefined) return false;
-  return (
-    message.createdBy === "user" ||
-    message.senderThreadId !== undefined ||
-    message.linkedSender !== undefined
-  );
+  if (isBotPeerMessage(message)) return false;
+  return message.createdBy === "user";
 }
 
 /**
- * The runs whose last reply a Bot's chat shows: those a chat message started or joined. The
- * history window can start inside a long turn and leave that message out, so a windowed snapshot
- * also names those runs in `nukoChatRunIds`.
+ * The runs whose last reply a Bot's main chat shows: those a human chat message started or joined.
+ * The history window can start inside a long turn and leave that message out, so a windowed
+ * snapshot also names those runs in `nukoChatRunIds`.
  */
 export function botChatRunIds(projection: {
   readonly messages: ReadonlyArray<

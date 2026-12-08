@@ -1,5 +1,8 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
-import { nukoMarkHandoff } from "../../../nuko/botChat/handoff.ts"; // nuko:
+import {
+  nukoMarkHandoff,
+  nukoStampForwardedHandoffEnvironment,
+} from "../../../nuko/botChat/handoff.ts"; // nuko:
 import { nukoReconcileLinkedWorkerBundle } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -198,7 +201,8 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
+        const next = yield* remote.followUp(scope, environmentId, input, sent);
+        return nukoStampForwardedHandoffEnvironment(next, environmentId); // nuko:
       }),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>

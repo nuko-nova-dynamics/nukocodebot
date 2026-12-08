@@ -828,7 +828,7 @@ function collectShownBotReplies(
   for (const { item } of items) {
     if (item.type === "user_message") {
       const id = String(item.id);
-      if (isBotChatMessage(item)) chatInputIds.add(id);
+      if (isBotChatMessage({ ...item, id: item.messageId })) chatInputIds.add(id);
       lines.push({
         role: "user",
         id,
@@ -888,7 +888,11 @@ export function nextEarlierHistoryContinuationBudget(
         }
       }
       for (const { item } of combinedItems) {
-        if (item.type === "user_message" && item.runId !== null && isBotChatMessage(item)) {
+        if (
+          item.type === "user_message" &&
+          item.runId !== null &&
+          isBotChatMessage({ ...item, id: item.messageId })
+        ) {
           chatRunIds.add(item.runId);
         }
       }

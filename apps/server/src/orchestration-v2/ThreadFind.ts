@@ -1,4 +1,6 @@
 import {
+  isBotChatMessage,
+  isBotPeerMessage,
   OrchestrationV2TurnItemJson,
   type OrchestrationV2ProjectedTurnItem,
   OrchestrationV2SearchThreadInput,
@@ -428,6 +430,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           .map((row) => row.payload_json);
       }
       return {
+        isBot,
         payloads,
         toolPayloads,
         questionCardPayloads,
@@ -495,9 +498,41 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           )
             embeddedResultRunIds.add(item.runId);
         }
+        // nuko: Bot-to-Bot / peer messages and their replies live in the separate Bot-to-Bot
+        // channel rather than main-chat rows, so exclude them from main-chat Find results.
+        const peerExcludedPositions = new Set<number>();
+        if (data.isBot && data.rendered === undefined) {
+          const ownerByRun = new Map<string, "human" | "peer">();
+          for (const payload of payloads) {
+            if (payload.type === "user_message") {
+              const { item } = yield* decode(payload);
+              if (item.type !== "user_message") continue;
+              const msg = {
+                id: item.messageId,
+                createdBy: item.createdBy ?? "user",
+                scheduledTaskId: item.scheduledTaskId,
+                senderThreadId: item.senderThreadId,
+                linkedSender: item.linkedSender,
+              };
+              if (isBotPeerMessage(msg)) {
+                peerExcludedPositions.add(payload.position);
+                if (payload.runId !== null) ownerByRun.set(payload.runId, "peer");
+              } else if (isBotChatMessage(msg) && payload.runId !== null) {
+                ownerByRun.set(payload.runId, "human");
+              }
+            } else if (
+              payload.type === "assistant_message" &&
+              payload.runId !== null &&
+              ownerByRun.get(payload.runId) === "peer"
+            ) {
+              peerExcludedPositions.add(payload.position);
+            }
+          }
+        }
         const rows =
           data.rendered ??
           payloads.filter((row) => {
+            if (peerExcludedPositions.has(row.position)) return false;
             if (row.type === "user_input_request") return false;
             if (row.type !== "user_message") return true;
             if (foldedAnswerRunIds.get(row.entryId) === row.runId) return false;

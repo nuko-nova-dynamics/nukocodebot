@@ -1,11 +1,18 @@
 import { nukoOpensTimeGap } from "@t3tools/client-runtime/nuko/bot-chat-times";
 import {
+  createPeerGapBuffer,
+  nukoExtractPeerChat,
+  nukoOutboundHandoffText,
+  nukoSamePeerChatMarker,
+  type NukoPeerChatMarker,
+  type NukoPeerConversation,
+  type NukoPeerScanEntry,
+} from "@t3tools/client-runtime/nuko/bot-peer-chat";
+import {
   type NukoBotPresence,
   type NukoBotStep,
   type NukoRoutineRun,
-  type NukoBotReplyLine,
   nukoBotPresence,
-  nukoBotReplies,
   nukoMaybeSetupPrompt,
   nukoBotStepOf,
   nukoMessageTurnItemId,
@@ -13,8 +20,11 @@ import {
   nukoSameBotPresence,
   nukoSameBotSteps,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
+  type EnvironmentId,
   isBotChatMessage,
+  isBotPeerMessage,
   MessageId,
   type OrchestrationV2TurnItem,
   type ThreadId,
@@ -60,6 +70,14 @@ export function nukoRoutineRunOf(message: object | undefined): NukoRoutineRun | 
   return message === undefined ? null : (routineRuns.get(message) ?? null);
 }
 
+// nuko: compact markers standing for collapsed Bot-to-Bot exchanges, keyed by synthetic message.
+const peerChats = new WeakMap<object, NukoPeerChatMarker>();
+
+/** The Bot-to-Bot exchange marker a row of a Bot's chat stands for, when it is one. */
+export function nukoPeerChatOf(message: object | undefined): NukoPeerChatMarker | null {
+  return message === undefined ? null : (peerChats.get(message) ?? null);
+}
+
 // nuko: whether each message of a Bot's chat opens a group under its own time, by message id.
 // Kept beside the rows, so the feed's row type stays upstream's.
 const opensTimeGroup = new Map<string, boolean>();
@@ -70,6 +88,7 @@ function markTimeGroups(rows: ReadonlyArray<ThreadFeedEntry>) {
     if (
       row.type !== "message" ||
       routineRuns.has(row.message) ||
+      peerChats.has(row.message) ||
       nukoIsFoldedCardAnswerMessage(row.message)
     )
       continue;
@@ -92,6 +111,7 @@ export interface BotGreeting {
 
 export interface BotFeedInput {
   readonly threadId: ThreadId;
+  readonly homeEnvironmentId?: EnvironmentId | undefined;
   readonly latestRun: ThreadFeedLatestRun | null;
   /** The Bot waits on the user's approval or answer. */
   readonly awaitingUser: boolean;
@@ -129,32 +149,6 @@ function botShowsActivity(activity: ThreadFeedActivity): boolean {
   return (
     item.retry === undefined &&
     !(item.failure.class === "usage_limit" && item.status !== "completed")
-  );
-}
-
-/** The Bot's replies in the feed (see `nukoBotReplies`); thinking is not work. */
-function botReplies(feed: ReadonlyArray<ThreadFeedEntry>, chatInputIds: ReadonlySet<string>) {
-  return nukoBotReplies(
-    feed.flatMap((entry): NukoBotReplyLine[] => {
-      if (entry.type === "message") {
-        const item = entry.message.projectedItem?.item;
-        const reply = item?.type === "assistant_message" ? item : undefined;
-        return [
-          {
-            ...entry.message,
-            status: item?.status,
-            phase: reply?.phase,
-            delivery: reply?.delivery,
-          },
-        ];
-      }
-      if (entry.type === "thinking") return [];
-      if (entry.type !== "activity-group") return [{ role: "work" }];
-      if (entry.activities.every((activity) => activity.projectedItem.item.type === "reasoning"))
-        return [];
-      return [{ role: "work" }];
-    }),
-    chatInputIds,
   );
 }
 
@@ -271,6 +265,122 @@ function botMessage(
   };
 }
 
+function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEntry[] {
+  const result: NukoPeerScanEntry[] = [];
+  for (const entry of feed) {
+    if (entry.type === "message") {
+      const { message } = entry;
+      if (message.role === "user") {
+        const sender = { ...message, createdBy: message.createdBy ?? "user" };
+        const presentation = resolveUserMessagePresentation(sender);
+        result.push({
+          kind: "user",
+          id: entry.id,
+          messageId: message.id,
+          runId: message.runId ?? null,
+          text: presentation.text,
+          createdAt: entry.createdAt,
+          createdBy: sender.createdBy,
+          scheduledTaskId: message.scheduledTaskId,
+          senderThreadId: message.senderThreadId,
+          linkedSender: message.linkedSender,
+          inputIntent: message.inputIntent,
+        });
+      } else if (message.role === "assistant") {
+        const item = message.projectedItem?.item;
+        const reply = item?.type === "assistant_message" ? item : undefined;
+        result.push({
+          kind: "assistant",
+          id: entry.id,
+          runId: message.runId ?? null,
+          text: message.text,
+          createdAt: entry.createdAt,
+          streaming: message.streaming,
+          status: item?.status,
+          phase: reply?.phase,
+          delivery: reply?.delivery,
+        });
+      }
+      continue;
+    }
+    if (entry.type === "thinking") continue;
+    if (entry.type === "activity-group") {
+      let sawWork = false;
+      for (const activity of entry.activities) {
+        const item = activity.projectedItem.item;
+        if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
+          const answerId = `async-answer:${item.questionAnswer.requestId}`;
+          result.push({
+            kind: "user",
+            id: answerId,
+            messageId: answerId,
+            runId: activity.runId ?? item.runId ?? null,
+            text: "",
+            createdAt: activity.createdAt,
+            createdBy: "user",
+          });
+          continue;
+        }
+        const action = nukoBotActionOf(item);
+        if (action?.kind === "handoff") {
+          result.push({
+            kind: "handoff",
+            id: `nuko-action:${activity.id}`,
+            runId: activity.runId ?? item.runId ?? null,
+            threadId: action.threadId,
+            environmentId: action.environmentId,
+            name: action.name,
+            text: nukoOutboundHandoffText(item, action.text),
+            createdAt: activity.createdAt,
+          });
+        } else if (item.type !== "reasoning") {
+          sawWork = true;
+        }
+      }
+      if (sawWork) result.push({ kind: "work", runId: entry.runId ?? null });
+      continue;
+    }
+    const workRunId =
+      entry.type === "sent-message" || entry.type === "html-render" || entry.type === "mcp-app"
+        ? (entry.runId ?? null)
+        : null;
+    result.push({ kind: "work", runId: workRunId });
+  }
+  return result;
+}
+
+/**
+ * Extracts all Bot-to-Bot / peer conversations from a Bot's mobile feed so the Bot-to-Bot sheet
+ * shows the exact messages moved out of Julio's main chat.
+ */
+export function deriveBotPeerConversations(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  options: {
+    readonly latestRun: ThreadFeedLatestRun | null;
+    readonly homeEnvironmentId?: EnvironmentId | undefined;
+    readonly chatRunIds?: ReadonlySet<string> | undefined;
+  },
+): ReadonlyArray<NukoPeerConversation> {
+  const running =
+    threadFeedRunIsUnsettled(options.latestRun) && options.latestRun.turnEnded !== true;
+  const activeRunId = running ? (options.latestRun?.runId ?? null) : null;
+  return nukoExtractPeerChat(toPeerScanEntries(feed), {
+    activeRunId,
+    homeEnvironmentId: options.homeEnvironmentId,
+    knownHumanChatRunIds: options.chatRunIds,
+  }).conversations;
+}
+
+function isPeerOnlyQuietGroup(group: ActivityGroup, peerOnlyRunIds: ReadonlySet<string>): boolean {
+  if (peerOnlyRunIds.size === 0 || group.activities.length !== 1) return false;
+  const activity = group.activities[0]!;
+  const runId = activity.runId ?? activity.projectedItem.item.runId;
+  if (runId == null || !peerOnlyRunIds.has(runId)) return false;
+  const action = nukoBotActionOf(activity.projectedItem.item);
+  if (action === null) return false;
+  return action.kind === "memory" && action.saveId === undefined;
+}
+
 /**
  * A Bot's chat: your messages, its replies to them, what it sends you with `send_to_user`, what it
  * asks or what fails, and one line for each thing it did that you would otherwise ask about. Turns a wake or routine starts stay private, as does the setup prompt
@@ -331,6 +441,23 @@ export function createBotFeedDeriver() {
   const sentRows = new WeakMap<SentMessageEntry, MessageEntry>();
   const foldedCardAnswerRows = new WeakMap<MessageEntry, MessageEntry>();
   const routineRows = new Map<string, MessageEntry>();
+  const peerRows = new Map<string, MessageEntry>();
+
+  const peerRow = (marker: NukoPeerChatMarker, threadId: ThreadId): MessageEntry => {
+    const cached = peerRows.get(marker.id);
+    const cachedMarker = cached === undefined ? null : nukoPeerChatOf(cached.message);
+    if (
+      cached !== undefined &&
+      cachedMarker !== null &&
+      nukoSamePeerChatMarker(cachedMarker, marker)
+    ) {
+      return cached;
+    }
+    const row = botMessage(MessageId.make(marker.id), threadId, "", marker.createdAt, null);
+    peerChats.set(row.message, marker);
+    peerRows.set(marker.id, row);
+    return row;
+  };
 
   const foldedCardAnswerRow = (entry: MessageEntry): MessageEntry => {
     let row = foldedCardAnswerRows.get(entry);
@@ -422,24 +549,39 @@ export function createBotFeedDeriver() {
       (entry): entry is MessageEntry => entry.type === "message" && entry.message.role === "user",
     );
     const setupPromptId =
-      input.greeting === null && first && nukoMaybeSetupPrompt(first.message)
+      input.greeting === null &&
+      first &&
+      !isBotPeerMessage(first.message) &&
+      nukoMaybeSetupPrompt(first.message)
         ? first.id
         : undefined;
     const running = threadFeedRunIsUnsettled(input.latestRun) && input.latestRun.turnEnded !== true;
     const activeRunId = running ? (input.latestRun?.runId ?? null) : null;
     // Turns the user did not start or join answer only through `send_to_user`.
     const chatRunIds = new Set<string>(input.chatRunIds);
-    const chatInputIds = new Set<string>();
     for (const entry of feed) {
+      if (entry.type === "activity-group") {
+        for (const activity of entry.activities) {
+          const item = activity.projectedItem.item;
+          if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
+            const answerRunId = activity.runId ?? item.runId;
+            if (answerRunId) chatRunIds.add(answerRunId);
+          }
+        }
+        continue;
+      }
       if (entry.type !== "message" || entry.message.role !== "user") continue;
       const sender = { ...entry.message, createdBy: entry.message.createdBy ?? "user" };
-      // The setup prompt is found by position, which a window that starts later gets wrong.
-      if (isBotChatMessage(sender)) chatInputIds.add(entry.message.id);
       if (entry.message.runId && (entry.id === setupPromptId || isBotChatMessage(sender))) {
         chatRunIds.add(entry.message.runId);
       }
     }
-    const replies = botReplies(feed, chatInputIds);
+    const peer = nukoExtractPeerChat(toPeerScanEntries(feed), {
+      activeRunId,
+      homeEnvironmentId: input.homeEnvironmentId,
+      knownHumanChatRunIds: input.chatRunIds,
+      setupPromptId,
+    });
     // nuko: a card already displays the question, selected option(s), and any typed answer; fold
     // its delivery user message whenever its card is drawn in this thread (in-feed or earlier).
     const drawnQuestionIds = new Set<string>(input.foldedQuestionIds);
@@ -453,12 +595,24 @@ export function createBotFeedDeriver() {
     const rows: ThreadFeedEntry[] = input.greeting === null ? [] : [greeting(input.greeting)];
     // nuko: each routine line by the prompt that stands for it until the rows are done.
     const routineLines = new Map<ThreadFeedEntry, NukoRoutineRun>();
+    const peerGap = createPeerGapBuffer();
+    const flushPeerMarkers = () => {
+      for (const marker of peerGap.flush()) {
+        rows.push(peerRow(marker, input.threadId));
+      }
+    };
     for (const entry of feed) {
       if (entry.id === setupPromptId) continue;
+      const directPeerMsg = peer.entryPeerMessage.get(entry.id);
+      if (directPeerMsg !== undefined) {
+        peerGap.add(directPeerMsg);
+        continue;
+      }
       if (entry.type === "message") {
         const { message } = entry;
         if (message.role === "user") {
           if (message.scheduledTaskId !== undefined) {
+            flushPeerMarkers();
             // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
             const last = rows.at(-1);
             const { line, merged } = nukoRoutineRunLine(
@@ -476,7 +630,10 @@ export function createBotFeedDeriver() {
             const hasDivider =
               item?.type === "user_message" &&
               (item.modelSwitch !== undefined || item.freshContext === true);
-            if (hasDivider) rows.push(foldedCardAnswerRow(entry));
+            if (hasDivider) {
+              flushPeerMarkers();
+              rows.push(foldedCardAnswerRow(entry));
+            }
             continue;
           }
         }
@@ -485,20 +642,33 @@ export function createBotFeedDeriver() {
           (!message.runId ||
             !chatRunIds.has(message.runId) ||
             !(
-              replies.answered.has(message.id) ||
-              (replies.last.has(message.id) && message.runId !== activeRunId)
+              peer.humanAnsweredReplyIds.has(message.id) ||
+              (peer.humanFinalReplyIds.has(message.id) && message.runId !== activeRunId)
             ))
         )
           continue;
+        flushPeerMarkers();
         rows.push(entry);
       } else if (entry.type === "sent-message") {
+        flushPeerMarkers();
         rows.push(sent(entry, input.threadId));
       } else if (entry.type === "activity-group") {
-        rows.push(...filterGroup(entry));
+        for (const group of filterGroup(entry)) {
+          const groupPeerMsg = peer.entryPeerMessage.get(group.id);
+          if (groupPeerMsg !== undefined) {
+            peerGap.add(groupPeerMsg);
+            continue;
+          }
+          if (isPeerOnlyQuietGroup(group, peer.peerOnlyRunIds)) continue;
+          flushPeerMarkers();
+          rows.push(group);
+        }
       } else if (entry.type === "html-render" || entry.type === "mcp-app") {
+        flushPeerMarkers();
         rows.push(entry);
       }
     }
+    flushPeerMarkers();
     for (const [index, row] of rows.entries()) {
       const line = routineLines.get(row);
       if (line !== undefined && row.type === "message") {

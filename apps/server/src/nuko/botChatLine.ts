@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
-import { nukoStoredPreview } from "./notifications/messagedKind.ts";
+import { nukoRunHumanReplies, nukoStoredPreview } from "./notifications/messagedKind.ts";
 
 // A thread never changes role, so whether it is a Bot is read once per thread.
 const KNOWN_THREADS_LIMIT = 2_000;
@@ -92,7 +92,7 @@ export const makeNukoBotChatLine = (
   /** A user message once the chat shows it: in its turn, and from Julio or another agent. */
   const userLine = Effect.fnUntraced(function* (item: OrchestrationV2TurnItem) {
     if (item.type !== "user_message" || item.status !== "completed") return null;
-    const sender = { ...item, createdBy: item.createdBy ?? "user" };
+    const sender = { ...item, id: item.messageId, createdBy: item.createdBy ?? "user" };
     if (!isBotChatMessage(sender) || (yield* isSetupPrompt(item))) return null;
     // A stored item can leave out the body its message holds.
     const text =
@@ -148,7 +148,7 @@ export const makeNukoBotChatLine = (
     const chatRun = turnItems.some(
       (item) =>
         item.type === "user_message" &&
-        isBotChatMessage({ ...item, createdBy: item.createdBy ?? "user" }),
+        isBotChatMessage({ ...item, id: item.messageId, createdBy: item.createdBy ?? "user" }),
     );
     let reply: ShownLine | null = null;
     if (ended && chatRun) {
@@ -156,11 +156,25 @@ export const makeNukoBotChatLine = (
         messageRunIds: [runId],
         messageRoles: ["assistant"],
       });
-      const last = messages.findLast((message) => message.text.trim() !== "");
+      const runUsers = turnItems.flatMap((item) =>
+        item.type === "user_message"
+          ? [
+              {
+                id: item.messageId,
+                createdBy: item.createdBy ?? "user",
+                scheduledTaskId: item.scheduledTaskId,
+                senderThreadId: item.senderThreadId,
+                linkedSender: item.linkedSender,
+                createdAt: item.startedAt ?? item.updatedAt,
+              },
+            ]
+          : [],
+      );
+      const last = nukoRunHumanReplies(runUsers[0], runUsers, messages).at(-1);
       if (last !== undefined)
         reply = {
-          key: `reply:${last.id}`,
-          at: DateTime.toEpochMillis(last.createdAt),
+          key: `reply:${last.id ?? last.at}`,
+          at: last.at,
           text: last.text,
           byUser: false,
         };

@@ -1092,4 +1092,80 @@ describe("V2 history materialization", () => {
       );
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect("excludes peer Bot messages and peer-only replies from Bot thread Find results", () =>
+    Effect.gen(function* () {
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const botThreadId = ThreadId.make("thread:bot-find");
+      const peerRunId = RunId.make("run:bot-peer");
+      const humanRunId = RunId.make("run:bot-human");
+      yield* createProject(projectId);
+      const baseCreated = thread(botThreadId, projectId);
+      if (baseCreated.type !== "thread.created") throw new Error("expected thread.created");
+      yield* commit([
+        {
+          ...baseCreated,
+          payload: {
+            ...baseCreated.payload,
+            botConfig: { enabled: true, muteChildren: true },
+          },
+        },
+        run(botThreadId, peerRunId, 1),
+        run(botThreadId, humanRunId, 2),
+      ]);
+      yield* putItems([
+        {
+          ...item("peer-u", 1, "secret-needle from Nico", "user_message", botThreadId),
+          runId: peerRunId,
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread:nico"),
+        } as OrchestrationV2TurnItem,
+        {
+          ...item("peer-a", 2, "secret-needle peer reply", "assistant_message", botThreadId),
+          runId: peerRunId,
+        },
+        {
+          ...item("human-u", 3, "secret-needle from Julio", "user_message", botThreadId),
+          runId: humanRunId,
+          createdBy: "user",
+          creationSource: "web",
+        } as OrchestrationV2TurnItem,
+        {
+          ...item("human-a", 4, "secret-needle human reply", "assistant_message", botThreadId),
+          runId: humanRunId,
+        },
+        {
+          ...item("peer-late-u", 5, "secret-needle late peer steer", "user_message", botThreadId),
+          runId: humanRunId,
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread:nico"),
+        } as OrchestrationV2TurnItem,
+        {
+          ...item(
+            "peer-late-a",
+            6,
+            "secret-needle late peer reply",
+            "assistant_message",
+            botThreadId,
+          ),
+          runId: humanRunId,
+        },
+      ]);
+
+      const found = yield* projection.searchThread({
+        threadId: botThreadId,
+        query: "secret-needle",
+      });
+      assert.strictEqual(found.totalMatches, 2);
+      assert.strictEqual(found.match?.entryId, "human-u");
+      const second = yield* projection.searchThread({
+        threadId: botThreadId,
+        query: "secret-needle",
+        index: 1,
+      });
+      assert.strictEqual(second.match?.entryId, "human-a");
+    }).pipe(Effect.provide(layerTest)),
+  );
 });

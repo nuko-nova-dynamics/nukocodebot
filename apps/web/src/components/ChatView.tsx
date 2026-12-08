@@ -376,6 +376,8 @@ import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { BotBoardPanel } from "./bot/BotBoardPanel";
 import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
+import { NukoPeerChatHeaderButton, NukoPeerChatOverlay } from "../nuko/botUi/NukoPeerChat"; // nuko:
+import { deriveBotPeerConversationsFromItems } from "./bot/botTimelineRows.logic"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import {
@@ -2378,6 +2380,48 @@ export default function ChatView(props: ChatViewProps) {
       )
     : linkedThreadPullRequestKey;
   const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
+  const [peerChatState, setPeerChatState] = useState<{
+    readonly threadKey: string;
+    readonly peerKey: string;
+    readonly anchorMessageId?: string | undefined;
+  } | null>(null);
+  const botPeerActiveRunId =
+    isWorking && activeActivityRun?.turnEnded !== true
+      ? (activeRunningTurnId ?? activeActivityRun?.runId ?? null)
+      : null;
+  const botPeerConversations =
+    timelineBot === null
+      ? []
+      : deriveBotPeerConversationsFromItems(serverVisibleTurnItems.filter(isCompleteTurnItemRow), {
+          activeRunId: botPeerActiveRunId,
+          homeEnvironmentId: displayedThreadRef?.environmentId ?? activeThread?.environmentId,
+          knownChatRunIds: timelineBotChatRunIds,
+        });
+  const activePeerChat =
+    timelineBot !== null &&
+    peerChatState !== null &&
+    peerChatState.threadKey === displayedTimelineKey &&
+    botPeerConversations.length > 0
+      ? peerChatState
+      : null;
+  const onOpenPeerChatStable = useStableCallback((peerKey: string, anchorMessageId?: string) => {
+    setPeerChatState({
+      threadKey: displayedTimelineKey,
+      peerKey,
+      anchorMessageId,
+    });
+  });
+  const onTogglePeerChatStable = useStableCallback(() => {
+    if (activePeerChat !== null) {
+      setPeerChatState(null);
+      return;
+    }
+    const latest = botPeerConversations[0];
+    if (latest !== undefined) {
+      setPeerChatState({ threadKey: displayedTimelineKey, peerKey: latest.peer.key });
+    }
+  });
+  const onClosePeerChatStable = useStableCallback(() => setPeerChatState(null));
   useProactivePanels({
     threadRef: isServerThread && !embedded ? activeThreadRef : null,
     enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
@@ -4028,6 +4072,15 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              botHeaderAccessory={
+                timelineBot !== null && botPeerConversations.length > 0 ? (
+                  <NukoPeerChatHeaderButton
+                    count={botPeerConversations.length}
+                    active={activePeerChat !== null}
+                    onClick={onTogglePeerChatStable}
+                  />
+                ) : null
+              }
             />
           </header>
         )}
@@ -4152,6 +4205,7 @@ export default function ChatView(props: ChatViewProps) {
                   bot={timelineBot}
                   botChatRunIds={timelineBotChatRunIds}
                   botFoldedQuestionIds={timelineBotFoldedQuestionIds}
+                  onOpenPeerChat={timelineBot !== null ? onOpenPeerChatStable : undefined}
                   latestRun={activeActivityRun}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
                   detailBehindShell={isDetailBehindShell(
@@ -4701,6 +4755,23 @@ export default function ChatView(props: ChatViewProps) {
               </>
             )}
           </ThreadFindCanvas>
+          {timelineBot !== null && activePeerChat !== null && routeThreadDetailRef !== null ? (
+            <NukoPeerChatOverlay
+              threadRef={routeThreadDetailRef}
+              bot={timelineBot}
+              activeRunId={botPeerActiveRunId}
+              knownChatRunIds={timelineBotChatRunIds}
+              selectedPeerKey={activePeerChat.peerKey}
+              anchorMessageId={activePeerChat.anchorMessageId}
+              timestampFormat={timestampFormat}
+              markdownCwd={gitCwd ?? undefined}
+              onSelectPeer={(peerKey) =>
+                setPeerChatState({ threadKey: displayedTimelineKey, peerKey })
+              }
+              onOpenThread={onOpenRelatedThreadStable}
+              onClose={onClosePeerChatStable}
+            />
+          ) : null}
         </div>
 
         {embedded ? null : (

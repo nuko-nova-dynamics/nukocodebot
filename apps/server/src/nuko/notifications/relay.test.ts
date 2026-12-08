@@ -1,8 +1,10 @@
 import { assert, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  MessageId,
   NUKO_BOT_APPROVAL_GRACE_MS,
   type NukoBotNotifications,
+  RunId,
   RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
@@ -22,6 +24,7 @@ import {
 } from "../routines/routineStore.ts";
 import {
   NUKO_LIST_ONLY_MESSAGE_PREFIX,
+  nukoMessaged,
   nukoMessagedKind,
   nukoShownText,
   nukoStoredPreview,
@@ -283,3 +286,79 @@ it("classifies message priority/list-only, shown text, and secret-safe stored pr
     "Added the key to ~/.ssh/authorized_keys and updated .env.",
   );
 });
+
+it.effect("previews Julio's steered reply when Julio joins a peer-started run", () =>
+  Effect.gen(function* () {
+    const runId = RunId.make("run:peer-steered");
+    const peerStarter = {
+      id: MessageId.make("m:peer"),
+      role: "user" as const,
+      text: "Check Joel's email.",
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+      senderThreadId: ThreadId.make("thread:jwc"),
+      runId,
+      createdAt: DateTime.makeUnsafe("2026-12-08T15:00:00.000Z"),
+    };
+    const julioSteer = {
+      id: MessageId.make("m:julio"),
+      role: "user" as const,
+      text: "Also check staging for me",
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      runId,
+      createdAt: DateTime.makeUnsafe("2026-12-08T15:02:00.000Z"),
+    };
+    const peerReply = {
+      id: MessageId.make("a:peer"),
+      role: "assistant" as const,
+      text: "Sent Joel findings to JWC.",
+      runId,
+      createdAt: DateTime.makeUnsafe("2026-12-08T15:01:00.000Z"),
+    };
+    const julioReply = {
+      id: MessageId.make("a:julio"),
+      role: "assistant" as const,
+      text: "Staging is green too.",
+      runId,
+      createdAt: DateTime.makeUnsafe("2026-12-08T15:03:00.000Z"),
+    };
+    const latePeerSteer = {
+      id: MessageId.make("m:peer-2"),
+      role: "user" as const,
+      text: "Also ping Miami Web AI.",
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+      senderThreadId: ThreadId.make("thread:jwc"),
+      runId,
+      createdAt: DateTime.makeUnsafe("2026-12-08T15:04:00.000Z"),
+    };
+    const latePeerReply = {
+      id: MessageId.make("a:peer-2"),
+      role: "assistant" as const,
+      text: "Pinged Miami Web AI for you.",
+      runId,
+      createdAt: DateTime.makeUnsafe("2026-12-08T15:05:00.000Z"),
+    };
+    const store = {
+      getThreadRecords: (
+        _threadId: ThreadId,
+        fields: ReadonlyArray<string>,
+        filter?: {
+          readonly messageRoles?: ReadonlyArray<string>;
+        },
+      ) => {
+        if (fields.includes("runs")) return Effect.succeed({ runs: [] });
+        if (fields.includes("turnItems")) return Effect.succeed({ turnItems: [] });
+        if (filter?.messageRoles?.includes("user")) {
+          return Effect.succeed({ messages: [peerStarter, julioSteer, latePeerSteer] });
+        }
+        return Effect.succeed({ messages: [peerReply, julioReply, latePeerReply] });
+      },
+    } as never;
+
+    const result = yield* nukoMessaged(store, botId, runId, peerStarter as never);
+    assert.strictEqual(result.nukoBotChain.messagedPriority, "reply");
+    assert.strictEqual(result.nukoBotChain.messagePreview, "Staging is green too.");
+  }),
+);
