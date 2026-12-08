@@ -220,13 +220,30 @@ export function make(
             if (stalenessWitness === undefined || match.stale === "ended") return match;
             // A wall-clock adjustment must not promote already-observed stale evidence.
             const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
-            return stale === match.stale ? match : { ...match, stale };
+            return stale === match.stale
+              ? match
+              : {
+                  ...match,
+                  stale,
+                  ...(stale === "ended" && match.endedAt === undefined && match.expiresAt != null
+                    ? { endedAt: match.expiresAt }
+                    : {}),
+                };
           }),
         ),
       })),
     );
     const annotated = merged.matches.map(
-      ({ validFrom: _validFrom, expiresAt: _expiresAt, ...match }) => {
+      ({
+        validFrom: _validFrom,
+        expiresAt: _expiresAt,
+        endedAt: _endedAt,
+        observedAt: _observedAt,
+        ...match
+      }: (typeof merged.matches)[number] & {
+        readonly endedAt?: number | undefined;
+        readonly observedAt?: number | undefined;
+      }) => {
         const parsed = parseScopedMemory(match.text);
         const evalResult = evaluateMemoryScope(match.text, query);
         const matchScope = evalResult.status === "unscoped" ? parsed.scope : evalResult.scope;

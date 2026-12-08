@@ -4,8 +4,19 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { factWords, sameFact, type Staleness, type StalenessFact } from "./hygiene.ts";
-import type { MemoryScope } from "./scope.ts";
+import {
+  factWords,
+  sameFact,
+  type Staleness,
+  type StalenessFact,
+  stripRecallMetaSuffix,
+} from "./hygiene.ts";
+import {
+  type MemoryScope,
+  parseScopedMemory,
+  scopesEqualForRetire,
+  stripMemoryEnvelope,
+} from "./scope.ts";
 import { holdsSecret } from "./secrets.ts";
 
 export type EngineName = "hindsight" | "honcho" | "graphiti";
@@ -35,6 +46,10 @@ export interface MemoryMatch {
 export interface EngineMemoryMatch extends MemoryMatch {
   /** Explicit-search only: preserves both end and age evidence until all engines finish. */
   readonly stalenessWitness?: StalenessFact | undefined;
+  /** Internal: epoch ms when this fact ended (for cross-engine stale suppression). */
+  readonly endedAt?: number | undefined;
+  /** Internal: epoch ms when this fact was observed/valid (lets newer re-saves beat older ends). */
+  readonly observedAt?: number | undefined;
 }
 
 export interface EngineRecall {
@@ -227,8 +242,43 @@ export function mergeRecalls(
   acceptCurrent?: (match: MemoryMatch) => boolean,
 ): RecallResult {
   const groups = recalls.flatMap(({ groups }) => groups);
+  // A fact marked `ended` by one engine suppresses older un-ended copies of the same fact/scope
+  // in the SAME memory bank across other engines, while allowing genuinely newer re-saves.
+  const endedRecords = groups.flatMap((group) =>
+    group
+      .filter(({ stale }) => stale === "ended")
+      .map((match) => ({
+        memory: match.memory,
+        bot: match.bot,
+        words: factWords(stripMemoryEnvelope(stripRecallMetaSuffix(match.text)), "casefulPaths"),
+        scope: match.scope ?? parseScopedMemory(match.text).scope,
+        endedAt: match.endedAt,
+      })),
+  );
+  const suppressedByEnded = (match: EngineMemoryMatch): boolean => {
+    if (endedRecords.length === 0) return false;
+    const matchWords = factWords(
+      stripMemoryEnvelope(stripRecallMetaSuffix(match.text)),
+      "casefulPaths",
+    );
+    const matchScope = match.scope ?? parseScopedMemory(match.text).scope;
+    return endedRecords.some((ended) => {
+      if (ended.memory !== match.memory) return false;
+      if (ended.memory !== "shared" && ended.bot !== match.bot) return false;
+      if (!scopesEqualForRetire(ended.scope, matchScope)) return false;
+      if (!sameFact(ended.words, matchWords, "recall")) return false;
+      if (
+        ended.endedAt !== undefined &&
+        match.observedAt !== undefined &&
+        match.observedAt > ended.endedAt
+      ) {
+        return false;
+      }
+      return true;
+    });
+  };
   const current = interleave(
-    groups.map((group) => group.filter(({ stale }) => !stale)),
+    groups.map((group) => group.filter((match) => !match.stale && !suppressedByEnded(match))),
     [],
     acceptCurrent,
   );

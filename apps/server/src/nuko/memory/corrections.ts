@@ -1,9 +1,10 @@
 import type { ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { cachedServiceAccountMappings, type ServiceAccountMapping } from "../serviceAccounts.ts";
 import { type MemoryMatch, invalidateTurnRecallCache } from "./engines.ts";
-import { nearDuplicate } from "./hygiene.ts";
+import { nearDuplicate, stripRecallMetaSuffix } from "./hygiene.ts";
 import {
   accountsMatch,
   extractAccountTokens,
@@ -14,8 +15,10 @@ import {
   formatMemoryWithScope,
   inferNaturalScope,
   type MemoryScope,
+  mergeRecoveredScope,
   normalizeMemoryScope,
   parseScopedMemory,
+  scopesEqualForRetire,
   splitScopeList,
   stripMemoryEnvelope,
 } from "./scope.ts";
@@ -62,8 +65,107 @@ function getRecentRecalls(botThreadId: ThreadId): ReadonlyArray<RecentRecalledMe
   return recentRecalls.get(botThreadId) ?? [];
 }
 
+export interface AutoRetiredMemory {
+  readonly id: string;
+  readonly memory: "own" | "shared";
+  readonly text: string;
+  readonly reason: string;
+  readonly retiredAt: string;
+}
+
+const MAX_AUTO_RETIREMENTS_PER_BOT = 20;
+const recentAutoRetirements = new Map<ThreadId, Array<AutoRetiredMemory>>();
+let nextAutoRetirementSeq = 0;
+
+function recordAutoRetirement(
+  botThreadId: ThreadId,
+  entry: Omit<AutoRetiredMemory, "id">,
+): AutoRetiredMemory {
+  let list = recentAutoRetirements.get(botThreadId);
+  if (list === undefined) {
+    if (recentAutoRetirements.size >= MAX_RECENT_BOTS) {
+      const oldest = recentAutoRetirements.keys().next().value;
+      if (oldest !== undefined) recentAutoRetirements.delete(oldest);
+    }
+    list = [];
+    recentAutoRetirements.set(botThreadId, list);
+  }
+  nextAutoRetirementSeq += 1;
+  const record: AutoRetiredMemory = { id: `auto-retire-${nextAutoRetirementSeq}`, ...entry };
+  list.push(record);
+  if (list.length > MAX_AUTO_RETIREMENTS_PER_BOT) {
+    list.splice(0, list.length - MAX_AUTO_RETIREMENTS_PER_BOT);
+  }
+  return record;
+}
+
+/** Recent lines retired automatically by owner-correction reconciliation, so a Bot can inspect or restore them. */
+export function getRecentAutoRetirements(botThreadId: ThreadId): ReadonlyArray<AutoRetiredMemory> {
+  return recentAutoRetirements.get(botThreadId) ?? [];
+}
+
+/** Restores a line previously retired by automatic owner-correction back into its original memory bank. */
+export const restoreAutoRetiredMemory = Effect.fn("NukoMemory.restoreAutoRetired")(
+  function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly retirementId: string;
+    readonly memory: Pick<MemoryCorrectionTarget, "remember" | "share" | "recall">;
+  }) {
+    const list = recentAutoRetirements.get(input.botThreadId);
+    if (list === undefined) return { restored: false as const };
+    const idx = list.findIndex((entry) => entry.id === input.retirementId);
+    if (idx === -1) return { restored: false as const };
+    const target = list[idx]!;
+    if (holdsSecret(target.text)) return { restored: false as const };
+    const write =
+      target.memory === "shared"
+        ? input.memory.share(input.botThreadId, target.text)
+        : input.memory.remember(input.botThreadId, target.text);
+    const ok = yield* write.pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!ok) return { restored: false as const };
+    invalidateTurnRecallCache(input.botThreadId, target.memory);
+
+    // Verify the restored line returns as current (not still ended) before clearing its undo record.
+    const targetParsed = parseScopedMemory(target.text);
+    const targetBody = stripMemoryEnvelope(stripRecallMetaSuffix(target.text));
+    const recalled = yield* input.memory
+      .recall(input.botThreadId, targetBody)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (recalled === null) {
+      return {
+        restored: false as const,
+        entry: target,
+        reason: "Could not verify restored memory via recall.",
+      };
+    }
+    const sameLine = (match: MemoryMatch): boolean => {
+      if (match.memory !== target.memory) return false;
+      const clean = stripRecallMetaSuffix(match.text);
+      const matchScope = match.scope ?? parseScopedMemory(clean).scope;
+      if (!scopesEqualForRetire(targetParsed.scope, matchScope)) return false;
+      return nearDuplicate(stripMemoryEnvelope(clean), targetBody);
+    };
+    const hasCurrent = recalled.matches.some((m) => m.stale === undefined && sameLine(m));
+    if (!hasCurrent) {
+      return {
+        restored: false as const,
+        entry: target,
+        reason: "Memory engine still does not recall the restored line as current.",
+      };
+    }
+
+    list.splice(idx, 1);
+    if (list.length === 0) recentAutoRetirements.delete(input.botThreadId);
+    return { restored: true as const, entry: target };
+  },
+);
+
 export function clearRecentRecallsForTest(): void {
   recentRecalls.clear();
+  recentAutoRetirements.clear();
   seenCorrectionMessages.clear();
   pendingNarrowedWrites.clear();
 }
@@ -158,6 +260,62 @@ const STOP_TARGETS = new Set([
   "anything",
   "everything",
 ]);
+
+const VAGUE_RETIRE_TARGETS = new Set([
+  "manual",
+  "continuous",
+  "sync",
+  "run",
+  "running",
+  "old",
+  "new",
+  "default",
+  "current",
+  "local",
+  "remote",
+  "once",
+  "permanent",
+  "separate",
+  "separately",
+  "background",
+  "foreground",
+  "job",
+  "agent",
+  "service",
+  "script",
+  "command",
+  "tool",
+  "mode",
+  "form",
+  "way",
+  "setup",
+  "config",
+  "option",
+  "setting",
+  "status",
+  "state",
+  "log",
+  "logs",
+  "file",
+  "files",
+  "check",
+  "task",
+  "work",
+  "action",
+  "actions",
+  "step",
+  "steps",
+  "process",
+]);
+
+const isVagueChoice = (value: string): boolean => {
+  const tokens = value
+    .trim()
+    .toLowerCase()
+    .split(/\s+/u)
+    .filter((t) => t !== "");
+  return tokens.every((t) => VAGUE_RETIRE_TARGETS.has(t));
+};
 
 const validChoice = (value: string | undefined): string | undefined => {
   const cleaned = cleanPhrase(value);
@@ -255,7 +413,7 @@ const NOT_WRONG_USE_RIGHT_RE = new RegExp(
   "iu",
 );
 const USE_RIGHT_NOT_WRONG_RE = new RegExp(
-  String.raw`\b(?:use|open|deploy\s+to|switch\s+to|is\s+in|is\s+on|lives\s+in|runs\s+on)\s+(?:the\s+)?(?<right>${CHOICE_EXPR})\s*(?:,?\s*(?:instead\s+of|rather\s+than|,\s*not|not))\s+(?:the\s+)?(?<wrong>${CHOICE_EXPR})`,
+  String.raw`\b(?:use|open|deploy\s+to|switch\s+to)\s+(?:the\s+)?(?<right>${CHOICE_EXPR})\s*(?:,?\s*(?:instead\s+of|rather\s+than|,\s*not|not))\s+(?:the\s+)?(?<wrong>${CHOICE_EXPR})`,
   "iu",
 );
 const SWITCHED_FROM_TO_RE =
@@ -354,6 +512,13 @@ export function parseMemoryCorrection(
   if (replacement !== undefined && rejected.toLowerCase() === replacement.toLowerCase()) {
     return null;
   }
+  // Never auto-retire based on a vague mode/status word (e.g. "manual" -> "continuous").
+  // When unsure, keep existing rules intact and only save a concrete new fact beside them.
+  const retireTarget = isVagueChoice(rejected) ? undefined : rejected;
+  const concreteReplacement =
+    replacement !== undefined && !isVagueChoice(replacement) ? replacement : undefined;
+  if (retireTarget === undefined && concreteReplacement === undefined) return null;
+  if (retireTarget === undefined) narrowScope = undefined;
 
   // Infer scope for the replacement fact from Julio's words first, then quoted card / prior Bot reply.
   const narrowServiceSet = new Set(
@@ -368,7 +533,7 @@ export function parseMemoryCorrection(
       ? ownServices
       : extractServiceMentions(contextText, mappings).filter((s) => !narrowServiceSet.has(s));
 
-  const ownAccount = extractAccountHint(ownText, rejected, mappings);
+  const ownAccount = extractAccountHint(ownText, retireTarget ?? rejected, mappings);
   const machines = extractMachineMentions(`${ownText} ${contextText}`, mappings);
   const purposes = extractPurposeCategories(`${ownText} ${contextText}`);
 
@@ -382,32 +547,40 @@ export function parseMemoryCorrection(
   });
 
   let correctedFact: string | undefined;
-  if (replacement !== undefined) {
-    const displayReplacement = formatDisplayTerm(replacement);
+  if (concreteReplacement !== undefined) {
+    const displayReplacement = formatDisplayTerm(concreteReplacement);
     const serviceLabel = replacementScope?.service;
     const accountLabel = replacementScope?.account;
     const machineLabel = replacementScope?.machine;
     if (serviceLabel !== undefined) {
       const accountSuffix = accountLabel === undefined ? "" : ` (${accountLabel} account)`;
       const machineSuffix = machineLabel === undefined ? "" : ` on the ${machineLabel}`;
-      correctedFact = `For ${serviceLabel}${accountSuffix}${machineSuffix}, use ${displayReplacement}, not ${rejected}.`;
+      correctedFact =
+        retireTarget === undefined
+          ? `For ${serviceLabel}${accountSuffix}${machineSuffix}, use ${displayReplacement}.`
+          : `For ${serviceLabel}${accountSuffix}${machineSuffix}, use ${displayReplacement}, not ${retireTarget}.`;
     } else {
-      correctedFact = `Use ${displayReplacement} instead of ${rejected}.`;
+      correctedFact =
+        retireTarget === undefined
+          ? `Use ${displayReplacement}.`
+          : `Use ${displayReplacement} instead of ${retireTarget}.`;
     }
   }
 
   const queries = new Set<string>();
-  queries.add(rejected);
-  if (contextServices.length > 0) {
-    queries.add(`${rejected} ${contextServices.join(" ")}`);
-  }
-  if (machines.length > 0) {
-    queries.add(`${rejected} ${machines.join(" ")}`);
+  if (retireTarget !== undefined) {
+    queries.add(retireTarget);
+    if (contextServices.length > 0) {
+      queries.add(`${retireTarget} ${contextServices.join(" ")}`);
+    }
+    if (machines.length > 0) {
+      queries.add(`${retireTarget} ${machines.join(" ")}`);
+    }
   }
 
   return {
-    rejected,
-    ...(replacement === undefined ? {} : { replacement }),
+    ...(retireTarget === undefined ? {} : { rejected: retireTarget }),
+    ...(concreteReplacement === undefined ? {} : { replacement: concreteReplacement }),
     ...(narrowScope === undefined ? {} : { narrowScope }),
     ...(replacementScope === undefined ? {} : { replacementScope }),
     searchQueries: [...queries],
@@ -509,15 +682,23 @@ export function memoryContradictsCorrection(
   const body = stripMemoryEnvelope(memoryText);
   if (!mentionsChoice(body, correction.rejected)) return false;
 
-  // Do not retire a line that already states the corrected replacement or explicitly negates the rejected choice.
+  // Do not retire a line that already states the corrected replacement, is a standing prohibition
+  // ("Do not run ...", "Never run ..."), or explicitly negates the rejected choice.
   if (correction.replacement !== undefined && mentionsChoice(body, correction.replacement)) {
+    return false;
+  }
+  if (
+    /^(?:(?:on|for|in)\s+[^,.;:\n]{1,60},\s*)?(?:do\s+not|don't|never|avoid|must\s+not|should\s+not)\b/iu.test(
+      body,
+    )
+  ) {
     return false;
   }
   const rejectedStem = correction.rejected.split(/\s+/u)[0]?.replace(/@$/u, "") ?? "";
   if (
     rejectedStem !== "" &&
     (new RegExp(
-      `\\b(?:is\\s+not\\s+signed\\s+in|not\\s+(?:signed\\s+in|for)|never\\s+use|do\\s+not\\s+use|don't\\s+use)\\b.{0,40}${escapeRegExp(rejectedStem)}`,
+      `\\b(?:is\\s+not\\s+signed\\s+in|not\\s+(?:signed\\s+in|for)|(?:never|do\\s+not|don't|must\\s+not|should\\s+not|avoid|stop)\\s+(?:use|using|run|running|call|calling|start|starting|select|selecting|execute|executing|invoke|invoking|submit|submitting))\\b.{0,120}${escapeRegExp(rejectedStem)}`,
       "iu",
     ).test(body) ||
       new RegExp(
@@ -761,10 +942,28 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
         );
       if ((forgetResult.unavailable?.length ?? 0) > 0) hadFailure = true;
       if (forgetResult.forgotten.length > 0) {
+        const retiredAt = DateTime.formatIso(yield* DateTime.now);
         const retiredBanks = new Set<"own" | "shared">();
+        const recordedKeys = new Set<string>();
+        const candidateMeta = parseScopedMemory(candidate.text);
         for (const item of forgetResult.forgotten) {
+          const bank = item.memory ?? candidate.memory;
+          const recordedText = mergeRecoveredScope(item.text, {
+            scope: candidateMeta.scope,
+            source: candidateMeta.source,
+          }).text;
           retired.push(item.text);
-          retiredBanks.add(item.memory ?? candidate.memory);
+          retiredBanks.add(bank);
+          const recKey = `${bank}\0${recordedText}`;
+          if (!recordedKeys.has(recKey)) {
+            recordedKeys.add(recKey);
+            recordAutoRetirement(input.botThreadId, {
+              memory: bank,
+              text: recordedText,
+              reason: correction.reason,
+              retiredAt,
+            });
+          }
         }
         if (retiredBanks.has("shared")) touchedShared = true;
         // Only narrow an unscoped blanket rule; a rule that already named a wrong service
