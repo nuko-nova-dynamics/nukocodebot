@@ -32,6 +32,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import { NukoAskSourceHolder, type NukoAskSourcePort, nukoAnswersForSource } from "./askSource.ts";
 import {
   NUKO_ACTIVE_RUN_STATUSES,
   nukoAnswerTaken,
@@ -50,6 +51,10 @@ export const NUKO_ANSWER_DELIVERY_WAIT_MS = 15 * 60_000;
 const SCAN_EVERY_MS = 30_000;
 /** Bursts of events from one running turn become one look. */
 const LOOK_SPACING_MS = 250;
+/** How long Julio's answer tries to reach a relayed worker question before the Bot answers it. */
+const NUKO_SOURCE_ANSWER_WAIT_MS = 2 * 60_000;
+/** One read or answer of a worker question on another machine. */
+const SOURCE_CALL_TIMEOUT = "15 seconds";
 /** A card whose asking turn is unknown is drawn above the composer after this long. */
 const PLACE_WITHOUT_RUN_AFTER_MS = 2 * 60_000;
 
@@ -67,9 +72,12 @@ export function nukoQuestionAnswerText(
   question: string,
   options: ReadonlyArray<NukoBotQuestionOption>,
   answer: NukoBotQuestionAnswer,
+  /** Nuko's own line, quoted after his answer: what became of a relayed worker question. */
+  note?: string,
 ): string {
+  const noted = note === undefined ? "" : `\n\n${quote(`Nuko: ${note}`)}`;
   if (!("option" in answer) && !("options" in answer)) {
-    return `${quote(question)}\n\n${answer.text.trim()}`;
+    return `${quote(question)}\n\n${answer.text.trim()}${noted}`;
   }
   const indexes = "option" in answer ? [answer.option] : answer.options;
   // The detail is part of what Julio chose, such as "Staging only".
@@ -83,7 +91,27 @@ export function nukoQuestionAnswerText(
   const letters = indexes.map(nukoOptionLetter).join(", ");
   const typed = "options" in answer && answer.text !== undefined ? answer.text.trim() : "";
   const own = typed === "" ? letters : `${letters}\n\n${typed}`;
-  return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}`;
+  return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}${noted}`;
+}
+
+/** What became of the worker question a card relays, for the Bot that hears Julio's answer. */
+function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
+  const { source, answer } = question;
+  if (source === null || answer === null) return undefined;
+  const where = `${source.title ?? "the worker's thread"} (threadId ${source.threadId}, environmentId ${source.environmentId})`;
+  switch (question.sourceState) {
+    case "sent":
+      return `sent this answer to the worker's question in ${where}. Do not answer that question again.`;
+    case "settled":
+      return `the worker's question in ${where} was already answered or closed, so this answer did not go to it.`;
+    case "manual": {
+      const mapped = nukoAnswersForSource(source.questions, question.options, answer);
+      const reason = "reason" in mapped ? mapped.reason : "the worker's machine did not take it";
+      return `could not send this answer to the worker's question in ${where} (${reason}). Answer it yourself with t3_pending_request (action respond, requestId ${source.requestId}).`;
+    }
+    default:
+      return undefined;
+  }
 }
 
 type Projections = Pick<
@@ -103,6 +131,8 @@ interface Deps {
   /** Restart recovery still plans to continue this run, so nothing else should start first. */
   readonly continuationPending: (runId: RunId) => Effect.Effect<boolean>;
   readonly stopRequestedSince: ReturnType<typeof nukoStopRequestedSince>;
+  /** Reads and answers the worker questions cards relay; absent where nothing can reach them. */
+  readonly sources?: () => NukoAskSourcePort | undefined;
 }
 
 /** What the Bot's thread holds of one attempt to deliver an answer. */
@@ -174,7 +204,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       commandId: CommandId.make(messageId),
       threadId: question.botThreadId,
       messageId,
-      text: nukoQuestionAnswerText(question.question, question.options, answer),
+      text: nukoQuestionAnswerText(
+        question.question,
+        question.options,
+        answer,
+        nukoSourceNote(question),
+      ),
       attachments: [],
       // Behind a running turn; an idle Bot starts it at once.
       dispatchMode: { type: "queue_after_active" },
@@ -216,10 +251,58 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   const stoppedSince = (question: NukoStoredQuestion) =>
     deps.stopRequestedSince(question.botThreadId, question.deliverySince);
 
-  const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (
+  /**
+   * Julio's answer to a card that relays a worker question goes to that worker first, so the Bot
+   * hears what became of it. Null: the worker's machine did not answer yet; the next look tries.
+   */
+  const forward = Effect.fn("Nuko.questionDelivery.forward")(function* (
     question: NukoStoredQuestion,
   ) {
-    if (question.delivery === null || question.delivery === "delivered") return;
+    if (question.source === null || question.answer === null) return question;
+    const port = deps.sources?.();
+    const mapped = nukoAnswersForSource(
+      question.source.questions,
+      question.options,
+      question.answer,
+    );
+    let to: "sent" | "settled" | "manual" | undefined;
+    if (port === undefined || "reason" in mapped) {
+      to = "manual";
+    } else {
+      const sent = yield* port.respond(question.botThreadId, question.source, mapped.answers).pipe(
+        Effect.timeoutOrElse({
+          duration: SOURCE_CALL_TIMEOUT,
+          orElse: () => Effect.fail("unreachable" as const),
+        }),
+        Effect.exit,
+      );
+      if (Exit.isSuccess(sent)) to = "sent";
+      else {
+        const failed = Cause.findErrorOption(sent.cause);
+        const reason = Option.getOrElse(failed, () => "unreachable" as const);
+        const now = yield* Clock.currentTimeMillis;
+        to =
+          reason === "settled"
+            ? "settled"
+            : reason === "refused" ||
+                now - Math.max(question.deliverySince, since) >= NUKO_SOURCE_ANSWER_WAIT_MS
+              ? "manual"
+              : undefined;
+      }
+    }
+    if (to === undefined) return null;
+    yield* chat.delivery.sourceMove(question, to);
+    return (yield* chat.delivery.find(question.questionId)) ?? question;
+  });
+
+  const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (asked: NukoStoredQuestion) {
+    if (asked.delivery === null || asked.delivery === "delivered") return;
+    let question = asked;
+    if (question.sourceState === "pending") {
+      const forwarded = yield* forward(question);
+      if (forwarded === null) return;
+      question = forwarded;
+    }
     const live = question.delivery !== "failed";
     const now = yield* Clock.currentTimeMillis;
     const overdue = now - Math.max(question.deliverySince, since) >= NUKO_ANSWER_DELIVERY_WAIT_MS;
@@ -347,6 +430,41 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     Effect.catchCause((cause) => Effect.logWarning("Could not look at question cards.", { cause })),
   );
 
+  /**
+   * Closes each open card whose worker question was answered or closed where it was asked, such as
+   * in the worker's own thread or on another server's card. Outside the lock: it reads other
+   * machines, and closing an open card races nothing the lock guards.
+   */
+  const settleSources = Effect.gen(function* () {
+    const port = deps.sources?.();
+    if (port === undefined) return;
+    const open = yield* chat.delivery.openSourced;
+    for (const question of open) {
+      const source = question.source;
+      if (source === null) continue;
+      const read = yield* port.read(question.botThreadId, source).pipe(
+        Effect.timeoutOrElse({
+          duration: SOURCE_CALL_TIMEOUT,
+          orElse: () => Effect.fail("unreachable" as const),
+        }),
+        Effect.option,
+      );
+      if (Option.isNone(read) || read.value.kind !== "settled") continue;
+      const name = source.title ?? "the worker's thread";
+      yield* quietly(
+        chat.delivery.closeSettled(
+          question,
+          read.value.answered ? `Answered in ${name}` : `No longer open in ${name}`,
+        ),
+        question.questionId,
+      );
+    }
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not check relayed worker questions.", { cause }),
+    ),
+  );
+
   const lookSoon = Queue.offer(looks, undefined).pipe(Effect.asVoid);
 
   const answer = Effect.fn("Nuko.questionDelivery.answer")(function* (
@@ -471,13 +589,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
     return yield* Effect.forever(
       reconcile.pipe(
+        Effect.andThen(settleSources),
         Effect.andThen(Effect.sleep(LOOK_SPACING_MS)),
         Effect.andThen(Queue.take(looks).pipe(Effect.timeoutOption(SCAN_EVERY_MS))),
       ),
     );
   }).pipe(Effect.scoped);
 
-  return { answer, retry, dismiss, reconcile, onDomainEvent, follow };
+  return { answer, retry, dismiss, reconcile, settleSources, onDomainEvent, follow };
 });
 
 /** Julio's answers to question cards, and their delivery to the Bots that asked. */
@@ -504,7 +623,9 @@ export const layer = Layer.effect(
   NukoQuestionDelivery,
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sources = yield* NukoAskSourceHolder;
     return yield* makeNukoQuestionDelivery({
+      sources: () => sources.port,
       chat: yield* NukoBotChat,
       projections: yield* ProjectionStore.ProjectionStoreV2,
       dispatch: threads.dispatch,

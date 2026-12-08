@@ -35,6 +35,8 @@ import {
   nukoOwnsLinkedWorker,
 } from "./botChat/linkedReply.ts";
 import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
+import { NukoAskSourceHolder } from "./botChat/askSource.ts";
+import { makeNukoAskSourcePort } from "./askSourcePort.ts";
 import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -58,6 +60,30 @@ type ThreadWatch = {
 };
 
 export const LINKED_WORKER_WATCH_INTERVAL = "5 seconds";
+
+/**
+ * The Bot that launched a linked worker this Bot only watches by hand, if another Bot here did:
+ * that Bot brings the worker's questions to Julio, so this one is told it has them.
+ */
+export const nukoLinkedWorkerOwner = (
+  watches: ReadonlyMap<ThreadId, ReadonlyArray<BotWatch>>,
+  botThreadId: ThreadId,
+  watch: BotWatch,
+): ThreadId | undefined => {
+  if (watch.reason !== "manual" || !("threadId" in watch)) return undefined;
+  for (const [other, targets] of watches) {
+    if (other === botThreadId) continue;
+    const launched = targets.some(
+      (target) =>
+        target.reason === "launched" &&
+        "threadId" in target &&
+        target.threadId === watch.threadId &&
+        target.environmentId === watch.environmentId,
+    );
+    if (launched) return other;
+  }
+  return undefined;
+};
 /** Restart recovery continues a cancelled run about 25 s after the restart; this covers it. */
 const LINKED_CANCEL_GRACE_MS = 90_000;
 
@@ -76,6 +102,8 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   checked: { ordinal: number; pending?: boolean } = { ordinal: 0 },
   readWithCursor: ReturnType<typeof makeWorkerReplyCursor> = makeWorkerReplyCursor(),
   stallTracker?: WorkerStallTracker,
+  /** The Bot that launched this worker, when this Bot only watches it: that Bot asks Julio. */
+  owner?: string,
 ) {
   const read = (afterPosition: number, checkReplies = false) =>
     forwarding.readThread(scope, target.environmentId, {
@@ -189,6 +217,15 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
               ? "an answer"
               : undefined;
       if (need === undefined) continue;
+      if (owner !== undefined && need === "an answer") {
+        yield* wake(
+          `input:${item.itemId}`,
+          `Linked worker requested an answer; ${owner} has it`,
+          "updated",
+          `${owner} launched this worker and brings its question to Julio. Do not ask Julio about it.`,
+        );
+        continue;
+      }
       yield* wake(
         `input:${item.itemId}`,
         `Linked worker requested ${need}`,
@@ -631,10 +668,31 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         bots
           .watches(botThreadId)
           .pipe(Effect.map((watches) => nukoOwnsLinkedWorker(watches, environmentId, threadId)));
+      // Bots' cards that relay a worker's question read and answer it here or over the link.
+      const askSources = yield* NukoAskSourceHolder;
+      askSources.port = makeNukoAskSourcePort({
+        environmentId: linkedReply.environmentId,
+        threads,
+        forwarding,
+        scopeFor: (botThreadId) =>
+          threads.getThreadShell(botThreadId).pipe(
+            Effect.map((bot) =>
+              bot === null
+                ? undefined
+                : linkedWorkerScope(
+                    linkedReply.environmentId!,
+                    botThreadId,
+                    bot.providerInstanceId,
+                  ),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          ),
+      });
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           delete linkedReply.send;
           delete linkedReply.ownsLinkedWorker;
+          delete askSources.port;
         }),
       );
       const retries = new Map<string, { since: number; delay: number; next: number }>();
@@ -656,6 +714,14 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           ),
         );
         cursors.keepOnly(liveLinked);
+        const ownerName = (botThreadId: ThreadId, watch: BotWatch & ThreadWatch) => {
+          const owner = nukoLinkedWorkerOwner(watches, botThreadId, watch);
+          if (owner === undefined) return Effect.undefined;
+          return threads.getThreadShell(owner).pipe(
+            Effect.map((shell) => shell?.title ?? "The Bot that launched it"),
+            Effect.orElseSucceed(() => "The Bot that launched it"),
+          );
+        };
         stallTracker.keepOnly(
           new Set(
             liveLinked.map(([botThreadId, watch]) =>
@@ -698,6 +764,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       pending: status.pending,
                     };
                     cursors.setCompleted(botThreadId, watch, checked);
+                    const owner = yield* ownerName(botThreadId, watch);
                     yield* followLinkedWorker(
                       forwarding,
                       bots,
@@ -743,6 +810,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       checked,
                       readWithCursor,
                       stallTracker,
+                      owner,
                     ).pipe(
                       Effect.tap(
                         Effect.fn("Nuko.recordLinkedWorkerRead")(function* (position) {

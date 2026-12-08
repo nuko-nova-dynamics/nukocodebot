@@ -1,10 +1,13 @@
 import {
+  EnvironmentId,
   NUKO_BOT_QUESTION_MAX_CHARS,
   NUKO_BOT_QUESTION_OPTIONS_MAX,
   NukoBotQuestionId,
   NukoBotQuestionOption,
   NukoChatOutputFields,
   OrchestratorMcpFailure,
+  RuntimeRequestId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -19,6 +22,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { nukoGuardSendToUser } from "../botCompaction.ts";
 import { nukoGuardBotAsk } from "../constitution/preAction.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
+import { NukoAskSourceHolder, type NukoStoredAskSource } from "./askSource.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
 const AskOption = NukoBotQuestionOption.annotate({
@@ -35,6 +39,16 @@ const Parameters = Schema.Struct({
   multiSelect: Schema.optional(Schema.Boolean).annotate({
     description:
       "true when more than one option can be right at once, such as which features to show or which files to keep; Julio ticks any number and presses Send. Leave it out for one decision.",
+  }),
+  source: Schema.optional(
+    Schema.Struct({
+      threadId: ThreadId,
+      requestId: RuntimeRequestId,
+      environmentId: Schema.optional(EnvironmentId),
+    }),
+  ).annotate({
+    description:
+      "When you bring a worker's pending question (t3_pending_request) to Julio: its threadId, requestId, and environmentId when it is on another machine. Use the worker's option labels. His answer goes to the worker, an answer in the worker's thread closes the card, and a second card for it, from any Bot, is refused.",
   }),
 });
 
@@ -80,9 +94,33 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   if (labels.size !== options.length) return yield* failure("Give each option its own label.");
   yield* nukoGuardBotAsk({ botThreadId: callerId, question: input.question, options });
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  let source: NukoStoredAskSource | undefined;
+  if (input.source !== undefined) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const port = (yield* NukoAskSourceHolder).port;
+    if (port === undefined) return yield* failure("This server cannot read worker questions.");
+    const target = {
+      environmentId: input.source.environmentId ?? scope.environmentId,
+      threadId: input.source.threadId,
+      requestId: input.source.requestId,
+    };
+    const read = yield* port
+      .read(callerId, target)
+      .pipe(
+        Effect.mapError(() =>
+          failure("Could not reach the worker's machine to read that question. Try again."),
+        ),
+      );
+    if (read.kind === "settled") {
+      return {
+        next: "That worker question is no longer pending: it was answered or closed. Do not ask Julio about it.",
+      };
+    }
+    source = { ...target, title: read.title, questions: read.questions };
+  }
   // The card draws at this turn's tool result; the turn is stored so a lost result is noticed.
   const shell = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
-  const { questionId, drawn } = yield* chat.value
+  const { questionId, drawn, relayedBy } = yield* chat.value
     .ask({
       botThreadId: callerId,
       question: input.question,
@@ -90,8 +128,20 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       ...(input.multiSelect === true ? { multiSelect: true } : {}),
       runId: shell?.activeRunId ?? null,
       listOnly,
+      ...(source === undefined ? {} : { source }),
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
+  if (relayedBy !== undefined) {
+    const owner = yield* threads
+      .getThreadShell(relayedBy.botThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    const name = owner?.title ?? "another Bot";
+    return {
+      next: relayedBy.answered
+        ? `Julio already answered this worker question on ${name}'s card; Nuko sends his answer to the worker. Do not ask it again.`
+        : `This worker question is already with Julio on ${name}'s card (questionId ${questionId}); his answer goes to the worker from there. Do not ask it again or another way.`,
+    };
+  }
   if (drawn) {
     return {
       next: "That question is already open on a card in your chat; Julio's answer arrives as his message. Do not ask it again.",

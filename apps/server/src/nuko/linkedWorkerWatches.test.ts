@@ -19,6 +19,7 @@ import {
   linkedReadEnded,
   makeLinkedRepairState,
   makeLinkedWatchCursors,
+  nukoLinkedWorkerOwner,
   repairLinkedItems,
 } from "./linkedWorkerWatches.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -117,6 +118,62 @@ it.effect("wakes for open requests and skips requests already answered", () =>
     // A request skips the batch window.
     expect(wakes.slice(0, 2).map((wake) => wake.urgent)).toEqual([true, true]);
   }),
+);
+
+// Dec 7 2026: Nico watched the JWC Bot's worker and asked Julio the same question again.
+it.effect(
+  "a worker's question goes to the Bot that launched it; a watcher only hears it has it",
+  () =>
+    Effect.gen(function* () {
+      const jwc = ThreadId.make("bot-jwc");
+      const addedAt = "2026-12-07T00:00:00.000Z";
+      const watches = new Map([
+        [jwc, [{ ...target, reason: "launched" as const, addedAt }]],
+        [botThreadId, [{ ...target, reason: "manual" as const, addedAt }]],
+      ]);
+      expect(nukoLinkedWorkerOwner(watches, botThreadId, watches.get(botThreadId)![0]!)).toBe(jwc);
+      expect(nukoLinkedWorkerOwner(watches, jwc, watches.get(jwc)![0]!)).toBeUndefined();
+      // Two Bots that only watch it both hear the question: neither launched it.
+      const manualOnly = new Map([
+        [jwc, [{ ...target, reason: "manual" as const, addedAt }]],
+        [botThreadId, [{ ...target, reason: "manual" as const, addedAt }]],
+      ]);
+      expect(nukoLinkedWorkerOwner(manualOnly, botThreadId, manualOnly.get(botThreadId)![0]!)).toBe(
+        undefined,
+      );
+
+      const wakes: BotWake[] = [];
+      const bots = {
+        wakeLinkedWorker: (wake: BotWake) =>
+          Effect.sync(() => {
+            wakes.push(wake);
+          }),
+      };
+      const items = [
+        { itemId: "approval", type: "approval_request", visibility: "local", status: "pending" },
+        { itemId: "question", type: "user_input_request", visibility: "local", status: "waiting" },
+      ];
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(snapshot("waiting", items, 2)) },
+        bots,
+        scope,
+        botThreadId,
+        target,
+        0,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "JWC Bot",
+      );
+      expect(wakes.map((wake) => wake.notification.summary)).toEqual([
+        "Linked worker requested an approval",
+        "Linked worker requested an answer; JWC Bot has it",
+      ]);
+      expect(wakes[1]?.text).toContain("Do not ask Julio about it.");
+      expect(wakes.map((wake) => wake.urgent === true)).toEqual([true, false]);
+    }),
 );
 
 it.effect("tells the Bot a linked worker's Claude plugin prompt is user-only", () =>
