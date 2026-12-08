@@ -41,6 +41,10 @@ export const IMAGE_READ_MAX_BYTES = 3_750_000;
 const MASK_CONTEXT_BYTES = 16_384;
 /** The widest UTF-8 character, so a part always advances by at least one. */
 const MIN_LIMIT_BYTES = 4;
+/** Maximum bytes scanned in one targeted line-slice or pattern-filter call. */
+const FILE_SCAN_MAX_BYTES = 512_000;
+const DEFAULT_MAX_MATCHES = 50;
+const MAX_MATCHES_CAP = 200;
 
 const Parameters = Schema.Struct({
   path: TrimmedNonEmptyString.annotate({ description: "Absolute, or starting with ~." }),
@@ -57,6 +61,34 @@ const Parameters = Schema.Struct({
       Schema.isBetween({ minimum: MIN_LIMIT_BYTES, maximum: FILE_READ_MAX_BYTES }),
     ).annotate({
       description: `Bytes to read, at most ${FILE_READ_MAX_BYTES}.`,
+    }),
+  ),
+  tailBytes: Schema.optional(
+    Schema.Int.check(
+      Schema.isBetween({ minimum: MIN_LIMIT_BYTES, maximum: FILE_READ_MAX_BYTES }),
+    ).annotate({
+      description: `Read only the last N bytes of a text file (at most ${FILE_READ_MAX_BYTES}).`,
+    }),
+  ),
+  startLine: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+      description: "1-indexed start line for targeted line reading.",
+    }),
+  ),
+  endLine: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+      description: "1-indexed inclusive end line for targeted line reading.",
+    }),
+  ),
+  pattern: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
+      description:
+        "Case-insensitive substring filter returning only matching numbered lines (after secret masking).",
+    }),
+  ),
+  maxMatches: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_MATCHES_CAP })).annotate({
+      description: `Max matching lines returned with pattern (default ${DEFAULT_MAX_MATCHES}, max ${MAX_MATCHES_CAP}).`,
     }),
   ),
 });
@@ -77,7 +109,12 @@ const FilePart = Schema.Struct({
   text: Schema.String,
   nextOffset: Schema.optional(Schema.Number),
   maskedSecrets: Schema.optional(Schema.Number),
+  totalLines: Schema.optional(Schema.Number),
+  matchedLines: Schema.optional(Schema.Number),
+  truncated: Schema.optional(Schema.Literal(true)),
 });
+
+type FilePart = typeof FilePart.Type;
 
 const FolderPart = Schema.Struct({
   kind: Schema.Literal("folder"),
@@ -111,7 +148,7 @@ export const NukoBotFileRead = Tool.make("t3_bot_file_read", {
     ServerConfig.ServerConfig,
   ],
   description:
-    "Read a text file or image, or list a folder, on this machine or a linked one, in parts: pass nextOffset as offset for the next part. Credential files are refused; secrets in text are masked.",
+    "Read a text file or image, or list a folder, on this machine or a linked one. Supports byte paging (offset/limit), tailBytes, startLine/endLine slicing, and case-insensitive line pattern filtering. Credential files are refused; secrets in text are masked.",
   parameters: Parameters,
   success: Schema.Union([FilePart, FolderPart, ImagePart]),
 })
@@ -281,7 +318,90 @@ const readFilePart = Effect.fn("Nuko.botFileReadPart")(function* (
     text,
     ...(partEnd < size ? { nextOffset: partEnd } : {}),
     ...(masked > 0 ? { maskedSecrets: masked } : {}),
-  };
+  } satisfies FilePart as FilePart;
+});
+
+const readFilteredFilePart = Effect.fn("Nuko.botFileReadFilteredPart")(function* (
+  handle: NodeFSP.FileHandle,
+  path: string,
+  size: number,
+  input: Parameters,
+) {
+  const read = (length: number, position: number) =>
+    fs(path, async () => {
+      const buffer = new Uint8Array(Math.max(0, length));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+      return buffer.subarray(0, bytesRead);
+    });
+  const head = yield* read(Math.min(SNIFF_BYTES, size), 0);
+  const headIsText =
+    asText(head.subarray(0, size > SNIFF_BYTES ? wholeCharacters(head) : head.length)) !==
+    undefined;
+  if (!headIsText) {
+    return yield* failure(
+      `${path} is not text (${binaryType(head)}, ${size} bytes), so line/pattern filtering is not supported.`,
+      "capability_denied",
+    );
+  }
+  const scanLimit = Math.min(size, FILE_SCAN_MAX_BYTES);
+  let rawBytes = yield* read(scanLimit, 0);
+  if (scanLimit < size) rawBytes = rawBytes.subarray(0, wholeCharacters(rawBytes));
+  const raw = asText(rawBytes);
+  if (raw === undefined) {
+    return yield* failure(
+      `${path} is not valid UTF-8 text, so line/pattern filtering is not supported.`,
+      "capability_denied",
+    );
+  }
+  const trailing = yield* read(
+    Math.min(MASK_CONTEXT_BYTES, Math.max(0, size - rawBytes.length)),
+    rawBytes.length,
+  );
+  const whole = raw + lenient.decode(trailing.subarray(0, wholeCharacters(trailing)));
+  // Always mask secrets BEFORE line slicing or pattern matching so pattern can never probe secrets.
+  const { text: maskedText, masked } = maskSecretsIn(whole, 0, raw.length);
+  const lines = maskedText.split(/\r?\n/u);
+  const totalLines = lines.length;
+  const startIdx = Math.max(0, (input.startLine ?? 1) - 1);
+  const endIdx = Math.min(lines.length, input.endLine ?? lines.length);
+  const needle = input.pattern?.toLowerCase();
+  const maxMatches = input.maxMatches ?? DEFAULT_MAX_MATCHES;
+  const byteBudget = input.limit ?? FILE_READ_MAX_BYTES;
+  const out: string[] = [];
+  let bytesUsed = 0;
+  let matchedLines = 0;
+  let truncated = scanLimit < size;
+  for (let idx = startIdx; idx < endIdx; idx += 1) {
+    const line = lines[idx]!;
+    if (needle !== undefined && !line.toLowerCase().includes(needle)) continue;
+    matchedLines += 1;
+    if (needle !== undefined && matchedLines > maxMatches) {
+      truncated = true;
+      break;
+    }
+    const formatted = `${idx + 1}: ${line}`;
+    const lineBytes = Buffer.byteLength(out.length === 0 ? formatted : `\n${formatted}`, "utf8");
+    if (bytesUsed + lineBytes > byteBudget) {
+      if (out.length === 0) {
+        out.push(formatted.slice(0, Math.max(1, byteBudget)));
+      }
+      truncated = true;
+      break;
+    }
+    out.push(formatted);
+    bytesUsed += lineBytes;
+  }
+  return {
+    kind: "file" as const,
+    path,
+    size,
+    offset: 0,
+    text: out.join("\n"),
+    totalLines,
+    ...(needle !== undefined ? { matchedLines } : {}),
+    ...(truncated ? { truncated: true as const } : {}),
+    ...(masked > 0 ? { maskedSecrets: masked } : {}),
+  } satisfies FilePart as FilePart;
 });
 
 const readFolderPartFromFd = Effect.fn("Nuko.botFolderReadPartFromFd")(function* (
@@ -331,6 +451,23 @@ const realOrSelf = (path: string) =>
 
 /** Reads on this machine, for a Bot here or for a linked server's Bot. */
 const readHere = Effect.fn("Nuko.botFileReadHere")(function* (input: Parameters) {
+  const hasTargetedLineOrPattern =
+    input.startLine !== undefined || input.endLine !== undefined || input.pattern !== undefined;
+  if (input.offset !== undefined && (input.tailBytes !== undefined || hasTargetedLineOrPattern)) {
+    return yield* failure(
+      "Do not combine `offset` with `tailBytes`, `startLine`, `endLine`, or `pattern`.",
+    );
+  }
+  if (input.tailBytes !== undefined && hasTargetedLineOrPattern) {
+    return yield* failure("Do not combine `tailBytes` with `startLine`, `endLine`, or `pattern`.");
+  }
+  if (
+    input.startLine !== undefined &&
+    input.endLine !== undefined &&
+    input.endLine < input.startLine
+  ) {
+    return yield* failure("`endLine` must be greater than or equal to `startLine`.");
+  }
   const home = yield* HostProcess.HomeDirectory;
   const config = yield* ServerConfig.ServerConfig;
   const written =
@@ -407,9 +544,21 @@ const readHere = Effect.fn("Nuko.botFileReadHere")(function* (input: Parameters)
     if (openedRefusal !== undefined) return yield* openedRefusal;
     const stat = yield* fs(input.path, () => handle.stat());
     if (stat.isDirectory()) {
+      if (input.tailBytes !== undefined || hasTargetedLineOrPattern) {
+        return yield* failure(
+          "`tailBytes`, `startLine`, `endLine`, and `pattern` apply to files, not folders.",
+        );
+      }
       return yield* readFolderPartFromFd(handle.fd, fdPath, offset, refuse);
     }
     if (!stat.isFile()) return yield* failure(`${input.path} is not a file or a folder.`);
+    if (input.tailBytes !== undefined) {
+      const tailOffset = Math.max(0, stat.size - input.tailBytes);
+      return yield* readFilePart(handle, fdPath, stat.size, tailOffset, input.tailBytes);
+    }
+    if (hasTargetedLineOrPattern) {
+      return yield* readFilteredFilePart(handle, fdPath, stat.size, input);
+    }
     return yield* readFilePart(
       handle,
       fdPath,

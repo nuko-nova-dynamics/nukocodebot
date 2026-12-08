@@ -192,14 +192,43 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
       const awaiting = snap.improvements.filter(
         (i) => i.requiresOwnerApproval && (i.stage === "verified" || i.stage === "evaluated"),
       );
+      const selectedImprovement =
+        input.improvementId === undefined
+          ? undefined
+          : snap.improvements.find((i) => i.id === input.improvementId);
+      const compactWeaknesses = openWeaknesses.slice(0, 10).map((w) => ({
+        id: w.id,
+        domain: w.domain,
+        source: w.source,
+        title: w.title,
+        evidence: w.evidence.length > 240 ? `${w.evidence.slice(0, 239)}…` : w.evidence,
+        severity: w.severity,
+        frequency: w.frequency,
+        priorityScore: w.priorityScore,
+        updatedAt: w.updatedAt,
+      }));
+      const compactImprovements = snap.improvements.slice(0, 10).map((i) => ({
+        id: i.id,
+        weaknessId: i.weaknessId,
+        domain: i.domain,
+        title: i.title,
+        targetArtifact: i.targetArtifact,
+        changeSummary:
+          i.changeSummary.length > 240 ? `${i.changeSummary.slice(0, 239)}…` : i.changeSummary,
+        stage: i.stage,
+        requiresOwnerApproval: i.requiresOwnerApproval,
+        holdoutPassed: i.holdoutPassed,
+        updatedAt: i.updatedAt,
+      }));
       return {
         ok: true,
         summary: `RSI status: autonomous=${snap.budget.autonomousEnabled}, openWeaknesses=${openWeaknesses.length}, activeExperiments=${activeExp.length}, awaitingOwner=${awaiting.length}, 24hSpend=$${snap.telemetry.todayUsdCost.toFixed(3)}/$${snap.budget.dailyUsdBudget.toFixed(2)}.`,
         dataJson: encodeRsiJson({
           budget: snap.budget,
           telemetry: snap.telemetry,
-          openWeaknesses: openWeaknesses.slice(0, 10),
-          recentImprovements: snap.improvements.slice(0, 10),
+          openWeaknesses: compactWeaknesses,
+          recentImprovements: compactImprovements,
+          ...(selectedImprovement === undefined ? {} : { improvement: selectedImprovement }),
           latestEval: snap.evaluations[0] ?? null,
         }),
       };
@@ -512,13 +541,19 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
           allowedProjectIds,
           query: input.query,
           ...(input.includeStale === undefined ? {} : { includeStale: input.includeStale }),
-          ...(input.limit === undefined ? {} : { limit: input.limit }),
+          limit: Math.min(input.limit ?? 10, 25),
         })
         .pipe(Effect.mapError(mapErr));
+      const compactEntries = entries.map((entry) => ({
+        ...entry,
+        evidence: entry.evidence
+          .slice(0, 3)
+          .map((item) => (item.length > 180 ? `${item.slice(0, 179)}…` : item)),
+      }));
       return {
         ok: true,
         summary: `Found ${entries.length} knowledge entries matching query.`,
-        dataJson: encodeRsiJson(entries),
+        dataJson: encodeRsiJson(compactEntries),
       };
     }
     case "verify": {

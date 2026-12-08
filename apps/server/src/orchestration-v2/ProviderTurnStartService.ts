@@ -1485,6 +1485,7 @@ export const layer: Layer.Layer<
         projection.thread,
         run.modelSelection,
         providerSessions.isLive(providerSessionId),
+        providerMessage,
       );
       const {
         text: userText,
@@ -1500,6 +1501,7 @@ export const layer: Layer.Layer<
         nukoToolsNote,
         sql,
         session.driver,
+        providerSessionId,
       ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(

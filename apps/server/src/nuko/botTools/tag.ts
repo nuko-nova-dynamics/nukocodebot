@@ -12,6 +12,7 @@ import type {
   NukoBotWorkerTools,
   NukoBotWorkerToolsInput,
   OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -85,6 +86,17 @@ export class NukoBotToolsService extends Context.Service<
       modelSelection: ModelSelection,
       /** Whether the session this turn runs in is already open; unset counts as not. */
       live?: Effect.Effect<boolean>,
+      /** Optional message triggering the turn (used to reset emitted-note cache on compaction/commands). */
+      message?: Pick<
+        OrchestrationV2ConversationMessage,
+        | "id"
+        | "text"
+        | "role"
+        | "createdBy"
+        | "creationSource"
+        | "scheduledTaskId"
+        | "senderThreadId"
+      >,
     ) => Effect.Effect<NukoBotToolsTurn>;
     /**
      * The provider's report on one of a thread's MCP servers, from the session on `instanceId`;
@@ -208,7 +220,11 @@ export const nukoBotToolsTurn = (
   thread: OrchestrationV2AppThread,
   modelSelection: ModelSelection,
   sessionLive: Effect.Effect<boolean>,
+  message?: Pick<
+    OrchestrationV2ConversationMessage,
+    "id" | "text" | "role" | "createdBy" | "creationSource" | "scheduledTaskId" | "senderThreadId"
+  >,
 ): Effect.Effect<NukoBotToolsTurn> =>
   Option.isNone(service)
     ? Effect.succeed({ note: undefined, notices: [], noticesShown: Effect.void })
-    : service.value.turn(thread, modelSelection, sessionLive);
+    : service.value.turn(thread, modelSelection, sessionLive, message);

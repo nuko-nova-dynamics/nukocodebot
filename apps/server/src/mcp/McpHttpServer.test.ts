@@ -2655,14 +2655,34 @@ it.effect(
         const plain = yield* session("plain");
         const plainDeferred = yield* session("plainDeferred", "deferred");
         const plainProxy = yield* session("plainProxy", "deferred-proxy");
+        const coreEagerBotTools = [
+          "t3_bot_approval",
+          "t3_bot_ask",
+          "t3_bot_file_read",
+          "t3_bot_list",
+          "t3_bot_memory_read",
+          "t3_bot_message",
+          "t3_bot_note_read",
+          "t3_bot_note_search",
+          "t3_bot_note_write",
+          "t3_bot_open_work_close",
+          "t3_bot_open_work_reported",
+          "t3_bot_question_close",
+          "t3_bot_skill",
+        ];
         expect(yield* bot.listed).toEqual(botTools);
-        expect(yield* botDeferred.listed).toEqual([...botTools, "tool_search"]);
-        expect(yield* botProxy.listed).toEqual([...botTools, "tool_call", "tool_search"]);
-        // nuko: any thread may reach a machine's MCP servers, and any of the user's Bots by name.
+        expect(yield* botDeferred.listed).toEqual([...coreEagerBotTools, "tool_search"]);
+        expect(yield* botProxy.listed).toEqual([...coreEagerBotTools, "tool_call", "tool_search"]);
+        // Deferred Bot tools stay discoverable via tool_search and callable.
+        const botSearched = (yield* botDeferred.call("tool_search", { query: "note_delete" }))
+          .result?.structuredContent as { tools: ReadonlyArray<{ name: string }> };
+        expect(botSearched.tools.map((tool) => tool.name)).toContain("t3_bot_note_delete");
+        // nuko: any thread may reach a machine's MCP servers, and any of the user's Bots by name;
+        // deferred plain threads discover them via tool_search instead of paying eager schema tokens.
         const anyThread = ["t3_bot_list", "t3_bot_mcp_call", "t3_bot_mcp_list", "t3_bot_message"];
         expect(yield* plain.listed).toEqual(anyThread);
-        expect(yield* plainDeferred.listed).toEqual([...anyThread, "tool_search"]);
-        expect(yield* plainProxy.listed).toEqual([...anyThread, "tool_call", "tool_search"]);
+        expect(yield* plainDeferred.listed).toEqual(["tool_search"]);
+        expect(yield* plainProxy.listed).toEqual(["tool_call", "tool_search"]);
         const searched = (yield* plainDeferred.call("tool_search", { query: "bot notes" })).result
           ?.structuredContent as { tools: ReadonlyArray<{ name: string }> };
         expect(searched.tools.filter((tool) => !anyThread.includes(tool.name))).toEqual([]);

@@ -19,6 +19,15 @@ import {
   type SavedMemory,
   withinDeadline,
 } from "./engines.ts";
+import {
+  clearMemoryContentHashesForGroup,
+  consumeDedupedEpisodeId,
+  forgetMemoryContentHashByEpisode,
+  hasMemoryContentHash,
+  memoryContentHash,
+  recordDedupedEpisodeId,
+  recordMemoryContentHash,
+} from "./contentHashes.ts";
 import { expiryForEpisodes, expiryForRecalledMemory } from "./expiries.ts";
 import { sendJson } from "./http.ts";
 import {
@@ -341,9 +350,18 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
       body = clipMemoryText(raw, LINE_LIMIT);
     }
     const parsedScope = parseScopedMemory(text);
-    yield* send(saveGroup(bot, memory), [
+    const group = saveGroup(bot, memory);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const episodeId = savedEpisodeId(bot, saveId ?? `${nowMs}-${saves}`);
+    const contentHash = memoryContentHash(body, parsedScope.scope, parsedScope.source);
+    if (yield* hasMemoryContentHash(group, contentHash)) {
+      if (saveId !== undefined) recordDedupedEpisodeId(episodeId);
+      return;
+    }
+    yield* recordMemoryContentHash(group, contentHash, episodeId, nowMs);
+    yield* send(group, [
       {
-        id: savedEpisodeId(bot, saveId ?? `${yield* Clock.currentTimeMillis}-${saves}`),
+        id: episodeId,
         body,
         source: "text",
         description: memory === "own" ? "A Nuko bot's note" : `Shared by ${name}`,
@@ -362,9 +380,15 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
   const forget = Effect.fn("Graphiti.forget")(function* (saved: SavedMemory) {
     const group = saveGroup(saved.bot, saved.memory);
     const id = savedEpisodeId(saved.bot, saved.saveId);
+    if (consumeDedupedEpisodeId(id)) {
+      return { removed: true } as ForgetResult;
+    }
     // Only a save never sent is gone by taking it back; any other needs Graphiti's own answer.
     const queued = yield* send.cancel(group, id);
-    if (queued === "queued") return { removed: true } as ForgetResult;
+    if (queued === "queued") {
+      yield* forgetMemoryContentHashByEpisode(group, id);
+      return { removed: true } as ForgetResult;
+    }
     if (queued === "kept") {
       return {
         removed: false,
@@ -377,7 +401,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         reason: "Graphiti is still reading it. Try Undo again in a few minutes.",
       } as ForgetResult;
     }
-    return yield* call("v1/episodes/delete", { group, id }, WRITE_TIMEOUT_MS).pipe(
+    const deleted = yield* call("v1/episodes/delete", { group, id }, WRITE_TIMEOUT_MS).pipe(
       Effect.map((body): ForgetResult =>
         isDeleted(body)
           ? { removed: true }
@@ -389,6 +413,8 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           "Graphiti did not answer, or its service is older than Undo (update scripts/nuko/graphiti).",
       })),
     );
+    if (deleted.removed) yield* forgetMemoryContentHashByEpisode(group, id);
+    return deleted;
   });
 
   /** Ends the facts that say nearly what `text` says, as of now; Graphiti keeps them, dated. */
@@ -466,6 +492,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
       if (ended) retired.push(fact.fact);
       else failure ??= "Graphiti did not end every match.";
     }
+    if (retired.length > 0) yield* clearMemoryContentHashesForGroup(group);
     return { retired, ...(failure === undefined ? {} : { failure }) } satisfies RetireResult;
   });
 

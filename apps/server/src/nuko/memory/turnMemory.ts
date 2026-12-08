@@ -16,6 +16,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
+import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "../constitution/store.ts";
 import {
   hasLiveOwnerCorrection,
@@ -228,6 +229,13 @@ const CIRCUIT_BREAKER_FAILURES = 4;
 const CIRCUIT_BREAKER_COOLDOWN_MS = 60_000;
 const WAKE_CACHE_TTL_MS = 10 * 60_000;
 const WAKE_CACHE_MAX_ENTRIES = 64;
+const SESSION_RECALL_DEDUP_TTL_MS = 20 * 60_000;
+const SESSION_RECALL_MAX_SESSIONS = 256;
+const SESSION_RECALL_MAX_LINES_PER_SESSION = 128;
+
+const canonicalRecallLine = (text: string): string => JSON.stringify(clipMemoryText(text, 380));
+
+const CONTROL_SLASH_COMMAND = /^\/(?:compact|clear|new)\b/iu;
 
 /** Which memory did not answer in time, so the Bot knows its memory is partial this turn. */
 const missedLine = (unavailable: readonly string[]) =>
@@ -249,12 +257,14 @@ function recallSections(
     readonly correction?: ParsedMemoryCorrection | null | undefined;
     readonly promptBudgetChars?: number | undefined;
     readonly aboutJulioBudgetChars?: number | undefined;
+    readonly alreadyInjected?: ReadonlySet<string> | undefined;
   },
 ) {
   const store = options?.constitution ?? activeConstitutionStore();
   const botThreadId = options?.botThreadId;
   const query = options?.query;
   const correction = options?.correction ?? null;
+  const alreadyInjected = options?.alreadyInjected;
   const missed = missedLine(unavailable);
   const promptBudget = options?.promptBudgetChars ?? PROMPT_BUDGET;
   const aboutJulioBudget = options?.aboutJulioBudgetChars ?? ABOUT_JULIO_BUDGET;
@@ -265,6 +275,7 @@ function recallSections(
   const julio = { data: "", budget: Math.max(0, aboutJulioBudget - ABOUT_JULIO.length) };
   const accepted: MemoryMatch[] = [];
   let selectedCount = 0;
+  let sessionDuplicatesFiltered = 0;
 
   return {
     accept(match: MemoryMatch) {
@@ -283,8 +294,13 @@ function recallSections(
       if (correction !== null && memoryContradictsCorrection(text, correction)) {
         return true;
       }
+      const encoded = canonicalRecallLine(text);
+      if (alreadyInjected?.has(encoded) === true) {
+        sessionDuplicatesFiltered += 1;
+        return true;
+      }
       const section = engine === "honcho" ? julio : memory;
-      const line = JSON.stringify(clipMemoryText(text, 380)) + "\n";
+      const line = encoded + "\n";
       if (section.data.length + line.length > section.budget) return false;
       section.data += line;
       accepted.push(match);
@@ -308,6 +324,7 @@ function recallSections(
       return {
         injectedChars: memory.data.length + julio.data.length,
         selectedCount,
+        sessionDuplicatesFiltered,
       };
     },
   };
@@ -324,6 +341,7 @@ export function appendRecall(
     readonly nowMs?: number | undefined;
     readonly query?: string | undefined;
     readonly correction?: ParsedMemoryCorrection | null | undefined;
+    readonly alreadyInjected?: ReadonlySet<string> | undefined;
     readonly onAccepted?: ((accepted: ReadonlyArray<MemoryMatch>) => void) | undefined;
     readonly onRecallStats?: ((stats: TurnRecallStats) => void) | undefined;
     readonly onRecallMetrics?: ((stats: TurnRecallStats) => void) | undefined;
@@ -334,13 +352,14 @@ export function appendRecall(
   if (policy === undefined) {
     const sections = recallSections(unavailable, options);
     for (const match of matches) sections.accept(match);
+    options?.onAccepted?.(sections.accepted);
     const result = sections.append(prompt);
     if (statsCallback !== undefined) {
-      const { injectedChars, selectedCount } = sections.stats();
+      const { injectedChars, selectedCount, sessionDuplicatesFiltered } = sections.stats();
       statsCallback({
         injectedChars,
         staleFiltered: 0,
-        duplicatesFiltered: 0,
+        duplicatesFiltered: sessionDuplicatesFiltered,
         selectedCount,
       });
     }
@@ -351,10 +370,12 @@ export function appendRecall(
   const botThreadId = options?.botThreadId;
   const filterQuery = options?.query;
   const filterCorrection = options?.correction ?? null;
+  const alreadyInjected = options?.alreadyInjected;
   const referenceNowMs = options?.nowMs;
   const candidateToMatch = new Map<MemoryCandidate, MemoryMatch>();
   const memoryCandidates: MemoryCandidate[] = [];
   const honchoCandidates: MemoryCandidate[] = [];
+  let sessionDuplicatesFiltered = 0;
 
   for (let index = 0; index < matches.length; index += 1) {
     const match = matches[index]!;
@@ -367,6 +388,10 @@ export function appendRecall(
       continue;
     }
     if (filterCorrection !== null && memoryContradictsCorrection(match.text, filterCorrection)) {
+      continue;
+    }
+    if (alreadyInjected?.has(canonicalRecallLine(match.text)) === true) {
+      sessionDuplicatesFiltered += 1;
       continue;
     }
     const timestampMs = match.reportedAt ?? match.validFrom;
@@ -412,6 +437,7 @@ export function appendRecall(
     botThreadId,
     query: options?.query,
     correction: options?.correction,
+    alreadyInjected,
     promptBudgetChars: policy.promptBudgetChars,
     aboutJulioBudgetChars: policy.aboutJulioBudgetChars,
   });
@@ -431,7 +457,10 @@ export function appendRecall(
     statsCallback({
       injectedChars,
       staleFiltered: memoryOpt.stats.staleFiltered + julioOpt.stats.staleFiltered,
-      duplicatesFiltered: memoryOpt.stats.duplicatesFiltered + julioOpt.stats.duplicatesFiltered,
+      duplicatesFiltered:
+        memoryOpt.stats.duplicatesFiltered +
+        julioOpt.stats.duplicatesFiltered +
+        sessionDuplicatesFiltered,
       selectedCount,
     });
   }
@@ -536,6 +565,72 @@ export function makeTurnMemory(
       readonly recalls: ReadonlyArray<EngineRecall>;
     }
   >();
+  // Per-(thread, providerSession) canonical recalled lines already injected during this live session.
+  // Invalidated automatically on memory-write generation bump, compaction/flush, or TTL expiry.
+  const sessionRecallCache = new Map<
+    string,
+    {
+      readonly generation: string;
+      readonly lines: Map<string, number>;
+    }
+  >();
+  const clearSessionRecall = (threadId: ThreadId) => {
+    const prefix = `${threadId}\0`;
+    for (const key of sessionRecallCache.keys()) {
+      if (key.startsWith(prefix)) sessionRecallCache.delete(key);
+    }
+  };
+  const readAlreadyInjected = (
+    threadId: ThreadId,
+    sessionKey: string | undefined,
+    generation: string,
+    nowMs: number,
+  ): ReadonlySet<string> | undefined => {
+    if (sessionKey === undefined) return undefined;
+    const key = `${threadId}\0${sessionKey}`;
+    const entry = sessionRecallCache.get(key);
+    if (entry === undefined || entry.generation !== generation) return undefined;
+    const active = new Set<string>();
+    for (const [line, sentAt] of entry.lines) {
+      if (nowMs - sentAt < SESSION_RECALL_DEDUP_TTL_MS) active.add(line);
+    }
+    return active.size === 0 ? undefined : active;
+  };
+  const commitSessionRecallSync = (
+    threadId: ThreadId,
+    sessionKey: string | undefined,
+    generation: string,
+    accepted: ReadonlyArray<MemoryMatch>,
+    nowMs: number,
+  ): void => {
+    if (sessionKey === undefined || accepted.length === 0) return;
+    const encodedLines = accepted.map((match) => canonicalRecallLine(match.text));
+    const key = `${threadId}\0${sessionKey}`;
+    const existing = sessionRecallCache.get(key);
+    const lines =
+      existing !== undefined && existing.generation === generation
+        ? existing.lines
+        : new Map<string, number>();
+    for (const [line, sentAt] of lines) {
+      if (nowMs - sentAt >= SESSION_RECALL_DEDUP_TTL_MS) lines.delete(line);
+    }
+    for (const line of encodedLines) {
+      lines.delete(line);
+      lines.set(line, nowMs);
+    }
+    while (lines.size > SESSION_RECALL_MAX_LINES_PER_SESSION) {
+      const oldest = lines.keys().next().value;
+      if (oldest === undefined) break;
+      lines.delete(oldest);
+    }
+    sessionRecallCache.delete(key);
+    sessionRecallCache.set(key, { generation, lines });
+    while (sessionRecallCache.size > SESSION_RECALL_MAX_SESSIONS) {
+      const oldest = sessionRecallCache.keys().next().value;
+      if (oldest === undefined) break;
+      sessionRecallCache.delete(oldest);
+    }
+  };
 
   const recallWithBreaker = Effect.fn("NukoMemory.recallWithBreaker")(function* (
     engine: MemoryEngine,
@@ -598,7 +693,14 @@ export function makeTurnMemory(
     message: TurnMessage,
     history: History,
   ) {
-    if (observers.length === 0 || !typedByJulio(message)) return;
+    if (
+      observers.length === 0 ||
+      !typedByJulio(message) ||
+      isServerPreCompactionFlushMessage(message) ||
+      CONTROL_SLASH_COMMAND.test(message.text.trim())
+    ) {
+      return;
+    }
     const lines = exchange(message, Effect.isEffect(history) ? yield* history : history);
     const writes = observers.map((observeLines) => observeLines(threadId, lines));
     // Each engine sends at its own pace; a slow one does not hold the others' writes.
@@ -607,7 +709,7 @@ export function makeTurnMemory(
     }
   });
 
-  return Effect.fn("NukoMemory.withBotMemory")(function* (
+  const run = Effect.fn("NukoMemory.withBotMemory")(function* (
     threadId: ThreadId,
     message: TurnMessage,
     /** The thread's messages up to this one; loaded only when an engine learns from chats. */
@@ -615,7 +717,19 @@ export function makeTurnMemory(
     prompt: string,
     /** False when the prompt is a skill command, which would take the recall as its arguments. */
     recall = !isSlashCommandMessage(message),
+    /** Optional live session handle for cross-turn recall deduplication (committed on acceptance). */
+    session?: {
+      readonly key: string;
+      readonly deferCommit?: ((commit: Effect.Effect<void>) => void) | undefined;
+    },
   ) {
+    if (isServerPreCompactionFlushMessage(message)) {
+      clearSessionRecall(threadId);
+      return prompt;
+    }
+    if (isSlashCommandMessage(message)) {
+      clearSessionRecall(threadId);
+    }
     yield* observe(threadId, message, history);
     const query = message.text.trim();
     if (engines.length === 0 || query === "" || prompt.trim() === "" || !recall) return prompt;
@@ -732,6 +846,21 @@ export function makeTurnMemory(
     const currentCorrection = julioAsked ? parseMemoryCorrection(message.text) : null;
     const unavailable = freshRecalls.flatMap(({ unavailable }) => unavailable);
     const callerStatsCallback = options.onRecallStats ?? options.onRecallMetrics;
+    const alreadyInjected = readAlreadyInjected(threadId, session?.key, generation, settledNowMs);
+    const recordAccepted = (accepted: ReadonlyArray<MemoryMatch>) => {
+      recordRecentRecall(threadId, accepted);
+      if (session?.key !== undefined && accepted.length > 0) {
+        if (session.deferCommit !== undefined) {
+          session.deferCommit(
+            Effect.sync(() =>
+              commitSessionRecallSync(threadId, session.key, generation, accepted, settledNowMs),
+            ),
+          );
+        } else {
+          commitSessionRecallSync(threadId, session.key, generation, accepted, settledNowMs);
+        }
+      }
+    };
     if (activePolicy !== undefined) {
       const groups = freshRecalls.flatMap(({ groups }) => groups);
       const suppressedByEnded = buildEndedSuppressor(groups);
@@ -756,7 +885,8 @@ export function makeTurnMemory(
         nowMs: settledNowMs,
         query: searched,
         correction: currentCorrection,
-        onAccepted: (accepted) => recordRecentRecall(threadId, accepted),
+        alreadyInjected,
+        onAccepted: recordAccepted,
         onRecallStats: (stats) => {
           recordedStats = stats;
           callerStatsCallback?.(stats);
@@ -785,6 +915,7 @@ export function makeTurnMemory(
       botThreadId: threadId,
       query: searched,
       correction: currentCorrection,
+      alreadyInjected,
     });
     // Check dated starts at prompt assembly, even on cache hits. Neither a future copy nor
     // one that does not fit its section should hide another copy that can enter this prompt.
@@ -795,7 +926,7 @@ export function makeTurnMemory(
         (match.validFrom === undefined || match.validFrom <= settledNowMs) &&
         sections.accept(match),
     );
-    recordRecentRecall(threadId, sections.accepted);
+    recordAccepted(sections.accepted);
     const result = sections.append(prompt);
     if (callerStatsCallback !== undefined || Option.isSome(rsiOpt)) {
       let staleFiltered = 0;
@@ -806,11 +937,11 @@ export function makeTurnMemory(
           }
         }
       }
-      const { injectedChars, selectedCount } = sections.stats();
+      const { injectedChars, selectedCount, sessionDuplicatesFiltered } = sections.stats();
       const stats: TurnRecallStats = {
         injectedChars,
         staleFiltered,
-        duplicatesFiltered: 0,
+        duplicatesFiltered: sessionDuplicatesFiltered,
         selectedCount,
       };
       callerStatsCallback?.(stats);
@@ -830,6 +961,7 @@ export function makeTurnMemory(
     }
     return result;
   });
+  return Object.assign(run, { clearSessionRecall });
 }
 
 const withBotMemory = makeTurnMemory(configuredSettings);
@@ -1087,9 +1219,13 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   skillsNote?: string | undefined,
   sql?: SqlClient.SqlClient | undefined,
   driver?: string,
+  providerSessionId?: string,
 ) {
   yield* nukoDropPendingSteerCommit(thread.id, message.id);
-  if (plainCommand) {
+  if (plainCommand || isServerPreCompactionFlushMessage(message)) {
+    if (isServerPreCompactionFlushMessage(message)) {
+      withBotMemory.clearSessionRecall(thread.id);
+    }
     return {
       text: prompt,
       hasStandingIntents: false,
@@ -1121,12 +1257,27 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       onTurnDropped: Effect.void,
     };
   }
-  const withMemory = yield* withBotMemory(thread.id, message, history, noted, !slashCommand);
+  let commitRecall: Effect.Effect<void> = Effect.void;
+  const withMemory = yield* withBotMemory(
+    thread.id,
+    message,
+    history,
+    noted,
+    !slashCommand,
+    providerSessionId === undefined
+      ? undefined
+      : {
+          key: providerSessionId,
+          deferCommit: (commit) => {
+            commitRecall = commit;
+          },
+        },
+  );
   if (!typedByJulio(message) || prompt.trim() === "" || slashCommand) {
     return {
       text: withMemory,
       hasStandingIntents: false,
-      onTurnAccepted: Effect.void,
+      onTurnAccepted: commitRecall,
       onTurnDropped: Effect.void,
     };
   }
@@ -1148,7 +1299,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   return {
     text: prepared.block === null ? withMemory : withMemory + prepared.block,
     hasStandingIntents: prepared.block !== null,
-    onTurnAccepted: prepared.commit.pipe(
+    onTurnAccepted: commitRecall.pipe(
+      Effect.andThen(prepared.commit),
       Effect.andThen(
         nukoRecordLiveOwnerCorrection(
           thread.id,

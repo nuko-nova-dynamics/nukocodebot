@@ -207,6 +207,7 @@ export function guardSecrets(engine: MemoryEngine): MemoryEngine {
 export interface RecallResult {
   readonly matches: ReadonlyArray<MemoryMatch>;
   readonly unavailable: ReadonlyArray<string>;
+  readonly truncated?: true;
 }
 
 /**

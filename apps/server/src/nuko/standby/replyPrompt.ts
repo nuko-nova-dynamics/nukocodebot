@@ -60,19 +60,20 @@ export const standbyReplyPrompt = (
   const work = cachedOpenWork(copy.botConfig);
   const activeNotes =
     nowMs === undefined ? copy.notes : copy.notes.filter((note) => !isNoteExpired(note, nowMs));
+  // Static/slow-changing keys come first so standby follow-up turns maximize KV-cache prefix reuse.
   const context = {
     ...(homeOnly === undefined ? {} : { homeOnlyTools: homeOnly }),
-    ...(work === undefined ? {} : { cachedOpenWork: work }),
+    workingNotes: activeNotes
+      .slice(0, 8)
+      .map(({ title, body }) => ({ title, body: body.slice(0, 1200) })),
     chatSummary: copy.summary,
+    knownWork: copy.workers.slice(0, 12),
+    ...(work === undefined ? {} : { cachedOpenWork: work }),
+    memory: recalled.slice(0, 12).map((item) => item.text.slice(0, 400)),
     recentExchanges: previous.slice(-6).map((entry) => ({
       message: entry.text.slice(0, 3000),
       reply: entry.reply?.slice(0, 3000) ?? null,
     })),
-    workingNotes: activeNotes
-      .slice(0, 8)
-      .map(({ title, body }) => ({ title, body: body.slice(0, 1200) })),
-    memory: recalled.slice(0, 12).map((item) => item.text.slice(0, 400)),
-    knownWork: copy.workers.slice(0, 12),
   };
   return [
     `You are ${copy.name} answering Julio from standby. Answer only the current message. Return a JSON object with a "summary" string containing your reply.`,

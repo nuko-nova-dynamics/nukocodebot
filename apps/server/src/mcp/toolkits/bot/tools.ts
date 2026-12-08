@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as BotService from "../../../bots/BotService.ts";
-import { NukoMemoryReadFields } from "../../../nuko/botChain.ts"; // nuko:
+import { NukoMemoryReadFields, NukoMemoryReadSection } from "../../../nuko/botChain.ts"; // nuko:
 import { NukoBotTools } from "../../../nuko/botTools.ts"; // nuko:
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -47,9 +47,14 @@ const WatchTargetInput = Schema.Struct({
 const MemoryRead = Tool.make("t3_bot_memory_read", {
   ...shared,
   description:
-    "Read your memory: the user's instructions (preferences.md), the index of your notes (slug, title, one-line summary), the threads and workflow runs you watch beyond your workers, and the user's other Bots here. Read a note with t3_bot_note_read when its summary says you need it.",
-  // No `parameters`: an explicit Schema.Struct({}) advertises `anyOf: [object, array]`,
-  // which MCP clients reject. The default EmptyParams advertises `type: "object"`.
+    "Read your memory: instructions (preferences.md), notes index, watches, other Bots, and Nuko chain/projects/goals/openWork/voice. Pass `sections` to read only the fields you need instead of the full payload.",
+  parameters: Schema.Struct({
+    sections: Schema.optional(
+      Schema.Array(NukoMemoryReadSection).annotate({
+        description: "Optional subset of sections to return. Omit for the full memory snapshot.",
+      }),
+    ),
+  }),
   success: Schema.Struct({
     instructions: Schema.String,
     notes: Schema.Array(BotNoteSummary),

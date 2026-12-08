@@ -114,14 +114,15 @@ export const nukoSessionRulesFor = <E>(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-/** Codex truncates a context entry over its cap, so the rules go in line-aligned pieces. */
-export const nukoCodexRuleEntries = (
-  rules: string | undefined,
-): Record<string, { readonly kind: "application"; readonly value: string }> => {
-  if (rules === undefined || rules.trim() === "") return {};
+const SECTION_BREAK_HEADERS = [
+  "[Nuko Bot rules]",
+  "[Bot Verified Self-Improvement Strategies",
+] as const;
+
+const splitLinesIntoBoundedChunks = (lines: ReadonlyArray<string>): string[] => {
   const pieces: string[] = [];
   let current = "";
-  for (const line of rules.split("\n")) {
+  for (const line of lines) {
     const next = current === "" ? line : `${current}\n${line}`;
     if (current !== "" && utf8Bytes(next) > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
       pieces.push(current);
@@ -131,6 +132,29 @@ export const nukoCodexRuleEntries = (
     }
   }
   if (current !== "") pieces.push(current);
+  return pieces;
+};
+
+/**
+ * Codex truncates a context entry over its cap, so the rules go in line-aligned pieces.
+ * Splitting on major section boundaries keeps static NUKO_BOT_RULES chunk contents byte-stable
+ * when Julio's authority block or RSI strategies change, while still joining back verbatim with "\n".
+ */
+export const nukoCodexRuleEntries = (
+  rules: string | undefined,
+): Record<string, { readonly kind: "application"; readonly value: string }> => {
+  if (rules === undefined || rules.trim() === "") return {};
+  const allLines = rules.split("\n");
+  const sections: Array<Array<string>> = [[]];
+  for (const line of allLines) {
+    const isSectionHeader = SECTION_BREAK_HEADERS.some((header) => line.startsWith(header));
+    if (isSectionHeader && sections[sections.length - 1]!.length > 0) {
+      sections.push([line]);
+    } else {
+      sections[sections.length - 1]!.push(line);
+    }
+  }
+  const pieces = sections.flatMap((sectionLines) => splitLinesIntoBoundedChunks(sectionLines));
   return Object.fromEntries(
     pieces.map((value, index) => [
       `nuko_bot_rules_${String(index + 1).padStart(2, "0")}`,

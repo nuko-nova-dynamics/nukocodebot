@@ -11,6 +11,7 @@ import { memoryEngines } from "./BotMemory.ts";
 import type { BankDenied } from "./banks.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import type { MemoryUnavailable } from "./hindsight.ts";
+import { attachContentHashStore } from "./contentHashes.ts";
 import { attachExpiryStore } from "./expiries.ts";
 import { nukoGuardDreamSharedWrite, nukoIsDreamWakeTurn } from "./dream.ts";
 import { formatWithUntil } from "./hygiene.ts";
@@ -36,14 +37,15 @@ const toolError = (error: BankDenied | MemoryUnavailable) =>
   });
 
 const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
-  t3_bot_recall: McpToolAccess.readsAsCaller(({ query, otherBotThreadId }) =>
-    Effect.gen(function* () {
-      const threadId = yield* caller;
-      const memory = yield* BotMemory.BotMemory;
-      return yield* memory
-        .recall(threadId, query, otherBotThreadId)
-        .pipe(Effect.mapError(toolError));
-    }),
+  t3_bot_recall: McpToolAccess.readsAsCaller(
+    ({ query, otherBotThreadId, limit, maxChars, includeStale }) =>
+      Effect.gen(function* () {
+        const threadId = yield* caller;
+        const memory = yield* BotMemory.BotMemory;
+        return yield* memory
+          .recall(threadId, query, otherBotThreadId, { limit, maxChars, includeStale })
+          .pipe(Effect.mapError(toolError));
+      }),
   ),
   t3_bot_remember: McpToolAccess.actsAsCaller(({ text, scope, source, until }) =>
     Effect.gen(function* () {
@@ -110,7 +112,9 @@ export const memoryOutboxLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     // The engines' outboxes must exist before the store is handed out.
     memoryEngines(configuredSettings);
+    const sql = yield* SqlClient.SqlClient;
     yield* attachOutboxStore(yield* makeOutboxStore());
-    yield* attachExpiryStore(yield* SqlClient.SqlClient);
+    yield* attachExpiryStore(sql);
+    yield* attachContentHashStore(sql);
   }),
 );

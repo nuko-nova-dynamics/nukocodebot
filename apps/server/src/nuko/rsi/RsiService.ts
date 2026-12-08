@@ -1557,7 +1557,7 @@ const make = Effect.gen(function* () {
     if (verified.length === 0) return null;
     const lines = verified.map((s) => `- [${s.area}] ${s.rule}`);
     const body = lines.join("\n").slice(0, active.policy.maxTotalStrategyChars);
-    return `[Bot Verified Self-Improvement Strategies (v${active.version}; subordinate to Julio's attested rules)]\n${body}`;
+    return `[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n${body}`;
   });
 
   const getHeartbeatSummary = Effect.fn("NukoRsi.getHeartbeatSummary")(function* (
