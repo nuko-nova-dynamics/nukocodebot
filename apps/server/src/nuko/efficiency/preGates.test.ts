@@ -164,12 +164,42 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         currentHash: nextHour,
       }),
     );
+    // Never skip if the previous heartbeat reported a Gap: or worker list was truncated.
     assert.isFalse(
       canSkipUnchangedHeartbeat({
         isManual: false,
         checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
         isChief: true,
-        hasProjects: true,
+        hasProjects: false,
+        lastHeartbeat: {
+          kind: "attention",
+          text: "Gap: could not reach GitHub API.",
+          at: "2026-12-08T09:00:00.000Z",
+        },
+        pullRequests: { open: [], total: 0 },
+        previousHash: first,
+        currentHash: nextHour,
+      }),
+    );
+    assert.isFalse(
+      canSkipUnchangedHeartbeat({
+        isManual: false,
+        checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
+        isChief: true,
+        hasProjects: false,
+        lastHeartbeat: { kind: "nothing", text: "", at: "2026-12-08T09:00:00.000Z" },
+        pullRequests: { open: [], total: 0 },
+        previousHash: first,
+        currentHash: nextHour,
+        workersTruncated: true,
+      }),
+    );
+    assert.isFalse(
+      canSkipUnchangedHeartbeat({
+        isManual: false,
+        checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
+        isChief: true,
+        hasProjects: false,
         lastHeartbeat: { kind: "failed", text: "timeout", at: "2026-12-08T09:00:00.000Z" },
         pullRequests: { open: [], total: 0 },
         previousHash: first,
@@ -453,6 +483,13 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
           yield* runReply("NOTHING TO REPORT");
           yield* runReply("Checked at 2026-12-08T11:00:00Z: PR #99 is still waiting on CI");
           assert.strictEqual(world.sent.length, 3);
+
+          // Long replies (>4,000 chars) differing only past the clip boundary must NOT collide.
+          const longPrefix = "Finding header: ".padEnd(4_100, "x");
+          yield* runReply(`${longPrefix} tail finding A`);
+          const afterLongA = world.sent.length;
+          yield* runReply(`${longPrefix} tail finding B`);
+          assert.strictEqual(world.sent.length, afterLongA + 1);
 
           // Failure dedup: 5 identical failures -> failure #1 wakes, #2..#4 suppressed (3 wakes saved), #5 auto-pauses & wakes.
           const sentBeforeFailures = world.sent.length;

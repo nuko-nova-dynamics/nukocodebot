@@ -546,11 +546,14 @@ export const canSkipUnchangedHeartbeat = (input: {
   readonly pullRequests: HeartbeatSnapshot["pullRequests"];
   readonly previousHash: string | null;
   readonly currentHash: string;
+  readonly workersTruncated?: boolean | undefined;
 }): boolean => {
   if (input.isManual) return false;
   if (input.checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim()) return false;
   if (input.hasProjects) return false;
+  if (input.workersTruncated === true) return false;
   if (input.lastHeartbeat === null || input.lastHeartbeat.kind === "failed") return false;
+  if (/^\s*gap:/im.test(input.lastHeartbeat.text)) return false;
   if (
     input.pullRequests !== undefined &&
     input.pullRequests !== null &&
@@ -561,10 +564,13 @@ export const canSkipUnchangedHeartbeat = (input: {
   return input.previousHash !== null && input.previousHash === input.currentHash;
 };
 
+const MAX_FINGERPRINTED_WORKERS = 64;
+
 /**
  * Reads compact deterministic status signatures for local workers grouped under `botThreadId`,
  * excluding this heartbeat's own historical worker threads so a quiet heartbeat never invalidates
- * the next tick's fingerprint.
+ * the next tick's fingerprint. Reports `truncated: true` if more than 64 workers exist so the
+ * caller refuses to skip on an incomplete fingerprint.
  */
 const readLocalWorkerStates = (
   sql: SqlClient.SqlClient,
@@ -602,15 +608,18 @@ const readLocalWorkerStates = (
           AND json_extract(m.payload_json, '$.scheduledTaskId') = ${heartbeatTaskId}
       )
     ORDER BY t.thread_id ASC
-    LIMIT 64
+    LIMIT ${MAX_FINGERPRINTED_WORKERS + 1}
   `.pipe(
-    Effect.map((rows) =>
-      rows.map(
-        (row) =>
-          `${row.thread_id}|${row.run_status ?? "none"}|${row.has_pending_req}|${row.updated_at}`,
-      ),
-    ),
-    Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+    Effect.map((rows) => ({
+      states: rows
+        .slice(0, MAX_FINGERPRINTED_WORKERS)
+        .map(
+          (row) =>
+            `${row.thread_id}|${row.run_status ?? "none"}|${row.has_pending_req}|${row.updated_at}`,
+        ),
+      truncated: rows.length > MAX_FINGERPRINTED_WORKERS,
+    })),
+    Effect.orElseSucceed(() => ({ states: [] as ReadonlyArray<string>, truncated: true })),
   );
 
 const LINK_EXPIRING_SOON_MS = 3 * 86_400_000;
@@ -696,12 +705,12 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   const nowMs = Number.isFinite(parsedNowMs)
     ? parsedNowMs
     : DateTime.toEpochMillis(yield* DateTime.now);
-  const [workerStates, linkStates] = yield* Effect.all([
+  const [workerResult, linkStates] = yield* Effect.all([
     readLocalWorkerStates(input.sql, input.botThreadId, input.taskId),
     readPeerLinkStates(input.sql, nowMs),
   ]);
   const snapshotHash = heartbeatSnapshotFingerprint(snapshot, checklistPrompt, {
-    workerStates,
+    workerStates: workerResult.states,
     linkStates,
   });
   if (
@@ -714,6 +723,7 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
       pullRequests: snapshot.pullRequests,
       previousHash: input.previousHash ?? null,
       currentHash: snapshotHash,
+      workersTruncated: workerResult.truncated,
     })
   ) {
     return { skipReason: HEARTBEAT_UNCHANGED_SKIP_REASON, snapshotHash } as const;

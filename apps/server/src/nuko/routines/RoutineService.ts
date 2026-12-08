@@ -1178,12 +1178,15 @@ const make = Effect.gen(function* () {
               outcome: result,
               heartbeat,
             });
+    // Hash the full unclipped final reply together with classified result text so distinct findings
+    // past the 4,000-character clip boundary (or classification warnings) never collide.
+    const unclippedAttention = (finalReply ?? "").trim();
     const dedupAttentionSig =
       result.kind === "attention" &&
       !brief &&
       owner?.kind !== "dream" &&
       !routineNeedsJulioNow(result.text)
-        ? attentionSignature(result.text)
+        ? attentionSignature(`${result.text}\n---\n${unclippedAttention}`)
         : null;
     const settlement = yield* saveLock.withPermit(
       Effect.gen(function* () {
