@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
-import type { NukoStoredAskSource } from "./askSource.ts";
+import type { NukoSharedCard, NukoStoredAskSource } from "./askSource.ts";
 import { ensureMessageSeenTable } from "./seen.ts";
 
 /**
@@ -252,6 +252,8 @@ const QUESTION_COLUMNS = [
   ["source_key", "TEXT"],
   ["source_json", "TEXT"],
   ["source_state", "TEXT"],
+  ["shared_json", "TEXT"],
+  ["announce_pending", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 /**
@@ -281,7 +283,13 @@ export interface QuestionRow {
   readonly created_at: string;
   readonly question: string;
   readonly options_json: string;
-  readonly status: "open" | "answered" | "closed";
+  /**
+   * `shared`: no card. A Bot asked about a subject another Bot's card already asks Julio about,
+   * and the row only carries his answer on that card to this Bot (`shared_json`). `remote`: no
+   * card either, but a linked machine's card about a subject as that machine last offered it
+   * (`shared_json`, a `NukoRemoteSubjectCard`), for a machine that cannot reach it to read it.
+   */
+  readonly status: "open" | "answered" | "closed" | "shared" | "remote";
   readonly answer_json: string | null;
   readonly answered_at: string | null;
   /** The app Julio answered from; his message to the Bot carries it. */
@@ -305,11 +313,25 @@ export interface QuestionRow {
   readonly closed_by: "julio" | "bot" | null;
   /** Short reason recorded when the Bot closed the card; null when dismissed by Julio. */
   readonly closed_reason: string | null;
-  /** The worker question the card relays (`nukoAskSourceKey`); null for the Bot's own question. */
+  /**
+   * The worker question the card relays (`nukoAskSourceKey`) or the outside subject it is about
+   * (`nukoSubjectKey`); null for a question about neither.
+   */
   readonly source_key: string | null;
-  /** That question as `NukoStoredAskSource` JSON. */
+  /** The worker question as `NukoStoredAskSource` JSON; null for a subject. */
   readonly source_json: string | null;
+  /** For a `shared` row: `open` until the card it follows is answered or ends, then `settled`. */
   readonly source_state: QuestionSourceState | null;
+  /**
+   * For a `shared` row: the card it follows, as `NukoSharedCard` JSON. For a card closed in favor
+   * of another Bot's card about its subject: that card.
+   */
+  readonly shared_json: string | null;
+  /**
+   * A card about a subject that may still give way to a linked machine's card: Julio is not told
+   * of it, and Needs you leaves it out, until it stands.
+   */
+  readonly announce_pending: number;
 }
 
 export const insertQuestion = (
@@ -327,35 +349,44 @@ export const insertQuestion = (
   > & {
     readonly options: ReadonlyArray<NukoBotQuestionOption>;
     readonly source: NukoStoredAskSource | null;
+    /** An answered card holds its key only when answered at or after this ISO time; always by default. */
+    readonly answeredSince?: string;
+    readonly announcePending?: boolean;
   },
 ) =>
-  // One statement, so a card for a worker question another card still holds is never stored.
+  // One statement, so a card for a worker question or subject another card still holds is never
+  // stored.
   sql<{ question_id: string }>`
     INSERT INTO nuko_bot_questions
       (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only,
-        multi_select, source_key, source_json, source_state)
+        multi_select, source_key, source_json, source_state, announce_pending)
     SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
       ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only}, ${row.multi_select},
       ${row.source_key}, ${row.source === null ? null : JSON.stringify(row.source)},
-      ${row.source_key === null ? null : "open"}
+      ${row.source === null ? null : "open"}, ${row.announcePending === true ? 1 : 0}
     WHERE ${row.source_key} IS NULL OR NOT EXISTS (
       SELECT 1 FROM nuko_bot_questions
       WHERE source_key = ${row.source_key}
-        AND status IN ('open', 'answered')
+        AND (status = 'open' OR (status = 'answered' AND answered_at >= ${row.answeredSince ?? ""}))
     )
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
 /**
- * A card that already relays this worker question, from any Bot: open, or answered. An answered
- * card keeps the question even after its answer reached the worker, so a relay that read the
- * question before that cannot add a card after it.
+ * A card that already relays this worker question or asks about this subject, from any Bot: open,
+ * or answered at or after `answeredSince`. An answered card keeps a worker question (pass "")
+ * even after its answer reached the worker, so a relay that read the question before that cannot
+ * add a card after it.
  */
-export const findQuestionForSource = (sql: SqlClient.SqlClient, sourceKey: string) =>
+export const findQuestionForSource = (
+  sql: SqlClient.SqlClient,
+  sourceKey: string,
+  answeredSince: string,
+) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE source_key = ${sourceKey}
-      AND status IN ('open', 'answered')
+      AND (status = 'open' OR (status = 'answered' AND answered_at >= ${answeredSince}))
     ORDER BY created_at DESC LIMIT 1
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 
@@ -363,9 +394,204 @@ export const findQuestionForSource = (sql: SqlClient.SqlClient, sourceKey: strin
 export const listOpenSourcedQuestions = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
-    WHERE status = 'open' AND source_key IS NOT NULL
+    WHERE status = 'open' AND source_json IS NOT NULL
     ORDER BY created_at ASC
   `;
+
+/**
+ * Stores that `bot` follows another Bot's card about a subject, unless it already waits on one
+ * for it or followed this card before (so a second ask is not a second answer): the row that
+ * follows it, new or not.
+ */
+export const insertSharedRow = (
+  sql: SqlClient.SqlClient,
+  row: Pick<QuestionRow, "question_id" | "bot_thread_id" | "created_at" | "source_key"> & {
+    readonly shared: NukoSharedCard;
+  },
+) =>
+  sql<QuestionRow>`
+    INSERT INTO nuko_bot_questions
+      (question_id, bot_thread_id, created_at, question, options_json, status, anchor,
+        source_key, source_state, shared_json)
+    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, '', '[]', 'shared',
+      'composer', ${row.source_key}, 'open', ${JSON.stringify(row.shared)}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM nuko_bot_questions
+      WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
+        AND status = 'shared' AND (source_state = 'open'
+          OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+    )
+  `.pipe(
+    Effect.andThen(
+      sql<QuestionRow>`
+        SELECT * FROM nuko_bot_questions
+        WHERE bot_thread_id = ${row.bot_thread_id} AND source_key = ${row.source_key}
+          AND status = 'shared' AND (source_state = 'open'
+            OR json_extract(shared_json, '$.questionId') = ${row.shared.questionId})
+        ORDER BY source_state = 'open' DESC, created_at ASC LIMIT 1
+      `,
+    ),
+    Effect.map((rows) => rows[0] ?? null),
+  );
+
+/** Rows still waiting for Julio's answer on the card they follow. */
+export const listWaitingSharedRows = (sql: SqlClient.SqlClient) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE status = 'shared' AND source_state = 'open'
+    ORDER BY created_at ASC
+  `;
+
+/**
+ * Julio answered the card a `shared` row follows: the row takes that card's question and his
+ * answer, to deliver as on any card. False when the row already settled.
+ */
+export const shareAnswerRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  /** The card the row followed when it was read; a row moved since is left alone. */
+  following: string,
+  card: {
+    readonly question: string;
+    readonly options: ReadonlyArray<NukoBotQuestionOption>;
+    readonly multiSelect: boolean;
+    readonly answer: NukoBotQuestionAnswer;
+    readonly answerSource: "web" | "mobile";
+    readonly at: string;
+  },
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions
+    SET question = ${card.question}, options_json = ${JSON.stringify(card.options)},
+      multi_select = ${card.multiSelect ? 1 : 0}, answer_json = ${JSON.stringify(card.answer)},
+      answered_at = ${card.at}, answer_source = ${card.answerSource}, delivery = 'pending',
+      delivery_attempt = 0, delivery_since = ${card.at}, source_state = 'settled'
+    WHERE question_id = ${questionId} AND status = 'shared' AND source_state = 'open'
+      AND json_extract(shared_json, '$.questionId') = ${following}
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/** The card stands: Julio may be told of it. False when it was told already. */
+export const clearAnnounceRow = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions SET announce_pending = 0
+    WHERE question_id = ${questionId} AND announce_pending = 1
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/** Open cards still not announced that were asked before `before`, such as by a cut-off ask. */
+export const listUnannouncedRows = (sql: SqlClient.SqlClient, before: string) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE status = 'open' AND announce_pending = 1 AND created_at < ${before}
+  `;
+
+/** A `shared` row now follows another card: the one its card gave way to. */
+export const refollowSharedRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  following: string,
+  shared: NukoSharedCard,
+) =>
+  sql`
+    UPDATE nuko_bot_questions SET shared_json = ${JSON.stringify(shared)}
+    WHERE question_id = ${questionId} AND status = 'shared' AND source_state = 'open'
+      AND json_extract(shared_json, '$.questionId') = ${following}
+  `.pipe(Effect.asVoid);
+
+/**
+ * An open card about a subject gives way to `to`: closed and naming `to` in one statement, so no
+ * reader sees it closed without it. False when it was no longer open.
+ */
+export const yieldSubjectCardRow = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly questionId: string;
+    readonly reason: string;
+    readonly at: string;
+    readonly to: NukoSharedCard;
+  },
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions
+    SET status = 'closed', answer_json = NULL, answered_at = ${input.at}, delivery = NULL,
+      closed_by = 'bot', closed_reason = ${input.reason}, shared_json = ${JSON.stringify(input.to)}
+    WHERE question_id = ${input.questionId} AND status = 'open' AND source_key LIKE 'subject:%'
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/**
+ * The Bots here that followed a card that gave way follow `to`. Rows on other machines, and any
+ * row this misses, learn it from the closed card when they next read it.
+ */
+export const repointSharedRows = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  to: NukoSharedCard,
+) =>
+  sql`
+    UPDATE nuko_bot_questions SET shared_json = ${JSON.stringify(to)}
+    WHERE status = 'shared' AND source_state = 'open'
+      AND json_extract(shared_json, '$.questionId') = ${questionId}
+      AND json_extract(shared_json, '$.environmentId') IS NULL
+  `.pipe(Effect.asVoid);
+
+/**
+ * This server's own cards about a subject that linked machines should know of: open ones, and
+ * ones answered or closed at or after `since`.
+ */
+export const listOfferedSubjectRows = (sql: SqlClient.SqlClient, since: string) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE source_key LIKE 'subject:%'
+      AND (status = 'open' OR (status IN ('answered', 'closed') AND answered_at >= ${since}))
+    ORDER BY created_at ASC
+  `;
+
+/** A linked machine's card about a subject, as it last offered it; `offered_at` is now. */
+export const upsertRemoteRow = (
+  sql: SqlClient.SqlClient,
+  row: {
+    readonly question_id: string;
+    readonly source_key: string;
+    readonly created_at: string;
+    readonly offered_at: string;
+    readonly card_json: string;
+  },
+) =>
+  sql`
+    INSERT INTO nuko_bot_questions
+      (question_id, bot_thread_id, created_at, question, options_json, status, anchor,
+        source_key, answered_at, shared_json)
+    VALUES (${row.question_id}, '', ${row.created_at}, '', '[]', 'remote', 'composer',
+      ${row.source_key}, ${row.offered_at}, ${row.card_json})
+    ON CONFLICT (question_id) DO UPDATE SET
+      shared_json = excluded.shared_json, answered_at = excluded.answered_at
+    WHERE nuko_bot_questions.status = 'remote'
+  `.pipe(Effect.asVoid);
+
+/** Linked machines' cards about a subject offered at or after `since`. */
+export const listRemoteRows = (sql: SqlClient.SqlClient, sourceKey: string, since: string) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE status = 'remote' AND source_key = ${sourceKey} AND answered_at >= ${since}
+    ORDER BY created_at ASC
+  `;
+
+/** Forgets linked machines' cards no machine offered since `before`. */
+export const pruneRemoteRows = (sql: SqlClient.SqlClient, before: string) =>
+  sql`DELETE FROM nuko_bot_questions WHERE status = 'remote' AND answered_at < ${before}`.pipe(
+    Effect.asVoid,
+  );
+
+/** The card a `shared` row follows ended without an answer, or is gone: nothing to deliver. */
+export const endSharedRow = (sql: SqlClient.SqlClient, questionId: string, following: string) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions SET source_state = 'settled'
+    WHERE question_id = ${questionId} AND status = 'shared' AND source_state = 'open'
+      AND json_extract(shared_json, '$.questionId') = ${following}
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 /** Moves Julio's answer on with the worker; false when it was already moved. */
 export const setSourceStateRow = (
@@ -389,7 +615,7 @@ export const findQuestion = (sql: SqlClient.SqlClient, questionId: string) =>
 export const deliveredAnswerMessageIds = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<{ question_id: string; delivery_attempt: number }>`
     SELECT question_id, delivery_attempt FROM nuko_bot_questions
-    WHERE bot_thread_id = ${bot} AND status = 'answered' AND delivery = 'delivered'
+    WHERE bot_thread_id = ${bot} AND status IN ('answered', 'shared') AND delivery = 'delivered'
   `.pipe(
     Effect.map(
       (rows) =>
@@ -436,7 +662,7 @@ export const recordAnswerRow = (
     UPDATE nuko_bot_questions
     SET status = 'answered', answer_json = ${JSON.stringify(answer)}, answered_at = ${at},
       answer_source = ${source}, delivery = 'pending', delivery_attempt = 0, delivery_since = ${at},
-      source_state = CASE WHEN source_key IS NULL THEN NULL ELSE 'pending' END
+      source_state = CASE WHEN source_json IS NULL THEN NULL ELSE 'pending' END
     WHERE question_id = ${questionId} AND status = 'open'
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
@@ -460,7 +686,7 @@ export const closeQuestionRow = (
         SET status = 'closed', answer_json = NULL, answered_at = ${input.at},
           delivery = NULL, closed_by = 'julio', closed_reason = ${input.reason}
         WHERE question_id = ${input.questionId}
-          AND (status = 'open' OR (status = 'answered' AND delivery = 'failed'))
+          AND (status = 'open' OR (status IN ('answered', 'shared') AND delivery = 'failed'))
         RETURNING question_id
       `.pipe(Effect.map((rows) => rows.length > 0))
     : sql<{ question_id: string }>`
@@ -530,7 +756,7 @@ export const setAnchorRow = (
 export const listUndeliveredQuestions = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
-    WHERE status = 'answered' AND delivery IN ('pending', 'sent', 'failed')
+    WHERE status IN ('answered', 'shared') AND delivery IN ('pending', 'sent', 'failed')
     ORDER BY answered_at ASC
   `;
 
@@ -538,8 +764,8 @@ export const listUndeliveredQuestions = (sql: SqlClient.SqlClient) =>
 export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
-    WHERE anchor IS NULL
-      OR (anchor = 'timeline' AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed')))
+    WHERE status NOT IN ('shared', 'remote') AND (anchor IS NULL
+      OR (anchor = 'timeline' AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed'))))
     ORDER BY created_at ASC
   `;
 
@@ -550,7 +776,8 @@ export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
       SUM(CASE WHEN delivery = 'failed' THEN 1 ELSE 0 END) AS failed,
       MIN(CASE WHEN status = 'open' THEN created_at ELSE answered_at END) AS since
     FROM nuko_bot_questions
-    WHERE status = 'open' OR delivery = 'failed'
+    WHERE (status = 'open' AND announce_pending = 0)
+      OR (status IN ('answered', 'shared') AND delivery = 'failed')
     GROUP BY bot_thread_id ORDER BY bot_thread_id
   `;
 
@@ -564,14 +791,15 @@ export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
     list_only: number;
   }>`
     SELECT bot_thread_id, question_id, question, MAX(created_at) AS created_at, list_only
-    FROM nuko_bot_questions WHERE status = 'open' GROUP BY bot_thread_id
+    FROM nuko_bot_questions WHERE status = 'open' AND announce_pending = 0
+    GROUP BY bot_thread_id
   `;
 
 /** Per Bot, its newest failed-delivery card, so Needs you names and can dismiss it when no open card exists. */
 export const listNewestFailedQuestions = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; question_id: string; question: string; answered_at: string }>`
     SELECT bot_thread_id, question_id, question, MAX(answered_at) AS answered_at
-    FROM nuko_bot_questions WHERE status = 'answered' AND delivery = 'failed'
+    FROM nuko_bot_questions WHERE status IN ('answered', 'shared') AND delivery = 'failed'
     GROUP BY bot_thread_id
   `;
 
@@ -592,6 +820,9 @@ export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
     SELECT * FROM nuko_bot_questions
     WHERE bot_thread_id = ${bot}
       AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed'))
+      -- A shared answer shows only once its delivery failed, for Send again or Dismiss.
+      AND (status NOT IN ('shared', 'remote')
+        OR (status = 'shared' AND (delivery = 'failed' OR start_requested = 1)))
     UNION ALL
     SELECT * FROM (
       SELECT * FROM nuko_bot_questions

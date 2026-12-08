@@ -30,6 +30,88 @@ export interface NukoStoredAskSource extends NukoAskSource {
   readonly questions: ReadonlyArray<NukoAskSourceQuestion>;
 }
 
+/**
+ * The card another Bot asks Julio on about the same subject, which a `shared` row follows: on
+ * this machine when `environmentId` is absent.
+ */
+export interface NukoSharedCard {
+  readonly environmentId?: EnvironmentId;
+  /** The linked machine's label, for the Bot that hears his answer. */
+  readonly machine?: string;
+  readonly questionId: string;
+  /** The title of the Bot whose card it is. */
+  readonly owner: string;
+}
+
+/** A card about a subject, as a linked machine reports it. */
+export interface NukoSubjectCard {
+  readonly questionId: string;
+  readonly owner: string;
+  readonly createdAt: string;
+  readonly status: "open" | "answered" | "closed";
+  readonly question: string;
+  readonly options: ReadonlyArray<NukoBotQuestionOption>;
+  readonly multiSelect: boolean;
+  readonly answer?: NukoBotQuestionAnswer;
+  readonly answerSource?: "web" | "mobile";
+  /** Closed in favor of this card, as its own machine names it. */
+  readonly movedTo?: NukoSharedCard;
+  /** When Julio answered it or it closed. */
+  readonly answeredAt?: string;
+}
+
+/** A linked machine's card about a subject, found by `findSubject` or offered by it. */
+export interface NukoSubjectCardThere {
+  readonly environmentId: EnvironmentId;
+  readonly machine: string;
+  readonly card: NukoSubjectCard;
+}
+
+/**
+ * How long a card Julio answered keeps its subject: another Bot asking about the same email or
+ * issue within this time gets his answer, not a new card.
+ */
+export const NUKO_SUBJECT_ANSWER_HOLD_MS = 24 * 60 * 60_000;
+
+const SUBJECT_MAX_CHARS = 500;
+
+/**
+ * One key per outside subject, however a Bot writes its id: a URL without scheme, `www.`, query,
+ * fragment or trailing slash, in lower case; a GitHub issue or PR as `github.com/owner/repo#N`,
+ * from its URL (any tab of it) or `owner/repo#N`; and a mail Message-ID without its angle
+ * brackets. Null for an empty id.
+ */
+export const nukoSubjectKey = (subject: string): string | null => {
+  let id = subject.trim().slice(0, SUBJECT_MAX_CHARS);
+  // Issues and PRs share one number space, and an issue URL with a PR's number opens the PR.
+  // GitHub owners have no dots, so `example.com/page#2` is not one.
+  const github =
+    /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([a-z0-9-]+\/[\w.-]+)(?:\/(?:pull|issues)\/|#)(\d+)(?:[/?#].*)?$/iu.exec(
+      id,
+    );
+  if (github !== null) return `subject:github.com/${github[1]!.toLowerCase()}#${github[2]}`;
+  const url = /^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^?#\s]*)/iu.exec(id);
+  if (url !== null) id = url[1]!.replace(/\/+$/u, "").toLowerCase();
+  else id = id.replace(/^<(.+)>$/u, "$1").trim();
+  return id === "" ? null : `subject:${id}`;
+};
+
+/** The subject a key names, as a Bot gave it. */
+export const nukoSubjectOfKey = (key: string) => key.slice("subject:".length);
+
+/**
+ * Which of two cards about one subject stands when Bots on two machines asked at the same moment:
+ * an answered card, else the older one, else the lower id. Both machines decide the same way.
+ */
+export const nukoSubjectCardFirst = (
+  a: { readonly status: string; readonly createdAt: string; readonly order: string },
+  b: { readonly status: string; readonly createdAt: string; readonly order: string },
+): boolean => {
+  if ((a.status === "answered") !== (b.status === "answered")) return a.status === "answered";
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt;
+  return a.order < b.order;
+};
+
 export type NukoAskSourceRead =
   | {
       readonly kind: "pending";
@@ -48,6 +130,8 @@ export type NukoAskSourceFailure = "settled" | "refused" | "unreachable";
  * port when it starts, as it does for `NukoLinkedBotReplyHolder`.
  */
 export interface NukoAskSourcePort {
+  /** This server's environment. */
+  readonly environmentId?: EnvironmentId;
   /** Fails only when the machine could not be asked; a gone thread or request reads as settled. */
   readonly read: (
     botThreadId: ThreadId,
@@ -60,7 +144,57 @@ export interface NukoAskSourcePort {
     source: NukoAskSource,
     answers: ProviderUserInputAnswers,
   ) => Effect.Effect<void, NukoAskSourceFailure>;
+  /**
+   * Each linked machine's card about a subject (open, or answered within the hold), and the
+   * machines that did not answer. Never fails: a machine it cannot reach is listed as such.
+   */
+  readonly findSubject?: (
+    botThreadId: ThreadId,
+    subjectKey: string,
+    only?: ReadonlyArray<EnvironmentId>,
+  ) => Effect.Effect<{
+    readonly cards: ReadonlyArray<NukoSubjectCardThere>;
+    readonly reached: ReadonlyArray<EnvironmentId>;
+  }>;
+  /** A linked machine's card about a subject; null when it is gone or about no subject. */
+  readonly readSubjectCard?: (
+    botThreadId: ThreadId,
+    environmentId: EnvironmentId,
+    questionId: string,
+  ) => Effect.Effect<NukoSubjectCard | null, "unreachable">;
+  /**
+   * Tells every linked machine of this Bot's card about a subject, so its Bots can follow the
+   * card even with no link back here. A machine whose own card for the subject comes first
+   * (`nukoSubjectCardFirst`) answers with it: this card should give way to it.
+   */
+  readonly offerSubject?: (
+    botThreadId: ThreadId,
+    subjectKey: string,
+    card: NukoSubjectCard,
+  ) => Effect.Effect<ReadonlyArray<NukoSubjectCardThere>>;
 }
+
+/**
+ * The card a card that gave way names, as the follower's machine sees it: `movedTo` without an
+ * environment is on the followed card's own machine, and one on `here` is local.
+ */
+export const nukoSharedSeenFrom = (
+  movedTo: NukoSharedCard,
+  followed: NukoSharedCard,
+  here: EnvironmentId | undefined,
+): NukoSharedCard => {
+  const environmentId = movedTo.environmentId ?? followed.environmentId;
+  if (environmentId === undefined || environmentId === here) {
+    return { questionId: movedTo.questionId, owner: movedTo.owner };
+  }
+  const machine = movedTo.environmentId === undefined ? followed.machine : movedTo.machine;
+  return {
+    environmentId,
+    ...(machine === undefined ? {} : { machine }),
+    questionId: movedTo.questionId,
+    owner: movedTo.owner,
+  };
+};
 
 export const NukoAskSourceHolder = Context.Reference<{ port?: NukoAskSourcePort }>(
   "t3/nuko/NukoAskSource",

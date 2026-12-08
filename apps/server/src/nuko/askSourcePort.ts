@@ -17,10 +17,15 @@ import type {
   NukoAskSourcePort,
   NukoAskSourceQuestion,
   NukoAskSourceRead,
+  NukoSubjectCard,
+  NukoSubjectCardThere,
 } from "./botChat/askSource.ts";
+import { NukoPeerSharedAsk, type NukoPeerSharedAskParameters } from "./botChat/sharedAskPeer.ts";
 import { nukoIsPluginUserInput, nukoIsPluginUserInputItemId } from "./pluginUserInput.ts";
 
 const PendingRequest = ThreadToolkit.tools.t3_pending_request;
+/** One look at a linked machine's cards about a subject; a sleeping machine is skipped. */
+const SUBJECT_CALL_TIMEOUT = "5 seconds";
 
 const sourceQuestions = (
   questions: ReadonlyArray<{
@@ -68,7 +73,8 @@ export const makeNukoAskSourcePort = (deps: {
     ThreadManagement.ThreadManagementServiceShape,
     "getThreadShell" | "getThreadRecords" | "dispatch"
   >;
-  readonly forwarding: Pick<PeerForwarding.PeerForwarding["Service"], "call" | "readThread">;
+  readonly forwarding: Pick<PeerForwarding.PeerForwarding["Service"], "call" | "readThread"> &
+    Partial<Pick<PeerForwarding.PeerForwarding["Service"], "links">>;
   /** The Bot's scope for calls to other machines; undefined once it is gone. */
   readonly scopeFor: (botThreadId: ThreadId) => Effect.Effect<McpInvocationScope | undefined>;
 }): NukoAskSourcePort => {
@@ -224,5 +230,114 @@ export const makeNukoAskSourcePort = (deps: {
     },
   );
 
-  return { read, respond };
+  const timedOut = () => Effect.fail("unreachable" as const);
+  const subjectCall = (
+    scope: McpInvocationScope,
+    environmentId: EnvironmentId,
+    params: NukoPeerSharedAskParameters,
+  ) =>
+    forwarding.call(scope, NukoPeerSharedAsk, environmentId, params).pipe(
+      Effect.mapError(() => "unreachable" as const),
+      Effect.timeoutOrElse({ duration: SUBJECT_CALL_TIMEOUT, orElse: timedOut }),
+    );
+
+  const findSubject: NonNullable<NukoAskSourcePort["findSubject"]> = Effect.fn(
+    "Nuko.askSource.findSubject",
+  )(function* (botThreadId, subjectKey, only) {
+    const none = { cards: [], reached: [] };
+    const scope = yield* deps.scopeFor(botThreadId);
+    if (scope === undefined || forwarding.links === undefined) return none;
+    const listed = yield* forwarding.links(scope).pipe(Effect.option);
+    if (listed._tag === "None") return none;
+    const links = listed.value.links.filter(
+      (link) =>
+        link.status === "reachable" && (only === undefined || only.includes(link.environmentId)),
+    );
+    const found = yield* Effect.forEach(
+      links,
+      (link) =>
+        subjectCall(scope, link.environmentId, { action: "find", subject: subjectKey }).pipe(
+          Effect.map((result) => ({ link, card: result.card as NukoSubjectCard | undefined })),
+          Effect.option,
+        ),
+      { concurrency: 4 },
+    );
+    const cards: Array<NukoSubjectCardThere> = [];
+    const reached: Array<EnvironmentId> = [];
+    for (const result of found) {
+      if (result._tag === "None") continue;
+      const { link, card } = result.value;
+      reached.push(link.environmentId);
+      if (card !== undefined && card.status !== "closed") {
+        cards.push({ environmentId: link.environmentId, machine: link.label, card });
+      }
+    }
+    return { cards, reached };
+  });
+
+  const readSubjectCard: NonNullable<NukoAskSourcePort["readSubjectCard"]> = (
+    botThreadId,
+    environmentId,
+    questionId,
+  ) =>
+    deps.scopeFor(botThreadId).pipe(
+      Effect.flatMap((scope) =>
+        scope === undefined
+          ? Effect.fail("unreachable" as const)
+          : subjectCall(scope, environmentId, { action: "read", questionId }),
+      ),
+      Effect.map((result) => (result.card as NukoSubjectCard | undefined) ?? null),
+    );
+
+  /** The links a Bot's scope reaches now, with that scope; none when it has none. */
+  const reachable = Effect.fnUntraced(function* (botThreadId: ThreadId) {
+    const scope = yield* deps.scopeFor(botThreadId);
+    if (scope === undefined || forwarding.links === undefined) return undefined;
+    const listed = yield* forwarding.links(scope).pipe(Effect.option);
+    if (listed._tag === "None") return undefined;
+    return {
+      scope,
+      links: listed.value.links.filter((link) => link.status === "reachable"),
+    };
+  });
+
+  const offerSubject: NonNullable<NukoAskSourcePort["offerSubject"]> = Effect.fn(
+    "Nuko.askSource.offerSubject",
+  )(function* (botThreadId, subjectKey, card) {
+    const there = yield* reachable(botThreadId);
+    if (there === undefined) return [];
+    const answers = yield* Effect.forEach(
+      there.links,
+      (link) =>
+        subjectCall(there.scope, link.environmentId, {
+          action: "offer",
+          subject: subjectKey,
+          card,
+        }).pipe(
+          Effect.map((result) =>
+            result.standing === undefined
+              ? []
+              : [
+                  {
+                    environmentId: link.environmentId,
+                    machine: link.label,
+                    card: result.standing as NukoSubjectCard,
+                  },
+                ],
+          ),
+          Effect.orElseSucceed(() => []),
+        ),
+      { concurrency: 4 },
+    );
+    return answers.flat();
+  });
+
+  return {
+    environmentId: deps.environmentId,
+    read,
+    respond,
+    findSubject,
+    readSubjectCard,
+    offerSubject,
+  };
 };

@@ -32,7 +32,14 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
-import { NukoAskSourceHolder, type NukoAskSourcePort, nukoAnswersForSource } from "./askSource.ts";
+import {
+  NukoAskSourceHolder,
+  type NukoAskSourcePort,
+  type NukoSubjectCard,
+  nukoAnswersForSource,
+  nukoSharedSeenFrom,
+  nukoSubjectOfKey,
+} from "./askSource.ts";
 import {
   NUKO_ACTIVE_RUN_STATUSES,
   nukoAnswerTaken,
@@ -40,7 +47,7 @@ import {
   nukoRunPromptFate,
 } from "./answerTaken.ts";
 import { nukoStopRequestedSince } from "./stopHeld.ts";
-import { NukoBotChat, type NukoStoredQuestion } from "./BotChatService.ts";
+import { NukoBotChat, type NukoStoredQuestion, nukoSubjectCardOf } from "./BotChatService.ts";
 
 /**
  * How long an answer may wait for something no stored event ends (its send to commit, or a held
@@ -58,6 +65,8 @@ const LOOK_SPACING_MS = 250;
 const NUKO_SOURCE_ANSWER_WAIT_MS = 10 * 60_000;
 /** One read or answer of a worker question on another machine. */
 const SOURCE_CALL_TIMEOUT = "15 seconds";
+/** A Bot stops following another Bot's card that no look could read for this long. */
+const SHARED_FOLLOW_MAX_MS = 7 * 24 * 60 * 60_000;
 /** A card whose asking turn is unknown is drawn above the composer after this long. */
 const PLACE_WITHOUT_RUN_AFTER_MS = 2 * 60_000;
 
@@ -99,6 +108,13 @@ export function nukoQuestionAnswerText(
 
 /** What became of the worker question a card relays, for the Bot that hears Julio's answer. */
 function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
+  const { shared } = question;
+  if (shared !== null) {
+    const where = shared.machine === undefined ? "" : ` on ${shared.machine}`;
+    const subject =
+      question.subjectKey === null ? "" : ` (${nukoSubjectOfKey(question.subjectKey)})`;
+    return `Julio answered this on ${shared.owner}'s card${where}, which asked him about the same item you asked about${subject}. ${shared.owner} got this answer too; leave its part to it, and do not ask him again.`;
+  }
   const { source, answer } = question;
   if (source === null || answer === null) return undefined;
   const where = `${source.title ?? "the worker's thread"} (threadId ${source.threadId}, environmentId ${source.environmentId})`;
@@ -138,6 +154,8 @@ interface Deps {
   readonly stopRequestedSince: ReturnType<typeof nukoStopRequestedSince>;
   /** Reads and answers the worker questions cards relay; absent where nothing can reach them. */
   readonly sources?: () => NukoAskSourcePort | undefined;
+  /** A Bot's name, for its cards offered to linked machines. */
+  readonly titleOf?: (botThreadId: ThreadId) => Effect.Effect<string>;
 }
 
 /** What the Bot's thread holds of one attempt to deliver an answer. */
@@ -430,8 +448,85 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       ),
     );
 
+  /**
+   * A Bot whose card about a subject was refused for another Bot's card follows that card: once
+   * Julio answers it, his answer goes to this Bot too; once it ends unanswered, nothing does.
+   * `here` follows cards on this server; otherwise those on linked machines, which may sleep.
+   */
+  const followShared = Effect.fn("Nuko.questionDelivery.followShared")(function* (here: boolean) {
+    const port = deps.sources?.();
+    const waiting = (yield* chat.subjects.waiting).filter(
+      (row) => row.shared !== null && (row.shared.environmentId === undefined) === here,
+    );
+    yield* Effect.forEach(
+      waiting,
+      Effect.fn("Nuko.questionDelivery.followSharedRow")(
+        function* (row) {
+          const shared = row.shared!;
+          let card: NukoSubjectCard | null;
+          if (shared.environmentId === undefined) {
+            let followed = yield* chat.subjects.cardById(shared.questionId);
+            // Its Bot was archived or removed: the card can never be answered.
+            if (
+              followed?.status === "open" &&
+              gone(yield* projections.findThread(followed.botThreadId))
+            ) {
+              yield* chat.subjects.retire(followed.questionId);
+              followed = yield* chat.subjects.cardById(shared.questionId);
+            }
+            card = followed === null ? null : nukoSubjectCardOf(followed, shared.owner);
+          } else {
+            const read =
+              port?.readSubjectCard === undefined
+                ? Option.none()
+                : yield* port
+                    .readSubjectCard(row.botThreadId, shared.environmentId, shared.questionId)
+                    .pipe(Effect.option);
+            if (Option.isSome(read)) card = read.value;
+            else {
+              // No link there: the card as its machine last offered it here.
+              card = yield* chat.subjects.remoteById(shared.environmentId, shared.questionId);
+              if (card === null) {
+                // Its machine was unlinked or never woke up: nothing will ever come.
+                const age = (yield* Clock.currentTimeMillis) - Date.parse(row.createdAt);
+                if (age > SHARED_FOLLOW_MAX_MS) yield* chat.subjects.end(row);
+                return;
+              }
+            }
+          }
+          if (card?.status === "closed" && card.movedTo !== undefined) {
+            // It gave way to another Bot's card about the subject: follow that one.
+            yield* chat.subjects.refollow(
+              row,
+              nukoSharedSeenFrom(card.movedTo, shared, port?.environmentId),
+            );
+            return;
+          }
+          if (card === null || card.status === "closed") {
+            yield* chat.subjects.end(row);
+            return;
+          }
+          if (card.status !== "answered" || card.answer === undefined) return;
+          yield* chat.subjects.share(row, {
+            question: card.question,
+            options: card.options,
+            multiSelect: card.multiSelect,
+            answer: card.answer,
+            answerSource: card.answerSource ?? "web",
+          });
+        },
+        (effect, row) => quietly(effect, row.questionId),
+      ),
+      { concurrency: 4, discard: true },
+    );
+  });
+
   /** One look at every stored answer that has not arrived and every card without a place. */
   const reconcile = Effect.gen(function* () {
+    yield* followShared(true).pipe(
+      Effect.andThen(chat.announceStale),
+      Effect.catchCause((cause) => Effect.logWarning("Could not look at shared cards.", { cause })),
+    );
     const work = yield* chat.delivery.work;
     watched = new Set([...work.answers, ...work.unplaced].map((question) => question.botThreadId));
     for (const question of work.answers) yield* quietly(deliver(question), question.questionId);
@@ -482,6 +577,52 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   );
 
   const lookSoon = Queue.offer(looks, undefined).pipe(Effect.asVoid);
+
+  /** Cards on linked machines that Bots here follow; an answer found there is delivered now. */
+  /**
+   * Offers this server's cards about a subject to every linked machine, so their Bots follow them
+   * and get Julio's answer with no link back here; a card a machine there answers with comes
+   * first, and this one gives way to it.
+   */
+  const offerSubjects = Effect.gen(function* () {
+    const port = deps.sources?.();
+    if (port?.offerSubject === undefined) return;
+    const offered = yield* chat.subjects.offered;
+    yield* Effect.forEach(
+      offered,
+      Effect.fn("Nuko.questionDelivery.offerSubject")(
+        function* (question) {
+          if (question.subjectKey === null) return;
+          const owner = yield* deps.titleOf?.(question.botThreadId) ?? Effect.succeed("a Bot");
+          const standing = yield* port.offerSubject!(
+            question.botThreadId,
+            question.subjectKey,
+            nukoSubjectCardOf(question, owner),
+          );
+          const [first] = standing;
+          if (first === undefined || question.status !== "open") return;
+          // Kept here first, so its answer arrives even if its machine cannot be reached later.
+          yield* chat.subjects.mirror(first, question.subjectKey);
+          yield* chat.subjects.yieldTo(question.questionId, {
+            environmentId: first.environmentId,
+            machine: first.machine,
+            questionId: first.card.questionId,
+            owner: first.card.owner,
+          });
+        },
+        (effect, question) => quietly(effect, question.questionId),
+      ),
+      { concurrency: 4, discard: true },
+    );
+  });
+
+  const followLinkedShared = followShared(false).pipe(
+    Effect.andThen(offerSubjects),
+    Effect.andThen(lookSoon),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not check shared cards on linked machines.", { cause }),
+    ),
+  );
 
   const answer = Effect.fn("Nuko.questionDelivery.answer")(function* (
     input: NukoQuestionAnswerInput,
@@ -605,7 +746,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
     // Its own loop: reads of other machines never hold up delivering answers to Bots.
     yield* Effect.forkScoped(
-      Effect.forever(settleSources.pipe(Effect.andThen(Effect.sleep(SCAN_EVERY_MS)))),
+      Effect.forever(
+        settleSources.pipe(
+          Effect.andThen(followLinkedShared),
+          Effect.andThen(Effect.sleep(SCAN_EVERY_MS)),
+        ),
+      ),
     );
     return yield* Effect.forever(
       reconcile.pipe(
@@ -615,7 +761,16 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
   }).pipe(Effect.scoped);
 
-  return { answer, retry, dismiss, reconcile, settleSources, onDomainEvent, follow };
+  return {
+    answer,
+    retry,
+    dismiss,
+    reconcile,
+    settleSources,
+    followLinkedShared,
+    onDomainEvent,
+    follow,
+  };
 });
 
 /** Julio's answers to question cards, and their delivery to the Bots that asked. */
@@ -650,6 +805,11 @@ export const layer = Layer.effect(
       dispatch: threads.dispatch,
       continuationPending: nukoContinuationPending(yield* EffectOutbox.EffectOutboxV2),
       stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
+      titleOf: (botThreadId) =>
+        threads.getThreadShell(botThreadId).pipe(
+          Effect.map((shell) => shell?.title ?? "a Bot"),
+          Effect.orElseSucceed(() => "a Bot"),
+        ),
     });
   }),
 ).pipe(Layer.provide(EffectOutbox.layer));

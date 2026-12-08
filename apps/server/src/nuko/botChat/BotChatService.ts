@@ -1,5 +1,6 @@
 import {
   type AuthSessionId,
+  type EnvironmentId,
   NukoBotChatError,
   type NukoBotChatState,
   type NukoBotQuestion,
@@ -35,7 +36,14 @@ import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { nukoClip } from "./clip.ts";
-import { nukoAskSourceKey, type NukoStoredAskSource } from "./askSource.ts";
+import {
+  NUKO_SUBJECT_ANSWER_HOLD_MS,
+  nukoAskSourceKey,
+  type NukoSharedCard,
+  type NukoStoredAskSource,
+  type NukoSubjectCard,
+  type NukoSubjectCardThere,
+} from "./askSource.ts";
 import { NUKO_DEFAULT_VOICE, nukoVoicePath } from "../voice/store.ts";
 import { recordMessageSeen } from "./seen.ts";
 import {
@@ -59,8 +67,21 @@ import {
   findProposal,
   findOpenQuestionLike,
   findQuestion,
+  endSharedRow,
+  listOfferedSubjectRows,
+  listRemoteRows,
+  repointSharedRows,
+  clearAnnounceRow,
+  listUnannouncedRows,
+  yieldSubjectCardRow,
+  pruneRemoteRows,
+  refollowSharedRow,
+  upsertRemoteRow,
   findQuestionForSource,
   insertQuestion,
+  insertSharedRow,
+  listWaitingSharedRows,
+  shareAnswerRow,
   listOpenQuestions,
   listOpenSourcedQuestions,
   listQuestions,
@@ -120,6 +141,14 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   /** The worker question this card relays, if any. */
   readonly source: NukoStoredAskSource | null;
   readonly sourceState: QuestionSourceState | null;
+  /** The subject the card is about (`nukoSubjectKey`), if any. */
+  readonly subjectKey: string | null;
+  /** No card: the row carries Julio's answer on this other Bot's card about the same subject. */
+  readonly shared: NukoSharedCard | null;
+  /** Closed in favor of this other Bot's card about the same subject. */
+  readonly movedTo: NukoSharedCard | null;
+  /** When Julio answered or the card closed. */
+  readonly answeredAt: string | null;
 }
 
 /** A Bot keeps at most this many question cards open; Julio answers before it asks more. */
@@ -167,6 +196,13 @@ export class NukoBotChat extends Context.Service<
       readonly listOnly?: boolean;
       /** The worker question the card relays; one card per such question, from any Bot. */
       readonly source?: NukoStoredAskSource;
+      /**
+       * The outside subject the card is about (`nukoSubjectKey`): one card per subject, from any
+       * Bot here, and an answered one holds it for `NUKO_SUBJECT_ANSWER_HOLD_MS`.
+       */
+      readonly subject?: string;
+      /** No notification yet: the caller calls `announce` once the card is known to stand. */
+      readonly holdAnnounce?: boolean;
     }) => Effect.Effect<
       {
         readonly questionId: string;
@@ -184,6 +220,10 @@ export class NukoBotChat extends Context.Service<
     >;
     /** Each question a Bot asks, as it is stored; for notifications. */
     readonly asked: Stream.Stream<NukoAskedQuestion>;
+    /** Notifies Julio of a card asked with `holdAnnounce`, if it is still open, once. */
+    readonly announce: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
+    /** Announces cards held longer than two minutes, such as by an ask that was cut off. */
+    readonly announceStale: Effect.Effect<void, NukoBotChatError>;
     readonly findQuestion: (
       questionId: string,
     ) => Effect.Effect<NukoAskedQuestion | null, NukoBotChatError>;
@@ -268,6 +308,69 @@ export class NukoBotChat extends Context.Service<
         question: NukoStoredQuestion,
         reason: string,
       ) => Effect.Effect<boolean, NukoBotChatError>;
+    };
+    /** Cards about an outside subject, shared by every Bot that asks about it. */
+    readonly subjects: {
+      /** The card here about a subject: open, or answered within the hold. */
+      readonly card: (
+        subjectKey: string,
+      ) => Effect.Effect<NukoStoredQuestion | null, NukoBotChatError>;
+      /** A card here by id, when it is about a subject. */
+      readonly cardById: (
+        questionId: string,
+      ) => Effect.Effect<NukoStoredQuestion | null, NukoBotChatError>;
+      /** The Bot gets Julio's answer on another Bot's card about the subject; once per subject. */
+      readonly follow: (
+        botThreadId: ThreadId,
+        subjectKey: string,
+        shared: NukoSharedCard,
+      ) => Effect.Effect<void, NukoBotChatError>;
+      /**
+       * Closes this open card in favor of another Bot's card about the same subject, which its Bot
+       * then follows. False when the card is no longer open.
+       */
+      readonly yieldTo: (
+        questionId: string,
+        shared: NukoSharedCard,
+      ) => Effect.Effect<boolean, NukoBotChatError>;
+      /** Rows that still wait for Julio's answer on the card they follow. */
+      readonly waiting: Effect.Effect<ReadonlyArray<NukoStoredQuestion>, NukoBotChatError>;
+      /** Julio answered the followed card: its answer goes to this row's Bot. */
+      readonly share: (
+        question: NukoStoredQuestion,
+        card: {
+          readonly question: string;
+          readonly options: ReadonlyArray<NukoBotQuestionOption>;
+          readonly multiSelect: boolean;
+          readonly answer: NukoBotQuestionAnswer;
+          readonly answerSource: "web" | "mobile";
+        },
+      ) => Effect.Effect<boolean, NukoBotChatError>;
+      /** Closes an open card whose Bot was archived or removed, so it no longer holds its subject. */
+      readonly retire: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
+      /** The followed card ended unanswered or is gone. */
+      readonly end: (question: NukoStoredQuestion) => Effect.Effect<boolean, NukoBotChatError>;
+      /** The followed card gave way to `shared`, which this row follows now. */
+      readonly refollow: (
+        question: NukoStoredQuestion,
+        shared: NukoSharedCard,
+      ) => Effect.Effect<void, NukoBotChatError>;
+      /** This server's cards about a subject to offer linked machines: open, or recently settled. */
+      readonly offered: Effect.Effect<ReadonlyArray<NukoStoredQuestion>, NukoBotChatError>;
+      /** Keeps a linked machine's card as it offered it; forgets ones not offered for a week. */
+      readonly mirror: (
+        there: NukoSubjectCardThere,
+        subjectKey: string,
+      ) => Effect.Effect<void, NukoBotChatError>;
+      /** Linked machines' cards offered here about a subject, open or held. */
+      readonly remote: (
+        subjectKey: string,
+      ) => Effect.Effect<ReadonlyArray<NukoSubjectCardThere>, NukoBotChatError>;
+      /** A linked machine's card as it last offered it here. */
+      readonly remoteById: (
+        environmentId: EnvironmentId,
+        questionId: string,
+      ) => Effect.Effect<NukoSubjectCard | null, NukoBotChatError>;
     };
     /** The Bot's instructions were saved: cards proposed against other text become outdated. */
     readonly instructionsChanged: (botThreadId: ThreadId) => Effect.Effect<void, NukoBotChatError>;
@@ -442,7 +545,8 @@ const LEGACY_OPTION_MAX = 3;
 
 const questionOf = (row: QuestionRow): NukoBotQuestion => {
   const options = parseList<NukoBotQuestionOption>(row.options_json);
-  const answer = row.status === "answered" ? parseAnswer(row.answer_json) : null;
+  const answer =
+    row.status === "answered" || row.status === "shared" ? parseAnswer(row.answer_json) : null;
   const picked =
     answer === null
       ? []
@@ -500,19 +604,63 @@ const parseSource = (json: string | null): NukoStoredAskSource | null => {
   }
 };
 
+const parseSharedCard = (json: string | null): NukoSharedCard | null => {
+  if (json === null) return null;
+  try {
+    return JSON.parse(json) as NukoSharedCard;
+  } catch {
+    return null;
+  }
+};
+
 const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   ...askedOf(row),
   source: parseSource(row.source_json),
   sourceState: row.source_state,
+  subjectKey: row.source_key?.startsWith("subject:") === true ? row.source_key : null,
+  shared: row.status === "shared" ? parseSharedCard(row.shared_json) : null,
+  movedTo: row.status === "closed" ? parseSharedCard(row.shared_json) : null,
+  answeredAt: row.answered_at,
   answer: parseAnswer(row.answer_json),
   answerSource: row.answer_source ?? "web",
-  delivery: row.status === "answered" ? row.delivery : null,
+  delivery: row.status === "answered" || row.status === "shared" ? row.delivery : null,
   attempt: row.delivery_attempt,
   deliverySince: Date.parse(row.delivery_since ?? row.answered_at ?? row.created_at),
   askedRunId: row.asked_run_id,
   anchor: row.anchor,
   startRequested: row.start_requested === 1,
 });
+
+/** A card here about a subject as a linked machine sees it, or as a `shared` row copies it. */
+export const nukoSubjectCardOf = (
+  question: NukoStoredQuestion,
+  owner: string,
+): NukoSubjectCard => ({
+  questionId: question.questionId,
+  owner,
+  createdAt: question.createdAt,
+  // A closed card keeps no answer.
+  status: question.status === "open" ? "open" : question.answer === null ? "closed" : "answered",
+  question: question.question,
+  options: question.options,
+  multiSelect: question.multiSelect,
+  ...(question.status !== "open" && question.answer !== null
+    ? { answer: question.answer, answerSource: question.answerSource }
+    : {}),
+  ...(question.status !== "open" && question.answeredAt !== null
+    ? { answeredAt: question.answeredAt }
+    : {}),
+  ...(question.movedTo === null ? {} : { movedTo: question.movedTo }),
+});
+
+/** A linked machine's card as a `remote` row keeps it. */
+const remoteOf = (row: QuestionRow): NukoSubjectCardThere | null => {
+  try {
+    return JSON.parse(row.shared_json ?? "") as NukoSubjectCardThere;
+  } catch {
+    return null;
+  }
+};
 
 const saveOf = (row: SaveRow): NukoMemorySave => ({
   saveId: row.save_id,
@@ -793,10 +941,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const askUnlocked = Effect.fn("NukoBotChat.ask")(function* (
     input: Parameters<NukoBotChat["Service"]["ask"]>[0],
   ): Effect.fn.Return<Effect.Success<ReturnType<NukoBotChat["Service"]["ask"]>>, NukoBotChatError> {
-    const sourceKey = input.source === undefined ? null : nukoAskSourceKey(input.source);
-    /** The card that already relays this worker question, if one does. */
+    const sourceKey =
+      input.source !== undefined ? nukoAskSourceKey(input.source) : (input.subject ?? null);
+    const answeredSince = input.subject === undefined ? "" : yield* subjectHeldSince;
+    /** The card that already relays this worker question or asks about this subject, if one does. */
     const relayedCard = Effect.fnUntraced(function* (key: string) {
-      const relayed = yield* findQuestionForSource(sql, key).pipe(Effect.mapError(unreadable));
+      const relayed = yield* findQuestionForSource(sql, key, answeredSince).pipe(
+        Effect.mapError(unreadable),
+      );
       if (relayed === null) return undefined;
       if (relayed.bot_thread_id !== input.botThreadId || relayed.status !== "open") {
         return {
@@ -844,14 +996,18 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       multi_select: input.multiSelect === true ? 1 : 0,
       source_key: sourceKey,
       source: input.source ?? null,
+      answeredSince,
+      announcePending: input.holdAnnounce === true,
     }).pipe(Effect.mapError(() => failure("The question could not be saved.")));
     if (!inserted) {
-      // Another Bot relayed the same worker question at the same moment: its card stands.
+      // Another Bot relayed the same worker question or subject at the same moment: its card
+      // stands.
       const relayed = sourceKey === null ? undefined : yield* relayedCard(sourceKey);
       if (relayed !== undefined) return relayed;
       return yield* failure("The question could not be saved.");
     }
     yield* notify(input.botThreadId);
+    if (input.holdAnnounce === true) return { questionId, drawn: false };
     yield* PubSub.publish<NukoAskedQuestion>(askedHub, {
       questionId,
       botThreadId: input.botThreadId,
@@ -890,6 +1046,169 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   });
   const ask: NukoBotChat["Service"]["ask"] = (input) =>
     askUnlocked(input).pipe(oneAtATime(input.botThreadId));
+  const announce = Effect.fn("NukoBotChat.announce")(function* (questionId: string) {
+    const cleared = yield* clearAnnounceRow(sql, questionId).pipe(Effect.mapError(unreadable));
+    const row = yield* readQuestion(questionId);
+    if (!cleared || row?.status !== "open") return;
+    yield* notify(ThreadId.make(row.bot_thread_id));
+    yield* PubSub.publish(askedHub, askedOf(row));
+  });
+
+  /** An answered card holds its subject when Julio answered it at or after this time. */
+  const subjectHeldSince = now.pipe(
+    Effect.map((at) => new Date(Date.parse(at) - NUKO_SUBJECT_ANSWER_HOLD_MS).toISOString()),
+  );
+  const followUnlocked = Effect.fn("NukoBotChat.follow")(function* (
+    botThreadId: ThreadId,
+    subjectKey: string,
+    shared: NukoSharedCard,
+  ) {
+    const row = yield* insertSharedRow(sql, {
+      question_id: yield* newId,
+      bot_thread_id: botThreadId,
+      created_at: yield* now,
+      source_key: subjectKey,
+      shared,
+    }).pipe(Effect.mapError(() => failure("Could not record that this Bot shares the card.")));
+    if (row === null) return yield* failure("Could not record that this Bot shares the card.");
+    // Still waiting on a card that has since been replaced: follow the new one.
+    const following = parseSharedCard(row.shared_json);
+    if (
+      row.source_state === "open" &&
+      (following?.questionId !== shared.questionId ||
+        following.environmentId !== shared.environmentId)
+    ) {
+      yield* refollowSharedRow(sql, row.question_id, following?.questionId ?? "", shared).pipe(
+        Effect.mapError(unreadable),
+      );
+    }
+  });
+  const subjectCardRow = (row: QuestionRow | null) =>
+    row === null ||
+    row.status === "shared" ||
+    row.status === "remote" ||
+    row.source_key?.startsWith("subject:") !== true
+      ? null
+      : storedOf(row);
+  const remoteId = (environmentId: EnvironmentId, questionId: string) =>
+    `remote:${environmentId}:${questionId}`;
+  /** Machines that stop offering a card were unlinked or are gone. */
+  const remoteSince = now.pipe(
+    Effect.map((at) => new Date(Date.parse(at) - 7 * 24 * 60 * 60_000).toISOString()),
+  );
+  const subjects: NukoBotChat["Service"]["subjects"] = {
+    card: (subjectKey) =>
+      subjectHeldSince.pipe(
+        Effect.flatMap((since) => findQuestionForSource(sql, subjectKey, since)),
+        Effect.mapError(unreadable),
+        Effect.map(subjectCardRow),
+      ),
+    cardById: (questionId) => readQuestion(questionId).pipe(Effect.map(subjectCardRow)),
+    follow: (botThreadId, subjectKey, shared) =>
+      followUnlocked(botThreadId, subjectKey, shared).pipe(oneAtATime(botThreadId)),
+    yieldTo: Effect.fn("NukoBotChat.yieldSubject")(function* (questionId, shared) {
+      const row = yield* readQuestion(questionId);
+      if (row === null || row.status !== "open" || row.source_key?.startsWith("subject:") !== true)
+        return false;
+      const botThreadId = ThreadId.make(row.bot_thread_id);
+      const where = shared.machine === undefined ? "" : ` on ${shared.machine}`;
+      return yield* Effect.gen(function* () {
+        // One transaction: a card never closes without its Bot following the card that stands.
+        const closed = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const closed = yield* yieldSubjectCardRow(sql, {
+                questionId,
+                reason: nukoClip(`${shared.owner}'s card${where} asks Julio about this`, 300),
+                at: yield* now,
+                to: shared,
+              }).pipe(Effect.mapError(unreadable));
+              if (!closed) return false;
+              yield* repointSharedRows(sql, questionId, shared).pipe(Effect.mapError(unreadable));
+              yield* followUnlocked(botThreadId, row.source_key!, shared);
+              return true;
+            }),
+          )
+          .pipe(
+            Effect.mapError((error) => (error instanceof NukoBotChatError ? error : unreadable())),
+          );
+        if (closed) yield* notify(botThreadId);
+        return closed;
+      }).pipe(oneAtATime(botThreadId));
+    }),
+    waiting: listWaitingSharedRows(sql).pipe(
+      Effect.map((rows) => rows.map(storedOf)),
+      Effect.mapError(unreadable),
+    ),
+    share: (question, card) =>
+      now.pipe(
+        Effect.flatMap((at) =>
+          shareAnswerRow(sql, question.questionId, question.shared?.questionId ?? "", {
+            ...card,
+            at,
+          }),
+        ),
+        Effect.mapError(unreadable),
+      ),
+    end: (question) =>
+      endSharedRow(sql, question.questionId, question.shared?.questionId ?? "").pipe(
+        Effect.mapError(unreadable),
+      ),
+    retire: (questionId) =>
+      now.pipe(
+        Effect.flatMap((at) =>
+          closeQuestionRow(sql, {
+            questionId,
+            by: "bot",
+            reason: "Its Bot was archived or removed",
+            at,
+          }),
+        ),
+        Effect.mapError(unreadable),
+        Effect.asVoid,
+      ),
+    refollow: (question, shared) =>
+      refollowSharedRow(sql, question.questionId, question.shared?.questionId ?? "", shared).pipe(
+        Effect.mapError(unreadable),
+      ),
+    offered: subjectHeldSince.pipe(
+      Effect.flatMap((since) => listOfferedSubjectRows(sql, since)),
+      Effect.map((rows) => rows.map(storedOf)),
+      Effect.mapError(unreadable),
+    ),
+    mirror: Effect.fn("NukoBotChat.mirrorSubject")(function* (there, subjectKey) {
+      const at = yield* now;
+      yield* upsertRemoteRow(sql, {
+        question_id: remoteId(there.environmentId, there.card.questionId),
+        source_key: subjectKey,
+        created_at: there.card.createdAt,
+        offered_at: at,
+        card_json: JSON.stringify(there),
+      }).pipe(Effect.mapError(unreadable));
+      yield* pruneRemoteRows(sql, yield* remoteSince).pipe(Effect.mapError(unreadable));
+    }),
+    remote: Effect.fn("NukoBotChat.remoteSubject")(function* (subjectKey) {
+      const held = yield* subjectHeldSince;
+      const rows = yield* listRemoteRows(sql, subjectKey, yield* remoteSince).pipe(
+        Effect.mapError(unreadable),
+      );
+      const held_: Array<NukoSubjectCardThere> = [];
+      for (const row of rows) {
+        const there = remoteOf(row);
+        // Offered within the hold: an older offer may describe a card since closed there.
+        if (there === null || row.answered_at === null || row.answered_at < held) continue;
+        if (there.card.status === "closed") continue;
+        // Answered there before the hold: it holds the subject no longer.
+        if (there.card.status === "answered" && (there.card.answeredAt ?? "") < held) continue;
+        held_.push(there);
+      }
+      return held_;
+    }),
+    remoteById: (environmentId, questionId) =>
+      readQuestion(remoteId(environmentId, questionId)).pipe(
+        Effect.map((row) => (row?.status === "remote" ? (remoteOf(row)?.card ?? null) : null)),
+      ),
+  };
 
   const readQuestion = (questionId: string) =>
     findQuestion(sql, questionId).pipe(Effect.mapError(unreadable));
@@ -1199,6 +1518,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     propose,
     ask,
     asked: Stream.fromPubSub(askedHub),
+    announce,
+    announceStale: Effect.gen(function* () {
+      const before = new Date(Date.parse(yield* now) - 2 * 60_000).toISOString();
+      const rows = yield* listUnannouncedRows(sql, before).pipe(Effect.mapError(unreadable));
+      for (const row of rows) yield* announce(row.question_id);
+    }),
     findQuestion: Effect.fn("NukoBotChat.findQuestion")(function* (questionId: string) {
       const row = yield* readQuestion(questionId);
       return row === null ? null : askedOf(row);
@@ -1209,6 +1534,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     openQuestions,
     questionsWaiting,
     delivery,
+    subjects,
     questionState: Effect.fn("NukoBotChat.questionState")(function* (questionId: string) {
       const row = yield* readQuestion(questionId);
       return row === null ? null : questionOf(row);

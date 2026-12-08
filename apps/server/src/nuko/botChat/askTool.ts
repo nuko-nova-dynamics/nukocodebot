@@ -22,8 +22,16 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { nukoGuardSendToUser } from "../botCompaction.ts";
 import { nukoGuardBotAsk } from "../constitution/preAction.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
-import { NukoAskSourceHolder, type NukoStoredAskSource } from "./askSource.ts";
-import { NukoBotChat } from "./BotChatService.ts";
+import {
+  NukoAskSourceHolder,
+  nukoSharedSeenFrom,
+  nukoSubjectCardFirst,
+  nukoSubjectKey,
+  type NukoSharedCard,
+  type NukoStoredAskSource,
+  type NukoSubjectCardThere,
+} from "./askSource.ts";
+import { NukoBotChat, nukoSubjectCardOf } from "./BotChatService.ts";
 
 const AskOption = NukoBotQuestionOption.annotate({
   description: "label: a short choice, such as Yes, test it. detail: optional, one line on it.",
@@ -50,7 +58,17 @@ const Parameters = Schema.Struct({
     description:
       "When you bring a worker's pending question (t3_pending_request) to Julio: its threadId, requestId, and environmentId when it is on another machine. Use the worker's option labels. His answer goes to the worker, an answer in the worker's thread closes the card, and a second card for it, from any Bot, is refused.",
   }),
+  subject: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(500))).annotate({
+    description:
+      "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. If another Bot, here or on a linked machine, already asks Julio about it, your card is refused and his answer on that card comes to you too.",
+  }),
 });
+
+const SharedCard = Schema.Struct({
+  questionId: Schema.String,
+  bot: Schema.String,
+  machine: Schema.optional(Schema.String),
+}).annotate({ description: "The other Bot's card that asks Julio this; his answer comes to you." });
 
 /** Listed to Bots only, like upstream's t3_bot_ tools. */
 export const NukoBotAsk = Tool.make("t3_bot_ask", {
@@ -64,7 +82,11 @@ export const NukoBotAsk = Tool.make("t3_bot_ask", {
   description:
     "Ask Julio a decision that is his as a question card in your chat, from any turn, including one a watch update or routine started. He taps one of your 2 to 6 options, or ticks several when you set multiSelect, or types his own answer, now or later; several cards can be open at once, and each stays open until he answers. His answer reaches you as his own message quoting the question. The card is the question: do not repeat it in your reply or with send_to_user, and do not wait for the answer.",
   parameters: Parameters,
-  success: Schema.Struct({ next: Schema.String, ...NukoChatOutputFields }),
+  success: Schema.Struct({
+    next: Schema.String,
+    sharedCard: Schema.optional(SharedCard),
+    ...NukoChatOutputFields,
+  }),
 })
   .annotate(Tool.Title, "Ask Julio a question")
   .annotate(Tool.Readonly, false)
@@ -92,12 +114,113 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   }
   const labels = new Set(options.map((option) => option.label.toLowerCase()));
   if (labels.size !== options.length) return yield* failure("Give each option its own label.");
+  if (input.source !== undefined && input.subject !== undefined) {
+    return yield* failure(
+      "Pass source for a worker's question or subject for an outside item, not both.",
+    );
+  }
+  const subject = input.subject === undefined ? undefined : nukoSubjectKey(input.subject);
+  if (subject === null) return yield* failure("Give subject the item's id.");
   yield* nukoGuardBotAsk({ botThreadId: callerId, question: input.question, options });
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const port = (yield* NukoAskSourceHolder).port;
+  const titleOf = (botThreadId: ThreadId) =>
+    threads.getThreadShell(botThreadId).pipe(
+      Effect.map((shell) => shell?.title ?? "another Bot"),
+      Effect.orElseSucceed(() => "another Bot"),
+    );
+  /** This Bot follows another Bot's card about the subject instead of asking its own. */
+  const follow = Effect.fnUntraced(function* (
+    shared: NukoSharedCard,
+    answered: boolean,
+  ): Effect.fn.Return<
+    {
+      readonly next: string;
+      readonly sharedCard: typeof SharedCard.Type;
+      readonly nukoChat?: never;
+    },
+    OrchestratorMcpFailure
+  > {
+    yield* chat.value.subjects
+      .follow(callerId, subject!, shared)
+      .pipe(Effect.mapError((error) => failure(error.message)));
+    const where = shared.machine === undefined ? "" : ` on ${shared.machine}`;
+    return {
+      next: answered
+        ? `Julio already answered this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); his answer comes to you as his message. Do not ask it again or another way.`
+        : `Julio is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); his answer comes to you too, as his message. Do not ask it again or another way.`,
+      sharedCard: {
+        questionId: shared.questionId,
+        bot: shared.owner,
+        ...(shared.machine === undefined ? {} : { machine: shared.machine }),
+      },
+    };
+  });
+  const sharedThere = (there: NukoSubjectCardThere): NukoSharedCard => ({
+    environmentId: there.environmentId,
+    machine: there.machine,
+    questionId: there.card.questionId,
+    owner: there.card.owner,
+  });
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const orderOf = (there: NukoSubjectCardThere) => ({
+    status: there.card.status,
+    createdAt: there.card.createdAt,
+    order: `${there.environmentId}:${there.card.questionId}`,
+  });
+  const firstOf = (cards: ReadonlyArray<NukoSubjectCardThere>) =>
+    cards.reduce<NukoSubjectCardThere | undefined>(
+      (first, there) =>
+        first === undefined || nukoSubjectCardFirst(orderOf(there), orderOf(first)) ? there : first,
+      undefined,
+    );
+  /** The Bot was archived or removed: its open card can never be answered. */
+  const retired = (botThreadId: ThreadId) =>
+    threads.getThreadShell(botThreadId).pipe(
+      Effect.map(
+        (shell) =>
+          shell === null ||
+          (shell.deletedAt ?? null) !== null ||
+          (shell.archivedAt ?? null) !== null,
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+  const retire = (questionId: string) =>
+    chat.value.subjects.retire(questionId).pipe(Effect.mapError((error) => failure(error.message)));
+  if (subject !== undefined) {
+    const subjects = chat.value.subjects;
+    let here = yield* subjects
+      .card(subject)
+      .pipe(Effect.mapError((error) => failure(error.message)));
+    if (here !== null && here.status === "open" && (yield* retired(here.botThreadId))) {
+      yield* retire(here.questionId);
+      here = null;
+    }
+    if (here === null) {
+      // A linked machine's card: as it offered it here (it may have no link back), or found now.
+      const offered = yield* subjects
+        .remote(subject)
+        .pipe(Effect.mapError((error) => failure(error.message)));
+      const found =
+        port?.findSubject === undefined
+          ? { cards: [], reached: [] }
+          : yield* port.findSubject(callerId, subject);
+      // A machine that answered just now says what it holds; an offer is for those that did not.
+      const unreached = offered.filter((there) => !found.reached.includes(there.environmentId));
+      const first = firstOf([...unreached, ...found.cards]);
+      if (first !== undefined) {
+        // Kept here as found, so its answer arrives even if its machine cannot be reached later.
+        if (found.cards.includes(first)) {
+          yield* subjects
+            .mirror(first, subject)
+            .pipe(Effect.mapError((error) => failure(error.message)));
+        }
+        return yield* follow(sharedThere(first), first.card.status === "answered");
+      }
+    }
+  }
   let source: NukoStoredAskSource | undefined;
   if (input.source !== undefined) {
-    const scope = yield* McpInvocationContext.McpInvocationContext;
-    const port = (yield* NukoAskSourceHolder).port;
     if (port === undefined) return yield* failure("This server cannot read worker questions.");
     const target = {
       environmentId: input.source.environmentId ?? scope.environmentId,
@@ -120,7 +243,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   }
   // The card draws at this turn's tool result; the turn is stored so a lost result is noticed.
   const shell = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
-  const { questionId, drawn, relayedBy, card } = yield* chat.value
+  const askOnce = chat.value
     .ask({
       botThreadId: callerId,
       question: input.question,
@@ -129,13 +252,34 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       runId: shell?.activeRunId ?? null,
       listOnly,
       ...(source === undefined ? {} : { source }),
+      ...(subject === undefined ? {} : { subject }),
+      // Julio hears of a card about a subject once linked machines did not make it give way.
+      ...(subject === undefined ? {} : { holdAnnounce: true }),
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
+  let asked = yield* askOnce;
+  // Another Bot's card holds the subject, but that Bot is gone: close it and ask again.
+  if (
+    subject !== undefined &&
+    asked.relayedBy !== undefined &&
+    asked.relayedBy.botThreadId !== callerId &&
+    !asked.relayedBy.answered &&
+    (yield* retired(asked.relayedBy.botThreadId))
+  ) {
+    yield* retire(asked.questionId);
+    asked = yield* askOnce;
+  }
+  const { questionId, drawn, relayedBy, card } = asked;
   if (relayedBy !== undefined) {
-    const owner = yield* threads
-      .getThreadShell(relayedBy.botThreadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    const name = owner?.title ?? "another Bot";
+    const name = yield* titleOf(relayedBy.botThreadId);
+    if (subject !== undefined) {
+      if (relayedBy.botThreadId !== callerId) {
+        return yield* follow({ questionId, owner: name }, relayedBy.answered);
+      }
+      return {
+        next: `Julio already answered this on your card (questionId ${questionId}); his answer reaches you as his message. Do not ask it again.`,
+      };
+    }
     return {
       next: relayedBy.answered
         ? relayedBy.botThreadId === callerId
@@ -143,6 +287,39 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
           : `Julio already answered this worker question on ${name}'s card. Do not ask it again.`
         : `This worker question is already with Julio on ${name}'s card (questionId ${questionId}); his answer goes to the worker from there. Do not ask it again or another way.`,
     };
+  }
+  if (subject !== undefined && card === undefined && !drawn) {
+    // Linked machines learn of the new card now; one whose card was asked at the same moment and
+    // comes first answers with it, and this card gives way.
+    const mine = yield* chat.value.delivery
+      .find(questionId)
+      .pipe(Effect.mapError((error) => failure(error.message)));
+    if (mine !== null && port?.offerSubject !== undefined) {
+      const standing = yield* port.offerSubject(
+        callerId,
+        subject,
+        nukoSubjectCardOf(mine, yield* titleOf(callerId)),
+      );
+      const first = firstOf(standing);
+      if (first !== undefined) {
+        // Kept here first, so its answer arrives even if its machine cannot be reached later.
+        yield* chat.value.subjects.mirror(first, subject).pipe(
+          Effect.andThen(chat.value.subjects.yieldTo(questionId, sharedThere(first))),
+          Effect.mapError((error) => failure(error.message)),
+        );
+      }
+    }
+    // Given way, here or by a linked machine's offer that came in meanwhile.
+    const now = yield* chat.value.delivery
+      .find(questionId)
+      .pipe(Effect.mapError((error) => failure(error.message)));
+    if (now?.movedTo != null) {
+      return yield* follow(
+        nukoSharedSeenFrom(now.movedTo, { questionId, owner: "" }, scope.environmentId),
+        false,
+      );
+    }
+    yield* chat.value.announce(questionId).pipe(Effect.mapError((error) => failure(error.message)));
   }
   if (drawn) {
     return {
