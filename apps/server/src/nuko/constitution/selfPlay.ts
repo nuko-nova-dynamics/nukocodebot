@@ -27,6 +27,8 @@ export const NIGHTLY_SELF_PLAY_TEST_FILES: ReadonlyArray<string> = [
   "apps/server/src/nuko/constitution/dec6AuthorityReplay.test.ts",
   "apps/server/src/nuko/constitution/dec6PreActionReplay.test.ts",
   "apps/server/src/nuko/constitution/dec6RsiMergeGateReplay.test.ts",
+  "apps/server/src/nuko/rsi/guardrails.test.ts",
+  "apps/server/src/nuko/rsi/evaluator.test.ts",
 ];
 
 const shellQuote = (value: string): string => `'${value.replace(/'/gu, "'\\''")}'`;

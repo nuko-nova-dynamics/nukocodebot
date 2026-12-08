@@ -36,7 +36,7 @@ import {
   nukoInstructionsRemoval,
   nukoRemovesMost,
 } from "./instructionsChange.ts";
-import { nukoGuardDreamPreferencesChange } from "./memory/dream.ts";
+import { nukoGuardDreamPreferencesChange, nukoRecordDreamWakeApplication } from "./memory/dream.ts";
 
 const Edit = Schema.Struct({
   oldText: Schema.String.check(
@@ -298,6 +298,7 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
       );
     }
     yield* nukoSettleInstructionCards(callerId);
+    yield* nukoRecordDreamWakeApplication(callerId);
     return yield* saved(current, next);
   }
 

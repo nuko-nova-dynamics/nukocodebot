@@ -24,6 +24,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { heartbeatMaintenanceResults, type NukoMaintenanceResult } from "../maintenanceStatus.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { openPullRequests, type OpenPullRequest } from "../pullRequests/github.ts";
+import { RsiService } from "../rsi/RsiService.ts";
 
 // Each line of the snapshot is cut here, so one long title cannot crowd out the rest.
 const LINE_MAX_CHARS = 200;
@@ -80,6 +81,8 @@ export interface HeartbeatSnapshot {
     | { readonly open: ReadonlyArray<OpenPullRequest>; readonly total: number }
     | { readonly error: string }
     | null;
+  /** Optional native RSI backlog and budget summary for this Bot. */
+  readonly rsiSummary?: string | null | undefined;
 }
 
 const PULL_REQUEST_ORDER = { blocked: 0, ready: 1, working: 2 } as const;
@@ -286,6 +289,9 @@ export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
     ...(snapshot.nuko === null || snapshot.nuko.length === 0
       ? []
       : [`- Nuko: ${snapshot.nuko.join("; ")}.`]),
+    ...(snapshot.rsiSummary === undefined || snapshot.rsiSummary === null
+      ? []
+      : [snapshot.rsiSummary]),
     ...pullRequestLines(snapshot),
     snapshot.lastHeartbeat === null
       ? "- Last heartbeat: none, this is the first."
@@ -406,6 +412,12 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
       : null;
   // A catch-up failure that is not new is not new as the catch-up routine's result either.
   const hiddenRuns = maintenance?.hiddenRuns ?? new Set<string>();
+  const rsiOpt = yield* Effect.serviceOption(RsiService);
+  const rsiSummary = Option.isSome(rsiOpt)
+    ? yield* rsiOpt.value
+        .getHeartbeatSummary(input.botThreadId)
+        .pipe(Effect.orElseSucceed(() => null))
+    : null;
   const at = DateTime.formatIso(yield* DateTime.now);
   const snapshot: HeartbeatSnapshot = {
     at,
@@ -429,6 +441,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     lastHeartbeat: own === undefined ? null : result(own),
     ...(lastReportedHeartbeat === null ? {} : { lastReportedHeartbeat }),
     nuko: maintenance?.lines ?? null,
+    ...(rsiSummary === null ? {} : { rsiSummary }),
     // The chief watches every repository Julio works in, so only its heartbeat reads them.
     pullRequests:
       config?.chief === true

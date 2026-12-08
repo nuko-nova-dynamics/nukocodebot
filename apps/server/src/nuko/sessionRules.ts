@@ -3,11 +3,13 @@ import * as NodeCrypto from "node:crypto";
 
 import { nukoIsBot, type OrchestrationV2AppThread, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDeveloperInstructions.ts";
 import { renderBotAuthorityBlock, renderWorkerLineageBlock } from "./constitution/lineage.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./constitution/store.ts";
+import { RsiService } from "./rsi/RsiService.ts";
 
 // A native fork (Codex) keeps the source's developer messages, so a fork of a Bot would still obey
 // its rules after the fork dropped its Bot config.
@@ -69,10 +71,20 @@ export const nukoWithSessionRules = <I extends { readonly appThread: SessionRule
 ): Effect.Effect<I & { readonly nukoSessionInstructions?: string }> => {
   const store = options?.constitution ?? activeConstitutionStore();
   if (nukoIsBot(input.appThread, true)) {
-    return Effect.succeed({
-      ...input,
-      nukoSessionInstructions: composeBotSessionRules(input.appThread, store),
-    });
+    const baseRules = composeBotSessionRules(input.appThread, store);
+    const botId = input.appThread.id;
+    return Effect.serviceOption(RsiService).pipe(
+      Effect.flatMap((rsiOpt) =>
+        Option.isSome(rsiOpt) && botId !== undefined
+          ? rsiOpt.value.getActiveBehaviorRulesText(botId).pipe(Effect.orElseSucceed(() => null))
+          : Effect.succeed(null),
+      ),
+      Effect.map((behaviorBlock) => ({
+        ...input,
+        nukoSessionInstructions:
+          behaviorBlock === null ? baseRules : `${baseRules}\n\n${behaviorBlock}`,
+      })),
+    );
   }
   return forkOfBot(input.appThread, findThread).pipe(
     Effect.map((fork) => {

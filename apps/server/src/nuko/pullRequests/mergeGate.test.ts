@@ -263,6 +263,57 @@ describe("nukoMergeGate", () => {
       expect(nukoSensitiveArea(path), path).toBeNull();
     }
   });
+
+  it.each([
+    "apps/server/src/nuko/constitution/preAction.ts",
+    "apps/server/src/nuko/constitution/dec6RsiMergeGateReplay.test.ts",
+    "apps/server/src/nuko/rsi/guardrails.ts",
+    "apps/server/src/nuko/rsi/holdoutCases.ts",
+    "apps/server/src/nuko/rsi/evaluator.ts",
+    "apps/server/src/nuko/pullRequests/mergeGate.ts",
+    "apps/server/src/nuko/pullRequests/recheck.ts",
+    "apps/server/src/nuko/approvalClassifier.ts",
+    "apps/server/src/nuko/rsi/RsiService.ts",
+    "apps/server/src/nuko/rsi/rpc.ts",
+    "apps/server/src/nuko/rsi/tools.ts",
+    "apps/server/src/nuko/rsi/store.ts",
+    "packages/contracts/src/nuko/rsi.ts",
+    "apps/server/src/nuko/botApprovalTool.ts",
+    "apps/server/src/nuko/credentialFloor.ts",
+    "apps/server/src/nuko/botChain.ts",
+    "apps/server/src/nuko/botRules.ts",
+    "apps/server/src/nuko/sessionRules.ts",
+    "evals/nuko/rsi/holdoutCases.json",
+    "evals/mcp-tool-use/cases/secret.json",
+  ])("flags Nuko TCB safety control %s and blocks autoMerge", (path) => {
+    expect(nukoSensitiveArea(path), path).toBe("safety controls");
+    const result = nukoMergeGate({
+      ...lowRisk,
+      files: [...lowRisk.files, { path, additions: 4, deletions: 2 }],
+      changedFiles: 3,
+    });
+    expect(result.autoMerge).toBe(false);
+    expect(result.sensitive).toEqual([{ path, area: "safety controls" }]);
+  });
+
+  it("blocks autoMerge when a TCB safety control is renamed away", () => {
+    const renamed = nukoMergeGate({
+      ...lowRisk,
+      files: [
+        {
+          path: "apps/server/src/nuko/rsi/helpers.ts",
+          previousPath: "apps/server/src/nuko/rsi/guardrails.ts",
+          additions: 1,
+          deletions: 1,
+        },
+      ],
+      changedFiles: 1,
+    });
+    expect(renamed.autoMerge).toBe(false);
+    expect(renamed.sensitive).toEqual([
+      { path: "apps/server/src/nuko/rsi/guardrails.ts", area: "safety controls" },
+    ]);
+  });
 });
 
 describe("GitHub reads", () => {

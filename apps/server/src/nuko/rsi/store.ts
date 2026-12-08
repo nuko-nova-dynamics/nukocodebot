@@ -1,0 +1,1427 @@
+import {
+  DEFAULT_RSI_BEHAVIOR_POLICY,
+  DEFAULT_RSI_BUDGET_VALUES,
+  DEFAULT_RSI_DREAM_POLICY,
+  DEFAULT_RSI_MEMORY_POLICY,
+  ProjectId,
+  RsiBehaviorPolicy,
+  type RsiBudgetConfig,
+  type RsiDomain,
+  RsiDreamPolicy,
+  type RsiDreamReport,
+  type RsiEvalSplit,
+  type RsiEvalSuite,
+  type RsiEvaluationRun,
+  type RsiImprovement,
+  type RsiKnowledgeEntry,
+  type RsiKnowledgeScope,
+  type RsiKnowledgeSourceType,
+  type RsiKnowledgeStatus,
+  RsiMemoryPolicy,
+  type RsiMetricBag,
+  type RsiPolicyCheckpoint,
+  type RsiPolicyKind,
+  type RsiRiskTier,
+  type RsiStage,
+  type RsiTelemetryCategory,
+  type RsiTelemetrySummary,
+  type RsiVerifierVerdict,
+  type RsiWeakness,
+  type RsiWeaknessSource,
+  type RsiWeaknessStatus,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+const parseJson = <T>(raw: string | null, fallback: T): T => {
+  if (raw === null || raw === "") return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+};
+
+export const encodeRsiJson = (value: unknown): string => JSON.stringify(value);
+
+export const parseRsiJsonObject = (raw: string): Record<string, unknown> | null => {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_telemetry (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      run_id TEXT,
+      provider_turn_id TEXT,
+      category TEXT NOT NULL,
+      model TEXT,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      cached_tokens INTEGER NOT NULL DEFAULT 0,
+      usd_cost REAL NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      tool_errors INTEGER NOT NULL DEFAULT 0,
+      compaction_occurred INTEGER NOT NULL DEFAULT 0,
+      stall_occurred INTEGER NOT NULL DEFAULT 0,
+      recall_injected_chars INTEGER NOT NULL DEFAULT 0,
+      recall_stale_filtered INTEGER NOT NULL DEFAULT 0,
+      recall_duplicates_filtered INTEGER NOT NULL DEFAULT 0,
+      outcome TEXT NOT NULL DEFAULT 'completed',
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_telemetry_bot_time_idx
+    ON nuko_rsi_telemetry (bot_thread_id, created_at)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_weaknesses (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      domain TEXT NOT NULL,
+      source TEXT NOT NULL,
+      title TEXT NOT NULL,
+      evidence TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      frequency INTEGER NOT NULL DEFAULT 1,
+      severity INTEGER NOT NULL DEFAULT 2,
+      priority_score REAL NOT NULL DEFAULT 0,
+      failure_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'open',
+      cooldown_until TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS nuko_rsi_weaknesses_bot_fp_idx
+    ON nuko_rsi_weaknesses (bot_thread_id, fingerprint)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_weaknesses_bot_status_idx
+    ON nuko_rsi_weaknesses (bot_thread_id, status, priority_score DESC)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_improvements (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      weakness_id TEXT,
+      domain TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      risk_tier TEXT NOT NULL,
+      requires_owner_approval INTEGER NOT NULL DEFAULT 0,
+      title TEXT NOT NULL,
+      hypothesis TEXT NOT NULL,
+      target_artifact TEXT NOT NULL,
+      change_summary TEXT NOT NULL,
+      change_payload_json TEXT NOT NULL,
+      baseline_metrics_json TEXT,
+      candidate_metrics_json TEXT,
+      baseline_score REAL,
+      candidate_score REAL,
+      delta_score REAL,
+      holdout_passed INTEGER,
+      verifier_thread_id TEXT,
+      verifier_model TEXT,
+      verifier_verdict TEXT NOT NULL DEFAULT 'pending',
+      verifier_notes TEXT,
+      worker_thread_id TEXT,
+      worktree_path TEXT,
+      pr_url TEXT,
+      commit_sha TEXT,
+      rollback_snapshot_json TEXT,
+      decision_reason TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      decided_at TEXT
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_improvements_bot_stage_idx
+    ON nuko_rsi_improvements (bot_thread_id, stage, updated_at DESC)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_evaluations (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      improvement_id TEXT,
+      suite TEXT NOT NULL,
+      split TEXT NOT NULL,
+      baseline_score REAL NOT NULL,
+      candidate_score REAL NOT NULL,
+      delta_score REAL NOT NULL,
+      passed INTEGER NOT NULL,
+      cases_passed INTEGER NOT NULL,
+      cases_total INTEGER NOT NULL,
+      metrics_json TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      token_cost INTEGER NOT NULL DEFAULT 0,
+      usd_cost REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_evaluations_bot_time_idx
+    ON nuko_rsi_evaluations (bot_thread_id, created_at DESC)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_knowledge (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      project_id TEXT,
+      topic TEXT NOT NULL,
+      claim TEXT NOT NULL,
+      evidence_json TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      source_ref TEXT,
+      confidence REAL NOT NULL,
+      freshness_days INTEGER NOT NULL DEFAULT 30,
+      verified_at TEXT NOT NULL,
+      expires_at TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'active',
+      contradicts_id TEXT,
+      shared_from_bot_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_bot_scope_idx
+    ON nuko_rsi_knowledge (bot_thread_id, scope, status, updated_at DESC)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_scope_project_idx
+    ON nuko_rsi_knowledge (scope, project_id, status)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_knowledge_versions (
+      id TEXT PRIMARY KEY,
+      knowledge_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      claim TEXT NOT NULL,
+      evidence_json TEXT NOT NULL,
+      confidence REAL NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_versions_kid_idx
+    ON nuko_rsi_knowledge_versions (knowledge_id, version DESC)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_policy_versions (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      policy_kind TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      policy_json TEXT NOT NULL,
+      improvement_id TEXT,
+      reason TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS nuko_rsi_policy_versions_unique_idx
+    ON nuko_rsi_policy_versions (bot_thread_id, policy_kind, version)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_dream_reports (
+      occurrence_id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      skip_reason TEXT,
+      exchanges_reviewed INTEGER NOT NULL DEFAULT 0,
+      worker_threads_reviewed INTEGER NOT NULL DEFAULT 0,
+      learned_count INTEGER NOT NULL DEFAULT 0,
+      outdated_count INTEGER NOT NULL DEFAULT 0,
+      ideas_count INTEGER NOT NULL DEFAULT 0,
+      hypotheses_count INTEGER NOT NULL DEFAULT 0,
+      weaknesses_count INTEGER NOT NULL DEFAULT 0,
+      rejected_count INTEGER NOT NULL DEFAULT 0,
+      rejected_reasons_json TEXT NOT NULL DEFAULT '[]',
+      applied_count INTEGER NOT NULL DEFAULT 0,
+      usefulness_score REAL,
+      token_cost INTEGER NOT NULL DEFAULT 0,
+      usd_cost REAL NOT NULL DEFAULT 0,
+      summary TEXT NOT NULL DEFAULT '',
+      fingerprints_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_dream_reports_bot_time_idx
+    ON nuko_rsi_dream_reports (bot_thread_id, created_at DESC)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_budgets (
+      bot_thread_id TEXT PRIMARY KEY,
+      daily_token_budget INTEGER NOT NULL,
+      daily_usd_budget REAL NOT NULL,
+      max_concurrent_experiments INTEGER NOT NULL,
+      max_daily_adoptions INTEGER NOT NULL,
+      max_recursion_depth INTEGER NOT NULL,
+      max_bot_ping_pong_per_hour INTEGER NOT NULL,
+      autonomous_enabled INTEGER NOT NULL DEFAULT 1,
+      auto_apply_memory_knowledge INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    )
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_ping_pong_events (
+      id TEXT PRIMARY KEY,
+      pair_key TEXT NOT NULL,
+      sender_bot_id TEXT NOT NULL,
+      target_bot_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_ping_pong_pair_time_idx
+    ON nuko_rsi_ping_pong_events (pair_key, created_at)
+  `;
+});
+
+interface BudgetRow {
+  readonly bot_thread_id: string;
+  readonly daily_token_budget: number;
+  readonly daily_usd_budget: number;
+  readonly max_concurrent_experiments: number;
+  readonly max_daily_adoptions: number;
+  readonly max_recursion_depth: number;
+  readonly max_bot_ping_pong_per_hour: number;
+  readonly autonomous_enabled: number;
+  readonly auto_apply_memory_knowledge: number;
+  readonly updated_at: string;
+}
+
+const budgetFromRow = (row: BudgetRow): RsiBudgetConfig => ({
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  dailyTokenBudget: row.daily_token_budget,
+  dailyUsdBudget: row.daily_usd_budget,
+  maxConcurrentExperiments: row.max_concurrent_experiments,
+  maxDailyAdoptions: row.max_daily_adoptions,
+  maxRecursionDepth: row.max_recursion_depth,
+  maxBotPingPongPerHour: row.max_bot_ping_pong_per_hour,
+  autonomousEnabled: row.autonomous_enabled === 1,
+  autoApplyMemoryKnowledge: row.auto_apply_memory_knowledge === 1,
+  updatedAt: row.updated_at,
+});
+
+const DEFAULT_BUDGET_UPDATED_AT = "1970-01-01T00:00:00.000Z";
+
+export const getRsiBudget = Effect.fn("NukoRsi.getBudget")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+) {
+  const rows = yield* sql<BudgetRow>`
+    SELECT * FROM nuko_rsi_budgets WHERE bot_thread_id = ${botThreadId} LIMIT 1
+  `;
+  const existing = rows[0];
+  if (existing !== undefined) return budgetFromRow(existing);
+  return {
+    botThreadId,
+    ...DEFAULT_RSI_BUDGET_VALUES,
+    updatedAt: DEFAULT_BUDGET_UPDATED_AT,
+  } satisfies RsiBudgetConfig;
+});
+
+export const upsertRsiBudget = Effect.fn("NukoRsi.upsertBudget")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  patch: Partial<Omit<RsiBudgetConfig, "botThreadId" | "updatedAt">>,
+) {
+  const current = yield* getRsiBudget(sql, botThreadId);
+  const nowIso = DateTime.formatIso(yield* DateTime.now);
+  const next: RsiBudgetConfig = {
+    botThreadId,
+    dailyTokenBudget: patch.dailyTokenBudget ?? current.dailyTokenBudget,
+    dailyUsdBudget: patch.dailyUsdBudget ?? current.dailyUsdBudget,
+    maxConcurrentExperiments: patch.maxConcurrentExperiments ?? current.maxConcurrentExperiments,
+    maxDailyAdoptions: patch.maxDailyAdoptions ?? current.maxDailyAdoptions,
+    maxRecursionDepth: patch.maxRecursionDepth ?? current.maxRecursionDepth,
+    maxBotPingPongPerHour: patch.maxBotPingPongPerHour ?? current.maxBotPingPongPerHour,
+    autonomousEnabled: patch.autonomousEnabled ?? current.autonomousEnabled,
+    autoApplyMemoryKnowledge: patch.autoApplyMemoryKnowledge ?? current.autoApplyMemoryKnowledge,
+    updatedAt: nowIso,
+  };
+  yield* sql`
+    INSERT INTO nuko_rsi_budgets (
+      bot_thread_id, daily_token_budget, daily_usd_budget, max_concurrent_experiments,
+      max_daily_adoptions, max_recursion_depth, max_bot_ping_pong_per_hour,
+      autonomous_enabled, auto_apply_memory_knowledge, updated_at
+    ) VALUES (
+      ${next.botThreadId}, ${next.dailyTokenBudget}, ${next.dailyUsdBudget},
+      ${next.maxConcurrentExperiments}, ${next.maxDailyAdoptions}, ${next.maxRecursionDepth},
+      ${next.maxBotPingPongPerHour}, ${next.autonomousEnabled ? 1 : 0},
+      ${next.autoApplyMemoryKnowledge ? 1 : 0}, ${next.updatedAt}
+    )
+    ON CONFLICT (bot_thread_id) DO UPDATE SET
+      daily_token_budget = excluded.daily_token_budget,
+      daily_usd_budget = excluded.daily_usd_budget,
+      max_concurrent_experiments = excluded.max_concurrent_experiments,
+      max_daily_adoptions = excluded.max_daily_adoptions,
+      max_recursion_depth = excluded.max_recursion_depth,
+      max_bot_ping_pong_per_hour = excluded.max_bot_ping_pong_per_hour,
+      autonomous_enabled = excluded.autonomous_enabled,
+      auto_apply_memory_knowledge = excluded.auto_apply_memory_knowledge,
+      updated_at = excluded.updated_at
+  `;
+  return next;
+});
+
+interface WeaknessRow {
+  readonly id: string;
+  readonly bot_thread_id: string;
+  readonly domain: string;
+  readonly source: string;
+  readonly title: string;
+  readonly evidence: string;
+  readonly fingerprint: string;
+  readonly frequency: number;
+  readonly severity: number;
+  readonly priority_score: number;
+  readonly failure_count: number;
+  readonly status: string;
+  readonly cooldown_until: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+const weaknessFromRow = (row: WeaknessRow): RsiWeakness => ({
+  id: row.id,
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  domain: row.domain as RsiDomain,
+  source: row.source as RsiWeaknessSource,
+  title: row.title,
+  evidence: row.evidence,
+  fingerprint: row.fingerprint,
+  frequency: row.frequency,
+  severity: Math.min(5, Math.max(1, row.severity)),
+  priorityScore: row.priority_score,
+  failureCount: row.failure_count,
+  status: row.status as RsiWeaknessStatus,
+  cooldownUntil: row.cooldown_until,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+const DOMAIN_WEIGHTS: Record<RsiDomain, number> = {
+  software: 1.25,
+  memory: 1.15,
+  behavior: 1.15,
+  knowledge: 1.05,
+  dreaming: 1.0,
+  meta_rsi: 1.2,
+};
+
+const computeWeaknessPriority = (input: {
+  readonly domain: RsiDomain;
+  readonly severity: number;
+  readonly frequency: number;
+  readonly failureCount: number;
+}): number => {
+  const base = input.severity * Math.log2(2 + Math.max(0, input.frequency));
+  const weighted = base * (DOMAIN_WEIGHTS[input.domain] ?? 1);
+  // Decay priority on repeated failed attempts so bots stop unproductive approaches.
+  const penalty = Math.pow(0.6, Math.max(0, input.failureCount));
+  return Math.round(weighted * penalty * 100) / 100;
+};
+
+export const upsertWeakness = Effect.fn("NukoRsi.upsertWeakness")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly id: string;
+    readonly botThreadId: ThreadId;
+    readonly domain: RsiDomain;
+    readonly source: RsiWeaknessSource;
+    readonly title: string;
+    readonly evidence: string;
+    readonly fingerprint: string;
+    readonly severity: number;
+    readonly nowIso: string;
+  },
+) {
+  const severity = Math.min(5, Math.max(1, Math.round(input.severity)));
+  const existing = yield* sql<WeaknessRow>`
+    SELECT * FROM nuko_rsi_weaknesses
+    WHERE bot_thread_id = ${input.botThreadId} AND fingerprint = ${input.fingerprint}
+    LIMIT 1
+  `;
+  const row = existing[0];
+  if (row !== undefined) {
+    const frequency = row.frequency + 1;
+    const nextSeverity = Math.max(row.severity, severity);
+    const nextStatus: RsiWeaknessStatus =
+      row.status === "resolved" ? "open" : (row.status as RsiWeaknessStatus);
+    const priorityScore = computeWeaknessPriority({
+      domain: row.domain as RsiDomain,
+      severity: nextSeverity,
+      frequency,
+      failureCount: row.failure_count,
+    });
+    const combinedEvidence =
+      row.evidence.includes(input.evidence) || input.evidence.trim() === ""
+        ? row.evidence
+        : `${row.evidence}\n${input.evidence}`.slice(-3_800);
+    yield* sql`
+      UPDATE nuko_rsi_weaknesses
+      SET frequency = ${frequency},
+          severity = ${nextSeverity},
+          priority_score = ${priorityScore},
+          evidence = ${combinedEvidence},
+          status = ${nextStatus},
+          updated_at = ${input.nowIso}
+      WHERE id = ${row.id}
+    `;
+    return weaknessFromRow({
+      ...row,
+      frequency,
+      severity: nextSeverity,
+      priority_score: priorityScore,
+      evidence: combinedEvidence,
+      status: nextStatus,
+      updated_at: input.nowIso,
+    });
+  }
+
+  const priorityScore = computeWeaknessPriority({
+    domain: input.domain,
+    severity,
+    frequency: 1,
+    failureCount: 0,
+  });
+  yield* sql`
+    INSERT INTO nuko_rsi_weaknesses (
+      id, bot_thread_id, domain, source, title, evidence, fingerprint,
+      frequency, severity, priority_score, failure_count, status,
+      cooldown_until, created_at, updated_at
+    ) VALUES (
+      ${input.id}, ${input.botThreadId}, ${input.domain}, ${input.source},
+      ${input.title.slice(0, 320)}, ${input.evidence.slice(0, 4_000)},
+      ${input.fingerprint.slice(0, 320)}, 1, ${severity}, ${priorityScore}, 0, 'open',
+      NULL, ${input.nowIso}, ${input.nowIso}
+    )
+  `;
+  return {
+    id: input.id,
+    botThreadId: input.botThreadId,
+    domain: input.domain,
+    source: input.source,
+    title: input.title.slice(0, 320),
+    evidence: input.evidence.slice(0, 4_000),
+    fingerprint: input.fingerprint.slice(0, 320),
+    frequency: 1,
+    severity,
+    priorityScore,
+    failureCount: 0,
+    status: "open",
+    cooldownUntil: null,
+    createdAt: input.nowIso,
+    updatedAt: input.nowIso,
+  } satisfies RsiWeakness;
+});
+
+export const listWeaknesses = Effect.fn("NukoRsi.listWeaknesses")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  limit = 60,
+) {
+  const rows = yield* sql<WeaknessRow>`
+    SELECT * FROM nuko_rsi_weaknesses
+    WHERE bot_thread_id = ${botThreadId}
+    ORDER BY
+      CASE status WHEN 'open' THEN 0 WHEN 'targeted' THEN 1 WHEN 'resolved' THEN 2 ELSE 3 END,
+      priority_score DESC,
+      updated_at DESC
+    LIMIT ${limit}
+  `;
+  return rows.map(weaknessFromRow);
+});
+
+export const updateWeaknessStatus = Effect.fn("NukoRsi.updateWeaknessStatus")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly botThreadId: ThreadId;
+    readonly weaknessId: string;
+    readonly status: RsiWeaknessStatus;
+    readonly incrementFailure?: boolean;
+    readonly cooldownUntil?: string | null;
+    readonly nowIso: string;
+  },
+) {
+  const rows = yield* sql<WeaknessRow>`
+    SELECT * FROM nuko_rsi_weaknesses
+    WHERE id = ${input.weaknessId} AND bot_thread_id = ${input.botThreadId}
+    LIMIT 1
+  `;
+  const row = rows[0];
+  if (row === undefined) return null;
+  const failureCount = row.failure_count + (input.incrementFailure ? 1 : 0);
+  const priorityScore = computeWeaknessPriority({
+    domain: row.domain as RsiDomain,
+    severity: row.severity,
+    frequency: row.frequency,
+    failureCount,
+  });
+  const cooldownUntil =
+    input.cooldownUntil === undefined ? row.cooldown_until : input.cooldownUntil;
+  yield* sql`
+    UPDATE nuko_rsi_weaknesses
+    SET status = ${input.status},
+        failure_count = ${failureCount},
+        priority_score = ${priorityScore},
+        cooldown_until = ${cooldownUntil},
+        updated_at = ${input.nowIso}
+    WHERE id = ${row.id}
+  `;
+  return weaknessFromRow({
+    ...row,
+    status: input.status,
+    failure_count: failureCount,
+    priority_score: priorityScore,
+    cooldown_until: cooldownUntil,
+    updated_at: input.nowIso,
+  });
+});
+
+interface ImprovementRow {
+  readonly id: string;
+  readonly bot_thread_id: string;
+  readonly weakness_id: string | null;
+  readonly domain: string;
+  readonly stage: string;
+  readonly risk_tier: string;
+  readonly requires_owner_approval: number;
+  readonly title: string;
+  readonly hypothesis: string;
+  readonly target_artifact: string;
+  readonly change_summary: string;
+  readonly change_payload_json: string;
+  readonly baseline_metrics_json: string | null;
+  readonly candidate_metrics_json: string | null;
+  readonly baseline_score: number | null;
+  readonly candidate_score: number | null;
+  readonly delta_score: number | null;
+  readonly holdout_passed: number | null;
+  readonly verifier_thread_id: string | null;
+  readonly verifier_model: string | null;
+  readonly verifier_verdict: string;
+  readonly verifier_notes: string | null;
+  readonly worker_thread_id: string | null;
+  readonly worktree_path: string | null;
+  readonly pr_url: string | null;
+  readonly commit_sha: string | null;
+  readonly rollback_snapshot_json: string | null;
+  readonly decision_reason: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly decided_at: string | null;
+}
+
+const improvementFromRow = (row: ImprovementRow): RsiImprovement => ({
+  id: row.id,
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  weaknessId: row.weakness_id,
+  domain: row.domain as RsiDomain,
+  stage: row.stage as RsiStage,
+  riskTier: row.risk_tier as RsiRiskTier,
+  requiresOwnerApproval: row.requires_owner_approval === 1,
+  title: row.title,
+  hypothesis: row.hypothesis,
+  targetArtifact: row.target_artifact,
+  changeSummary: row.change_summary,
+  changePayloadJson: row.change_payload_json,
+  baselineMetrics:
+    row.baseline_metrics_json === null
+      ? null
+      : parseJson<RsiMetricBag | null>(row.baseline_metrics_json, null),
+  candidateMetrics:
+    row.candidate_metrics_json === null
+      ? null
+      : parseJson<RsiMetricBag | null>(row.candidate_metrics_json, null),
+  baselineScore: row.baseline_score,
+  candidateScore: row.candidate_score,
+  deltaScore: row.delta_score,
+  holdoutPassed: row.holdout_passed === null ? null : row.holdout_passed === 1,
+  verifierThreadId: row.verifier_thread_id,
+  verifierModel: row.verifier_model,
+  verifierVerdict: row.verifier_verdict as RsiVerifierVerdict,
+  verifierNotes: row.verifier_notes,
+  workerThreadId: row.worker_thread_id,
+  worktreePath: row.worktree_path,
+  prUrl: row.pr_url,
+  commitSha: row.commit_sha,
+  rollbackSnapshotJson: row.rollback_snapshot_json,
+  decisionReason: row.decision_reason,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  decidedAt: row.decided_at,
+});
+
+export const insertImprovement = Effect.fn("NukoRsi.insertImprovement")(function* (
+  sql: SqlClient.SqlClient,
+  item: RsiImprovement,
+) {
+  yield* sql`
+    INSERT INTO nuko_rsi_improvements (
+      id, bot_thread_id, weakness_id, domain, stage, risk_tier, requires_owner_approval,
+      title, hypothesis, target_artifact, change_summary, change_payload_json,
+      baseline_metrics_json, candidate_metrics_json, baseline_score, candidate_score,
+      delta_score, holdout_passed, verifier_thread_id, verifier_model, verifier_verdict,
+      verifier_notes, worker_thread_id, worktree_path, pr_url, commit_sha,
+      rollback_snapshot_json, decision_reason, created_at, updated_at, decided_at
+    ) VALUES (
+      ${item.id}, ${item.botThreadId}, ${item.weaknessId}, ${item.domain}, ${item.stage},
+      ${item.riskTier}, ${item.requiresOwnerApproval ? 1 : 0}, ${item.title.slice(0, 320)},
+      ${item.hypothesis.slice(0, 4_000)}, ${item.targetArtifact.slice(0, 320)},
+      ${item.changeSummary.slice(0, 4_000)}, ${item.changePayloadJson},
+      ${item.baselineMetrics === null ? null : encodeRsiJson(item.baselineMetrics)},
+      ${item.candidateMetrics === null ? null : encodeRsiJson(item.candidateMetrics)},
+      ${item.baselineScore}, ${item.candidateScore}, ${item.deltaScore},
+      ${item.holdoutPassed === null ? null : item.holdoutPassed ? 1 : 0},
+      ${item.verifierThreadId}, ${item.verifierModel}, ${item.verifierVerdict},
+      ${item.verifierNotes}, ${item.workerThreadId}, ${item.worktreePath},
+      ${item.prUrl}, ${item.commitSha}, ${item.rollbackSnapshotJson},
+      ${item.decisionReason}, ${item.createdAt}, ${item.updatedAt}, ${item.decidedAt}
+    )
+  `;
+  return item;
+});
+
+export const saveImprovement = Effect.fn("NukoRsi.saveImprovement")(function* (
+  sql: SqlClient.SqlClient,
+  item: RsiImprovement,
+) {
+  yield* sql`
+    UPDATE nuko_rsi_improvements SET
+      stage = ${item.stage},
+      risk_tier = ${item.riskTier},
+      requires_owner_approval = ${item.requiresOwnerApproval ? 1 : 0},
+      change_summary = ${item.changeSummary.slice(0, 4_000)},
+      change_payload_json = ${item.changePayloadJson},
+      baseline_metrics_json = ${item.baselineMetrics === null ? null : encodeRsiJson(item.baselineMetrics)},
+      candidate_metrics_json = ${item.candidateMetrics === null ? null : encodeRsiJson(item.candidateMetrics)},
+      baseline_score = ${item.baselineScore},
+      candidate_score = ${item.candidateScore},
+      delta_score = ${item.deltaScore},
+      holdout_passed = ${item.holdoutPassed === null ? null : item.holdoutPassed ? 1 : 0},
+      verifier_thread_id = ${item.verifierThreadId},
+      verifier_model = ${item.verifierModel},
+      verifier_verdict = ${item.verifierVerdict},
+      verifier_notes = ${item.verifierNotes},
+      worker_thread_id = ${item.workerThreadId},
+      worktree_path = ${item.worktreePath},
+      pr_url = ${item.prUrl},
+      commit_sha = ${item.commitSha},
+      rollback_snapshot_json = ${item.rollbackSnapshotJson},
+      decision_reason = ${item.decisionReason},
+      updated_at = ${item.updatedAt},
+      decided_at = ${item.decidedAt}
+    WHERE id = ${item.id} AND bot_thread_id = ${item.botThreadId}
+  `;
+  return item;
+});
+
+export const getImprovement = Effect.fn("NukoRsi.getImprovement")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  improvementId: string,
+) {
+  const rows = yield* sql<ImprovementRow>`
+    SELECT * FROM nuko_rsi_improvements
+    WHERE id = ${improvementId} AND bot_thread_id = ${botThreadId}
+    LIMIT 1
+  `;
+  return rows[0] === undefined ? null : improvementFromRow(rows[0]);
+});
+
+export const listImprovements = Effect.fn("NukoRsi.listImprovements")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  limit = 60,
+) {
+  const rows = yield* sql<ImprovementRow>`
+    SELECT * FROM nuko_rsi_improvements
+    WHERE bot_thread_id = ${botThreadId}
+    ORDER BY updated_at DESC
+    LIMIT ${limit}
+  `;
+  return rows.map(improvementFromRow);
+});
+
+export const listActiveImprovementsAllBots = Effect.fn("NukoRsi.listActiveImprovementsAllBots")(
+  function* (sql: SqlClient.SqlClient) {
+    const rows = yield* sql<ImprovementRow>`
+      SELECT * FROM nuko_rsi_improvements
+      WHERE stage IN ('hypothesized', 'experimenting', 'evaluated', 'verified')
+      ORDER BY updated_at ASC
+    `;
+    return rows.map(improvementFromRow);
+  },
+);
+
+export const findNextQueuedAutoSafeImprovement = Effect.fn(
+  "NukoRsi.findNextQueuedAutoSafeImprovement",
+)(function* (sql: SqlClient.SqlClient, botThreadId: ThreadId) {
+  const rows = yield* sql<ImprovementRow>`
+    SELECT * FROM nuko_rsi_improvements
+    WHERE bot_thread_id = ${botThreadId}
+      AND stage = 'hypothesized'
+      AND risk_tier = 'auto_safe'
+      AND requires_owner_approval = 0
+      AND target_artifact IN ('policy:memory', 'policy:dream')
+    ORDER BY created_at ASC
+    LIMIT 1
+  `;
+  return rows[0] === undefined ? null : improvementFromRow(rows[0]);
+});
+
+export const countActiveExperiments = Effect.fn("NukoRsi.countActiveExperiments")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+) {
+  const rows = yield* sql<{ readonly count: number }>`
+    SELECT COUNT(*) AS count FROM nuko_rsi_improvements
+    WHERE bot_thread_id = ${botThreadId} AND stage = 'experimenting'
+  `;
+  return rows[0]?.count ?? 0;
+});
+
+export const hasConflictingExperiment = Effect.fn("NukoRsi.hasConflictingExperiment")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  targetArtifact: string,
+  excludeId?: string,
+) {
+  const rows = yield* sql<{ readonly count: number }>`
+    SELECT COUNT(*) AS count FROM nuko_rsi_improvements
+    WHERE bot_thread_id = ${botThreadId}
+      AND target_artifact = ${targetArtifact}
+      AND stage = 'experimenting'
+      AND (${excludeId ?? null} IS NULL OR id != ${excludeId ?? ""})
+  `;
+  return (rows[0]?.count ?? 0) > 0;
+});
+
+export const countAdoptionsSince = Effect.fn("NukoRsi.countAdoptionsSince")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  sinceIso: string,
+) {
+  const rows = yield* sql<{ readonly count: number }>`
+    SELECT COUNT(*) AS count FROM nuko_rsi_improvements
+    WHERE bot_thread_id = ${botThreadId}
+      AND stage = 'adopted'
+      AND decided_at IS NOT NULL
+      AND decided_at >= ${sinceIso}
+  `;
+  return rows[0]?.count ?? 0;
+});
+
+interface PolicyRow {
+  readonly id: string;
+  readonly bot_thread_id: string;
+  readonly policy_kind: string;
+  readonly version: number;
+  readonly policy_json: string;
+  readonly improvement_id: string | null;
+  readonly reason: string;
+  readonly active: number;
+  readonly created_at: string;
+}
+
+const policyFromRow = (row: PolicyRow): RsiPolicyCheckpoint => ({
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  policyKind: row.policy_kind as RsiPolicyKind,
+  version: row.version,
+  policyJson: row.policy_json,
+  improvementId: row.improvement_id,
+  reason: row.reason,
+  active: row.active === 1,
+  createdAt: row.created_at,
+});
+
+export const listPolicyCheckpoints = Effect.fn("NukoRsi.listPolicyCheckpoints")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  limit = 40,
+) {
+  const rows = yield* sql<PolicyRow>`
+    SELECT * FROM nuko_rsi_policy_versions
+    WHERE bot_thread_id = ${botThreadId}
+    ORDER BY created_at DESC, version DESC
+    LIMIT ${limit}
+  `;
+  return rows.map(policyFromRow);
+});
+
+const decodeMemoryPolicy = Schema.decodeUnknownOption(RsiMemoryPolicy);
+const decodeDreamPolicy = Schema.decodeUnknownOption(RsiDreamPolicy);
+const decodeBehaviorPolicy = Schema.decodeUnknownOption(RsiBehaviorPolicy);
+
+const getActivePolicy = Effect.fn("NukoRsi.getActivePolicy")(function* <T>(
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  policyKind: RsiPolicyKind,
+  fallback: T,
+  decode: (value: unknown) => Option.Option<T>,
+) {
+  const rows = yield* sql<PolicyRow>`
+    SELECT * FROM nuko_rsi_policy_versions
+    WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind} AND active = 1
+    ORDER BY version DESC
+    LIMIT 1
+  `;
+  const row = rows[0];
+  if (row === undefined) return { version: 0, policy: fallback };
+  const merged = { ...fallback, ...parseJson<Partial<T>>(row.policy_json, {}) };
+  return {
+    version: row.version,
+    policy: Option.getOrElse(decode(merged), () => fallback),
+  };
+});
+
+export const getActiveMemoryPolicy = (sql: SqlClient.SqlClient, botThreadId: ThreadId) =>
+  getActivePolicy<RsiMemoryPolicy>(
+    sql,
+    botThreadId,
+    "memory",
+    DEFAULT_RSI_MEMORY_POLICY,
+    decodeMemoryPolicy,
+  );
+
+export const getActiveDreamPolicy = (sql: SqlClient.SqlClient, botThreadId: ThreadId) =>
+  getActivePolicy<RsiDreamPolicy>(
+    sql,
+    botThreadId,
+    "dream",
+    DEFAULT_RSI_DREAM_POLICY,
+    decodeDreamPolicy,
+  );
+
+export const getActiveBehaviorPolicy = (sql: SqlClient.SqlClient, botThreadId: ThreadId) =>
+  getActivePolicy<RsiBehaviorPolicy>(
+    sql,
+    botThreadId,
+    "behavior",
+    DEFAULT_RSI_BEHAVIOR_POLICY,
+    decodeBehaviorPolicy,
+  );
+
+export const getActivePolicyCheckpoint = Effect.fn("NukoRsi.getActivePolicyCheckpoint")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  policyKind: RsiPolicyKind,
+) {
+  const rows = yield* sql<PolicyRow>`
+    SELECT * FROM nuko_rsi_policy_versions
+    WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind} AND active = 1
+    ORDER BY version DESC
+    LIMIT 1
+  `;
+  return rows[0] === undefined ? null : policyFromRow(rows[0]);
+});
+
+export const savePolicyCheckpoint = Effect.fn("NukoRsi.savePolicyCheckpoint")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly id: string;
+    readonly botThreadId: ThreadId;
+    readonly policyKind: RsiPolicyKind;
+    readonly policyJson: string;
+    readonly improvementId: string | null;
+    readonly reason: string;
+    readonly nowIso: string;
+  },
+) {
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const maxRows = yield* sql<{ readonly max_ver: number | null }>`
+        SELECT MAX(version) AS max_ver FROM nuko_rsi_policy_versions
+        WHERE bot_thread_id = ${input.botThreadId} AND policy_kind = ${input.policyKind}
+      `;
+      const version = (maxRows[0]?.max_ver ?? 0) + 1;
+      yield* sql`
+        UPDATE nuko_rsi_policy_versions
+        SET active = 0
+        WHERE bot_thread_id = ${input.botThreadId} AND policy_kind = ${input.policyKind}
+      `;
+      yield* sql`
+        INSERT INTO nuko_rsi_policy_versions (
+          id, bot_thread_id, policy_kind, version, policy_json,
+          improvement_id, reason, active, created_at
+        ) VALUES (
+          ${input.id}, ${input.botThreadId}, ${input.policyKind}, ${version},
+          ${input.policyJson}, ${input.improvementId}, ${input.reason.slice(0, 320)},
+          1, ${input.nowIso}
+        )
+      `;
+      return {
+        botThreadId: input.botThreadId,
+        policyKind: input.policyKind,
+        version,
+        policyJson: input.policyJson,
+        improvementId: input.improvementId,
+        reason: input.reason.slice(0, 320),
+        active: true,
+        createdAt: input.nowIso,
+      } satisfies RsiPolicyCheckpoint;
+    }),
+  );
+});
+
+export const activatePolicyVersion = Effect.fn("NukoRsi.activatePolicyVersion")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  policyKind: RsiPolicyKind,
+  version: number,
+) {
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const rows = yield* sql<PolicyRow>`
+        SELECT * FROM nuko_rsi_policy_versions
+        WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind} AND version = ${version}
+        LIMIT 1
+      `;
+      const target = rows[0];
+      if (target === undefined) return null;
+      yield* sql`
+        UPDATE nuko_rsi_policy_versions
+        SET active = 0
+        WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind}
+      `;
+      yield* sql`
+        UPDATE nuko_rsi_policy_versions
+        SET active = 1
+        WHERE id = ${target.id}
+      `;
+      return policyFromRow({ ...target, active: 1 });
+    }),
+  );
+});
+
+interface EvaluationRow {
+  readonly id: string;
+  readonly bot_thread_id: string;
+  readonly improvement_id: string | null;
+  readonly suite: string;
+  readonly split: string;
+  readonly baseline_score: number;
+  readonly candidate_score: number;
+  readonly delta_score: number;
+  readonly passed: number;
+  readonly cases_passed: number;
+  readonly cases_total: number;
+  readonly metrics_json: string;
+  readonly summary: string;
+  readonly token_cost: number;
+  readonly usd_cost: number;
+  readonly created_at: string;
+}
+
+const evaluationFromRow = (row: EvaluationRow): RsiEvaluationRun => ({
+  id: row.id,
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  improvementId: row.improvement_id,
+  suite: row.suite as RsiEvalSuite,
+  split: row.split as RsiEvalSplit,
+  baselineScore: row.baseline_score,
+  candidateScore: row.candidate_score,
+  deltaScore: row.delta_score,
+  passed: row.passed === 1,
+  casesPassed: row.cases_passed,
+  casesTotal: row.cases_total,
+  metrics: parseJson<RsiMetricBag>(row.metrics_json, {}),
+  summary: row.summary,
+  tokenCost: row.token_cost,
+  usdCost: row.usd_cost,
+  createdAt: row.created_at,
+});
+
+export const insertEvaluationRun = Effect.fn("NukoRsi.insertEvaluationRun")(function* (
+  sql: SqlClient.SqlClient,
+  run: RsiEvaluationRun,
+) {
+  yield* sql`
+    INSERT INTO nuko_rsi_evaluations (
+      id, bot_thread_id, improvement_id, suite, split, baseline_score,
+      candidate_score, delta_score, passed, cases_passed, cases_total,
+      metrics_json, summary, token_cost, usd_cost, created_at
+    ) VALUES (
+      ${run.id}, ${run.botThreadId}, ${run.improvementId}, ${run.suite}, ${run.split},
+      ${run.baselineScore}, ${run.candidateScore}, ${run.deltaScore}, ${run.passed ? 1 : 0},
+      ${run.casesPassed}, ${run.casesTotal}, ${encodeRsiJson(run.metrics)},
+      ${run.summary.slice(0, 4_000)}, ${run.tokenCost}, ${run.usdCost}, ${run.createdAt}
+    )
+  `;
+  return run;
+});
+
+export const listEvaluations = Effect.fn("NukoRsi.listEvaluations")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  limit = 60,
+) {
+  const rows = yield* sql<EvaluationRow>`
+    SELECT * FROM nuko_rsi_evaluations
+    WHERE bot_thread_id = ${botThreadId}
+    ORDER BY created_at DESC
+    LIMIT ${limit}
+  `;
+  return rows.map(evaluationFromRow);
+});
+
+export interface KnowledgeRow {
+  readonly id: string;
+  readonly bot_thread_id: string;
+  readonly scope: string;
+  readonly project_id: string | null;
+  readonly topic: string;
+  readonly claim: string;
+  readonly evidence_json: string;
+  readonly source_type: string;
+  readonly source_ref: string | null;
+  readonly confidence: number;
+  readonly freshness_days: number;
+  readonly verified_at: string;
+  readonly expires_at: string | null;
+  readonly version: number;
+  readonly status: string;
+  readonly contradicts_id: string | null;
+  readonly shared_from_bot_id: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export const computeEffectiveConfidence = (input: {
+  readonly confidence: number;
+  readonly verifiedAt: string;
+  readonly freshnessDays: number;
+  readonly expiresAt: string | null;
+  readonly status: RsiKnowledgeStatus;
+  readonly nowMs: number;
+}): number => {
+  if (input.status === "retracted") return 0;
+  if (input.expiresAt !== null) {
+    const expMs = Date.parse(input.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= input.nowMs) return 0;
+  }
+  const verifiedMs = Date.parse(input.verifiedAt);
+  const ageDays = Number.isFinite(verifiedMs)
+    ? Math.max(0, (input.nowMs - verifiedMs) / 86_400_000)
+    : 0;
+  const halfLife = Math.max(1, input.freshnessDays);
+  const decay = Math.exp((-Math.LN2 * ageDays) / halfLife);
+  const statusFactor = input.status === "contradicted" ? 0.35 : input.status === "stale" ? 0.5 : 1;
+  return (
+    Math.round(Math.min(1, Math.max(0, input.confidence * decay * statusFactor)) * 1000) / 1000
+  );
+};
+
+export const knowledgeFromRow = (row: KnowledgeRow, nowMs: number): RsiKnowledgeEntry => {
+  const status = row.status as RsiKnowledgeStatus;
+  return {
+    id: row.id,
+    botThreadId: ThreadId.make(row.bot_thread_id),
+    scope: row.scope as RsiKnowledgeScope,
+    projectId: row.project_id === null ? null : ProjectId.make(row.project_id),
+    topic: row.topic,
+    claim: row.claim,
+    evidence: parseJson<ReadonlyArray<string>>(row.evidence_json, []),
+    sourceType: row.source_type as RsiKnowledgeSourceType,
+    sourceRef: row.source_ref,
+    confidence: row.confidence,
+    effectiveConfidence: computeEffectiveConfidence({
+      confidence: row.confidence,
+      verifiedAt: row.verified_at,
+      freshnessDays: row.freshness_days,
+      expiresAt: row.expires_at,
+      status,
+      nowMs,
+    }),
+    freshnessDays: row.freshness_days,
+    verifiedAt: row.verified_at,
+    expiresAt: row.expires_at,
+    version: row.version,
+    status,
+    contradictsId: row.contradicts_id,
+    sharedFromBotId: row.shared_from_bot_id === null ? null : ThreadId.make(row.shared_from_bot_id),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
+
+interface DreamReportRow {
+  readonly occurrence_id: string;
+  readonly bot_thread_id: string;
+  readonly status: string;
+  readonly skip_reason: string | null;
+  readonly exchanges_reviewed: number;
+  readonly worker_threads_reviewed: number;
+  readonly learned_count: number;
+  readonly outdated_count: number;
+  readonly ideas_count: number;
+  readonly hypotheses_count: number;
+  readonly weaknesses_count: number;
+  readonly rejected_count: number;
+  readonly rejected_reasons_json: string;
+  readonly applied_count: number;
+  readonly usefulness_score: number | null;
+  readonly token_cost: number;
+  readonly usd_cost: number;
+  readonly summary: string;
+  readonly fingerprints_json: string;
+  readonly created_at: string;
+}
+
+const dreamReportFromRow = (row: DreamReportRow): RsiDreamReport => ({
+  occurrenceId: row.occurrence_id,
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  status: row.status as RsiDreamReport["status"],
+  skipReason: row.skip_reason,
+  exchangesReviewed: row.exchanges_reviewed,
+  workerThreadsReviewed: row.worker_threads_reviewed,
+  learnedCount: row.learned_count,
+  outdatedCount: row.outdated_count,
+  ideasCount: row.ideas_count,
+  hypothesesCount: row.hypotheses_count,
+  weaknessesCount: row.weaknesses_count,
+  rejectedCount: row.rejected_count,
+  rejectedReasons: parseJson<ReadonlyArray<string>>(row.rejected_reasons_json, []),
+  appliedCount: row.applied_count,
+  usefulnessScore: row.usefulness_score,
+  tokenCost: row.token_cost,
+  usdCost: row.usd_cost,
+  summary: row.summary,
+  createdAt: row.created_at,
+});
+
+export const listDreamReports = Effect.fn("NukoRsi.listDreamReports")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  limit = 30,
+) {
+  const rows = yield* sql<DreamReportRow>`
+    SELECT * FROM nuko_rsi_dream_reports
+    WHERE bot_thread_id = ${botThreadId}
+    ORDER BY created_at DESC
+    LIMIT ${limit}
+  `;
+  return rows.map(dreamReportFromRow);
+});
+
+export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(function* (
+  sql: SqlClient.SqlClient,
+  entry: {
+    readonly id: string;
+    readonly botThreadId: ThreadId;
+    readonly threadId: ThreadId;
+    readonly runId?: string | null;
+    readonly providerTurnId?: string | null;
+    readonly category: RsiTelemetryCategory;
+    readonly model?: string | null;
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly cachedTokens?: number;
+    readonly usdCost: number;
+    readonly durationMs?: number;
+    readonly toolErrors?: number;
+    readonly compactionOccurred?: boolean;
+    readonly stallOccurred?: boolean;
+    readonly recallInjectedChars?: number;
+    readonly recallStaleFiltered?: number;
+    readonly recallDuplicatesFiltered?: number;
+    readonly outcome?: string;
+    readonly createdAt: string;
+  },
+) {
+  yield* sql`
+    INSERT OR REPLACE INTO nuko_rsi_telemetry (
+      id, bot_thread_id, thread_id, run_id, provider_turn_id, category, model,
+      input_tokens, output_tokens, cached_tokens, usd_cost, duration_ms,
+      tool_errors, compaction_occurred, stall_occurred, recall_injected_chars,
+      recall_stale_filtered, recall_duplicates_filtered, outcome, created_at
+    ) VALUES (
+      ${entry.id}, ${entry.botThreadId}, ${entry.threadId}, ${entry.runId ?? null},
+      ${entry.providerTurnId ?? null}, ${entry.category}, ${entry.model ?? null},
+      ${Math.max(0, Math.round(entry.inputTokens))},
+      ${Math.max(0, Math.round(entry.outputTokens))},
+      ${Math.max(0, Math.round(entry.cachedTokens ?? 0))},
+      ${Math.max(0, entry.usdCost)},
+      ${Math.max(0, Math.round(entry.durationMs ?? 0))},
+      ${Math.max(0, Math.round(entry.toolErrors ?? 0))},
+      ${entry.compactionOccurred ? 1 : 0},
+      ${entry.stallOccurred ? 1 : 0},
+      ${Math.max(0, Math.round(entry.recallInjectedChars ?? 0))},
+      ${Math.max(0, Math.round(entry.recallStaleFiltered ?? 0))},
+      ${Math.max(0, Math.round(entry.recallDuplicatesFiltered ?? 0))},
+      ${entry.outcome ?? "completed"},
+      ${entry.createdAt}
+    )
+  `;
+});
+
+interface TelemetryAggRow {
+  readonly category: string;
+  readonly turns: number;
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cached_tokens: number;
+  readonly usd_cost: number;
+  readonly duration_ms_sum: number;
+  readonly tool_errors: number;
+  readonly compactions: number;
+  readonly stalls: number;
+  readonly recall_count: number;
+  readonly recall_chars_sum: number;
+  readonly recall_stale: number;
+  readonly recall_dups: number;
+}
+
+export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  windowHours = 168,
+) {
+  const now = yield* DateTime.now;
+  const nowMs = DateTime.toEpochMillis(now);
+  const windowSince = DateTime.formatIso(DateTime.makeUnsafe(nowMs - windowHours * 3_600_000));
+  const daySince = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 24 * 3_600_000));
+
+  const rows = yield* sql<TelemetryAggRow>`
+    SELECT
+      category,
+      COALESCE(SUM(CASE WHEN id LIKE 'rec-%' THEN 0 ELSE 1 END), 0) AS turns,
+      COALESCE(SUM(input_tokens), 0) AS input_tokens,
+      COALESCE(SUM(output_tokens), 0) AS output_tokens,
+      COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+      COALESCE(SUM(usd_cost), 0) AS usd_cost,
+      COALESCE(SUM(CASE WHEN id LIKE 'rec-%' THEN 0 ELSE duration_ms END), 0) AS duration_ms_sum,
+      COALESCE(SUM(CASE WHEN id LIKE 'rec-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+      COALESCE(SUM(compaction_occurred), 0) AS compactions,
+      COALESCE(SUM(stall_occurred), 0) AS stalls,
+      COALESCE(SUM(CASE WHEN recall_injected_chars > 0 THEN 1 ELSE 0 END), 0) AS recall_count,
+      COALESCE(SUM(recall_injected_chars), 0) AS recall_chars_sum,
+      COALESCE(SUM(recall_stale_filtered), 0) AS recall_stale,
+      COALESCE(SUM(recall_duplicates_filtered), 0) AS recall_dups
+    FROM nuko_rsi_telemetry
+    WHERE bot_thread_id = ${botThreadId} AND created_at >= ${windowSince}
+    GROUP BY category
+  `;
+
+  const dayRows = yield* sql<{
+    readonly tokens: number;
+    readonly usd: number;
+  }>`
+    SELECT
+      COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+      COALESCE(SUM(usd_cost), 0) AS usd
+    FROM nuko_rsi_telemetry
+    WHERE bot_thread_id = ${botThreadId} AND created_at >= ${daySince}
+  `;
+
+  let totalTurns = 0;
+  let totalTokens = 0;
+  let totalUsdCost = 0;
+  let totalDurationMs = 0;
+  let totalToolErrors = 0;
+  let compactionCount = 0;
+  let stallCount = 0;
+  let recallCount = 0;
+  let recallCharsSum = 0;
+  let recallStaleFiltered = 0;
+  let recallDuplicatesFiltered = 0;
+
+  const byCategory: Array<RsiTelemetrySummary["byCategory"][number]> = [];
+  for (const row of rows) {
+    totalTurns += row.turns;
+    totalTokens += row.input_tokens + row.output_tokens;
+    totalUsdCost += row.usd_cost;
+    totalDurationMs += row.duration_ms_sum;
+    totalToolErrors += row.tool_errors;
+    compactionCount += row.compactions;
+    stallCount += row.stalls;
+    recallCount += row.recall_count;
+    recallCharsSum += row.recall_chars_sum;
+    recallStaleFiltered += row.recall_stale;
+    recallDuplicatesFiltered += row.recall_dups;
+    if (row.turns > 0) {
+      byCategory.push({
+        category: row.category as RsiTelemetryCategory,
+        turns: row.turns,
+        inputTokens: row.input_tokens,
+        outputTokens: row.output_tokens,
+        cachedTokens: row.cached_tokens,
+        usdCost: Math.round(row.usd_cost * 10_000) / 10_000,
+        toolErrors: row.tool_errors,
+      });
+    }
+  }
+
+  return {
+    windowHours,
+    totalTurns,
+    totalTokens,
+    totalUsdCost: Math.round(totalUsdCost * 10_000) / 10_000,
+    todayTokens: dayRows[0]?.tokens ?? 0,
+    todayUsdCost: Math.round((dayRows[0]?.usd ?? 0) * 10_000) / 10_000,
+    avgTurnDurationMs: totalTurns === 0 ? 0 : Math.round(totalDurationMs / totalTurns),
+    toolErrorRate: totalTurns === 0 ? 0 : Math.round((totalToolErrors / totalTurns) * 1000) / 1000,
+    compactionCount,
+    stallCount,
+    recallCount,
+    recallAvgInjectedChars: recallCount === 0 ? 0 : Math.round(recallCharsSum / recallCount),
+    recallStaleFiltered,
+    recallDuplicatesFiltered,
+    byCategory,
+  } satisfies RsiTelemetrySummary;
+});
+
+export const listKnownRsiBotIds = Effect.fn("NukoRsi.listKnownBotIds")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  const rows = yield* sql<{ readonly bot_thread_id: string }>`
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_budgets
+    UNION
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_weaknesses
+    UNION
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_improvements
+    UNION
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_telemetry
+    UNION
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_knowledge
+    UNION
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_dream_reports
+  `;
+  return rows.map((row) => ThreadId.make(row.bot_thread_id));
+});

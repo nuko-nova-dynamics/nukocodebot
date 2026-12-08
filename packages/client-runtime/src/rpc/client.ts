@@ -16,6 +16,7 @@ import {
   type ClientGuardedRpcTag,
   NUKO_ROUTINE_WS_METHODS,
   NUKO_BOT_CHAT_WS_METHODS, // nuko:
+  NUKO_RSI_WS_METHODS, // nuko:
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -96,6 +97,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals // nuko: a Bot's proactive proposals
   | typeof NUKO_BOT_CHAT_WS_METHODS.sidebarLayout // nuko: the Bot roster layout
   | typeof NUKO_BOT_CHAT_WS_METHODS.questionsWaiting // nuko: question cards for Needs you
+  | typeof NUKO_RSI_WS_METHODS.subscribe // nuko: a Bot's RSI observability state
   // nuko: the routine list.
   | typeof NUKO_ROUTINE_WS_METHODS.routinesSubscribe;
 

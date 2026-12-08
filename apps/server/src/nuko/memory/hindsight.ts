@@ -661,6 +661,8 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
           };
           const stale = staleness(stalenessInput, now);
           const expiresAt = stalenessDeadlineMs(stalenessInput);
+          const mentionedMs =
+            match.mentioned_at == null ? Number.NaN : Date.parse(match.mentioned_at);
           return {
             engine: "hindsight" as const,
             memory: label.memory,
@@ -669,6 +671,10 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
             ...(merged.scope === undefined ? {} : { scope: merged.scope }),
             ...(merged.source === undefined ? {} : { source: merged.source }),
             ...(stale === undefined ? {} : { stale }),
+            ...(stale === "ended" && expiresAt !== undefined ? { endedAt: expiresAt } : {}),
+            ...(Number.isFinite(mentionedMs)
+              ? { observedAt: mentionedMs, reportedAt: mentionedMs }
+              : {}),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
               ? { expiresAt }
               : stale === undefined && resolvedExpiry === null

@@ -625,7 +625,7 @@ describe("Nuko RSI compiler and nightly self-play", () => {
         expect(ranCommands[0]).toContain("actual_rev=$(git rev-parse HEAD)");
         expect(ranCommands[0]).toContain(testRevision);
         expect(withSandbox).toContain(
-          `Nightly instabox replay suites (3 files, rev ${testRevision.slice(0, 12)}): passed`,
+          `Nightly instabox replay suites (5 files, rev ${testRevision.slice(0, 12)}): passed`,
         );
 
         // Unverified running build revision MUST skip instead of reading mutable git HEAD or reporting a stale snapshot as passed.
