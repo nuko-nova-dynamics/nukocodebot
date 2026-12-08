@@ -13,11 +13,15 @@ interface StoredHashEntry {
   readonly episodeId: string;
 }
 
-const byGroup = new Map<string, Map<string, StoredHashEntry>>();
+const byScope = new Map<string, Map<string, StoredHashEntry>>();
 const dedupedEpisodeIds = new Set<string>();
 let attachedSql: SqlClient.SqlClient | undefined;
 
 const normalizeBody = (body: string): string => body.replace(/\s+/gu, " ").trim();
+const scopeKey = (destination: string, group: string): string => `${destination}\0${group}`;
+const dedupKey = (destination: string, group: string, episodeId: string): string =>
+  `${destination}\0${group}\0${episodeId}`;
+const normalizeEpisodeId = (episodeId: string): string => episodeId.replace(/^nuko:/u, "");
 
 const setBounded = <K, V>(map: Map<K, V>, key: K, value: V, limit: number) => {
   map.delete(key);
@@ -41,18 +45,18 @@ const addBoundedSet = (set: Set<string>, value: string, limit: number) => {
 
 const totalInMemoryCount = (): number => {
   let total = 0;
-  for (const entries of byGroup.values()) total += entries.size;
+  for (const entries of byScope.values()) total += entries.size;
   return total;
 };
 
 const trimInMemory = () => {
   while (totalInMemoryCount() > MAX_IN_MEMORY_HASHES) {
-    const firstGroup = byGroup.keys().next().value;
-    if (firstGroup === undefined) break;
-    const entries = byGroup.get(firstGroup)!;
+    const firstKey = byScope.keys().next().value;
+    if (firstKey === undefined) break;
+    const entries = byScope.get(firstKey)!;
     const firstHash = entries.keys().next().value;
     if (firstHash !== undefined) entries.delete(firstHash);
-    if (entries.size === 0) byGroup.delete(firstGroup);
+    if (entries.size === 0) byScope.delete(firstKey);
   }
 };
 
@@ -60,6 +64,7 @@ export const memoryContentHash = (
   body: string,
   scope?: MemoryScope,
   sourceLabel?: string,
+  until?: string,
 ): string =>
   NodeCrypto.createHash("sha256")
     .update(
@@ -67,6 +72,7 @@ export const memoryContentHash = (
         body: normalizeBody(body),
         scope: scope ?? null,
         sourceLabel: sourceLabel ?? null,
+        until: until?.trim() || null,
       }),
     )
     .digest("hex");
@@ -76,11 +82,12 @@ export const attachContentHashStore = Effect.fn("NukoMemory.attachContentHashSto
 ) {
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_memory_content_hashes (
+      destination TEXT NOT NULL,
       group_name TEXT NOT NULL,
       content_hash TEXT NOT NULL,
       episode_id TEXT NOT NULL,
       saved_at INTEGER NOT NULL,
-      PRIMARY KEY (group_name, content_hash)
+      PRIMARY KEY (destination, group_name, content_hash)
     )
   `.pipe(
     Effect.catchCause((cause) =>
@@ -91,25 +98,27 @@ export const attachContentHashStore = Effect.fn("NukoMemory.attachContentHashSto
 });
 
 export const hasMemoryContentHash = Effect.fn("NukoMemory.hasMemoryContentHash")(function* (
+  destination: string,
   group: string,
   contentHash: string,
 ) {
-  const groupEntries = byGroup.get(group);
+  const key = scopeKey(destination, group);
+  const groupEntries = byScope.get(key);
   if (groupEntries?.has(contentHash) === true) return true;
   const sql = attachedSql;
   if (sql === undefined) return false;
   const rows = yield* sql<{ readonly episodeId: string }>`
     SELECT episode_id AS episodeId
     FROM nuko_memory_content_hashes
-    WHERE group_name = ${group} AND content_hash = ${contentHash}
+    WHERE destination = ${destination} AND group_name = ${group} AND content_hash = ${contentHash}
     LIMIT 1
   `.pipe(Effect.orElseSucceed(() => []));
   const hit = rows[0];
   if (hit === undefined) return false;
-  let map = byGroup.get(group);
+  let map = byScope.get(key);
   if (map === undefined) {
     map = new Map();
-    byGroup.set(group, map);
+    byScope.set(key, map);
   }
   setBounded(map, contentHash, { episodeId: hit.episodeId }, MAX_IN_MEMORY_HASHES);
   trimInMemory();
@@ -117,68 +126,89 @@ export const hasMemoryContentHash = Effect.fn("NukoMemory.hasMemoryContentHash")
 });
 
 export const recordMemoryContentHash = Effect.fn("NukoMemory.recordMemoryContentHash")(function* (
+  destination: string,
   group: string,
   contentHash: string,
   episodeId: string,
   savedAt: number,
 ) {
-  let map = byGroup.get(group);
+  const key = scopeKey(destination, group);
+  let map = byScope.get(key);
   if (map === undefined) {
     map = new Map();
-    byGroup.set(group, map);
+    byScope.set(key, map);
   }
   setBounded(map, contentHash, { episodeId }, MAX_IN_MEMORY_HASHES);
   trimInMemory();
   const sql = attachedSql;
   if (sql === undefined) return;
   yield* sql`
-    INSERT INTO nuko_memory_content_hashes (group_name, content_hash, episode_id, saved_at)
-    VALUES (${group}, ${contentHash}, ${episodeId}, ${savedAt})
-    ON CONFLICT(group_name, content_hash) DO UPDATE SET
+    INSERT INTO nuko_memory_content_hashes (destination, group_name, content_hash, episode_id, saved_at)
+    VALUES (${destination}, ${group}, ${contentHash}, ${episodeId}, ${savedAt})
+    ON CONFLICT(destination, group_name, content_hash) DO UPDATE SET
       episode_id = excluded.episode_id,
       saved_at = excluded.saved_at
   `.pipe(Effect.ignore);
 });
 
-export const recordDedupedEpisodeId = (episodeId: string): void => {
-  addBoundedSet(dedupedEpisodeIds, episodeId, MAX_DEDUPED_IDS);
+export const recordDedupedEpisodeId = (
+  destination: string,
+  group: string,
+  episodeId: string,
+): void => {
+  addBoundedSet(dedupedEpisodeIds, dedupKey(destination, group, episodeId), MAX_DEDUPED_IDS);
 };
 
-export const consumeDedupedEpisodeId = (episodeId: string): boolean =>
-  dedupedEpisodeIds.delete(episodeId);
+export const consumeDedupedEpisodeId = (
+  destination: string,
+  group: string,
+  episodeId: string,
+): boolean => dedupedEpisodeIds.delete(dedupKey(destination, group, episodeId));
 
 export const forgetMemoryContentHashByEpisode = Effect.fn(
   "NukoMemory.forgetMemoryContentHashByEpisode",
-)(function* (group: string, episodeId: string) {
-  const map = byGroup.get(group);
+)(function* (destination: string, group: string, episodeId: string) {
+  const normalizedTarget = normalizeEpisodeId(episodeId);
+  const key = scopeKey(destination, group);
+  const map = byScope.get(key);
   if (map !== undefined) {
     for (const [hash, entry] of map) {
-      if (entry.episodeId === episodeId) map.delete(hash);
+      if (normalizeEpisodeId(entry.episodeId) === normalizedTarget) map.delete(hash);
     }
-    if (map.size === 0) byGroup.delete(group);
+    if (map.size === 0) byScope.delete(key);
   }
   const sql = attachedSql;
   if (sql === undefined) return;
   yield* sql`
     DELETE FROM nuko_memory_content_hashes
-    WHERE group_name = ${group} AND episode_id = ${episodeId}
+    WHERE destination = ${destination}
+      AND group_name = ${group}
+      AND (episode_id = ${episodeId} OR episode_id = ${normalizedTarget})
   `.pipe(Effect.ignore);
+});
+
+export const forgetMemoryContentHashesByEpisodes = Effect.fn(
+  "NukoMemory.forgetMemoryContentHashesByEpisodes",
+)(function* (destination: string, group: string, episodeIds: ReadonlyArray<string>) {
+  for (const episodeId of episodeIds) {
+    yield* forgetMemoryContentHashByEpisode(destination, group, episodeId);
+  }
 });
 
 export const clearMemoryContentHashesForGroup = Effect.fn(
   "NukoMemory.clearMemoryContentHashesForGroup",
-)(function* (group: string) {
-  byGroup.delete(group);
+)(function* (destination: string, group: string) {
+  byScope.delete(scopeKey(destination, group));
   const sql = attachedSql;
   if (sql === undefined) return;
   yield* sql`
     DELETE FROM nuko_memory_content_hashes
-    WHERE group_name = ${group}
+    WHERE destination = ${destination} AND group_name = ${group}
   `.pipe(Effect.ignore);
 });
 
 export const resetMemoryContentHashesForTest = (): void => {
-  byGroup.clear();
+  byScope.clear();
   dedupedEpisodeIds.clear();
   attachedSql = undefined;
 };

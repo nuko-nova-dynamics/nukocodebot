@@ -97,6 +97,8 @@ export class NukoBotToolsService extends Context.Service<
         | "scheduledTaskId"
         | "senderThreadId"
       >,
+      /** Loaded native context reference so dedup invalidates across native recovery & compaction. */
+      contextRef?: NukoBotToolsContextRef,
     ) => Effect.Effect<NukoBotToolsTurn>;
     /**
      * The provider's report on one of a thread's MCP servers, from the session on `instanceId`;
@@ -203,11 +205,21 @@ export const nukoBotSessionTools = (
     ? Effect.succeed(tools)
     : service.value.sessionTools(threadId, tools, providerInstanceId);
 
+export interface NukoBotToolsContextRef {
+  readonly providerSessionId?: string | undefined;
+  readonly nativeThreadId?: string | null | undefined;
+}
+
 export interface NukoBotToolsTurn {
   readonly note: string | undefined;
   readonly notices: ReadonlyArray<NukoBotToolCheck>;
   /** Run once the chat lines for `notices` are written, so a failed start shows them again. */
   readonly noticesShown: Effect.Effect<void>;
+  /**
+   * Run only after the provider accepts a prompt that actually contained `note`, so dropped turns
+   * and stripped skill commands never suppress the carried-skills note.
+   */
+  readonly noteCommitted: (acceptedNativeThreadId?: string | null) => Effect.Effect<void>;
 }
 
 /**
@@ -224,7 +236,13 @@ export const nukoBotToolsTurn = (
     OrchestrationV2ConversationMessage,
     "id" | "text" | "role" | "createdBy" | "creationSource" | "scheduledTaskId" | "senderThreadId"
   >,
+  contextRef?: NukoBotToolsContextRef,
 ): Effect.Effect<NukoBotToolsTurn> =>
   Option.isNone(service)
-    ? Effect.succeed({ note: undefined, notices: [], noticesShown: Effect.void })
-    : service.value.turn(thread, modelSelection, sessionLive, message);
+    ? Effect.succeed({
+        note: undefined,
+        notices: [],
+        noticesShown: Effect.void,
+        noteCommitted: () => Effect.void,
+      })
+    : service.value.turn(thread, modelSelection, sessionLive, message, contextRef);

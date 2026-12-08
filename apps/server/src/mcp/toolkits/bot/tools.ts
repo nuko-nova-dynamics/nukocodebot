@@ -47,20 +47,21 @@ const WatchTargetInput = Schema.Struct({
 const MemoryRead = Tool.make("t3_bot_memory_read", {
   ...shared,
   description:
-    "Read your memory: instructions (preferences.md), notes index, watches, other Bots, and Nuko chain/projects/goals/openWork/voice. Pass `sections` to read only the fields you need instead of the full payload.",
+    "Read your memory: instructions (preferences.md), notes index, watches, other Bots, and Nuko chain/projects/goals/openWork/voice. Pass non-empty `sections` to read only the fields you need; unrequested fields are omitted.",
   parameters: Schema.Struct({
     sections: Schema.optional(
-      Schema.Array(NukoMemoryReadSection).annotate({
-        description: "Optional subset of sections to return. Omit for the full memory snapshot.",
+      Schema.Array(NukoMemoryReadSection).check(Schema.isMinLength(1)).annotate({
+        description:
+          "Optional non-empty subset of sections to return. Omit for the full memory snapshot.",
       }),
     ),
   }),
   success: Schema.Struct({
-    instructions: Schema.String,
-    notes: Schema.Array(BotNoteSummary),
-    watches: Schema.Array(BotWatch),
+    instructions: Schema.optional(Schema.String),
+    notes: Schema.optional(Schema.Array(BotNoteSummary)),
+    watches: Schema.optional(Schema.Array(BotWatch)),
     /** The user's other Bots on this machine, to ask or hand work to with t3_thread_send. */
-    bots: Schema.Array(Schema.Struct({ threadId: ThreadId, name: Schema.String })),
+    bots: Schema.optional(Schema.Array(Schema.Struct({ threadId: ThreadId, name: Schema.String }))),
     ...NukoMemoryReadFields, // nuko:
   }),
 })

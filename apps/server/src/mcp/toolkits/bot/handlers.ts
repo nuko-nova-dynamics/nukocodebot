@@ -102,8 +102,7 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
   t3_bot_memory_read: McpToolAccess.readsAsCaller(({ sections }) =>
     Effect.gen(function* () {
       const { bots, threadId } = yield* readerBot; // nuko: a heartbeat run reads its Bot's memory
-      const selected =
-        sections !== undefined && sections.length > 0 ? new Set(sections) : undefined;
+      const selected = sections === undefined ? undefined : new Set(sections);
       const want = (
         section: Parameters<typeof nukoMemoryReadChain>[3] extends ReadonlySet<infer S> | undefined
           ? S
@@ -112,12 +111,12 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
       const files =
         want("instructions") || want("notes")
           ? yield* bots.readFiles({ threadId }).pipe(Effect.mapError(botFailure))
-          : { preferences: "", notes: [] };
+          : undefined;
       return {
-        instructions: want("instructions") ? files.preferences : "",
-        notes: want("notes") ? files.notes : [],
-        watches: want("watches") ? yield* bots.watches(threadId) : [],
-        bots: want("bots") ? yield* bots.otherBots(threadId) : [],
+        ...(want("instructions") && files !== undefined ? { instructions: files.preferences } : {}),
+        ...(want("notes") && files !== undefined ? { notes: files.notes } : {}),
+        ...(want("watches") ? { watches: yield* bots.watches(threadId) } : {}),
+        ...(want("bots") ? { bots: yield* bots.otherBots(threadId) } : {}),
         ...(yield* nukoMemoryReadChain(
           threadId,
           bots,

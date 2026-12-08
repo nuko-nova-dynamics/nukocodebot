@@ -1476,21 +1476,26 @@ export const layer: Layer.Layer<
         yield* nukoDrainBotCalls(projection.thread.id, run.id);
       // nuko: a Bot starts without names missing here; its turn says which, and lists the skills
       // Nuko carries.
+      const nukoNativeThreadId = brokenNativeThread
+        ? null
+        : (providerThread.nativeThreadRef?.nativeId ?? null);
       const {
         note: nukoToolsNote,
         notices: nukoToolNotices,
         noticesShown: nukoToolNoticesShown,
+        noteCommitted: nukoToolsNoteCommitted,
       } = yield* nukoBotToolsTurn(
         nukoBotTools,
         projection.thread,
         run.modelSelection,
         providerSessions.isLive(providerSessionId),
         providerMessage,
+        { providerSessionId, nativeThreadId: nukoNativeThreadId },
       );
       const {
         text: userText,
         hasStandingIntents: nukoHasStandingIntents,
-        onTurnAccepted: nukoTurnAccepted,
+        onTurnAcceptedFor: nukoTurnAcceptedFor,
         onTurnDropped: nukoTurnDropped,
       } = yield* nukoPrepareTurnPrompt(
         projection.thread,
@@ -1501,7 +1506,12 @@ export const layer: Layer.Layer<
         nukoToolsNote,
         sql,
         session.driver,
-        providerSessionId,
+        {
+          providerSessionId,
+          nativeThreadId: nukoNativeThreadId,
+          isLive: providerSessions.isLive(providerSessionId),
+          noteCommitted: nukoToolsNoteCommitted,
+        },
       ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
@@ -2831,7 +2841,7 @@ export const layer: Layer.Layer<
               yield* Effect.forEach(
                 [
                   delivery.delivered,
-                  ...(turnInput.resume && !prompted ? [] : [nukoTurnAccepted]), // nuko: commit standing intent fires only after provider accepts prompted turn
+                  ...(turnInput.resume && !prompted ? [] : [nukoTurnAcceptedFor(nativeThreadId)]), // nuko: commit standing intents, recall, and carried-skills note only after provider accepts prompted turn
                   ...(sideChatContext === "" ||
                   sideChatHandoff === undefined ||
                   nativeThreadId == null

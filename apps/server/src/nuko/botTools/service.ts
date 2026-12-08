@@ -74,6 +74,7 @@ import {
 } from "./inventory.ts";
 import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
+import { nukoContextGenerationKey, nukoReadCompactionGeneration } from "../sessionContextKey.ts";
 import { NUKO_NO_BOT_TOOLS, NukoBotToolsService, type NukoPreparedBotTools } from "./tag.ts";
 import {
   nukoApplyServerReports,
@@ -1011,7 +1012,7 @@ export const layer = Layer.effect(
     });
 
     const turn: NukoBotToolsService["Service"]["turn"] = Effect.fn("Nuko.botToolsTurn")(
-      function* (thread, modelSelection, live, message) {
+      function* (thread, modelSelection, live, message, contextRef) {
         // The latest lookup (cached briefly), which is what t3_bot_skill and the page read too.
         const prepared = yield* prepare(thread, modelSelection);
         // An open session keeps the servers it opened with; the provider's reports since apply.
@@ -1039,6 +1040,19 @@ export const layer = Layer.effect(
         const resetNote =
           message !== undefined &&
           (isServerPreCompactionFlushMessage(message) || isSlashCommandMessage(message));
+        const compactionCount = yield* nukoReadCompactionGeneration(
+          Option.getOrUndefined(sql),
+          thread.id,
+        );
+        const readContextKey = isLive
+          ? nukoContextGenerationKey(
+              contextRef?.providerSessionId,
+              contextRef?.nativeThreadId,
+              compactionCount,
+            )
+          : undefined;
+        const readNoteKey =
+          readContextKey === undefined ? undefined : `${announcedKey}\n${readContextKey}`;
         const notes = [
           nukoUnavailableToolsNote(
             current.checks,
@@ -1050,20 +1064,36 @@ export const layer = Layer.effect(
         const shouldEmitNote =
           !resetNote &&
           rawNote !== undefined &&
-          (!isLive || emittedNotes.get(announcedKey) !== rawNote);
+          (readNoteKey === undefined || emittedNotes.get(readNoteKey) !== rawNote);
         const noticesShown = Effect.sync(() => {
           if (shown.size === 0) announced.delete(announcedKey);
           else announced.set(announcedKey, shown);
-          if (resetNote || rawNote === undefined) {
-            emittedNotes.delete(announcedKey);
-          } else if (shouldEmitNote) {
-            keepBounded(emittedNotes, announcedKey, rawNote);
-          }
+          if (resetNote) clearEmittedNotesForThread(thread.id);
         });
+        const noteCommitted = (acceptedNativeThreadId?: string | null) =>
+          Effect.sync(() => {
+            if (resetNote) {
+              clearEmittedNotesForThread(thread.id);
+              return;
+            }
+            const commitContextKey = nukoContextGenerationKey(
+              contextRef?.providerSessionId,
+              acceptedNativeThreadId ?? contextRef?.nativeThreadId,
+              compactionCount,
+            );
+            if (commitContextKey === undefined) return;
+            const commitNoteKey = `${announcedKey}\n${commitContextKey}`;
+            if (rawNote === undefined) {
+              emittedNotes.delete(commitNoteKey);
+            } else if (shouldEmitNote) {
+              keepBounded(emittedNotes, commitNoteKey, rawNote);
+            }
+          });
         return {
           note: shouldEmitNote ? rawNote : undefined,
           notices,
           noticesShown,
+          noteCommitted,
         };
       },
     );

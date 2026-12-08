@@ -114,53 +114,88 @@ export const nukoSessionRulesFor = <E>(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-const SECTION_BREAK_HEADERS = [
-  "[Nuko Bot rules]",
-  "[Bot Verified Self-Improvement Strategies",
-] as const;
+const BASE_SECTION_HEADER = "[Nuko Bot rules]";
+const RSI_SECTION_HEADER = "[Bot Verified Self-Improvement Strategies";
 
 const splitLinesIntoBoundedChunks = (lines: ReadonlyArray<string>): string[] => {
   const pieces: string[] = [];
-  let current = "";
+  let current: string | undefined;
   for (const line of lines) {
-    const next = current === "" ? line : `${current}\n${line}`;
-    if (current !== "" && utf8Bytes(next) > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
+    const next = current === undefined ? line : `${current}\n${line}`;
+    if (current !== undefined && utf8Bytes(next) > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
       pieces.push(current);
       current = line;
     } else {
       current = next;
     }
   }
-  if (current !== "") pieces.push(current);
+  if (current !== undefined) pieces.push(current);
   return pieces;
 };
 
+type CodexRuleSectionKind = "authority" | "base" | "rsi";
+
 /**
  * Codex truncates a context entry over its cap, so the rules go in line-aligned pieces.
- * Splitting on major section boundaries keeps static NUKO_BOT_RULES chunk contents byte-stable
- * when Julio's authority block or RSI strategies change, while still joining back verbatim with "\n".
+ * Using section-local keys (`authority`, `base`, `rsi`) and keeping blank-line separators on the
+ * dynamic `authority`/`rsi` sections guarantees every `nuko_bot_rules_base_*` key and value stays
+ * byte-identical across any authority chunk growth or RSI toggle, while joining back verbatim with "\n".
  */
 export const nukoCodexRuleEntries = (
   rules: string | undefined,
 ): Record<string, { readonly kind: "application"; readonly value: string }> => {
   if (rules === undefined || rules.trim() === "") return {};
   const allLines = rules.split("\n");
-  const sections: Array<Array<string>> = [[]];
-  for (const line of allLines) {
-    const isSectionHeader = SECTION_BREAK_HEADERS.some((header) => line.startsWith(header));
-    if (isSectionHeader && sections[sections.length - 1]!.length > 0) {
-      sections.push([line]);
+  const baseIdx = allLines.findIndex((line) => line.startsWith(BASE_SECTION_HEADER));
+  const rsiIdx = allLines.findIndex((line) => line.startsWith(RSI_SECTION_HEADER));
+
+  if (baseIdx === -1 && rsiIdx === -1) {
+    const pieces = splitLinesIntoBoundedChunks(allLines);
+    return Object.fromEntries(
+      pieces.map((value, index) => [
+        `nuko_bot_rules_${String(index + 1).padStart(2, "0")}`,
+        { kind: "application" as const, value },
+      ]),
+    );
+  }
+
+  const sections: Array<{ readonly kind: CodexRuleSectionKind; readonly lines: string[] }> = [];
+  const firstStaticIdx = baseIdx !== -1 ? baseIdx : rsiIdx;
+  if (firstStaticIdx > 0) {
+    // Authority block precedes base/rsi; keep any trailing blank separator line inside authority
+    // so base starts cleanly at `[Nuko Bot rules]` whether or not authority is present.
+    sections.push({ kind: "authority", lines: allLines.slice(0, firstStaticIdx) });
+  }
+  if (baseIdx !== -1) {
+    if (rsiIdx !== -1 && rsiIdx > baseIdx) {
+      // Keep the blank separator line(s) before RSI on the RSI section so toggling RSI never
+      // mutates the final static `base` chunk.
+      let baseEnd = rsiIdx;
+      while (baseEnd > baseIdx + 1 && allLines[baseEnd - 1] === "") {
+        baseEnd -= 1;
+      }
+      sections.push({ kind: "base", lines: allLines.slice(baseIdx, baseEnd) });
+      sections.push({ kind: "rsi", lines: allLines.slice(baseEnd) });
     } else {
-      sections[sections.length - 1]!.push(line);
+      sections.push({ kind: "base", lines: allLines.slice(baseIdx) });
+    }
+  } else if (rsiIdx !== -1) {
+    sections.push({ kind: "rsi", lines: allLines.slice(rsiIdx) });
+  }
+
+  const entries: Array<
+    readonly [string, { readonly kind: "application"; readonly value: string }]
+  > = [];
+  for (const section of sections) {
+    const pieces = splitLinesIntoBoundedChunks(section.lines);
+    for (let i = 0; i < pieces.length; i += 1) {
+      entries.push([
+        `nuko_bot_rules_${section.kind}_${String(i + 1).padStart(2, "0")}`,
+        { kind: "application" as const, value: pieces[i]! },
+      ]);
     }
   }
-  const pieces = sections.flatMap((sectionLines) => splitLinesIntoBoundedChunks(sectionLines));
-  return Object.fromEntries(
-    pieces.map((value, index) => [
-      `nuko_bot_rules_${String(index + 1).padStart(2, "0")}`,
-      { kind: "application" as const, value },
-    ]),
-  );
+  return Object.fromEntries(entries);
 };
 
 /** Short deterministic digest of session rules so Claude recycles its query when rules change. */

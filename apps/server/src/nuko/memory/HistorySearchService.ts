@@ -120,17 +120,13 @@ const parseHistoryQuery = (raw: string): ReadonlyArray<ParsedQueryTerm> => {
 };
 
 /**
- * FTS5 MATCH for printable-ASCII >=3-char terms after folding FTS5's exact Latin diacritics
- * (matching `trigram remove_diacritics 1`, folding `‘`/`’` to `'`, excluding `;`/`` ` ``
+ * FTS5 MATCH for printable-ASCII >=3-char terms (folding `‘`/`’` to `'`, excluding `;`/`` ` ``
  * which have non-ASCII NFC equivalents). Other queries route to the Bot-scoped keyset scan.
  */
 const toPureFtsMatch = (terms: ReadonlyArray<ParsedQueryTerm>): string | null => {
   const clauses: Array<string> = [];
   for (const term of terms) {
-    const folded = term.raw
-      .replace(/\p{Script=Latin}\p{M}*/gu, foldLatinSegment)
-      .normalize("NFC")
-      .replace(/[’‘]/gu, "'");
+    const folded = term.raw.replace(/[’‘]/gu, "'");
     if (!/^[\x20-\x7E]+$/u.test(folded) || /[;`]/u.test(folded)) return null;
     if (folded.length < 3) return null;
     clauses.push(`"${folded.replaceAll('"', '""')}"`);

@@ -23,6 +23,7 @@ import {
   clearMemoryContentHashesForGroup,
   consumeDedupedEpisodeId,
   forgetMemoryContentHashByEpisode,
+  forgetMemoryContentHashesByEpisodes,
   hasMemoryContentHash,
   memoryContentHash,
   recordDedupedEpisodeId,
@@ -112,6 +113,8 @@ const Episode = Schema.Struct({
   scope: Schema.optional(ScopeRecord),
   source_label: Schema.optional(Schema.String),
   at: Schema.String,
+  /** Local deduplication digest; stripped before posting to Graphiti. */
+  content_hash: Schema.optional(Schema.String),
 });
 type Episode = typeof Episode.Type;
 
@@ -272,28 +275,32 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     } satisfies EngineRecall;
   });
 
+  const destination = config.url.href;
+
   /** Graphiti skips an episode id it already holds, so a resend is harmless. */
   const send = makeOutboxes({
     engine: "Graphiti",
-    destination: config.url.href,
+    destination,
     limit: OUTBOX_LIMIT,
     batchSize: 1,
     isItem: Schema.is(Episode),
-    send: (group: string, [episode]: ReadonlyArray<Episode>) =>
-      episode === undefined
-        ? Effect.void
-        : call("v1/episodes", { group, ...episode }, WRITE_TIMEOUT_MS).pipe(
-            Effect.filterOrFail(isAdded, () => "unexpected response"),
-            Effect.tap(() =>
-              Effect.sync(() =>
-                invalidateTurnRecallCache(
-                  episode.author,
-                  group === SHARED_GROUP ? "shared" : "own",
-                ),
-              ),
-            ),
-            Effect.asVoid,
-          ),
+    send: (group: string, [episode]: ReadonlyArray<Episode>) => {
+      if (episode === undefined) return Effect.void;
+      const { content_hash: contentHash, ...wireEpisode } = episode;
+      return call("v1/episodes", { group, ...wireEpisode }, WRITE_TIMEOUT_MS).pipe(
+        Effect.filterOrFail(isAdded, () => "unexpected response"),
+        Effect.tap(() =>
+          Effect.gen(function* () {
+            if (contentHash !== undefined) {
+              const ackMs = yield* Clock.currentTimeMillis;
+              yield* recordMemoryContentHash(destination, group, contentHash, episode.id, ackMs);
+            }
+            invalidateTurnRecallCache(episode.author, group === SHARED_GROUP ? "shared" : "own");
+          }),
+        ),
+        Effect.asVoid,
+      );
+    },
   });
 
   const observe = Effect.fn("Graphiti.observe")(function* (
@@ -353,12 +360,15 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     const group = saveGroup(bot, memory);
     const nowMs = yield* Clock.currentTimeMillis;
     const episodeId = savedEpisodeId(bot, saveId ?? `${nowMs}-${saves}`);
-    const contentHash = memoryContentHash(body, parsedScope.scope, parsedScope.source);
-    if (yield* hasMemoryContentHash(group, contentHash)) {
-      if (saveId !== undefined) recordDedupedEpisodeId(episodeId);
+    const contentHash = memoryContentHash(body, parsedScope.scope, parsedScope.source, until);
+    const alreadyAcknowledged = yield* hasMemoryContentHash(destination, group, contentHash);
+    const alreadyPending =
+      !alreadyAcknowledged &&
+      send.pending(group).some((ep) => ep.source === "text" && ep.content_hash === contentHash);
+    if (alreadyAcknowledged || alreadyPending) {
+      if (saveId !== undefined) recordDedupedEpisodeId(destination, group, episodeId);
       return;
     }
-    yield* recordMemoryContentHash(group, contentHash, episodeId, nowMs);
     yield* send(group, [
       {
         id: episodeId,
@@ -369,6 +379,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         ...(parsedScope.scope === undefined ? {} : { scope: parsedScope.scope }),
         ...(parsedScope.source === undefined ? {} : { source_label: parsedScope.source }),
         at: DateTime.formatIso(yield* DateTime.now),
+        content_hash: contentHash,
       },
     ]);
   });
@@ -380,13 +391,13 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
   const forget = Effect.fn("Graphiti.forget")(function* (saved: SavedMemory) {
     const group = saveGroup(saved.bot, saved.memory);
     const id = savedEpisodeId(saved.bot, saved.saveId);
-    if (consumeDedupedEpisodeId(id)) {
+    if (consumeDedupedEpisodeId(destination, group, id)) {
       return { removed: true } as ForgetResult;
     }
     // Only a save never sent is gone by taking it back; any other needs Graphiti's own answer.
     const queued = yield* send.cancel(group, id);
     if (queued === "queued") {
-      yield* forgetMemoryContentHashByEpisode(group, id);
+      yield* forgetMemoryContentHashByEpisode(destination, group, id);
       return { removed: true } as ForgetResult;
     }
     if (queued === "kept") {
@@ -413,7 +424,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           "Graphiti did not answer, or its service is older than Undo (update scripts/nuko/graphiti).",
       })),
     );
-    if (deleted.removed) yield* forgetMemoryContentHashByEpisode(group, id);
+    if (deleted.removed) yield* forgetMemoryContentHashByEpisode(destination, group, id);
     return deleted;
   });
 
@@ -454,8 +465,10 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
       if (episode.source !== "text" || !matchesTarget(saved)) continue;
       // Only a save never sent is surely gone; Graphiti may hold one it was sent.
       const cancelled = yield* send.cancel(group, episode.id);
-      if (cancelled === "queued") retired.push(saved);
-      else if (cancelled === "kept") {
+      if (cancelled === "queued") {
+        yield* forgetMemoryContentHashByEpisode(destination, group, episode.id);
+        retired.push(saved);
+      } else if (cancelled === "kept") {
         failure = "Nuko could not take a queued save that repeats it out of its queue.";
       } else {
         failure =
@@ -489,10 +502,18 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         Effect.map((body) => isEnded(body) && body.ended),
         Effect.orElseSucceed(() => false),
       );
-      if (ended) retired.push(fact.fact);
-      else failure ??= "Graphiti did not end every match.";
+      if (ended) {
+        retired.push(fact.fact);
+        if (fact.episodes !== undefined && fact.episodes.length > 0) {
+          yield* forgetMemoryContentHashesByEpisodes(destination, group, fact.episodes);
+        } else {
+          // Legacy Graphiti servers omit supporting episode IDs; clear only this group as fallback.
+          yield* clearMemoryContentHashesForGroup(destination, group);
+        }
+      } else {
+        failure ??= "Graphiti did not end every match.";
+      }
     }
-    if (retired.length > 0) yield* clearMemoryContentHashesForGroup(group);
     return { retired, ...(failure === undefined ? {} : { failure }) } satisfies RetireResult;
   });
 

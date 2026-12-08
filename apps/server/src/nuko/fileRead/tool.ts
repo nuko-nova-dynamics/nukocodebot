@@ -16,7 +16,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { linkedEnvironmentsOff, PeerForwarding, remoteTarget } from "../../peer/PeerForwarding.ts";
 import { PeerLinks } from "../../peer/PeerLinks.ts";
-import { maskSecretsIn } from "../memory/secrets.ts";
+import { maskSecretsIn, maskSecretsInWindowed } from "../memory/secrets.ts";
 import { LINKED_FILE_READ, linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
 import { readOpenedDirectoryPage, verifyOpenedFdPath } from "../fileProbe.ts";
 import { enabledForBotOrLinked, mcpFailure } from "../mcpHelpers.ts";
@@ -358,8 +358,11 @@ const readFilteredFilePart = Effect.fn("Nuko.botFileReadFilteredPart")(function*
     rawBytes.length,
   );
   const whole = raw + lenient.decode(trailing.subarray(0, wholeCharacters(trailing)));
-  // Always mask secrets BEFORE line slicing or pattern matching so pattern can never probe secrets.
-  const { text: maskedText, masked } = maskSecretsIn(whole, 0, raw.length);
+  // Always mask secrets in overlapping windows BEFORE line slicing or pattern matching so
+  // pattern can never probe secrets, and preserve newlines so 1-indexed line numbers stay exact.
+  const { text: maskedText, masked } = maskSecretsInWindowed(whole, 0, raw.length, {
+    preserveNewlines: true,
+  });
   const lines = maskedText.split(/\r?\n/u);
   const totalLines = lines.length;
   const startIdx = Math.max(0, (input.startLine ?? 1) - 1);
@@ -374,8 +377,7 @@ const readFilteredFilePart = Effect.fn("Nuko.botFileReadFilteredPart")(function*
   for (let idx = startIdx; idx < endIdx; idx += 1) {
     const line = lines[idx]!;
     if (needle !== undefined && !line.toLowerCase().includes(needle)) continue;
-    matchedLines += 1;
-    if (needle !== undefined && matchedLines > maxMatches) {
+    if (needle !== undefined && matchedLines >= maxMatches) {
       truncated = true;
       break;
     }
@@ -383,13 +385,17 @@ const readFilteredFilePart = Effect.fn("Nuko.botFileReadFilteredPart")(function*
     const lineBytes = Buffer.byteLength(out.length === 0 ? formatted : `\n${formatted}`, "utf8");
     if (bytesUsed + lineBytes > byteBudget) {
       if (out.length === 0) {
-        out.push(formatted.slice(0, Math.max(1, byteBudget)));
+        const rawBuf = Buffer.from(formatted, "utf8");
+        const safeLen = wholeCharacters(rawBuf.subarray(0, Math.min(rawBuf.length, byteBudget)));
+        out.push(rawBuf.subarray(0, safeLen).toString("utf8"));
+        if (needle !== undefined) matchedLines += 1;
       }
       truncated = true;
       break;
     }
     out.push(formatted);
     bytesUsed += lineBytes;
+    if (needle !== undefined) matchedLines += 1;
   }
   return {
     kind: "file" as const,
@@ -578,6 +584,15 @@ const callerBot = Effect.gen(function* () {
 });
 
 const TOO_OLD = /'t3_bot_file_read' not found|Unknown tool:? '?t3_bot_file_read/u;
+const UNSUPPORTED_TARGETED_ARG =
+  /unexpected|unknown (?:key|property|field|argument)|additional properties|tailBytes|startLine|endLine|pattern|maxMatches/iu;
+
+const usesTargetedReadOption = (input: Parameters): boolean =>
+  input.tailBytes !== undefined ||
+  input.startLine !== undefined ||
+  input.endLine !== undefined ||
+  input.pattern !== undefined ||
+  input.maxMatches !== undefined;
 
 const readLinked = Effect.fn("Nuko.botFileReadLinked")(function* (
   environmentId: EnvironmentId,
@@ -588,18 +603,33 @@ const readLinked = Effect.fn("Nuko.botFileReadLinked")(function* (
   const forwarding = yield* Effect.serviceOption(PeerForwarding);
   if (Option.isNone(forwarding))
     return yield* failure("This machine cannot reach linked machines.", "orchestration_error");
+  const resolveMachineLabel = Effect.gen(function* () {
+    const links = yield* Effect.serviceOption(PeerLinks);
+    const link = Option.isNone(links)
+      ? Option.none()
+      : yield* links.value.get(environmentId).pipe(Effect.orElseSucceed(Option.none));
+    return Option.isSome(link) ? link.value.label : environmentId;
+  });
   return yield* forwarding.value.call(scope, NukoBotFileRead, environmentId, input).pipe(
     Effect.catchIf(
       (error) => TOO_OLD.test(error.message),
       Effect.fnUntraced(function* () {
-        const links = yield* Effect.serviceOption(PeerLinks);
-        const link = Option.isNone(links)
-          ? Option.none()
-          : yield* links.value.get(environmentId).pipe(Effect.orElseSucceed(Option.none));
-        const machine = Option.isSome(link) ? link.value.label : environmentId;
+        const machine = yield* resolveMachineLabel;
         return yield* failure(
           `${machine}'s Nuko is too old to read files. Start a worker there with t3_thread_launch to read the file, or ask Julio to update Nuko on ${machine}.`,
           "capability_denied",
+        );
+      }),
+    ),
+    Effect.catchIf(
+      (error) =>
+        usesTargetedReadOption(input) &&
+        (error.code === "invalid_request" || UNSUPPORTED_TARGETED_ARG.test(error.message)),
+      Effect.fnUntraced(function* () {
+        const machine = yield* resolveMachineLabel;
+        return yield* failure(
+          `${machine}'s Nuko is on an older version that does not support targeted file reads (tailBytes, startLine, endLine, pattern). Retry with offset/limit paging or ask Julio to update Nuko on ${machine}.`,
+          "invalid_request",
         );
       }),
     ),

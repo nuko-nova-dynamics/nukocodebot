@@ -52,6 +52,7 @@ import {
 } from "./guardrails.ts";
 import {
   findKnowledgeGaps,
+  getKnowledge,
   listBotKnowledge,
   recordKnowledge,
   retractKnowledge,
@@ -315,6 +316,11 @@ export interface RsiServiceShape {
       },
       NukoRsiError
     >;
+    readonly get: (input: {
+      readonly botThreadId: ThreadId;
+      readonly allowedProjectIds: ReadonlyArray<ProjectId>;
+      readonly knowledgeId: string;
+    }) => Effect.Effect<import("@t3tools/contracts").RsiKnowledgeEntry, NukoRsiError>;
     readonly search: (input: {
       readonly botThreadId: ThreadId;
       readonly allowedProjectIds: ReadonlyArray<ProjectId>;
@@ -1688,6 +1694,7 @@ const make = Effect.gen(function* () {
           Effect.tap(() => notify(input.botThreadId)),
           Effect.mapError(sqlErr),
         ),
+      get: (input) => getKnowledge(sql, input).pipe(Effect.mapError(sqlErr)),
       search: (input) => searchKnowledge(sql, input).pipe(Effect.mapError(sqlErr)),
       verify: (input) =>
         verifyKnowledge(sql, input).pipe(

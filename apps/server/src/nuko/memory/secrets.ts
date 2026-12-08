@@ -67,13 +67,17 @@ const readWrappedBase64 = (
   return { joined, end };
 };
 
-const base64SecretSpans = (text: string): ReadonlyArray<Span> => {
+const base64SecretSpansWithStatus = (
+  text: string,
+): { readonly spans: ReadonlyArray<Span>; readonly exhaustedAt: number | null } => {
   const spans: Array<Span> = [];
   let checked = 0;
   let coveredUntil = 0;
   for (const match of text.matchAll(BASE64_CANDIDATE)) {
     if (match.index < coveredUntil) continue;
-    if (checked >= MAX_BASE64_CANDIDATES) break;
+    if (checked >= MAX_BASE64_CANDIDATES) {
+      return { spans, exhaustedAt: match.index };
+    }
     checked += 1;
     const token = match[0];
     // Already caught by plain patterns (e.g. raw `sk_live_...` or JWTs) without decoding.
@@ -100,8 +104,11 @@ const base64SecretSpans = (text: string): ReadonlyArray<Span> => {
       }
     }
   }
-  return spans;
+  return { spans, exhaustedAt: null };
 };
+
+const base64SecretSpans = (text: string): ReadonlyArray<Span> =>
+  base64SecretSpansWithStatus(text).spans;
 
 const holdsSecretPlain = (text: string): boolean =>
   holdsSecretValue(text) || credentialFloorMatch([text]) !== undefined;
@@ -162,12 +169,12 @@ const secretSpans = (text: string): ReadonlyArray<Span> => {
 export const startsPrivateKey = (text: string): boolean =>
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(text);
 
-/**
- * `text` from `from` to `to`, with each secret found in the whole of `text` replaced by
- * `SECRET_MASK`, so text around the range decides what inside it is a secret.
- */
-export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
-  const clipped = secretSpans(text)
+const mergeSpansInRange = (
+  spans: ReadonlyArray<Span>,
+  from: number,
+  to: number,
+): ReadonlyArray<Span> => {
+  const clipped = spans
     .map(([start, end]): Span => [Math.max(start, from), Math.min(end, to)])
     .filter(([start, end]) => start < end)
     .toSorted((left, right) => left[0] - right[0]);
@@ -177,11 +184,98 @@ export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
     if (last !== undefined && start <= last[1]) last[1] = Math.max(last[1], end);
     else merged.push([start, end]);
   }
+  return merged;
+};
+
+const countNewlines = (slice: string): number => {
+  let count = 0;
+  for (let i = 0; i < slice.length; i += 1) {
+    if (slice.charCodeAt(i) === 0x0a) count += 1;
+  }
+  return count;
+};
+
+const applyMaskedSpans = (
+  text: string,
+  from: number,
+  to: number,
+  merged: ReadonlyArray<Span>,
+  preserveNewlines: boolean,
+) => {
   let masked = "";
   let at = from;
   for (const [start, end] of merged) {
-    masked += text.slice(at, start) + SECRET_MASK;
+    const replacement = preserveNewlines
+      ? SECRET_MASK + "\n".repeat(countNewlines(text.slice(start, end)))
+      : SECRET_MASK;
+    masked += text.slice(at, start) + replacement;
     at = end;
   }
   return { text: masked + text.slice(at, to), masked: merged.length };
+};
+
+/**
+ * `text` from `from` to `to`, with each secret found in the whole of `text` replaced by
+ * `SECRET_MASK`, so text around the range decides what inside it is a secret.
+ */
+export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
+  const merged = mergeSpansInRange(secretSpans(text), from, to);
+  return applyMaskedSpans(text, from, to, merged, false);
+};
+
+const BASE64_WINDOW_CHARS = 32_768;
+const BASE64_WINDOW_STEP_CHARS = 16_384;
+
+/**
+ * Masks secrets over large text buffers using overlapping base64 scan windows so earlier benign
+ * fields cannot exhaust the candidate budget for later credentials. Any window region that hits
+ * the candidate limit fails closed and is withheld. Optionally preserves original newline counts
+ * so downstream 1-indexed line numbers stay accurate across multiline secret blocks.
+ */
+export const maskSecretsInWindowed = (
+  text: string,
+  from = 0,
+  to = text.length,
+  options?: { readonly preserveNewlines?: boolean | undefined },
+) => {
+  const spans: Array<Span> = [];
+  for (const shape of [PRIVATE_KEY_BLOCK, ...GLOBAL_SHAPES]) {
+    for (const match of text.matchAll(shape)) {
+      spans.push([match.index, match.index + match[0].length]);
+    }
+  }
+  for (let start = 0; start < text.length; start += BASE64_WINDOW_STEP_CHARS) {
+    const end = Math.min(text.length, start + BASE64_WINDOW_CHARS);
+    const { spans: windowSpans, exhaustedAt } = base64SecretSpansWithStatus(text.slice(start, end));
+    for (const [s, e] of windowSpans) {
+      spans.push([start + s, start + e]);
+    }
+    if (exhaustedAt !== null) {
+      spans.push([start + exhaustedAt, end]);
+    }
+    if (end >= text.length) break;
+  }
+  const merged = mergeSpansInRange(spans, from, to);
+  return applyMaskedSpans(text, from, to, merged, options?.preserveNewlines === true);
+};
+
+/**
+ * Masks secrets in plain text and redacts entire assistant citation links whose decoded
+ * prefix+text+suffix or comment holds a secret value.
+ */
+export const maskSecretsIncludingCitations = (text: string) => {
+  let redacted = text;
+  let citationMasks = 0;
+  for (const { citation, source } of collectAssistantCitations(text)) {
+    const combined = `${citation.prefix}${citation.text}${citation.suffix}`;
+    if (
+      holdsSecretValue(combined) ||
+      (citation.comment !== undefined && holdsSecretValue(citation.comment))
+    ) {
+      redacted = redacted.replaceAll(source, SECRET_MASK);
+      citationMasks += 1;
+    }
+  }
+  const plain = maskSecretsIn(redacted);
+  return { text: plain.text, masked: plain.masked + citationMasks };
 };

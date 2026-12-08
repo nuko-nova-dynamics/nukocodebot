@@ -291,7 +291,15 @@ export function make(
         break;
       }
       const nextChars = chars + match.text.length;
-      if (bounded.length > 0 && nextChars > maxChars) {
+      if (nextChars > maxChars) {
+        if (bounded.length === 0) {
+          const clippedText =
+            match.text.length <= maxChars
+              ? match.text
+              : `${match.text.slice(0, Math.max(1, maxChars - 1)).toWellFormed()}…`;
+          bounded.push({ ...match, text: clippedText });
+          chars = clippedText.length;
+        }
         truncated = true;
         break;
       }

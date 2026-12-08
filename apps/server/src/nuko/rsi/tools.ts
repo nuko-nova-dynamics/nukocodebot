@@ -87,13 +87,15 @@ export const NukoBotRsi = Tool.make("t3_bot_rsi", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
 const KnowledgeParameters = Schema.Struct({
-  action: Schema.Literals(["record", "search", "verify", "share", "retract", "gaps"]),
+  action: Schema.Literals(["record", "search", "get", "verify", "share", "retract", "gaps"]),
   knowledgeId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(96))),
   scope: Schema.optional(RsiKnowledgeScope),
   projectId: Schema.optional(ProjectId),
   topic: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
   claim: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
   evidence: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
+  evidenceOffset: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  evidenceLimit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
   sourceType: Schema.optional(RsiKnowledgeSourceType),
   sourceRef: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
   confidence: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
@@ -114,7 +116,7 @@ export const NukoBotKnowledge = Tool.make("t3_bot_knowledge", {
     BotService.BotService,
   ],
   description:
-    "Manage persistent domain knowledge with provenance, confidence, freshness, and evidence: record (detects duplicates and contradictions automatically), search (respects private, project, and shared bot boundaries), verify (refresh evidence and freshness), share (promote verified discoveries to project or shared scope without leaking private notes), retract, or gaps (find stale/contradicted topics to research).",
+    "Manage persistent domain knowledge with provenance, confidence, freshness, and evidence: record (detects duplicates and contradictions automatically), search (respects private, project, and shared bot boundaries; compact evidence preview), get (authorized read-only full entry with paged evidence by knowledgeId), verify (refresh evidence and freshness), share (promote verified discoveries to project or shared scope without leaking private notes), retract, or gaps (find stale/contradicted topics to research).",
   parameters: KnowledgeParameters,
   success: Schema.Struct({
     ok: Schema.Boolean,
@@ -531,6 +533,36 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
         dataJson: encodeRsiJson(res),
       };
     }
+    case "get": {
+      if (input.knowledgeId === undefined) {
+        return yield* mcpFailure("get requires knowledgeId.");
+      }
+      const entry = yield* rsi.knowledge
+        .get({
+          botThreadId: callerId,
+          allowedProjectIds,
+          knowledgeId: input.knowledgeId,
+        })
+        .pipe(Effect.mapError(mapErr));
+      const offset = input.evidenceOffset ?? 0;
+      const pageLimit = input.evidenceLimit ?? 10;
+      const pagedEvidence = entry.evidence.slice(offset, offset + pageLimit);
+      const nextEvidenceOffset =
+        offset + pagedEvidence.length < entry.evidence.length
+          ? offset + pagedEvidence.length
+          : undefined;
+      return {
+        ok: true,
+        summary: `Knowledge ${entry.id} (${entry.scope}, v${entry.version}, ${pagedEvidence.length}/${entry.evidence.length} evidence items).`,
+        dataJson: encodeRsiJson({
+          ...entry,
+          evidence: pagedEvidence,
+          evidenceCount: entry.evidence.length,
+          evidenceOffset: offset,
+          ...(nextEvidenceOffset === undefined ? {} : { nextEvidenceOffset }),
+        }),
+      };
+    }
     case "search": {
       if (input.query === undefined) {
         return yield* mcpFailure("search requires query.");
@@ -544,12 +576,37 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
           limit: Math.min(input.limit ?? 10, 25),
         })
         .pipe(Effect.mapError(mapErr));
-      const compactEntries = entries.map((entry) => ({
-        ...entry,
-        evidence: entry.evidence
+      const queryTerms = input.query
+        .toLowerCase()
+        .split(/[^a-z0-9]+/u)
+        .filter((term) => term.length >= 3);
+      const compactEntries = entries.map((entry) => {
+        // Surface query-matching evidence items first before capping to 3 preview items.
+        const rankedEvidence = entry.evidence
+          .map((item, idx) => ({
+            item,
+            idx,
+            matches: queryTerms.reduce(
+              (acc, term) => (item.toLowerCase().includes(term) ? acc + 1 : acc),
+              0,
+            ),
+          }))
+          .toSorted((a, b) => b.matches - a.matches || a.idx - b.idx)
           .slice(0, 3)
-          .map((item) => (item.length > 180 ? `${item.slice(0, 179)}…` : item)),
-      }));
+          .map((entryItem) => entryItem.item);
+        const clippedEvidence = rankedEvidence.map((item) =>
+          item.length > 180 ? `${item.slice(0, 179)}…` : item,
+        );
+        const evidenceTruncated =
+          entry.evidence.length > rankedEvidence.length ||
+          rankedEvidence.some((item) => item.length > 180);
+        return {
+          ...entry,
+          evidence: clippedEvidence,
+          evidenceCount: entry.evidence.length,
+          ...(evidenceTruncated ? { evidenceTruncated: true as const } : {}),
+        };
+      });
       return {
         ok: true,
         summary: `Found ${entries.length} knowledge entries matching query.`,

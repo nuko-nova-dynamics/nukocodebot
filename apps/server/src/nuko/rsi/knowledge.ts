@@ -1019,6 +1019,58 @@ const isExpired = (entry: RsiKnowledgeEntry, nowMs: number): boolean => {
   return Number.isFinite(expMs) && expMs <= nowMs;
 };
 
+export interface GetKnowledgeInput {
+  readonly botThreadId: ThreadId;
+  readonly allowedProjectIds: ReadonlyArray<ProjectId>;
+  readonly knowledgeId: string;
+}
+
+/**
+ * Authorized read-only fetch of one knowledge entry respecting private, project, and shared scope
+ * boundaries so callers can inspect unclipped/paged evidence after a compact `search`.
+ */
+export const getKnowledge = Effect.fn("NukoRsi.getKnowledge")(function* (
+  sql: SqlClient.SqlClient,
+  input: GetKnowledgeInput,
+) {
+  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const allowedProjectIds = [...new Set(input.allowedProjectIds)];
+  const rows =
+    allowedProjectIds.length > 0
+      ? yield* sql<KnowledgeRow>`
+          SELECT * FROM nuko_rsi_knowledge
+          WHERE id = ${input.knowledgeId}
+            AND (
+              (bot_thread_id = ${input.botThreadId} AND scope = 'private')
+              OR (scope = 'shared' AND (bot_thread_id = ${input.botThreadId} OR status = 'active'))
+              OR (
+                scope = 'project'
+                AND ${sql.in("project_id", allowedProjectIds)}
+                AND (bot_thread_id = ${input.botThreadId} OR status = 'active')
+              )
+            )
+            AND status != 'retracted'
+          LIMIT 1
+        `
+      : yield* sql<KnowledgeRow>`
+          SELECT * FROM nuko_rsi_knowledge
+          WHERE id = ${input.knowledgeId}
+            AND (
+              (bot_thread_id = ${input.botThreadId} AND scope = 'private')
+              OR (scope = 'shared' AND (bot_thread_id = ${input.botThreadId} OR status = 'active'))
+            )
+            AND status != 'retracted'
+          LIMIT 1
+        `;
+  const row = rows[0];
+  if (row === undefined) {
+    return yield* new NukoRsiError({
+      message: `Knowledge entry ${input.knowledgeId} not found or not accessible.`,
+    });
+  }
+  return knowledgeFromRow(row, nowMs);
+});
+
 export const searchKnowledge = Effect.fn("NukoRsi.searchKnowledge")(function* (
   sql: SqlClient.SqlClient,
   input: SearchKnowledgeInput,

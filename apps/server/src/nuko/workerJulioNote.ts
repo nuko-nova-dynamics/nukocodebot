@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
-import { maskSecretsIn } from "./memory/secrets.ts";
+import { maskSecretsIncludingCitations } from "./memory/secrets.ts";
 
 const QUOTE_MAX_CHARS = 300;
 const MAX_QUOTES = 3;
@@ -37,7 +37,7 @@ export const nukoWorkerReplyPreviewLine = (
     (message) => message.role === "assistant" && !message.streaming && message.text.trim() !== "",
   );
   if (reply === undefined) return "";
-  const masked = maskSecretsIn(reply.text).text.replace(/\s+/gu, " ").trim();
+  const masked = maskSecretsIncludingCitations(reply.text).text.replace(/\s+/gu, " ").trim();
   if (masked === "") return "";
   const truncated = masked.length > WORKER_PREVIEW_MAX_CHARS;
   const preview = truncated ? nukoClip(masked, WORKER_PREVIEW_MAX_CHARS) : masked;

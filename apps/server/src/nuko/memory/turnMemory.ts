@@ -17,6 +17,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
+import { nukoContextGenerationKey, nukoReadCompactionGeneration } from "../sessionContextKey.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "../constitution/store.ts";
 import {
   hasLiveOwnerCorrection,
@@ -719,8 +720,10 @@ export function makeTurnMemory(
     recall = !isSlashCommandMessage(message),
     /** Optional live session handle for cross-turn recall deduplication (committed on acceptance). */
     session?: {
-      readonly key: string;
-      readonly deferCommit?: ((commit: Effect.Effect<void>) => void) | undefined;
+      readonly key: string | undefined;
+      readonly deferCommit?:
+        | ((commit: (overrideKey?: string) => Effect.Effect<void>) => void)
+        | undefined;
     },
   ) {
     if (isServerPreCompactionFlushMessage(message)) {
@@ -849,14 +852,20 @@ export function makeTurnMemory(
     const alreadyInjected = readAlreadyInjected(threadId, session?.key, generation, settledNowMs);
     const recordAccepted = (accepted: ReadonlyArray<MemoryMatch>) => {
       recordRecentRecall(threadId, accepted);
-      if (session?.key !== undefined && accepted.length > 0) {
+      if (session !== undefined && accepted.length > 0) {
         if (session.deferCommit !== undefined) {
-          session.deferCommit(
+          session.deferCommit((overrideKey) =>
             Effect.sync(() =>
-              commitSessionRecallSync(threadId, session.key, generation, accepted, settledNowMs),
+              commitSessionRecallSync(
+                threadId,
+                overrideKey ?? session.key,
+                generation,
+                accepted,
+                settledNowMs,
+              ),
             ),
           );
-        } else {
+        } else if (session.key !== undefined) {
           commitSessionRecallSync(threadId, session.key, generation, accepted, settledNowMs);
         }
       }
@@ -1209,6 +1218,15 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
   };
 });
 
+export interface NukoTurnPromptContext {
+  readonly providerSessionId: string;
+  readonly nativeThreadId: string | null | undefined;
+  readonly isLive: Effect.Effect<boolean>;
+  readonly noteCommitted?:
+    | ((acceptedNativeThreadId?: string | null) => Effect.Effect<void>)
+    | undefined;
+}
+
 export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(function* (
   thread: Pick<OrchestrationV2AppThread, "id" | "lineage" | "botConfig">,
   plainCommand: boolean,
@@ -1219,17 +1237,18 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   skillsNote?: string | undefined,
   sql?: SqlClient.SqlClient | undefined,
   driver?: string,
-  providerSessionId?: string,
+  context?: NukoTurnPromptContext,
 ) {
   yield* nukoDropPendingSteerCommit(thread.id, message.id);
   if (plainCommand || isServerPreCompactionFlushMessage(message)) {
-    if (isServerPreCompactionFlushMessage(message)) {
+    if (isServerPreCompactionFlushMessage(message) || isSlashCommandMessage(message)) {
       withBotMemory.clearSessionRecall(thread.id);
     }
     return {
       text: prompt,
       hasStandingIntents: false,
       onTurnAccepted: Effect.void,
+      onTurnAcceptedFor: (_acceptedNativeThreadId?: string | null) => Effect.void,
       onTurnDropped: Effect.void,
     };
   }
@@ -1243,41 +1262,67 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       Array.from(message.text.matchAll(SKILL_MENTION_PATTERN)).some(
         ([, , name]) => name !== undefined,
       ));
+  const includeSkillsNote = skillsNote !== undefined && prompt.trim() !== "" && !slashCommand;
   // The Bot's rules ride the session's instructions (sessionRules.ts), not each turn.
-  const noted =
-    skillsNote === undefined || prompt.trim() === "" || slashCommand
-      ? prompt
-      : `${prompt}\n\n${skillsNote}`;
+  const noted = includeSkillsNote ? `${prompt}\n\n${skillsNote}` : prompt;
+  const commitNote = (acceptedNativeThreadId?: string | null) =>
+    includeSkillsNote && context?.noteCommitted !== undefined
+      ? context.noteCommitted(acceptedNativeThreadId)
+      : Effect.void;
   // A routine run working for a Bot gets only the note, not the Bot's memory.
   if (!nukoIsBot(thread, true)) {
     return {
       text: noted,
       hasStandingIntents: false,
-      onTurnAccepted: Effect.void,
+      onTurnAccepted: commitNote(),
+      onTurnAcceptedFor: commitNote,
       onTurnDropped: Effect.void,
     };
   }
-  let commitRecall: Effect.Effect<void> = Effect.void;
+  const compactionCount = yield* nukoReadCompactionGeneration(sql, thread.id);
+  const sessionLive =
+    context === undefined
+      ? false
+      : yield* context.isLive.pipe(Effect.catchCause(() => Effect.succeed(false)));
+  const readContextKey = sessionLive
+    ? nukoContextGenerationKey(context?.providerSessionId, context?.nativeThreadId, compactionCount)
+    : undefined;
+  let commitRecallFor: (overrideKey?: string) => Effect.Effect<void> = () => Effect.void;
   const withMemory = yield* withBotMemory(
     thread.id,
     message,
     history,
     noted,
     !slashCommand,
-    providerSessionId === undefined
+    context === undefined
       ? undefined
       : {
-          key: providerSessionId,
+          key: readContextKey,
           deferCommit: (commit) => {
-            commitRecall = commit;
+            commitRecallFor = commit;
           },
         },
   );
+  const commitRecall = (acceptedNativeThreadId?: string | null) => {
+    if (context === undefined) return Effect.void;
+    const commitKey = nukoContextGenerationKey(
+      context.providerSessionId,
+      acceptedNativeThreadId ?? context.nativeThreadId,
+      compactionCount,
+    );
+    return commitKey === undefined ? Effect.void : commitRecallFor(commitKey);
+  };
   if (!typedByJulio(message) || prompt.trim() === "" || slashCommand) {
+    const acceptFor = (acceptedNativeThreadId?: string | null) =>
+      commitNote(acceptedNativeThreadId).pipe(
+        Effect.andThen(commitRecall(acceptedNativeThreadId)),
+        Effect.asVoid,
+      );
     return {
       text: withMemory,
       hasStandingIntents: false,
-      onTurnAccepted: commitRecall,
+      onTurnAccepted: acceptFor(),
+      onTurnAcceptedFor: acceptFor,
       onTurnDropped: Effect.void,
     };
   }
@@ -1296,10 +1341,9 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
           })
           .pipe(Effect.ignore)
       : Effect.void;
-  return {
-    text: prepared.block === null ? withMemory : withMemory + prepared.block,
-    hasStandingIntents: prepared.block !== null,
-    onTurnAccepted: commitRecall.pipe(
+  const acceptFor = (acceptedNativeThreadId?: string | null) =>
+    commitNote(acceptedNativeThreadId).pipe(
+      Effect.andThen(commitRecall(acceptedNativeThreadId)),
       Effect.andThen(prepared.commit),
       Effect.andThen(
         nukoRecordLiveOwnerCorrection(
@@ -1320,7 +1364,12 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       ),
       Effect.andThen(recordCorrectionToRsi),
       Effect.asVoid,
-    ),
+    );
+  return {
+    text: prepared.block === null ? withMemory : withMemory + prepared.block,
+    hasStandingIntents: prepared.block !== null,
+    onTurnAccepted: acceptFor(),
+    onTurnAcceptedFor: acceptFor,
     onTurnDropped: prepared.rollback,
   };
 });
