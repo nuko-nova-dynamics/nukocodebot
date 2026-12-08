@@ -391,10 +391,12 @@ export function inferNaturalScope(
         machineCandidate !== undefined && knownMachines.has(machineCandidate)
           ? leading[3]
           : undefined;
+      const purposes = extractPurposeCategories(leading[1] ?? "");
       return normalizeMemoryScope({
         service: services.join(", "),
         account,
         machine,
+        ...(purposes.length === 1 ? { purpose: purposes[0] } : {}),
       });
     }
   }
@@ -406,9 +408,11 @@ export function inferNaturalScope(
   }
   if (inlineServices.size > 0) {
     const machines = extractMachineMentions(body, mappings);
+    const purposes = extractPurposeCategories(body);
     return normalizeMemoryScope({
       service: [...inlineServices].join(", "),
       ...(machines.length === 1 ? { machine: machines[0] } : {}),
+      ...(purposes.length === 1 ? { purpose: purposes[0] } : {}),
     });
   }
   return undefined;

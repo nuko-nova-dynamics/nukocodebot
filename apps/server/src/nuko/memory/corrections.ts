@@ -517,7 +517,7 @@ export function memoryContradictsCorrection(
   if (
     rejectedStem !== "" &&
     (new RegExp(
-      `\\b(?:is\\s+not\\s+signed\\s+in|not\\s+(?:signed\\s+in|for)|never\\s+use)\\b.{0,40}${escapeRegExp(rejectedStem)}`,
+      `\\b(?:is\\s+not\\s+signed\\s+in|not\\s+(?:signed\\s+in|for)|never\\s+use|do\\s+not\\s+use|don't\\s+use)\\b.{0,40}${escapeRegExp(rejectedStem)}`,
       "iu",
     ).test(body) ||
       new RegExp(
@@ -638,18 +638,61 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
     readonly memory: MemoryCorrectionTarget;
     readonly mappings?: ReadonlyArray<ServiceAccountMapping> | undefined;
   }) {
-    const correction = parseMemoryCorrection(
-      input.messageText,
-      input.priorBotReply,
-      input.mappings,
-    );
-    if (correction === null) return EMPTY_RECEIPT;
-
     const dedupeKey =
       input.messageId === undefined ? undefined : `${input.botThreadId}:${input.messageId}`;
     if (dedupeKey !== undefined && seenCorrectionMessages.has(dedupeKey)) return EMPTY_RECEIPT;
 
     let hadFailure = false;
+    const retired: string[] = [];
+    const narrowed: string[] = [];
+    const saved: string[] = [];
+    const writtenNarrowedKeys = new Set<string>();
+    let touchedShared = false;
+    const stillPendingNarrowed: Array<{
+      readonly memory: "own" | "shared";
+      readonly text: string;
+    }> = [];
+
+    // Drain any narrowed writes that failed after retirement on an earlier turn for this Bot,
+    // regardless of whether the same messageId is replayed or a new message arrives later.
+    const priorPending = pendingNarrowedWrites.get(input.botThreadId) ?? [];
+    for (const item of priorPending) {
+      const writeNarrowed =
+        item.memory === "shared"
+          ? input.memory.share(input.botThreadId, item.text)
+          : input.memory.remember(input.botThreadId, item.text);
+      const ok = yield* writeNarrowed.pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => {
+          hadFailure = true;
+          return false;
+        }),
+      );
+      if (ok) {
+        if (item.memory === "shared") touchedShared = true;
+        writtenNarrowedKeys.add(`${item.memory}\0${item.text}`);
+        narrowed.push(item.text);
+      } else {
+        stillPendingNarrowed.push(item);
+      }
+    }
+
+    const correction = parseMemoryCorrection(
+      input.messageText,
+      input.priorBotReply,
+      input.mappings,
+    );
+    if (correction === null) {
+      if (stillPendingNarrowed.length > 0) {
+        pendingNarrowedWrites.set(input.botThreadId, stillPendingNarrowed);
+      } else {
+        pendingNarrowedWrites.delete(input.botThreadId);
+      }
+      if (narrowed.length > 0) {
+        invalidateTurnRecallCache(input.botThreadId, touchedShared ? "both" : "own");
+      }
+      return { applied: narrowed.length > 0, retired, narrowed, saved };
+    }
 
     // Collect active candidates from recent in-memory recalls + live search on the existing engines.
     const candidates = new Map<
@@ -686,42 +729,6 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
     );
     const alreadyHeld = (memory: "own" | "shared", text: string): boolean =>
       activeCandidates.some((c) => c.memory === memory && nearDuplicate(c.text, text));
-
-    const retired: string[] = [];
-    const narrowed: string[] = [];
-    const saved: string[] = [];
-    const writtenNarrowedKeys = new Set<string>();
-    let touchedShared = false;
-    const stillPendingNarrowed: Array<{
-      readonly memory: "own" | "shared";
-      readonly text: string;
-    }> = [];
-
-    // Replay any narrowed writes that failed after retirement on an earlier attempt of this messageId.
-    if (dedupeKey !== undefined) {
-      const priorPending = pendingNarrowedWrites.get(dedupeKey) ?? [];
-      for (const item of priorPending) {
-        if (alreadyHeld(item.memory, item.text)) continue;
-        const writeNarrowed =
-          item.memory === "shared"
-            ? input.memory.share(input.botThreadId, item.text)
-            : input.memory.remember(input.botThreadId, item.text);
-        const ok = yield* writeNarrowed.pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => {
-            hadFailure = true;
-            return false;
-          }),
-        );
-        if (ok) {
-          if (item.memory === "shared") touchedShared = true;
-          writtenNarrowedKeys.add(`${item.memory}\0${item.text}`);
-          narrowed.push(item.text);
-        } else {
-          stillPendingNarrowed.push(item);
-        }
-      }
-    }
 
     // Deduplicate contradicted lines by text: `BotMemory.recall` deduplicates across own+shared,
     // while `BotMemory.forget` retires in every bank that holds a copy and reports which banks matched.
@@ -764,8 +771,12 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
         // (e.g. a Clerk-specific ops@ rule) is retired, never re-saved under a Google scope.
         if (correction.narrowScope !== undefined && candidateScope?.service === undefined) {
           const cleanBody = stripMemoryEnvelope(candidate.text);
+          const mergedNarrowScope = normalizeMemoryScope({
+            ...candidateScope,
+            ...correction.narrowScope,
+          });
           const narrowedText = formatMemoryWithScope(cleanBody, {
-            scope: correction.narrowScope,
+            scope: mergedNarrowScope,
             source: "Julio",
           });
           for (const bank of retiredBanks) {
@@ -799,16 +810,14 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
       }
     }
 
-    if (dedupeKey !== undefined) {
-      if (stillPendingNarrowed.length > 0) {
-        if (pendingNarrowedWrites.size >= MAX_SEEN_CORRECTIONS) {
-          const oldest = pendingNarrowedWrites.keys().next().value;
-          if (oldest !== undefined) pendingNarrowedWrites.delete(oldest);
-        }
-        pendingNarrowedWrites.set(dedupeKey, stillPendingNarrowed);
-      } else {
-        pendingNarrowedWrites.delete(dedupeKey);
+    if (stillPendingNarrowed.length > 0) {
+      if (pendingNarrowedWrites.size >= MAX_SEEN_CORRECTIONS) {
+        const oldest = pendingNarrowedWrites.keys().next().value;
+        if (oldest !== undefined) pendingNarrowedWrites.delete(oldest);
       }
+      pendingNarrowedWrites.set(input.botThreadId, stillPendingNarrowed);
+    } else {
+      pendingNarrowedWrites.delete(input.botThreadId);
     }
 
     if (correction.correctedFact !== undefined) {

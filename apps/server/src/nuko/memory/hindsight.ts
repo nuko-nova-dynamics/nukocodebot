@@ -524,10 +524,16 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
     // Older than every new fact, so two saves of one text close together cannot retire each other.
     if (fresh.length === 0) return { retired, failures: [] };
     const newest = Math.min(...fresh.map(({ mentioned_at }) => Date.parse(mentioned_at ?? "")));
+    const targetScope = parseScopedMemory(queryText).scope;
     const references = [text, ...fresh.map((match) => match.text)];
     for (const match of recalled.results) {
       if (fresh.includes(match) || match.type === "observation") continue;
       if (!(Date.parse(match.mentioned_at ?? "") < newest)) continue;
+      const storedScope = normalizeMemoryScope({
+        ...resolveMatchScope(match, recalled.source_facts ?? undefined).scope,
+        ...parseScopedMemory(stripRecallMetaSuffix(match.text)).scope,
+      });
+      if (!scopesEqualForRetire(targetScope, storedScope)) continue;
       if (!references.some((reference) => sameWording(match.text, reference))) continue;
       yield* retireIds(match.text, [match.id]);
     }
