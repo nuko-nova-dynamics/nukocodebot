@@ -23,15 +23,17 @@ import {
 import * as BotMemory from "./BotMemory.ts";
 import {
   clearRecentRecallsForTest,
+  getRecentAutoRetirements,
   memoryContradictsCorrection,
   parseMemoryCorrection,
   reconcileOwnerMemoryCorrection,
+  restoreAutoRetiredMemory,
 } from "./corrections.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { MemoryUnavailable, retireInBank } from "./hindsight.ts";
 import { supportsObservationSummary } from "./hygiene.ts";
 import { evaluateMemoryScope, formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
-import { makeTurnMemory, nukoPrepareTurnPrompt } from "./turnMemory.ts";
+import { appendRecall, makeTurnMemory, nukoPrepareTurnPrompt } from "./turnMemory.ts";
 
 const jwcBotId = ThreadId.make("bot-jwc-dec7");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };
@@ -57,6 +59,7 @@ async function startHindsightObservationServer(initial: {
     readonly id: string;
     readonly text: string;
     readonly type?: "world" | "experience" | "observation";
+    readonly mentioned_at?: string | undefined;
     readonly metadata?: Readonly<Record<string, unknown>> | undefined;
   }>;
   readonly sources: Readonly<
@@ -75,6 +78,7 @@ async function startHindsightObservationServer(initial: {
     readonly id: string;
     readonly text: string;
     readonly type?: "world" | "experience" | "observation";
+    readonly mentioned_at?: string | undefined;
     readonly metadata?: Readonly<Record<string, unknown>> | undefined;
   }> = [...initial.results];
   const invalidated: string[] = [];
@@ -1319,6 +1323,339 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
           "Clerk uses Ardia.",
         );
         expect(hsDocShape.invalidated).toEqual(["src-doc-clerk"]);
+      }),
+  );
+
+  it.live(
+    "top-of-turn memory drops ended/retired wacli lines across Graphiti (invalid_at/expired_at), Hindsight duplicates, and appendRecall while keeping newer re-saves",
+    () =>
+      Effect.gen(function* () {
+        const graphiti = yield* graphitiFixture;
+        const group = `nuko-bot-${jwcBotId}`;
+        const retiredSyncLine =
+          "To sync wacli on Julio's MacBook Pro OLED, submit the nuko.wacli-sync job with `launchctl submit -l nuko.wacli-sync -o /tmp/wacli-sync.log -e /tmp/wacli-sync.log -- /opt/homebrew/bin/wacli sync --once --idle-exit 45s`.";
+        const expiredOnlyLine =
+          "Run `launchctl remove nuko.wacli-sync` before sending with wacli on the OLED.";
+        const activeRule =
+          "Do not run `wacli sync` in any form on Julio's OLED Mac, including through `launchctl submit -l nuko.wacli-sync`.";
+        const resavedRule =
+          "On Julio's OLED Mac, read wacli using `WACLI_READONLY=1 /opt/homebrew/bin/wacli ...`.";
+        const futureInvalidRule =
+          "Keep temporary wacli debug logging enabled until the future cutoff.";
+        const sharedProhibition =
+          "Shared policy: coordinate OLED wacli maintenance before restarting the daemon.";
+
+        graphiti.facts.set("nuko-shared", [
+          {
+            uuid: "edge-shared-active",
+            fact: sharedProhibition,
+            valid_at: "2026-12-07T00:00:00+00:00",
+            invalid_at: null,
+            created_at: "2026-12-07T00:00:00+00:00",
+          },
+        ]);
+        graphiti.facts.set(group, [
+          {
+            uuid: "edge-wacli-retired",
+            fact: retiredSyncLine,
+            valid_at: null,
+            invalid_at: "2026-12-07T21:29:00+00:00",
+            created_at: "2026-12-02T17:13:00+00:00",
+          },
+          {
+            uuid: "edge-wacli-expired-only",
+            fact: expiredOnlyLine,
+            valid_at: null,
+            invalid_at: null,
+            expired_at: "2026-12-07T21:29:00+00:00",
+            created_at: "2026-12-04T15:57:00+00:00",
+          },
+          {
+            // F1: past `expired_at` with future `invalid_at` must NOT end the fact early.
+            uuid: "edge-wacli-future-invalid",
+            fact: futureInvalidRule,
+            valid_at: "2026-12-07T00:00:00+00:00",
+            invalid_at: "2099-12-31T00:00:00+00:00",
+            expired_at: "2026-12-07T10:00:00+00:00",
+            created_at: "2026-12-07T00:00:00+00:00",
+          },
+          {
+            // F2: ending only the Bot's `own` copy must NOT suppress the active `shared` copy.
+            uuid: "edge-own-ended-copy",
+            fact: sharedProhibition,
+            valid_at: null,
+            invalid_at: "2026-12-07T21:29:00+00:00",
+            created_at: "2026-12-02T00:00:00+00:00",
+          },
+          {
+            uuid: "edge-wacli-resaved-old-end",
+            fact: resavedRule,
+            valid_at: null,
+            invalid_at: "2026-12-07T18:00:00+00:00",
+            created_at: "2026-12-05T10:00:00+00:00",
+          },
+          {
+            uuid: "edge-wacli-active",
+            fact: activeRule,
+            valid_at: "2026-12-07T00:00:00+00:00",
+            invalid_at: null,
+            created_at: "2026-12-07T00:00:00+00:00",
+          },
+        ]);
+
+        // Hindsight still holds an older un-ended copy of the retired wacli sync line AND a newer re-save.
+        const hindsight = yield* Effect.acquireDisposable(
+          Effect.promise(() =>
+            startHindsightObservationServer({
+              results: [
+                {
+                  id: "hs-stale-copy",
+                  text: retiredSyncLine,
+                  type: "world",
+                  mentioned_at: "2026-12-04T15:57:00+00:00",
+                },
+                {
+                  id: "hs-newer-resave",
+                  text: resavedRule,
+                  type: "world",
+                  mentioned_at: "2026-12-08T01:30:00+00:00",
+                },
+              ],
+              sources: {},
+            }),
+          ),
+        );
+
+        const turnMemory = makeTurnMemory(
+          { graphiti: graphiti.config, hindsight: hindsight.config },
+          { background: inline },
+        );
+        const topOfTurn = yield* turnMemory(
+          jwcBotId,
+          julioMsg("wacli-stale-check", "How do we sync wacli on the OLED?"),
+          [],
+          "Prompt",
+        );
+
+        // Both the Graphiti-ended copy AND Hindsight's older un-ended duplicate are dropped,
+        // and the expired_at-only line is dropped too.
+        expect(topOfTurn).not.toContain("sync --once");
+        expect(topOfTurn).not.toContain("launchctl remove nuko.wacli-sync");
+        // Active rules, future-invalid facts (F1), active shared copies (F2), and newer re-saves survive.
+        expect(topOfTurn).toContain("Do not run `wacli sync`");
+        expect(topOfTurn).toContain("WACLI_READONLY=1");
+        expect(topOfTurn).toContain("temporary wacli debug logging");
+        expect(topOfTurn).toContain("coordinate OLED wacli maintenance");
+
+        // Direct `appendRecall` also drops stale ("ended" / "old status") matches.
+        const appended = appendRecall(
+          "Prompt",
+          [
+            {
+              engine: "graphiti",
+              memory: "own",
+              text: `${retiredSyncLine} (no longer true since 2026-12-07 21:29 UTC)`,
+              stale: "ended",
+            },
+            {
+              engine: "hindsight",
+              memory: "own",
+              text: expiredOnlyLine,
+              stale: "old status",
+            },
+            {
+              engine: "graphiti",
+              memory: "own",
+              text: activeRule,
+            },
+          ],
+          [],
+        );
+        expect(appended).not.toContain("sync --once");
+        expect(appended).not.toContain("launchctl remove");
+        expect(appended).toContain("Do not run `wacli sync`");
+      }),
+  );
+
+  it.live(
+    "automatic correction keeps valid wacli prohibition on continuous-sync updates, saves new facts beside it when unsure, and supports undo of auto-retirements",
+    () =>
+      Effect.gen(function* () {
+        const graphiti = yield* graphitiFixture;
+        const group = `nuko-bot-${jwcBotId}`;
+        const validProhibition =
+          "Do not run `wacli sync` in any form on Julio's OLED Mac, including through `launchctl submit -l nuko.wacli-sync`.";
+        const oldPrescriptive =
+          "To sync wacli on Julio's MacBook Pro OLED, submit the nuko.wacli-sync job with `launchctl submit -l nuko.wacli-sync -- /opt/homebrew/bin/wacli sync --once`.";
+
+        graphiti.facts.set("nuko-shared", []);
+        graphiti.facts.set(group, [
+          {
+            uuid: "edge-no-wacli-sync",
+            fact: validProhibition,
+            valid_at: "2026-12-07T00:00:00+00:00",
+            invalid_at: null,
+            created_at: "2026-12-07T00:00:00+00:00",
+          },
+          {
+            uuid: "edge-old-submit-job",
+            fact: oldPrescriptive,
+            valid_at: "2026-12-02T17:13:00+00:00",
+            invalid_at: null,
+            created_at: "2026-12-02T17:13:00+00:00",
+          },
+        ]);
+
+        const memory = BotMemory.make(
+          { graphiti: graphiti.config },
+          () => Effect.succeed(botConfig),
+          { background: inline },
+        );
+
+        // 1. A related fact change ("continuous sync started") does NOT retire the rule.
+        const statusUpdate = yield* reconcileOwnerMemoryCorrection({
+          botThreadId: jwcBotId,
+          messageText:
+            "Since December 7, 2026, at 4 PM ET, continuous wacli sync has started on Julio's OLED Mac.",
+          messageId: "wacli-fact-1",
+          memory,
+        });
+        expect(statusUpdate.applied).toBe(false);
+        expect(graphiti.ends).toEqual([]);
+
+        // 2. A vague mode-change ("switched from manual to continuous") does NOT retire anything.
+        const vagueSwitch = yield* reconcileOwnerMemoryCorrection({
+          botThreadId: jwcBotId,
+          messageText: "We switched wacli sync from manual to continuous on Julio's OLED Mac.",
+          messageId: "wacli-fact-2",
+          memory,
+        });
+        expect(vagueSwitch.applied).toBe(false);
+        expect(graphiti.ends).toEqual([]);
+
+        // 3. When unsure about the rejected term ("manual") but given a concrete new service,
+        //    keep the old lines intact and save the new fact beside them.
+        const unsureKeepOld = yield* reconcileOwnerMemoryCorrection({
+          botThreadId: jwcBotId,
+          messageText:
+            "We switched wacli sync from manual to com.judiazm.wacli-sync on Julio's OLED Mac.",
+          messageId: "wacli-fact-3",
+          memory,
+        });
+        expect(unsureKeepOld.retired).toEqual([]);
+        expect(graphiti.ends).toEqual([]);
+        expect(unsureKeepOld.saved).toHaveLength(1);
+        expect(unsureKeepOld.saved[0]).toContain("com.judiazm.wacli-sync");
+
+        // 4. Even an explicit replacement of `nuko.wacli-sync` retires ONLY the old prescriptive
+        //    `submit nuko.wacli-sync` rule and NEVER retires the `"Do not run wacli sync..."` prohibition!
+        const explicitReplace = yield* reconcileOwnerMemoryCorrection({
+          botThreadId: jwcBotId,
+          messageText: "Don't use nuko.wacli-sync, use com.judiazm.wacli-sync on the OLED.",
+          messageId: "wacli-fact-4",
+          memory,
+        });
+        expect(explicitReplace.applied).toBe(true);
+        expect(graphiti.ends.map((e) => e.uuid)).toEqual(["edge-old-submit-job"]);
+        expect(graphiti.ends.map((e) => e.uuid)).not.toContain("edge-no-wacli-sync");
+
+        // 5. Cheap undo (F3 + F4): automatic retirement records the line, refuses to clear when the
+        //    engine still recalls it as ended (F4), and clears once verified current.
+        const retiredLog = getRecentAutoRetirements(jwcBotId);
+        expect(retiredLog).toHaveLength(1);
+        expect(retiredLog[0]?.memory).toBe("own");
+        expect(retiredLog[0]?.text).toContain("launchctl submit -l nuko.wacli-sync");
+
+        // Simulate Graphiti keeping the edge ended while Hindsight still holds an older un-ended copy ->
+        // dual-engine recall must apply the same ended-suppression rules as turn recall, so undo
+        // reports false & keeps the record instead of letting the old Hindsight copy mask Graphiti's end!
+        graphiti.facts.set(group, [
+          {
+            uuid: "edge-old-submit-job",
+            fact: oldPrescriptive,
+            valid_at: "2026-12-02T17:13:00+00:00",
+            invalid_at: "2026-12-07T21:29:00+00:00",
+            created_at: "2026-12-02T17:13:00+00:00",
+          },
+        ]);
+        const hsDualRestore = yield* Effect.acquireDisposable(
+          Effect.promise(() =>
+            startHindsightObservationServer({
+              results: [
+                {
+                  id: "hs-old-pre-end",
+                  text: oldPrescriptive,
+                  type: "world",
+                  mentioned_at: "2026-12-04T15:57:00+00:00",
+                },
+              ],
+              sources: {},
+            }),
+          ),
+        );
+        const dualRestoreMemory = BotMemory.make(
+          { graphiti: graphiti.config, hindsight: hsDualRestore.config },
+          () => Effect.succeed(botConfig),
+          { background: inline },
+        );
+        // Simulate Hindsight not yet indexing the new save on recall (only the old pre-end copy exists).
+        const originalPush = hsDualRestore.results.push.bind(hsDualRestore.results);
+        hsDualRestore.results.push = () => hsDualRestore.results.length;
+        const blockedRestore = yield* restoreAutoRetiredMemory({
+          botThreadId: jwcBotId,
+          retirementId: retiredLog[0]!.id,
+          memory: dualRestoreMemory,
+        });
+        expect(blockedRestore.restored).toBe(false);
+        expect(getRecentAutoRetirements(jwcBotId)).toHaveLength(1);
+        hsDualRestore.results.push = originalPush;
+
+        // Once the engine recalls the restored line as current, undo succeeds and clears its record.
+        graphiti.facts.set(group, [
+          {
+            uuid: "edge-old-submit-job-restored",
+            fact: oldPrescriptive,
+            valid_at: "2026-12-08T01:00:00+00:00",
+            invalid_at: null,
+            created_at: "2026-12-08T01:00:00+00:00",
+          },
+        ]);
+        const episodesBeforeRestore = graphiti.episodes.length;
+        const restored = yield* restoreAutoRetiredMemory({
+          botThreadId: jwcBotId,
+          retirementId: retiredLog[0]!.id,
+          memory,
+        });
+        expect(restored.restored).toBe(true);
+        expect(graphiti.episodes.length).toBe(episodesBeforeRestore + 1);
+        expect(graphiti.episodes.at(-1)?.body).toContain("launchctl submit -l nuko.wacli-sync");
+        expect(getRecentAutoRetirements(jwcBotId)).toEqual([]);
+
+        // F3: Metadata-scoped shared rule retired by correction keeps its recovered scope in the undo log & restore.
+        graphiti.facts.set(group, []);
+        graphiti.facts.set("nuko-shared", [
+          {
+            uuid: "edge-shared-meta-clerk",
+            fact: "Use the ops@ Chrome profile for dashboard checks.",
+            valid_at: "2026-12-07T00:00:00+00:00",
+            invalid_at: null,
+            created_at: "2026-12-07T00:00:00+00:00",
+            episodes: ["ep-meta-1"],
+            scopes: [{ service: "Clerk", machine: "OLED" }],
+            sources: ["Julio"],
+          },
+        ]);
+        yield* reconcileOwnerMemoryCorrection({
+          botThreadId: jwcBotId,
+          messageText: "For Clerk on the OLED, use Ardia instead of ops@ Chrome.",
+          messageId: "wacli-f3-meta-undo",
+          memory,
+        });
+        const metaRetired = getRecentAutoRetirements(jwcBotId);
+        expect(metaRetired).toHaveLength(1);
+        expect(metaRetired[0]?.memory).toBe("shared");
+        expect(metaRetired[0]?.text).toContain("Scope: service=Clerk; machine=OLED");
+        expect(metaRetired[0]?.text).toContain("Source: Julio");
       }),
   );
 });

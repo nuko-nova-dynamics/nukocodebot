@@ -55,6 +55,7 @@ const Facts = Schema.Struct({
       fact: Schema.String,
       valid_at: Schema.NullOr(Schema.String),
       invalid_at: Schema.NullOr(Schema.String),
+      expired_at: Schema.optional(Schema.NullOr(Schema.String)),
       created_at: Schema.String,
       authors: Schema.optional(Schema.Array(Schema.String)),
       /** Supporting episode ids (`nuko:` prefix stripped); absent on older Graphiti servers. */
@@ -193,16 +194,31 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
               text: fact.fact,
             });
           }
+          // Prefer Graphiti's valid-time end (`invalid_at`); only fall back to transaction-time
+          // `expired_at` when `invalid_at` is absent so future-dated facts are not ended early.
+          const endedIso = fact.invalid_at ?? fact.expired_at ?? null;
           const stalenessInput = {
             // A status ages from when it was reported, not from when the work began.
             text: fact.fact,
             said: fact.created_at,
-            ended: fact.invalid_at,
+            ended: endedIso,
             ...(storedExpiry === undefined ? {} : { expiresAtMs: storedExpiry }),
           };
           const stale = staleness(stalenessInput, now);
           const expiresAt = stalenessDeadlineMs(stalenessInput);
           const validFrom = Date.parse(fact.valid_at ?? "");
+          const createdMs = Date.parse(fact.created_at);
+          const observedAt = Number.isFinite(validFrom)
+            ? validFrom
+            : Number.isFinite(createdMs)
+              ? createdMs
+              : undefined;
+          const endedAt =
+            stale === "ended"
+              ? endedIso !== null && Number.isFinite(Date.parse(endedIso))
+                ? Date.parse(endedIso)
+                : expiresAt
+              : undefined;
           const episodeScope: MemoryScope | undefined =
             fact.scopes !== undefined &&
             fact.scopes.length > 0 &&
@@ -219,10 +235,12 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
             engine: "graphiti" as const,
             memory: label.memory,
             ...(botId === undefined ? {} : { bot: botId }),
-            text: datedFact({ ...fact, fact: merged.text }, now),
+            text: datedFact({ ...fact, invalid_at: endedIso, fact: merged.text }, now),
             ...(merged.scope === undefined ? {} : { scope: merged.scope }),
             ...(merged.source === undefined ? {} : { source: merged.source }),
             ...(stale === undefined ? {} : { stale }),
+            ...(endedAt === undefined ? {} : { endedAt }),
+            ...(observedAt === undefined ? {} : { observedAt }),
             ...(Number.isFinite(validFrom) ? { validFrom } : {}),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
               ? { expiresAt }

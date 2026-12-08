@@ -60,6 +60,7 @@ import {
 } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 import { resolveServerProtectedFolders } from "./fileRead/serverProtectedFolders.ts";
+import { getRecentAutoRetirements } from "./memory/corrections.ts";
 import { nukoReadServiceAccountsNote } from "./serviceAccounts.ts";
 import { nukoReadVoice } from "./voice/store.ts";
 
@@ -727,6 +728,18 @@ export const NukoMemoryReadFields = {
   voice: Schema.optional(Schema.String),
   /** Shared map of service -> account -> machine -> browser/profile (`service-accounts` note). */
   serviceAccounts: Schema.optional(Schema.String),
+  /** Recent memories retired automatically by owner-correction reconciliation; re-save with t3_bot_remember/t3_bot_share to undo. */
+  recentAutoRetirements: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        memory: Schema.Literals(["own", "shared"]),
+        text: Schema.String,
+        reason: Schema.String,
+        retiredAt: Schema.String,
+      }),
+    ),
+  ),
   /** Your own skills, MCP servers and secrets by name. A worker gets only those you hand it. */
   tools: Schema.optional(
     Schema.Struct({
@@ -770,9 +783,11 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const voice = yield* nukoReadVoice();
   const serviceAccountsNote = yield* nukoReadServiceAccountsNote();
+  const autoRetirements = getRecentAutoRetirements(threadId);
   return {
     voice,
     serviceAccounts: serviceAccountsNote.body,
+    ...(autoRetirements.length === 0 ? {} : { recentAutoRetirements: autoRetirements }),
     name: me.name,
     ...(me.botConfig?.named === true ? { named: true as const } : {}),
     ...(me.botConfig?.avatarPicked === true ? { avatarPicked: true as const } : {}),

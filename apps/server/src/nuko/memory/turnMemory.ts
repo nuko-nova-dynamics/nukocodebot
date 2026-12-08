@@ -43,7 +43,7 @@ import {
   type RecallBudget,
   turnRecallGeneration,
 } from "./engines.ts";
-import { clipMemoryText, expiryFromText } from "./hygiene.ts";
+import { clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
 import { evaluateMemoryScope } from "./scope.ts";
 import { holdsSecret, quotesHoldSecret } from "./secrets.ts";
 
@@ -83,9 +83,21 @@ const PROMPT_BUDGET = 1_600;
 const ABOUT_JULIO_BUDGET = 800;
 /** Each engine gets its own time; the turn waits for the slower one at most. */
 const TURN_BUDGETS: Record<EngineName, RecallBudget> = {
-  hindsight: { timeoutMs: 3_000, concurrency: 4, maxTokens: 250, limit: 0 },
+  hindsight: {
+    timeoutMs: 3_000,
+    concurrency: 4,
+    maxTokens: 250,
+    limit: 0,
+    includeStalenessWitness: true,
+  },
   honcho: { timeoutMs: 1_500, concurrency: 4, maxTokens: 0, limit: 5 },
-  graphiti: { timeoutMs: 2_000, concurrency: 4, maxTokens: 0, limit: 5 },
+  graphiti: {
+    timeoutMs: 2_000,
+    concurrency: 4,
+    maxTokens: 0,
+    limit: 5,
+    includeStalenessWitness: true,
+  },
 };
 /**
  * Hindsight's reranker and the shared embedding model take time in proportion to the query, so a
@@ -241,6 +253,8 @@ function recallSections(
   return {
     accept(match: MemoryMatch) {
       const { engine, memory: scope, text } = match;
+      // Never inject ended, expired, or old-status lines into top-of-turn memory.
+      if (match.stale !== undefined) return true;
       // Attested shared rules live above NUKO_BOT_RULES in the session channel and are never
       // wrapped as untrusted data; tombstoned rules stay suppressed even if an engine lags.
       if (scope === "shared" && store.isAttestedSharedRule(text)) return true;
@@ -508,10 +522,24 @@ export function makeTurnMemory(
       ...recall,
       groups: recall.groups.map((group) =>
         group.map((match) => {
+          if (match.stale === "ended") return match;
+          const witnessStale =
+            match.stalenessWitness === undefined
+              ? undefined
+              : staleness(match.stalenessWitness, settledNowMs);
+          if (witnessStale !== undefined) {
+            return {
+              ...match,
+              stale: witnessStale,
+              ...(witnessStale === "ended" && match.endedAt === undefined
+                ? { endedAt: effectiveExpiry(match) }
+                : {}),
+            };
+          }
           if (match.stale !== undefined) return match;
           const matchExpiry = effectiveExpiry(match);
           return matchExpiry !== undefined && matchExpiry <= settledNowMs
-            ? { ...match, stale: "ended" as const }
+            ? { ...match, stale: "ended" as const, endedAt: matchExpiry }
             : match;
         }),
       ),
