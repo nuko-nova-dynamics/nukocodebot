@@ -637,6 +637,50 @@ function makeClaudeDescendantTracker(cliPid: number) {
 }
 
 /**
+ * nuko: an app macOS LaunchServices started (`open X.app`) has launchd as its parent and leads its
+ * own process group. A detached job is re-parented to launchd too, but stays in its dead shell's
+ * group.
+ */
+const nukoLeadsGroupUnderLaunchd = (row: ClaudeProcessRow) =>
+  row.ppid === 1 && row.pgid === row.pid;
+
+/**
+ * nuko: which marked rows the sweep after a CLI exits kills. An app LaunchServices started from
+ * the agent's shell inherits the CLI's marker but belongs to the user, so it is spared with the
+ * processes it started (helpers). `executables` maps pids to executable paths; undefined means
+ * the read failed, and every row that leads its group under launchd is then spared.
+ */
+export function nukoMarkedToKill(
+  marked: ReadonlyArray<ClaudeProcessRow>,
+  startedSince: ReadonlyArray<ClaudeProcessRow>,
+  executables: ReadonlyMap<number, string> | undefined,
+): ReadonlyArray<ClaudeProcessRow> {
+  const apps = new Set(
+    marked
+      .filter(
+        (row) =>
+          nukoLeadsGroupUnderLaunchd(row) &&
+          (executables === undefined ||
+            (executables.get(row.pid)?.includes(".app/Contents/MacOS/") ?? false)),
+      )
+      .map((row) => row.pid),
+  );
+  if (apps.size === 0) return marked;
+  const byPid = new Map(startedSince.map((row) => [row.pid, row] as const));
+  const spared = (row: ClaudeProcessRow) => {
+    if (apps.has(row.pgid)) return true;
+    const seen = new Set<number>();
+    for (let at: ClaudeProcessRow | undefined = row; at !== undefined; at = byPid.get(at.ppid)) {
+      if (apps.has(at.pid)) return true;
+      if (seen.has(at.pid)) return false;
+      seen.add(at.pid);
+    }
+    return false;
+  };
+  return marked.filter((row) => !spared(row));
+}
+
+/**
  * Process table reads for every working CLI. A poll reads the table once for all of them, so the
  * `ps` cost does not grow with open sessions. Jobs start only while a CLI works, so an idle CLI is
  * left out of polls; its turn ends with one last read.
@@ -1829,6 +1873,37 @@ export const layerQueryRunner: Layer.Layer<
           Effect.orElseSucceed(() => []),
         );
     };
+    // nuko: macOS `ps -o comm=` prints each process's executable path, spaces included.
+    const executablePaths = (rows: ReadonlyArray<ClaudeProcessRow>) =>
+      processRunner
+        .run({
+          command: "ps",
+          args: ["-ww", "-o", "pid=,comm=", "-p", rows.map((row) => row.pid).join(",")],
+          timeout: "5 seconds",
+        })
+        .pipe(
+          Effect.map(
+            (result): ReadonlyMap<number, string> | undefined =>
+              new Map(
+                result.stdout.split("\n").flatMap((line) => {
+                  const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+                  return match === null ? [] : [[Number(match[1]), match[2]!] as const];
+                }),
+              ),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+    // nuko: on macOS, spare apps LaunchServices started from the agent's shell (see nukoMarkedToKill).
+    const markedToKill = (
+      marked: ReadonlyArray<ClaudeProcessRow>,
+      startedSince: ReadonlyArray<ClaudeProcessRow>,
+    ) => {
+      const candidates = marked.filter(nukoLeadsGroupUnderLaunchd);
+      if (platform !== "darwin" || candidates.length === 0) return Effect.succeed(marked);
+      return executablePaths(candidates).pipe(
+        Effect.map((executables) => nukoMarkedToKill(marked, startedSince, executables)),
+      );
+    };
     const trackDescendants = (cliPid: number, marker: string) => {
       const tracker = descendantPoll.track(cliPid);
       const work = () => {
@@ -1841,7 +1916,9 @@ export const layerQueryRunner: Layer.Layer<
       const stop = tracker.leftovers.pipe(
         Effect.flatMap(({ tracked, startedSince }) => {
           for (const row of tracked) killClaudeDescendant(row);
-          return withMarker(startedSince, marker);
+          return withMarker(startedSince, marker).pipe(
+            Effect.flatMap((marked) => markedToKill(marked, startedSince)), // nuko:
+          );
         }),
         Effect.map((rows) => {
           for (const row of rows) killClaudeDescendant(row);

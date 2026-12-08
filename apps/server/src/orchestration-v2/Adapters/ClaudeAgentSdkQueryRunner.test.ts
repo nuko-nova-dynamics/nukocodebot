@@ -30,6 +30,7 @@ import {
   type ClaudeAgentSdkQueryOpenInput,
   layerQueryRunner,
   makeClaudeDescendantPoll,
+  nukoMarkedToKill, // nuko:
   spawnClaudeProcessGroup,
 } from "./ClaudeAdapterV2.ts";
 
@@ -493,6 +494,26 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       });
     },
   );
+
+  // nuko: rows as the OLED Mac's `ps` listed them for an app started with `/usr/bin/open` from a
+  // shell carrying the CLI's marker, its helper, and a `nohup … &` job from such a shell.
+  it("spares an app macOS LaunchServices started, but not a job the CLI detached", () => {
+    const app = { pid: 1700, ppid: 1, pgid: 1700, startTimeSeconds: 5 };
+    const helper = { pid: 1701, ppid: 1700, pgid: 1700, startTimeSeconds: 5 };
+    const detached = { pid: 1800, ppid: 1, pgid: 1790, startTimeSeconds: 6 };
+    const detachedChild = { pid: 1801, ppid: 1800, pgid: 1790, startTimeSeconds: 6 };
+    // Leads its group under launchd but runs from no app bundle, as a job that called setsid.
+    const ownGroupJob = { pid: 1900, ppid: 1, pgid: 1900, startTimeSeconds: 7 };
+    const marked = [app, helper, detached, detachedChild, ownGroupJob];
+    const executables = new Map([
+      [1700, "/Applications/Vox Nova.app/Contents/MacOS/Vox Nova"],
+      [1900, "/tmp/job/server"],
+    ]);
+    const pids = (rows: ReadonlyArray<{ readonly pid: number }>) => rows.map((row) => row.pid);
+    assert.deepStrictEqual(pids(nukoMarkedToKill(marked, marked, executables)), [1800, 1801, 1900]);
+    // A failed path read spares whatever leads its group under launchd; the detached job still goes.
+    assert.deepStrictEqual(pids(nukoMarkedToKill(marked, marked, undefined)), [1800, 1801]);
+  });
 
   it.effect("reads the process table once per poll for every working CLI", () => {
     let reads = 0;
