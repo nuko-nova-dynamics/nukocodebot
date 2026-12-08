@@ -4,7 +4,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";
 import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logic";
-import { deriveBotTimelineRows } from "./botTimelineRows.logic";
+import {
+  BOT_TIMELINE_WINDOW_SIZE,
+  deriveBotTimelineRows,
+  windowBotTimelineRows,
+} from "./botTimelineRows.logic";
 
 const runId = RunId.make("turn-1");
 const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}Z`;
@@ -576,5 +580,82 @@ describe("deriveBotTimelineRows", () => {
       new Set(["q-aged-out"]),
     );
     expect(agedOutRows.map((row) => row.id)).toEqual(["nuko-question-answer:q-truly-unanchored"]);
+  });
+
+  it("scopes synthetic Bot greeting and presence row ids per threadId", () => {
+    const rowsA = deriveBotTimelineRows(
+      { timelineEntries: [message("ask", "user", 1)], isWorking: false },
+      { text: "Hi!", createdAt: at(0) },
+      undefined,
+      undefined,
+      "bot-a",
+    );
+    const rowsB = deriveBotTimelineRows(
+      { timelineEntries: [message("ask", "user", 1)], isWorking: false },
+      { text: "Hi!", createdAt: at(0) },
+      undefined,
+      undefined,
+      "bot-b",
+    );
+    expect(rowsA[0]?.id).toBe("bot-greeting:bot-a");
+    expect(rowsA.at(-1)?.id).toBe("bot-presence:bot-a");
+    expect(rowsB[0]?.id).toBe("bot-greeting:bot-b");
+    expect(rowsB.at(-1)?.id).toBe("bot-presence:bot-b");
+
+    // Suppressing the greeting row when older history is unloaded must not flip setup-prompt detection.
+    const baseOtherBot = message("from-bot", "user", 2, "Update from JWC");
+    const fromOtherBot: TimelineEntry =
+      baseOtherBot.kind === "message"
+        ? {
+            ...baseOtherBot,
+            message: {
+              ...baseOtherBot.message,
+              createdBy: "system",
+              senderThreadId: "thread-jwc" as never,
+            },
+          }
+        : baseOtherBot;
+    // Without greeting config, this first loaded message would be hidden as a setup prompt.
+    const withoutGreeting = deriveBotTimelineRows(
+      { timelineEntries: [fromOtherBot], isWorking: false },
+      null,
+      undefined,
+      undefined,
+      "bot-a",
+    );
+    expect(withoutGreeting.some((row) => row.id === "from-bot")).toBe(false);
+    // With greeting config + suppressGreetingRow, the greeting row is omitted but from-bot stays visible.
+    const suppressed = deriveBotTimelineRows(
+      { timelineEntries: [fromOtherBot], isWorking: false },
+      { text: "Hi!", createdAt: at(0) },
+      undefined,
+      undefined,
+      "bot-a",
+      true,
+    );
+    expect(suppressed.some((row) => row.id === "bot-greeting:bot-a")).toBe(false);
+    expect(suppressed.some((row) => row.kind === "message" && row.id === "from-bot")).toBe(true);
+  });
+
+  it("windows long Bot timelines to the recent tail and expands for required restore/find rows", () => {
+    const entries = Array.from({ length: 100 }, (_, i) =>
+      message(`m-${i}`, i % 2 === 0 ? "user" : "assistant", i % 60, `Message ${i}`),
+    );
+    const allRows = deriveBotTimelineRows({ timelineEntries: entries, isWorking: false });
+    const windowed = windowBotTimelineRows(allRows, { visibleCount: BOT_TIMELINE_WINDOW_SIZE });
+    expect(windowed.rows).toHaveLength(BOT_TIMELINE_WINDOW_SIZE);
+    expect(windowed.hiddenCount).toBe(allRows.length - BOT_TIMELINE_WINDOW_SIZE);
+    expect(windowed.rows.at(-1)?.kind).toBe("bot-presence");
+
+    // Restoring or jumping to an earlier row expands the window with lead context above it.
+    const targetIndex = allRows.findIndex((row) => row.id === "m-10");
+    expect(targetIndex).toBeGreaterThan(5);
+    const expanded = windowBotTimelineRows(allRows, {
+      visibleCount: BOT_TIMELINE_WINDOW_SIZE,
+      requiredRowIds: new Set(["m-10"]),
+    });
+    expect(expanded.rows.some((row) => row.id === "m-10")).toBe(true);
+    expect(expanded.rows[0]?.id).toBe(allRows[targetIndex - 5]?.id);
+    expect(expanded.hiddenCount).toBe(targetIndex - 5);
   });
 });

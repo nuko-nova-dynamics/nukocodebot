@@ -84,6 +84,7 @@ export function boundedSnapshotResponseFields(input: {
 export function buildBoundedThreadStreamSnapshot(input: {
   readonly snapshotSequence: number;
   readonly projection: OrchestrationV2ThreadProjection;
+  readonly hasOlderRows?: boolean | undefined;
   readonly compactTurnItems?: boolean;
   readonly dedupeBodies?: boolean;
   readonly compactIds?: boolean;
@@ -94,6 +95,7 @@ export function buildBoundedThreadStreamSnapshot(input: {
     snapshotSequence: input.snapshotSequence,
     projection: projectThreadProjectionForWire(input.projection),
     pruneOffWindowMessages: input.pruneOffWindowMessages === true,
+    ...(input.hasOlderRows === true ? { hasOlderRows: true } : {}),
   });
   return {
     kind: "snapshot",

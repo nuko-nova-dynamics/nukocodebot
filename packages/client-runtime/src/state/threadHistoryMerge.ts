@@ -1,12 +1,20 @@
-import type {
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2Subagent,
-  OrchestrationV2ThreadHistoryPage,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2TurnItem,
+import {
+  isBotChatMessage,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadHistoryPage,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { isOrchestrationV2TurnItemVisible } from "@t3tools/shared/orchestrationV2Timeline";
+import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import {
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput"; // nuko:
+import { nukoBotReplies, type NukoBotReplyLine } from "../nuko/botTranscript.ts"; // nuko:
 import * as DateTime from "effect/DateTime";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
@@ -769,26 +777,135 @@ export const EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET: EarlierHistoryContinuati
   bytes: 0,
 };
 
+function isBotChatVisibleTurnItem(
+  item: OrchestrationV2TurnItem,
+  chatRunIds: ReadonlySet<string>,
+  shownReplies: ReturnType<typeof nukoBotReplies>,
+  activeRunId: string | null,
+): boolean {
+  if (
+    item.type === "user_message" ||
+    item.type === "proposed_plan" ||
+    item.type === "approval_request" ||
+    item.type === "subagent" ||
+    item.type === "handoff" ||
+    item.type === "secret_request" ||
+    item.type === "link_request" ||
+    item.type === "handoff_request" ||
+    item.type === "feedback_request"
+  ) {
+    return true;
+  }
+  if (item.type === "assistant_message") {
+    if (item.runId === null || !chatRunIds.has(item.runId)) return false;
+    const id = String(item.id);
+    return (
+      shownReplies.answered.has(id) || (shownReplies.last.has(id) && item.runId !== activeRunId)
+    );
+  }
+  if (item.type === "error") return item.status === "failed";
+  if (item.type === "system_notice") return item.nukoBotTool === true;
+  if (item.type === "user_input_request") return item.questionAnswer !== undefined;
+  if (item.type === "dynamic_tool") {
+    if (mcpAppFromToolItem(item) !== undefined) return true;
+    if (item.status === "completed") {
+      return (
+        sentMessageFromToolItem(item) !== undefined ||
+        htmlRenderFromToolItem(item) !== undefined ||
+        nukoBotActionOf(item) !== null
+      );
+    }
+    return false;
+  }
+  return nukoBotActionOf(item) !== null;
+}
+
+function collectShownBotReplies(
+  items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): ReturnType<typeof nukoBotReplies> {
+  const lines: NukoBotReplyLine[] = [];
+  const chatInputIds = new Set<string>();
+  for (const { item } of items) {
+    if (item.type === "user_message") {
+      const id = String(item.id);
+      if (isBotChatMessage(item)) chatInputIds.add(id);
+      lines.push({
+        role: "user",
+        id,
+        runId: item.runId,
+        text: item.text,
+        inputIntent: item.inputIntent,
+      });
+    } else if (item.type === "assistant_message") {
+      if (item.status === "cancelled") continue;
+      lines.push({
+        role: "assistant",
+        id: String(item.id),
+        runId: item.runId,
+        text: item.text,
+        streaming: item.streaming,
+        status: item.status,
+        phase: item.phase,
+        delivery: item.delivery,
+      });
+    } else if (item.type !== "reasoning" && item.type !== "todo_list") {
+      lines.push({ role: "work" });
+    }
+  }
+  return nukoBotReplies(lines, chatInputIds);
+}
+
 /**
- * Advances the per-click continuation budget with `page` and returns the next budget when
- * "Load earlier" should fetch another page to reach the preceding user message (or, when none
- * exists earlier, a human steer, agent turn or notification boundary), or `null` when it should stop.
+ * Advances the per-click continuation budget when "Load earlier" needs another page.
+ * Bot threads stop as soon as a page contains any visible Bot chat item.
  */
 export function nextEarlierHistoryContinuationBudget(
   page: Pick<
     OrchestrationV2ThreadHistoryPage,
-    "items" | "hasMoreHistory" | "detached" | "hasEarlierUserMessage"
+    "items" | "hasMoreHistory" | "detached" | "hasEarlierUserMessage" | "messages"
   >,
   budget: EarlierHistoryContinuationBudget,
+  options?: {
+    readonly botThread?: boolean;
+    readonly botChatRunIds?: ReadonlySet<string> | undefined;
+    readonly botExistingItems?: ReadonlyArray<OrchestrationV2ProjectedTurnItem> | undefined;
+    readonly botActiveRunId?: string | null | undefined;
+  },
 ): EarlierHistoryContinuationBudget | null {
   if (page.detached === true || !page.hasMoreHistory) {
     return null;
   }
-  const wantsMore =
-    page.hasEarlierUserMessage === true ||
-    !page.items.some(
-      ({ item }) => startsTurn(item) || (item.type === "user_message" && item.createdBy === "user"),
+  const wantsMore = (() => {
+    if (options?.botThread === true) {
+      const combinedItems =
+        options.botExistingItems && options.botExistingItems.length > 0
+          ? [...page.items, ...options.botExistingItems]
+          : page.items;
+      const chatRunIds = new Set<string>(options.botChatRunIds);
+      for (const message of page.messages ?? []) {
+        if (message.role === "user" && message.runId !== null && isBotChatMessage(message)) {
+          chatRunIds.add(message.runId);
+        }
+      }
+      for (const { item } of combinedItems) {
+        if (item.type === "user_message" && item.runId !== null && isBotChatMessage(item)) {
+          chatRunIds.add(item.runId);
+        }
+      }
+      const shownReplies = collectShownBotReplies(combinedItems);
+      const activeRunId = options.botActiveRunId ?? null;
+      return !page.items.some(({ item }) =>
+        isBotChatVisibleTurnItem(item, chatRunIds, shownReplies, activeRunId),
+      );
+    }
+    return (
+      page.hasEarlierUserMessage === true ||
+      !page.items.some(
+        ({ item }) =>
+          startsTurn(item) || (item.type === "user_message" && item.createdBy === "user"),
+      )
     );
+  })();
   if (!wantsMore) {
     return null;
   }

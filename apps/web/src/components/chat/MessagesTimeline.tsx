@@ -124,6 +124,12 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { BotPresenceTimelineRow, BotReplyHeader } from "../bot/BotTimelineRows";
+import {
+  BOT_TIMELINE_WINDOW_SIZE,
+  BOT_TIMELINE_WINDOW_STEP,
+  windowBotTimelineRows,
+} from "../bot/botTimelineRows.logic";
+import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import { useNukoLoadTurnStart } from "~/nuko/botUi/useNukoLoadTurnStart"; // nuko:
 import { NukoRoutineRunTimelineRow } from "~/nuko/botUi/NukoBotActions"; // nuko:
 import { nukoBotTimeAbove } from "~/nuko/botUi/NukoBotChat"; // nuko:
@@ -272,6 +278,8 @@ interface MessagesTimelineProps {
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
   syncing?: boolean;
+  /** True while the thread's initial detail projection has not loaded yet. */
+  detailLoading?: boolean;
   runlessWorkActive?: boolean;
   activeTurnStartedAt?: string | null;
   /** Replaces "Thinking" while the active run's provider has not started a turn. */
@@ -414,6 +422,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onReplyToResponse,
   isWorking,
   syncing = false,
+  detailLoading = false,
   runlessWorkActive = false,
   activeTurnStartedAt = null,
   providerStartingLabel = null,
@@ -526,6 +535,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     () => new Map(),
   );
   const [fullscreenAppRowId, setFullscreenAppRowId] = useState<string | null>(null);
+  const [botWindowState, setBotWindowState] = useState(() => ({
+    identity: listIdentityKey,
+    visibleCount: BOT_TIMELINE_WINDOW_SIZE,
+    observedTotalRows: 0,
+  }));
   let paintedExpandedRunIds = expandedRunIds;
   let paintedExpandedWorkGroupIds = expandedWorkGroupIds;
   let paintedExpandedAttemptIds = expandedAttemptIds;
@@ -546,6 +560,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // A viewer pinned in another thread must not keep live follow off here,
     // nor when that thread comes back.
     setFullscreenAppRowId(null);
+    setBotWindowState({
+      identity: listIdentityKey,
+      visibleCount: BOT_TIMELINE_WINDOW_SIZE,
+      observedTotalRows: 0,
+    });
     paintedExpandedRunIds = rememberedPosition?.disclosures?.runs ?? new Set();
     paintedExpandedWorkGroupIds = rememberedPosition?.disclosures?.workGroups ?? new Set();
     paintedExpandedAttemptIds = rememberedPosition?.disclosures?.attempts ?? new Set();
@@ -745,8 +764,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
+  // Do not synthesize phantom [bot-greeting, bot-presence] rows before the Bot's initial projection
+  // arrives; otherwise restore settles on the placeholder rows and MVCP fights the real rows.
+  const botDetailLoading = bot !== null && detailLoading && timelineEntries.length === 0;
+  const botHasServerHistory = historyControls?.hasMoreHistory === true;
   const rawRows = useIncrementalTimelineRows(
-    `${listIdentityKey}\0${workspaceRoot ?? ""}\0${bot !== null}\0${bot?.greeting?.text ?? ""}`,
+    `${listIdentityKey}\0${workspaceRoot ?? ""}\0${bot !== null}\0${bot?.threadId ?? ""}\0${bot?.greeting?.text ?? ""}\0${botHasServerHistory}\0${botDetailLoading}`,
     {
       timelineEntries,
       pendingApprovalRequestIds,
@@ -767,15 +790,145 @@ const ConversationTimeline = memo(function ConversationTimeline({
       toolCallVisibility,
       revealedMessageId,
     },
-    bot === null
+    bot === null || botDetailLoading
       ? null
       : {
+          threadId: bot.threadId,
           greeting: bot.greeting,
+          suppressGreetingRow: botHasServerHistory,
           chatRunIds: botChatRunIds,
           foldedQuestionIds: botFoldedQuestionIds,
         },
   );
-  const rows = useStableRows(rawRows, listIdentityKey);
+  const allRows = botDetailLoading ? [] : rawRows;
+  const currentBotWindow =
+    botWindowState.identity === listIdentityKey
+      ? botWindowState
+      : {
+          identity: listIdentityKey,
+          visibleCount: BOT_TIMELINE_WINDOW_SIZE,
+          observedTotalRows: 0,
+        };
+  // Keep the top boundary of a scrolled-up Bot window steady when new rows arrive at the bottom.
+  const botTotalRows = bot !== null ? allRows.length : 0;
+  const liveGrewWhileScrolledUp =
+    bot !== null &&
+    !liveFollowEnabled &&
+    currentBotWindow.observedTotalRows > 0 &&
+    botTotalRows > currentBotWindow.observedTotalRows
+      ? botTotalRows - currentBotWindow.observedTotalRows
+      : 0;
+  const activeBotVisibleCount = currentBotWindow.visibleCount + liveGrewWhileScrolledUp;
+  const requiredBotRowIds =
+    bot === null
+      ? undefined
+      : (() => {
+          const ids = new Set<string>();
+          if (rememberedPosition?.atEnd === false) ids.add(rememberedPosition.rowId);
+          if (activeFindMatch !== null) ids.add(activeFindMatch.entryId);
+          if (revealedMessageId !== null) ids.add(revealedMessageId);
+          if (fullscreenAppRowId !== null) ids.add(fullscreenAppRowId);
+          for (const [audio, rowId] of playingAudioRows) {
+            if (audio.isConnected) ids.add(rowId);
+          }
+          return ids.size > 0 ? ids : undefined;
+        })();
+  const windowedBot =
+    bot === null
+      ? null
+      : windowBotTimelineRows(allRows, {
+          visibleCount: activeBotVisibleCount,
+          requiredRowIds: requiredBotRowIds,
+        });
+  const hiddenOlderBotRows = windowedBot?.hiddenCount ?? 0;
+  const nextBotVisibleCount =
+    windowedBot === null
+      ? activeBotVisibleCount
+      : Math.max(activeBotVisibleCount, windowedBot.rows.length);
+  if (
+    bot !== null &&
+    (currentBotWindow.identity !== botWindowState.identity ||
+      nextBotVisibleCount !== botWindowState.visibleCount ||
+      botTotalRows !== botWindowState.observedTotalRows)
+  ) {
+    setBotWindowState({
+      identity: listIdentityKey,
+      visibleCount: nextBotVisibleCount,
+      observedTotalRows: botTotalRows,
+    });
+  }
+  const effectiveHistoryControls: MessagesTimelineHistoryControls | undefined =
+    bot === null
+      ? historyControls
+      : hiddenOlderBotRows > 0 || historyControls !== undefined
+        ? {
+            hasMoreHistory: hiddenOlderBotRows > 0 || historyControls?.hasMoreHistory === true,
+            loading: hiddenOlderBotRows > 0 ? false : (historyControls?.loading ?? false),
+            error: hiddenOlderBotRows > 0 ? null : (historyControls?.error ?? null),
+            ...(historyControls?.gaps ? { gaps: historyControls.gaps } : {}),
+            ...(historyControls?.onLoadGap ? { onLoadGap: historyControls.onLoadGap } : {}),
+            onLoadEarlier: (throughEntryId, runId) => {
+              if (throughEntryId !== undefined) {
+                const targetIndex = allRows.findIndex(
+                  (row) =>
+                    row.id === throughEntryId ||
+                    (row.kind === "message" && row.message.id === throughEntryId),
+                );
+                if (targetIndex >= 0) {
+                  const needed = allRows.length - targetIndex + 5;
+                  setBotWindowState((current) => ({
+                    identity: listIdentityKey,
+                    visibleCount: Math.max(
+                      current.identity === listIdentityKey
+                        ? current.visibleCount
+                        : BOT_TIMELINE_WINDOW_SIZE,
+                      needed,
+                    ),
+                    observedTotalRows: allRows.length,
+                  }));
+                  return;
+                }
+                setBotWindowState((current) => ({
+                  identity: listIdentityKey,
+                  visibleCount:
+                    Math.max(
+                      current.identity === listIdentityKey
+                        ? current.visibleCount
+                        : BOT_TIMELINE_WINDOW_SIZE,
+                      allRows.length,
+                    ) + BOT_TIMELINE_WINDOW_STEP,
+                  observedTotalRows: allRows.length,
+                }));
+                historyControls?.onLoadEarlier(throughEntryId, runId);
+                return;
+              }
+              if (hiddenOlderBotRows > 0) {
+                setBotWindowState((current) => ({
+                  identity: listIdentityKey,
+                  visibleCount:
+                    (current.identity === listIdentityKey
+                      ? current.visibleCount
+                      : BOT_TIMELINE_WINDOW_SIZE) + BOT_TIMELINE_WINDOW_STEP,
+                  observedTotalRows: allRows.length,
+                }));
+                return;
+              }
+              setBotWindowState((current) => ({
+                identity: listIdentityKey,
+                visibleCount:
+                  Math.max(
+                    current.identity === listIdentityKey
+                      ? current.visibleCount
+                      : BOT_TIMELINE_WINDOW_SIZE,
+                    allRows.length,
+                  ) + BOT_TIMELINE_WINDOW_STEP,
+                observedTotalRows: allRows.length,
+              }));
+              historyControls?.onLoadEarlier();
+            },
+          }
+        : undefined;
+  const rows = useStableRows(windowedBot ? windowedBot.rows : allRows, listIdentityKey);
   const lastRow = rows.at(-1);
   useNukoLoadTurnStart(
     lastRow?.kind === "bot-presence"
@@ -854,18 +1007,26 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
   const showsEmptyState =
-    rows.length === 0 &&
-    unmatchedPendingApprovals.length === 0 &&
-    !isWorking &&
-    parentThreadLink === null &&
-    historyControls === undefined &&
-    footer === null;
+    botDetailLoading ||
+    (rows.length === 0 &&
+      unmatchedPendingApprovals.length === 0 &&
+      !isWorking &&
+      parentThreadLink === null &&
+      effectiveHistoryControls === undefined &&
+      footer === null);
   const [listOpening, setListOpening] = useState<TimelineListOpening>(() =>
     nextListOpening({ mounted: false }, !showsEmptyState, listIdentityKey),
   );
   const nextOpening = nextListOpening(listOpening, !showsEmptyState, listIdentityKey);
   if (nextOpening !== listOpening) setListOpening(nextOpening);
-  const listOpenedOn = nextOpening.mounted ? nextOpening.identity : null;
+  const listOpenedOn =
+    bot !== null
+      ? !showsEmptyState
+        ? listIdentityKey
+        : null
+      : nextOpening.mounted
+        ? nextOpening.identity
+        : null;
   const viewportRef = useRef<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
   const restoreReady = restoringThreadPosition && rows.length > 0;
@@ -1112,7 +1273,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   const gapSeamsByRow = historyGapSeamsByRow(
-    historyControls?.gaps,
+    effectiveHistoryControls?.gaps,
     rows,
     timelineRowHistoryEndOrdinal,
   );
@@ -1139,7 +1300,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     }
   };
   const dispatchHistoryAutoLoad = (type: "scroll" | "intent-up" | "sync" | "layout-settled") => {
-    if (historyControls === undefined && historyAutoLoadRef.current.phase === "idle") return;
+    if (effectiveHistoryControls === undefined && historyAutoLoadRef.current.phase === "idle")
+      return;
     const listState = listRef.current?.getState?.();
     const scrollNode = listRef.current?.getScrollableNode();
     if (!listState || !scrollNode || listState.data !== rows) return;
@@ -1151,7 +1313,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       suppressed: historyAutoLoadSuppressed,
     };
     const gaps: ThreadHistoryAutoLoadGap[] = [];
-    if (gapSeamsByRow.size > 0 && historyControls?.onLoadGap) {
+    if (gapSeamsByRow.size > 0 && effectiveHistoryControls?.onLoadGap) {
       const headerSize = headerSizeRef.current;
       for (const [rowId, seams] of gapSeamsByRow) {
         const rowPosition = rowId === null ? undefined : listState.positionByKey(rowId);
@@ -1174,9 +1336,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
           ? (firstRow.groupedEntries[0]?.id ?? firstRow.id)
           : firstRow.id;
     const boundary: ThreadHistoryAutoLoadBoundary = {
-      hasMoreHistory: historyControls?.hasMoreHistory ?? false,
-      loading: historyControls?.loading ?? false,
-      error: historyControls?.error ?? null,
+      hasMoreHistory: effectiveHistoryControls?.hasMoreHistory ?? false,
+      loading: effectiveHistoryControls?.loading ?? false,
+      error: effectiveHistoryControls?.error ?? null,
       leadingItemId,
       gaps,
     };
@@ -1186,11 +1348,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
       boundary,
     });
     historyAutoLoadRef.current = next.state;
-    if (next.effect?.type === "load" && historyControls) {
+    if (next.effect?.type === "load" && effectiveHistoryControls) {
       if (next.effect.target.kind === "top") {
-        historyControls.onLoadEarlier();
+        effectiveHistoryControls.onLoadEarlier();
       } else {
-        void historyControls.onLoadGap?.(next.effect.target.seamItemId);
+        void effectiveHistoryControls.onLoadGap?.(next.effect.target.seamItemId);
       }
     }
   };
@@ -1203,14 +1365,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onIsAtEndChange(isAtEnd);
     }
     scheduleMinimapRefresh();
-    if (historyControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {
+    if (effectiveHistoryControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {
       dispatchHistoryAutoLoad("scroll");
     }
   };
   const handleScrollStable = useStableCallback(handleScroll);
-  const historyHasMore = historyControls?.hasMoreHistory ?? false;
-  const historyLoading = historyControls?.loading ?? false;
-  const historyError = historyControls?.error ?? null;
+  const historyHasMore = effectiveHistoryControls?.hasMoreHistory ?? false;
+  const historyLoading = effectiveHistoryControls?.loading ?? false;
+  const historyError = effectiveHistoryControls?.error ?? null;
   const firstHistoryRow = rows[0];
   const historyLeadingItemId =
     firstHistoryRow === undefined
@@ -1219,7 +1381,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
         ? (firstHistoryRow.groupedEntries[0]?.id ?? firstHistoryRow.id)
         : firstHistoryRow.id;
   const historyGapsSignature =
-    historyControls?.gaps?.map((gap) => `${gap.seamItemId}:${gap.ordinal}`).join(",") ?? "";
+    effectiveHistoryControls?.gaps?.map((gap) => `${gap.seamItemId}:${gap.ordinal}`).join(",") ??
+    "";
   const syncHistoryAutoLoadStable = useStableCallback(
     (snapshot: {
       readonly threadKey: string;
@@ -1482,7 +1645,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const listHeader = (
     <>
       {parentThreadLink === null ? listHeaderLeadingContent : null}
-      {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
+      {effectiveHistoryControls ? <TimelineHistoryControl {...effectiveHistoryControls} /> : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
     </>
   );
@@ -1604,7 +1767,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // Find reveals its match only after the opening restore settles; both
     // scroll the list directly, so the restore would otherwise pull it back.
     listReady: findListReady && !restoringThreadPosition,
-    historyControls,
+    historyControls: effectiveHistoryControls,
     deferredTurnKey: activeFindDeferredTurnKey,
     entries: timelineEntries,
     container: timelineViewportElement,
@@ -1753,11 +1916,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
               />
             ) : null}
             <LegendList<MessagesTimelineRow>
+              key={bot !== null ? listIdentityKey : "timeline"}
               ref={setTimelineList}
               data={rows}
               extraData={listExtraData}
               keyExtractor={keyExtractor}
-              getItemType={getItemType}
+              getItemType={bot !== null ? getBotItemType : getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
@@ -1782,8 +1946,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
               }
               // A restore owns the scroll position until it lands. Anchoring would
               // move it for the previous thread's header as the list swaps threads.
+              // On Bot threads following the live end, MVCP fights maintainScrollAtEnd
+              // when async cards or newly mounted rows settle; keep MVCP for scroll-up reading.
               maintainVisibleContentPosition={
-                findActive || citationPositioning || restoringThreadPosition
+                findActive ||
+                citationPositioning ||
+                restoringThreadPosition ||
+                (bot !== null && liveFollowEnabled)
                   ? false
                   : maintainVisibleContentPosition
               }
@@ -1970,6 +2139,22 @@ function getItemType(item: MessagesTimelineRow) {
   return lengthBucket < 2
     ? `message:${item.message.role}:${lengthBucket}`
     : `message:${item.message.id}`;
+}
+
+// Bot action cards (questions, proposals, memory cards) differ sharply from single-line events.
+function getBotItemType(item: MessagesTimelineRow) {
+  if (item.kind === "event") {
+    const action = nukoBotActionOf(item.projectedItem.item);
+    if (action !== null) {
+      if (action.kind === "memory")
+        return action.saveId ? "event:memory:card" : "event:memory:line";
+      if (action.kind === "routine")
+        return action.action === "waiting" ? "event:routine:waiting" : "event:routine";
+      return `event:${action.kind}`;
+    }
+    return `event:${item.projectedItem.item.type}`;
+  }
+  return getItemType(item);
 }
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {

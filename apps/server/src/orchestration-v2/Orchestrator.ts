@@ -592,6 +592,7 @@ export interface OrchestratorV2Shape {
       readonly schemaVersion: number;
       readonly snapshotSequence: number;
       readonly projection: OrchestrationV2ThreadProjection;
+      readonly hasOlderRows?: boolean | undefined;
     },
     OrchestratorV2Error
   >;
