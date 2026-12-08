@@ -647,22 +647,21 @@ const nukoLeadsGroupUnderLaunchd = (row: ClaudeProcessRow) =>
 /**
  * nuko: which marked rows the sweep after a CLI exits kills. An app LaunchServices started from
  * the agent's shell inherits the CLI's marker but belongs to the user, so it is spared with the
- * processes it started (helpers). `executables` maps pids to executable paths; undefined means
- * the read failed, and every row that leads its group under launchd is then spared.
+ * processes it started (helpers). `executables` maps pids to executable paths. A row that leads its
+ * group under launchd and has no readable path (no row, or `ps`'s `(name)` fallback) is spared.
  */
 export function nukoMarkedToKill(
   marked: ReadonlyArray<ClaudeProcessRow>,
   startedSince: ReadonlyArray<ClaudeProcessRow>,
-  executables: ReadonlyMap<number, string> | undefined,
+  executables: ReadonlyMap<number, string>,
 ): ReadonlyArray<ClaudeProcessRow> {
   const apps = new Set(
     marked
-      .filter(
-        (row) =>
-          nukoLeadsGroupUnderLaunchd(row) &&
-          (executables === undefined ||
-            (executables.get(row.pid)?.includes(".app/Contents/MacOS/") ?? false)),
-      )
+      .filter((row) => {
+        if (!nukoLeadsGroupUnderLaunchd(row)) return false;
+        const executable = executables.get(row.pid);
+        return !executable?.startsWith("/") || executable.includes(".app/Contents/MacOS/");
+      })
       .map((row) => row.pid),
   );
   if (apps.size === 0) return marked;
@@ -1873,7 +1872,8 @@ export const layerQueryRunner: Layer.Layer<
           Effect.orElseSucceed(() => []),
         );
     };
-    // nuko: macOS `ps -o comm=` prints each process's executable path, spaces included.
+    // nuko: macOS `ps -o comm=` prints each process's executable path, spaces included. It exits 1
+    // when a pid is gone but still lists the others; a pid it does not list is left unread.
     const executablePaths = (rows: ReadonlyArray<ClaudeProcessRow>) =>
       processRunner
         .run({
@@ -1883,7 +1883,7 @@ export const layerQueryRunner: Layer.Layer<
         })
         .pipe(
           Effect.map(
-            (result): ReadonlyMap<number, string> | undefined =>
+            (result): ReadonlyMap<number, string> =>
               new Map(
                 result.stdout.split("\n").flatMap((line) => {
                   const match = /^\s*(\d+)\s+(.*)$/.exec(line);
@@ -1891,7 +1891,7 @@ export const layerQueryRunner: Layer.Layer<
                 }),
               ),
           ),
-          Effect.orElseSucceed(() => undefined),
+          Effect.orElseSucceed((): ReadonlyMap<number, string> => new Map()),
         );
     // nuko: on macOS, spare apps LaunchServices started from the agent's shell (see nukoMarkedToKill).
     const markedToKill = (

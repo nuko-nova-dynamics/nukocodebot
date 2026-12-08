@@ -511,8 +511,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     ]);
     const pids = (rows: ReadonlyArray<{ readonly pid: number }>) => rows.map((row) => row.pid);
     assert.deepStrictEqual(pids(nukoMarkedToKill(marked, marked, executables)), [1800, 1801, 1900]);
-    // A failed path read spares whatever leads its group under launchd; the detached job still goes.
-    assert.deepStrictEqual(pids(nukoMarkedToKill(marked, marked, undefined)), [1800, 1801]);
+    // A path `ps` could not read (no row, or its `(name)` fallback) spares what leads its group
+    // under launchd; the detached job still goes.
+    const unread = new Map([[1900, "(server)"]]);
+    assert.deepStrictEqual(pids(nukoMarkedToKill(marked, marked, unread)), [1800, 1801]);
   });
 
   it.effect("reads the process table once per poll for every working CLI", () => {
