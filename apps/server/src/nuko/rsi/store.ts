@@ -337,6 +337,8 @@ const budgetFromRow = (row: BudgetRow): RsiBudgetConfig => ({
   updatedAt: row.updated_at,
 });
 
+const DEFAULT_BUDGET_UPDATED_AT = "1970-01-01T00:00:00.000Z";
+
 export const getRsiBudget = Effect.fn("NukoRsi.getBudget")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
@@ -346,11 +348,10 @@ export const getRsiBudget = Effect.fn("NukoRsi.getBudget")(function* (
   `;
   const existing = rows[0];
   if (existing !== undefined) return budgetFromRow(existing);
-  const nowIso = DateTime.formatIso(yield* DateTime.now);
   return {
     botThreadId,
     ...DEFAULT_RSI_BUDGET_VALUES,
-    updatedAt: nowIso,
+    updatedAt: DEFAULT_BUDGET_UPDATED_AT,
   } satisfies RsiBudgetConfig;
 });
 

@@ -662,6 +662,35 @@ describe("RSI Continuous Knowledge Engine", () => {
           expect(gapsAssigned.map((e) => e.id)).toContain(lowConfProj.entry.id);
           const gapsUnassigned = yield* findKnowledgeGaps(sql, botA, 30, []);
           expect(gapsUnassigned.map((e) => e.id)).not.toContain(lowConfProj.entry.id);
+
+          // Additive requirements sharing a 3-token prefix stay distinct rather than contradicting
+          expect(
+            detectClaimRelationship(
+              "Project build requires Node.js.",
+              "Project build requires pnpm.",
+            ),
+          ).toBe("distinct");
+          const reqNode = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "build-deps",
+            claim: "Project build requires Node.js.",
+            evidence: ["package.json"],
+            sourceType: "experience",
+            confidence: 0.9,
+          });
+          const reqPnpm = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "build-deps",
+            claim: "Project build requires pnpm.",
+            evidence: ["package.json"],
+            sourceType: "experience",
+            confidence: 0.9,
+          });
+          expect(reqNode.action).toBe("created");
+          expect(reqPnpm.action).toBe("created");
+          expect(reqPnpm.contradictedId).toBeNull();
         }),
       ),
   );

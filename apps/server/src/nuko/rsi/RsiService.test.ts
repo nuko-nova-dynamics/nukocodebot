@@ -584,6 +584,12 @@ describe("RsiService persistent lifecycle", () => {
         assert.strictEqual(memCheckpoints.length, 2);
         assert.strictEqual(snap.memoryPolicy.promptBudgetChars, 1_450);
         assert.strictEqual(snap.memoryPolicy.stalenessWindowHours, 18);
+
+        // Unsaved default budget keeps a stable updatedAt across live reads as clock advances
+        const defaultSnap1 = yield* rsi.getBotSnapshot(BOT_B);
+        yield* TestClock.adjust(Duration.minutes(5));
+        const defaultSnap2 = yield* rsi.getBotSnapshot(BOT_B);
+        assert.strictEqual(defaultSnap1.budget.updatedAt, defaultSnap2.budget.updatedAt);
       }).pipe(Effect.provide(makeTestLayer())),
   );
 });

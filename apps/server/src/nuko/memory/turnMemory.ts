@@ -349,6 +349,8 @@ export function appendRecall(
 
   const store = options?.constitution ?? activeConstitutionStore();
   const botThreadId = options?.botThreadId;
+  const filterQuery = options?.query;
+  const filterCorrection = options?.correction ?? null;
   const referenceNowMs = options?.nowMs;
   const candidateToMatch = new Map<MemoryCandidate, MemoryMatch>();
   const memoryCandidates: MemoryCandidate[] = [];
@@ -358,6 +360,15 @@ export function appendRecall(
     const match = matches[index]!;
     if (match.memory === "shared" && store.isAttestedSharedRule(match.text)) continue;
     if (store.isTombstonedRule(match.text, botThreadId)) continue;
+    if (
+      filterQuery !== undefined &&
+      evaluateMemoryScope(match.text, filterQuery).status === "out_of_scope"
+    ) {
+      continue;
+    }
+    if (filterCorrection !== null && memoryContradictsCorrection(match.text, filterCorrection)) {
+      continue;
+    }
     const timestampMs = match.reportedAt ?? match.validFrom;
     const ageHours =
       referenceNowMs !== undefined && timestampMs !== undefined && Number.isFinite(timestampMs)

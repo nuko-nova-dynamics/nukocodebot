@@ -536,5 +536,38 @@ describe("RSI Recursive Memory Optimizer", () => {
       expect(captured!.staleFiltered).toBe(1);
       expect(captured!.duplicatesFiltered).toBe(0);
     });
+
+    it("filters out-of-scope memories before applying maxLines so eligible hits are not crowded out", () => {
+      const matches: MemoryMatch[] = [
+        {
+          engine: "hindsight",
+          memory: "own",
+          text: "[scope: service=Linear] Never retry failed webhooks for Linear.",
+        },
+        {
+          engine: "hindsight",
+          memory: "own",
+          text: "[scope: service=Stripe] Retry webhooks twice for Stripe.",
+        },
+        {
+          engine: "hindsight",
+          memory: "own",
+          text: "[scope: service=GitHub] Retry webhooks up to 3 times for GitHub.",
+        },
+      ];
+
+      const out = appendRecall("Base prompt", matches, [], {
+        policy: {
+          ...DEFAULT_RSI_MEMORY_POLICY,
+          maxLines: 1,
+          minRelevanceScore: 0.1,
+        },
+        query: "How should I retry failed webhooks for GitHub?",
+      });
+
+      expect(out).toContain("Retry webhooks up to 3 times for GitHub.");
+      expect(out).not.toContain("Linear");
+      expect(out).not.toContain("Stripe");
+    });
   });
 });

@@ -887,6 +887,44 @@ describe("dreamIntegration RSI bridge", () => {
         assert.strictEqual(secondReport!.learnedCount, 0);
         assert.strictEqual(secondReport!.rejectedCount, 1);
         assert.include(secondReport!.rejectedReasons[0]!, "anti-loop cooldown");
+
+        // Lowering maxTokenBudgetPerDream bounds dreamLaunchParts prompt length strictly within budget.
+        yield* savePolicyCheckpoint(sql, {
+          id: "pol:dream-tight-budget",
+          botThreadId,
+          policyKind: "dream",
+          policyJson: JSON.stringify({
+            ...DEFAULT_RSI_DREAM_POLICY,
+            minOwnerMessages: 1,
+            maxTokenBudgetPerDream: 2_000,
+          } satisfies RsiDreamPolicy),
+          improvementId: null,
+          reason: "Tight 2k dream budget",
+          nowIso: "2026-12-06T00:00:00.000Z",
+        });
+        for (let i = 0; i < 8; i += 1) {
+          yield* insertOwnerMessage(sql, {
+            id: `msg:big-${i}`,
+            text: `Verbose engineering update #${i}: ${"detail ".repeat(140)}`,
+            createdAt: `2026-12-06T01:0${i}:00.000Z`,
+          });
+        }
+        const tightLaunch = yield* dreamLaunchParts({
+          sql,
+          projections: mockProjections,
+          botThreadId,
+          modelSelection: claudeModel,
+          taskId,
+          occurrenceId: "occ:tight-budget",
+          startedAt: "2026-12-06T02:30:00.000Z",
+          onClaude: true,
+          managedHooks: Effect.succeed(false),
+        });
+        assert.isFalse("skipReason" in tightLaunch);
+        if (!("skipReason" in tightLaunch)) {
+          assert.isAtMost(tightLaunch.builtIn.length, 5_250);
+          assert.include(tightLaunch.builtIn, "2000-token budget");
+        }
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 

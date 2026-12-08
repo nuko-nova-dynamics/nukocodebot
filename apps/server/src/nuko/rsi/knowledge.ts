@@ -85,6 +85,51 @@ const LIGHT_VERBS = new Set([
   "operate",
 ]);
 
+const ADDITIVE_PREFIX_VERBS = new Set([
+  "require",
+  "need",
+  "use",
+  "support",
+  "include",
+  "contain",
+  "accept",
+  "allow",
+  "offer",
+  "provide",
+  "install",
+  "depend",
+  "list",
+  "add",
+  "export",
+  "expose",
+  "run",
+  "want",
+  "prefer",
+]);
+
+const SINGLE_VALUED_CUES = new Set([
+  "primary",
+  "default",
+  "host",
+  "target",
+  "url",
+  "endpoint",
+  "port",
+  "region",
+  "model",
+  "owner",
+  "branch",
+  "version",
+  "moved",
+  "changed",
+  "switched",
+  "renamed",
+  "migrated",
+  "replaced",
+  "is",
+  "was",
+]);
+
 const NEGATIVE_PHRASES = [
   /\b(?:do|does|did|must|should|can|will|would|could|is|are|was|were|has|have|had)\s+not\b/iu,
   /\bno\s+longer\b/iu,
@@ -423,7 +468,9 @@ export function detectClaimRelationship(
   }
 
   // 2b. Shared leading subject prefix (>=3 non-stopword tokens) with conflicting target values
-  // (e.g. "Analytics Postgres primary host is pg-old-01" vs "... moved to pg-prod-02").
+  // for single-valued relationships (e.g. "Analytics Postgres primary host is pg-old-01" vs
+  // "... moved to pg-prod-02"), while keeping additive requirements ("requires Node.js" vs
+  // "requires pnpm") distinct.
   const seqA = rawA.filter((t) => !STOPWORDS.has(t)).map(lightStem);
   const seqB = rawB.filter((t) => !STOPWORDS.has(t)).map(lightStem);
   let sharedPrefix = 0;
@@ -435,18 +482,27 @@ export function detectClaimRelationship(
     sharedPrefix += 1;
   }
   if (sharedPrefix >= 3 && sharedPrefix < seqA.length && sharedPrefix < seqB.length) {
-    const tailA = new Set(
-      seqA
-        .slice(sharedPrefix)
-        .filter((t) => !LIGHT_VERBS.has(t) && t !== "moved" && t !== "changed"),
-    );
-    const tailB = new Set(
-      seqB
-        .slice(sharedPrefix)
-        .filter((t) => !LIGHT_VERBS.has(t) && t !== "moved" && t !== "changed"),
-    );
-    if (tailA.size > 0 && tailB.size > 0 && setIntersectionSize(tailA, tailB) === 0) {
-      return "contradiction";
+    const prefixTokens = seqA.slice(0, sharedPrefix);
+    const hasAdditivePrefix = prefixTokens.some((t) => ADDITIVE_PREFIX_VERBS.has(t));
+    const hasSingleValuedCue =
+      !hasAdditivePrefix &&
+      (prefixTokens.some((t) => SINGLE_VALUED_CUES.has(t)) ||
+        rawA.some((t) => SINGLE_VALUED_CUES.has(t)) ||
+        rawB.some((t) => SINGLE_VALUED_CUES.has(t)));
+    if (hasSingleValuedCue) {
+      const tailA = new Set(
+        seqA
+          .slice(sharedPrefix)
+          .filter((t) => !LIGHT_VERBS.has(t) && t !== "moved" && t !== "changed"),
+      );
+      const tailB = new Set(
+        seqB
+          .slice(sharedPrefix)
+          .filter((t) => !LIGHT_VERBS.has(t) && t !== "moved" && t !== "changed"),
+      );
+      if (tailA.size > 0 && tailB.size > 0 && setIntersectionSize(tailA, tailB) === 0) {
+        return "contradiction";
+      }
     }
   }
 
