@@ -296,8 +296,6 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
 
   if (checkHandoffs !== undefined) yield* checkHandoffs(thread.pendingRequestCount);
 
-  // nuko: a folded follow-up's reply comes from the run that took it, below the watched run.
-  const replyFloor = startedRun ?? watchedRun;
   const candidate = first.recentRuns
     .filter(
       (entry) =>
@@ -305,8 +303,8 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
         entry.completedAt != null &&
         entry.status === "completed" &&
         (entry.nukoReplyOrigin === "watcher" || entry.nukoReplyOrigin === "julio") &&
-        (replyFloor !== undefined
-          ? entry.ordinal >= replyFloor.ordinal
+        (watchedRun !== undefined
+          ? entry.ordinal >= watchedRun.ordinal
           : target.runId !== undefined ||
             target.addedAt === undefined ||
             Date.parse(entry.completedAt) >= Date.parse(target.addedAt)),

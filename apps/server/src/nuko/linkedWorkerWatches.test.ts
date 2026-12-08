@@ -510,23 +510,15 @@ it.effect("keeps following a worker whose queued follow-up joined its running tu
     );
     expect(ended).toEqual([]);
     expect(wakes).toEqual([]);
-    // Run 1 took the follow-up and ends on a question for the Bot.
-    const asked = {
-      ...run("run-1", 1, "completed", at, at),
-      nukoReplyOrigin: "watcher" as const,
-      nukoReplyAsks: true,
-    };
     yield* follow(
-      worker([folded, asked], {
+      worker([folded, run("run-1", 1, "completed", at, at)], {
         latestRunId: "run-2",
         activeRunId: null,
         pendingBackgroundTasks: [],
       }),
     );
     expect(ended).toEqual(["completed"]);
-    expect(wakes.map((wake) => [wake.key.includes("run:run-1"), wake.urgent])).toEqual([
-      [true, true],
-    ]);
+    expect(wakes.map((wake) => wake.key.includes("run:run-1"))).toEqual([true]);
   }),
 );
 
