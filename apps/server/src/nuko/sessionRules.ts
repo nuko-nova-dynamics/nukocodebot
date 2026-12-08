@@ -143,7 +143,8 @@ export const nukoCodexRuleEntries = (
 ): Record<string, { readonly kind: "application"; readonly value: string }> => {
   if (rules === undefined || rules.trim() === "") return {};
   const baseBody = botSessionInstructions();
-  const baseOffset = rules.indexOf(baseBody);
+  // Use lastIndexOf so quoting the static base rules inside owner preferences still isolates the real base block.
+  const baseOffset = rules.lastIndexOf(baseBody);
 
   if (baseOffset === -1) {
     const pieces = splitLinesIntoBoundedChunks(rules.split("\n"));

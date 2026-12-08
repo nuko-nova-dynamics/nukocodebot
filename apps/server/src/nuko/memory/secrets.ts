@@ -255,14 +255,6 @@ const isEncodedEqualsAt = (text: string, index: number): boolean => {
 const leadingEdgeBase64End = (text: string): number => {
   let i = 0;
   let units = 0;
-  // Buffer cut mid-escape at start (e.g. `2b...`, `2f...`, `3d`, `b...`, `f...`, `d`).
-  if (
-    /^(?:2[bBfF]|3[dD]|[bBfFdD])(?=[A-Za-z0-9+/_-]|%2[bBfF]|%3[dD])/u.test(text) &&
-    text.length > 0
-  ) {
-    i = /^[23][bBfFdD]/u.test(text) ? 2 : 1;
-    units += 1;
-  }
   while (i < text.length) {
     if (isBase64CharCode(text.charCodeAt(i))) {
       i += 1;
