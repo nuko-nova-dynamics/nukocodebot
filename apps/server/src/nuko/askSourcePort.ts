@@ -10,6 +10,7 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import type * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
 import type {
   NukoAskSource,
   NukoAskSourceFailure,
@@ -43,17 +44,19 @@ const sourceQuestions = (
     ...(question.allowCustomAnswer === false ? { allowCustomAnswer: false } : {}),
   }));
 
-/** What a refused read or answer on another machine says about the worker's question. */
-const linkedFailure = (failure: OrchestratorMcpFailure): NukoAskSourceFailure => {
-  if (failure.code === "thread_not_found") return "settled";
-  if (failure.code === "capability_denied") return "refused";
-  if (failure.code === "invalid_request") {
-    return /already answered|no longer pending|was not found/u.test(failure.message)
-      ? "settled"
-      : "refused";
-  }
-  return "unreachable";
-};
+/** The worker's machine said its question is over: answered, dismissed, or gone. */
+const settledThere = (failure: OrchestratorMcpFailure) =>
+  failure.code === "thread_not_found" ||
+  (failure.code === "invalid_request" &&
+    /already answered|no longer pending|was not found/u.test(failure.message));
+
+/** What a refused answer on another machine says about the worker's question. */
+const linkedFailure = (failure: OrchestratorMcpFailure): NukoAskSourceFailure =>
+  settledThere(failure)
+    ? "settled"
+    : failure.code === "capability_denied" || failure.code === "invalid_request"
+      ? "refused"
+      : "unreachable";
 
 /**
  * Reads and answers the worker questions that Bots' cards relay: on this machine from the thread's
@@ -114,6 +117,7 @@ export const makeNukoAskSourcePort = (deps: {
   const readThere = Effect.fn("Nuko.askSource.readThere")(function* (
     scope: McpInvocationScope,
     source: NukoAskSource,
+    withTitle: boolean,
   ) {
     const read = yield* forwarding
       .call(scope, PendingRequest, source.environmentId, {
@@ -123,29 +127,31 @@ export const makeNukoAskSourcePort = (deps: {
       })
       .pipe(
         Effect.map((result) => ({ ok: true as const, result })),
-        Effect.catch((failure) =>
-          Effect.succeed({ ok: false as const, failed: linkedFailure(failure), failure }),
-        ),
+        Effect.catch((failure) => Effect.succeed({ ok: false as const, failure })),
       );
     if (!read.ok) {
-      if (read.failed === "unreachable") return yield* Effect.fail("unreachable" as const);
+      // Only the worker's machine saying the question is over closes a card: a refused or lost
+      // call (links turned off here, an expired link) leaves it open.
+      if (!settledThere(read.failure)) return yield* Effect.fail("unreachable" as const);
       return {
         kind: "settled",
         answered: /already answered/u.test(read.failure.message),
       } satisfies NukoAskSourceRead;
     }
     if (!("questions" in read.result)) return yield* Effect.fail("unreachable" as const);
-    const thread = yield* forwarding
-      .readThread(scope, source.environmentId, {
-        threadId: source.threadId,
-        view: "activity",
-        limit: 1,
-        maxCharsPerItem: 1,
-      })
-      .pipe(
-        Effect.map((page) => page.thread.title ?? null),
-        Effect.orElseSucceed(() => null),
-      );
+    const thread = !withTitle
+      ? null
+      : yield* forwarding
+          .readThread(scope, source.environmentId, {
+            threadId: source.threadId,
+            view: "activity",
+            limit: 1,
+            maxCharsPerItem: 1,
+          })
+          .pipe(
+            Effect.map((page) => page.thread.title ?? null),
+            Effect.orElseSucceed(() => null),
+          );
     return {
       kind: "pending",
       title: thread,
@@ -155,7 +161,7 @@ export const makeNukoAskSourcePort = (deps: {
 
   const here = (source: NukoAskSource) => source.environmentId === deps.environmentId;
 
-  const read: NukoAskSourcePort["read"] = (botThreadId, source) =>
+  const read: NukoAskSourcePort["read"] = (botThreadId, source, withTitle = false) =>
     here(source)
       ? readHere(source).pipe(
           Effect.map((read) =>
@@ -172,7 +178,9 @@ export const makeNukoAskSourcePort = (deps: {
           .scopeFor(botThreadId)
           .pipe(
             Effect.flatMap((scope) =>
-              scope === undefined ? Effect.fail("unreachable" as const) : readThere(scope, source),
+              scope === undefined
+                ? Effect.fail("unreachable" as const)
+                : readThere(scope, source, withTitle),
             ),
           );
 
@@ -180,22 +188,31 @@ export const makeNukoAskSourcePort = (deps: {
     function* (botThreadId, source, answers) {
       if (here(source)) {
         const current = yield* readHere(source);
-        if (current.kind === "settled") return yield* Effect.fail("settled" as const);
-        if (current.userOnly) return yield* Effect.fail("refused" as const);
+        if (current.kind === "pending" && current.userOnly) {
+          return yield* Effect.fail("refused" as const);
+        }
+        // Sent even when the question reads as settled: a try that answered it before a restart
+        // replays under the same command id, and any other answer refuses this one.
         yield* threads
           .dispatch({
             type: "runtime-request.respond",
-            // One answer per relayed question, however often a look retries it.
             commandId: CommandId.make(`nuko-relay-answer:${source.threadId}:${source.requestId}`),
             threadId: source.threadId,
             requestId: source.requestId,
             answers,
           })
-          .pipe(Effect.mapError(() => "refused" as const));
+          .pipe(
+            Effect.mapError(() =>
+              current.kind === "settled" ? ("settled" as const) : ("refused" as const),
+            ),
+          );
         return;
       }
-      const scope = yield* deps.scopeFor(botThreadId);
-      if (scope === undefined) return yield* Effect.fail("unreachable" as const);
+      const bot = yield* deps.scopeFor(botThreadId);
+      if (bot === undefined) return yield* Effect.fail("unreachable" as const);
+      // Julio's answer, not a turn of the Bot's: sent like an automatic reply, so the worker's
+      // server passes his answer on as given, with no Bot note in it.
+      const scope = { ...bot, requestNamespace: `${NUKO_BOT_REPLY_NAMESPACE}${botThreadId}` };
       yield* forwarding
         .call(scope, PendingRequest, source.environmentId, {
           action: "respond",

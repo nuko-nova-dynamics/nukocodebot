@@ -15,6 +15,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeOrchestration, provideBots } from "../../bots/BotTestkit.ts";
 import * as ServerConfig from "../../config.ts";
@@ -27,9 +28,12 @@ import {
   NukoAskSourceHolder,
   type NukoAskSourcePort,
   nukoAnswersForSource,
+  nukoAskSourceKey,
 } from "./askSource.ts";
 import { nukoBotAskAction } from "./askTool.ts";
 import * as NukoBotChat from "./BotChatService.ts";
+import { insertQuestion } from "./store.ts";
+import { NUKO_BOT_REPLY_NAMESPACE } from "./linkedReply.ts";
 import { makeNukoQuestionDelivery } from "./questions.ts";
 
 const home = EnvironmentId.make("env-hermes-home");
@@ -194,6 +198,22 @@ it.effect("a second Bot relaying the same worker question gets the first card ba
     )(nukoBotAskAction({ question, options, source: { ...source } }));
     assert.isUndefined(again.nukoChat);
     assert.lengthOf(yield* chat.openQuestions(jwc), 1);
+    // Redrawn with its options in another order, it still shows the stored card that his tap is
+    // read against (Codex round 1, S1).
+    yield* chat.delivery.place(stored!, "composer");
+    const redrawn = yield* asBot(
+      jwc,
+      worker.port,
+    )(
+      nukoBotAskAction({
+        question: "Stream it?",
+        options: [...options].reverse(),
+        source: { ...source },
+      }),
+    );
+    assert.strictEqual(redrawn.nukoChat?.questionId, questionId);
+    assert.deepStrictEqual(redrawn.nukoChat?.options, options);
+    assert.strictEqual(redrawn.nukoChat?.question, question);
     // A question already answered in the worker's thread gets no card at all.
     worker.pending = false;
     const late = yield* asBot(
@@ -333,7 +353,11 @@ it("maps Julio's card answer onto the worker's question", () => {
 
 it.effect("reads and answers a worker question on a linked machine through its link", () =>
   Effect.gen(function* () {
-    const calls: Array<{ readonly environmentId: EnvironmentId; readonly params: object }> = [];
+    const calls: Array<{
+      readonly namespace: string;
+      readonly environmentId: EnvironmentId;
+      readonly params: object;
+    }> = [];
     let reply: Effect.Effect<object, OrchestratorMcpFailure> = Effect.succeed({
       requestId,
       questions: [
@@ -354,27 +378,34 @@ it.effect("reads and answers a worker question on a linked machine through its l
         dispatch: () => Effect.die("not this machine"),
       },
       forwarding: {
-        call: ((_scope: unknown, _tool: unknown, environmentId: EnvironmentId, params: object) =>
+        call: ((
+          scope: { readonly requestNamespace: string },
+          _tool: unknown,
+          environmentId: EnvironmentId,
+          params: object,
+        ) =>
           Effect.suspend(() => {
-            calls.push({ environmentId, params });
+            calls.push({ namespace: scope.requestNamespace, environmentId, params });
             return reply;
           })) as never,
         readThread: () => Effect.succeed({ thread: { title: "Live streaming" } } as never),
       },
-      scopeFor: () => Effect.succeed({} as never),
+      scopeFor: () => Effect.succeed({ requestNamespace: "linked-worker:bot-jwc" } as never),
     });
-    assert.deepStrictEqual(yield* port.read(jwc, source), {
+    assert.deepStrictEqual(yield* port.read(jwc, source, true), {
       kind: "pending",
       title: "Live streaming",
       questions: [{ id: "stream", options: [{ label: "Yes, turn it on", value: "yes" }] }],
     });
     reply = Effect.succeed({ sequence: 4 });
     yield* port.respond(jwc, source, { stream: "yes" });
+    // Julio's answer goes as an automatic reply, so the worker's server adds no Bot note to it.
     assert.deepStrictEqual(
-      calls.map((call) => [call.environmentId, call.params]),
+      calls.map((call) => [call.namespace, call.environmentId, call.params]),
       [
-        [oled, { action: "read", threadId: workerThread, requestId }],
+        ["linked-worker:bot-jwc", oled, { action: "read", threadId: workerThread, requestId }],
         [
+          `${NUKO_BOT_REPLY_NAMESPACE}${jwc}`,
           oled,
           { action: "respond", threadId: workerThread, requestId, answers: { stream: "yes" } },
         ],
@@ -398,6 +429,11 @@ it.effect("reads and answers a worker question on a linked machine through its l
       yield* Effect.flip(port.respond(jwc, source, { stream: "yes" })),
       "unreachable",
     );
+    // Links turned off on this server: the card stays open, the question was not answered.
+    reply = Effect.fail(
+      new OrchestratorMcpFailure({ code: "capability_denied", message: "Links are off." }),
+    );
+    assert.strictEqual(yield* Effect.flip(port.read(jwc, source)), "unreachable");
   }),
 );
 
@@ -449,5 +485,74 @@ it.effect("answers a worker question on this machine with the worker's own comma
     ]);
     status = "resolved";
     assert.deepStrictEqual(yield* port.read(jwc, here), { kind: "settled", answered: true });
+    // A try after a restart sends the same command, which replays the answer it already gave.
+    yield* port.respond(jwc, here, { stream: "No" });
+    assert.lengthOf(dispatched, 2);
+    assert.deepStrictEqual(dispatched[1], dispatched[0]);
   }),
+);
+
+// Codex round 1, S2: a relay checked between Julio's answer and its delivery to the worker.
+it.effect("a card is not stored for a worker question whose answer is still on its way", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const worker = makeWorker();
+    const questionId = cardOf(
+      yield* asBot(
+        jwc,
+        worker.port,
+      )(nukoBotAskAction({ question, options, source: { ...source } })),
+    );
+    yield* chat.recordAnswer({ threadId: jwc, questionId, answer: { option: 0 }, source: "web" });
+    const sql = yield* SqlClient.SqlClient;
+    const stored = yield* insertQuestion(sql, {
+      question_id: "racing-card",
+      bot_thread_id: nico,
+      created_at: "2026-12-07T19:50:00.000Z",
+      question,
+      options,
+      asked_run_id: null,
+      list_only: 0,
+      multi_select: 0,
+      source_key: nukoAskSourceKey(source),
+      source: { ...source, title: null, questions: workerQuestions },
+    });
+    assert.isFalse(stored);
+    const late = yield* asBot(
+      nico,
+      worker.port,
+    )(nukoBotAskAction({ question, options, source: { ...source } }));
+    assert.isUndefined(late.nukoChat);
+    assert.include(late.next, "Julio already answered this worker question on JWC's card");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 1, S3: the worker's machine took the answer but its reply was lost.
+it.effect("a lost reply that answered the worker tells the Bot it may have been this answer", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const worker = makeWorker();
+    const lost: NukoAskSourcePort = {
+      read: worker.port.read,
+      respond: (bot, from, answers) =>
+        worker.pending
+          ? worker.port
+              .respond(bot, from, answers)
+              .pipe(Effect.andThen(Effect.fail("unreachable" as const)))
+          : Effect.fail("settled" as const),
+    };
+    const questionId = cardOf(
+      yield* asBot(jwc, lost)(nukoBotAskAction({ question, options, source: { ...source } })),
+    );
+    const onServer = deliveryOn(chat, lost);
+    const delivery = yield* onServer.make;
+    yield* delivery.answer({ threadId: jwc, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.delivery.find(questionId))?.sourceState, "tried");
+    assert.isUndefined(onServer.dispatched.find((command) => command.type === "message.dispatch"));
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.delivery.find(questionId))?.sourceState, "unsure");
+    const toBot = onServer.dispatched.find((command) => command.type === "message.dispatch");
+    assert.include(toBot?.text, "it may have been this answer or another");
+  }).pipe(Effect.provide(chatLayer())),
 );

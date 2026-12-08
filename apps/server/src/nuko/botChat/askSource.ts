@@ -52,6 +52,8 @@ export interface NukoAskSourcePort {
   readonly read: (
     botThreadId: ThreadId,
     source: NukoAskSource,
+    /** Also read the worker thread's title, an extra call to another machine. */
+    withTitle?: boolean,
   ) => Effect.Effect<NukoAskSourceRead, "unreachable">;
   readonly respond: (
     botThreadId: ThreadId,

@@ -80,8 +80,6 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
       yield* sql.unsafe(`ALTER TABLE nuko_bot_questions ADD COLUMN ${name} ${type}`);
   }
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_bot ON nuko_bot_questions (bot_thread_id, status, created_at)`;
-  // One open card per worker question on this server, whichever Bot relays it.
-  yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS nuko_bot_questions_source ON nuko_bot_questions (source_key) WHERE status = 'open' AND source_key IS NOT NULL`;
   yield* ensureMessageSeenTable(sql);
 });
 
@@ -258,10 +256,18 @@ const QUESTION_COLUMNS = [
 
 /**
  * Where Julio's answer to a card that relays a worker's question stands with that worker: `open`
- * until he answers, then `pending` until it was sent (`sent`), found already answered there
- * (`settled`), or left to the Bot (`manual`) because it could not be sent.
+ * until he answers, then `pending`, and `tried` once a send to another machine went out with no
+ * known result. It ends sent (`sent`), found already answered there (`settled`), answered with no
+ * way to tell whether by this answer (`unsure`), or left to the Bot (`manual`).
  */
-export type QuestionSourceState = "open" | "pending" | "sent" | "settled" | "manual";
+export type QuestionSourceState =
+  | "open"
+  | "pending"
+  | "tried"
+  | "sent"
+  | "settled"
+  | "unsure"
+  | "manual";
 
 export type QuestionDelivery = "pending" | "sent" | "delivered" | "failed";
 
@@ -323,15 +329,22 @@ export const insertQuestion = (
     readonly source: NukoStoredAskSource | null;
   },
 ) =>
-  sql`
+  // One statement, so a card for a worker question another card still holds is never stored.
+  sql<{ question_id: string }>`
     INSERT INTO nuko_bot_questions
       (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only,
         multi_select, source_key, source_json, source_state)
-    VALUES (${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
+    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
       ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only}, ${row.multi_select},
       ${row.source_key}, ${row.source === null ? null : JSON.stringify(row.source)},
-      ${row.source_key === null ? null : "open"})
-  `.pipe(Effect.asVoid);
+      ${row.source_key === null ? null : "open"}
+    WHERE ${row.source_key} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM nuko_bot_questions
+      WHERE source_key = ${row.source_key}
+        AND (status = 'open' OR (status = 'answered' AND source_state IN ('pending', 'tried')))
+    )
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 /**
  * A card that already relays this worker question, from any Bot: open, or answered with the answer
@@ -341,7 +354,7 @@ export const findQuestionForSource = (sql: SqlClient.SqlClient, sourceKey: strin
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE source_key = ${sourceKey}
-      AND (status = 'open' OR (status = 'answered' AND source_state = 'pending'))
+      AND (status = 'open' OR (status = 'answered' AND source_state IN ('pending', 'tried')))
     ORDER BY created_at DESC LIMIT 1
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 
@@ -358,10 +371,11 @@ export const setSourceStateRow = (
   sql: SqlClient.SqlClient,
   questionId: string,
   to: Exclude<QuestionSourceState, "open" | "pending">,
+  from: ReadonlyArray<"pending" | "tried"> = ["pending", "tried"],
 ) =>
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions SET source_state = ${to}
-    WHERE question_id = ${questionId} AND source_state = 'pending'
+    WHERE question_id = ${questionId} AND ${sql.in("source_state", from)}
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 

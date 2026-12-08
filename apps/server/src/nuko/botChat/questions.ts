@@ -51,8 +51,11 @@ export const NUKO_ANSWER_DELIVERY_WAIT_MS = 15 * 60_000;
 const SCAN_EVERY_MS = 30_000;
 /** Bursts of events from one running turn become one look. */
 const LOOK_SPACING_MS = 250;
-/** How long Julio's answer tries to reach a relayed worker question before the Bot answers it. */
-const NUKO_SOURCE_ANSWER_WAIT_MS = 2 * 60_000;
+/**
+ * How long Julio's answer tries to reach a relayed worker question before the Bot answers it:
+ * room for a machine that wakes up, inside the Bot's own wait for the answer.
+ */
+const NUKO_SOURCE_ANSWER_WAIT_MS = 10 * 60_000;
 /** One read or answer of a worker question on another machine. */
 const SOURCE_CALL_TIMEOUT = "15 seconds";
 /** A card whose asking turn is unknown is drawn above the composer after this long. */
@@ -104,6 +107,8 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
       return `sent this answer to the worker's question in ${where}. Do not answer that question again.`;
     case "settled":
       return `the worker's question in ${where} was already answered or closed, so this answer did not go to it.`;
+    case "unsure":
+      return `the worker's question in ${where} is answered now, but a reply from its machine was lost, so it may have been this answer or another. Read that thread before you act on it, and do not answer the question again.`;
     case "manual": {
       const mapped = nukoAnswersForSource(source.questions, question.options, answer);
       const reason = "reason" in mapped ? mapped.reason : "the worker's machine did not take it";
@@ -265,10 +270,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       question.options,
       question.answer,
     );
-    let to: "sent" | "settled" | "manual" | undefined;
+    let to: "sent" | "settled" | "unsure" | "manual" | undefined;
+    // A send already went out with no known result: a settled question may be this answer's doing.
+    const triedBefore = question.sourceState === "tried";
     if (port === undefined || "reason" in mapped) {
       to = "manual";
     } else {
+      if (!triedBefore) yield* chat.delivery.sourceMove(question, "tried", ["pending"]);
       const sent = yield* port.respond(question.botThreadId, question.source, mapped.answers).pipe(
         Effect.timeoutOrElse({
           duration: SOURCE_CALL_TIMEOUT,
@@ -283,7 +291,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         const now = yield* Clock.currentTimeMillis;
         to =
           reason === "settled"
-            ? "settled"
+            ? triedBefore
+              ? "unsure"
+              : "settled"
             : reason === "refused" ||
                 now - Math.max(question.deliverySince, since) >= NUKO_SOURCE_ANSWER_WAIT_MS
               ? "manual"
@@ -298,7 +308,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (asked: NukoStoredQuestion) {
     if (asked.delivery === null || asked.delivery === "delivered") return;
     let question = asked;
-    if (question.sourceState === "pending") {
+    if (question.sourceState === "pending" || question.sourceState === "tried") {
       const forwarded = yield* forward(question);
       if (forwarded === null) return;
       question = forwarded;
@@ -439,26 +449,31 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const port = deps.sources?.();
     if (port === undefined) return;
     const open = yield* chat.delivery.openSourced;
-    for (const question of open) {
-      const source = question.source;
-      if (source === null) continue;
-      const read = yield* port.read(question.botThreadId, source).pipe(
-        Effect.timeoutOrElse({
-          duration: SOURCE_CALL_TIMEOUT,
-          orElse: () => Effect.fail("unreachable" as const),
-        }),
-        Effect.option,
-      );
-      if (Option.isNone(read) || read.value.kind !== "settled") continue;
-      const name = source.title ?? "the worker's thread";
-      yield* quietly(
-        chat.delivery.closeSettled(
-          question,
-          read.value.answered ? `Answered in ${name}` : `No longer open in ${name}`,
-        ),
-        question.questionId,
-      );
-    }
+    // A few at once, so one sleeping machine does not hold up the others.
+    yield* Effect.forEach(
+      open,
+      Effect.fnUntraced(function* (question) {
+        const source = question.source;
+        if (source === null) return;
+        const read = yield* port.read(question.botThreadId, source).pipe(
+          Effect.timeoutOrElse({
+            duration: SOURCE_CALL_TIMEOUT,
+            orElse: () => Effect.fail("unreachable" as const),
+          }),
+          Effect.option,
+        );
+        if (Option.isNone(read) || read.value.kind !== "settled") return;
+        const name = source.title ?? "the worker's thread";
+        yield* quietly(
+          chat.delivery.closeSettled(
+            question,
+            read.value.answered ? `Answered in ${name}` : `No longer open in ${name}`,
+          ),
+          question.questionId,
+        );
+      }),
+      { concurrency: 4, discard: true },
+    );
   }).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("Could not check relayed worker questions.", { cause }),
@@ -587,9 +602,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         return Effect.void;
       }),
     );
+    // Its own loop: reads of other machines never hold up delivering answers to Bots.
+    yield* Effect.forkScoped(
+      Effect.forever(settleSources.pipe(Effect.andThen(Effect.sleep(SCAN_EVERY_MS)))),
+    );
     return yield* Effect.forever(
       reconcile.pipe(
-        Effect.andThen(settleSources),
         Effect.andThen(Effect.sleep(LOOK_SPACING_MS)),
         Effect.andThen(Queue.take(looks).pipe(Effect.timeoutOption(SCAN_EVERY_MS))),
       ),

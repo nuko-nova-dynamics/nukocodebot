@@ -105,7 +105,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       requestId: input.source.requestId,
     };
     const read = yield* port
-      .read(callerId, target)
+      .read(callerId, target, true)
       .pipe(
         Effect.mapError(() =>
           failure("Could not reach the worker's machine to read that question. Try again."),
@@ -120,7 +120,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   }
   // The card draws at this turn's tool result; the turn is stored so a lost result is noticed.
   const shell = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
-  const { questionId, drawn, relayedBy } = yield* chat.value
+  const { questionId, drawn, relayedBy, card } = yield* chat.value
     .ask({
       botThreadId: callerId,
       question: input.question,
@@ -147,13 +147,15 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       next: "That question is already open on a card in your chat; Julio's answer arrives as his message. Do not ask it again.",
     };
   }
+  // A card asked before draws as it was stored: Julio's tap is read against those options.
+  const shown = card ?? { question: input.question, options, multiSelect: input.multiSelect };
   return {
     nukoChat: {
       kind: "question" as const,
       questionId,
-      question: input.question,
-      options,
-      ...(input.multiSelect === true ? { multiSelect: true } : {}),
+      question: shown.question,
+      options: shown.options,
+      ...(shown.multiSelect === true ? { multiSelect: true } : {}),
     },
     next: "Julio sees the card in your chat; his answer arrives as his message. Do not repeat the question.",
   };

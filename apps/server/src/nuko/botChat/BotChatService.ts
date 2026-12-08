@@ -173,6 +173,12 @@ export class NukoBotChat extends Context.Service<
         readonly drawn: boolean;
         /** Another Bot's card already relays this worker question; no card was made. */
         readonly relayedBy?: { readonly botThreadId: ThreadId; readonly answered: boolean };
+        /** The stored card, when this ask found one: draw it, not what this ask said. */
+        readonly card?: {
+          readonly question: string;
+          readonly options: ReadonlyArray<NukoBotQuestionOption>;
+          readonly multiSelect: boolean;
+        };
       },
       NukoBotChatError
     >;
@@ -255,6 +261,7 @@ export class NukoBotChat extends Context.Service<
       readonly sourceMove: (
         question: NukoStoredQuestion,
         to: Exclude<QuestionSourceState, "open" | "pending">,
+        from?: ReadonlyArray<"pending" | "tried">,
       ) => Effect.Effect<boolean, NukoBotChatError>;
       /** Closes an open relay card whose worker question was settled where it was asked. */
       readonly closeSettled: (
@@ -787,11 +794,11 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     input: Parameters<NukoBotChat["Service"]["ask"]>[0],
   ): Effect.fn.Return<Effect.Success<ReturnType<NukoBotChat["Service"]["ask"]>>, NukoBotChatError> {
     const sourceKey = input.source === undefined ? null : nukoAskSourceKey(input.source);
-    if (sourceKey !== null) {
-      const relayed = yield* findQuestionForSource(sql, sourceKey).pipe(
-        Effect.mapError(unreadable),
-      );
-      if (relayed !== null && relayed.bot_thread_id !== input.botThreadId) {
+    /** The card that already relays this worker question, if one does. */
+    const relayedCard = Effect.fnUntraced(function* (key: string) {
+      const relayed = yield* findQuestionForSource(sql, key).pipe(Effect.mapError(unreadable));
+      if (relayed === null) return undefined;
+      if (relayed.bot_thread_id !== input.botThreadId) {
         return {
           questionId: relayed.question_id,
           drawn: true,
@@ -801,10 +808,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
           },
         };
       }
-      if (relayed !== null && relayed.status !== "open") {
-        return { questionId: relayed.question_id, drawn: true };
-      }
-      if (relayed !== null) return yield* reask(relayed, input);
+      if (relayed.status !== "open") return { questionId: relayed.question_id, drawn: true };
+      return yield* reask(relayed, input);
+    });
+    if (sourceKey !== null) {
+      const relayed = yield* relayedCard(sourceKey);
+      if (relayed !== undefined) return relayed;
     }
     const asked = yield* findOpenQuestionLike(
       sql,
@@ -836,24 +845,11 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       multi_select: input.multiSelect === true ? 1 : 0,
       source_key: sourceKey,
       source: input.source ?? null,
-    }).pipe(Effect.exit);
-    if (inserted._tag === "Failure") {
+    }).pipe(Effect.mapError(() => failure("The question could not be saved.")));
+    if (!inserted) {
       // Another Bot relayed the same worker question at the same moment: its card stands.
-      if (sourceKey !== null) {
-        const relayed = yield* findQuestionForSource(sql, sourceKey).pipe(
-          Effect.mapError(unreadable),
-        );
-        if (relayed !== null && relayed.bot_thread_id !== input.botThreadId) {
-          return {
-            questionId: relayed.question_id,
-            drawn: true,
-            relayedBy: {
-              botThreadId: ThreadId.make(relayed.bot_thread_id),
-              answered: relayed.status !== "open",
-            },
-          };
-        }
-      }
+      const relayed = sourceKey === null ? undefined : yield* relayedCard(sourceKey);
+      if (relayed !== undefined) return relayed;
       return yield* failure("The question could not be saved.");
     }
     yield* notify(input.botThreadId);
@@ -882,7 +878,16 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       );
       yield* notify(input.botThreadId);
     }
-    return { questionId: asked.question_id, drawn: !redraw };
+    return {
+      questionId: asked.question_id,
+      drawn: !redraw,
+      // A redrawn card shows what was stored, which a relayed card's new ask may word differently.
+      card: {
+        question: asked.question,
+        options: parseList<NukoBotQuestionOption>(asked.options_json),
+        multiSelect: asked.multi_select === 1,
+      },
+    };
   });
   const ask: NukoBotChat["Service"]["ask"] = (input) =>
     askUnlocked(input).pipe(oneAtATime(input.botThreadId));
@@ -1058,8 +1063,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       Effect.map((rows) => rows.map(storedOf)),
       Effect.mapError(unreadable),
     ),
-    sourceMove: (question, to) =>
-      setSourceStateRow(sql, question.questionId, to).pipe(Effect.mapError(unreadable)),
+    sourceMove: (question, to, from) =>
+      setSourceStateRow(sql, question.questionId, to, from).pipe(Effect.mapError(unreadable)),
     closeSettled: (question, reason) =>
       now.pipe(
         Effect.flatMap((at) =>
