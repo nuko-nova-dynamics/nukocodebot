@@ -1204,10 +1204,11 @@ const make = Effect.gen(function* () {
         if (row.unreported_woken === 0 && since >= OPEN_WORK_THRESHOLDS.unreportedWakeMs) {
           // nuko: also catches a result that reached Julio before its item was seen to end.
           // A turn of Julio's that still runs can tell him, so the reminder waits for it to end.
+          // Read first: a turn that replies after this read is seen by the delivery check.
+          const turnRuns = yield* julioTurnRuns(ThreadId.make(row.bot_thread_id));
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
-          else if (heard === "no" && !(yield* julioTurnRuns(ThreadId.make(row.bot_thread_id))))
-            yield* wake(row, "unreported", now);
+          else if (heard === "no" && !turnRuns) yield* wake(row, "unreported", now);
           // A turn held past the escalation time still puts the item on Julio's list.
           else if (
             row.escalated_at === null &&
