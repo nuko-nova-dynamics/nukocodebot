@@ -29,7 +29,13 @@ import {
   type RecipeStepExecutor,
 } from "../rsi/recipes.ts";
 import * as RsiService from "../rsi/RsiService.ts";
-import { ensureRsiTables, listWeaknesses, readTelemetrySummary } from "../rsi/store.ts";
+import {
+  ensureRsiTables,
+  listWeaknesses,
+  readTelemetrySummary,
+  recordAvoidedWorkRow,
+  subscribeAvoidedWorkRecorded,
+} from "../rsi/store.ts";
 import {
   classifyTelemetryTriggerKind,
   estimateTurnPricing,
@@ -404,6 +410,166 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         }
         expect(JSON.stringify(heavyBatch.results).length).toBeLessThanOrEqual(12_000);
         expect(heavyBatch.outputChars).toBe(JSON.stringify(heavyBatch.results).length);
+
+        // R4-3: Array-index typo ("notes.0typo") must fail dry-run instead of parsing as index 0.
+        const arrayTypoProj = yield* proposeRecipe(sql, {
+          botThreadId: botA,
+          name: "Array Typo Projection",
+          description: "Verifies malformed array index fails dry-run.",
+          spec: {
+            steps: [{ id: "mem", kind: "bot_memory_read", project: ["notes.0typo"] }],
+            expectedStepIds: ["mem"],
+          },
+        });
+        const arrayTypoTest = yield* testRecipe(sql, {
+          botThreadId: botA,
+          recipeId: arrayTypoProj.id,
+          executor,
+        });
+        expect(arrayTypoTest.passed).toBe(false);
+        expect(arrayTypoTest.missingExpected).toContain("mem.notes.0typo");
+
+        // R4-6: A failed retest demotes a tested recipe and blocks adoption until a later test passes.
+        let retestFixturePresent = true;
+        const retestExecutor: RecipeStepExecutor = {
+          executeStep: () =>
+            Effect.succeed(retestFixturePresent ? { ok: true, value: "ready" } : {}),
+        };
+        const retestRecipe = yield* proposeRecipe(sql, {
+          botThreadId: botA,
+          name: "Retest Gate",
+          description: "Verifies failed retest blocks adoption.",
+          spec: {
+            steps: [{ id: "check", kind: "bot_memory_read", project: ["value"] }],
+            expectedStepIds: ["check"],
+          },
+        });
+        const pass1 = yield* testRecipe(sql, {
+          botThreadId: botA,
+          recipeId: retestRecipe.id,
+          executor: retestExecutor,
+        });
+        expect(pass1.passed).toBe(true);
+        expect(pass1.status).toBe("tested");
+        retestFixturePresent = false;
+        const fail2 = yield* testRecipe(sql, {
+          botThreadId: botA,
+          recipeId: retestRecipe.id,
+          executor: retestExecutor,
+        });
+        expect(fail2.passed).toBe(false);
+        expect(fail2.status).toBe("draft");
+        const adoptAfterFailedRetest = yield* Effect.exit(
+          adoptRecipe(sql, { botThreadId: botA, recipeId: retestRecipe.id }),
+        );
+        expect(adoptAfterFailedRetest._tag).toBe("Failure");
+        retestFixturePresent = true;
+        const pass3 = yield* testRecipe(sql, {
+          botThreadId: botA,
+          recipeId: retestRecipe.id,
+          executor: retestExecutor,
+        });
+        expect(pass3.passed).toBe(true);
+        expect(pass3.status).toBe("tested");
+        const adoptedAfterPass3 = yield* adoptRecipe(sql, {
+          botThreadId: botA,
+          recipeId: retestRecipe.id,
+        });
+        expect(adoptedAfterPass3.status).toBe("adopted");
+
+        // R4-2: Multi-step run deltas budget ONLY changed steps and strictly obey the 12,000-char cap.
+        let stepValues = {
+          s1: "a".repeat(3_960),
+          s2: "b".repeat(3_960),
+          s3: "c".repeat(3_960),
+          s4: "d".repeat(3_960),
+          s5: "e".repeat(3_960),
+        };
+        const fiveStepExecutor: RecipeStepExecutor = {
+          executeStep: (_bot, step) =>
+            Effect.succeed({ body: stepValues[step.id as keyof typeof stepValues] }),
+        };
+        const fiveStepRecipe = yield* proposeRecipe(sql, {
+          botThreadId: botA,
+          name: "Five Step Delta Budget",
+          description: "Ensures runRecipe deltas obey the 12k cap without nulling late steps.",
+          spec: {
+            steps: [
+              { id: "s1", kind: "bot_memory_read", maxChars: 4_000 },
+              { id: "s2", kind: "bot_memory_read", maxChars: 4_000 },
+              { id: "s3", kind: "bot_memory_read", maxChars: 4_000 },
+              { id: "s4", kind: "bot_memory_read", maxChars: 4_000 },
+              { id: "s5", kind: "bot_memory_read", maxChars: 4_000 },
+            ],
+          },
+        });
+        yield* testRecipe(sql, {
+          botThreadId: botA,
+          recipeId: fiveStepRecipe.id,
+          executor: fiveStepExecutor,
+        });
+        yield* adoptRecipe(sql, { botThreadId: botA, recipeId: fiveStepRecipe.id });
+        const fiveRun1 = yield* runRecipe(sql, {
+          botThreadId: botA,
+          recipeId: fiveStepRecipe.id,
+          executor: fiveStepExecutor,
+        });
+        expect(JSON.stringify(fiveRun1.delta).length).toBeLessThanOrEqual(12_000);
+        // Only s5 changes: s5 must get its real clipped output (not null!) within the 12k budget.
+        stepValues = { ...stepValues, s5: "f".repeat(3_960) };
+        const fiveRun2 = yield* runRecipe(sql, {
+          botThreadId: botA,
+          recipeId: fiveStepRecipe.id,
+          executor: fiveStepExecutor,
+        });
+        expect(fiveRun2.unchanged).toBe(false);
+        expect(fiveRun2.changedStepIds).toEqual(["s5"]);
+        expect(fiveRun2.delta?.["s5"]).not.toBeNull();
+        expect(JSON.stringify(fiveRun2.delta)).toContain("ffff");
+        expect(JSON.stringify(fiveRun2.delta).length).toBeLessThanOrEqual(12_000);
+        // All 5 steps change at once: delta still strictly obeys <= 12,000 chars and omits s5 cleanly (never null).
+        stepValues = {
+          s1: "v".repeat(3_960),
+          s2: "w".repeat(3_960),
+          s3: "x".repeat(3_960),
+          s4: "y".repeat(3_960),
+          s5: "z".repeat(3_960),
+        };
+        const fiveRun3 = yield* runRecipe(sql, {
+          botThreadId: botA,
+          recipeId: fiveStepRecipe.id,
+          executor: fiveStepExecutor,
+        });
+        expect(fiveRun3.unchanged).toBe(false);
+        expect(fiveRun3.changedStepIds).toEqual(["s1", "s2", "s3", "s4", "s5"]);
+        expect(JSON.stringify(fiveRun3.delta).length).toBeLessThanOrEqual(12_000);
+        expect(fiveRun3.delta?.["s4"]).not.toBeNull();
+        expect(fiveRun3.delta?.["s5"]).toBeUndefined();
+
+        // R4-1: Atomic INSERT OR IGNORE ... RETURNING id notifies listeners only on actual inserts.
+        const avoidedNotifications: Array<ThreadId> = [];
+        const unsubscribe = subscribeAvoidedWorkRecorded(sql, (tid) => {
+          avoidedNotifications.push(tid);
+        });
+        try {
+          yield* recordAvoidedWorkRow(sql, {
+            id: "aw-atomic-dup-test",
+            botThreadId: botA,
+            kind: "heartbeat_skip",
+            estimatedTokensSaved: 1000,
+            createdAt: "2026-12-08T16:00:00.000Z",
+          });
+          yield* recordAvoidedWorkRow(sql, {
+            id: "aw-atomic-dup-test",
+            botThreadId: botA,
+            kind: "heartbeat_skip",
+            estimatedTokensSaved: 1000,
+            createdAt: "2026-12-08T16:00:00.000Z",
+          });
+        } finally {
+          unsubscribe();
+        }
+        expect(avoidedNotifications).toEqual([botA]);
 
         // Ad-hoc batch runs multiple authorized steps in 1 call.
         const batch = yield* runAdHocRecipeBatch({

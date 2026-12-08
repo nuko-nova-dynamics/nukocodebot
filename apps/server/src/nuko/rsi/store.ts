@@ -1464,7 +1464,7 @@ export const recordAvoidedWorkRow = Effect.fn("NukoRsi.recordAvoidedWorkRow")(fu
     readonly createdAt: string;
   },
 ) {
-  yield* sql`
+  const inserted = yield* sql<{ readonly id: string }>`
     INSERT OR IGNORE INTO nuko_rsi_avoided_work (
       id, bot_thread_id, kind, measured_tokens_saved, estimated_tokens_saved,
       estimated_usd_saved, detail, created_at
@@ -1478,11 +1478,9 @@ export const recordAvoidedWorkRow = Effect.fn("NukoRsi.recordAvoidedWorkRow")(fu
       ${(entry.detail ?? "").slice(0, 320)},
       ${entry.createdAt}
     )
+    RETURNING id
   `;
-  const changed = yield* sql<{ readonly changed: number }>`SELECT changes() AS changed`.pipe(
-    Effect.orElseSucceed(() => [{ changed: 1 }]),
-  );
-  if ((changed[0]?.changed ?? 0) > 0) {
+  if (inserted.length > 0) {
     const listeners = avoidedWorkListenersBySql.get(sql);
     if (listeners !== undefined) {
       for (const listener of listeners) {

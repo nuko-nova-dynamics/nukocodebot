@@ -796,29 +796,30 @@ export function handleOrchestrationDomainEventForRsi(
           (item.providerTurnId === null && event.runId !== undefined && item.runId === event.runId),
       );
 
+      const sortedMatchingItems = matchingItems.toSorted((a, b) => a.ordinal - b.ordinal);
       let toolErrors = 0;
       let compactionOccurred = false;
       let scheduledTaskId: string | null = null;
-      let hasInteractiveUserMessage = false;
-      let isWakeNotification = false;
-      let isCompactionFlush = false;
+      let initiatingTrigger: "wake" | "user" | "scheduled" | "compaction" | null = null;
 
-      for (const item of matchingItems) {
+      for (const item of sortedMatchingItems) {
         if (isFailedToolItem(item)) toolErrors += 1;
         if (item.type === "compaction") compactionOccurred = true;
+        if (initiatingTrigger !== null) continue;
         if (item.type === "notification") {
           // Provider-emitted mid-turn notifications (such as Claude stop-hook continuations) carry
           // a `nativeItemRef`, whereas Bot wake notifications converted from the initiating message
           // have `nativeItemRef === null`.
           if (item.nativeItemRef === null) {
-            isWakeNotification = true;
+            initiatingTrigger = "wake";
           }
+          continue;
         }
         if (item.type === "user_message") {
           if (item.scheduledTaskId !== undefined) {
             scheduledTaskId = item.scheduledTaskId;
-          }
-          if (
+            initiatingTrigger = "scheduled";
+          } else if (
             isServerPreCompactionFlushMessage({
               id: item.messageId ?? "",
               createdBy: item.createdBy,
@@ -826,18 +827,17 @@ export function handleOrchestrationDomainEventForRsi(
               text: item.text,
             })
           ) {
-            isCompactionFlush = true;
+            initiatingTrigger = "compaction";
           } else if (
-            item.scheduledTaskId === undefined &&
             item.createdBy === "agent" &&
             (item.creationSource === "server" ||
               item.creationSource === "mcp" ||
               item.senderThreadId !== undefined ||
               item.linkedSender !== undefined)
           ) {
-            isWakeNotification = true;
-          } else if (item.scheduledTaskId === undefined && item.createdBy === "user") {
-            hasInteractiveUserMessage = true;
+            initiatingTrigger = "wake";
+          } else if (item.createdBy === "user") {
+            initiatingTrigger = "user";
           }
         }
       }
@@ -873,8 +873,8 @@ export function handleOrchestrationDomainEventForRsi(
         routineKind,
         isSubagent: thread.lineage.relationshipToParent === "subagent",
         isRsiExperiment,
-        isWakeNotification: isWakeNotification && !hasInteractiveUserMessage,
-        isCompactionFlush,
+        isWakeNotification: initiatingTrigger === "wake",
+        isCompactionFlush: initiatingTrigger === "compaction",
       });
       const rateTable = deps.rateTable ?? deps.resolveRateTable?.();
       const priceOverrides =

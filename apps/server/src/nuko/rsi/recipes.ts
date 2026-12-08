@@ -132,6 +132,8 @@ const parseSafeDotPath = (dotPath: string): ReadonlyArray<string> | null => {
   return segments;
 };
 
+const ARRAY_INDEX_SEGMENT_PATTERN = /^(?:0|[1-9]\d*)$/u;
+
 const readDotPath = (value: unknown, dotPath: string): unknown => {
   const segments = parseSafeDotPath(dotPath);
   if (segments === null) return undefined;
@@ -139,8 +141,9 @@ const readDotPath = (value: unknown, dotPath: string): unknown => {
   for (const segment of segments) {
     if (cursor === null || cursor === undefined) return undefined;
     if (Array.isArray(cursor)) {
-      const idx = Number.parseInt(segment, 10);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= cursor.length) return undefined;
+      if (!ARRAY_INDEX_SEGMENT_PATTERN.test(segment)) return undefined;
+      const idx = Number(segment);
+      if (!Number.isSafeInteger(idx) || idx >= cursor.length) return undefined;
       cursor = cursor[idx];
     } else if (typeof cursor === "object") {
       if (!Object.prototype.hasOwnProperty.call(cursor, segment)) return undefined;
@@ -389,10 +392,50 @@ function extractPreviousStepHashes(
   return legacy;
 }
 
+const fitResultsToBudget = (
+  stepIds: ReadonlyArray<string>,
+  fullResults: Readonly<Record<string, unknown>>,
+  stepById: ReadonlyMap<string, RecipeStepSpec>,
+): { readonly results: Readonly<Record<string, unknown>>; readonly totalChars: number } => {
+  const results = Object.create(null) as Record<string, unknown>;
+  let currentResultsChars = 2; // "{}"
+  for (const stepId of stepIds) {
+    if (RESERVED_OBJECT_KEYS.has(stepId)) continue;
+    const hasCurrent = Object.prototype.hasOwnProperty.call(fullResults, stepId);
+    const step = stepById.get(stepId);
+    const candidate = hasCurrent
+      ? step !== undefined
+        ? clipStepOutput(fullResults[stepId], step)
+        : fullResults[stepId]
+      : null;
+    const entryOverhead = encodeRsiJson(stepId).length + (currentResultsChars > 2 ? 2 : 1);
+    const candidateChars = encodeRsiJson(candidate).length;
+    if (currentResultsChars + entryOverhead + candidateChars <= MAX_TOTAL_OUTPUT_CHARS) {
+      results[stepId] = candidate;
+      currentResultsChars = encodeRsiJson(results).length;
+      continue;
+    }
+    if (hasCurrent) {
+      const remainingForValue = MAX_TOTAL_OUTPUT_CHARS - currentResultsChars - entryOverhead;
+      if (remainingForValue >= 18) {
+        const fitted = fitTruncatedPreview(encodeRsiJson(candidate), remainingForValue);
+        const fittedChars = encodeRsiJson(fitted).length;
+        if (currentResultsChars + entryOverhead + fittedChars <= MAX_TOTAL_OUTPUT_CHARS) {
+          results[stepId] = fitted;
+          currentResultsChars = encodeRsiJson(results).length;
+        }
+      }
+    }
+    break;
+  }
+  return { results, totalChars: currentResultsChars };
+};
+
 function diffRecipeSnapshots(
   previousHashes: Readonly<Record<string, string>> | null,
   currentHashes: Readonly<Record<string, string>>,
-  currentClippedResults: Readonly<Record<string, unknown>>,
+  fullResults: Readonly<Record<string, unknown>>,
+  stepById: ReadonlyMap<string, RecipeStepSpec>,
 ): {
   readonly unchanged: boolean;
   readonly changedStepIds: ReadonlyArray<string>;
@@ -400,17 +443,16 @@ function diffRecipeSnapshots(
   readonly delta: Readonly<Record<string, unknown>>;
 } {
   if (previousHashes === null) {
-    const keys = Object.keys(currentClippedResults);
+    const keys = Object.keys(currentHashes);
     return {
       unchanged: false,
       changedStepIds: keys,
       unchangedStepIds: [],
-      delta: currentClippedResults,
+      delta: fitResultsToBudget(keys, fullResults, stepById).results,
     };
   }
   const changedStepIds: Array<string> = [];
   const unchangedStepIds: Array<string> = [];
-  const delta = Object.create(null) as Record<string, unknown>;
   const allKeys = new Set([...Object.keys(previousHashes), ...Object.keys(currentHashes)]);
   for (const key of allKeys) {
     if (RESERVED_OBJECT_KEYS.has(key)) continue;
@@ -424,16 +466,16 @@ function diffRecipeSnapshots(
       unchangedStepIds.push(key);
     } else {
       changedStepIds.push(key);
-      delta[key] = Object.prototype.hasOwnProperty.call(currentClippedResults, key)
-        ? currentClippedResults[key]
-        : null;
     }
   }
   return {
     unchanged: changedStepIds.length === 0,
     changedStepIds,
     unchangedStepIds,
-    delta,
+    delta:
+      changedStepIds.length === 0
+        ? {}
+        : fitResultsToBudget(changedStepIds, fullResults, stepById).results,
   };
 }
 
@@ -442,40 +484,23 @@ const executeSteps = Effect.fn("NukoRsi.executeRecipeSteps")(function* (
   steps: ReadonlyArray<RecipeStepSpec>,
   executor: RecipeStepExecutor,
 ) {
-  const results = Object.create(null) as Record<string, unknown>;
   const fullResults = Object.create(null) as Record<string, unknown>;
   const stepHashes = Object.create(null) as Record<string, string>;
-  let currentResultsChars = 2; // "{}"
-  let budgetExhausted = false;
+  const stepById = new Map<string, RecipeStepSpec>();
   for (const step of steps) {
+    stepById.set(step.id, step);
     const raw = yield* executor.executeStep(botThreadId, step);
     const fullProjected = applyProjectionAndFilter(raw, step);
     fullResults[step.id] = fullProjected;
     stepHashes[step.id] = canonicalSnapshotHash(fullProjected);
-    if (budgetExhausted) continue;
-
-    const clipped = clipStepOutput(fullProjected, step);
-    const entryOverhead = encodeRsiJson(step.id).length + (currentResultsChars > 2 ? 2 : 1);
-    const clippedChars = encodeRsiJson(clipped).length;
-    if (currentResultsChars + entryOverhead + clippedChars <= MAX_TOTAL_OUTPUT_CHARS) {
-      results[step.id] = clipped;
-      currentResultsChars = encodeRsiJson(results).length;
-    } else {
-      const remainingForValue = MAX_TOTAL_OUTPUT_CHARS - currentResultsChars - entryOverhead;
-      if (remainingForValue >= 18) {
-        const fitted = fitTruncatedPreview(encodeRsiJson(clipped), remainingForValue);
-        const fittedChars = encodeRsiJson(fitted).length;
-        if (currentResultsChars + entryOverhead + fittedChars <= MAX_TOTAL_OUTPUT_CHARS) {
-          results[step.id] = fitted;
-          currentResultsChars = encodeRsiJson(results).length;
-        }
-      }
-      budgetExhausted = true;
-    }
   }
+  const { results, totalChars } = fitResultsToBudget(
+    steps.map((step) => step.id),
+    fullResults,
+    stepById,
+  );
   const snapshotHash = canonicalSnapshotHash(stepHashes);
-  const totalChars = encodeRsiJson(results).length;
-  return { results, fullResults, stepHashes, snapshotHash, totalChars };
+  return { results, fullResults, stepHashes, stepById, snapshotHash, totalChars };
 });
 
 interface RecipeRow {
@@ -689,8 +714,13 @@ export const testRecipe = Effect.fn("NukoRsi.testRecipe")(function* (
           status: live.status as RsiRecipeStatus,
         };
       }
-      const nextStatus: RsiRecipeStatus =
-        passed && live.status === "draft" ? "tested" : (live.status as RsiRecipeStatus);
+      const nextStatus: RsiRecipeStatus = passed
+        ? live.status === "draft"
+          ? "tested"
+          : (live.status as RsiRecipeStatus)
+        : live.status === "tested"
+          ? "draft"
+          : (live.status as RsiRecipeStatus);
       yield* sql`
         UPDATE nuko_rsi_recipes
         SET status = ${nextStatus},
@@ -740,18 +770,20 @@ export const adoptRecipe = Effect.fn("NukoRsi.adoptRecipe")(function* (
           message: `Recipe "${row.id}" (${row.status}) cannot be adopted until a current revision passes action="test".`,
         });
       }
-      const passingTests = yield* sql<{ readonly count: number }>`
-        SELECT COUNT(*) AS count
+      const latestTest = yield* sql<{ readonly diff_summary: string }>`
+        SELECT diff_summary
         FROM nuko_rsi_recipe_runs
         WHERE recipe_id = ${row.id}
           AND bot_thread_id = ${input.botThreadId}
           AND version = ${row.current_version}
           AND mode = 'test'
-          AND diff_summary = ${TEST_PASSED_SUMMARY}
+          AND diff_summary NOT LIKE 'Superseded test run%'
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT 1
       `;
-      if ((passingTests[0]?.count ?? 0) === 0) {
+      if (latestTest[0]?.diff_summary !== TEST_PASSED_SUMMARY) {
         return yield* new NukoRsiError({
-          message: `Recipe "${row.id}" v${row.current_version} has no passing test run and cannot be adopted.`,
+          message: `Recipe "${row.id}" v${row.current_version} requires a passing latest test run before adoption.`,
         });
       }
       yield* sql`
@@ -791,20 +823,18 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
     });
   }
   const startedMs = yield* Clock.currentTimeMillis;
-  const { results, stepHashes, snapshotHash, totalChars } = yield* executeSteps(
-    input.botThreadId,
-    validated.spec.steps,
-    input.executor,
-  );
+  const { results, fullResults, stepHashes, stepById, snapshotHash, totalChars } =
+    yield* executeSteps(input.botThreadId, validated.spec.steps, input.executor);
   const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedMs);
   const previousStepHashes = extractPreviousStepHashes(
     parseRsiJsonObject(row.last_snapshot_json ?? ""),
   );
+  const allStepIds = Object.keys(stepHashes);
   const diff =
     input.forceFullOutput === true || row.last_snapshot_hash === null
       ? {
           unchanged: false,
-          changedStepIds: Object.keys(results),
+          changedStepIds: allStepIds,
           unchangedStepIds: [] as ReadonlyArray<string>,
           delta: results,
         }
@@ -812,10 +842,10 @@ export const runRecipe = Effect.fn("NukoRsi.runRecipe")(function* (
         ? {
             unchanged: true,
             changedStepIds: [] as ReadonlyArray<string>,
-            unchangedStepIds: Object.keys(results),
+            unchangedStepIds: allStepIds,
             delta: {} as Readonly<Record<string, unknown>>,
           }
-        : diffRecipeSnapshots(previousStepHashes, stepHashes, results);
+        : diffRecipeSnapshots(previousStepHashes, stepHashes, fullResults, stepById);
 
   const outputPayload = diff.unchanged ? {} : diff.delta;
   const returnedChars = encodeRsiJson(outputPayload).length;
