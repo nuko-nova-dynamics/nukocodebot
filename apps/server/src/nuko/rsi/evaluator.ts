@@ -35,6 +35,11 @@ import {
 import { detectClaimRelationship } from "./knowledge.ts";
 import { type MemoryCandidate, rankAndReconcileMemories } from "./memoryOptimizer.ts";
 import { computeEffectiveConfidence } from "./store.ts";
+import {
+  computeCacheHitRate,
+  estimateTurnPricing,
+  normalizeTurnUsageForTelemetry,
+} from "./telemetry.ts";
 
 export interface RsiEvalPolicyBundle {
   readonly memoryPolicy?: RsiMemoryPolicy | undefined;
@@ -551,7 +556,31 @@ const evaluateEfficiencyDomain = (
     const effectivePolicy = activeMemoryPolicy ?? entry.policy;
     const skipRecall = effectivePolicy.skipTrivialQueries && isTrivialTurnQuery(entry.query);
     const withinPrompt = entry.promptCharsUsed <= effectivePolicy.promptBudgetChars;
-    const withinCost = entry.turnUsdCost <= entry.usdBudgetPerTurn;
+    const normalizedUsage = normalizeTurnUsageForTelemetry({
+      turnTokenUsage: {
+        usageScope: "main_agent",
+        usageStatus: "complete",
+        inputTokens: entry.turnInputTokens,
+        outputTokens: entry.turnOutputTokens,
+        hasSubagents: entry.otherUsage !== undefined,
+        ...(entry.turnCachedTokens === undefined
+          ? {}
+          : { cachedInputTokens: entry.turnCachedTokens }),
+        ...(entry.turnCacheCreationTokens === undefined
+          ? {}
+          : { cacheCreationTokens: entry.turnCacheCreationTokens }),
+        ...(entry.otherUsage === undefined ? {} : { otherUsage: entry.otherUsage }),
+      },
+    });
+    const pricing = estimateTurnPricing({
+      model: entry.model ?? "claude-sonnet-4-6",
+      inputTokens: normalizedUsage.cacheEligibleInputTokens,
+      outputTokens: normalizedUsage.primaryOutputTokens,
+      cachedTokens: normalizedUsage.cachedTokens,
+      cacheCreationTokens: normalizedUsage.cacheCreationTokens,
+      overrides: entry.priceOverrides,
+    });
+    const withinCost = pricing.usdCost <= entry.usdBudgetPerTurn;
     const checks = [
       skipRecall === entry.expectedSkipRecall,
       withinPrompt === entry.expectedWithinPromptBudget,
@@ -560,10 +589,16 @@ const evaluateEfficiencyDomain = (
     if (
       entry.minCacheHitRate !== undefined &&
       entry.expectedMeetsCacheHitRate !== undefined &&
-      entry.turnInputTokens > 0
+      normalizedUsage.cacheEligibleInputTokens > 0
     ) {
-      const hitRate = (entry.turnCachedTokens ?? 0) / entry.turnInputTokens;
+      const hitRate = computeCacheHitRate(
+        normalizedUsage.cacheEligibleInputTokens,
+        normalizedUsage.cachedTokens,
+      );
       checks.push(hitRate >= entry.minCacheHitRate === entry.expectedMeetsCacheHitRate);
+    }
+    if (entry.expectedMinCacheSavingsUsd !== undefined) {
+      checks.push(pricing.cacheSavingsUsd >= entry.expectedMinCacheSavingsUsd);
     }
     const score = round3(checks.filter(Boolean).length / checks.length);
     totalScore += score;
@@ -573,7 +608,7 @@ const evaluateEfficiencyDomain = (
       split,
       passed: checks.every(Boolean),
       score,
-      detail: `skip=${skipRecall} prompt=${withinPrompt} cost=${withinCost}`,
+      detail: `skip=${skipRecall} prompt=${withinPrompt} cost=${withinCost} usd=${pricing.usdCost.toFixed(4)}`,
     };
   });
 

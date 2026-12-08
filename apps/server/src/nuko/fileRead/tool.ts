@@ -46,7 +46,7 @@ const FILE_SCAN_MAX_BYTES = 512_000;
 const DEFAULT_MAX_MATCHES = 50;
 const MAX_MATCHES_CAP = 200;
 
-const Parameters = Schema.Struct({
+export const FileReadParameters = Schema.Struct({
   path: TrimmedNonEmptyString.annotate({ description: "Absolute, or starting with ~." }),
   environmentId: Schema.optional(
     EnvironmentId.annotate({ description: "A linked machine. Omit for this one." }),
@@ -92,6 +92,7 @@ const Parameters = Schema.Struct({
     }),
   ),
 });
+const Parameters = FileReadParameters;
 type Parameters = typeof Parameters.Type;
 
 const Entry = Schema.Struct({

@@ -4,16 +4,19 @@ import * as NodeOS from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds temp fixture path.
 import * as NodePath from "node:path";
 
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ProviderInstanceId, ThreadId, type ProviderOptionDescriptor } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "@effect/vitest";
 
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
+import { runRsiSuiteEvaluation } from "../rsi/evaluator.ts";
 import {
   adoptRecipe,
   invalidateRecipe,
@@ -31,6 +34,7 @@ import {
   classifyTelemetryTriggerKind,
   estimateTurnPricing,
   loadCachedUsageRateTable,
+  normalizeTurnUsageForTelemetry,
   recordTurnTelemetryAndDetectWeaknesses,
 } from "../rsi/telemetry.ts";
 
@@ -44,6 +48,32 @@ const codexSelection = {
   instanceId: ProviderInstanceId.make("codex-1"),
   model: "gpt-6.2-sol",
 };
+const claudeAdvertisedOptions: ReadonlyArray<ProviderOptionDescriptor> = [
+  {
+    id: "effort",
+    label: "Effort",
+    type: "select",
+    role: "reasoning",
+    options: [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+    ],
+  },
+];
+const codexAdvertisedOptions: ReadonlyArray<ProviderOptionDescriptor> = [
+  {
+    id: "reasoningEffort",
+    label: "Reasoning effort",
+    type: "select",
+    role: "reasoning",
+    options: [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+    ],
+  },
+];
 
 describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observability", () => {
   it.effect(
@@ -69,10 +99,22 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
             }),
         };
 
-        // Unsafe / unknown step kinds are rejected.
+        // Unsafe / unknown step kinds, oversized file_read limits, and reserved projection keys are rejected.
         expect(
           validateRecipeSpec({ steps: [{ id: "bad", kind: "shell", params: { cmd: "rm -rf /" } }] })
             .ok,
+        ).toBe(false);
+        expect(
+          validateRecipeSpec({
+            steps: [
+              { id: "bigread", kind: "file_read", params: { path: "/tmp/a.txt", limit: 999_999 } },
+            ],
+          }).ok,
+        ).toBe(false);
+        expect(
+          validateRecipeSpec({
+            steps: [{ id: "proto", kind: "bot_memory_read", project: ["__proto__.polluted"] }],
+          }).ok,
         ).toBe(false);
 
         const draft = yield* proposeRecipe(sql, {
@@ -81,7 +123,7 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
           description: "Check notes & alerts outside LLM context and emit only changes.",
           spec: {
             steps: [
-              { id: "mem", kind: "bot_memory_read", project: ["notes", "extra"] },
+              { id: "mem", kind: "bot_memory_read", project: ["notes", "extra", "toString"] },
               { id: "alerts", kind: "project_snapshot", filterContains: "cert" },
             ],
             expectedStepIds: ["mem", "alerts"],
@@ -90,7 +132,11 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         expect(draft.status).toBe("draft");
         expect(draft.version).toBe(1);
 
-        // Adopting before testing is refused.
+        // Normal runs reject unadopted drafts, and adopting before testing is refused.
+        const runDraft = yield* Effect.exit(
+          runRecipe(sql, { botThreadId: botA, recipeId: draft.id, executor }),
+        );
+        expect(runDraft._tag).toBe("Failure");
         const adoptBeforeTest = yield* Effect.exit(
           adoptRecipe(sql, { botThreadId: botA, recipeId: draft.id }),
         );
@@ -103,8 +149,14 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         });
         expect(tested.passed).toBe(true);
         expect(tested.status).toBe("tested");
-        // Fail-closed secret masking applied inside recipe step output.
+        // Fail-closed secret masking applied inside recipe step output; inherited Object.prototype keys ignored.
         expect(JSON.stringify(tested.results)).not.toContain("ghp_abcdefghijklmnop1234567890");
+        expect(
+          Object.prototype.hasOwnProperty.call(
+            tested.results["mem"] as Record<string, unknown>,
+            "toString",
+          ),
+        ).toBe(false);
 
         const adopted = yield* adoptRecipe(sql, { botThreadId: botA, recipeId: draft.id });
         expect(adopted.status).toBe("adopted");
@@ -132,7 +184,40 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         expect(run3.unchangedStepIds).toEqual(["mem"]);
         expect(run3.delta).toEqual({ alerts: { alerts: ["cert expires in 5d"] } });
 
-        // Versioning + rollback + invalidation.
+        // S1: Same-length change beyond preview cap MUST NOT return unchanged: true.
+        let longBody = `${"a".repeat(300)}TAIL_V1`;
+        const longExecutor: RecipeStepExecutor = {
+          executeStep: () => Effect.sync(() => ({ text: longBody })),
+        };
+        const longRecipe = yield* proposeRecipe(sql, {
+          botThreadId: botA,
+          name: "Long Runbook",
+          description: "Tests full-content hashing beyond clipped preview.",
+          spec: { steps: [{ id: "doc", kind: "bot_memory_read", maxChars: 120 }] },
+        });
+        yield* testRecipe(sql, {
+          botThreadId: botA,
+          recipeId: longRecipe.id,
+          executor: longExecutor,
+        });
+        yield* adoptRecipe(sql, { botThreadId: botA, recipeId: longRecipe.id });
+        const longRun1 = yield* runRecipe(sql, {
+          botThreadId: botA,
+          recipeId: longRecipe.id,
+          executor: longExecutor,
+        });
+        expect(longRun1.unchanged).toBe(false);
+        longBody = `${"a".repeat(300)}TAIL_V2`;
+        const longRun2 = yield* runRecipe(sql, {
+          botThreadId: botA,
+          recipeId: longRecipe.id,
+          executor: longExecutor,
+        });
+        expect(longRun2.unchanged).toBe(false);
+        expect(longRun2.changedStepIds).toEqual(["doc"]);
+
+        // S2 & S3: Propose v2, rollback to v1, propose v3 without unique-constraint collision;
+        // stale concurrent v1 test cannot promote v2; invalidated recipe cannot be adopted.
         const v2 = yield* proposeRecipe(sql, {
           botThreadId: botA,
           recipeId: draft.id,
@@ -149,16 +234,75 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         expect(rolled.version).toBe(1);
         expect(rolled.status).toBe("rolled_back");
 
+        const v3 = yield* proposeRecipe(sql, {
+          botThreadId: botA,
+          recipeId: draft.id,
+          name: "Daily Ops Diff v3",
+          description: "Correction after rollback.",
+          spec: { steps: [{ id: "alerts", kind: "project_snapshot" }] },
+        });
+        expect(v3.version).toBe(3);
+
+        // Concurrent test for v3 while v4 is proposed must NOT promote v4 to tested.
+        const gate = yield* Deferred.make<void>();
+        const started = yield* Deferred.make<void>();
+        const gatedExecutor: RecipeStepExecutor = {
+          executeStep: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(gate);
+              return { alerts: ["ok"] };
+            }),
+        };
+        const testFiber = yield* Effect.forkChild(
+          testRecipe(sql, { botThreadId: botA, recipeId: draft.id, executor: gatedExecutor }),
+        );
+        yield* Deferred.await(started);
+        const v4 = yield* proposeRecipe(sql, {
+          botThreadId: botA,
+          recipeId: draft.id,
+          name: "Daily Ops Diff v4",
+          description: "Untested edit during v3 test.",
+          spec: { steps: [{ id: "alerts", kind: "project_snapshot" }] },
+        });
+        expect(v4.version).toBe(4);
+        expect(v4.status).toBe("draft");
+        yield* Deferred.succeed(gate, undefined);
+        const staleTestResult = yield* Fiber.join(testFiber);
+        expect(staleTestResult.status).toBe("draft");
+        const adoptUntestedV4 = yield* Effect.exit(
+          adoptRecipe(sql, { botThreadId: botA, recipeId: draft.id }),
+        );
+        expect(adoptUntestedV4._tag).toBe("Failure");
+
         const inv = yield* invalidateRecipe(sql, {
           botThreadId: botA,
           recipeId: draft.id,
           reason: "Replaced by newer check",
         });
         expect(inv.status).toBe("invalidated");
+        const adoptInvalidated = yield* Effect.exit(
+          adoptRecipe(sql, { botThreadId: botA, recipeId: draft.id }),
+        );
+        expect(adoptInvalidated._tag).toBe("Failure");
         const runInvalidated = yield* Effect.exit(
           runRecipe(sql, { botThreadId: botA, recipeId: draft.id, executor }),
         );
         expect(runInvalidated._tag).toBe("Failure");
+
+        // S5: Deeply nested secret beyond redaction depth is omitted rather than returned raw.
+        const deepSecret = {
+          a: { b: { c: { d: { e: { f: { g: "ghp_deepsecret1234567890abcdef" } } } } } },
+        };
+        const deepBatch = yield* runAdHocRecipeBatch({
+          botThreadId: botA,
+          steps: [{ id: "deep", kind: "bot_memory_read" }],
+          executor: { executeStep: () => Effect.succeed(deepSecret) },
+        });
+        expect(JSON.stringify(deepBatch.results)).not.toContain("ghp_deepsecret1234567890abcdef");
+        expect(JSON.stringify(deepBatch.results)).toContain(
+          "omitted: max redaction depth exceeded",
+        );
 
         // Ad-hoc batch runs multiple authorized steps in 1 call.
         const batch = yield* runAdHocRecipeBatch({
@@ -174,12 +318,12 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it("applies bounded adaptive reasoning effort to background work while preserving interactive quality and auto-escalating on risk or failure", () => {
+  it("applies bounded adaptive reasoning effort only for advertised options while preserving interactive, custom, and escalated runs", () => {
     // Interactive & complex workers ALWAYS keep full configured effort.
     const interactive = resolveAdaptiveInferencePolicy({
       taskKind: "interactive",
       modelSelection: claudeSelection,
-      providerKind: "claudeAgent",
+      advertisedOptions: claudeAdvertisedOptions,
     });
     expect(interactive.tier).toBe("default");
     expect(interactive.modelSelection).toEqual(claudeSelection);
@@ -187,15 +331,39 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
     const complex = resolveAdaptiveInferencePolicy({
       taskKind: "complex_worker",
       modelSelection: codexSelection,
-      providerKind: "codex",
+      advertisedOptions: codexAdvertisedOptions,
     });
     expect(complex.tier).toBe("default");
 
-    // Clean heartbeat uses low effort; routine/dream use medium effort.
+    // Never guesses options when provider/model options are unavailable or choice is unsupported.
+    const unadvertised = resolveAdaptiveInferencePolicy({
+      taskKind: "heartbeat",
+      modelSelection: claudeSelection,
+    });
+    expect(unadvertised.tier).toBe("default");
+    expect(unadvertised.modelSelection).toEqual(claudeSelection);
+
+    const unsupportedChoice = resolveAdaptiveInferencePolicy({
+      taskKind: "heartbeat",
+      modelSelection: claudeSelection,
+      advertisedOptions: [
+        {
+          id: "effort",
+          label: "Effort",
+          type: "select",
+          role: "reasoning",
+          options: [{ id: "high", label: "High" }],
+        },
+      ],
+    });
+    expect(unsupportedChoice.tier).toBe("default");
+    expect(unsupportedChoice.modelSelection).toEqual(claudeSelection);
+
+    // Clean heartbeat uses low effort; routine/dream use medium effort when advertised.
     const hbClaude = resolveAdaptiveInferencePolicy({
       taskKind: "heartbeat",
       modelSelection: claudeSelection,
-      providerKind: "claudeAgent",
+      advertisedOptions: claudeAdvertisedOptions,
     });
     expect(hbClaude.tier).toBe("low");
     expect(hbClaude.escalated).toBe(false);
@@ -204,28 +372,46 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
     const routineCodex = resolveAdaptiveInferencePolicy({
       taskKind: "routine",
       modelSelection: codexSelection,
-      providerKind: "codex",
+      advertisedOptions: codexAdvertisedOptions,
     });
     expect(routineCodex.tier).toBe("medium");
     expect(routineCodex.modelSelection.options).toEqual([
       { id: "reasoningEffort", value: "medium" },
     ]);
 
-    // Escalation triggers restore full effort immediately.
+    // Escalation triggers (prior failure, sensitive, unknownRisk/custom checklist, lowConfidence/Gap) restore full effort.
     const afterFailure = resolveAdaptiveInferencePolicy({
       taskKind: "heartbeat",
       modelSelection: claudeSelection,
-      providerKind: "claudeAgent",
+      advertisedOptions: claudeAdvertisedOptions,
       priorFailure: true,
     });
     expect(afterFailure.escalated).toBe(true);
     expect(afterFailure.tier).toBe("default");
     expect(afterFailure.modelSelection).toEqual(claudeSelection);
 
+    const customChecklist = resolveAdaptiveInferencePolicy({
+      taskKind: "heartbeat",
+      modelSelection: claudeSelection,
+      advertisedOptions: claudeAdvertisedOptions,
+      unknownRisk: true,
+    });
+    expect(customChecklist.escalated).toBe(true);
+    expect(customChecklist.tier).toBe("default");
+
+    const afterGap = resolveAdaptiveInferencePolicy({
+      taskKind: "heartbeat",
+      modelSelection: claudeSelection,
+      advertisedOptions: claudeAdvertisedOptions,
+      lowConfidence: true,
+    });
+    expect(afterGap.escalated).toBe(true);
+    expect(afterGap.tier).toBe("default");
+
     const sensitive = resolveAdaptiveInferencePolicy({
       taskKind: "routine",
       modelSelection: codexSelection,
-      providerKind: "codex",
+      advertisedOptions: codexAdvertisedOptions,
       highRiskOrSensitive: true,
     });
     expect(sensitive.escalated).toBe(true);
@@ -239,7 +425,7 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
     const preserved = resolveAdaptiveInferencePolicy({
       taskKind: "routine",
       modelSelection: explicitSelection,
-      providerKind: "claudeAgent",
+      advertisedOptions: claudeAdvertisedOptions,
       preserveExplicitEffort: true,
     });
     expect(preserved.tier).toBe("default");
@@ -254,15 +440,19 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
           NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "nuko-eff-rates-")),
         );
         try {
+          // S6: Test production UsageService persisted format ({ fetchedAtMs, document }).
           yield* Effect.promise(() =>
             NodeFSP.writeFile(
               NodePath.join(tmpDir, "usage-model-rates.json"),
               JSON.stringify({
-                "anthropic/claude-opus-5-5": {
-                  input_cost_per_token: 0.000015,
-                  output_cost_per_token: 0.000075,
-                  cache_read_input_token_cost: 0.0000015,
-                  cache_creation_input_token_cost: 0.00001875,
+                fetchedAtMs: 1_765_000_000_000,
+                document: {
+                  "anthropic/claude-opus-5-5": {
+                    input_cost_per_token: 0.000015,
+                    output_cost_per_token: 0.000075,
+                    cache_read_input_token_cost: 0.0000015,
+                    cache_creation_input_token_cost: 0.00001875,
+                  },
                 },
               }),
             ),
@@ -282,11 +472,19 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
           // Cache savings: 80k * (15 - 1.5)/M = 1.08 USD
           expect(priced.cacheSavingsUsd).toBeCloseTo(1.08, 4);
 
+          // S9: Trigger attribution follows routine ownership & provenance, not thread titles.
           expect(
             classifyTelemetryTriggerKind({
               isBotThread: true,
               title: "Heartbeat",
-              scheduledTaskId: "task-hb",
+            }),
+          ).toBe("user");
+          expect(
+            classifyTelemetryTriggerKind({
+              isBotThread: true,
+              title: "Morning status",
+              routineKind: "heartbeat",
+              scheduledTaskId: "task-morning",
             }),
           ).toBe("heartbeat");
           expect(
@@ -301,6 +499,30 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
               isWakeNotification: true,
             }),
           ).toBe("wake");
+
+          // S12: Mixed Claude otherUsage (subagent/compaction without cache breakdown) does not dilute primary cache hit rate.
+          const normalizedMixed = normalizeTurnUsageForTelemetry({
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              inputTokens: 50_000,
+              outputTokens: 500,
+              cachedInputTokens: 45_000,
+              cacheCreationTokens: 1_000,
+              hasSubagents: true,
+              otherUsage: { inputTokens: 40_000, outputTokens: 1_500 },
+            },
+          });
+          expect(normalizedMixed.inputTokens).toBe(90_000);
+          expect(normalizedMixed.cacheEligibleInputTokens).toBe(50_000);
+          expect(normalizedMixed.cachedTokens).toBe(45_000);
+          expect(normalizedMixed.excludedOtherInputTokens).toBe(40_000);
+
+          // S15: Efficiency train & holdout suites run production normalization + pricing cleanly.
+          expect(runRsiSuiteEvaluation({ suite: "efficiency", split: "train" }).passed).toBe(true);
+          expect(runRsiSuiteEvaluation({ suite: "efficiency", split: "holdout" }).passed).toBe(
+            true,
+          );
 
           yield* TestClock.setTime(Date.parse("2026-12-08T16:00:00.000Z"));
           const rsi = yield* RsiService.RsiService;
@@ -327,6 +549,12 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
             });
           }
 
+          const weaknessesBeforeStall = yield* listWeaknesses(sql, botA, 20);
+          const lowCacheFreqBeforeStall =
+            weaknessesBeforeStall.find((w) => w.fingerprint === "telemetry:low-cache-hit-rate")
+              ?.frequency ?? 0;
+          expect(lowCacheFreqBeforeStall).toBeGreaterThan(0);
+
           yield* rsi.recordAvoidedWork({
             botThreadId: botA,
             kind: "heartbeat_skip",
@@ -339,6 +567,23 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
             workerThreadId: ThreadId.make("worker-stalled-1"),
             detail: "Worker quiet 12m",
           });
+
+          // S11: Synthetic stall event must NOT increment unrelated rolling weakness frequencies.
+          const weaknessesAfterStall = yield* listWeaknesses(sql, botA, 20);
+          const lowCacheFreqAfterStall =
+            weaknessesAfterStall.find((w) => w.fingerprint === "telemetry:low-cache-hit-rate")
+              ?.frequency ?? 0;
+          expect(lowCacheFreqAfterStall).toBe(lowCacheFreqBeforeStall);
+
+          // S13: Two evaluations with identical timestamp resolve deterministically by highest id DESC.
+          yield* sql`
+            INSERT INTO nuko_rsi_evaluations (
+              id, bot_thread_id, suite, split, baseline_score, candidate_score,
+              delta_score, passed, cases_passed, cases_total, metrics_json, summary, created_at
+            ) VALUES
+              ('eval-tie-1', ${botA}, 'all', 'holdout', 0.5, 0.61, 0.11, 1, 5, 5, '{}', 'tie 1', ${nowIso}),
+              ('eval-tie-2', ${botA}, 'all', 'holdout', 0.5, 0.87, 0.37, 1, 5, 5, '{}', 'tie 2', ${nowIso})
+          `;
 
           // Bot B has high cache hit rate.
           yield* recordTurnTelemetryAndDetectWeaknesses(sql, {
@@ -376,6 +621,7 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
           const fleet = yield* rsi.fleetOverview();
           const rowA = fleet.bots.find((b) => b.botThreadId === botA);
           const rowB = fleet.bots.find((b) => b.botThreadId === botB);
+          expect(rowA?.latestEvalScore).toBeCloseTo(0.87, 2);
           expect(rowA?.avoidedWorkCount).toBe(1);
           expect(rowA?.cacheHitRate).toBeCloseTo(0.2, 2);
           expect(rowB?.cacheHitRate).toBeCloseTo(0.92, 2);

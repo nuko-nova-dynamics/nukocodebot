@@ -4,6 +4,8 @@ import type {
   UsageModelPriceOverride,
   UsageTokenTotals,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { UsageRecord, UsageSpeed } from "@t3tools/provider-core/server/usage";
 
@@ -453,4 +455,24 @@ export function cacheSavingsUsd(
   if (rate === null) return 0;
   const rates = ratesAt(rate, record.speed, record.totals, record.modelCalls);
   return record.totals.cachedInputTokens * (rates.inputCostPerToken - rates.cacheReadCostPerToken);
+}
+
+const RatesCacheFile = Schema.Struct({
+  fetchedAtMs: Schema.Number,
+  document: Schema.Unknown,
+});
+export const decodeRatesCache = Schema.decodeUnknownEffect(Schema.fromJsonString(RatesCacheFile));
+export const encodeRatesCache = Schema.encodeEffect(Schema.fromJsonString(RatesCacheFile));
+const decodeRatesCacheOption = Schema.decodeUnknownOption(Schema.fromJsonString(RatesCacheFile));
+
+/**
+ * Decodes `usage-model-rates.json` persisted by `UsageService` (the `{ fetchedAtMs, document }`
+ * wrapper) into a `RateTable`, returning an empty map if invalid.
+ */
+export function parsePersistedRatesCache(raw: string): RateTable {
+  const decoded = decodeRatesCacheOption(raw);
+  if (Option.isSome(decoded)) {
+    return parseRateTable(decoded.value.document);
+  }
+  return new Map();
 }

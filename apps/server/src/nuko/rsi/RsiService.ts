@@ -625,15 +625,18 @@ const make = Effect.gen(function* () {
         GROUP BY bot_thread_id
       `,
       sql<{ readonly bot_thread_id: string; readonly candidate_score: number }>`
-        SELECT e.bot_thread_id, e.candidate_score
-        FROM nuko_rsi_evaluations e
-        INNER JOIN (
-          SELECT bot_thread_id, MAX(created_at) AS max_created_at
+        SELECT bot_thread_id, candidate_score
+        FROM (
+          SELECT
+            bot_thread_id,
+            candidate_score,
+            ROW_NUMBER() OVER (
+              PARTITION BY bot_thread_id
+              ORDER BY created_at DESC, id DESC
+            ) AS rn
           FROM nuko_rsi_evaluations
-          GROUP BY bot_thread_id
-        ) latest
-          ON latest.bot_thread_id = e.bot_thread_id
-         AND latest.max_created_at = e.created_at
+        )
+        WHERE rn = 1
       `,
       sql<{ readonly bot_thread_id: string; readonly tokens: number; readonly usd: number }>`
         SELECT
@@ -652,7 +655,7 @@ const make = Effect.gen(function* () {
       }>`
         SELECT
           bot_thread_id,
-          COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS input_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd
         FROM nuko_rsi_telemetry

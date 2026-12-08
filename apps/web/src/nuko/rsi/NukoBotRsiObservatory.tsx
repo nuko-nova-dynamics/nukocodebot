@@ -57,7 +57,7 @@ import {
   SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
 import { Badge } from "~/components/ui/badge";
@@ -2151,7 +2151,6 @@ function DailyEfficiencyChart(props: {
   readonly points: ReadonlyArray<RsiTelemetryDailyPoint>;
   readonly locale: string;
 }) {
-  const gt = useGT();
   const { points, locale } = props;
   if (points.length === 0) return null;
   const maxUsd = Math.max(0.01, ...points.map((p) => p.usdCost + p.cacheSavingsUsd));
@@ -2193,8 +2192,7 @@ function DailyEfficiencyChart(props: {
         </div>
       </div>
       <svg
-        role="img"
-        aria-label={gt`Daily spend and prompt cache hit trend`}
+        aria-hidden="true"
         viewBox={`0 0 ${width} ${height + 18}`}
         className="h-32 w-full overflow-visible"
       >
@@ -2219,11 +2217,7 @@ function DailyEfficiencyChart(props: {
                 height={Math.max(1, spendH)}
                 rx="2"
                 className="fill-info/85"
-              >
-                <title>
-                  {gt`${{ day: point.day }}: ${{ spend: formatUsd(point.usdCost, locale) }} spend, ${{ saved: formatUsd(point.cacheSavingsUsd, locale) }} cache discount, ${{ hit: formatRsiPercent(point.cacheHitRate) }} cache hit, ${{ avoided: point.avoidedCount }} avoided`}
-                </title>
-              </rect>
+              />
               {saveH > 0.5 ? (
                 <rect
                   x={cx - barW / 2}
@@ -2270,6 +2264,53 @@ function DailyEfficiencyChart(props: {
           );
         })}
       </svg>
+      <div className="overflow-x-auto border-t border-border/45 pt-2">
+        <table className="w-full text-left text-2xs">
+          <caption className="sr-only">
+            <T>Daily spend and prompt cache hit trend</T>
+          </caption>
+          <thead>
+            <tr className="border-b border-border/45 text-muted-foreground">
+              <th scope="col" className="pb-1 pr-2 font-medium">
+                <T>Day</T>
+              </th>
+              <th scope="col" className="px-1.5 pb-1 text-right font-medium">
+                <T>Spend</T>
+              </th>
+              <th scope="col" className="px-1.5 pb-1 text-right font-medium">
+                <T>Cache discount</T>
+              </th>
+              <th scope="col" className="px-1.5 pb-1 text-right font-medium">
+                <T>Cache hit</T>
+              </th>
+              <th scope="col" className="pb-1 pl-1.5 text-right font-medium">
+                <T>Avoided</T>
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/30 tabular-nums">
+            {points.map((point) => (
+              <tr key={point.day}>
+                <th scope="row" className="py-1 pr-2 font-mono font-normal text-foreground">
+                  {point.day}
+                </th>
+                <td className="px-1.5 py-1 text-right text-foreground">
+                  {formatUsd(point.usdCost, locale)}
+                </td>
+                <td className="px-1.5 py-1 text-right text-success-foreground">
+                  {formatUsd(point.cacheSavingsUsd, locale)}
+                </td>
+                <td className="px-1.5 py-1 text-right text-muted-foreground">
+                  {formatRsiPercent(point.cacheHitRate)}
+                </td>
+                <td className="py-1 pl-1.5 text-right text-muted-foreground">
+                  {formatCount(point.avoidedCount, locale)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -2297,6 +2338,27 @@ function CostsPanel(props: {
     environmentId === undefined ? null : rsiEnvironment.fleetOverview({ environmentId, input: {} }),
     m,
   );
+  const fleetRefresh = fleetQuery.refresh;
+  const lastFleetRefreshSnapshotRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refreshes the mounted fleet overview RPC atom when a newer live RSI snapshot arrives.
+  useEffect(() => {
+    if (environmentId === undefined) return;
+    if (
+      lastFleetRefreshSnapshotRef.current !== null &&
+      lastFleetRefreshSnapshotRef.current !== snapshot.generatedAt
+    ) {
+      fleetRefresh();
+    }
+    lastFleetRefreshSnapshotRef.current = snapshot.generatedAt;
+  }, [environmentId, snapshot.generatedAt, fleetRefresh]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Holds a 15s polling timer while the Costs panel is mounted so fleet telemetry stays fresh.
+  useEffect(() => {
+    if (environmentId === undefined) return;
+    const timer = window.setInterval(() => {
+      fleetRefresh();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [environmentId, fleetRefresh]);
   const fleetBots = fleetQuery.data?.bots ?? [];
 
   return (

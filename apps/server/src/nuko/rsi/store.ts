@@ -127,6 +127,11 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
   if (!telemetryCols.has("provider")) {
     yield* sql.unsafe("ALTER TABLE nuko_rsi_telemetry ADD COLUMN provider TEXT");
   }
+  if (!telemetryCols.has("cache_eligible_input_tokens")) {
+    yield* sql.unsafe(
+      "ALTER TABLE nuko_rsi_telemetry ADD COLUMN cache_eligible_input_tokens INTEGER",
+    );
+  }
 
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_rsi_avoided_work (
@@ -1368,6 +1373,7 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
     readonly provider?: string | null;
     readonly model?: string | null;
     readonly inputTokens: number;
+    readonly cacheEligibleInputTokens?: number;
     readonly outputTokens: number;
     readonly cachedTokens?: number;
     readonly cacheCreationTokens?: number;
@@ -1388,7 +1394,8 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
   yield* sql`
     INSERT OR REPLACE INTO nuko_rsi_telemetry (
       id, bot_thread_id, thread_id, run_id, provider_turn_id, category, trigger_kind, provider,
-      model, input_tokens, output_tokens, cached_tokens, cache_creation_tokens, reasoning_tokens,
+      model, input_tokens, cache_eligible_input_tokens, output_tokens, cached_tokens,
+      cache_creation_tokens, reasoning_tokens,
       usd_cost, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
       recall_injected_chars, recall_stale_filtered, recall_duplicates_filtered, outcome, created_at
     ) VALUES (
@@ -1396,6 +1403,11 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
       ${entry.providerTurnId ?? null}, ${entry.category}, ${entry.triggerKind ?? "other"},
       ${entry.provider ?? null}, ${entry.model ?? null},
       ${Math.max(0, Math.round(entry.inputTokens))},
+      ${
+        entry.cacheEligibleInputTokens === undefined
+          ? null
+          : Math.max(0, Math.round(entry.cacheEligibleInputTokens))
+      },
       ${Math.max(0, Math.round(entry.outputTokens))},
       ${Math.max(0, Math.round(entry.cachedTokens ?? 0))},
       ${Math.max(0, Math.round(entry.cacheCreationTokens ?? 0))},
@@ -1429,7 +1441,7 @@ export const recordAvoidedWorkRow = Effect.fn("NukoRsi.recordAvoidedWorkRow")(fu
   },
 ) {
   yield* sql`
-    INSERT OR REPLACE INTO nuko_rsi_avoided_work (
+    INSERT OR IGNORE INTO nuko_rsi_avoided_work (
       id, bot_thread_id, kind, measured_tokens_saved, estimated_tokens_saved,
       estimated_usd_saved, detail, created_at
     ) VALUES (
@@ -1449,6 +1461,7 @@ interface TelemetryAggRow {
   readonly category: string;
   readonly turns: number;
   readonly input_tokens: number;
+  readonly cache_eligible_input_tokens: number;
   readonly output_tokens: number;
   readonly cached_tokens: number;
   readonly cache_creation_tokens: number;
@@ -1510,6 +1523,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           category,
           COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' THEN 0 ELSE 1 END), 0) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS cache_eligible_input_tokens,
           COALESCE(SUM(output_tokens), 0) AS output_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
@@ -1595,6 +1609,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
         readonly day: string;
         readonly turns: number;
         readonly input_tokens: number;
+        readonly cache_eligible_input_tokens: number;
         readonly output_tokens: number;
         readonly cached_tokens: number;
         readonly usd_cost: number;
@@ -1604,6 +1619,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           substr(created_at, 1, 10) AS day,
           COUNT(*) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+          COALESCE(SUM(COALESCE(cache_eligible_input_tokens, input_tokens)), 0) AS cache_eligible_input_tokens,
           COALESCE(SUM(output_tokens), 0) AS output_tokens,
           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
           COALESCE(SUM(usd_cost), 0) AS usd_cost,
@@ -1649,7 +1665,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
     ]);
 
   let totalTurns = 0;
-  let totalInputTokens = 0;
+  let totalCacheEligibleInputTokens = 0;
   let totalTokens = 0;
   let totalCachedTokens = 0;
   let totalCacheCreationTokens = 0;
@@ -1668,7 +1684,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
   const byCategory: Array<RsiTelemetrySummary["byCategory"][number]> = [];
   for (const row of rows) {
     totalTurns += row.turns;
-    totalInputTokens += row.input_tokens;
+    totalCacheEligibleInputTokens += row.cache_eligible_input_tokens;
     totalTokens += row.input_tokens + row.output_tokens;
     totalCachedTokens += row.cached_tokens;
     totalCacheCreationTokens += row.cache_creation_tokens;
@@ -1728,13 +1744,17 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
   const dailyTrend: Array<RsiTelemetryDailyPoint> = [...allDays].toSorted().map((day) => {
     const t = telByDay.get(day);
     const input = t?.input_tokens ?? 0;
+    const cacheEligible = t?.cache_eligible_input_tokens ?? input;
     const cached = t?.cached_tokens ?? 0;
     return {
       day,
       turns: t?.turns ?? 0,
       totalTokens: input + (t?.output_tokens ?? 0),
       cachedTokens: cached,
-      cacheHitRate: input === 0 ? 0 : Math.min(1, Math.round((cached / input) * 10_000) / 10_000),
+      cacheHitRate:
+        cacheEligible === 0
+          ? 0
+          : Math.min(1, Math.round((cached / cacheEligible) * 10_000) / 10_000),
       usdCost: roundUsd4(t?.usd_cost ?? 0),
       cacheSavingsUsd: roundUsd4(t?.cache_savings_usd ?? 0),
       avoidedCount: avoidedByDay.get(day) ?? 0,
@@ -1769,9 +1789,12 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
   };
 
   const cacheHitRate =
-    totalInputTokens === 0
+    totalCacheEligibleInputTokens === 0
       ? 0
-      : Math.min(1, Math.round((totalCachedTokens / totalInputTokens) * 10_000) / 10_000);
+      : Math.min(
+          1,
+          Math.round((totalCachedTokens / totalCacheEligibleInputTokens) * 10_000) / 10_000,
+        );
 
   return {
     windowHours,

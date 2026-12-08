@@ -20,7 +20,9 @@ import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoBotFileRead } from "../fileRead/tool.ts";
+import { FileReadParameters, nukoBotFileRead } from "../fileRead/tool.ts";
+
+const decodeFileReadParams = Schema.decodeUnknownEffect(FileReadParameters);
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import { nukoGuardDreamSharedWrite } from "../memory/dream.ts";
 import { tokenizeForMatching } from "./knowledge.ts";
@@ -903,26 +905,21 @@ const nukoBotRecipeAction = Effect.fn("NukoRsi.botRecipeTool")(function* (
           }),
         );
       }
-      const path = typeof params["path"] === "string" ? params["path"].trim() : "";
-      if (path === "") {
-        return Effect.fail(
-          new NukoRsiError({ message: "file_read recipe step requires params.path." }),
-        );
-      }
-      return nukoBotFileRead({
-        path,
-        ...(typeof params["tailBytes"] === "number" ? { tailBytes: params["tailBytes"] } : {}),
-        ...(typeof params["startLine"] === "number" ? { startLine: params["startLine"] } : {}),
-        ...(typeof params["endLine"] === "number" ? { endLine: params["endLine"] } : {}),
-        ...(typeof params["pattern"] === "string" ? { pattern: params["pattern"] } : {}),
-        ...(typeof params["maxMatches"] === "number" ? { maxMatches: params["maxMatches"] } : {}),
-        ...(typeof params["offset"] === "number" ? { offset: params["offset"] } : {}),
-        ...(typeof params["limit"] === "number" ? { limit: params["limit"] } : {}),
-      }).pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(BotService.BotService, botService),
-        Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
-        Effect.mapError((err) => new NukoRsiError({ message: err.message })),
+      return decodeFileReadParams(params).pipe(
+        Effect.mapError(
+          (err) =>
+            new NukoRsiError({
+              message: `Invalid file_read recipe parameters: ${String(err)}`,
+            }),
+        ),
+        Effect.flatMap((decoded) =>
+          nukoBotFileRead(decoded).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(BotService.BotService, botService),
+            Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
+            Effect.mapError((err) => new NukoRsiError({ message: err.message })),
+          ),
+        ),
       );
     },
   });

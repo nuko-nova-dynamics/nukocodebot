@@ -23,7 +23,7 @@ import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts
 import {
   createOverrideRateTable,
   lookupRate,
-  parseRateTable,
+  parsePersistedRatesCache,
   priceUsageWithCacheSavings,
   type RateTable,
 } from "../../usage/usagePricing.ts";
@@ -57,8 +57,7 @@ export function loadCachedUsageRateTable(stateDir: string | undefined): RateTabl
       return cachedRateFile.table;
     }
     const raw = NodeFS.readFileSync(filePath, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    const table = parseRateTable(parsed);
+    const table = parsePersistedRatesCache(raw);
     if (table.size === 0) return undefined;
     cachedRateFile = { path: filePath, mtimeMs: stat.mtimeMs, table };
     return table;
@@ -236,10 +235,12 @@ export function estimateTurnUsdCost(input: EstimateTurnUsdCostInput): number {
 
 const DREAM_TITLE_PATTERN = /\b(?:nightly\s+)?dream\b/iu;
 const DREAM_TASK_PATTERN = /\bdream\b/iu;
-const HEARTBEAT_TITLE_PATTERN = /\bheartbeat\b/iu;
+const HEARTBEAT_TASK_PATTERN = /\bheartbeat\b/iu;
 const RSI_VERIFIER_TITLE_PATTERN = /\brsi\s+verif(?:ier|ication)\b|\bverifier\b/iu;
 const RSI_EXPERIMENT_TITLE_PATTERN =
   /^(?:\[rsi\]|rsi[\s:_-])|\brsi\s+(?:experiment|improvement|verifier)\b/iu;
+
+export type TelemetryRoutineKind = "heartbeat" | "dream" | "routine";
 
 export interface ClassifyTelemetryTriggerInput extends ClassifyTelemetryCategoryInput {
   readonly isWakeNotification?: boolean | undefined;
@@ -252,16 +253,20 @@ export function classifyTelemetryTriggerKind(
   if (input.isCompactionFlush === true) return "compaction";
   const title = (input.title ?? "").trim();
   const scheduledTaskId = (input.scheduledTaskId ?? "").trim();
-  if (input.isRsiExperiment === true || RSI_EXPERIMENT_TITLE_PATTERN.test(title)) {
+  if (
+    input.isRsiExperiment === true ||
+    (!input.isBotThread && RSI_EXPERIMENT_TITLE_PATTERN.test(title))
+  ) {
     return RSI_VERIFIER_TITLE_PATTERN.test(title) ? "rsi_verifier" : "rsi_experiment";
   }
-  if (DREAM_TITLE_PATTERN.test(title) || DREAM_TASK_PATTERN.test(scheduledTaskId)) {
-    return "dream";
+  if (input.routineKind === "dream") return "dream";
+  if (input.routineKind === "heartbeat") return "heartbeat";
+  if (input.routineKind === "routine") return "routine";
+  if (scheduledTaskId !== "") {
+    if (DREAM_TASK_PATTERN.test(scheduledTaskId)) return "dream";
+    if (HEARTBEAT_TASK_PATTERN.test(scheduledTaskId)) return "heartbeat";
+    return "routine";
   }
-  if (HEARTBEAT_TITLE_PATTERN.test(title) || HEARTBEAT_TITLE_PATTERN.test(scheduledTaskId)) {
-    return "heartbeat";
-  }
-  if (scheduledTaskId !== "") return "routine";
   if (input.isSubagent === true || !input.isBotThread) return "worker";
   if (input.isWakeNotification === true) return "wake";
   return "user";
@@ -271,6 +276,7 @@ export interface ClassifyTelemetryCategoryInput {
   readonly isBotThread: boolean;
   readonly title?: string | null | undefined;
   readonly scheduledTaskId?: string | null | undefined;
+  readonly routineKind?: TelemetryRoutineKind | null | undefined;
   readonly isSubagent?: boolean | undefined;
   readonly isRsiExperiment?: boolean | undefined;
 }
@@ -281,14 +287,19 @@ export function classifyTelemetryCategory(
   if (input.isRsiExperiment === true) return "experiment";
   const title = (input.title ?? "").trim();
   const scheduledTaskId = (input.scheduledTaskId ?? "").trim();
-  if (DREAM_TITLE_PATTERN.test(title) || DREAM_TASK_PATTERN.test(scheduledTaskId)) {
-    return "dream";
-  }
-  if (RSI_EXPERIMENT_TITLE_PATTERN.test(title)) {
+  if (!input.isBotThread && RSI_EXPERIMENT_TITLE_PATTERN.test(title)) {
     return "experiment";
   }
-  if (scheduledTaskId !== "") {
+  if (input.routineKind === "dream") {
+    return "dream";
+  }
+  if (input.routineKind === "heartbeat" || input.routineKind === "routine") {
     return "routine";
+  }
+  if (scheduledTaskId !== "") {
+    return DREAM_TITLE_PATTERN.test(title) || DREAM_TASK_PATTERN.test(scheduledTaskId)
+      ? "dream"
+      : "routine";
   }
   if (input.isSubagent === true || !input.isBotThread) {
     return "worker";
@@ -327,6 +338,8 @@ export interface RecordTurnTelemetryInput {
   readonly provider?: string | null | undefined;
   readonly model?: string | null | undefined;
   readonly inputTokens: number;
+  /** Input tokens with a known cache breakdown (excludes `otherUsage` whose breakdown is unavailable). */
+  readonly cacheEligibleInputTokens?: number | undefined;
   readonly outputTokens: number;
   readonly cachedTokens?: number | undefined;
   readonly cacheCreationTokens?: number | undefined;
@@ -355,7 +368,7 @@ export interface RecordTurnTelemetryResult {
 
 interface RecentTelemetryRow {
   readonly tool_errors: number;
-  readonly input_tokens: number;
+  readonly cache_eligible_input_tokens: number;
   readonly cached_tokens: number;
   readonly compaction_occurred: number;
   readonly category: string;
@@ -368,6 +381,10 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
   yield* ensureRsiTables(sql);
 
   const inputTokens = safeTokenCount(input.inputTokens);
+  const cacheEligibleInputTokens =
+    input.cacheEligibleInputTokens === undefined
+      ? inputTokens
+      : Math.min(inputTokens, safeTokenCount(input.cacheEligibleInputTokens));
   const outputTokens = safeTokenCount(input.outputTokens);
   const cachedTokens = safeTokenCount(input.cachedTokens);
   const cacheCreationTokens = safeTokenCount(input.cacheCreationTokens);
@@ -406,6 +423,7 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     provider: input.provider ?? null,
     model: input.model ?? null,
     inputTokens,
+    cacheEligibleInputTokens,
     outputTokens,
     cachedTokens,
     cacheCreationTokens,
@@ -423,15 +441,24 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     createdAt: input.createdAt,
   });
 
-  const recentRows = yield* sql<RecentTelemetryRow>`
-    SELECT tool_errors, input_tokens, cached_tokens, compaction_occurred, category, usd_cost
-    FROM nuko_rsi_telemetry
-    WHERE bot_thread_id = ${input.botThreadId}
-      AND id NOT LIKE 'rec-%'
-      AND id NOT LIKE 'stall-%'
-    ORDER BY created_at DESC, rowid DESC
-    LIMIT ${ROLLING_WINDOW_SIZE}
-  `;
+  const isSyntheticRow = input.id.startsWith("rec-") || input.id.startsWith("stall-");
+  const recentRows = isSyntheticRow
+    ? ([] as ReadonlyArray<RecentTelemetryRow>)
+    : yield* sql<RecentTelemetryRow>`
+        SELECT
+          tool_errors,
+          COALESCE(cache_eligible_input_tokens, input_tokens) AS cache_eligible_input_tokens,
+          cached_tokens,
+          compaction_occurred,
+          category,
+          usd_cost
+        FROM nuko_rsi_telemetry
+        WHERE bot_thread_id = ${input.botThreadId}
+          AND id NOT LIKE 'rec-%'
+          AND id NOT LIKE 'stall-%'
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ${ROLLING_WINDOW_SIZE}
+      `;
 
   const recentCount = recentRows.length;
   const recentToolErrors = recentRows.reduce((sum, row) => sum + row.tool_errors, 0);
@@ -441,7 +468,8 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
 
   if (
     toolErrors >= SINGLE_TURN_TOOL_ERROR_THRESHOLD ||
-    (recentCount >= ROLLING_TOOL_ERROR_MIN_TURNS &&
+    (!isSyntheticRow &&
+      recentCount >= ROLLING_TOOL_ERROR_MIN_TURNS &&
       rollingToolErrorRate >= ROLLING_TOOL_ERROR_RATE_THRESHOLD)
   ) {
     yield* upsertWeakness(sql, {
@@ -506,67 +534,73 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     weaknessesUpdated += 1;
   }
 
-  // Efficiency detector 1: low prompt-cache hit rate on heavy multi-turn sessions.
-  const cacheWindow = recentRows.slice(0, 10);
-  if (cacheWindow.length >= LOW_CACHE_MIN_TURNS) {
-    const windowInput = cacheWindow.reduce((sum, row) => sum + row.input_tokens, 0);
-    const windowCached = cacheWindow.reduce((sum, row) => sum + row.cached_tokens, 0);
-    const avgInput = windowInput / cacheWindow.length;
-    const hitRate = windowInput > 0 ? windowCached / windowInput : 1;
-    if (avgInput >= LOW_CACHE_MIN_AVG_INPUT_TOKENS && hitRate < LOW_CACHE_HIT_RATE_THRESHOLD) {
+  // Rolling provider-turn efficiency detectors run only on real provider-turn observations.
+  if (!isSyntheticRow) {
+    // Efficiency detector 1: low prompt-cache hit rate on heavy multi-turn sessions.
+    const cacheWindow = recentRows.slice(0, 10);
+    if (cacheWindow.length >= LOW_CACHE_MIN_TURNS) {
+      const windowInput = cacheWindow.reduce(
+        (sum, row) => sum + row.cache_eligible_input_tokens,
+        0,
+      );
+      const windowCached = cacheWindow.reduce((sum, row) => sum + row.cached_tokens, 0);
+      const avgInput = windowInput / cacheWindow.length;
+      const hitRate = computeCacheHitRate(windowInput, windowCached);
+      if (avgInput >= LOW_CACHE_MIN_AVG_INPUT_TOKENS && hitRate < LOW_CACHE_HIT_RATE_THRESHOLD) {
+        yield* upsertWeakness(sql, {
+          id: yield* nextWeaknessId(),
+          botThreadId: input.botThreadId,
+          domain: "behavior",
+          source: "telemetry",
+          title: "Low prompt-cache hit rate on multi-turn context",
+          evidence: `Last ${cacheWindow.length} turns averaged ${Math.round(avgInput).toLocaleString()} input tokens with ${(hitRate * 100).toFixed(1)}% cache hits (target >=55%). Check volatile prompt prefixes or session restarts.`,
+          fingerprint: "telemetry:low-cache-hit-rate",
+          severity: 3,
+          nowIso: input.createdAt,
+        });
+        weaknessesUpdated += 1;
+      }
+    }
+
+    // Efficiency detector 2: frequent context compactions in the rolling window.
+    const recentCompactions = recentRows.reduce((sum, row) => sum + row.compaction_occurred, 0);
+    if (compactionOccurred && recentCompactions >= FREQUENT_COMPACTIONS_THRESHOLD) {
       yield* upsertWeakness(sql, {
         id: yield* nextWeaknessId(),
         botThreadId: input.botThreadId,
-        domain: "behavior",
+        domain: "memory",
         source: "telemetry",
-        title: "Low prompt-cache hit rate on multi-turn context",
-        evidence: `Last ${cacheWindow.length} turns averaged ${Math.round(avgInput).toLocaleString()} input tokens with ${(hitRate * 100).toFixed(1)}% cache hits (target >=55%). Check volatile prompt prefixes or session restarts.`,
-        fingerprint: "telemetry:low-cache-hit-rate",
+        title: "Frequent context compactions inflating token usage",
+        evidence: `${recentCompactions} compactions recorded across the last ${recentCount} turns; prefer bounded tool reads, deterministic recipes, and compact recall budgets.`,
+        fingerprint: "telemetry:frequent-compactions",
         severity: 3,
         nowIso: input.createdAt,
       });
       weaknessesUpdated += 1;
     }
-  }
 
-  // Efficiency detector 2: frequent context compactions in the rolling window.
-  const recentCompactions = recentRows.reduce((sum, row) => sum + row.compaction_occurred, 0);
-  if (compactionOccurred && recentCompactions >= FREQUENT_COMPACTIONS_THRESHOLD) {
-    yield* upsertWeakness(sql, {
-      id: yield* nextWeaknessId(),
-      botThreadId: input.botThreadId,
-      domain: "memory",
-      source: "telemetry",
-      title: "Frequent context compactions inflating token usage",
-      evidence: `${recentCompactions} compactions recorded across the last ${recentCount} turns; prefer bounded tool reads, deterministic recipes, and compact recall budgets.`,
-      fingerprint: "telemetry:frequent-compactions",
-      severity: 3,
-      nowIso: input.createdAt,
-    });
-    weaknessesUpdated += 1;
-  }
-
-  // Efficiency detector 3: high routine/background spend share (prime candidate for deterministic recipes).
-  if (recentCount >= HIGH_ROUTINE_SPEND_MIN_TURNS) {
-    const routineRows = recentRows.filter((row) => row.category === "routine");
-    const routineUsd = routineRows.reduce((sum, row) => sum + row.usd_cost, 0);
-    const routineShare = routineRows.length / recentCount;
-    if (
-      routineShare >= HIGH_ROUTINE_SPEND_SHARE_THRESHOLD &&
-      routineUsd >= HIGH_ROUTINE_SPEND_USD_THRESHOLD
-    ) {
-      yield* upsertWeakness(sql, {
-        id: yield* nextWeaknessId(),
-        botThreadId: input.botThreadId,
-        domain: "behavior",
-        source: "telemetry",
-        title: "High routine spend: candidate for deterministic recipe",
-        evidence: `${routineRows.length}/${recentCount} recent turns (${(routineShare * 100).toFixed(0)}%) were routines totaling $${routineUsd.toFixed(2)}. Convert recurring read-and-diff checks into a versioned t3_bot_recipe.`,
-        fingerprint: "telemetry:high-routine-spend",
-        severity: 2,
-        nowIso: input.createdAt,
-      });
-      weaknessesUpdated += 1;
+    // Efficiency detector 3: high routine/background spend share (prime candidate for deterministic recipes).
+    if (recentCount >= HIGH_ROUTINE_SPEND_MIN_TURNS) {
+      const routineRows = recentRows.filter((row) => row.category === "routine");
+      const routineUsd = routineRows.reduce((sum, row) => sum + row.usd_cost, 0);
+      const routineShare = routineRows.length / recentCount;
+      if (
+        routineShare >= HIGH_ROUTINE_SPEND_SHARE_THRESHOLD &&
+        routineUsd >= HIGH_ROUTINE_SPEND_USD_THRESHOLD
+      ) {
+        yield* upsertWeakness(sql, {
+          id: yield* nextWeaknessId(),
+          botThreadId: input.botThreadId,
+          domain: "behavior",
+          source: "telemetry",
+          title: "High routine spend: candidate for deterministic recipe",
+          evidence: `${routineRows.length}/${recentCount} recent turns (${(routineShare * 100).toFixed(0)}%) were routines totaling $${routineUsd.toFixed(2)}. Convert recurring read-and-diff checks into a versioned t3_bot_recipe.`,
+          fingerprint: "telemetry:high-routine-spend",
+          severity: 2,
+          nowIso: input.createdAt,
+        });
+        weaknessesUpdated += 1;
+      }
     }
   }
 
@@ -620,19 +654,98 @@ const resolveOwningBotThreadId = Effect.fn("NukoRsi.resolveOwningBotThreadId")(f
   return null;
 });
 
-const extractTurnTokenUsage = (turn: OrchestrationV2ProviderTurn) => {
+export function computeCacheHitRate(inputTokens: number, cachedTokens: number): number {
+  const safeInput = safeTokenCount(inputTokens);
+  if (safeInput <= 0) return 1;
+  return Math.min(1, Math.max(0, safeTokenCount(cachedTokens) / safeInput));
+}
+
+export interface NormalizedTurnTokenUsage {
+  /** Total input tokens (primary + otherUsage) for budget accounting. */
+  readonly inputTokens: number;
+  /** Primary-agent input tokens whose cache breakdown is known (denominator for cacheHitRate). */
+  readonly cacheEligibleInputTokens: number;
+  /** Total output tokens (primary + otherUsage) for budget accounting. */
+  readonly outputTokens: number;
+  readonly primaryOutputTokens: number;
+  readonly cachedTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly reasoningTokens: number;
+  /** Additional provider-ledger tokens whose model/cache breakdown is unavailable. */
+  readonly excludedOtherInputTokens: number;
+  readonly excludedOtherOutputTokens: number;
+}
+
+/**
+ * Separates primary-agent usage (known cache breakdown) from `otherUsage` (subagent/compaction
+ * ledger counts without a cache breakdown) so total budget accounting keeps all tokens while
+ * cache hit rates are computed strictly from `cacheEligibleInputTokens`.
+ */
+export function normalizeTurnUsageForTelemetry(
+  turn: Pick<OrchestrationV2ProviderTurn, "turnTokenUsage" | "tokenUsage">,
+): NormalizedTurnTokenUsage {
   const primary = turn.turnTokenUsage;
   const fallback = turn.tokenUsage;
-  const otherInput = primary?.otherUsage?.inputTokens ?? 0;
-  const otherOutput = primary?.otherUsage?.outputTokens ?? 0;
+  const primaryInputTokens = safeTokenCount(primary?.inputTokens ?? fallback?.inputTokens);
+  const primaryOutputTokens = safeTokenCount(primary?.outputTokens ?? fallback?.outputTokens);
+  const excludedOtherInputTokens = safeTokenCount(primary?.otherUsage?.inputTokens);
+  const excludedOtherOutputTokens = safeTokenCount(primary?.otherUsage?.outputTokens);
+  const cachedTokens = Math.min(
+    primaryInputTokens,
+    safeTokenCount(primary?.cachedInputTokens ?? fallback?.cachedInputTokens),
+  );
+  const cacheCreationTokens = Math.min(
+    Math.max(0, primaryInputTokens - cachedTokens),
+    safeTokenCount(primary?.cacheCreationTokens),
+  );
+  const reasoningTokens = Math.min(primaryOutputTokens, safeTokenCount(primary?.reasoningTokens));
   return {
-    inputTokens: (primary?.inputTokens ?? fallback?.inputTokens ?? 0) + otherInput,
-    outputTokens: (primary?.outputTokens ?? fallback?.outputTokens ?? 0) + otherOutput,
-    cachedTokens: primary?.cachedInputTokens ?? fallback?.cachedInputTokens ?? 0,
-    cacheCreationTokens: primary?.cacheCreationTokens ?? 0,
-    reasoningTokens: primary?.reasoningTokens ?? 0,
+    inputTokens: primaryInputTokens + excludedOtherInputTokens,
+    cacheEligibleInputTokens: primaryInputTokens,
+    outputTokens: primaryOutputTokens + excludedOtherOutputTokens,
+    primaryOutputTokens,
+    cachedTokens,
+    cacheCreationTokens,
+    reasoningTokens,
+    excludedOtherInputTokens,
+    excludedOtherOutputTokens,
   };
-};
+}
+
+const resolveRoutineKindForTurn = Effect.fn("NukoRsi.resolveRoutineKindForTurn")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly scheduledTaskId: string | null;
+  },
+) {
+  const mapRow = (
+    row: { readonly kind: string | null } | undefined,
+  ): TelemetryRoutineKind | null => {
+    if (row === undefined) return null;
+    if (row.kind === "heartbeat") return "heartbeat";
+    if (row.kind === "dream") return "dream";
+    return "routine";
+  };
+
+  if (input.scheduledTaskId !== null) {
+    const byTask = yield* sql<{ readonly kind: string | null }>`
+      SELECT kind FROM nuko_routines WHERE task_id = ${input.scheduledTaskId} LIMIT 1
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly kind: string | null }>));
+    const mapped = mapRow(byTask[0]);
+    if (mapped !== null) return mapped;
+  }
+
+  const byThread = yield* sql<{ readonly kind: string | null }>`
+    SELECT r.kind AS kind
+    FROM nuko_routine_runs run
+    JOIN nuko_routines r ON r.task_id = run.task_id
+    WHERE run.thread_id = ${input.threadId}
+    ORDER BY run.started_at DESC
+    LIMIT 1
+  `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly kind: string | null }>));
+  return mapRow(byThread[0]);
+});
 
 export interface HandleOrchestrationDomainEventForRsiDeps {
   readonly sql: SqlClient.SqlClient;
@@ -696,9 +809,6 @@ export function handleOrchestrationDomainEventForRsi(
           if (item.scheduledTaskId !== undefined) {
             scheduledTaskId = item.scheduledTaskId;
           }
-          if (item.creationSource === "server" && item.scheduledTaskId === undefined) {
-            isWakeNotification = true;
-          }
           if (
             isServerPreCompactionFlushMessage({
               id: item.messageId ?? "",
@@ -708,11 +818,24 @@ export function handleOrchestrationDomainEventForRsi(
             })
           ) {
             isCompactionFlush = true;
+          } else if (
+            item.scheduledTaskId === undefined &&
+            item.createdBy === "agent" &&
+            (item.creationSource === "server" ||
+              item.creationSource === "mcp" ||
+              item.senderThreadId !== undefined ||
+              item.linkedSender !== undefined)
+          ) {
+            isWakeNotification = true;
           }
         }
       }
 
-      const usage = extractTurnTokenUsage(turn);
+      const usage = normalizeTurnUsageForTelemetry(turn);
+      const routineKind = yield* resolveRoutineKindForTurn(deps.sql, {
+        threadId: event.threadId,
+        scheduledTaskId,
+      });
       const durationMs =
         turn.startedAt !== null && turn.completedAt !== null
           ? Math.max(
@@ -728,6 +851,7 @@ export function handleOrchestrationDomainEventForRsi(
         isBotThread: nukoIsBot(thread),
         title: thread.title,
         scheduledTaskId,
+        routineKind,
         isSubagent: thread.lineage.relationshipToParent === "subagent",
         isRsiExperiment,
       });
@@ -735,6 +859,7 @@ export function handleOrchestrationDomainEventForRsi(
         isBotThread: nukoIsBot(thread),
         title: thread.title,
         scheduledTaskId,
+        routineKind,
         isSubagent: thread.lineage.relationshipToParent === "subagent",
         isRsiExperiment,
         isWakeNotification,
@@ -758,6 +883,7 @@ export function handleOrchestrationDomainEventForRsi(
         provider: thread.modelSelection.instanceId,
         model,
         inputTokens: usage.inputTokens,
+        cacheEligibleInputTokens: usage.cacheEligibleInputTokens,
         outputTokens: usage.outputTokens,
         cachedTokens: usage.cachedTokens,
         cacheCreationTokens: usage.cacheCreationTokens,

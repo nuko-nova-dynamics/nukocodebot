@@ -24667,19 +24667,6 @@
     }
   ],
   "7d01985acff81c92": "Fermer la discussion",
-  "9192821988385459": "Daily spend and prompt cache hit trend",
-  "71b4e2877ab0f674": [
-    ["day"],
-    ": ",
-    ["spend"],
-    " spend, ",
-    ["saved"],
-    " cache discount, ",
-    ["hit"],
-    " cache hit, ",
-    ["avoided"],
-    " avoided"
-  ],
   "1adfdd96198cbffa": "Cache hit rate",
   "433265a730ed71e8": [["cached"], " cached · ", ["created"], " write"],
   "0730c83cbb67339a": "Cache billing savings",
@@ -24742,5 +24729,9 @@
   "06e23823f323893f": "Avoided",
   "c7da941b4eb51721": "Recipes",
   "0d01c1bd0e3da15c": "Cache hit & saved",
-  "71c06ad818656cfd": "Avoided work"
+  "71c06ad818656cfd": "Avoided work",
+  "13c36dfbfe886852": "Daily spend and prompt cache hit trend",
+  "eacbcc2b9f1b21e8": "Jour",
+  "3c9c17289712bd11": "Spend",
+  "d816bc7b833146bd": "Cache hit"
 }

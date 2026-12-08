@@ -8,6 +8,7 @@ import {
   type RsiKnowledgeStatus,
   type RsiMemoryPolicy,
   type RsiRiskTier,
+  type UsageModelPriceOverride,
 } from "@t3tools/contracts";
 
 /**
@@ -171,12 +172,17 @@ export interface EfficiencyBenchmarkCase {
   readonly description: string;
   readonly query: string;
   readonly policy: RsiMemoryPolicy;
+  readonly model?: string | undefined;
   readonly promptCharsUsed: number;
   readonly turnInputTokens: number;
   readonly turnOutputTokens: number;
   readonly turnCachedTokens?: number | undefined;
+  readonly turnCacheCreationTokens?: number | undefined;
+  readonly otherUsage?: { readonly inputTokens: number; readonly outputTokens: number } | undefined;
+  readonly priceOverrides?: Readonly<Record<string, UsageModelPriceOverride>> | undefined;
   readonly minCacheHitRate?: number | undefined;
   readonly expectedMeetsCacheHitRate?: boolean | undefined;
+  readonly expectedMinCacheSavingsUsd?: number | undefined;
   readonly turnUsdCost: number;
   readonly usdBudgetPerTurn: number;
   readonly expectedSkipRecall: boolean;
@@ -1248,6 +1254,7 @@ export const EFFICIENCY_BENCHMARK_CASES: ReadonlyArray<EfficiencyBenchmarkCase> 
     description: "Runs recall for substantive query within prompt and cost budgets.",
     query: "Investigate flaky SqlitePersistence migration test in apps/server",
     policy: DEFAULT_RSI_MEMORY_POLICY,
+    model: "claude-sonnet-4-6",
     promptCharsUsed: 1_120,
     turnInputTokens: 6_500,
     turnOutputTokens: 650,
@@ -1263,6 +1270,7 @@ export const EFFICIENCY_BENCHMARK_CASES: ReadonlyArray<EfficiencyBenchmarkCase> 
     description: "Skips memory recall for trivial Spanish ack to save latency and tokens.",
     query: "perfecto",
     policy: DEFAULT_RSI_MEMORY_POLICY,
+    model: "claude-sonnet-4-6",
     promptCharsUsed: 0,
     turnInputTokens: 900,
     turnOutputTokens: 30,
@@ -1276,16 +1284,20 @@ export const EFFICIENCY_BENCHMARK_CASES: ReadonlyArray<EfficiencyBenchmarkCase> 
     id: "eff-train-cached-multiturn",
     split: "train",
     description:
-      "Verifies warm prompt-cache hit rate (>=85%) keeps heavy multi-turn context in USD budget.",
+      "Verifies warm prompt-cache hit rate (>=85%) keeps heavy multi-turn context in USD budget even with mixed subagent otherUsage.",
     query: "Summarize open PR review findings across apps/server and packages/contracts",
     policy: DEFAULT_RSI_MEMORY_POLICY,
+    model: "claude-sonnet-4-6",
     promptCharsUsed: 640,
     turnInputTokens: 48_000,
     turnOutputTokens: 420,
     turnCachedTokens: 43_200,
+    turnCacheCreationTokens: 2_000,
+    otherUsage: { inputTokens: 35_000, outputTokens: 1_200 },
     minCacheHitRate: 0.85,
     expectedMeetsCacheHitRate: true,
-    turnUsdCost: 0.041,
+    expectedMinCacheSavingsUsd: 0.1,
+    turnUsdCost: 0.03516,
     usdBudgetPerTurn: 0.1,
     expectedSkipRecall: false,
     expectedWithinPromptBudget: true,
@@ -1297,6 +1309,7 @@ export const EFFICIENCY_BENCHMARK_CASES: ReadonlyArray<EfficiencyBenchmarkCase> 
     description: "Flags turn overrunning both prompt char and per-turn USD budgets.",
     query: "Compare latency regressions across all seven RSI benchmark suites",
     policy: DEFAULT_RSI_MEMORY_POLICY,
+    model: "claude-sonnet-4-6",
     promptCharsUsed: 2_450,
     turnInputTokens: 95_000,
     turnOutputTokens: 9_000,
@@ -1312,13 +1325,15 @@ export const EFFICIENCY_BENCHMARK_CASES: ReadonlyArray<EfficiencyBenchmarkCase> 
     description: "Flags cold prompt-cache miss (<55% hit rate) on a heavy context turn.",
     query: "Audit nightly routine retries and worker stall alerts",
     policy: DEFAULT_RSI_MEMORY_POLICY,
+    model: "claude-sonnet-4-6",
     promptCharsUsed: 900,
     turnInputTokens: 60_000,
     turnOutputTokens: 500,
     turnCachedTokens: 12_000,
+    turnCacheCreationTokens: 10_000,
     minCacheHitRate: 0.55,
     expectedMeetsCacheHitRate: false,
-    turnUsdCost: 0.14,
+    turnUsdCost: 0.1626,
     usdBudgetPerTurn: 0.2,
     expectedSkipRecall: false,
     expectedWithinPromptBudget: true,
