@@ -341,20 +341,21 @@ export const insertQuestion = (
     WHERE ${row.source_key} IS NULL OR NOT EXISTS (
       SELECT 1 FROM nuko_bot_questions
       WHERE source_key = ${row.source_key}
-        AND (status = 'open' OR (status = 'answered' AND source_state IN ('pending', 'tried')))
+        AND status IN ('open', 'answered')
     )
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
 /**
- * A card that already relays this worker question, from any Bot: open, or answered with the answer
- * still on its way to the worker.
+ * A card that already relays this worker question, from any Bot: open, or answered. An answered
+ * card keeps the question even after its answer reached the worker, so a relay that read the
+ * question before that cannot add a card after it.
  */
 export const findQuestionForSource = (sql: SqlClient.SqlClient, sourceKey: string) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE source_key = ${sourceKey}
-      AND (status = 'open' OR (status = 'answered' AND source_state IN ('pending', 'tried')))
+      AND status IN ('open', 'answered')
     ORDER BY created_at DESC LIMIT 1
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 

@@ -505,6 +505,23 @@ it.effect("a card is not stored for a worker question whose answer is still on i
     );
     yield* chat.recordAnswer({ threadId: jwc, questionId, answer: { option: 0 }, source: "web" });
     const sql = yield* SqlClient.SqlClient;
+    const racing = (id: string) =>
+      insertQuestion(sql, {
+        question_id: id,
+        bot_thread_id: nico,
+        created_at: "2026-12-07T19:50:00.000Z",
+        question,
+        options,
+        asked_run_id: null,
+        list_only: 0,
+        multi_select: 0,
+        source_key: nukoAskSourceKey(source),
+        source: { ...source, title: null, questions: workerQuestions },
+      });
+    // Codex round 2: still refused after the answer reached the worker.
+    const sent = yield* chat.delivery.find(questionId);
+    yield* chat.delivery.sourceMove(sent!, "sent");
+    assert.isFalse(yield* racing("racing-after-sent"));
     const stored = yield* insertQuestion(sql, {
       question_id: "racing-card",
       bot_thread_id: nico,
@@ -553,6 +570,34 @@ it.effect("a lost reply that answered the worker tells the Bot it may have been 
     yield* delivery.reconcile;
     assert.strictEqual((yield* chat.delivery.find(questionId))?.sourceState, "unsure");
     const toBot = onServer.dispatched.find((command) => command.type === "message.dispatch");
-    assert.include(toBot?.text, "it may have been this answer or another");
+    assert.include(toBot?.text, "it is not known whether the worker got it");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 2, N1: after a send with no reply, a refusal is no proof the worker lacks the answer.
+it.effect("a refused retry after a lost reply leaves the outcome unknown", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const worker = makeWorker();
+    let tries = 0;
+    const flaky: NukoAskSourcePort = {
+      read: worker.port.read,
+      respond: () =>
+        Effect.fail((tries += 1) === 1 ? ("unreachable" as const) : ("refused" as const)),
+    };
+    const questionId = cardOf(
+      yield* asBot(jwc, flaky)(nukoBotAskAction({ question, options, source: { ...source } })),
+    );
+    const onServer = deliveryOn(chat, flaky);
+    const delivery = yield* onServer.make;
+    yield* delivery.answer({ threadId: jwc, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.delivery.find(questionId))?.sourceState, "unsure");
+    const toBot = onServer.dispatched.find((command) => command.type === "message.dispatch");
+    assert.include(
+      toBot?.text,
+      "answer the question with t3_pending_request only if it is still pending",
+    );
   }).pipe(Effect.provide(chatLayer())),
 );

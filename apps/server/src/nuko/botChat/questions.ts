@@ -108,7 +108,7 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
     case "settled":
       return `the worker's question in ${where} was already answered or closed, so this answer did not go to it.`;
     case "unsure":
-      return `the worker's question in ${where} is answered now, but a reply from its machine was lost, so it may have been this answer or another. Read that thread before you act on it, and do not answer the question again.`;
+      return `sent this answer to the worker's question in ${where}, but the reply from its machine was lost, so it is not known whether the worker got it. Read that thread first, and answer the question with t3_pending_request only if it is still pending.`;
     case "manual": {
       const mapped = nukoAnswersForSource(source.questions, question.options, answer);
       const reason = "reason" in mapped ? mapped.reason : "the worker's machine did not take it";
@@ -290,14 +290,15 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         const reason = Option.getOrElse(failed, () => "unreachable" as const);
         const now = yield* Clock.currentTimeMillis;
         to =
-          reason === "settled"
-            ? triedBefore
+          reason === "unreachable" &&
+          now - Math.max(question.deliverySince, since) < NUKO_SOURCE_ANSWER_WAIT_MS
+            ? undefined
+            : // After a send with no known result, any end leaves it unknown whether it arrived.
+              triedBefore
               ? "unsure"
-              : "settled"
-            : reason === "refused" ||
-                now - Math.max(question.deliverySince, since) >= NUKO_SOURCE_ANSWER_WAIT_MS
-              ? "manual"
-              : undefined;
+              : reason === "settled"
+                ? "settled"
+                : "manual";
       }
     }
     if (to === undefined) return null;

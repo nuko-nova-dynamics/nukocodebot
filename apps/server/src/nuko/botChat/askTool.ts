@@ -138,7 +138,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     const name = owner?.title ?? "another Bot";
     return {
       next: relayedBy.answered
-        ? `Julio already answered this worker question on ${name}'s card; Nuko sends his answer to the worker. Do not ask it again.`
+        ? `Julio already answered this worker question on ${name}'s card. Do not ask it again.`
         : `This worker question is already with Julio on ${name}'s card (questionId ${questionId}); his answer goes to the worker from there. Do not ask it again or another way.`,
     };
   }
