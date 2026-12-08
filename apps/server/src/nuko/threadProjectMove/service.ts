@@ -94,39 +94,26 @@ export const makeThreadProjectMove = Effect.gen(function* () {
 
   /** Archives the threads still active. A parent's archive also takes its side chats. */
   const archiveAll = Effect.fn("ThreadProjectMove.archiveAll")(function* (
-    family: ReadonlyArray<OrchestrationV2ThreadShell>,
+    threadIds: ReadonlyArray<ThreadId>,
     failed: Array<ThreadMoveFailure>,
   ) {
-    for (const thread of family) {
+    for (const threadId of threadIds) {
       const current = yield* threads
-        .getThreadShell(thread.id)
-        .pipe(Effect.mapError(fail(`Could not read "${thread.title}".`)));
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(fail(`Could not read thread ${threadId}.`)));
       if (current === null || current.deletedAt !== null || current.archivedAt !== null) continue;
       const archived = yield* Effect.result(
         threads.dispatch({
           type: "thread.archive",
           commandId: yield* newCommandId("archive"),
-          threadId: thread.id,
+          threadId,
         }),
       );
       if (archived._tag === "Failure") {
-        failed.push({
-          threadId: thread.id,
-          title: thread.title,
-          reason: reasonOf(archived.failure),
-        });
+        failed.push({ threadId, title: current.title, reason: reasonOf(archived.failure) });
       }
     }
   });
-
-  const moveScheduledTasks = (threadIds: ReadonlyArray<ThreadId>, projectId: ProjectId) =>
-    scheduledTasks
-      .moveThreadTasks({ threadIds, projectId })
-      .pipe(
-        Effect.mapError(
-          fail("The threads moved, but their scheduled tasks did not. Run the move again."),
-        ),
-      );
 
   const projectThreads = (projectId: ProjectId) =>
     threads.getShellSnapshot({ projectId }).pipe(
@@ -158,8 +145,8 @@ export const makeThreadProjectMove = Effect.gen(function* () {
     return family;
   };
 
-  const unarchivedCount = (family: ReadonlyArray<OrchestrationV2ThreadShell>) =>
-    unarchivedAmong(family.map((thread) => thread.id)).pipe(Effect.map((ids) => ids.size));
+  const unarchivedCount = (threadIds: ReadonlyArray<ThreadId>) =>
+    unarchivedAmong(threadIds).pipe(Effect.map((ids) => ids.size));
 
   /** Moves one family, then archives it before the next one starts. */
   const moveFamily = Effect.fn("ThreadProjectMove.moveFamily")(function* (
@@ -171,14 +158,29 @@ export const makeThreadProjectMove = Effect.gen(function* () {
     const root = family[0];
     const moved = yield* Effect.result(moveOne(root.id, projectId));
     if (moved._tag === "Failure") {
-      failed.push({ threadId: root.id, title: root.title, reason: reasonOf(moved.failure) });
-      return { moved: [] as ReadonlyArray<ThreadId>, archived: 0 };
+      return {
+        moved: [] as ReadonlyArray<ThreadId>,
+        archived: 0,
+        refused: reasonOf(moved.failure),
+      };
     }
-    yield* moveScheduledTasks([...new Set([root.id, ...moved.success])], projectId);
+    // The move may also carry a child created after the family was read.
+    const ids = [...new Set([...family.map((thread) => thread.id), ...moved.success])];
+    // Reported, not thrown: the threads have moved, and a retry would not find them in the source.
+    const tasks = yield* Effect.result(
+      scheduledTasks.moveThreadTasks({ threadIds: ids, projectId }),
+    );
+    if (tasks._tag === "Failure") {
+      failed.push({
+        threadId: root.id,
+        title: root.title,
+        reason: "Moved, but its scheduled tasks still belong to the old project.",
+      });
+    }
     if (!archive) return { moved: moved.success, archived: 0 };
-    const active = yield* unarchivedCount(family);
-    yield* archiveAll(family, failed);
-    return { moved: moved.success, archived: active - (yield* unarchivedCount(family)) };
+    const active = yield* unarchivedCount(ids);
+    yield* archiveAll(ids, failed);
+    return { moved: moved.success, archived: active - (yield* unarchivedCount(ids)) };
   });
 
   const moveThread = Effect.fn("ThreadProjectMove.moveThread")(function* (input: {
@@ -201,8 +203,9 @@ export const makeThreadProjectMove = Effect.gen(function* () {
       input.archive,
       failed,
     );
-    const refused = failed.find((failure) => failure.threadId === thread.id);
-    if (refused !== undefined) return yield* new ThreadMoveError({ message: refused.reason });
+    if (result.refused !== undefined) {
+      return yield* new ThreadMoveError({ message: result.refused });
+    }
     return {
       projectId: input.projectId,
       moved: result.moved.length,
@@ -237,6 +240,9 @@ export const makeThreadProjectMove = Effect.gen(function* () {
         input.archive,
         failed,
       );
+      if (result.refused !== undefined) {
+        failed.push({ threadId: root.id, title: root.title, reason: result.refused });
+      }
       moved += result.moved.length;
       archived += result.archived;
     }

@@ -10,6 +10,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ScheduledTaskError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -72,6 +73,7 @@ const movedTasks: Array<{
   readonly threadIds: ReadonlyArray<ThreadId>;
   readonly projectId: ProjectId;
 }> = [];
+let failTaskMoves = false;
 const layerThreadServices = Layer.unwrap(
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -82,7 +84,10 @@ const layerThreadServices = Layer.unwrap(
         getShellSnapshot: orchestrator.getShellSnapshot,
       }),
       Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-        moveThreadTasks: (input) => Effect.sync(() => void movedTasks.push(input)),
+        moveThreadTasks: (input) =>
+          failTaskMoves
+            ? Effect.fail(new ScheduledTaskError({ message: "Injected failure" }))
+            : Effect.sync(() => void movedTasks.push(input)),
       }),
     );
   }),
@@ -408,5 +413,27 @@ it.effect("moves 516 threads, archives them, and the emptied project deletes wit
         AND json_extract(payload_json, '$.branch') = 'nuko/' || thread_id
     `;
     assert.equal(worktrees[0]?.count, 516);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("reports scheduled tasks that did not follow a move it kept", () =>
+  Effect.gen(function* () {
+    yield* seedProject(SITE);
+    yield* seedProject(CHURCH);
+    const parent = appThread("tasked", SITE);
+    yield* seed([parent, appThread("tasked-sub", SITE, { parent: parent.id })]);
+    const mover = yield* makeThreadProjectMove;
+    failTaskMoves = true;
+    const result = yield* mover
+      .move({ projectId: CHURCH, threadId: parent.id, archive: true })
+      .pipe(Effect.ensuring(Effect.sync(() => void (failTaskMoves = false))));
+    assert.equal(result.moved, 2);
+    assert.equal(result.archived, 2);
+    assert.deepEqual(
+      result.failed.map((failure) => failure.threadId),
+      [parent.id],
+    );
+    assert.include(result.failed[0]?.reason ?? "", "scheduled tasks");
+    assert.equal((yield* threadOf("tasked-sub")).projectId, CHURCH);
   }).pipe(Effect.provide(layerTest)),
 );
