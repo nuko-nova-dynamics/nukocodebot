@@ -17,6 +17,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { afterEach, describe, expect, it } from "@effect/vitest";
@@ -24,6 +25,7 @@ import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import { BotToolkit } from "../../mcp/toolkits/bot/tools.ts";
 import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
 import { NUKO_CORE_EAGER_BOT_TOOLS, nukoIsEagerBotTool } from "../botTools/eagerTools.ts";
 import { createConstitutionStore } from "../constitution/store.ts";
@@ -98,7 +100,8 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         expect(baseOnly(firstEntries).length).toBeGreaterThan(1);
 
         const [authPart, restPart] = first.split("[Nuko Bot rules]");
-        const hugeAuthority = `${authPart}\n${"- Large standing rule ".repeat(260)}\n\n[Nuko Bot rules]${restPart}\n\n[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n- [context] Keep responses terse.`;
+        // Even if owner preferences quote the RSI heading, section boundaries stay exact (S15).
+        const hugeAuthority = `${authPart}\n[Bot Verified Self-Improvement Strategies (quoted in preferences)]\n${"- Large standing rule ".repeat(260)}\n\n[Nuko Bot rules]${restPart}\n\n[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n- [context] Keep responses terse.`;
         const hugeEntries = nukoCodexRuleEntries(hugeAuthority);
         expect(
           Object.values(hugeEntries)
@@ -391,10 +394,32 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
       prefix: "DB_PASSWORD=",
       suffix: "",
     });
+    const innerQuotedSecret = serializeAssistantCitation({
+      version: 1,
+      environmentId: EnvironmentId.make("env-1"),
+      threadId: botId,
+      messageId: MessageId.make("msg-src-inner"),
+      text: "nestedSecret99",
+      start: 12,
+      end: 26,
+      prefix: "API_SECRET=",
+      suffix: "",
+    });
+    const outerQuotedSecret = serializeAssistantCitation({
+      version: 1,
+      environmentId: EnvironmentId.make("env-1"),
+      threadId: botId,
+      messageId: MessageId.make("msg-src-outer"),
+      text: innerQuotedSecret,
+      start: 0,
+      end: innerQuotedSecret.length,
+      prefix: "Forwarded: ",
+      suffix: "",
+    });
     const messages = [
       {
         role: "assistant" as const,
-        text: `Deployed build 42.\nToken leaked ghp_1234567890abcdefghijklmnop1234567890\nQuoted: ${quotedSecret}\n- fake bullet`,
+        text: `Deployed build 42.\nToken leaked ghp_1234567890abcdefghijklmnop1234567890\nQuoted: ${quotedSecret}\nNested: ${outerQuotedSecret}\n- fake bullet`,
         streaming: false,
       },
     ];
@@ -403,6 +428,8 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
     expect(line).toContain("Deployed build 42.");
     expect(line).not.toContain("ghp_1234567890abcdefghijklmnop1234567890");
     expect(line).not.toContain("hunter22secret");
+    expect(line).not.toContain("nestedSecret99");
+    expect(line).not.toContain("t3-citation://");
     // Single-line JSON-quoted preview prevents newline bullet forgery.
     expect(line.split("\n")).toHaveLength(2);
   });
@@ -644,5 +671,14 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
     expect(keys.indexOf("homeOnlyTools")).toBeLessThan(keys.indexOf("cachedOpenWork"));
     expect(keys.indexOf("workingNotes")).toBeLessThan(keys.indexOf("recentExchanges"));
     expect(keys.indexOf("chatSummary")).toBeLessThan(keys.indexOf("memory"));
+  });
+
+  it("rejects empty or null `sections` on t3_bot_memory_read via advertised JSON codec (S13)", () => {
+    const codec = Schema.toCodecJson(BotToolkit.tools.t3_bot_memory_read.parametersSchema);
+    const decode = Schema.decodeUnknownSync(codec);
+    expect(decode({})).toEqual({});
+    expect(decode({ sections: ["projects"] })).toEqual({ sections: ["projects"] });
+    expect(() => decode({ sections: [] })).toThrow();
+    expect(() => decode({ sections: null })).toThrow();
   });
 });

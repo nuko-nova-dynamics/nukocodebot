@@ -7,7 +7,11 @@ import * as Option from "effect/Option";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDeveloperInstructions.ts";
-import { renderBotAuthorityBlock, renderWorkerLineageBlock } from "./constitution/lineage.ts";
+import {
+  BOT_AUTHORITY_FOOTER,
+  renderBotAuthorityBlock,
+  renderWorkerLineageBlock,
+} from "./constitution/lineage.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./constitution/store.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 
@@ -146,8 +150,26 @@ export const nukoCodexRuleEntries = (
 ): Record<string, { readonly kind: "application"; readonly value: string }> => {
   if (rules === undefined || rules.trim() === "") return {};
   const allLines = rules.split("\n");
-  const baseIdx = allLines.findIndex((line) => line.startsWith(BASE_SECTION_HEADER));
-  const rsiIdx = allLines.findIndex((line) => line.startsWith(RSI_SECTION_HEADER));
+  // Locate `[Nuko Bot rules]` strictly after the attested authority footer when present,
+  // and locate RSI strategies strictly after `baseIdx` so owner preferences quoting either
+  // heading can never be mistaken for a section boundary.
+  const authorityFooterIdx = allLines.indexOf(BOT_AUTHORITY_FOOTER);
+  const baseSearchFrom = authorityFooterIdx === -1 ? 0 : authorityFooterIdx + 1;
+  let baseIdx = -1;
+  for (let i = baseSearchFrom; i < allLines.length; i += 1) {
+    if (allLines[i]!.startsWith(BASE_SECTION_HEADER)) {
+      baseIdx = i;
+      break;
+    }
+  }
+  let rsiIdx = -1;
+  const rsiSearchFrom = baseIdx !== -1 ? baseIdx + 1 : baseSearchFrom;
+  for (let i = allLines.length - 1; i >= rsiSearchFrom; i -= 1) {
+    if (allLines[i]!.startsWith(RSI_SECTION_HEADER)) {
+      rsiIdx = i;
+      break;
+    }
+  }
 
   if (baseIdx === -1 && rsiIdx === -1) {
     const pieces = splitLinesIntoBoundedChunks(allLines);

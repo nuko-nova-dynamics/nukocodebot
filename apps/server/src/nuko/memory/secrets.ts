@@ -69,13 +69,14 @@ const readWrappedBase64 = (
 
 const base64SecretSpansWithStatus = (
   text: string,
+  maxCandidates = MAX_BASE64_CANDIDATES,
 ): { readonly spans: ReadonlyArray<Span>; readonly exhaustedAt: number | null } => {
   const spans: Array<Span> = [];
   let checked = 0;
   let coveredUntil = 0;
   for (const match of text.matchAll(BASE64_CANDIDATE)) {
     if (match.index < coveredUntil) continue;
-    if (checked >= MAX_BASE64_CANDIDATES) {
+    if (checked >= maxCandidates) {
       return { spans, exhaustedAt: match.index };
     }
     checked += 1;
@@ -223,14 +224,13 @@ export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
   return applyMaskedSpans(text, from, to, merged, false);
 };
 
-const BASE64_WINDOW_CHARS = 32_768;
-const BASE64_WINDOW_STEP_CHARS = 16_384;
+const MAX_WINDOWED_BASE64_CANDIDATES = 2_048;
 
 /**
- * Masks secrets over large text buffers using overlapping base64 scan windows so earlier benign
- * fields cannot exhaust the candidate budget for later credentials. Any window region that hits
- * the candidate limit fails closed and is withheld. Optionally preserves original newline counts
- * so downstream 1-indexed line numbers stay accurate across multiline secret blocks.
+ * Masks secrets over large text buffers in a single whole-buffer pass (no boundary cuts that
+ * could split a long base64 credential) with a generous candidate cap, failing closed by
+ * withholding `[exhaustedAt, text.length]` if the cap is reached. Optionally preserves original
+ * newline counts so downstream 1-indexed line numbers stay accurate across multiline secret blocks.
  */
 export const maskSecretsInWindowed = (
   text: string,
@@ -244,24 +244,36 @@ export const maskSecretsInWindowed = (
       spans.push([match.index, match.index + match[0].length]);
     }
   }
-  for (let start = 0; start < text.length; start += BASE64_WINDOW_STEP_CHARS) {
-    const end = Math.min(text.length, start + BASE64_WINDOW_CHARS);
-    const { spans: windowSpans, exhaustedAt } = base64SecretSpansWithStatus(text.slice(start, end));
-    for (const [s, e] of windowSpans) {
-      spans.push([start + s, start + e]);
-    }
-    if (exhaustedAt !== null) {
-      spans.push([start + exhaustedAt, end]);
-    }
-    if (end >= text.length) break;
+  const { spans: b64Spans, exhaustedAt } = base64SecretSpansWithStatus(
+    text,
+    MAX_WINDOWED_BASE64_CANDIDATES,
+  );
+  for (const span of b64Spans) spans.push(span);
+  if (exhaustedAt !== null) {
+    spans.push([exhaustedAt, text.length]);
   }
   const merged = mergeSpansInRange(spans, from, to);
   return applyMaskedSpans(text, from, to, merged, options?.preserveNewlines === true);
 };
 
+const MAX_CITATION_DEPTH = 4;
+
+const citationTextHoldsSecret = (text: string, depth = 0): boolean => {
+  if (holdsSecretValue(text)) return true;
+  const nested = collectAssistantCitations(text);
+  if (nested.length === 0) return false;
+  // Fail closed if nested citations exceed the recursion cap.
+  if (depth >= MAX_CITATION_DEPTH) return true;
+  return nested.some(
+    ({ citation }) =>
+      citationTextHoldsSecret(`${citation.prefix}${citation.text}${citation.suffix}`, depth + 1) ||
+      (citation.comment !== undefined && citationTextHoldsSecret(citation.comment, depth + 1)),
+  );
+};
+
 /**
  * Masks secrets in plain text and redacts entire assistant citation links whose decoded
- * prefix+text+suffix or comment holds a secret value.
+ * prefix+text+suffix or comment (including nested citations) holds a secret value.
  */
 export const maskSecretsIncludingCitations = (text: string) => {
   let redacted = text;
@@ -269,8 +281,8 @@ export const maskSecretsIncludingCitations = (text: string) => {
   for (const { citation, source } of collectAssistantCitations(text)) {
     const combined = `${citation.prefix}${citation.text}${citation.suffix}`;
     if (
-      holdsSecretValue(combined) ||
-      (citation.comment !== undefined && holdsSecretValue(citation.comment))
+      citationTextHoldsSecret(combined, 1) ||
+      (citation.comment !== undefined && citationTextHoldsSecret(citation.comment, 1))
     ) {
       redacted = redacted.replaceAll(source, SECRET_MASK);
       citationMasks += 1;

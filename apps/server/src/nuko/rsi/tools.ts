@@ -20,6 +20,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import { nukoGuardDreamSharedWrite } from "../memory/dream.ts";
+import { tokenizeForMatching } from "./knowledge.ts";
 import * as RsiService from "./RsiService.ts";
 import { encodeRsiJson, parseRsiJsonObject } from "./store.ts";
 
@@ -93,9 +94,15 @@ const KnowledgeParameters = Schema.Struct({
   projectId: Schema.optional(ProjectId),
   topic: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
   claim: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
-  evidence: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
+  evidence: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(4_000))).check(Schema.isMaxLength(12)),
+  ),
   evidenceOffset: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   evidenceLimit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
+  evidenceCharOffset: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  evidenceCharLimit: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 12_000 })),
+  ),
   sourceType: Schema.optional(RsiKnowledgeSourceType),
   sourceRef: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
   confidence: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
@@ -546,10 +553,35 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
         .pipe(Effect.mapError(mapErr));
       const offset = input.evidenceOffset ?? 0;
       const pageLimit = input.evidenceLimit ?? 10;
-      const pagedEvidence = entry.evidence.slice(offset, offset + pageLimit);
+      const charOffset = input.evidenceCharOffset ?? 0;
+      const charBudget = input.evidenceCharLimit ?? 8_000;
+      const sliceItems = entry.evidence.slice(offset, offset + pageLimit);
+      const pagedEvidence: string[] = [];
+      let charsUsed = 0;
+      let nextEvidenceCharOffset: number | undefined;
+      let itemsConsumed = 0;
+      for (let idx = 0; idx < sliceItems.length; idx += 1) {
+        const rawItem = sliceItems[idx]!;
+        const startAt = idx === 0 ? Math.min(charOffset, rawItem.length) : 0;
+        const remaining = rawItem.slice(startAt);
+        const spaceLeft = charBudget - charsUsed;
+        if (remaining.length <= spaceLeft) {
+          pagedEvidence.push(remaining);
+          charsUsed += remaining.length;
+          itemsConsumed += 1;
+        } else {
+          if (pagedEvidence.length === 0) {
+            const cut = Math.max(1, spaceLeft);
+            const part = remaining.slice(0, cut).toWellFormed();
+            pagedEvidence.push(part);
+            nextEvidenceCharOffset = startAt + part.length;
+          }
+          break;
+        }
+      }
       const nextEvidenceOffset =
-        offset + pagedEvidence.length < entry.evidence.length
-          ? offset + pagedEvidence.length
+        nextEvidenceCharOffset === undefined && offset + itemsConsumed < entry.evidence.length
+          ? offset + itemsConsumed
           : undefined;
       return {
         ok: true,
@@ -560,6 +592,9 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
           evidenceCount: entry.evidence.length,
           evidenceOffset: offset,
           ...(nextEvidenceOffset === undefined ? {} : { nextEvidenceOffset }),
+          ...(nextEvidenceCharOffset === undefined
+            ? {}
+            : { evidenceCharOffset: charOffset, nextEvidenceCharOffset }),
         }),
       };
     }
@@ -576,21 +611,27 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
           limit: Math.min(input.limit ?? 10, 25),
         })
         .pipe(Effect.mapError(mapErr));
-      const queryTerms = input.query
-        .toLowerCase()
-        .split(/[^a-z0-9]+/u)
-        .filter((term) => term.length >= 3);
+      const queryTokens = [...new Set(tokenizeForMatching(input.query))];
       const compactEntries = entries.map((entry) => {
-        // Surface query-matching evidence items first before capping to 3 preview items.
+        // Use the exact same tokenizer as scoreKnowledgeMatch (including 2-char tokens like "CI")
+        // so query-matching evidence items always surface first in the preview.
         const rankedEvidence = entry.evidence
-          .map((item, idx) => ({
-            item,
-            idx,
-            matches: queryTerms.reduce(
-              (acc, term) => (item.toLowerCase().includes(term) ? acc + 1 : acc),
-              0,
-            ),
-          }))
+          .map((item, idx) => {
+            const itemTokens = tokenizeForMatching(item);
+            let matches = 0;
+            for (const q of queryTokens) {
+              if (
+                itemTokens.some(
+                  (t) =>
+                    t === q ||
+                    (q.length >= 4 && t.length >= 4 && (t.startsWith(q) || q.startsWith(t))),
+                )
+              ) {
+                matches += 1;
+              }
+            }
+            return { item, idx, matches };
+          })
           .toSorted((a, b) => b.matches - a.matches || a.idx - b.idx)
           .slice(0, 3)
           .map((entryItem) => entryItem.item);

@@ -283,6 +283,7 @@ export function make(
       Math.min(MAX_RECALL_MAX_CHARS, options?.maxChars ?? DEFAULT_RECALL_MAX_CHARS),
     );
     const bounded: Array<(typeof orderedAll)[number]> = [];
+    const unclippedKept: Array<(typeof orderedAll)[number]> = [];
     let chars = 0;
     let truncated = false;
     for (const match of orderedAll) {
@@ -298,18 +299,21 @@ export function make(
               ? match.text
               : `${match.text.slice(0, Math.max(1, maxChars - 1)).toWellFormed()}…`;
           bounded.push({ ...match, text: clippedText });
+          unclippedKept.push(match);
           chars = clippedText.length;
         }
         truncated = true;
         break;
       }
       bounded.push(match);
+      unclippedKept.push(match);
       chars = nextChars;
     }
     if (otherBot === undefined || otherBot === caller) {
+      // Preserve unclipped text for owner-correction reconciliation even when display output clipped.
       recordRecentRecall(
         caller,
-        bounded.filter((m) => m.stale === undefined && m.applicable !== false),
+        unclippedKept.filter((m) => m.stale === undefined && m.applicable !== false),
       );
     }
     return {

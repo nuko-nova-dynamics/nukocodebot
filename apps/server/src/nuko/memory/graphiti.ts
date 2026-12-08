@@ -20,10 +20,10 @@ import {
   withinDeadline,
 } from "./engines.ts";
 import {
-  clearMemoryContentHashesForGroup,
   consumeDedupedEpisodeId,
   forgetMemoryContentHashByEpisode,
   forgetMemoryContentHashesByEpisodes,
+  forgetMemoryContentHashesMatching,
   hasMemoryContentHash,
   memoryContentHash,
   recordDedupedEpisodeId,
@@ -293,7 +293,14 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           Effect.gen(function* () {
             if (contentHash !== undefined) {
               const ackMs = yield* Clock.currentTimeMillis;
-              yield* recordMemoryContentHash(destination, group, contentHash, episode.id, ackMs);
+              yield* recordMemoryContentHash(
+                destination,
+                group,
+                contentHash,
+                episode.id,
+                episode.body,
+                ackMs,
+              );
             }
             invalidateTurnRecallCache(episode.author, group === SHARED_GROUP ? "shared" : "own");
           }),
@@ -361,11 +368,9 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     const nowMs = yield* Clock.currentTimeMillis;
     const episodeId = savedEpisodeId(bot, saveId ?? `${nowMs}-${saves}`);
     const contentHash = memoryContentHash(body, parsedScope.scope, parsedScope.source, until);
-    const alreadyAcknowledged = yield* hasMemoryContentHash(destination, group, contentHash);
-    const alreadyPending =
-      !alreadyAcknowledged &&
-      send.pending(group).some((ep) => ep.source === "text" && ep.content_hash === contentHash);
-    if (alreadyAcknowledged || alreadyPending) {
+    // Deduplicate only against Graphiti-acknowledged hashes (never unacknowledged queued items,
+    // which can still be undone or evicted before reaching Graphiti).
+    if (yield* hasMemoryContentHash(destination, group, contentHash)) {
       if (saveId !== undefined) recordDedupedEpisodeId(destination, group, episodeId);
       return;
     }
@@ -484,11 +489,29 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     }
     // A fact due to end later is still true now.
     const now = yield* Clock.currentTimeMillis;
+    const isSavedMatch = (savedBody: string) =>
+      matchesTarget(memory === "shared" ? savedBody.replace(SHARED_PREFIX, "") : savedBody);
+    // Also clean hashes for matching facts already ended (e.g. a retry after a lost end response).
+    const alreadyEndedMatches = found.value.facts.filter(
+      (fact) =>
+        fact.invalid_at !== null &&
+        Date.parse(fact.invalid_at) <= now &&
+        matchesTarget(fact.fact, fact.scopes, fact.episodes),
+    );
+    for (const fact of alreadyEndedMatches) {
+      if (fact.episodes !== undefined && fact.episodes.length > 0) {
+        yield* forgetMemoryContentHashesByEpisodes(destination, group, fact.episodes);
+      }
+    }
+    if (alreadyEndedMatches.length > 0) {
+      yield* forgetMemoryContentHashesMatching(destination, group, isSavedMatch);
+    }
     const matches = found.value.facts.filter(
       (fact) =>
         !(fact.invalid_at !== null && Date.parse(fact.invalid_at) <= now) &&
         matchesTarget(fact.fact, fact.scopes, fact.episodes),
     );
+    let endedAny = false;
     for (const fact of matches) {
       if (fact.uuid === undefined) {
         failure = "Graphiti's service is older than forgetting (update scripts/nuko/graphiti).";
@@ -503,16 +526,17 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         Effect.orElseSucceed(() => false),
       );
       if (ended) {
+        endedAny = true;
         retired.push(fact.fact);
         if (fact.episodes !== undefined && fact.episodes.length > 0) {
           yield* forgetMemoryContentHashesByEpisodes(destination, group, fact.episodes);
-        } else {
-          // Legacy Graphiti servers omit supporting episode IDs; clear only this group as fallback.
-          yield* clearMemoryContentHashesForGroup(destination, group);
         }
       } else {
         failure ??= "Graphiti did not end every match.";
       }
+    }
+    if (endedAny) {
+      yield* forgetMemoryContentHashesMatching(destination, group, isSavedMatch);
     }
     return { retired, ...(failure === undefined ? {} : { failure }) } satisfies RetireResult;
   });

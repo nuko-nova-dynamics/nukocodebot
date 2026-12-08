@@ -11,6 +11,7 @@ const MAX_DEDUPED_IDS = 2_000;
 
 interface StoredHashEntry {
   readonly episodeId: string;
+  readonly body: string;
 }
 
 const byScope = new Map<string, Map<string, StoredHashEntry>>();
@@ -86,6 +87,7 @@ export const attachContentHashStore = Effect.fn("NukoMemory.attachContentHashSto
       group_name TEXT NOT NULL,
       content_hash TEXT NOT NULL,
       episode_id TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
       saved_at INTEGER NOT NULL,
       PRIMARY KEY (destination, group_name, content_hash)
     )
@@ -107,8 +109,8 @@ export const hasMemoryContentHash = Effect.fn("NukoMemory.hasMemoryContentHash")
   if (groupEntries?.has(contentHash) === true) return true;
   const sql = attachedSql;
   if (sql === undefined) return false;
-  const rows = yield* sql<{ readonly episodeId: string }>`
-    SELECT episode_id AS episodeId
+  const rows = yield* sql<{ readonly episodeId: string; readonly body: string }>`
+    SELECT episode_id AS episodeId, body
     FROM nuko_memory_content_hashes
     WHERE destination = ${destination} AND group_name = ${group} AND content_hash = ${contentHash}
     LIMIT 1
@@ -120,7 +122,7 @@ export const hasMemoryContentHash = Effect.fn("NukoMemory.hasMemoryContentHash")
     map = new Map();
     byScope.set(key, map);
   }
-  setBounded(map, contentHash, { episodeId: hit.episodeId }, MAX_IN_MEMORY_HASHES);
+  setBounded(map, contentHash, { episodeId: hit.episodeId, body: hit.body }, MAX_IN_MEMORY_HASHES);
   trimInMemory();
   return true;
 });
@@ -130,6 +132,7 @@ export const recordMemoryContentHash = Effect.fn("NukoMemory.recordMemoryContent
   group: string,
   contentHash: string,
   episodeId: string,
+  body: string,
   savedAt: number,
 ) {
   const key = scopeKey(destination, group);
@@ -138,15 +141,16 @@ export const recordMemoryContentHash = Effect.fn("NukoMemory.recordMemoryContent
     map = new Map();
     byScope.set(key, map);
   }
-  setBounded(map, contentHash, { episodeId }, MAX_IN_MEMORY_HASHES);
+  setBounded(map, contentHash, { episodeId, body }, MAX_IN_MEMORY_HASHES);
   trimInMemory();
   const sql = attachedSql;
   if (sql === undefined) return;
   yield* sql`
-    INSERT INTO nuko_memory_content_hashes (destination, group_name, content_hash, episode_id, saved_at)
-    VALUES (${destination}, ${group}, ${contentHash}, ${episodeId}, ${savedAt})
+    INSERT INTO nuko_memory_content_hashes (destination, group_name, content_hash, episode_id, body, saved_at)
+    VALUES (${destination}, ${group}, ${contentHash}, ${episodeId}, ${body}, ${savedAt})
     ON CONFLICT(destination, group_name, content_hash) DO UPDATE SET
       episode_id = excluded.episode_id,
+      body = excluded.body,
       saved_at = excluded.saved_at
   `.pipe(Effect.ignore);
 });
@@ -195,16 +199,38 @@ export const forgetMemoryContentHashesByEpisodes = Effect.fn(
   }
 });
 
-export const clearMemoryContentHashesForGroup = Effect.fn(
-  "NukoMemory.clearMemoryContentHashesForGroup",
-)(function* (destination: string, group: string) {
-  byScope.delete(scopeKey(destination, group));
+/**
+ * Surgically removes only hashes in `(destination, group)` whose stored saved body matches
+ * `predicate`, without wiping unrelated hashes in the same group (such as `nuko-shared`).
+ */
+export const forgetMemoryContentHashesMatching = Effect.fn(
+  "NukoMemory.forgetMemoryContentHashesMatching",
+)(function* (destination: string, group: string, predicate: (body: string) => boolean) {
+  const key = scopeKey(destination, group);
+  const map = byScope.get(key);
+  if (map !== undefined) {
+    for (const [hash, entry] of map) {
+      if (entry.body !== "" && predicate(entry.body)) map.delete(hash);
+    }
+    if (map.size === 0) byScope.delete(key);
+  }
   const sql = attachedSql;
   if (sql === undefined) return;
-  yield* sql`
-    DELETE FROM nuko_memory_content_hashes
+  const rows = yield* sql<{ readonly contentHash: string; readonly body: string }>`
+    SELECT content_hash AS contentHash, body
+    FROM nuko_memory_content_hashes
     WHERE destination = ${destination} AND group_name = ${group}
-  `.pipe(Effect.ignore);
+  `.pipe(Effect.orElseSucceed(() => []));
+  for (const row of rows) {
+    if (row.body !== "" && predicate(row.body)) {
+      yield* sql`
+        DELETE FROM nuko_memory_content_hashes
+        WHERE destination = ${destination}
+          AND group_name = ${group}
+          AND content_hash = ${row.contentHash}
+      `.pipe(Effect.ignore);
+    }
+  }
 });
 
 export const resetMemoryContentHashesForTest = (): void => {

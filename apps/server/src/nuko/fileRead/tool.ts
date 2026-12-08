@@ -16,7 +16,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { linkedEnvironmentsOff, PeerForwarding, remoteTarget } from "../../peer/PeerForwarding.ts";
 import { PeerLinks } from "../../peer/PeerLinks.ts";
-import { maskSecretsIn, maskSecretsInWindowed } from "../memory/secrets.ts";
+import { maskSecretsInWindowed } from "../memory/secrets.ts";
 import { LINKED_FILE_READ, linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
 import { readOpenedDirectoryPage, verifyOpenedFdPath } from "../fileProbe.ts";
 import { enabledForBotOrLinked, mcpFailure } from "../mcpHelpers.ts";
@@ -309,7 +309,11 @@ const readFilePart = Effect.fn("Nuko.botFileReadPart")(function* (
   const after = yield* read(Math.min(MASK_CONTEXT_BYTES, size - partEnd), partEnd);
   const beforeText = lenient.decode(before);
   const whole = beforeText + raw + lenient.decode(after.subarray(0, wholeCharacters(after)));
-  const { text, masked } = maskSecretsIn(whole, beforeText.length, beforeText.length + raw.length);
+  const { text, masked } = maskSecretsInWindowed(
+    whole,
+    beforeText.length,
+    beforeText.length + raw.length,
+  );
   return {
     kind: "file" as const,
     path,
@@ -455,25 +459,33 @@ const readFolderPartFromFd = Effect.fn("Nuko.botFolderReadPartFromFd")(function*
 const realOrSelf = (path: string) =>
   fs(path, () => NodeFSP.realpath(path)).pipe(Effect.orElseSucceed(() => path));
 
-/** Reads on this machine, for a Bot here or for a linked server's Bot. */
-const readHere = Effect.fn("Nuko.botFileReadHere")(function* (input: Parameters) {
+const validateFileReadInput = (input: Parameters): OrchestratorMcpFailure | undefined => {
   const hasTargetedLineOrPattern =
     input.startLine !== undefined || input.endLine !== undefined || input.pattern !== undefined;
   if (input.offset !== undefined && (input.tailBytes !== undefined || hasTargetedLineOrPattern)) {
-    return yield* failure(
+    return failure(
       "Do not combine `offset` with `tailBytes`, `startLine`, `endLine`, or `pattern`.",
     );
   }
   if (input.tailBytes !== undefined && hasTargetedLineOrPattern) {
-    return yield* failure("Do not combine `tailBytes` with `startLine`, `endLine`, or `pattern`.");
+    return failure("Do not combine `tailBytes` with `startLine`, `endLine`, or `pattern`.");
   }
   if (
     input.startLine !== undefined &&
     input.endLine !== undefined &&
     input.endLine < input.startLine
   ) {
-    return yield* failure("`endLine` must be greater than or equal to `startLine`.");
+    return failure("`endLine` must be greater than or equal to `startLine`.");
   }
+  return undefined;
+};
+
+/** Reads on this machine, for a Bot here or for a linked server's Bot. */
+const readHere = Effect.fn("Nuko.botFileReadHere")(function* (input: Parameters) {
+  const invalid = validateFileReadInput(input);
+  if (invalid !== undefined) return yield* invalid;
+  const hasTargetedLineOrPattern =
+    input.startLine !== undefined || input.endLine !== undefined || input.pattern !== undefined;
   const home = yield* HostProcess.HomeDirectory;
   const config = yield* ServerConfig.ServerConfig;
   const written =
@@ -622,9 +634,7 @@ const readLinked = Effect.fn("Nuko.botFileReadLinked")(function* (
       }),
     ),
     Effect.catchIf(
-      (error) =>
-        usesTargetedReadOption(input) &&
-        (error.code === "invalid_request" || UNSUPPORTED_TARGETED_ARG.test(error.message)),
+      (error) => usesTargetedReadOption(input) && UNSUPPORTED_TARGETED_ARG.test(error.message),
       Effect.fnUntraced(function* () {
         const machine = yield* resolveMachineLabel;
         return yield* failure(
@@ -645,6 +655,8 @@ export const nukoBotFileRead = Effect.fn("Nuko.botFileRead")(function* (input: P
     return yield* readHere(input);
   }
   yield* callerBot;
+  const invalid = validateFileReadInput(input);
+  if (invalid !== undefined) return yield* invalid;
   const target =
     input.environmentId === undefined ? undefined : remoteTarget(scope, input.environmentId);
   return target === undefined ? yield* readHere(input) : yield* readLinked(target, input);

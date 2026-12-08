@@ -1481,6 +1481,7 @@ export const layer: Layer.Layer<
         : (providerThread.nativeThreadRef?.nativeId ?? null);
       const {
         note: nukoToolsNote,
+        fullNote: nukoToolsFullNote,
         notices: nukoToolNotices,
         noticesShown: nukoToolNoticesShown,
         noteCommitted: nukoToolsNoteCommitted,
@@ -1494,6 +1495,7 @@ export const layer: Layer.Layer<
       );
       const {
         text: userText,
+        fullText: nukoFullUserText,
         hasStandingIntents: nukoHasStandingIntents,
         onTurnAcceptedFor: nukoTurnAcceptedFor,
         onTurnDropped: nukoTurnDropped,
@@ -1510,6 +1512,7 @@ export const layer: Layer.Layer<
           providerSessionId,
           nativeThreadId: nukoNativeThreadId,
           isLive: providerSessions.isLive(providerSessionId),
+          fullSkillsNote: nukoToolsFullNote,
           noteCommitted: nukoToolsNoteCommitted,
         },
       ); // nuko:
@@ -2775,9 +2778,15 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
+          const effectiveUserText = resumeFellBack ? nukoFullUserText : userText; // nuko: replacement native session gets un-deduped skills note and recall
           const context = yield* standbyDelivery.context(
             [delivery.context, sideChatContext, restartNote],
-            { compact, resume: turnInput.resume, userText, budget: deliveryTarget.budget },
+            {
+              compact,
+              resume: turnInput.resume,
+              userText: effectiveUserText,
+              budget: deliveryTarget.budget,
+            },
           ); // nuko:
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           const startInput = noteContinuation ? promptedInput : turnInput;
@@ -2794,8 +2803,10 @@ export const layer: Layer.Layer<
           const prompted = context !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
-            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+            turnInput.resume && prompted && effectiveUserText === ""
+              ? RESUME_PROMPT
+              : effectiveUserText;
+          const text = slashCommand ? effectiveUserText : withInlineContext(context, requestText);
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
@@ -2841,7 +2852,9 @@ export const layer: Layer.Layer<
               yield* Effect.forEach(
                 [
                   delivery.delivered,
-                  ...(turnInput.resume && !prompted ? [] : [nukoTurnAcceptedFor(nativeThreadId)]), // nuko: commit standing intents, recall, and carried-skills note only after provider accepts prompted turn
+                  ...(turnInput.resume && !prompted
+                    ? []
+                    : [nukoTurnAcceptedFor(nativeThreadId, resumeFellBack)]), // nuko: commit standing intents, recall, and carried-skills note only after provider accepts prompted turn
                   ...(sideChatContext === "" ||
                   sideChatHandoff === undefined ||
                   nativeThreadId == null

@@ -74,7 +74,7 @@ import {
 } from "./inventory.ts";
 import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
-import { nukoContextGenerationKey, nukoReadCompactionGeneration } from "../sessionContextKey.ts";
+import { nukoContextGenerationKey, nukoReadContextGeneration } from "../sessionContextKey.ts";
 import { NUKO_NO_BOT_TOOLS, NukoBotToolsService, type NukoPreparedBotTools } from "./tag.ts";
 import {
   nukoApplyServerReports,
@@ -1040,7 +1040,7 @@ export const layer = Layer.effect(
         const resetNote =
           message !== undefined &&
           (isServerPreCompactionFlushMessage(message) || isSlashCommandMessage(message));
-        const compactionCount = yield* nukoReadCompactionGeneration(
+        const contextGeneration = yield* nukoReadContextGeneration(
           Option.getOrUndefined(sql),
           thread.id,
         );
@@ -1048,7 +1048,7 @@ export const layer = Layer.effect(
           ? nukoContextGenerationKey(
               contextRef?.providerSessionId,
               contextRef?.nativeThreadId,
-              compactionCount,
+              contextGeneration,
             )
           : undefined;
         const readNoteKey =
@@ -1070,7 +1070,7 @@ export const layer = Layer.effect(
           else announced.set(announcedKey, shown);
           if (resetNote) clearEmittedNotesForThread(thread.id);
         });
-        const noteCommitted = (acceptedNativeThreadId?: string | null) =>
+        const noteCommitted = (acceptedNativeThreadId?: string | null, recovered?: boolean) =>
           Effect.sync(() => {
             if (resetNote) {
               clearEmittedNotesForThread(thread.id);
@@ -1079,18 +1079,19 @@ export const layer = Layer.effect(
             const commitContextKey = nukoContextGenerationKey(
               contextRef?.providerSessionId,
               acceptedNativeThreadId ?? contextRef?.nativeThreadId,
-              compactionCount,
+              contextGeneration,
             );
             if (commitContextKey === undefined) return;
             const commitNoteKey = `${announcedKey}\n${commitContextKey}`;
             if (rawNote === undefined) {
               emittedNotes.delete(commitNoteKey);
-            } else if (shouldEmitNote) {
+            } else if (shouldEmitNote || recovered === true) {
               keepBounded(emittedNotes, commitNoteKey, rawNote);
             }
           });
         return {
           note: shouldEmitNote ? rawNote : undefined,
+          fullNote: resetNote ? undefined : rawNote,
           notices,
           noticesShown,
           noteCommitted,

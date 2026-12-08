@@ -49,7 +49,7 @@ const MemoryRead = Tool.make("t3_bot_memory_read", {
   description:
     "Read your memory: instructions (preferences.md), notes index, watches, other Bots, and Nuko chain/projects/goals/openWork/voice. Pass non-empty `sections` to read only the fields you need; unrequested fields are omitted.",
   parameters: Schema.Struct({
-    sections: Schema.optional(
+    sections: Schema.optionalKey(
       Schema.Array(NukoMemoryReadSection).check(Schema.isMinLength(1)).annotate({
         description:
           "Optional non-empty subset of sections to return. Omit for the full memory snapshot.",

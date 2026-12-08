@@ -212,6 +212,8 @@ export interface NukoBotToolsContextRef {
 
 export interface NukoBotToolsTurn {
   readonly note: string | undefined;
+  /** Un-deduped note for native-session recovery when a fresh replacement session replaces a lost one. */
+  readonly fullNote: string | undefined;
   readonly notices: ReadonlyArray<NukoBotToolCheck>;
   /** Run once the chat lines for `notices` are written, so a failed start shows them again. */
   readonly noticesShown: Effect.Effect<void>;
@@ -219,7 +221,10 @@ export interface NukoBotToolsTurn {
    * Run only after the provider accepts a prompt that actually contained `note`, so dropped turns
    * and stripped skill commands never suppress the carried-skills note.
    */
-  readonly noteCommitted: (acceptedNativeThreadId?: string | null) => Effect.Effect<void>;
+  readonly noteCommitted: (
+    acceptedNativeThreadId?: string | null,
+    recovered?: boolean,
+  ) => Effect.Effect<void>;
 }
 
 /**
@@ -241,6 +246,7 @@ export const nukoBotToolsTurn = (
   Option.isNone(service)
     ? Effect.succeed({
         note: undefined,
+        fullNote: undefined,
         notices: [],
         noticesShown: Effect.void,
         noteCommitted: () => Effect.void,
