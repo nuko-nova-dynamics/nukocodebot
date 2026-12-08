@@ -20,6 +20,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import { nukoGuardDreamSharedWrite } from "../memory/dream.ts";
+import { tokenizeForMatching } from "./knowledge.ts";
 import * as RsiService from "./RsiService.ts";
 import { encodeRsiJson, parseRsiJsonObject } from "./store.ts";
 
@@ -87,13 +88,21 @@ export const NukoBotRsi = Tool.make("t3_bot_rsi", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
 const KnowledgeParameters = Schema.Struct({
-  action: Schema.Literals(["record", "search", "verify", "share", "retract", "gaps"]),
+  action: Schema.Literals(["record", "search", "get", "verify", "share", "retract", "gaps"]),
   knowledgeId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(96))),
   scope: Schema.optional(RsiKnowledgeScope),
   projectId: Schema.optional(ProjectId),
   topic: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
   claim: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
-  evidence: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(12))),
+  evidence: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(4_000))).check(Schema.isMaxLength(12)),
+  ),
+  evidenceOffset: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  evidenceLimit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
+  evidenceCharOffset: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  evidenceCharLimit: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 8_000 })),
+  ),
   sourceType: Schema.optional(RsiKnowledgeSourceType),
   sourceRef: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
   confidence: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
@@ -114,7 +123,7 @@ export const NukoBotKnowledge = Tool.make("t3_bot_knowledge", {
     BotService.BotService,
   ],
   description:
-    "Manage persistent domain knowledge with provenance, confidence, freshness, and evidence: record (detects duplicates and contradictions automatically), search (respects private, project, and shared bot boundaries), verify (refresh evidence and freshness), share (promote verified discoveries to project or shared scope without leaking private notes), retract, or gaps (find stale/contradicted topics to research).",
+    "Manage persistent domain knowledge with provenance, confidence, freshness, and evidence: record (detects duplicates and contradictions automatically), search (respects private, project, and shared bot boundaries; compact evidence preview), get (authorized read-only full entry with paged evidence by knowledgeId), verify (refresh evidence and freshness), share (promote verified discoveries to project or shared scope without leaking private notes), retract, or gaps (find stale/contradicted topics to research).",
   parameters: KnowledgeParameters,
   success: Schema.Struct({
     ok: Schema.Boolean,
@@ -192,14 +201,43 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
       const awaiting = snap.improvements.filter(
         (i) => i.requiresOwnerApproval && (i.stage === "verified" || i.stage === "evaluated"),
       );
+      const selectedImprovement =
+        input.improvementId === undefined
+          ? undefined
+          : snap.improvements.find((i) => i.id === input.improvementId);
+      const compactWeaknesses = openWeaknesses.slice(0, 10).map((w) => ({
+        id: w.id,
+        domain: w.domain,
+        source: w.source,
+        title: w.title,
+        evidence: w.evidence.length > 240 ? `${w.evidence.slice(0, 239)}…` : w.evidence,
+        severity: w.severity,
+        frequency: w.frequency,
+        priorityScore: w.priorityScore,
+        updatedAt: w.updatedAt,
+      }));
+      const compactImprovements = snap.improvements.slice(0, 10).map((i) => ({
+        id: i.id,
+        weaknessId: i.weaknessId,
+        domain: i.domain,
+        title: i.title,
+        targetArtifact: i.targetArtifact,
+        changeSummary:
+          i.changeSummary.length > 240 ? `${i.changeSummary.slice(0, 239)}…` : i.changeSummary,
+        stage: i.stage,
+        requiresOwnerApproval: i.requiresOwnerApproval,
+        holdoutPassed: i.holdoutPassed,
+        updatedAt: i.updatedAt,
+      }));
       return {
         ok: true,
         summary: `RSI status: autonomous=${snap.budget.autonomousEnabled}, openWeaknesses=${openWeaknesses.length}, activeExperiments=${activeExp.length}, awaitingOwner=${awaiting.length}, 24hSpend=$${snap.telemetry.todayUsdCost.toFixed(3)}/$${snap.budget.dailyUsdBudget.toFixed(2)}.`,
         dataJson: encodeRsiJson({
           budget: snap.budget,
           telemetry: snap.telemetry,
-          openWeaknesses: openWeaknesses.slice(0, 10),
-          recentImprovements: snap.improvements.slice(0, 10),
+          openWeaknesses: compactWeaknesses,
+          recentImprovements: compactImprovements,
+          ...(selectedImprovement === undefined ? {} : { improvement: selectedImprovement }),
           latestEval: snap.evaluations[0] ?? null,
         }),
       };
@@ -502,6 +540,73 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
         dataJson: encodeRsiJson(res),
       };
     }
+    case "get": {
+      if (input.knowledgeId === undefined) {
+        return yield* mcpFailure("get requires knowledgeId.");
+      }
+      const entry = yield* rsi.knowledge
+        .get({
+          botThreadId: callerId,
+          allowedProjectIds,
+          knowledgeId: input.knowledgeId,
+        })
+        .pipe(Effect.mapError(mapErr));
+      const offset = input.evidenceOffset ?? 0;
+      const pageLimit = input.evidenceLimit ?? 10;
+      const charOffset = input.evidenceCharOffset ?? 0;
+      const charBudget = input.evidenceCharLimit ?? 8_000;
+      const sliceItems = entry.evidence.slice(offset, offset + pageLimit);
+      const pagedEvidence: string[] = [];
+      let charsUsed = 0;
+      let nextEvidenceCharOffset: number | undefined;
+      let itemsConsumed = 0;
+      for (let idx = 0; idx < sliceItems.length; idx += 1) {
+        const rawItem = sliceItems[idx]!;
+        const startAt = idx === 0 ? Math.min(charOffset, rawItem.length) : 0;
+        const remaining = rawItem.slice(startAt);
+        const spaceLeft = charBudget - charsUsed;
+        if (remaining.length <= spaceLeft) {
+          pagedEvidence.push(remaining);
+          charsUsed += remaining.length;
+          itemsConsumed += 1;
+        } else {
+          if (pagedEvidence.length === 0) {
+            let cut = Math.max(1, Math.min(spaceLeft, remaining.length));
+            // Never split a UTF-16 surrogate pair across pages so reassembly is lossless.
+            if (
+              cut < remaining.length &&
+              cut > 1 &&
+              remaining.charCodeAt(cut - 1) >= 0xd800 &&
+              remaining.charCodeAt(cut - 1) <= 0xdbff
+            ) {
+              cut -= 1;
+            }
+            const part = remaining.slice(0, cut);
+            pagedEvidence.push(part);
+            nextEvidenceCharOffset = startAt + part.length;
+          }
+          break;
+        }
+      }
+      const nextEvidenceOffset =
+        nextEvidenceCharOffset === undefined && offset + itemsConsumed < entry.evidence.length
+          ? offset + itemsConsumed
+          : undefined;
+      return {
+        ok: true,
+        summary: `Knowledge ${entry.id} (${entry.scope}, v${entry.version}, ${pagedEvidence.length}/${entry.evidence.length} evidence items).`,
+        dataJson: encodeRsiJson({
+          ...entry,
+          evidence: pagedEvidence,
+          evidenceCount: entry.evidence.length,
+          evidenceOffset: offset,
+          ...(nextEvidenceOffset === undefined ? {} : { nextEvidenceOffset }),
+          ...(nextEvidenceCharOffset === undefined
+            ? {}
+            : { evidenceCharOffset: charOffset, nextEvidenceCharOffset }),
+        }),
+      };
+    }
     case "search": {
       if (input.query === undefined) {
         return yield* mcpFailure("search requires query.");
@@ -512,13 +617,50 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
           allowedProjectIds,
           query: input.query,
           ...(input.includeStale === undefined ? {} : { includeStale: input.includeStale }),
-          ...(input.limit === undefined ? {} : { limit: input.limit }),
+          limit: Math.min(input.limit ?? 10, 25),
         })
         .pipe(Effect.mapError(mapErr));
+      const queryTokens = [...new Set(tokenizeForMatching(input.query))];
+      const compactEntries = entries.map((entry) => {
+        // Use the exact same tokenizer as scoreKnowledgeMatch (including 2-char tokens like "CI")
+        // so query-matching evidence items always surface first in the preview.
+        const rankedEvidence = entry.evidence
+          .map((item, idx) => {
+            const itemTokens = tokenizeForMatching(item);
+            let matches = 0;
+            for (const q of queryTokens) {
+              if (
+                itemTokens.some(
+                  (t) =>
+                    t === q ||
+                    (q.length >= 4 && t.length >= 4 && (t.startsWith(q) || q.startsWith(t))),
+                )
+              ) {
+                matches += 1;
+              }
+            }
+            return { item, idx, matches };
+          })
+          .toSorted((a, b) => b.matches - a.matches || a.idx - b.idx)
+          .slice(0, 3)
+          .map((entryItem) => entryItem.item);
+        const clippedEvidence = rankedEvidence.map((item) =>
+          item.length > 180 ? `${item.slice(0, 179)}…` : item,
+        );
+        const evidenceTruncated =
+          entry.evidence.length > rankedEvidence.length ||
+          rankedEvidence.some((item) => item.length > 180);
+        return {
+          ...entry,
+          evidence: clippedEvidence,
+          evidenceCount: entry.evidence.length,
+          ...(evidenceTruncated ? { evidenceTruncated: true as const } : {}),
+        };
+      });
       return {
         ok: true,
         summary: `Found ${entries.length} knowledge entries matching query.`,
-        dataJson: encodeRsiJson(entries),
+        dataJson: encodeRsiJson(compactEntries),
       };
     }
     case "verify": {

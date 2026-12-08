@@ -33,6 +33,21 @@ const Recall = Tool.make("t3_bot_recall", {
     otherBotThreadId: Schema.optional(
       ThreadId.annotate({ description: "Chief only. Search only this Bot's own memory." }),
     ),
+    limit: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 })).annotate({
+        description: "Max matches to return (default 25, max 50).",
+      }),
+    ),
+    maxChars: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 500, maximum: 24_000 })).annotate({
+        description: "Total match-text character cap (default 12000, max 24000).",
+      }),
+    ),
+    includeStale: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "Pass false to omit stale/ended lines.",
+      }),
+    ),
   }),
   success: Schema.Struct({
     matches: Schema.Array(
@@ -48,6 +63,7 @@ const Recall = Tool.make("t3_bot_recall", {
       }),
     ),
     unavailable: Schema.Array(Schema.String),
+    truncated: Schema.optional(Schema.Literal(true)),
   }),
 })
   .annotate(Tool.Readonly, true)

@@ -19,6 +19,8 @@ const holdsSecretValuePlain = (text: string): boolean =>
 // encoded credentials are caught and masked in prose, assignments, and URL query parameters.
 const BASE64_CANDIDATE =
   /(?<![A-Za-z0-9+/_-])(?:[A-Za-z0-9+/_-]|%2[bBfF]){16,65536}(?:=|%3[dD]){0,2}(?![A-Za-z0-9+/=_-]|%2[bBfF]|%3[dD])/gu;
+const OVERLONG_BASE64_CANDIDATE =
+  /(?<![A-Za-z0-9+/_-])(?:[A-Za-z0-9+/_-]|%2[bBfF]){65537,}(?:=|%3[dD]){0,2}(?![A-Za-z0-9+/=_-]|%2[bBfF]|%3[dD])/gu;
 const MAX_BASE64_CANDIDATES = 64;
 
 const decodeBase64Candidate = (token: string): string | undefined => {
@@ -67,13 +69,18 @@ const readWrappedBase64 = (
   return { joined, end };
 };
 
-const base64SecretSpans = (text: string): ReadonlyArray<Span> => {
+const base64SecretSpansWithStatus = (
+  text: string,
+  maxCandidates = MAX_BASE64_CANDIDATES,
+): { readonly spans: ReadonlyArray<Span>; readonly exhaustedAt: number | null } => {
   const spans: Array<Span> = [];
   let checked = 0;
   let coveredUntil = 0;
   for (const match of text.matchAll(BASE64_CANDIDATE)) {
     if (match.index < coveredUntil) continue;
-    if (checked >= MAX_BASE64_CANDIDATES) break;
+    if (checked >= maxCandidates) {
+      return { spans, exhaustedAt: match.index };
+    }
     checked += 1;
     const token = match[0];
     // Already caught by plain patterns (e.g. raw `sk_live_...` or JWTs) without decoding.
@@ -100,8 +107,11 @@ const base64SecretSpans = (text: string): ReadonlyArray<Span> => {
       }
     }
   }
-  return spans;
+  return { spans, exhaustedAt: null };
 };
+
+const base64SecretSpans = (text: string): ReadonlyArray<Span> =>
+  base64SecretSpansWithStatus(text).spans;
 
 const holdsSecretPlain = (text: string): boolean =>
   holdsSecretValue(text) || credentialFloorMatch([text]) !== undefined;
@@ -162,12 +172,12 @@ const secretSpans = (text: string): ReadonlyArray<Span> => {
 export const startsPrivateKey = (text: string): boolean =>
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(text);
 
-/**
- * `text` from `from` to `to`, with each secret found in the whole of `text` replaced by
- * `SECRET_MASK`, so text around the range decides what inside it is a secret.
- */
-export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
-  const clipped = secretSpans(text)
+const mergeSpansInRange = (
+  spans: ReadonlyArray<Span>,
+  from: number,
+  to: number,
+): ReadonlyArray<Span> => {
+  const clipped = spans
     .map(([start, end]): Span => [Math.max(start, from), Math.min(end, to)])
     .filter(([start, end]) => start < end)
     .toSorted((left, right) => left[0] - right[0]);
@@ -177,11 +187,213 @@ export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
     if (last !== undefined && start <= last[1]) last[1] = Math.max(last[1], end);
     else merged.push([start, end]);
   }
+  return merged;
+};
+
+const countNewlines = (slice: string): number => {
+  let count = 0;
+  for (let i = 0; i < slice.length; i += 1) {
+    if (slice.charCodeAt(i) === 0x0a) count += 1;
+  }
+  return count;
+};
+
+const applyMaskedSpans = (
+  text: string,
+  from: number,
+  to: number,
+  merged: ReadonlyArray<Span>,
+  preserveNewlines: boolean,
+) => {
   let masked = "";
   let at = from;
   for (const [start, end] of merged) {
-    masked += text.slice(at, start) + SECRET_MASK;
+    const replacement = preserveNewlines
+      ? SECRET_MASK + "\n".repeat(countNewlines(text.slice(start, end)))
+      : SECRET_MASK;
+    masked += text.slice(at, start) + replacement;
     at = end;
   }
   return { text: masked + text.slice(at, to), masked: merged.length };
+};
+
+/**
+ * `text` from `from` to `to`, with each secret found in the whole of `text` replaced by
+ * `SECRET_MASK`, so text around the range decides what inside it is a secret.
+ */
+export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
+  const merged = mergeSpansInRange(secretSpans(text), from, to);
+  return applyMaskedSpans(text, from, to, merged, false);
+};
+
+const MAX_WINDOWED_BASE64_CANDIDATES = 2_048;
+
+const isBase64CharCode = (code: number): boolean =>
+  (code >= 0x41 && code <= 0x5a) || // A-Z
+  (code >= 0x61 && code <= 0x7a) || // a-z
+  (code >= 0x30 && code <= 0x39) || // 0-9
+  code === 0x2b || // +
+  code === 0x2f || // /
+  code === 0x5f || // _
+  code === 0x2d; // -
+
+const isEncodedB64EscapeAt = (text: string, index: number): boolean => {
+  if (index < 0 || index + 2 >= text.length || text.charCodeAt(index) !== 0x25) return false;
+  const h1 = text.charCodeAt(index + 1);
+  const h2 = text.charCodeAt(index + 2);
+  return h1 === 0x32 && (h2 === 0x62 || h2 === 0x42 || h2 === 0x66 || h2 === 0x46); // %2b/%2f
+};
+
+const isEncodedEqualsAt = (text: string, index: number): boolean => {
+  if (index < 0 || index + 2 >= text.length || text.charCodeAt(index) !== 0x25) return false;
+  const h1 = text.charCodeAt(index + 1);
+  const h2 = text.charCodeAt(index + 2);
+  return h1 === 0x33 && (h2 === 0x64 || h2 === 0x44); // %3d
+};
+
+/** Linear-time scan of a contiguous base64/percent-escaped run starting at index 0. */
+const leadingEdgeBase64End = (text: string): number => {
+  let i = 0;
+  let units = 0;
+  while (i < text.length) {
+    if (isBase64CharCode(text.charCodeAt(i))) {
+      i += 1;
+      units += 1;
+    } else if (isEncodedB64EscapeAt(text, i)) {
+      i += 3;
+      units += 1;
+    } else {
+      break;
+    }
+  }
+  for (let pad = 0; pad < 2 && i < text.length; pad += 1) {
+    if (text.charCodeAt(i) === 0x3d) i += 1;
+    else if (isEncodedEqualsAt(text, i)) i += 3;
+    else break;
+  }
+  return units >= 16 ? i : 0;
+};
+
+/** Linear-time scan of a contiguous base64/percent-escaped run ending at `text.length`. */
+const trailingEdgeBase64Start = (text: string): number => {
+  let i = text.length;
+  // Allow a partial percent escape at the exact cut edge (`%`, `%2`, `%3`).
+  if (
+    i >= 2 &&
+    text.charCodeAt(i - 2) === 0x25 &&
+    (text.charCodeAt(i - 1) === 0x32 || text.charCodeAt(i - 1) === 0x33)
+  ) {
+    i -= 2;
+  } else if (i >= 1 && text.charCodeAt(i - 1) === 0x25) {
+    i -= 1;
+  }
+  for (let pad = 0; pad < 2 && i > 0; pad += 1) {
+    if (text.charCodeAt(i - 1) === 0x3d) i -= 1;
+    else if (i >= 3 && isEncodedEqualsAt(text, i - 3)) i -= 3;
+    else break;
+  }
+  let units = 0;
+  while (i > 0) {
+    if (i >= 3 && isEncodedB64EscapeAt(text, i - 3)) {
+      i -= 3;
+      units += 1;
+    } else if (isBase64CharCode(text.charCodeAt(i - 1))) {
+      i -= 1;
+      units += 1;
+    } else {
+      break;
+    }
+  }
+  return units >= 16 ? i : text.length;
+};
+
+/**
+ * Whole-buffer fail-closed secret masking: withholds overlong (>64 KB) or edge-cut base64 runs
+ * and any tail past the 2,048-candidate cap, optionally preserving line numbers across redactions.
+ */
+export const maskSecretsInWindowed = (
+  text: string,
+  from = 0,
+  to = text.length,
+  options?: {
+    readonly preserveNewlines?: boolean | undefined;
+    readonly cutAtStart?: boolean | undefined;
+    readonly cutAtEnd?: boolean | undefined;
+  },
+) => {
+  const spans: Array<Span> = [];
+  for (const shape of [PRIVATE_KEY_BLOCK, ...GLOBAL_SHAPES, OVERLONG_BASE64_CANDIDATE]) {
+    for (const match of text.matchAll(shape)) {
+      spans.push([match.index, match.index + match[0].length]);
+    }
+  }
+  // Fail closed on any contiguous base64 run truncated by the read buffer edge in linear O(k) time.
+  if (options?.cutAtStart === true) {
+    const leadEnd = leadingEdgeBase64End(text);
+    if (leadEnd > from) {
+      spans.push([0, leadEnd]);
+    }
+  }
+  if (options?.cutAtEnd === true) {
+    const tailStart = trailingEdgeBase64Start(text);
+    if (tailStart < to) {
+      spans.push([tailStart, text.length]);
+    }
+  }
+  const { spans: b64Spans, exhaustedAt } = base64SecretSpansWithStatus(
+    text,
+    MAX_WINDOWED_BASE64_CANDIDATES,
+  );
+  for (const span of b64Spans) spans.push(span);
+  if (exhaustedAt !== null) {
+    spans.push([exhaustedAt, text.length]);
+  }
+  const merged = mergeSpansInRange(spans, from, to);
+  return applyMaskedSpans(text, from, to, merged, options?.preserveNewlines === true);
+};
+
+const holdsSecretValueFailClosed = (text: string): boolean => {
+  if (holdsSecretValuePlain(text)) return true;
+  if (OVERLONG_BASE64_CANDIDATE.test(text)) {
+    OVERLONG_BASE64_CANDIDATE.lastIndex = 0;
+    return true;
+  }
+  const { spans, exhaustedAt } = base64SecretSpansWithStatus(text, MAX_WINDOWED_BASE64_CANDIDATES);
+  return spans.length > 0 || exhaustedAt !== null;
+};
+
+const MAX_CITATION_DEPTH = 4;
+
+const citationTextHoldsSecret = (text: string, depth = 0): boolean => {
+  if (holdsSecretValueFailClosed(text)) return true;
+  const nested = collectAssistantCitations(text);
+  if (nested.length === 0) return false;
+  // Fail closed if nested citations exceed the recursion cap.
+  if (depth >= MAX_CITATION_DEPTH) return true;
+  return nested.some(
+    ({ citation }) =>
+      citationTextHoldsSecret(`${citation.prefix}${citation.text}${citation.suffix}`, depth + 1) ||
+      (citation.comment !== undefined && citationTextHoldsSecret(citation.comment, depth + 1)),
+  );
+};
+
+/**
+ * Masks secrets in plain text and redacts entire assistant citation links whose decoded
+ * prefix+text+suffix or comment (including nested citations) holds a secret value.
+ */
+export const maskSecretsIncludingCitations = (text: string) => {
+  let redacted = text;
+  let citationMasks = 0;
+  for (const { citation, source } of collectAssistantCitations(text)) {
+    const combined = `${citation.prefix}${citation.text}${citation.suffix}`;
+    if (
+      citationTextHoldsSecret(combined, 1) ||
+      (citation.comment !== undefined && citationTextHoldsSecret(citation.comment, 1))
+    ) {
+      redacted = redacted.replaceAll(source, SECRET_MASK);
+      citationMasks += 1;
+    }
+  }
+  const plain = maskSecretsIn(redacted);
+  return { text: plain.text, masked: plain.masked + citationMasks };
 };

@@ -72,6 +72,9 @@ import {
   nukoProviderConfigServers,
   nukoReadSkillFolder,
 } from "./inventory.ts";
+import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
+import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
+import { nukoContextGenerationKey, nukoReadContextGeneration } from "../sessionContextKey.ts";
 import { NUKO_NO_BOT_TOOLS, NukoBotToolsService, type NukoPreparedBotTools } from "./tag.ts";
 import {
   nukoApplyServerReports,
@@ -228,6 +231,15 @@ export const layer = Layer.effect(
     // The cause each problem's chat line last showed, by thread, provider instance and check: each
     // provider's problems are its own, so switching back to a still-broken one stays quiet.
     const announced = new Map<string, Map<string, string>>();
+    // Last tools/carried-skills prompt note emitted into each live (thread, providerInstance)
+    // session, so turns 2..N don't re-append an identical carried-skills list on every message.
+    const emittedNotes = new Map<string, string>();
+    const clearEmittedNotesForThread = (threadId: string) => {
+      const prefix = `${threadId}\n`;
+      for (const key of emittedNotes.keys()) {
+        if (key.startsWith(prefix)) emittedNotes.delete(key);
+      }
+    };
     // The Bot's saved names on its saved provider as last resolved, so a recount needs no lookup.
     const latest = new Map<
       string,
@@ -761,6 +773,8 @@ export const layer = Layer.effect(
         }
         const thread = yield* projections.findThread(threadId);
         if (thread === null) return base;
+        // A newly opened session starts with a fresh context window, so its first turn emits the note.
+        clearEmittedNotesForThread(threadId);
         // The session's own provider, which a run can set apart from the thread's default.
         const modelSelection =
           providerInstanceId === undefined
@@ -998,12 +1012,12 @@ export const layer = Layer.effect(
     });
 
     const turn: NukoBotToolsService["Service"]["turn"] = Effect.fn("Nuko.botToolsTurn")(
-      function* (thread, modelSelection, live) {
+      function* (thread, modelSelection, live, message, contextRef) {
         // The latest lookup (cached briefly), which is what t3_bot_skill and the page read too.
         const prepared = yield* prepare(thread, modelSelection);
         // An open session keeps the servers it opened with; the provider's reports since apply.
-        const kept =
-          live !== undefined && (yield* live) ? opened.get(thread.id)?.prepared : undefined;
+        const isLive = live !== undefined && (yield* live);
+        const kept = isLive ? opened.get(thread.id)?.prepared : undefined;
         const keptServers = new Map(
           (kept?.unreported ?? [])
             .filter((check) => check.kind === "mcpServer")
@@ -1023,10 +1037,22 @@ export const layer = Layer.effect(
         const announcedKey = `${thread.id}\n${modelSelection.instanceId}`;
         const shown = new Map(announced.get(announcedKey));
         const notices = nukoNewToolNotices(shown, current.announce);
-        const noticesShown = Effect.sync(() => {
-          if (shown.size === 0) announced.delete(announcedKey);
-          else announced.set(announcedKey, shown);
-        });
+        const resetNote =
+          message !== undefined &&
+          (isServerPreCompactionFlushMessage(message) || isSlashCommandMessage(message));
+        const contextGeneration = yield* nukoReadContextGeneration(
+          Option.getOrUndefined(sql),
+          thread.id,
+        );
+        const readContextKey = isLive
+          ? nukoContextGenerationKey(
+              contextRef?.providerSessionId,
+              contextRef?.nativeThreadId,
+              contextGeneration,
+            )
+          : undefined;
+        const readNoteKey =
+          readContextKey === undefined ? undefined : `${announcedKey}\n${readContextKey}`;
         const notes = [
           nukoUnavailableToolsNote(
             current.checks,
@@ -1034,10 +1060,41 @@ export const layer = Layer.effect(
           ),
           nukoCarriedSkillsNote(prepared.carriedSkills, prepared.run === true),
         ].filter((note): note is string => note !== undefined);
+        const rawNote = notes.length === 0 ? undefined : notes.join("\n\n");
+        const shouldEmitNote =
+          !resetNote &&
+          rawNote !== undefined &&
+          (readNoteKey === undefined || emittedNotes.get(readNoteKey) !== rawNote);
+        const noticesShown = Effect.sync(() => {
+          if (shown.size === 0) announced.delete(announcedKey);
+          else announced.set(announcedKey, shown);
+          if (resetNote) clearEmittedNotesForThread(thread.id);
+        });
+        const noteCommitted = (acceptedNativeThreadId?: string | null, recovered?: boolean) =>
+          Effect.sync(() => {
+            if (resetNote) {
+              clearEmittedNotesForThread(thread.id);
+              return;
+            }
+            const commitContextKey = nukoContextGenerationKey(
+              contextRef?.providerSessionId,
+              acceptedNativeThreadId ?? contextRef?.nativeThreadId,
+              contextGeneration,
+            );
+            if (commitContextKey === undefined) return;
+            const commitNoteKey = `${announcedKey}\n${commitContextKey}`;
+            if (rawNote === undefined) {
+              emittedNotes.delete(commitNoteKey);
+            } else if (shouldEmitNote || recovered === true) {
+              keepBounded(emittedNotes, commitNoteKey, rawNote);
+            }
+          });
         return {
-          note: notes.length === 0 ? undefined : notes.join("\n\n"),
+          note: shouldEmitNote ? rawNote : undefined,
+          fullNote: resetNote ? undefined : rawNote,
           notices,
           noticesShown,
+          noteCommitted,
         };
       },
     );

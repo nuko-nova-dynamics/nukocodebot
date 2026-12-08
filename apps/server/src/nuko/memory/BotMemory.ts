@@ -64,6 +64,17 @@ const EXPLICIT_BUDGET = {
   includeStalenessWitness: true,
 };
 
+export interface BotMemoryRecallOptions {
+  readonly limit?: number | undefined;
+  readonly maxChars?: number | undefined;
+  readonly includeStale?: boolean | undefined;
+}
+
+const DEFAULT_RECALL_LIMIT = 25;
+const MAX_RECALL_LIMIT = 50;
+const DEFAULT_RECALL_MAX_CHARS = 12_000;
+const MAX_RECALL_MAX_CHARS = 24_000;
+
 export class BotMemory extends Context.Service<
   BotMemory,
   {
@@ -71,6 +82,7 @@ export class BotMemory extends Context.Service<
       caller: ThreadId,
       query: string,
       otherBot?: ThreadId,
+      options?: BotMemoryRecallOptions,
     ) => Effect.Effect<RecallResult, BankDenied>;
     /**
      * `saveId` names this save so Undo can find it again in every engine. Returns the Hindsight
@@ -197,6 +209,7 @@ export function make(
     caller: ThreadId,
     query: string,
     otherBot?: ThreadId,
+    options?: BotMemoryRecallOptions,
   ) {
     const bot = yield* authorize(caller);
     if (holdsSecret(query)) {
@@ -259,20 +272,54 @@ export function make(
       },
     );
     // Keep applicable current lines ahead of out-of-scope current lines, and stale lines last.
-    const ordered = [
+    const orderedAll = [
       ...annotated.filter((m) => m.stale === undefined && m.applicable !== false),
       ...annotated.filter((m) => m.stale === undefined && m.applicable === false),
-      ...annotated.filter((m) => m.stale !== undefined),
+      ...(options?.includeStale === false ? [] : annotated.filter((m) => m.stale !== undefined)),
     ];
+    const limit = Math.max(1, Math.min(MAX_RECALL_LIMIT, options?.limit ?? DEFAULT_RECALL_LIMIT));
+    const maxChars = Math.max(
+      500,
+      Math.min(MAX_RECALL_MAX_CHARS, options?.maxChars ?? DEFAULT_RECALL_MAX_CHARS),
+    );
+    const bounded: Array<(typeof orderedAll)[number]> = [];
+    const unclippedKept: Array<(typeof orderedAll)[number]> = [];
+    let chars = 0;
+    let truncated = false;
+    for (const match of orderedAll) {
+      if (bounded.length >= limit) {
+        truncated = true;
+        break;
+      }
+      const nextChars = chars + match.text.length;
+      if (nextChars > maxChars) {
+        if (bounded.length === 0) {
+          const clippedText =
+            match.text.length <= maxChars
+              ? match.text
+              : `${match.text.slice(0, Math.max(1, maxChars - 1)).toWellFormed()}…`;
+          bounded.push({ ...match, text: clippedText });
+          unclippedKept.push(match);
+          chars = clippedText.length;
+        }
+        truncated = true;
+        break;
+      }
+      bounded.push(match);
+      unclippedKept.push(match);
+      chars = nextChars;
+    }
     if (otherBot === undefined || otherBot === caller) {
+      // Preserve unclipped text for owner-correction reconciliation even when display output clipped.
       recordRecentRecall(
         caller,
-        ordered.filter((m) => m.stale === undefined && m.applicable !== false),
+        unclippedKept.filter((m) => m.stale === undefined && m.applicable !== false),
       );
     }
     return {
-      matches: ordered,
+      matches: bounded,
       unavailable: merged.unavailable,
+      ...(truncated ? { truncated: true as const } : {}),
     };
   });
 

@@ -12,6 +12,7 @@ import type {
   NukoBotWorkerTools,
   NukoBotWorkerToolsInput,
   OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -85,6 +86,19 @@ export class NukoBotToolsService extends Context.Service<
       modelSelection: ModelSelection,
       /** Whether the session this turn runs in is already open; unset counts as not. */
       live?: Effect.Effect<boolean>,
+      /** Optional message triggering the turn (used to reset emitted-note cache on compaction/commands). */
+      message?: Pick<
+        OrchestrationV2ConversationMessage,
+        | "id"
+        | "text"
+        | "role"
+        | "createdBy"
+        | "creationSource"
+        | "scheduledTaskId"
+        | "senderThreadId"
+      >,
+      /** Loaded native context reference so dedup invalidates across native recovery & compaction. */
+      contextRef?: NukoBotToolsContextRef,
     ) => Effect.Effect<NukoBotToolsTurn>;
     /**
      * The provider's report on one of a thread's MCP servers, from the session on `instanceId`;
@@ -191,11 +205,26 @@ export const nukoBotSessionTools = (
     ? Effect.succeed(tools)
     : service.value.sessionTools(threadId, tools, providerInstanceId);
 
+export interface NukoBotToolsContextRef {
+  readonly providerSessionId?: string | undefined;
+  readonly nativeThreadId?: string | null | undefined;
+}
+
 export interface NukoBotToolsTurn {
   readonly note: string | undefined;
+  /** Un-deduped note for native-session recovery when a fresh replacement session replaces a lost one. */
+  readonly fullNote: string | undefined;
   readonly notices: ReadonlyArray<NukoBotToolCheck>;
   /** Run once the chat lines for `notices` are written, so a failed start shows them again. */
   readonly noticesShown: Effect.Effect<void>;
+  /**
+   * Run only after the provider accepts a prompt that actually contained `note`, so dropped turns
+   * and stripped skill commands never suppress the carried-skills note.
+   */
+  readonly noteCommitted: (
+    acceptedNativeThreadId?: string | null,
+    recovered?: boolean,
+  ) => Effect.Effect<void>;
 }
 
 /**
@@ -208,7 +237,18 @@ export const nukoBotToolsTurn = (
   thread: OrchestrationV2AppThread,
   modelSelection: ModelSelection,
   sessionLive: Effect.Effect<boolean>,
+  message?: Pick<
+    OrchestrationV2ConversationMessage,
+    "id" | "text" | "role" | "createdBy" | "creationSource" | "scheduledTaskId" | "senderThreadId"
+  >,
+  contextRef?: NukoBotToolsContextRef,
 ): Effect.Effect<NukoBotToolsTurn> =>
   Option.isNone(service)
-    ? Effect.succeed({ note: undefined, notices: [], noticesShown: Effect.void })
-    : service.value.turn(thread, modelSelection, sessionLive);
+    ? Effect.succeed({
+        note: undefined,
+        fullNote: undefined,
+        notices: [],
+        noticesShown: Effect.void,
+        noteCommitted: () => Effect.void,
+      })
+    : service.value.turn(thread, modelSelection, sessionLive, message, contextRef);

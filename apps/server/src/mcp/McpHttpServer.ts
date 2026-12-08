@@ -117,7 +117,8 @@ import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
-import { BOT_TOOL_PREFIX, BotToolkit } from "./toolkits/bot/tools.ts";
+import { BotToolkit } from "./toolkits/bot/tools.ts";
+import { nukoIsEagerBotTool } from "../nuko/botTools/eagerTools.ts"; // nuko:
 import * as BotHandlers from "./toolkits/bot/handlers.ts";
 import * as NukoRoutineTools from "../nuko/routines/mcp.ts";
 import * as NukoThreadMove from "../nuko/threadProjectMove/mcp.ts"; // nuko:
@@ -1913,9 +1914,10 @@ const layerDeferredListing = McpServer.visibility(
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }
-      // Their EnabledWhen decides who sees these; a Bot lists them without searching.
+      // nuko: list only the core Bot tools eagerly in deferred mode; specialized Bot tools load via tool_search.
       return (
-        target.startsWith(BOT_TOOL_PREFIX) || exposure.isListed(providerSessionId, target, mode)
+        nukoIsEagerBotTool(Option.getOrUndefined(scope)?.thread, target) ||
+        exposure.isListed(providerSessionId, target, mode)
       );
     });
   }),

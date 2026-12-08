@@ -99,21 +99,31 @@ const targetOf = (
 };
 
 export const layer = McpToolAccess.toLayer(BotToolkit, {
-  t3_bot_memory_read: McpToolAccess.readsAsCaller(() =>
+  t3_bot_memory_read: McpToolAccess.readsAsCaller(({ sections }) =>
     Effect.gen(function* () {
       const { bots, threadId } = yield* readerBot; // nuko: a heartbeat run reads its Bot's memory
-      const files = yield* bots.readFiles({ threadId }).pipe(Effect.mapError(botFailure));
+      const selected = sections === undefined ? undefined : new Set(sections);
+      const want = (
+        section: Parameters<typeof nukoMemoryReadChain>[3] extends ReadonlySet<infer S> | undefined
+          ? S
+          : never,
+      ) => selected === undefined || selected.has(section);
+      const files =
+        want("instructions") || want("notes")
+          ? yield* bots.readFiles({ threadId }).pipe(Effect.mapError(botFailure))
+          : undefined;
       return {
-        instructions: files.preferences,
-        notes: files.notes,
-        watches: yield* bots.watches(threadId),
-        bots: yield* bots.otherBots(threadId),
+        ...(want("instructions") && files !== undefined ? { instructions: files.preferences } : {}),
+        ...(want("notes") && files !== undefined ? { notes: files.notes } : {}),
+        ...(want("watches") ? { watches: yield* bots.watches(threadId) } : {}),
+        ...(want("bots") ? { bots: yield* bots.otherBots(threadId) } : {}),
         ...(yield* nukoMemoryReadChain(
           threadId,
           bots,
           yield* ThreadManagementService.ThreadManagementService,
+          selected,
         )), // nuko:
-        ...(yield* nukoReadOpenQuestions(threadId)), // nuko: open question cards for t3_bot_question_close
+        ...(want("openQuestions") ? yield* nukoReadOpenQuestions(threadId) : {}), // nuko: open question cards for t3_bot_question_close
       };
     }),
   ),

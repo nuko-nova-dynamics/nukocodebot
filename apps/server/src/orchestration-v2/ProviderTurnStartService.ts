@@ -1476,20 +1476,28 @@ export const layer: Layer.Layer<
         yield* nukoDrainBotCalls(projection.thread.id, run.id);
       // nuko: a Bot starts without names missing here; its turn says which, and lists the skills
       // Nuko carries.
+      const nukoNativeThreadId = brokenNativeThread
+        ? null
+        : (providerThread.nativeThreadRef?.nativeId ?? null);
       const {
         note: nukoToolsNote,
+        fullNote: nukoToolsFullNote,
         notices: nukoToolNotices,
         noticesShown: nukoToolNoticesShown,
+        noteCommitted: nukoToolsNoteCommitted,
       } = yield* nukoBotToolsTurn(
         nukoBotTools,
         projection.thread,
         run.modelSelection,
         providerSessions.isLive(providerSessionId),
+        providerMessage,
+        { providerSessionId, nativeThreadId: nukoNativeThreadId },
       );
       const {
         text: userText,
+        fullText: nukoFullUserText,
         hasStandingIntents: nukoHasStandingIntents,
-        onTurnAccepted: nukoTurnAccepted,
+        onTurnAcceptedFor: nukoTurnAcceptedFor,
         onTurnDropped: nukoTurnDropped,
       } = yield* nukoPrepareTurnPrompt(
         projection.thread,
@@ -1500,6 +1508,13 @@ export const layer: Layer.Layer<
         nukoToolsNote,
         sql,
         session.driver,
+        {
+          providerSessionId,
+          nativeThreadId: nukoNativeThreadId,
+          isLive: providerSessions.isLive(providerSessionId),
+          fullSkillsNote: nukoToolsFullNote,
+          noteCommitted: nukoToolsNoteCommitted,
+        },
       ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
@@ -1689,10 +1704,11 @@ export const layer: Layer.Layer<
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
+            const budgetUserText = sameNativeThread ? userText : nukoFullUserText; // nuko: replacement native session carries full un-deduped prompt
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
+              userText: restartNote === "" ? budgetUserText : `${restartNote}\n\n${budgetUserText}`,
               attachments: providerMessage.attachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
@@ -2763,9 +2779,15 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
+          const effectiveUserText = resumeFellBack ? nukoFullUserText : userText; // nuko: replacement native session gets un-deduped skills note and recall
           const context = yield* standbyDelivery.context(
             [delivery.context, sideChatContext, restartNote],
-            { compact, resume: turnInput.resume, userText, budget: deliveryTarget.budget },
+            {
+              compact,
+              resume: turnInput.resume,
+              userText: effectiveUserText,
+              budget: deliveryTarget.budget,
+            },
           ); // nuko:
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           const startInput = noteContinuation ? promptedInput : turnInput;
@@ -2782,8 +2804,10 @@ export const layer: Layer.Layer<
           const prompted = context !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
-            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+            turnInput.resume && prompted && effectiveUserText === ""
+              ? RESUME_PROMPT
+              : effectiveUserText;
+          const text = slashCommand ? effectiveUserText : withInlineContext(context, requestText);
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
@@ -2802,9 +2826,9 @@ export const layer: Layer.Layer<
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
                   },
-                  ...(text === userText
+                  ...(text === effectiveUserText
                     ? {}
-                    : { inlineContextLength: text.length - userText.length }),
+                    : { inlineContextLength: text.length - effectiveUserText.length }),
                 });
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.
@@ -2829,7 +2853,9 @@ export const layer: Layer.Layer<
               yield* Effect.forEach(
                 [
                   delivery.delivered,
-                  ...(turnInput.resume && !prompted ? [] : [nukoTurnAccepted]), // nuko: commit standing intent fires only after provider accepts prompted turn
+                  ...(turnInput.resume && !prompted
+                    ? []
+                    : [nukoTurnAcceptedFor(nativeThreadId, resumeFellBack)]), // nuko: commit standing intents, recall, and carried-skills note only after provider accepts prompted turn
                   ...(sideChatContext === "" ||
                   sideChatHandoff === undefined ||
                   nativeThreadId == null

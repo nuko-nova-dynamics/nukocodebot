@@ -114,29 +114,77 @@ export const nukoSessionRulesFor = <E>(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-/** Codex truncates a context entry over its cap, so the rules go in line-aligned pieces. */
-export const nukoCodexRuleEntries = (
-  rules: string | undefined,
-): Record<string, { readonly kind: "application"; readonly value: string }> => {
-  if (rules === undefined || rules.trim() === "") return {};
+const splitLinesIntoBoundedChunks = (lines: ReadonlyArray<string>): string[] => {
   const pieces: string[] = [];
-  let current = "";
-  for (const line of rules.split("\n")) {
-    const next = current === "" ? line : `${current}\n${line}`;
-    if (current !== "" && utf8Bytes(next) > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
+  let current: string | undefined;
+  for (const line of lines) {
+    const next = current === undefined ? line : `${current}\n${line}`;
+    if (current !== undefined && utf8Bytes(next) > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
       pieces.push(current);
       current = line;
     } else {
       current = next;
     }
   }
-  if (current !== "") pieces.push(current);
-  return Object.fromEntries(
-    pieces.map((value, index) => [
-      `nuko_bot_rules_${String(index + 1).padStart(2, "0")}`,
-      { kind: "application" as const, value },
-    ]),
-  );
+  if (current !== undefined) pieces.push(current);
+  return pieces;
+};
+
+type CodexRuleSectionKind = "authority" | "base" | "rsi";
+
+/**
+ * Codex truncates a context entry over its cap, so the rules go in line-aligned pieces.
+ * Matching the exact static `botSessionInstructions()` body isolates `authority`, `base`, and `rsi`
+ * under section-local keys so `nuko_bot_rules_base_*` keys and values stay byte-identical across
+ * any authority growth, quoted headings/footers, or RSI toggles, while joining verbatim with "\n".
+ */
+export const nukoCodexRuleEntries = (
+  rules: string | undefined,
+): Record<string, { readonly kind: "application"; readonly value: string }> => {
+  if (rules === undefined || rules.trim() === "") return {};
+  const baseBody = botSessionInstructions();
+  // Use lastIndexOf so quoting the static base rules inside owner preferences still isolates the real base block.
+  const baseOffset = rules.lastIndexOf(baseBody);
+
+  if (baseOffset === -1) {
+    const pieces = splitLinesIntoBoundedChunks(rules.split("\n"));
+    return Object.fromEntries(
+      pieces.map((value, index) => [
+        `nuko_bot_rules_${String(index + 1).padStart(2, "0")}`,
+        { kind: "application" as const, value },
+      ]),
+    );
+  }
+
+  const beforeBase = rules.slice(0, baseOffset);
+  const afterBase = rules.slice(baseOffset + baseBody.length);
+  const sections: Array<{ readonly kind: CodexRuleSectionKind; readonly lines: string[] }> = [];
+
+  if (beforeBase !== "") {
+    // Joining with "\n" re-inserts one newline between authority and base, so strip one trailing "\n" if present.
+    const authorityText = beforeBase.endsWith("\n") ? beforeBase.slice(0, -1) : beforeBase;
+    sections.push({ kind: "authority", lines: authorityText.split("\n") });
+  }
+  sections.push({ kind: "base", lines: baseBody.split("\n") });
+  if (afterBase !== "") {
+    // Joining with "\n" re-inserts one newline between base and rsi, so strip one leading "\n" if present.
+    const rsiText = afterBase.startsWith("\n") ? afterBase.slice(1) : afterBase;
+    sections.push({ kind: "rsi", lines: rsiText.split("\n") });
+  }
+
+  const entries: Array<
+    readonly [string, { readonly kind: "application"; readonly value: string }]
+  > = [];
+  for (const section of sections) {
+    const pieces = splitLinesIntoBoundedChunks(section.lines);
+    for (let i = 0; i < pieces.length; i += 1) {
+      entries.push([
+        `nuko_bot_rules_${section.kind}_${String(i + 1).padStart(2, "0")}`,
+        { kind: "application" as const, value: pieces[i]! },
+      ]);
+    }
+  }
+  return Object.fromEntries(entries);
 };
 
 /** Short deterministic digest of session rules so Claude recycles its query when rules change. */

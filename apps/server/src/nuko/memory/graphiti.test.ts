@@ -1,4 +1,4 @@
-import { expect, it } from "@effect/vitest";
+import { afterEach, expect, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -8,8 +8,13 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as BotMemory from "./BotMemory.ts";
 import { readMemoryConfig } from "./config.ts";
+import { resetMemoryContentHashesForTest } from "./contentHashes.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { makeTurnMemory } from "./turnMemory.ts";
+
+afterEach(() => {
+  resetMemoryContentHashesForTest();
+});
 
 const threadId = ThreadId.make("bot-acme");
 const otherId = ThreadId.make("bot-other");
@@ -271,7 +276,7 @@ it.effect("keeps a write through an outage and retries it on a timer, once and i
 );
 
 it.live(
-  "keeps each save, names the Bot that shared, and keeps refused shares and credentials out",
+  "deduplicates identical saves, keeps distinct saves with unique ids, names the Bot that shared, and keeps refused shares and credentials out",
   () =>
     Effect.gen(function* () {
       const graphiti = yield* graphitiFixture;
@@ -295,6 +300,7 @@ it.live(
       });
       yield* memory.remember(threadId, "Acme tests in UTC.");
       yield* memory.remember(threadId, "Acme tests in UTC.");
+      yield* memory.remember(threadId, "Acme builds on Linux.");
       yield* memory.share(threadId, "Publish on Thursdays.");
       expect(
         (yield* Effect.flip(memory.share(threadId, "DB_PASSWORD=hunter22secret"))).message,
@@ -303,7 +309,7 @@ it.live(
       expect(graphiti.episodes.map(({ group, body, author }) => ({ group, body, author }))).toEqual(
         [
           { group: "nuko-bot-bot-acme", body: "Acme tests in UTC.", author: threadId },
-          { group: "nuko-bot-bot-acme", body: "Acme tests in UTC.", author: threadId },
+          { group: "nuko-bot-bot-acme", body: "Acme builds on Linux.", author: threadId },
           {
             group: "nuko-shared",
             body: "The Nuko bot “Deploys” shared this with every bot: Publish on Thursdays.",

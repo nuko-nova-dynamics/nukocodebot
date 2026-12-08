@@ -762,44 +762,73 @@ const nukoMemoryReadOpenWork = (items: ReadonlyArray<NukoOpenWorkItem> | undefin
   return open.length === 0 ? {} : { openWork: open };
 };
 
+export const NukoMemoryReadSection = Schema.Literals([
+  "instructions",
+  "notes",
+  "watches",
+  "bots",
+  "voice",
+  "serviceAccounts",
+  "chain",
+  "projects",
+  "goals",
+  "openWork",
+  "tools",
+  "openQuestions",
+]);
+export type NukoMemoryReadSection = typeof NukoMemoryReadSection.Type;
+
 /** The calling Bot's title, whom it reports to, who reports to it, and the projects it looks after. */
 export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   threadId: ThreadId,
   bots: BotService.BotService["Service"],
   threads: ThreadManagementService.ThreadManagementService["Service"],
+  sections?: ReadonlySet<NukoMemoryReadSection>,
 ) {
+  const want = (section: NukoMemoryReadSection) => sections === undefined || sections.has(section);
+  const needsRoster = want("chain") || want("projects") || want("goals");
   const self = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
   if (!nukoIsBot(self)) return {};
-  const others = yield* bots.otherBots(threadId);
-  const shells = yield* Effect.forEach(
-    others,
-    ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
-    { concurrency: 8 },
-  );
   const me = namedBot(self);
-  const roster = [me, ...shells.filter((shell) => nukoIsBot(shell)).map(namedBot)];
-  const manager = nukoReportsTo(me, roster);
-  const reports = nukoDirectReports(me, roster);
+  const roster = needsRoster
+    ? yield* Effect.gen(function* () {
+        const others = yield* bots.otherBots(threadId);
+        const shells = yield* Effect.forEach(
+          others,
+          ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+          { concurrency: 8 },
+        );
+        return [me, ...shells.filter((shell) => nukoIsBot(shell)).map(namedBot)];
+      })
+    : [me];
+  const manager = want("chain") ? nukoReportsTo(me, roster) : undefined;
+  const reports = want("chain") ? nukoDirectReports(me, roster) : [];
   const scope = yield* McpInvocationContext.McpInvocationContext;
-  const voice = yield* nukoReadVoice();
-  const serviceAccountsNote = yield* nukoReadServiceAccountsNote();
-  const autoRetirements = getRecentAutoRetirements(threadId);
+  const voice = want("voice") ? yield* nukoReadVoice() : undefined;
+  const serviceAccountsNote = want("serviceAccounts")
+    ? yield* nukoReadServiceAccountsNote()
+    : undefined;
+  const autoRetirements = want("chain") ? getRecentAutoRetirements(threadId) : [];
   return {
-    voice,
-    serviceAccounts: serviceAccountsNote.body,
+    ...(voice === undefined ? {} : { voice }),
+    ...(serviceAccountsNote === undefined ? {} : { serviceAccounts: serviceAccountsNote.body }),
     ...(autoRetirements.length === 0 ? {} : { recentAutoRetirements: autoRetirements }),
-    name: me.name,
-    ...(me.botConfig?.named === true ? { named: true as const } : {}),
-    ...(me.botConfig?.avatarPicked === true ? { avatarPicked: true as const } : {}),
-    ...(me.botConfig?.title === undefined ? {} : { title: me.botConfig.title }),
-    ...(nukoChief(roster)?.id === me.id ? { chief: true } : {}),
-    ...(manager === undefined ? {} : { reportsTo: chainBot(manager) }),
-    ...(reports.length === 0 ? {} : { reportsToYou: reports.map(chainBot) }),
-    ...(yield* nukoMemoryReadProjects(me, roster, scope.environmentId)),
-    ...nukoMemoryReadGoals(me, roster),
-    ...nukoMemoryReadOpenWork(me.botConfig?.openWork),
-    ...(me.botConfig?.actsForMe === true ? { actsForMe: true as const } : {}),
-    ...nukoMemoryReadTools(self.botConfig.tools),
+    ...(want("chain")
+      ? {
+          name: me.name,
+          ...(me.botConfig?.named === true ? { named: true as const } : {}),
+          ...(me.botConfig?.avatarPicked === true ? { avatarPicked: true as const } : {}),
+          ...(me.botConfig?.title === undefined ? {} : { title: me.botConfig.title }),
+          ...(nukoChief(roster)?.id === me.id ? { chief: true } : {}),
+          ...(manager === undefined ? {} : { reportsTo: chainBot(manager) }),
+          ...(reports.length === 0 ? {} : { reportsToYou: reports.map(chainBot) }),
+          ...(me.botConfig?.actsForMe === true ? { actsForMe: true as const } : {}),
+        }
+      : {}),
+    ...(want("projects") ? yield* nukoMemoryReadProjects(me, roster, scope.environmentId) : {}),
+    ...(want("goals") ? nukoMemoryReadGoals(me, roster) : {}),
+    ...(want("openWork") ? nukoMemoryReadOpenWork(me.botConfig?.openWork) : {}),
+    ...(want("tools") ? nukoMemoryReadTools(self.botConfig.tools) : {}),
   };
 });
 

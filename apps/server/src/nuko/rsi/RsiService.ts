@@ -52,6 +52,7 @@ import {
 } from "./guardrails.ts";
 import {
   findKnowledgeGaps,
+  getKnowledge,
   listBotKnowledge,
   recordKnowledge,
   retractKnowledge,
@@ -315,6 +316,11 @@ export interface RsiServiceShape {
       },
       NukoRsiError
     >;
+    readonly get: (input: {
+      readonly botThreadId: ThreadId;
+      readonly allowedProjectIds: ReadonlyArray<ProjectId>;
+      readonly knowledgeId: string;
+    }) => Effect.Effect<import("@t3tools/contracts").RsiKnowledgeEntry, NukoRsiError>;
     readonly search: (input: {
       readonly botThreadId: ThreadId;
       readonly allowedProjectIds: ReadonlyArray<ProjectId>;
@@ -1557,7 +1563,7 @@ const make = Effect.gen(function* () {
     if (verified.length === 0) return null;
     const lines = verified.map((s) => `- [${s.area}] ${s.rule}`);
     const body = lines.join("\n").slice(0, active.policy.maxTotalStrategyChars);
-    return `[Bot Verified Self-Improvement Strategies (v${active.version}; subordinate to Julio's attested rules)]\n${body}`;
+    return `[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n${body}`;
   });
 
   const getHeartbeatSummary = Effect.fn("NukoRsi.getHeartbeatSummary")(function* (
@@ -1688,6 +1694,7 @@ const make = Effect.gen(function* () {
           Effect.tap(() => notify(input.botThreadId)),
           Effect.mapError(sqlErr),
         ),
+      get: (input) => getKnowledge(sql, input).pipe(Effect.mapError(sqlErr)),
       search: (input) => searchKnowledge(sql, input).pipe(Effect.mapError(sqlErr)),
       verify: (input) =>
         verifyKnowledge(sql, input).pipe(
