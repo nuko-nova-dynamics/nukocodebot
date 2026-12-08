@@ -1959,13 +1959,21 @@ it.effect("holds the reminder while Julio's turn that has the result still runs"
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs + MINUTE);
         yield* service.sweep;
         assert.deepStrictEqual(w.wakes, []);
-        w.replies.set(`${bot}:${botRun}`, [
-          { text: "Both research runs are done.", at: START + 17 * MINUTE },
-        ]);
+        // Held past the escalation time (say the turn waits on an approval), the items still
+        // reach Julio's list.
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* service.sweep;
+        assert.deepStrictEqual(w.wakes, []);
+        assert.deepStrictEqual(
+          openWorkOf(w.shells.get(bot)).map((item) => item.unreported),
+          [true, true],
+        );
+        const replyAt = START + 80 * MINUTE;
+        w.replies.set(`${bot}:${botRun}`, [{ text: "Both research runs are done.", at: replyAt }]);
         w.runs.set(`${bot}:${botRun}`, {
           ordinal: 1,
           status: "completed",
-          completedAt: DateTime.makeUnsafe(START + 17 * MINUTE),
+          completedAt: DateTime.makeUnsafe(replyAt),
         });
         w.shells.get(bot)!.activeRunId = null;
         yield* service.onMilestone(settled(bot, botRun));

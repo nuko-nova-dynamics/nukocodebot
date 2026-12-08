@@ -1189,6 +1189,13 @@ const make = Effect.gen(function* () {
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
           else if (heard === "no") yield* wake(row, "unreported", now);
+          // A turn held past the escalation time still puts the item on Julio's list.
+          else if (
+            row.escalated_at === null &&
+            since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs &&
+            (yield* store.markEscalated(row.id, row.round, iso(now)))
+          )
+            touched.add(row.bot_thread_id);
         } else if (
           row.unreported_woken === 1 &&
           row.escalated_at === null &&
