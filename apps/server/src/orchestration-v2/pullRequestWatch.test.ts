@@ -813,6 +813,14 @@ This comment shows the latest Codex review activity on this pull request.
       codexSummary("🔄 Running", reviewState("running")).replace("}} -->", "} -->"),
     ],
     [
+      "a review entry with no status",
+      codex,
+      codexSummary("🔄 Running", {
+        code_review: reviewState("running").code_review,
+        security_review: { commit_sha: null },
+      }),
+    ],
+    [
       "a running marker under a finished status",
       codex,
       codexSummary("✅ Completed", reviewState("running")),

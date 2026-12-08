@@ -74,11 +74,14 @@ function isCodexReviewRunning(remark: PullRequestComment): boolean {
     return false;
   }
   if (typeof reviews !== "object" || reviews === null) return false;
+  // Each review must say it is running or has not started; a missing status is unknown, so it wakes.
   const statuses = Object.values(reviews).map((review: unknown) =>
-    typeof review === "object" && review !== null && "status" in review ? review.status : null,
+    typeof review === "object" && review !== null && "status" in review ? review.status : undefined,
   );
-  const started = statuses.filter((status) => status !== null);
-  return started.length > 0 && started.every((status) => status === "running");
+  return (
+    statuses.includes("running") &&
+    statuses.every((status) => status === "running" || status === null)
+  );
 }
 
 export function evaluatePullRequestWatch(
