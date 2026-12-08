@@ -102,7 +102,12 @@ function Harness(props: {
           roster={props.roster}
           canEdit={props.canEdit ?? true}
           render={{
-            bot: (entry) => <button type="button">{entry.bot.title}</button>,
+            // Unwrapped names keep row heights, and so the drag geometry, the same in every font.
+            bot: (entry) => (
+              <button type="button" style={{ whiteSpace: "nowrap" }}>
+                {entry.bot.title}
+              </button>
+            ),
             dragged: (bot) => <div data-testid="roster-overlay">{bot.title}</div>,
           }}
           footer={null}

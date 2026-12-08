@@ -1,6 +1,6 @@
-import type {
-  OrchestrationProjectShell,
-  SourceControlProviderInfo,
+import {
+  type OrchestrationProjectShell,
+  type SourceControlProviderInfo,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
 import { repositoryPushLookup } from "@t3tools/source-control-github/server/driver";
@@ -70,35 +70,34 @@ export const filterDiscoveredPullRequestRepos = Effect.fn("Nuko.filterDiscovered
       ("kind" in filter && (filter.kind === "labels" || filter.kind === "authors"));
     if (!isListing) return Effect.succeed({ projects, remoteHosts });
 
-    return registry.get("github").pipe(
-      Effect.flatMap((api) => {
-        const canPush = api === null ? undefined : repositoryPushLookup(api);
-        if (canPush === undefined) {
-          return Effect.succeed({ projects, remoteHosts });
-        }
+    // Only a scan-only GitHub repository needs a push check, so the driver loads only then.
+    // Without a GitHub lookup the check answers undefined, which keeps the repository.
+    const canPush = (host: string, repository: string) =>
+      registry.get(SourceControlProviderKind.make("github")).pipe(
+        Effect.flatMap((api) => {
+          const lookup = api === null ? undefined : repositoryPushLookup(api);
+          return lookup === undefined ? Effect.undefined : lookup(host, repository);
+        }),
+      );
 
-        return filterDiscoveredRepositories(
-          projects,
-          (project) => {
-            const identity = project.repositoryIdentity;
-            const repository = sourceControlDefinitions.repositorySelector(identity);
-            if (!identity || repository === null) return undefined;
-            const { remoteUrl } = identity.locator;
-            const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
-            const remote =
-              recognized === null
-                ? undefined
-                : remoteHosts.get(remoteHostKey(recognized, remoteUrl));
-            const kind = remote?.kind ?? identity.provider;
-            if (kind !== "github") return undefined;
-            const host = remote?.host ?? sourceControlDefinitions.changeRequestHost(identity, kind);
-            if (filter.host !== undefined && host !== filter.host.toLowerCase()) return undefined;
-            return { host, repository };
-          },
-          canPush,
-          concurrency,
-        ).pipe(Effect.map((projects) => ({ projects, remoteHosts })));
-      }),
-    );
+    return filterDiscoveredRepositories(
+      projects,
+      (project) => {
+        const identity = project.repositoryIdentity;
+        const repository = sourceControlDefinitions.repositorySelector(identity);
+        if (!identity || repository === null) return undefined;
+        const { remoteUrl } = identity.locator;
+        const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
+        const remote =
+          recognized === null ? undefined : remoteHosts.get(remoteHostKey(recognized, remoteUrl));
+        const kind = remote?.kind ?? identity.provider;
+        if (kind !== "github") return undefined;
+        const host = remote?.host ?? sourceControlDefinitions.changeRequestHost(identity, kind);
+        if (filter.host !== undefined && host !== filter.host.toLowerCase()) return undefined;
+        return { host, repository };
+      },
+      canPush,
+      concurrency,
+    ).pipe(Effect.map((projects) => ({ projects, remoteHosts })));
   },
 );

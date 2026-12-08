@@ -602,7 +602,7 @@ function ThreadSettingsSessionProvider(
       }
       // The sheet previews the staged model's runtime; Save keeps what it showed.
       if (compatibleRuntimeMode !== props.runtimeMode) {
-        props.onUpdateRuntimeMode(compatibleRuntimeMode);
+        props.onUpdateRuntimeMode?.(compatibleRuntimeMode); // nuko: absent for a Bot model without a permission mode
       }
     }
     return true;
