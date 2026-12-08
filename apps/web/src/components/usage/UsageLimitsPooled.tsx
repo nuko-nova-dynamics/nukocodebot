@@ -32,6 +32,7 @@ import { usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { RelativeTime } from "../RelativeTime";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
@@ -197,6 +198,10 @@ function SegmentPopover({
             {where}
           </Row>
         ) : null}
+        {/* nuko: a kept or hub-recorded reading can be old, so its age shows. */}
+        <Row label={gt`Updated`}>
+          <RelativeTime timestamp={account.limits.checkedAt} />
+        </Row>
       </div>
       <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
         <Row label={gt({ context: "remaining usage" })`Left`}>{remaining}%</Row>

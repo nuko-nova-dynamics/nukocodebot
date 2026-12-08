@@ -1004,6 +1004,10 @@ export const UsageLimitSourceConfig = Schema.Struct({
     secretSetting,
   ),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // nuko: a CLIProxyAPI hub is read from the provider (Anthropic, ChatGPT) only by the one
+  // environment with this set; every other environment shows the quota the hub recorded from real
+  // traffic. Set it on one always-on machine per fleet.
+  usageReader: Schema.optional(Schema.Boolean),
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 
