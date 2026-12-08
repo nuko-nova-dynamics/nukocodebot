@@ -159,6 +159,19 @@ const world = () => {
   const refuseWakes = { now: false };
   const julioRuns = new Set<string>();
   const wakeRuns = new Set<string>();
+  /** Delegated tasks on each Bot thread, and the completion notices that carried their results. */
+  const tasks = new Map<
+    ThreadId,
+    Array<{
+      id: string;
+      childThreadId: ThreadId;
+      completionDelivery: { state: string; observedByRunId: RunId | null };
+    }>
+  >();
+  const notices = new Map<
+    ThreadId,
+    Array<{ runId: RunId; delegatedCompletion: { taskIds: ReadonlyArray<string> } }>
+  >();
 
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
@@ -238,36 +251,53 @@ const world = () => {
     getThreadRecords: ((
       threadId: ThreadId,
       fields: ReadonlyArray<string>,
-      filter: { turnItemRunId?: RunId; messageRunIds?: ReadonlyArray<RunId> },
+      filter: {
+        turnItemRunId?: RunId;
+        messageRunIds?: ReadonlyArray<RunId>;
+        runIds?: ReadonlyArray<RunId>;
+        subagentChildThreadIds?: ReadonlyArray<ThreadId>;
+        delegatedTaskMessagesOnly?: true;
+      } = {},
     ) =>
       Effect.succeed(
-        (fields.includes("runs")
+        (fields.includes("subagents")
           ? {
-              runs: [...runs]
-                .filter(([key]) => key.startsWith(`${threadId}:`))
-                .map(([key, run]) => ({ id: key.slice(threadId.length + 1), ...run })),
-              providerTurns: [],
-              turnItems: [],
+              subagents: (tasks.get(threadId) ?? []).filter((task) =>
+                filter.subagentChildThreadIds?.includes(task.childThreadId),
+              ),
             }
-          : fields.includes("turnItems")
-            ? {
-                turnItems: (sent.get(`${threadId}:${filter.turnItemRunId}`) ?? []).map((entry) => ({
-                  type: "dynamic_tool",
-                  toolName: "mcp__t3-code__send_to_user",
-                  output: { structuredContent: { sentMessage: entry.text } },
-                  completedAt: DateTime.makeUnsafe(entry.at),
-                  updatedAt: DateTime.makeUnsafe(entry.at),
-                })),
-              }
-            : {
-                messages: (replies.get(`${threadId}:${filter.messageRunIds?.[0]}`) ?? []).map(
-                  (entry) => ({
-                    text: entry.text,
-                    streaming: false,
-                    updatedAt: DateTime.makeUnsafe(entry.at),
-                  }),
-                ),
-              }) as never,
+          : filter.delegatedTaskMessagesOnly === true
+            ? { messages: notices.get(threadId) ?? [] }
+            : fields.includes("runs")
+              ? {
+                  runs: [...runs]
+                    .filter(([key]) => key.startsWith(`${threadId}:`))
+                    .map(([key, run]) => ({ id: key.slice(threadId.length + 1), ...run }))
+                    .filter((run) => filter.runIds?.includes(run.id as RunId) ?? true),
+                  providerTurns: [],
+                  turnItems: [],
+                }
+              : fields.includes("turnItems")
+                ? {
+                    turnItems: (sent.get(`${threadId}:${filter.turnItemRunId}`) ?? []).map(
+                      (entry) => ({
+                        type: "dynamic_tool",
+                        toolName: "mcp__t3-code__send_to_user",
+                        output: { structuredContent: { sentMessage: entry.text } },
+                        completedAt: DateTime.makeUnsafe(entry.at),
+                        updatedAt: DateTime.makeUnsafe(entry.at),
+                      }),
+                    ),
+                  }
+                : {
+                    messages: (replies.get(`${threadId}:${filter.messageRunIds?.[0]}`) ?? []).map(
+                      (entry) => ({
+                        text: entry.text,
+                        streaming: false,
+                        updatedAt: DateTime.makeUnsafe(entry.at),
+                      }),
+                    ),
+                  }) as never,
       )) as never,
   });
   const bots = Layer.mock(BotService.BotService)({
@@ -312,6 +342,8 @@ const world = () => {
     refuseWakes,
     julioRuns,
     wakeRuns,
+    tasks,
+    notices,
     start,
   };
 };
@@ -885,7 +917,7 @@ it.effect("checks a mark made in a watch-woken turn against what reached Julio",
         yield* TestClock.adjust(1000);
         assert.include((yield* mark(bot, id)) as { refused: string }, {
           refused:
-            "Julio has not heard the outcome from you in this turn. Tell him with send_to_user first, then mark it.",
+            "Julio has not heard from you since it ended. Tell him the outcome with send_to_user first, then mark it.",
         });
         assert.include((yield* mark(other, id)) as { refused: string }, {
           refused: `You have no open item "${id}".`,
@@ -1656,4 +1688,235 @@ it.effect(
         }),
       );
     }).pipe(provideSql),
+);
+
+// nuko: the Dec 7 duplicate notices. Two research delegates ended inside a turn Julio started,
+// and that turn's reply gave him the combined answer; Nuko then woke the Bot once per delegate to
+// tell him again, and refused the mark unless it did.
+const delegateA = ThreadId.make("thread-delegate-opus");
+const delegateB = ThreadId.make("thread-delegate-neon");
+const delegateRunA = RunId.make("run-delegate-opus");
+const delegateRunB = RunId.make("run-delegate-neon");
+
+/** Julio's turn starts both delegates, and both end five minutes later. */
+const startDelegates = (w: ReturnType<typeof world>, service: OpenWork.OpenWork["Service"]) =>
+  Effect.gen(function* () {
+    w.julioRuns.add(botRun);
+    for (const [thread, run, title] of [
+      [delegateA, delegateRunA, "Research on Opus"],
+      [delegateB, delegateRunB, "Research on Neon"],
+    ] as const) {
+      w.shells.set(thread, {
+        lineage: { parentThreadId: null },
+        id: thread,
+        title,
+        botConfig: null,
+        archivedAt: null,
+        deletedAt: null,
+        activeRunId: run,
+      });
+      w.runs.set(`${thread}:${run}`, { ordinal: 1, status: "running" });
+      yield* service.onDomainEvent(sendMessage(bot, thread, run, `message-${thread}`));
+    }
+    const ids = openWorkOf(w.shells.get(bot)).map((item) => item.id);
+    assert.lengthOf(ids, 2);
+    yield* TestClock.adjust(5 * MINUTE);
+    for (const [thread, run] of [
+      [delegateA, delegateRunA],
+      [delegateB, delegateRunB],
+    ] as const) {
+      w.runs.set(`${thread}:${run}`, { ordinal: 1, status: "completed" });
+      w.shells.get(thread)!.activeRunId = null;
+      yield* service.onMilestone(settled(thread, run));
+    }
+    assert.deepStrictEqual(
+      openWorkOf(w.shells.get(bot)).map((item) => item.state),
+      ["ended", "ended"],
+    );
+    return ids;
+  });
+
+it.effect("reports delegates whose results Julio's own turn already gave him", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    const sql = yield* SqlClient.SqlClient;
+    let ids: ReadonlyArray<string> = [];
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        ids = yield* startDelegates(w, service);
+        // One result reached the Bot by task_status in Julio's turn, the other by its completion
+        // notice steered into the same turn.
+        w.tasks.set(bot, [
+          {
+            id: "task-opus",
+            childThreadId: delegateA,
+            completionDelivery: { state: "acknowledged", observedByRunId: botRun },
+          },
+          {
+            id: "task-neon",
+            childThreadId: delegateB,
+            completionDelivery: { state: "delivered", observedByRunId: null },
+          },
+        ]);
+        w.notices.set(bot, [{ runId: botRun, delegatedCompletion: { taskIds: ["task-neon"] } }]);
+        yield* TestClock.adjust(MINUTE);
+        w.replies.set(`${bot}:${botRun}`, [
+          { text: "Both research runs are done. Combined answer: ...", at: START + 6 * MINUTE },
+        ]);
+        w.runs.set(`${bot}:${botRun}`, {
+          ordinal: 1,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(START + 6 * MINUTE),
+        });
+        w.shells.get(bot)!.activeRunId = null;
+        yield* service.onMilestone(settled(bot, botRun));
+        assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* service.sweep;
+      }),
+    );
+    // No "Open work update" turn starts, and nothing reaches Julio's list.
+    assert.deepStrictEqual(w.wakes, []);
+    assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+    const rows = yield* sql<{ state: string }>`SELECT state FROM nuko_open_work ORDER BY id`;
+    assert.deepStrictEqual(
+      rows.map((row) => row.state),
+      ["reported", "reported"],
+    );
+    // A later mark with no new send succeeds.
+    const laterRun = RunId.make("run-bot-later");
+    w.shells.get(bot)!.activeRunId = laterRun;
+    yield* w.start((service) =>
+      Effect.forEach(ids, (id) =>
+        service
+          .markReported({ botThreadId: bot, id, callerRun: { id: laterRun, enteredAt: START } })
+          .pipe(Effect.map((result) => assert.deepStrictEqual(result, { status: "reported" }))),
+      ),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("lets a Bot mark work Julio already heard about in an earlier turn", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        // A launched worker, not a delegated task, so its result is not tracked to a turn.
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        yield* service.onMilestone(settled(worker, workerRun));
+        // Julio's turn completes with a reply after the worker ended.
+        w.julioRuns.add(botRun);
+        w.replies.set(`${bot}:${botRun}`, [{ text: "The login test is fixed.", at: START + 1 }]);
+        w.runs.set(`${bot}:${botRun}`, {
+          ordinal: 1,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(START + 1),
+        });
+        w.shells.get(bot)!.activeRunId = null;
+        yield* service.onMilestone(settled(bot, botRun));
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* service.sweep;
+        assert.lengthOf(w.wakes, 1);
+        const text = w.wakes[0]!.text;
+        assert.include(text, "you have messaged him since, but it is not marked reported");
+        assert.include(text, "If what you sent him already gave him its outcome");
+        assert.notInclude(text, "has not heard");
+        const wakeRun = RunId.make("run-bot-wake");
+        w.shells.get(bot)!.activeRunId = wakeRun;
+        w.runs.set(`${bot}:${wakeRun}`, { ordinal: 2, status: "running" });
+        w.starts.set(`${bot}:${wakeRun}`, { text, createdBy: "agent", creationSource: "server" });
+        const id = openWorkOf(w.shells.get(bot))[0]!.id;
+        assert.deepStrictEqual(
+          yield* service.markReported({
+            botThreadId: bot,
+            id,
+            callerRun: { id: wakeRun, enteredAt: START + OPEN_WORK_THRESHOLDS.unreportedWakeMs },
+          }),
+          { status: "reported" },
+        );
+        assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("still reminds and refuses when a delegate's result reached only a private turn", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        const ids = yield* startDelegates(w, service);
+        w.runs.set(`${bot}:${botRun}`, {
+          ordinal: 1,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(START + MINUTE),
+        });
+        // Julio's turn ended before the delegates did. Their completion notice starts a turn of
+        // its own, where the Bot reads both results and replies, which Julio never sees.
+        const noticeRun = RunId.make("run-bot-notice");
+        w.starts.set(`${bot}:${noticeRun}`, {
+          text: "Delegated tasks finished.",
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        w.tasks.set(bot, [
+          {
+            id: "task-opus",
+            childThreadId: delegateA,
+            completionDelivery: { state: "delivered", observedByRunId: null },
+          },
+          {
+            id: "task-neon",
+            childThreadId: delegateB,
+            completionDelivery: { state: "acknowledged", observedByRunId: noticeRun },
+          },
+        ]);
+        w.notices.set(bot, [
+          { runId: noticeRun, delegatedCompletion: { taskIds: ["task-opus", "task-neon"] } },
+        ]);
+        w.replies.set(`${bot}:${noticeRun}`, [
+          { text: "Both research runs are done.", at: START + 6 * MINUTE },
+        ]);
+        w.runs.set(`${bot}:${noticeRun}`, {
+          ordinal: 2,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(START + 6 * MINUTE),
+        });
+        w.shells.get(bot)!.activeRunId = null;
+        yield* service.onMilestone(settled(bot, noticeRun));
+        assert.lengthOf(openWorkOf(w.shells.get(bot)), 2);
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* service.sweep;
+        assert.lengthOf(w.wakes, 2);
+        for (const wake of w.wakes) {
+          assert.include(wake.text, "Julio asked for it, and he has not heard from you since.");
+          assert.include(wake.text, "Tell him the outcome with send_to_user");
+        }
+        const wakeRun = RunId.make("run-bot-wake");
+        w.shells.get(bot)!.activeRunId = wakeRun;
+        w.runs.set(`${bot}:${wakeRun}`, { ordinal: 3, status: "running" });
+        w.starts.set(`${bot}:${wakeRun}`, {
+          text: w.wakes[0]!.text,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        assert.deepStrictEqual(
+          yield* service.markReported({
+            botThreadId: bot,
+            id: ids[0]!,
+            callerRun: { id: wakeRun, enteredAt: START + OPEN_WORK_THRESHOLDS.unreportedWakeMs },
+          }),
+          {
+            refused:
+              "Julio has not heard from you since it ended. Tell him the outcome with send_to_user first, then mark it.",
+          },
+        );
+        assert.lengthOf(openWorkOf(w.shells.get(bot)), 2);
+      }),
+    );
+  }).pipe(provideSql),
 );
