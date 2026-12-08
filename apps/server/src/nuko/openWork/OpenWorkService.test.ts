@@ -1984,3 +1984,45 @@ it.effect("holds the reminder while Julio's turn that has the result still runs"
     );
   }).pipe(provideSql),
 );
+
+it.effect("queues no reminder behind Julio's running turn that has not read the result yet", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* startDelegates(w, service);
+        // Julio's turn keeps working; it has not read either result at the 10-minute sweep.
+        w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "running" });
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs + MINUTE);
+        yield* service.sweep;
+        assert.deepStrictEqual(w.wakes, []);
+        // Minutes later the same turn reads both results and replies.
+        w.tasks.set(bot, [
+          {
+            id: "task-opus",
+            childThreadId: delegateA,
+            completionDelivery: { state: "acknowledged", observedByRunId: botRun },
+          },
+          {
+            id: "task-neon",
+            childThreadId: delegateB,
+            completionDelivery: { state: "acknowledged", observedByRunId: botRun },
+          },
+        ]);
+        const replyAt = START + 20 * MINUTE;
+        w.replies.set(`${bot}:${botRun}`, [{ text: "Both research runs are done.", at: replyAt }]);
+        w.runs.set(`${bot}:${botRun}`, {
+          ordinal: 1,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(replyAt),
+        });
+        w.shells.get(bot)!.activeRunId = null;
+        yield* service.onMilestone(settled(bot, botRun));
+        yield* service.sweep;
+        assert.deepStrictEqual(w.wakes, []);
+        assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+      }),
+    );
+  }).pipe(provideSql),
+);

@@ -787,6 +787,24 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * nuko: the Bot is in a turn Julio's own message started. A reminder queued now would run after
+   * it, even when that turn tells him.
+   */
+  const julioTurnRuns = Effect.fn("OpenWork.julioTurnRuns")(
+    function* (botThreadId: ThreadId) {
+      const active = (yield* threads.getThreadShell(botThreadId))?.activeRunId;
+      if (active == null) return false;
+      const run = yield* projections.getRun(botThreadId, active);
+      return (
+        run !== undefined &&
+        runOutcome(run.status) === null &&
+        (yield* startedByJulio(botThreadId, active))
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
+  /**
    * nuko: marks `row` reported when Julio already heard its result in his own turn. The answer
    * holds even if the row changed meanwhile (another path already reported it), so no reminder.
    */
@@ -1185,10 +1203,11 @@ const make = Effect.gen(function* () {
         const since = now - ms(row.ended_at);
         if (row.unreported_woken === 0 && since >= OPEN_WORK_THRESHOLDS.unreportedWakeMs) {
           // nuko: also catches a result that reached Julio before its item was seen to end.
-          // A turn of Julio's that has the result and still runs answers it when it ends.
+          // A turn of Julio's that still runs can tell him, so the reminder waits for it to end.
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
-          else if (heard === "no") yield* wake(row, "unreported", now);
+          else if (heard === "no" && !(yield* julioTurnRuns(ThreadId.make(row.bot_thread_id))))
+            yield* wake(row, "unreported", now);
           // A turn held past the escalation time still puts the item on Julio's list.
           else if (
             row.escalated_at === null &&
