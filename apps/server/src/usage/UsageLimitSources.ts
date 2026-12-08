@@ -317,7 +317,8 @@ export const make = Effect.gen(function* () {
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
     // nuko: the redeemed account is read from the provider now, whichever environment reads usage.
-    const redeemed = result.outcome === "reset" || result.outcome === "alreadyRedeemed";
+    // Only nothingToReset leaves the account and its credit as they were.
+    const redeemed = result.outcome !== "nothingToReset";
     const snapshot = yield* readSource(
       input.sourceId,
       config,
