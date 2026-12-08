@@ -38,7 +38,13 @@ const classifyReplacement = (
   },
 ): "delete" | "detachDocument" | "keep" => {
   if (input.saveId !== undefined && existing.saveId === input.saveId) return "delete";
-  if (input.episodeId !== undefined && existing.episodeId === input.episodeId) return "delete";
+  if (
+    input.episodeId !== undefined &&
+    existing.episodeId === input.episodeId &&
+    (input.saveId === undefined || existing.saveId == null || existing.saveId === input.saveId)
+  ) {
+    return "delete";
+  }
   if (input.documentId !== undefined && existing.documentId === input.documentId) {
     // A repeat automatic save reuses the Hindsight document id while creating a new Graphiti
     // episode. Detach the old row's document_id instead of deleting it so its surviving episode
@@ -185,6 +191,28 @@ export const recordMemoryExpiry = Effect.fn("MemoryExpiries.record")(function* (
       ...(episodeId === undefined ? {} : { episodeId }),
       ...(input.saveId === undefined ? {} : { saveId: input.saveId }),
     });
+  }
+});
+
+export const rebindMemoryExpiryEpisode = Effect.fn("MemoryExpiries.rebindEpisode")(function* (
+  fromEpisodeId: string,
+  toEpisodeId: string,
+) {
+  const fromNormalized = normalizeEpisodeId(fromEpisodeId);
+  const toNormalized = normalizeEpisodeId(toEpisodeId);
+  if (fromNormalized === toNormalized) return;
+  if (attachedSql !== undefined) {
+    yield* attachedSql`
+      UPDATE nuko_memory_expiries
+      SET episode_id = ${toNormalized}
+      WHERE episode_id = ${fromNormalized}
+    `.pipe(Effect.ignore);
+  }
+  for (let i = 0; i < entries.length; i += 1) {
+    const existing = entries[i]!;
+    if (existing.episodeId === fromNormalized) {
+      entries[i] = { ...existing, episodeId: toNormalized };
+    }
   }
 });
 

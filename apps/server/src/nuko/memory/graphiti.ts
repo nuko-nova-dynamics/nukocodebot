@@ -31,7 +31,11 @@ import {
   recordMemoryContentHash,
   removeMemoryEpisodeRef,
 } from "./contentHashes.ts";
-import { expiryForEpisodes, expiryForRecalledMemory } from "./expiries.ts";
+import {
+  expiryForEpisodes,
+  expiryForRecalledMemory,
+  rebindMemoryExpiryEpisode,
+} from "./expiries.ts";
 import { sendJson } from "./http.ts";
 import {
   clipMemoryText,
@@ -455,6 +459,9 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         }
         if (stillActive) {
           yield* addMemoryEpisodeRef(destination, group, episodeId, existing.episodeId);
+          // Rebind the deduped save's expiry row to the retained Graphiti episode so undoing the
+          // original save preserves authoritative expiry lookup for surviving saves.
+          yield* rebindMemoryExpiryEpisode(episodeId, existing.episodeId);
           return;
         }
         // Historical fact was invalidated, expired, or removed; drop stale hash and re-assert.

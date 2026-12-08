@@ -37,7 +37,14 @@ import {
   resetMemoryContentHashesForTest,
 } from "../memory/contentHashes.ts";
 import { invalidateTurnRecallCache, type MemoryEngine } from "../memory/engines.ts";
-import { graphitiEngine } from "../memory/graphiti.ts";
+import {
+  attachExpiryStore,
+  expiryForEpisodes,
+  recordMemoryExpiry,
+  removeMemoryExpiryBySaveId,
+  resetMemoryExpiriesForTest,
+} from "../memory/expiries.ts";
+import { graphitiEngine, graphitiSaveEpisodeId } from "../memory/graphiti.ts";
 import { makeTurnMemory, nukoPrepareTurnPrompt } from "../memory/turnMemory.ts";
 import { nukoCodexRuleEntries, nukoWithSessionRules } from "../sessionRules.ts";
 import { standbyReplyPrompt } from "../standby/replyPrompt.ts";
@@ -63,6 +70,7 @@ const julioMsg = (id: string, text: string) => ({
 
 afterEach(() => {
   resetMemoryContentHashesForTest();
+  resetMemoryExpiriesForTest();
 });
 
 describe("PR 2 context, caching, memory, and payload efficiency", () => {
@@ -401,6 +409,16 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         expect(episodes[2]!.id).toBe(`saved-${botId}-save-4`);
 
         // Different `until` values on prose mentioning both dates do NOT collide (S4).
+        yield* attachExpiryStore(sql);
+        const dec20End = Date.parse("2026-12-20T23:59:59.999Z");
+        yield* recordMemoryExpiry({
+          bot: botId,
+          memory: "own",
+          text: "Cert rollover scheduled (until 2026-12-20) or fallback (until 2026-12-25).",
+          expiresAtMs: dec20End,
+          episodeId: graphitiSaveEpisodeId(botId, "save-u1"),
+          saveId: "save-u1",
+        });
         yield* engine.save!(
           botId,
           "own",
@@ -409,6 +427,42 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
           "save-u1",
           "2026-12-20",
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+        // Duplicate save with the SAME `until` date dedupes onto save-u1 and preserves expiry when save-u1 is undone.
+        yield* recordMemoryExpiry({
+          bot: botId,
+          memory: "own",
+          text: "Cert rollover scheduled (until 2026-12-20) or fallback (until 2026-12-25).",
+          expiresAtMs: dec20End,
+          episodeId: graphitiSaveEpisodeId(botId, "save-u1-dup"),
+          saveId: "save-u1-dup",
+        });
+        yield* engine.save!(
+          botId,
+          "own",
+          "Cert rollover scheduled (until 2026-12-20) or fallback (until 2026-12-25).",
+          "Nico",
+          "save-u1-dup",
+          "2026-12-20",
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+        expect(episodes).toHaveLength(4);
+        // Undo save-u1 (including its expiry row) and reload from SQLite: retained Graphiti episode still expires on Dec 20.
+        const undoU1 = yield* engine.forget!({
+          bot: botId,
+          memory: "own",
+          saveId: "save-u1",
+          text: "Cert rollover scheduled (until 2026-12-20) or fallback (until 2026-12-25).",
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+        expect(undoU1.removed).toBe(true);
+        yield* removeMemoryExpiryBySaveId("save-u1");
+        yield* attachExpiryStore(sql);
+        expect(
+          expiryForEpisodes({
+            memory: "own",
+            bot: botId,
+            episodeIds: [graphitiSaveEpisodeId(botId, "save-u1")],
+          }),
+        ).toEqual({ kind: "expires", expiresAtMs: dec20End });
+
         yield* engine.save!(
           botId,
           "own",
