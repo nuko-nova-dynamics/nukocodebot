@@ -139,7 +139,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     return {
       next: relayedBy.answered
         ? relayedBy.botThreadId === callerId
-          ? `Julio already answered this worker question on your card (questionId ${questionId}); his answer came to you as his message. Do not ask it again.`
+          ? `Julio already answered this worker question on your card (questionId ${questionId}); his answer reaches you as his message. Do not ask it again.`
           : `Julio already answered this worker question on ${name}'s card. Do not ask it again.`
         : `This worker question is already with Julio on ${name}'s card (questionId ${questionId}); his answer goes to the worker from there. Do not ask it again or another way.`,
     };
