@@ -156,6 +156,7 @@ const appThread = (
     readonly sideChat?: boolean;
     readonly archived?: boolean;
     readonly bot?: boolean;
+    readonly rooted?: boolean;
   } = {},
 ): OrchestrationV2AppThread => {
   const threadId = ThreadId.make(id);
@@ -169,8 +170,8 @@ const appThread = (
     modelSelection: { instanceId, model: "gpt-5" },
     runtimeMode: "full-access",
     interactionMode: "default",
-    branch: `nuko/${id}`,
-    worktreePath: `/work/worktrees/site/${id}`,
+    branch: options.rooted === true ? null : `nuko/${id}`,
+    worktreePath: options.rooted === true ? null : `/work/worktrees/site/${id}`,
     activeProviderThreadId: null,
     lineage:
       options.parent === undefined
@@ -291,6 +292,13 @@ it.effect("moves a thread with its subagents and side chats, and a replay agrees
     }
     assert.equal((yield* threadOf("other")).projectId, SITE);
 
+    // A thread with no worktree works in its project's folder, and keeps working there.
+    yield* seed([appThread("rooted", SITE, { rooted: true })]);
+    yield* move("rooted", CHURCH);
+    const rooted = yield* threadOf("rooted");
+    assert.equal(rooted.projectId, CHURCH);
+    assert.equal(rooted.worktreePath, `/work/${SITE}`);
+
     // A retry of the same command, or a new one, changes nothing more.
     yield* move("parent", CHURCH, commandId);
     assert.lengthOf((yield* move("parent", CHURCH)).storedEvents, 0);
@@ -357,6 +365,7 @@ it.effect("moves 516 threads, archives them, and the emptied project deletes wit
     assert.deepEqual(before, { threads: 517, messages: 517 });
 
     const mover = yield* makeThreadProjectMove;
+    movedTasks.length = 0;
     const result = yield* mover.move({ projectId: CHURCH, fromProjectId: SITE, archive: true });
     assert.deepEqual(result, {
       projectId: CHURCH,
@@ -366,7 +375,7 @@ it.effect("moves 516 threads, archives them, and the emptied project deletes wit
       failed: [],
     });
     assert.sameMembers(
-      [...(movedTasks.at(-1)?.threadIds ?? [])],
+      movedTasks.filter((call) => call.projectId === CHURCH).flatMap((call) => call.threadIds),
       threads.map((thread) => thread.id),
     );
 

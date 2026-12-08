@@ -7,13 +7,17 @@ export interface ThreadProjectMoveMember {
 }
 
 /**
- * The threads `thread.project.move` rewrites, or why it refuses. `family` is the thread first,
+ * The threads `thread.project.move` rewrites, as they are after the move, or why it refuses. `family` is the thread first,
  * then its live side chats and subagents, nested ones too. Members already in the project are
  * left alone, so a retry moves only what is left.
  */
 export function nukoPlanThreadProjectMove(input: {
   readonly projectId: ProjectId;
-  readonly target: { readonly deletedAt: unknown; readonly archivedAt?: unknown } | undefined;
+  readonly target:
+    | { readonly workspaceRoot: string; readonly deletedAt: unknown; readonly archivedAt?: unknown }
+    | undefined;
+  /** Each member's current project folder, where a thread without a worktree works. */
+  readonly sourceRoots: ReadonlyMap<ProjectId, string>;
   readonly parent: OrchestrationV2AppThread | null;
   readonly family: readonly [ThreadProjectMoveMember, ...ReadonlyArray<ThreadProjectMoveMember>];
 }): { readonly refused: string } | { readonly moved: ReadonlyArray<OrchestrationV2AppThread> } {
@@ -53,5 +57,14 @@ export function nukoPlanThreadProjectMove(input: {
           : `has a subagent or side chat (${busy.thread.id}) with work in progress. Finish or stop it first.`,
     };
   }
-  return { moved: moving.map((member) => member.thread) };
+  const targetRoot = input.target.workspaceRoot;
+  return {
+    moved: moving.map(({ thread: member }) => {
+      const root = input.sourceRoots.get(member.projectId);
+      // A thread without a worktree works in its project's folder; it keeps working there.
+      return member.worktreePath === null && root !== undefined && root !== targetRoot
+        ? { ...member, worktreePath: root }
+        : member;
+    }),
+  };
 }

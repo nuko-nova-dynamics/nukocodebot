@@ -6744,8 +6744,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const first = yield* member(command.threadId);
       const rest = yield* Effect.forEach(cascadeIds, member);
       const parentId = first.thread.lineage.parentThreadId;
+      const sourceRoots = new Map<ProjectId, string>();
+      for (const projectId of new Set([first, ...rest].map((entry) => entry.thread.projectId))) {
+        const source = yield* projects.get(projectId).pipe(mapDispatchError(command));
+        if (Option.isSome(source)) sourceRoots.set(projectId, source.value.workspaceRoot);
+      }
       const plan = nukoPlanThreadProjectMove({
         projectId: command.projectId,
+        sourceRoots,
         target: Option.getOrUndefined(
           yield* projects.get(command.projectId).pipe(mapDispatchError(command)),
         ),
