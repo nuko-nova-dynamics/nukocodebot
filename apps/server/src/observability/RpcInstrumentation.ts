@@ -5,6 +5,7 @@ import {
   NUKO_THREAD_MOVE_RPC_AGGREGATES, // nuko:
   NUKO_STANDBY_CHAT_RPC_AGGREGATES, // nuko:
   NUKO_BOT_CHAT_RPC_AGGREGATES, // nuko:
+  NUKO_RSI_RPC_AGGREGATES, // nuko:
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
   type WsRpcGroup,
@@ -310,6 +311,7 @@ const RPC_AGGREGATES = {
   ...NUKO_STANDBY_CHAT_RPC_AGGREGATES, // nuko:
   ...NUKO_BOT_CHAT_RPC_AGGREGATES, // nuko:
   ...NUKO_THREAD_MOVE_RPC_AGGREGATES, // nuko:
+  ...NUKO_RSI_RPC_AGGREGATES, // nuko:
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

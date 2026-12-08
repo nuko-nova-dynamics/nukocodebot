@@ -4,6 +4,7 @@ import {
   type NukoBotCandidate,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
+  type RsiMemoryPolicy,
   type ThreadId,
 } from "@t3tools/contracts";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
@@ -20,6 +21,7 @@ import {
   hasLiveOwnerCorrection,
   nukoRecordLiveOwnerCorrection,
 } from "../constitution/rsiCompiler.ts";
+import { RsiService } from "../rsi/RsiService.ts";
 import * as IntentService from "../intents/IntentService.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import * as BotMemory from "./BotMemory.ts";
@@ -46,6 +48,7 @@ import {
 import { clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
 import { evaluateMemoryScope } from "./scope.ts";
 import { holdsSecret, quotesHoldSecret } from "./secrets.ts";
+import { type MemoryCandidate, rankAndReconcileMemories } from "../rsi/memoryOptimizer.ts";
 
 type TurnMessage = Pick<
   OrchestrationV2ConversationMessage,
@@ -229,6 +232,13 @@ const WAKE_CACHE_MAX_ENTRIES = 64;
 const missedLine = (unavailable: readonly string[]) =>
   unavailable.length === 0 ? "" : `${MISSED}${unavailable.join(", ").slice(0, 200)}\n`;
 
+export interface TurnRecallStats {
+  readonly injectedChars: number;
+  readonly staleFiltered: number;
+  readonly duplicatesFiltered: number;
+  readonly selectedCount: number;
+}
+
 function recallSections(
   unavailable: readonly string[],
   options?: {
@@ -236,6 +246,8 @@ function recallSections(
     readonly botThreadId?: ThreadId | undefined;
     readonly query?: string | undefined;
     readonly correction?: ParsedMemoryCorrection | null | undefined;
+    readonly promptBudgetChars?: number | undefined;
+    readonly aboutJulioBudgetChars?: number | undefined;
   },
 ) {
   const store = options?.constitution ?? activeConstitutionStore();
@@ -243,12 +255,15 @@ function recallSections(
   const query = options?.query;
   const correction = options?.correction ?? null;
   const missed = missedLine(unavailable);
+  const promptBudget = options?.promptBudgetChars ?? PROMPT_BUDGET;
+  const aboutJulioBudget = options?.aboutJulioBudgetChars ?? ABOUT_JULIO_BUDGET;
   const memory = {
     data: "",
-    budget: PROMPT_BUDGET - HEADING.length - FOOTER.length - missed.length,
+    budget: Math.max(0, promptBudget - HEADING.length - FOOTER.length - missed.length),
   };
-  const julio = { data: "", budget: ABOUT_JULIO_BUDGET - ABOUT_JULIO.length };
+  const julio = { data: "", budget: Math.max(0, aboutJulioBudget - ABOUT_JULIO.length) };
   const accepted: MemoryMatch[] = [];
+  let selectedCount = 0;
 
   return {
     accept(match: MemoryMatch) {
@@ -272,6 +287,7 @@ function recallSections(
       if (section.data.length + line.length > section.budget) return false;
       section.data += line;
       accepted.push(match);
+      selectedCount += 1;
       return true;
     },
     accepted,
@@ -287,6 +303,12 @@ function recallSections(
         FOOTER
       );
     },
+    stats() {
+      return {
+        injectedChars: memory.data.length + julio.data.length,
+        selectedCount,
+      };
+    },
   };
 }
 
@@ -297,12 +319,103 @@ export function appendRecall(
   options?: {
     readonly constitution?: ConstitutionStore | undefined;
     readonly botThreadId?: ThreadId | undefined;
+    readonly policy?: RsiMemoryPolicy | undefined;
     readonly query?: string | undefined;
+    readonly correction?: ParsedMemoryCorrection | null | undefined;
+    readonly onAccepted?: ((accepted: ReadonlyArray<MemoryMatch>) => void) | undefined;
+    readonly onRecallStats?: ((stats: TurnRecallStats) => void) | undefined;
+    readonly onRecallMetrics?: ((stats: TurnRecallStats) => void) | undefined;
   },
 ) {
-  const sections = recallSections(unavailable, options);
-  for (const match of matches) sections.accept(match);
-  return sections.append(prompt);
+  const statsCallback = options?.onRecallStats ?? options?.onRecallMetrics;
+  const policy = options?.policy;
+  if (policy === undefined) {
+    const sections = recallSections(unavailable, options);
+    for (const match of matches) sections.accept(match);
+    const result = sections.append(prompt);
+    if (statsCallback !== undefined) {
+      const { injectedChars, selectedCount } = sections.stats();
+      statsCallback({
+        injectedChars,
+        staleFiltered: 0,
+        duplicatesFiltered: 0,
+        selectedCount,
+      });
+    }
+    return result;
+  }
+
+  const store = options?.constitution ?? activeConstitutionStore();
+  const botThreadId = options?.botThreadId;
+  const candidateToMatch = new Map<MemoryCandidate, MemoryMatch>();
+  const memoryCandidates: MemoryCandidate[] = [];
+  const honchoCandidates: MemoryCandidate[] = [];
+
+  for (let index = 0; index < matches.length; index += 1) {
+    const match = matches[index]!;
+    if (match.memory === "shared" && store.isAttestedSharedRule(match.text)) continue;
+    if (store.isTombstonedRule(match.text, botThreadId)) continue;
+    const candidate: MemoryCandidate = {
+      text: match.text,
+      engine: match.engine,
+      memory: match.memory === "shared" ? "shared" : "own",
+      stale: match.stale !== undefined,
+      validFrom: match.validFrom ?? null,
+      baseRank: index,
+    };
+    candidateToMatch.set(candidate, match);
+    if (match.engine === "honcho") {
+      honchoCandidates.push(candidate);
+    } else {
+      memoryCandidates.push(candidate);
+    }
+  }
+
+  const query = options?.query ?? "";
+  const memoryOpt = rankAndReconcileMemories({
+    query,
+    matches: memoryCandidates,
+    policy,
+  });
+  const julioOpt = rankAndReconcileMemories({
+    query,
+    matches: honchoCandidates,
+    policy: {
+      ...policy,
+      promptBudgetChars: policy.aboutJulioBudgetChars,
+      minRelevanceScore: 0,
+    },
+  });
+
+  const sections = recallSections(unavailable, {
+    constitution: options?.constitution,
+    botThreadId,
+    query: options?.query,
+    correction: options?.correction,
+    promptBudgetChars: policy.promptBudgetChars,
+    aboutJulioBudgetChars: policy.aboutJulioBudgetChars,
+  });
+  for (const candidate of memoryOpt.selected) {
+    const original = candidateToMatch.get(candidate);
+    if (original !== undefined) sections.accept(original);
+  }
+  for (const candidate of julioOpt.selected) {
+    const original = candidateToMatch.get(candidate);
+    if (original !== undefined) sections.accept(original);
+  }
+
+  options?.onAccepted?.(sections.accepted);
+  const result = sections.append(prompt);
+  if (statsCallback !== undefined) {
+    const { injectedChars, selectedCount } = sections.stats();
+    statsCallback({
+      injectedChars,
+      staleFiltered: memoryOpt.stats.staleFiltered + julioOpt.stats.staleFiltered,
+      duplicatesFiltered: memoryOpt.stats.duplicatesFiltered + julioOpt.stats.duplicatesFiltered,
+      selectedCount,
+    });
+  }
+  return result;
 }
 
 const effectiveExpiry = (match: MemoryMatch) =>
@@ -380,6 +493,12 @@ export function makeTurnMemory(
     readonly engines?: ReadonlyArray<MemoryEngine>;
     /** Optional constitution store override for tests and replay evals. */
     readonly constitution?: ConstitutionStore | undefined;
+    /** Optional RSI memory policy controlling recall ranking, reconciliation, and budgets. */
+    readonly policy?: RsiMemoryPolicy | undefined;
+    /** Optional callback reporting per-turn recall telemetry stats. */
+    readonly onRecallStats?: ((stats: TurnRecallStats) => void) | undefined;
+    /** Alias for `onRecallStats`. */
+    readonly onRecallMetrics?: ((stats: TurnRecallStats) => void) | undefined;
   } = {},
 ) {
   const engines = options.engines ?? memoryEngines(settings);
@@ -491,8 +610,15 @@ export function makeTurnMemory(
       return prompt;
     }
     const searched = words.slice(0, TURN_QUERY_CHARS).toWellFormed();
+    const rsiOpt = yield* Effect.serviceOption(RsiService);
+    const activePolicy =
+      options.policy ??
+      (Option.isSome(rsiOpt) ? yield* rsiOpt.value.getActiveMemoryPolicy(threadId) : undefined);
     // Only links, ids, an image, or a trivial acknowledgement: nothing to search for.
-    if (!/[\p{L}\p{N}]/u.test(searched) || isTrivialTurnQuery(searched)) return prompt;
+    const skipTrivial = activePolicy?.skipTrivialQueries ?? true;
+    if (!/[\p{L}\p{N}]/u.test(searched) || (skipTrivial && isTrivialTurnQuery(searched))) {
+      return prompt;
+    }
 
     // An engine that models Julio is asked only with his own words.
     const julioAsked = typedByJulio(message);
@@ -584,16 +710,56 @@ export function makeTurnMemory(
 
     notified.delete(threadId);
     const currentCorrection = julioAsked ? parseMemoryCorrection(message.text) : null;
-    // A line that ended or reports old work in progress would mislead the turn; a search shows it.
-    const sections = recallSections(
-      freshRecalls.flatMap(({ unavailable }) => unavailable),
-      {
+    const unavailable = freshRecalls.flatMap(({ unavailable }) => unavailable);
+    const callerStatsCallback = options.onRecallStats ?? options.onRecallMetrics;
+    if (activePolicy !== undefined) {
+      const groups = freshRecalls.flatMap(({ groups }) => groups);
+      const interleaved: MemoryMatch[] = [];
+      for (let rank = 0; groups.some((group) => rank < group.length); rank += 1) {
+        for (const group of groups) {
+          const match = group[rank];
+          if (match === undefined) continue;
+          if (match.validFrom !== undefined && match.validFrom > settledNowMs) continue;
+          interleaved.push(match);
+        }
+      }
+      let recordedStats: TurnRecallStats | null = null;
+      const result = appendRecall(prompt, interleaved, unavailable, {
         constitution: options.constitution,
         botThreadId: threadId,
+        policy: activePolicy,
         query: searched,
         correction: currentCorrection,
-      },
-    );
+        onAccepted: (accepted) => recordRecentRecall(threadId, accepted),
+        onRecallStats: (stats) => {
+          recordedStats = stats;
+          callerStatsCallback?.(stats);
+        },
+      });
+      if (recordedStats !== null && Option.isSome(rsiOpt)) {
+        const captured: TurnRecallStats = recordedStats;
+        yield* background(
+          rsiOpt.value
+            .recordRecallStats({
+              botThreadId: threadId,
+              threadId,
+              injectedChars: captured.injectedChars,
+              staleFiltered: captured.staleFiltered,
+              duplicatesFiltered: captured.duplicatesFiltered,
+            })
+            .pipe(Effect.ignore),
+        );
+      }
+      return result;
+    }
+
+    // A line that ended or reports old work in progress would mislead the turn; a search shows it.
+    const sections = recallSections(unavailable, {
+      constitution: options.constitution,
+      botThreadId: threadId,
+      query: searched,
+      correction: currentCorrection,
+    });
     // Check dated starts at prompt assembly, even on cache hits. Neither a future copy nor
     // one that does not fit its section should hide another copy that can enter this prompt.
     mergeRecalls(
@@ -604,7 +770,39 @@ export function makeTurnMemory(
         sections.accept(match),
     );
     recordRecentRecall(threadId, sections.accepted);
-    return sections.append(prompt);
+    const result = sections.append(prompt);
+    if (callerStatsCallback !== undefined || Option.isSome(rsiOpt)) {
+      let staleFiltered = 0;
+      for (const recall of freshRecalls) {
+        for (const group of recall.groups) {
+          for (const match of group) {
+            if (match.stale !== undefined) staleFiltered += 1;
+          }
+        }
+      }
+      const { injectedChars, selectedCount } = sections.stats();
+      const stats: TurnRecallStats = {
+        injectedChars,
+        staleFiltered,
+        duplicatesFiltered: 0,
+        selectedCount,
+      };
+      callerStatsCallback?.(stats);
+      if (Option.isSome(rsiOpt)) {
+        yield* background(
+          rsiOpt.value
+            .recordRecallStats({
+              botThreadId: threadId,
+              threadId,
+              injectedChars: stats.injectedChars,
+              staleFiltered: stats.staleFiltered,
+              duplicatesFiltered: stats.duplicatesFiltered,
+            })
+            .pipe(Effect.ignore),
+        );
+      }
+    }
+    return result;
   });
 }
 
@@ -907,6 +1105,20 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
     };
   }
   const prepared = yield* prepareStandingIntents(thread.id, message.text, sql);
+  const rsiOpt = yield* Effect.serviceOption(RsiService);
+  const recordCorrectionToRsi =
+    Option.isSome(rsiOpt) && hasLiveOwnerCorrection(message.text) && !holdsSecret(message.text)
+      ? rsiOpt.value
+          .observeWeakness({
+            botThreadId: thread.id,
+            domain: "behavior",
+            source: "correction",
+            title: "Owner correction captured in live chat",
+            evidence: message.text.trim().slice(0, 600),
+            severity: 4,
+          })
+          .pipe(Effect.ignore)
+      : Effect.void;
   return {
     text: prepared.block === null ? withMemory : withMemory + prepared.block,
     hasStandingIntents: prepared.block !== null,
@@ -928,6 +1140,7 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
           botConfig: thread.botConfig,
         }),
       ),
+      Effect.andThen(recordCorrectionToRsi),
       Effect.asVoid,
     ),
     onTurnDropped: prepared.rollback,

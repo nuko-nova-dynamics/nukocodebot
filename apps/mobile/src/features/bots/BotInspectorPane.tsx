@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  formatRsiDelta,
+  formatRsiPercent,
+  summarizeRsiSnapshot,
+} from "@t3tools/client-runtime/nuko/rsi";
 import { noteSlugFromTitle } from "@t3tools/client-runtime/state/bot-files";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -58,6 +63,8 @@ import { BotNotificationsSection } from "../nuko/notifications/BotNotificationsS
 import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotProfile"; // nuko:
 import { NukoBackGuardContext, useNukoBackGuardHolder } from "../nuko/details/backGuard"; // nuko:
 import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
+import { NukoBotRsiSection } from "../nuko/rsi/NukoBotRsiSection"; // nuko: RSI observability
+import { rsiEnvironment } from "../nuko/rsi/state"; // nuko: RSI observability
 import { nukoBotPageScrollRef, useNukoRoutineFocus } from "../nuko/routines/routineFocus"; // nuko:
 import { useNukoWorkerTools } from "../nuko/workers/workerTools"; // nuko: the tools a Bot handed each worker
 
@@ -158,6 +165,7 @@ function PaneScroll({
 type DetailsPage =
   | "edit"
   | "goals"
+  | "learning"
   | "openWork"
   | "routines"
   | "computer"
@@ -196,6 +204,13 @@ function BotOverview(props: {
   const workHidden = workConfig?.openWorkHidden ?? 0;
   const board = useBotBoard(props.threadRef);
   const facts = useNukoBotDetailsFacts(props.bot, props.threadRef, board); // nuko:
+  const rsi = useEnvironmentQuery(
+    rsiEnvironment.live({
+      environmentId: props.threadRef.environmentId,
+      input: { threadId: props.threadRef.threadId },
+    }),
+  ); // nuko: RSI live snapshot
+  const rsiSummary = summarizeRsiSnapshot(rsi.data);
   const notes = props.files === null ? null : props.files.notes.length;
   const openGoals = (botConfig?.goals ?? []).filter((goal) => goal.state === "open").length;
 
@@ -203,6 +218,7 @@ function BotOverview(props: {
     const titles: Record<DetailsPage, string> = {
       edit: gt({ context: "title of the page that edits a Bot's look and place" })`Edit`,
       goals: gt`Goals`,
+      learning: gt`Growth & learning`,
       openWork: gt`Open work`,
       routines: gt`Routines`,
       computer: gt({ context: "the machine a Bot runs on" })`Computer`,
@@ -240,6 +256,10 @@ function BotOverview(props: {
             {page === "goals" ? (
               // nuko: the Bot's standing goals.
               <NukoBotGoalsSection threadRef={props.threadRef} canWrite={props.canWrite} />
+            ) : null}
+            {page === "learning" ? (
+              // nuko: the Bot's recursive self-improvement observability and controls.
+              <NukoBotRsiSection threadRef={props.threadRef} />
             ) : null}
             {page === "openWork" ? (
               <NukoBotOpenWorkSection
@@ -316,6 +336,36 @@ function BotOverview(props: {
   }
 
   const workers = board.needsYou.length + board.working.length + board.done.length;
+  const rsiDetail =
+    rsi.data === null
+      ? undefined
+      : rsiSummary.latestScore !== null
+        ? rsiSummary.scoreDelta !== null && rsiSummary.scoreDelta !== 0
+          ? `${formatRsiPercent(rsiSummary.latestScore)} (${formatRsiDelta(rsiSummary.scoreDelta)})`
+          : formatRsiPercent(rsiSummary.latestScore)
+        : rsiSummary.activeExperiments > 0
+          ? gt`${{ count: rsiSummary.activeExperiments }} active`
+          : rsiSummary.adopted > 0
+            ? gt`${{ count: rsiSummary.adopted }} adopted`
+            : rsiSummary.openWeaknesses > 0
+              ? gt`${{ count: rsiSummary.openWeaknesses }} open`
+              : !rsi.data.budget.autonomousEnabled
+                ? gt`Paused`
+                : undefined;
+  const rsiBadge =
+    rsiSummary.awaitingApproval > 0 ? (
+      <View className="self-start rounded-full bg-warning px-2 py-0.5">
+        <Text textRole="caption" className="font-t3-medium text-warning-foreground">
+          {gt`${{ count: rsiSummary.awaitingApproval }} awaiting approval`}
+        </Text>
+      </View>
+    ) : rsiSummary.needsAttention ? (
+      <View className="self-start rounded-full bg-warning px-2 py-0.5">
+        <Text textRole="caption" className="font-t3-medium text-warning-foreground">
+          {gt`Needs review`}
+        </Text>
+      </View>
+    ) : undefined;
   return (
     <SheetPane surface="screen">
       <AppBar title="" />
@@ -349,6 +399,13 @@ function BotOverview(props: {
                 : gt({ context: "routines switched on" })`${{ count: facts.routinesOn }} on`
             }
             onPress={() => setPage("routines")}
+          />
+          <ListRow
+            icon="brain"
+            label={gt`Growth & learning`}
+            detail={rsiDetail}
+            meta={rsiBadge}
+            onPress={() => setPage("learning")}
           />
           <ListRow
             icon="desktopcomputer"

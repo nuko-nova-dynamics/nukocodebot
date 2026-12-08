@@ -492,6 +492,10 @@
       "types": "./src/nuko/botChat.ts",
       "default": "./src/nuko/botChat.ts"
     },
+    "./nuko/rsi": {
+      "types": "./src/nuko/rsi.ts",
+      "default": "./src/nuko/rsi.ts"
+    },
     "./nuko/bot-roster": {
       "types": "./src/nuko/botRoster.ts",
       "default": "./src/nuko/botRoster.ts"
