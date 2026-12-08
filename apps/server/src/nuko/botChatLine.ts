@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
-import { nukoStoredPreview } from "./notifications/messagedKind.ts";
+import { nukoRunHumanReplies, nukoStoredPreview } from "./notifications/messagedKind.ts";
 
 // A thread never changes role, so whether it is a Bot is read once per thread.
 const KNOWN_THREADS_LIMIT = 2_000;
@@ -156,11 +156,25 @@ export const makeNukoBotChatLine = (
         messageRunIds: [runId],
         messageRoles: ["assistant"],
       });
-      const last = messages.findLast((message) => message.text.trim() !== "");
+      const runUsers = turnItems.flatMap((item) =>
+        item.type === "user_message"
+          ? [
+              {
+                id: item.messageId,
+                createdBy: item.createdBy ?? "user",
+                scheduledTaskId: item.scheduledTaskId,
+                senderThreadId: item.senderThreadId,
+                linkedSender: item.linkedSender,
+                createdAt: item.startedAt ?? item.updatedAt,
+              },
+            ]
+          : [],
+      );
+      const last = nukoRunHumanReplies(runUsers[0], runUsers, messages).at(-1);
       if (last !== undefined)
         reply = {
-          key: `reply:${last.id}`,
-          at: DateTime.toEpochMillis(last.createdAt),
+          key: `reply:${last.id ?? last.at}`,
+          at: last.at,
           text: last.text,
           byUser: false,
         };

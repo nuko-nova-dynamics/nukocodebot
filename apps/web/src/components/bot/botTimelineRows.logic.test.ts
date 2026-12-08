@@ -835,6 +835,54 @@ describe("deriveBotTimelineRows", () => {
     ]);
   });
 
+  it("keeps the reply to a folded user_input_request questionAnswer in main chat during a peer-started run", () => {
+    const peerRun = RunId.make("run-peer-q");
+    const fromNicoBase = message("from-nico", "user", 1, "Check Joel's email.", peerRun);
+    if (fromNicoBase.kind !== "message") throw new Error("expected message");
+    const fromNico: TimelineEntry = {
+      ...fromNicoBase,
+      message: {
+        ...fromNicoBase.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: "bot-nico" as never,
+      },
+    };
+    const answeredCard = work("q-card", 2, {
+      runId: peerRun,
+      projectedItem: {
+        item: {
+          type: "user_input_request",
+          id: "q-card",
+          status: "completed",
+          runId: peerRun,
+          requestId: "req-1",
+          questionAnswer: { requestId: "req-1", answers: { send: "Yes" } },
+        },
+      } as never,
+    });
+
+    const timelineEntries: TimelineEntry[] = [
+      message("setup", "user", 0),
+      fromNico,
+      answeredCard,
+      message("a-after-answer", "assistant", 3, "Sent to Joel as confirmed.", peerRun),
+    ];
+    const rows = chatRows({ timelineEntries, isWorking: false });
+    expect(
+      rows.map((row) =>
+        row.kind === "nuko-peer-chat"
+          ? `peer:${row.marker.peer.key}:${row.marker.messageCount}`
+          : row.id,
+      ),
+    ).toEqual(["peer:bot-nico:1", "a-after-answer"]);
+    expect(
+      deriveBotPeerConversations(timelineEntries, { activeRunId: null })[0]?.messages.map(
+        (m) => m.id,
+      ),
+    ).toEqual(["from-nico"]);
+  });
+
   it("windows long Bot timelines to the recent tail and expands for required restore/find rows", () => {
     const entries = Array.from({ length: 100 }, (_, i) =>
       message(`m-${i}`, i % 2 === 0 ? "user" : "assistant", i % 60, `Message ${i}`),

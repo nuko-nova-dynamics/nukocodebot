@@ -249,3 +249,26 @@ it.effect("gives a Bot without a line the newest one from its latest run at star
     assert.deepStrictEqual(lines, [{ at: iso(2_000), text: "and v8?", byUser: true }]);
   }),
 );
+
+it.effect(
+  "does not overwrite Julio's sidebar line with a late peer-steered reply in the same run",
+  () =>
+    Effect.gen(function* () {
+      const { lines, reactor } = world({
+        turnItems: [
+          userItem("julio-1", 1_000, "How is staging?"),
+          userItem("peer-steer", 3_000, "Send me the deploy logs.", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: workerId,
+          }),
+        ],
+        replies: [
+          { at: 2_000, text: "Staging is green." },
+          { at: 4_000, text: "Sent deploy logs to peer." },
+        ],
+      });
+      yield* reactor.onRunSettled(settled);
+      assert.deepStrictEqual(lines, [{ at: iso(2_000), text: "Staging is green." }]);
+    }),
+);

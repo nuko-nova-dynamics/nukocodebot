@@ -572,4 +572,52 @@ describe("createBotFeedDeriver", () => {
       "a-julio-2",
     ]);
   });
+
+  it("keeps the reply to a folded user_input_request questionAnswer in mobile main feed during a peer-started run", () => {
+    const peerRun = RunId.make("run-peer-q");
+    const fromNicoBase = message("from-nico", "user", 1, "Check Joel's email.", peerRun);
+    if (fromNicoBase.type !== "message") throw new Error("expected message");
+    const fromNico: ThreadFeedEntry = {
+      ...fromNicoBase,
+      message: {
+        ...fromNicoBase.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("bot-nico"),
+      },
+    };
+    const answeredCard = group("q-group", 2, [
+      {
+        ...(activity("q-card", 2, {
+          type: "user_input_request",
+          status: "completed",
+          runId: peerRun,
+          requestId: "req-1",
+          questionAnswer: { requestId: "req-1", answers: { send: "Yes" } },
+        }) as object),
+        runId: peerRun,
+      } as never,
+    ]);
+
+    const feed: ThreadFeedEntry[] = [
+      message("setup", "user", 0),
+      fromNico,
+      answeredCard,
+      message("a-after-answer", "assistant", 3, "Sent to Joel as confirmed.", peerRun),
+    ];
+    const derive = createBotFeedDeriver();
+    const { rows } = derive(feed, settled);
+    expect(
+      rows.map((row) => {
+        if (row.type === "message") {
+          const marker = nukoPeerChatOf(row.message);
+          if (marker !== null) return `peer:${marker.peer.key}:${marker.messageCount}`;
+        }
+        return row.id;
+      }),
+    ).toEqual(["peer:bot-nico:1", "a-after-answer"]);
+    expect(
+      deriveBotPeerConversations(feed, { latestRun: null })[0]?.messages.map((m) => m.id),
+    ).toEqual(["from-nico"]);
+  });
 });

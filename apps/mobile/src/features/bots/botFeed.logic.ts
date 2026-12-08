@@ -308,6 +308,19 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
       let sawWork = false;
       for (const activity of entry.activities) {
         const item = activity.projectedItem.item;
+        if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
+          const answerId = `async-answer:${item.questionAnswer.requestId}`;
+          result.push({
+            kind: "user",
+            id: answerId,
+            messageId: answerId,
+            runId: activity.runId ?? item.runId ?? null,
+            text: "",
+            createdAt: activity.createdAt,
+            createdBy: "user",
+          });
+          continue;
+        }
         const action = nukoBotActionOf(item);
         if (action?.kind === "handoff") {
           result.push({
@@ -547,6 +560,16 @@ export function createBotFeedDeriver() {
     // Turns the user did not start or join answer only through `send_to_user`.
     const chatRunIds = new Set<string>(input.chatRunIds);
     for (const entry of feed) {
+      if (entry.type === "activity-group") {
+        for (const activity of entry.activities) {
+          const item = activity.projectedItem.item;
+          if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
+            const answerRunId = activity.runId ?? item.runId;
+            if (answerRunId) chatRunIds.add(answerRunId);
+          }
+        }
+        continue;
+      }
       if (entry.type !== "message" || entry.message.role !== "user") continue;
       const sender = { ...entry.message, createdBy: entry.message.createdBy ?? "user" };
       if (entry.message.runId && (entry.id === setupPromptId || isBotChatMessage(sender))) {

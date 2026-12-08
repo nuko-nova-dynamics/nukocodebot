@@ -59,6 +59,7 @@ export const nukoMessagedKind = (
 };
 
 interface ShownText {
+  readonly id?: string | undefined;
   readonly text: string;
   readonly at: number;
 }
@@ -86,14 +87,21 @@ export function nukoShownText(input: {
   return sent.at > reply.at ? sent.text : reply.text;
 }
 
+type RunUserOwnershipInput = Pick<
+  OrchestrationV2ConversationMessage,
+  "id" | "createdBy" | "scheduledTaskId" | "senderThreadId" | "linkedSender" | "createdAt"
+>;
+
+type RunAssistantReplyInput = Pick<OrchestrationV2ConversationMessage, "id" | "text" | "createdAt">;
+
 /**
  * Non-empty assistant replies in one run that answered a human chat message (rather than a peer
  * Bot or private wake), following the same chronological owner rule as the clients' main chat.
  */
 export function nukoRunHumanReplies(
-  startedBy: OrchestrationV2ConversationMessage | undefined,
-  userMessages: ReadonlyArray<OrchestrationV2ConversationMessage>,
-  assistantMessages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  startedBy: RunUserOwnershipInput | undefined,
+  userMessages: ReadonlyArray<RunUserOwnershipInput>,
+  assistantMessages: ReadonlyArray<RunAssistantReplyInput>,
 ): ReadonlyArray<ShownText> {
   const users = [...userMessages].sort(
     (left, right) =>
@@ -123,7 +131,7 @@ export function nukoRunHumanReplies(
       userIndex += 1;
     }
     if (owner === "human" && reply.text.trim() !== "") {
-      shown.push({ text: reply.text, at: replyAt });
+      shown.push({ id: reply.id, text: reply.text, at: replyAt });
     }
   }
   return shown;

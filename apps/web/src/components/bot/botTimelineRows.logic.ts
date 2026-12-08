@@ -143,6 +143,19 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
     }
     if (entry.kind === "work") {
       const item = entry.entry.projectedItem?.item;
+      if (item?.type === "user_input_request" && item.questionAnswer !== undefined) {
+        const answerId = `async-answer:${item.questionAnswer.requestId}`;
+        result.push({
+          kind: "user",
+          id: answerId,
+          messageId: answerId,
+          runId: entry.entry.runId ?? item.runId ?? null,
+          text: "",
+          createdAt: entry.createdAt,
+          createdBy: "user",
+        });
+        continue;
+      }
       const action = item === undefined ? null : nukoBotActionOf(item);
       if (action?.kind === "handoff") {
         result.push({
@@ -162,7 +175,21 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
       continue;
     }
     if (entry.kind === "event") {
-      const action = nukoBotActionOf(entry.projectedItem.item);
+      const item = entry.projectedItem.item;
+      if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
+        const answerId = `async-answer:${item.questionAnswer.requestId}`;
+        result.push({
+          kind: "user",
+          id: answerId,
+          messageId: answerId,
+          runId: item.runId ?? null,
+          text: "",
+          createdAt: entry.createdAt,
+          createdBy: "user",
+        });
+        continue;
+      }
+      const action = nukoBotActionOf(item);
       if (action?.kind === "handoff") {
         result.push({
           kind: "handoff",
@@ -319,6 +346,23 @@ export function deriveBotTimelineRows(
             status: item?.status,
             phase: reply?.phase,
             delivery: reply?.delivery,
+          },
+        ];
+      }
+      const item =
+        entry.kind === "work"
+          ? entry.entry.projectedItem?.item
+          : entry.kind === "event"
+            ? entry.projectedItem.item
+            : undefined;
+      if (item?.type === "user_input_request" && item.questionAnswer !== undefined) {
+        return [
+          {
+            id: `async-answer:${item.questionAnswer.requestId}`,
+            role: "user",
+            runId: (entry.kind === "work" ? entry.entry.runId : undefined) ?? item.runId ?? null,
+            text: "",
+            createdBy: "user",
           },
         ];
       }
