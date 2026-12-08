@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import type { NukoStoredAskSource } from "./askSource.ts";
 import { ensureMessageSeenTable } from "./seen.ts";
 
 /**
@@ -248,7 +249,25 @@ const QUESTION_COLUMNS = [
   ["multi_select", "INTEGER NOT NULL DEFAULT 0"],
   ["closed_by", "TEXT"],
   ["closed_reason", "TEXT"],
+  ["source_key", "TEXT"],
+  ["source_json", "TEXT"],
+  ["source_state", "TEXT"],
 ] as const;
+
+/**
+ * Where Julio's answer to a card that relays a worker's question stands with that worker: `open`
+ * until he answers, then `pending`, and `tried` once a send to another machine went out with no
+ * known result. It ends sent (`sent`), found already answered there (`settled`), answered with no
+ * way to tell whether by this answer (`unsure`), or left to the Bot (`manual`).
+ */
+export type QuestionSourceState =
+  | "open"
+  | "pending"
+  | "tried"
+  | "sent"
+  | "settled"
+  | "unsure"
+  | "manual";
 
 export type QuestionDelivery = "pending" | "sent" | "delivered" | "failed";
 
@@ -286,6 +305,11 @@ export interface QuestionRow {
   readonly closed_by: "julio" | "bot" | null;
   /** Short reason recorded when the Bot closed the card; null when dismissed by Julio. */
   readonly closed_reason: string | null;
+  /** The worker question the card relays (`nukoAskSourceKey`); null for the Bot's own question. */
+  readonly source_key: string | null;
+  /** That question as `NukoStoredAskSource` JSON. */
+  readonly source_json: string | null;
+  readonly source_state: QuestionSourceState | null;
 }
 
 export const insertQuestion = (
@@ -299,15 +323,62 @@ export const insertQuestion = (
     | "asked_run_id"
     | "list_only"
     | "multi_select"
-  > & { readonly options: ReadonlyArray<NukoBotQuestionOption> },
+    | "source_key"
+  > & {
+    readonly options: ReadonlyArray<NukoBotQuestionOption>;
+    readonly source: NukoStoredAskSource | null;
+  },
 ) =>
-  sql`
+  // One statement, so a card for a worker question another card still holds is never stored.
+  sql<{ question_id: string }>`
     INSERT INTO nuko_bot_questions
       (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only,
-        multi_select)
-    VALUES (${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
-      ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only}, ${row.multi_select})
-  `.pipe(Effect.asVoid);
+        multi_select, source_key, source_json, source_state)
+    SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
+      ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only}, ${row.multi_select},
+      ${row.source_key}, ${row.source === null ? null : JSON.stringify(row.source)},
+      ${row.source_key === null ? null : "open"}
+    WHERE ${row.source_key} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM nuko_bot_questions
+      WHERE source_key = ${row.source_key}
+        AND status IN ('open', 'answered')
+    )
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/**
+ * A card that already relays this worker question, from any Bot: open, or answered. An answered
+ * card keeps the question even after its answer reached the worker, so a relay that read the
+ * question before that cannot add a card after it.
+ */
+export const findQuestionForSource = (sql: SqlClient.SqlClient, sourceKey: string) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE source_key = ${sourceKey}
+      AND status IN ('open', 'answered')
+    ORDER BY created_at DESC LIMIT 1
+  `.pipe(Effect.map((rows) => rows[0] ?? null));
+
+/** Open cards that relay a worker question, to close when it is answered where it was asked. */
+export const listOpenSourcedQuestions = (sql: SqlClient.SqlClient) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE status = 'open' AND source_key IS NOT NULL
+    ORDER BY created_at ASC
+  `;
+
+/** Moves Julio's answer on with the worker; false when it was already moved. */
+export const setSourceStateRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  to: Exclude<QuestionSourceState, "open" | "pending">,
+  from: ReadonlyArray<"pending" | "tried"> = ["pending", "tried"],
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions SET source_state = ${to}
+    WHERE question_id = ${questionId} AND ${sql.in("source_state", from)}
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 export const findQuestion = (sql: SqlClient.SqlClient, questionId: string) =>
   sql<QuestionRow>`SELECT * FROM nuko_bot_questions WHERE question_id = ${questionId}`.pipe(
@@ -364,7 +435,8 @@ export const recordAnswerRow = (
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions
     SET status = 'answered', answer_json = ${JSON.stringify(answer)}, answered_at = ${at},
-      answer_source = ${source}, delivery = 'pending', delivery_attempt = 0, delivery_since = ${at}
+      answer_source = ${source}, delivery = 'pending', delivery_attempt = 0, delivery_since = ${at},
+      source_state = CASE WHEN source_key IS NULL THEN NULL ELSE 'pending' END
     WHERE question_id = ${questionId} AND status = 'open'
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));

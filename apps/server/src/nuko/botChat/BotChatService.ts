@@ -35,6 +35,7 @@ import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { nukoClip } from "./clip.ts";
+import { nukoAskSourceKey, type NukoStoredAskSource } from "./askSource.ts";
 import { NUKO_DEFAULT_VOICE, nukoVoicePath } from "../voice/store.ts";
 import { recordMessageSeen } from "./seen.ts";
 import {
@@ -58,8 +59,10 @@ import {
   findProposal,
   findOpenQuestionLike,
   findQuestion,
+  findQuestionForSource,
   insertQuestion,
   listOpenQuestions,
+  listOpenSourcedQuestions,
   listQuestions,
   listNewestFailedQuestions,
   listNewestOpenQuestions,
@@ -68,6 +71,8 @@ import {
   listUndeliveredQuestions,
   type QuestionDelivery,
   type QuestionRow,
+  type QuestionSourceState,
+  setSourceStateRow,
   rearmDeliveryRow,
   reaskQuestionRow,
   recordAnswerRow,
@@ -112,6 +117,9 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly anchor: "timeline" | "composer" | null;
   /** Julio pressed Send again: a held answer starts whatever ran before it. */
   readonly startRequested: boolean;
+  /** The worker question this card relays, if any. */
+  readonly source: NukoStoredAskSource | null;
+  readonly sourceState: QuestionSourceState | null;
 }
 
 /** A Bot keeps at most this many question cards open; Julio answers before it asks more. */
@@ -157,7 +165,23 @@ export class NukoBotChat extends Context.Service<
       readonly runId: string | null;
       /** The asking turn is list-only, as a nightly dream's wake is. */
       readonly listOnly?: boolean;
-    }) => Effect.Effect<{ readonly questionId: string; readonly drawn: boolean }, NukoBotChatError>;
+      /** The worker question the card relays; one card per such question, from any Bot. */
+      readonly source?: NukoStoredAskSource;
+    }) => Effect.Effect<
+      {
+        readonly questionId: string;
+        readonly drawn: boolean;
+        /** Another Bot's card already relays this worker question; no card was made. */
+        readonly relayedBy?: { readonly botThreadId: ThreadId; readonly answered: boolean };
+        /** The stored card, when this ask found one: draw it, not what this ask said. */
+        readonly card?: {
+          readonly question: string;
+          readonly options: ReadonlyArray<NukoBotQuestionOption>;
+          readonly multiSelect: boolean;
+        };
+      },
+      NukoBotChatError
+    >;
     /** Each question a Bot asks, as it is stored; for notifications. */
     readonly asked: Stream.Stream<NukoAskedQuestion>;
     readonly findQuestion: (
@@ -231,6 +255,19 @@ export class NukoBotChat extends Context.Service<
         question: NukoStoredQuestion,
         anchor: "timeline" | "composer",
       ) => Effect.Effect<void, NukoBotChatError>;
+      /** Open cards that relay a worker question. */
+      readonly openSourced: Effect.Effect<ReadonlyArray<NukoStoredQuestion>, NukoBotChatError>;
+      /** Julio's answer moved on with the worker; false when it had already moved. */
+      readonly sourceMove: (
+        question: NukoStoredQuestion,
+        to: Exclude<QuestionSourceState, "open" | "pending">,
+        from?: ReadonlyArray<"pending" | "tried">,
+      ) => Effect.Effect<boolean, NukoBotChatError>;
+      /** Closes an open relay card whose worker question was settled where it was asked. */
+      readonly closeSettled: (
+        question: NukoStoredQuestion,
+        reason: string,
+      ) => Effect.Effect<boolean, NukoBotChatError>;
     };
     /** The Bot's instructions were saved: cards proposed against other text become outdated. */
     readonly instructionsChanged: (botThreadId: ThreadId) => Effect.Effect<void, NukoBotChatError>;
@@ -454,8 +491,19 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
   };
 };
 
+const parseSource = (json: string | null): NukoStoredAskSource | null => {
+  if (json === null) return null;
+  try {
+    return JSON.parse(json) as NukoStoredAskSource;
+  } catch {
+    return null;
+  }
+};
+
 const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   ...askedOf(row),
+  source: parseSource(row.source_json),
+  sourceState: row.source_state,
   answer: parseAnswer(row.answer_json),
   answerSource: row.answer_source ?? "web",
   delivery: row.status === "answered" ? row.delivery : null,
@@ -744,7 +792,28 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
 
   const askUnlocked = Effect.fn("NukoBotChat.ask")(function* (
     input: Parameters<NukoBotChat["Service"]["ask"]>[0],
-  ) {
+  ): Effect.fn.Return<Effect.Success<ReturnType<NukoBotChat["Service"]["ask"]>>, NukoBotChatError> {
+    const sourceKey = input.source === undefined ? null : nukoAskSourceKey(input.source);
+    /** The card that already relays this worker question, if one does. */
+    const relayedCard = Effect.fnUntraced(function* (key: string) {
+      const relayed = yield* findQuestionForSource(sql, key).pipe(Effect.mapError(unreadable));
+      if (relayed === null) return undefined;
+      if (relayed.bot_thread_id !== input.botThreadId || relayed.status !== "open") {
+        return {
+          questionId: relayed.question_id,
+          drawn: true,
+          relayedBy: {
+            botThreadId: ThreadId.make(relayed.bot_thread_id),
+            answered: relayed.status !== "open",
+          },
+        };
+      }
+      return yield* reask(relayed, input);
+    });
+    if (sourceKey !== null) {
+      const relayed = yield* relayedCard(sourceKey);
+      if (relayed !== undefined) return relayed;
+    }
     const asked = yield* findOpenQuestionLike(
       sql,
       input.botThreadId,
@@ -752,17 +821,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       input.options,
       input.multiSelect === true,
     ).pipe(Effect.mapError(unreadable));
-    if (asked !== null) {
-      // Shown above the composer for want of a tool result: this ask's result draws it instead.
-      const redraw = asked.anchor === "composer" && input.runId !== null;
-      if (redraw) {
-        yield* reaskQuestionRow(sql, asked.question_id, input.runId!).pipe(
-          Effect.mapError(unreadable),
-        );
-        yield* notify(input.botThreadId);
-      }
-      return { questionId: asked.question_id, drawn: !redraw };
-    }
+    if (asked !== null && asked.source_key === sourceKey) return yield* reask(asked, input);
     const open = yield* sql<{ count: number }>`
       SELECT COUNT(*) AS count FROM nuko_bot_questions
       WHERE bot_thread_id = ${input.botThreadId} AND status = 'open'
@@ -774,7 +833,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }
     const questionId = yield* newId;
     const createdAt = yield* now;
-    yield* insertQuestion(sql, {
+    const inserted = yield* insertQuestion(sql, {
       question_id: questionId,
       bot_thread_id: input.botThreadId,
       created_at: createdAt,
@@ -783,7 +842,15 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       asked_run_id: input.runId,
       list_only: input.listOnly === true ? 1 : 0,
       multi_select: input.multiSelect === true ? 1 : 0,
+      source_key: sourceKey,
+      source: input.source ?? null,
     }).pipe(Effect.mapError(() => failure("The question could not be saved.")));
+    if (!inserted) {
+      // Another Bot relayed the same worker question at the same moment: its card stands.
+      const relayed = sourceKey === null ? undefined : yield* relayedCard(sourceKey);
+      if (relayed !== undefined) return relayed;
+      return yield* failure("The question could not be saved.");
+    }
     yield* notify(input.botThreadId);
     yield* PubSub.publish<NukoAskedQuestion>(askedHub, {
       questionId,
@@ -796,6 +863,30 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       listOnly: input.listOnly === true,
     });
     return { questionId, drawn: false };
+  });
+  /** The Bot asks its open card again: no second card, but a card with no place draws here. */
+  const reask = Effect.fn("NukoBotChat.reask")(function* (
+    asked: QuestionRow,
+    input: Parameters<NukoBotChat["Service"]["ask"]>[0],
+  ) {
+    // Shown above the composer for want of a tool result: this ask's result draws it instead.
+    const redraw = asked.anchor === "composer" && input.runId !== null;
+    if (redraw) {
+      yield* reaskQuestionRow(sql, asked.question_id, input.runId!).pipe(
+        Effect.mapError(unreadable),
+      );
+      yield* notify(input.botThreadId);
+    }
+    return {
+      questionId: asked.question_id,
+      drawn: !redraw,
+      // A redrawn card shows what was stored, which a relayed card's new ask may word differently.
+      card: {
+        question: asked.question,
+        options: parseList<NukoBotQuestionOption>(asked.options_json),
+        multiSelect: asked.multi_select === 1,
+      },
+    };
   });
   const ask: NukoBotChat["Service"]["ask"] = (input) =>
     askUnlocked(input).pipe(oneAtATime(input.botThreadId));
@@ -966,6 +1057,25 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       }).pipe(
         Effect.mapError(unreadable),
         Effect.flatMap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
+      ),
+    openSourced: listOpenSourcedQuestions(sql).pipe(
+      Effect.map((rows) => rows.map(storedOf)),
+      Effect.mapError(unreadable),
+    ),
+    sourceMove: (question, to, from) =>
+      setSourceStateRow(sql, question.questionId, to, from).pipe(Effect.mapError(unreadable)),
+    closeSettled: (question, reason) =>
+      now.pipe(
+        Effect.flatMap((at) =>
+          closeQuestionRow(sql, {
+            questionId: question.questionId,
+            by: "bot",
+            reason: nukoClip(reason, 300),
+            at,
+          }),
+        ),
+        Effect.mapError(unreadable),
+        Effect.tap((closed) => (closed ? notify(question.botThreadId) : Effect.void)),
       ),
   };
 
