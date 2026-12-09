@@ -99,6 +99,7 @@ export const observeLedger = Effect.fn("Nuko.boxObserveLedger")(function* (
           createdAt: row.created_at,
         },
         atMs,
+        { synthetic: true },
       );
       gone++;
     } else {

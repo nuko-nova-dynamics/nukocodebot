@@ -1,12 +1,18 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The link's label on the box is this device's name.
+// @effect-diagnostics nodeBuiltinImport:off -- The link's label is this device's name; archives are files.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import {
   CommandId,
   MessageId,
   nukoBoxSize,
+  nukoIsBot,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadReadResult,
   type ProjectId,
+  ThreadId,
 } from "@t3tools/contracts";
 import type * as Tool from "effect/ai/Tool";
 import * as Digest from "effect/crypto/Digest";
@@ -21,19 +27,33 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as BotService from "../../bots/BotService.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { ListThreadPullRequestsResult } from "../../mcp/toolkits/pullRequests/tools.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import * as Project from "../../project/ProjectService.ts";
+import { nukoSubjectKey } from "../botChat/askSource.ts";
+import * as BotChat from "../botChat/BotChatService.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
 import { type BoxController, makeBoxController } from "./controller.ts";
 import { InstaboxClient } from "./instabox.ts";
+import {
+  type BoxLifetime,
+  makeBoxLifetime,
+  NEEDS_JULIO_OPTIONS,
+  PR_CHECK_EVERY_MS,
+  WATCH_EVERY_MS,
+} from "./lifetime.ts";
 import { dailySpendStopUsd } from "./limits.ts";
+import { setBoxForwardedListener } from "./registry.ts";
+import { NukoGh } from "../pullRequests/github.ts";
 import { readCheckout } from "./repository.ts";
 import { boxStore } from "./store.ts";
 import { ensureUsageTables, OBSERVE_EVERY_MS } from "./usage.ts";
@@ -45,6 +65,7 @@ const encodeProjectCreate = Schema.encodeUnknownEffect(ProjectCreate.parametersS
 
 interface ActiveBoxes {
   readonly controller: BoxController;
+  readonly lifetime: BoxLifetime;
   readonly linksEnabled: Effect.Effect<boolean>;
   readonly projectRoot: (
     projectId: ProjectId,
@@ -61,6 +82,15 @@ interface ActiveBoxes {
 let active: ActiveBoxes | undefined;
 
 const CLEANUP_RETRY = Duration.minutes(10);
+
+/**
+ * The running box lifetime, for delegation on boxes: `noteTurnStarted` when work is handed to a box
+ * thread, `onParentSettled` when a parent thread settles, `childBoxesOf` for a parent's boxes.
+ * Undefined while the layer is not running.
+ *
+ * @public delegation on boxes (pull request 3) calls it.
+ */
+export const nukoBoxLifetime = () => active?.lifetime;
 
 const refuse = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -202,6 +232,9 @@ const answersAs = (httpClient: HttpClient.HttpClient) => (url: string) =>
     Effect.orElseSucceed(() => null),
   );
 
+/** Thread statuses with a turn under way, background work included: such a box is not deleted. */
+const BOX_THREAD_LIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+
 /**
  * Starts the box controller: ensures the ledger, sweeps what a restart cut short, and lets
  * `t3_thread_launch` make boxes. Provisioning runs in this layer's scope.
@@ -315,8 +348,165 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       spendStopUsd: dailySpendStopUsd(process.env),
       orgWideSpend,
     });
+    const config = yield* ServerConfig.ServerConfig;
+    const gh = yield* NukoGh;
+    const botChat = yield* Effect.serviceOption(BotChat.NukoBotChat);
+    const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+    const ownLink = { runtimeMode: "full-access", interactionMode: "default" } as const;
+
+    /** The caller when it is a Bot, else the chief: the chat that holds a card for Julio. */
+    const cardBot = Effect.fn("Nuko.boxCardBot")(function* (callerThreadId: string | null) {
+      if (Option.isNone(projections)) return null;
+      const store = projections.value;
+      if (callerThreadId !== null) {
+        const caller = yield* store
+          .findThread(ThreadId.make(callerThreadId))
+          .pipe(Effect.orElseSucceed(() => null));
+        if (caller !== null && nukoIsBot(caller)) return ThreadId.make(caller.id);
+      }
+      const bots = yield* store.listBots().pipe(Effect.orElseSucceed(() => []));
+      for (const { threadId } of bots) {
+        const bot = yield* store.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
+        if (bot !== null && nukoIsBot(bot) && bot.botConfig.chief === true)
+          return ThreadId.make(bot.id);
+      }
+      return null;
+    });
+
+    const lifetime = makeBoxLifetime({
+      sql,
+      instabox,
+      ownerEnvironmentId,
+      readThread: (environmentId, input) =>
+        peers.call({
+          environmentId,
+          tool: "t3_thread_read",
+          arguments: { ...input },
+          limits: ownLink,
+          success: OrchestratorMcpThreadReadResult,
+        }),
+      listPullRequests: Effect.fn("Nuko.boxListPullRequests")(function* (environmentId, threadId) {
+        const all: Array<{ readonly url: string; readonly state: string | null }> = [];
+        let cursor: string | null = null;
+        for (let page = 0; page < 20; page++) {
+          const result: ListThreadPullRequestsResult = yield* peers.call({
+            environmentId,
+            tool: "list_thread_pull_requests",
+            arguments: { threadId, ...(cursor === null ? {} : { cursor }) },
+            limits: ownLink,
+            success: ListThreadPullRequestsResult,
+          });
+          for (const pr of result.pullRequests) all.push({ url: pr.url, state: pr.state });
+          cursor = result.nextCursor;
+          if (cursor === null) break;
+        }
+        return all;
+      }),
+      gh: gh.run,
+      unlink: links.unlink,
+      isLinked: (environmentId) => links.get(environmentId).pipe(Effect.map(Option.isSome)),
+      listThreads: Effect.fn("Nuko.boxListThreads")(function* (environmentId) {
+        const all: Array<{ threadId: string; updatedAt: string; busy: boolean }> = [];
+        let cursor: number | null = null;
+        for (let page = 0; page < 20; page++) {
+          const result: OrchestratorMcpThreadListResult = yield* peers.call({
+            environmentId,
+            tool: "t3_thread_list",
+            arguments: {
+              allProjects: true,
+              includeSubagents: true,
+              limit: 100,
+              ...(cursor === null ? {} : { cursor }),
+            },
+            limits: ownLink,
+            success: OrchestratorMcpThreadListResult,
+          });
+          for (const thread of result.threads)
+            all.push({
+              threadId: thread.threadId,
+              updatedAt: thread.updatedAt,
+              busy:
+                BOX_THREAD_LIVE.has(thread.status) ||
+                (thread.pendingBackgroundTasks ?? []).length > 0,
+            });
+          cursor = result.nextCursor;
+          if (cursor === null) break;
+        }
+        // A list cut short could miss the thread that runs: the delete waits instead.
+        if (cursor !== null) return yield* Effect.fail({ message: "too many threads to list" });
+        return all;
+      }),
+      writeArchive: (boxName, files) =>
+        Effect.tryPromise({
+          try: async () => {
+            const safe = boxName.replace(/[^A-Za-z0-9._-]/g, "-") || "box";
+            const dir = NodePath.join(config.baseDir, "boxes", "archive", safe);
+            await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
+            for (const [name, content] of Object.entries(files))
+              await NodeFSP.writeFile(NodePath.join(dir, name), content, { mode: 0o600 });
+            return dir;
+          },
+          catch: (error) => ({ message: error instanceof Error ? error.message : String(error) }),
+        }),
+      localThreadSettled: (threadId) =>
+        threads.getThreadShell(threadId as Parameters<typeof threads.getThreadShell>[0]).pipe(
+          Effect.map(
+            (shell) =>
+              shell === null ||
+              shell.deletedAt !== null ||
+              shell.archivedAt !== null ||
+              shell.settledAt !== null,
+          ),
+          Effect.orElseSucceed(() => false),
+        ),
+      raiseNeedsJulio: Effect.fn("Nuko.boxRaiseNeedsJulio")(function* (input) {
+        if (Option.isNone(botChat)) return null;
+        const bot = yield* cardBot(input.callerThreadId);
+        if (bot === null) return null;
+        const asked = yield* botChat.value
+          .ask({
+            botThreadId: bot,
+            question: input.question,
+            options: (input.options ?? NEEDS_JULIO_OPTIONS).map((option) => ({ ...option })),
+            runId: null,
+            subject: nukoSubjectKey(input.key) ?? input.key,
+          })
+          .pipe(Effect.result);
+        if (asked._tag === "Failure") {
+          yield* Effect.logWarning("Could not put a box card on Julio's list.", {
+            error: asked.failure.message,
+          });
+          return null;
+        }
+        return asked.success.questionId;
+      }),
+      needsJulioAnswer: (questionId) =>
+        Option.isNone(botChat)
+          ? Effect.succeed("pending" as const)
+          : botChat.value.questionState(questionId).pipe(
+              Effect.map((question) => {
+                if (question === null) return "closed" as const;
+                if (question.closed !== undefined) return "closed" as const;
+                if (question.status === "open") return "pending" as const;
+                const picked =
+                  question.picked?.[0] ??
+                  (question.answer !== null && "option" in question.answer
+                    ? question.answer.option
+                    : undefined);
+                return picked === 0 ? ("delete" as const) : ("keep" as const);
+              }),
+              Effect.orElseSucceed(() => "pending" as const),
+            ),
+      wake,
+      fork: (effect) => effect.pipe(Effect.forkIn(layerScope), Effect.asVoid),
+    });
+    yield* lifetime.init;
+    setBoxForwardedListener(lifetime.noteForwarded);
+    yield* Effect.addFinalizer(() => Effect.sync(() => setBoxForwardedListener(undefined)));
+
     active = {
       controller,
+      lifetime,
       linksEnabled: links.enabled,
       projectRoot: (projectId) =>
         projects.getById(projectId).pipe(
@@ -354,6 +544,27 @@ export const nukoBoxesLayer = Layer.effectDiscard(
     yield* (orgWideSpend ? observeOrg(sql, instabox) : observeLedger(sql, instabox)).pipe(
       Effect.catchCause((cause) => Effect.logWarning("A Nuko box spend look failed.", { cause })),
       Effect.andThen(Effect.sleep(Duration.millis(OBSERVE_EVERY_MS))),
+      Effect.forever,
+      Effect.forkIn(layerScope),
+    );
+    // Box threads with a running turn are read every minute; idle ones cost nothing to check.
+    yield* Effect.sleep(Duration.millis(WATCH_EVERY_MS)).pipe(
+      Effect.andThen(lifetime.readTick()),
+      Effect.catchCause((cause) => Effect.logWarning("The Nuko box watch failed.", { cause })),
+      Effect.forever,
+      Effect.forkIn(layerScope),
+    );
+    // The rules on their own schedule: they wait for the lock, the reads above never do.
+    yield* Effect.sleep(Duration.millis(WATCH_EVERY_MS)).pipe(
+      Effect.andThen(lifetime.ruleTick()),
+      Effect.catchCause((cause) => Effect.logWarning("The Nuko box rules failed.", { cause })),
+      Effect.forever,
+      Effect.forkIn(layerScope),
+    );
+    // Pull request state from GitHub, the delete rules and the instabox sweep.
+    yield* lifetime.prTick().pipe(
+      Effect.catchCause((cause) => Effect.logWarning("The Nuko box PR check failed.", { cause })),
+      Effect.andThen(Effect.sleep(Duration.millis(PR_CHECK_EVERY_MS))),
       Effect.forever,
       Effect.forkIn(layerScope),
     );

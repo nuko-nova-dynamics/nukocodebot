@@ -1,15 +1,18 @@
 import { assert, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { badgeState, boxSummaryFor } from "./badge.ts";
 import { boxCostUsd, diskHourlyUsd, runningHourlyUsd } from "./cost.ts";
 import type { InstaboxBox } from "./instabox.ts";
-import { boxStore, insertBox } from "./store.ts";
+import { boxStore, insertBox, updateBox } from "./store.ts";
 import {
   ensureUsageTables,
+  readBoxUsage,
   readSpend,
   recordGone,
   recordObservation,
@@ -218,5 +221,112 @@ it.effect("answers the badge for the box behind an environment, and nothing for 
     expect(deleted?.state).toBe("deleted");
     expect(deleted?.hourlyUsd).toBe(0);
     expect(deleted?.costUsd).toBeCloseTo(summary?.costUsd ?? Number.NaN, 10);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a look that arrives after the ledger deleted the box does not reopen it", () =>
+  Effect.gen(function* () {
+    const sql = yield* tables;
+    yield* insertBox(sql, {
+      id: "mine",
+      box_name: "nuko-box-a",
+      size: 4,
+      owner_environment: "owner",
+      caller_thread_id: "caller",
+      parent_thread_id: null,
+      depth: 1,
+      expires_at: iso(T0 + 7 * 24 * HOUR),
+      created_at: iso(T0),
+    });
+    yield* updateBox(sql, "mine", { box_id: "m_a" });
+    yield* recordObservation(sql, box(), T0 + 5 * MIN);
+    // The delete: the ledger row ends at +30, and the usage row with it.
+    yield* updateBox(sql, "mine", { state: "deleted", ended_at: iso(T0 + 30 * MIN) });
+    yield* recordGone(sql, "m_a", T0 + 30 * MIN, T0 + 30 * MIN);
+    // A slow `instabox get` that started before the delete answers "running" after it.
+    yield* recordObservation(sql, box(), T0 + 31 * MIN);
+    const recorded = yield* readBoxUsage(sql, "m_a");
+    assert.equal(recorded?.usage.gone_ms, T0 + 30 * MIN);
+    const spend = yield* readSpend(sql, all(T0 + 2 * HOUR), true);
+    expect(spend.usd).toBeCloseTo(
+      boxCostUsd(
+        { vcpus: 4, memMib: 8192, diskGib: 40 },
+        // Last seen running at +5: the run is taken to go on one look more, to +10.
+        { runningMs: 10 * MIN, existingMs: 30 * MIN },
+      ),
+      10,
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a first look taken before the ledger's delete and recorded after it is saved closed",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* tables;
+      yield* insertBox(sql, {
+        id: "mine",
+        box_name: "nuko-box-a",
+        size: 4,
+        owner_environment: "owner",
+        caller_thread_id: "caller",
+        parent_thread_id: null,
+        depth: 1,
+        expires_at: iso(T0 + 7 * 24 * HOUR),
+        created_at: iso(T0),
+      });
+      yield* updateBox(sql, "mine", {
+        box_id: "m_a",
+        state: "deleted",
+        ended_at: iso(T0 + 30 * MIN),
+      });
+      // The org listing saw it running at +29; the delete at +30 landed before this was recorded.
+      yield* recordObservation(sql, box(), T0 + 29 * MIN);
+      const recorded = yield* readBoxUsage(sql, "m_a");
+      assert.equal(recorded?.usage.gone_ms, T0 + 30 * MIN);
+      assert.isTrue(recorded!.runs.every((run) => run.open === 0));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.live("a delete that lands while a look is being recorded still closes that look's run", () =>
+  Effect.gen(function* () {
+    const sql = yield* tables;
+    yield* insertBox(sql, {
+      id: "mine",
+      box_name: "nuko-box-a",
+      size: 4,
+      owner_environment: "owner",
+      caller_thread_id: "caller",
+      parent_thread_id: null,
+      depth: 1,
+      expires_at: iso(T0 + 7 * 24 * HOUR),
+      created_at: iso(T0),
+    });
+    yield* updateBox(sql, "mine", { box_id: "m_a" });
+    const deleteBox = Effect.gen(function* () {
+      yield* updateBox(sql, "mine", { state: "deleted", ended_at: iso(T0 + 30 * MIN) });
+      yield* recordGone(sql, "m_a", T0 + 30 * MIN, T0 + 30 * MIN);
+    });
+    // The delete runs on its own fiber, released just before the look writes its usage row.
+    const go = yield* Deferred.make<void>();
+    const deleter = yield* Effect.forkChild(Deferred.await(go).pipe(Effect.andThen(deleteBox)));
+    let fired = false;
+    const racing = new Proxy(sql, {
+      apply: (target, self, args: [TemplateStringsArray, ...Array<unknown>]) => {
+        const query = Reflect.apply(target, self, args) as Effect.Effect<unknown>;
+        if (fired || !args[0].join("?").includes("INSERT INTO nuko_box_usage")) return query;
+        fired = true;
+        return Deferred.succeed(go, undefined).pipe(
+          Effect.andThen(Fiber.await(deleter).pipe(Effect.timeoutOption("200 millis"))),
+          Effect.andThen(query),
+        );
+      },
+    });
+    yield* recordObservation(racing, box(), T0 + 29 * MIN);
+    yield* Fiber.join(deleter);
+    assert.isTrue(fired);
+    const recorded = yield* readBoxUsage(sql, "m_a");
+    assert.equal(recorded?.usage.gone_ms, T0 + 30 * MIN);
+    assert.isTrue(recorded!.runs.every((run) => run.open === 0));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

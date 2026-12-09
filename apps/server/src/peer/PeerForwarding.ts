@@ -38,7 +38,7 @@ import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { readCaller, unavailable } from "../mcp/threadAccess.ts";
 import { linkedAttachmentError } from "../nuko/linkedAttachmentError.ts"; // nuko:
-import { nukoBoxWaitCapMs } from "../nuko/boxes/registry.ts"; // nuko:
+import { nukoBoxForward, nukoBoxWaitCapMs } from "../nuko/boxes/registry.ts"; // nuko:
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -133,19 +133,13 @@ const make = Effect.gen(function* () {
     yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore),
   ); // nuko:
   const httpClient = Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient)); // nuko:
-  const openWorkBridge = Option.getOrUndefined(
-    yield* Effect.serviceOption(OpenWorkTaskBridge),
-  ); // nuko:
+  const openWorkBridge = Option.getOrUndefined(yield* Effect.serviceOption(OpenWorkTaskBridge)); // nuko:
 
   /**
    * Caller limits and thread travel with every forwarded call. Fenced linked work never uses this
    * environment's links except for open-work task callbacks targeting its exact origin environment.
    */
-  const forwardingCaller = (
-    scope: Scope,
-    toolName?: string,
-    targetEnvironmentId?: EnvironmentId,
-  ) =>
+  const forwardingCaller = (scope: Scope, toolName?: string, targetEnvironmentId?: EnvironmentId) =>
     readCaller().pipe(
       Effect.tap((caller) => {
         const originEnv =
@@ -221,7 +215,9 @@ const make = Effect.gen(function* () {
       caller.linkOrigin.nukoOriginEnvironmentId === environmentId
     ) {
       if (!(yield* links.enabled)) return yield* linkedEnvironmentsOff;
-      const existingLink = yield* links.get(environmentId).pipe(Effect.mapError(linkStorageFailure));
+      const existingLink = yield* links
+        .get(environmentId)
+        .pipe(Effect.mapError(linkStorageFailure));
       if (Option.isNone(existingLink)) {
         const callbackResult = yield* callOpenWorkTaskCallback<A>({
           originEnvironmentId: environmentId,
@@ -350,7 +346,12 @@ const make = Effect.gen(function* () {
       : newest === undefined
         ? forwardTool(params)
         : readNewestOrRetry(forwardTool, newest, params);
-    return Effect.andThen(requireEnabled, forwarded);
+    return nukoBoxForward(
+      environmentId,
+      tool.name,
+      params,
+      Effect.andThen(requireEnabled, forwarded),
+    ); // nuko:
   };
 
   /**

@@ -32,6 +32,11 @@ interface UsageRow {
   readonly last_state: string;
   readonly last_seen_ms: number;
   readonly gone_ms: number | null;
+  /**
+   * 1 when a look at instabox recorded the box; 0 for a row written from the ledger alone (a box
+   * gone before any look), which says nothing about how long it ran.
+   */
+  readonly observed: number;
 }
 
 /** A running interval. An open one was running when last seen, `ended_ms` being that look. */
@@ -63,9 +68,15 @@ export const ensureUsageTables = Effect.fn("Nuko.boxEnsureUsageTables")(function
       created_ms INTEGER NOT NULL,
       last_state TEXT NOT NULL,
       last_seen_ms INTEGER NOT NULL,
-      gone_ms INTEGER
+      gone_ms INTEGER,
+      observed INTEGER NOT NULL DEFAULT 1
     )
   `;
+  const columns = (yield* sql<{ readonly name: string }>`PRAGMA table_info(nuko_box_usage)`).map(
+    (column) => column.name,
+  );
+  if (!columns.includes("observed"))
+    yield* sql`ALTER TABLE nuko_box_usage ADD COLUMN observed INTEGER NOT NULL DEFAULT 1`;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_box_runs (
       box_id TEXT NOT NULL,
@@ -101,17 +112,38 @@ const readRow = (sql: SqlClient.SqlClient, boxId: string) =>
   ]).pipe(Effect.map(([usage, open]) => ({ usage: usage[0], open: open[0] })));
 
 /**
- * Records one look at a box at `atMs`: extends the run it was seen in, closes a run that ended
- * (at instabox's `updatedAt` when that is the pause, else halfway to this look), and starts a new
- * run at `runStartedAt`. Looking again at the same moment changes nothing.
+ * Records one look at a box at `atMs`: extends its run, closes one that ended (at the pause in
+ * `updatedAt`, else halfway), starts one at `runStartedAt`. `synthetic`: written from the ledger.
+ * The ledger's delete wins: a look answering after it never reopens the box or charges past it.
  */
-export const recordObservation = Effect.fn("Nuko.boxRecordObservation")(function* (
+export const recordObservation = (
   sql: SqlClient.SqlClient,
   box: InstaboxBox,
   atMs: number,
+  options: { readonly synthetic?: boolean } = {},
+) =>
+  // One transaction: a delete cannot land between the ledger read and the usage writes.
+  sql.withTransaction(recordObservationNow(sql, box, atMs, options));
+
+const recordObservationNow = Effect.fn("Nuko.boxRecordObservation")(function* (
+  sql: SqlClient.SqlClient,
+  box: InstaboxBox,
+  atMs: number,
+  options: { readonly synthetic?: boolean },
 ) {
   const { usage, open } = yield* readRow(sql, box.id);
   if (usage !== undefined && atMs < usage.last_seen_ms) return;
+  const ledger = yield* sql<{ readonly ended_at: string }>`
+    SELECT ended_at FROM nuko_boxes WHERE box_id = ${box.id} AND ended_at IS NOT NULL
+  `;
+  const deletedMs = ms(ledger[0]?.ended_at);
+  if (deletedMs !== null) {
+    if (usage !== undefined && usage.gone_ms !== null) return;
+    if (atMs >= deletedMs) {
+      yield* recordGone(sql, box.id, atMs, deletedMs);
+      return;
+    }
+  }
   const running = isRunningState(box.state);
   const runStart = ms(box.runStartedAt);
   const updated = ms(box.updatedAt);
@@ -156,17 +188,22 @@ export const recordObservation = Effect.fn("Nuko.boxRecordObservation")(function
     last_state: box.state,
     last_seen_ms: atMs,
     gone_ms: box.state === "deleted" ? atMs : null,
+    observed: options.synthetic === true ? 0 : 1,
   };
   yield* sql`
     INSERT INTO nuko_box_usage (box_id, box_name, vcpus, mem_mib, disk_gib, managed_by, created_ms,
-      last_state, last_seen_ms, gone_ms)
+      last_state, last_seen_ms, gone_ms, observed)
     VALUES (${row.box_id}, ${row.box_name}, ${row.vcpus}, ${row.mem_mib}, ${row.disk_gib},
-      ${row.managed_by}, ${row.created_ms}, ${row.last_state}, ${row.last_seen_ms}, ${row.gone_ms})
+      ${row.managed_by}, ${row.created_ms}, ${row.last_state}, ${row.last_seen_ms}, ${row.gone_ms},
+      ${row.observed})
     ON CONFLICT (box_id) DO UPDATE SET box_name = excluded.box_name, vcpus = excluded.vcpus,
       mem_mib = excluded.mem_mib, disk_gib = excluded.disk_gib, managed_by = excluded.managed_by,
       created_ms = excluded.created_ms, last_state = excluded.last_state,
-      last_seen_ms = excluded.last_seen_ms, gone_ms = excluded.gone_ms
+      last_seen_ms = excluded.last_seen_ms, gone_ms = excluded.gone_ms,
+      observed = MAX(nuko_box_usage.observed, excluded.observed)
   `;
+  // A look from before the delete, recorded after it: saved closed at the delete.
+  if (deletedMs !== null) yield* recordGone(sql, box.id, atMs, deletedMs);
 });
 
 /**
@@ -255,7 +292,8 @@ export const readSpend = Effect.fn("Nuko.boxReadSpend")(function* (
   const scope = orgWide ? 1 : 0;
   const usages = yield* sql<UsageRow>`
     SELECT * FROM nuko_box_usage
-    WHERE (${scope} = 1 OR box_id IN (SELECT box_id FROM nuko_boxes WHERE box_id IS NOT NULL))
+    WHERE observed = 1
+      AND (${scope} = 1 OR box_id IN (SELECT box_id FROM nuko_boxes WHERE box_id IS NOT NULL))
       AND created_ms < ${window.toMs} AND (gone_ms IS NULL OR gone_ms > ${window.fromMs})
   `;
   const runs = yield* sql<RunRow>`
@@ -279,20 +317,24 @@ export const readSpend = Effect.fn("Nuko.boxReadSpend")(function* (
   } satisfies SpendSummary;
 });
 
-/** The recorded look at one box, for its badge. */
+/**
+ * The recorded looks at one box, for its badge and its final cost; null when no look at instabox
+ * recorded it (a row written from the ledger alone is none), so callers price it as running.
+ */
 export const readBoxUsage = Effect.fn("Nuko.boxReadUsage")(function* (
   sql: SqlClient.SqlClient,
   boxId: string,
 ) {
   const usage = (yield* sql<UsageRow>`SELECT * FROM nuko_box_usage WHERE box_id = ${boxId}`)[0];
-  if (usage === undefined) return null;
+  if (usage === undefined || usage.observed === 0) return null;
   const runs = yield* sql<RunRow>`SELECT * FROM nuko_box_runs WHERE box_id = ${boxId}`;
   return { usage, runs };
 });
 
 /**
  * The day's box spend for the daily stop: recorded looks since local midnight (org-wide where the
- * spend watcher runs), plus ledger boxes no look has recorded yet, priced as running all along.
+ * spend watcher runs), plus ledger boxes no look has recorded yet (or recorded only from the
+ * ledger), priced as running all along.
  */
 export const todaySpendUsd = Effect.fn("Nuko.boxTodaySpend")(function* (
   sql: SqlClient.SqlClient,
@@ -304,7 +346,7 @@ export const todaySpendUsd = Effect.fn("Nuko.boxTodaySpend")(function* (
   const recorded = yield* readSpend(sql, { fromMs, toMs: nowMs, nowMs }, orgWide);
   const unseen = yield* sql<BoxRow>`
     SELECT * FROM nuko_boxes WHERE box_id IS NOT NULL
-      AND box_id NOT IN (SELECT box_id FROM nuko_box_usage)
+      AND box_id NOT IN (SELECT box_id FROM nuko_box_usage WHERE observed = 1)
   `;
   return recorded.usd + daySpendUsd(unseen, nowMs);
 });
