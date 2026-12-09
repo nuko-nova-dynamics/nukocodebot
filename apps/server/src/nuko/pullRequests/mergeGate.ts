@@ -1,5 +1,6 @@
 import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
+import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
 
 /**
  * Julio's standing approval lets a worker's pull request merge without him when Codex approved it
@@ -79,6 +80,10 @@ export interface MergeGateInput {
   readonly verifiedFlake?: VerifiedFlakeEvidence | undefined;
   /** Server-attested merge grant from the originating Julio task lineage, when known. */
   readonly taskGrant?: MergeTaskGrant | undefined;
+  /** Verified screenshot/recording URLs extracted directly from the GitHub pull request body. */
+  readonly bodyVisualProofs?: ReadonlyArray<string> | undefined;
+  /** Pinned base-vs-head safety classification when convex/schema.ts is modified. */
+  readonly convexSchemaSafety?: ConvexSchemaSafety | undefined;
 }
 
 /** What the worker's report attaches, item by item, so a sentence cannot pass for a result. */
@@ -249,7 +254,7 @@ const ATTACHMENT_PATH =
   /^\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A link to an image or video by its path, or an absolute path to one; not a sentence about one. */
-const nukoIsVisualProof = (reference: string) => {
+export const nukoIsVisualProof = (reference: string) => {
   const text = reference.trim();
   if (text.startsWith("/")) return !/\s/.test(text) && MEDIA_PATH.test(text);
   let url: URL;
@@ -266,7 +271,30 @@ const nukoIsVisualProof = (reference: string) => {
 };
 
 const TEST_ONLY_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/iu;
+const ACCEPTANCE_PROOF_SCRIPT = /^scripts\/nuko\/acceptance\/[a-z0-9_.-]+proof\.ts$/iu;
+const DOCS_ONLY_FILE = /\.(?:md|rst)$/iu;
+const CONVEX_SCHEMA_FILE = /(^|\/)convex\/schema\.ts$/iu;
 const ANCHORED_TEST_PROOF = /\b(?:test|tests|spec|vitest|check:changed|vp\s+test)\b/iu;
+const SKIPPED_TEST_PROOF =
+  /\b(?:skip(?:ped|ping)?|not\s+run|untested|n\/a|none|todo|collect(?:ed|-only)|dry[- ]?run|list[- ]?only|(?:0|no)\s+(?:tests?|specs?|files?|passed))\b/iu;
+const EXECUTED_TEST_COUNT =
+  /\b[1-9]\d*(?:,\d{3})*\s+(?:(?:[a-z]+\s+)?(?:tests?|specs?|files?)\s+)?(?:pass(?:ed|ing)|ran|executed)\b|\b(?:pass(?:ed|ing)|ran|executed)\s+[1-9]\d*(?:,\d{3})*\s+(?:[a-z]+\s+)?(?:tests?|specs?|files?)\b/iu;
+
+const isAnchoredTestCheck = (check: {
+  readonly name: string;
+  readonly result: "passed" | "failed";
+}): boolean =>
+  check.result === "passed" &&
+  ANCHORED_TEST_PROOF.test(check.name) &&
+  !SKIPPED_TEST_PROOF.test(check.name);
+
+const checkMentionsHeadSha = (name: string, fullHead: string): boolean => {
+  if (!/^[0-9a-f]{40}$/u.test(fullHead)) return false;
+  const hexTokens = [...name.toLowerCase().matchAll(/(?<![0-9a-f])([0-9a-f]{7,})(?![0-9a-f])/gu)].map(
+    (match) => match[1]!,
+  );
+  return hexTokens.length > 0 && hexTokens.every((token) => fullHead.startsWith(token));
+};
 
 const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
   const lower = path.toLowerCase();
@@ -287,7 +315,7 @@ const sensitiveAreasFor = (path: string): ReadonlyArray<Area> => {
 };
 
 const isTestOnlyMigrationPath = (path: string): boolean => {
-  if (!TEST_ONLY_FILE.test(path)) return false;
+  if (!TEST_ONLY_FILE.test(path) && !ACCEPTANCE_PROOF_SCRIPT.test(path)) return false;
   if (isProtectedRsiPath(path)) return false;
   const lower = path.toLowerCase();
   if (AREA_FILES.some(({ pattern }) => pattern.test(lower))) return false;
@@ -301,7 +329,52 @@ const isTestOnlyMigrationFile = (file: MergeGateFile): boolean => {
   return paths.length > 0 && paths.every(isTestOnlyMigrationPath);
 };
 
-const UI_FILE = /\.(tsx|jsx|css|scss|sass|less|html|vue|svelte|swift|kt|storyboard)$/i;
+/**
+ * Exempts a test-only file outside sensitive directories whose ONLY sensitive match is the
+ * filename word `"access"` (e.g. `convex/pco/vinculosAccess.test.ts`). Tests inside `auth/`
+ * or naming `auth`/`oauth`/`login`/`secret`/etc. remain gated.
+ */
+const isTestOnlyAccessPath = (path: string): boolean => {
+  if (!TEST_ONLY_FILE.test(path)) return false;
+  if (isProtectedRsiPath(path)) return false;
+  const lower = path.toLowerCase();
+  if (AREA_FILES.some(({ pattern }) => pattern.test(lower))) return false;
+  const segments = path.split("/");
+  const dirs = segments.slice(0, -1).map((dir) => dir.toLowerCase());
+  if (AREA_NAMES.some((area) => dirs.some((dir) => area.dirs.has(dir)))) return false;
+  const words = nameWords(segments.at(-1) ?? "");
+  const matchedWords: Array<{ readonly area: Area; readonly word: string }> = [];
+  for (const area of AREA_NAMES) {
+    for (const word of words) {
+      if (area.words.has(word)) matchedWords.push({ area: area.area, word });
+    }
+  }
+  return (
+    matchedWords.length > 0 &&
+    matchedWords.every((match) => match.area === "auth" && match.word === "access")
+  );
+};
+
+const isTestOnlyAccessFile = (file: MergeGateFile): boolean => {
+  const paths = [file.path, file.previousPath].filter(
+    (value): value is string => value !== undefined && value !== "",
+  );
+  return paths.length > 0 && paths.every(isTestOnlyAccessPath);
+};
+
+const isDocsOnlyFile = (file: MergeGateFile): boolean => {
+  const paths = [file.path, file.previousPath].filter(
+    (value): value is string => value !== undefined && value !== "",
+  );
+  return (
+    paths.length > 0 &&
+    paths.every((path) => DOCS_ONLY_FILE.test(path) && nukoSensitiveArea(path) === null)
+  );
+};
+
+const UI_FILE = /\.(tsx|jsx|mdx|css|scss|sass|less|html|vue|svelte|swift|kt|storyboard)$/i;
+const TEST_UI_FILE = /(?:\.(?:test|spec)|(?:Test|Tests))\.(?:[cm]?[jt]sx?|swift|kt)$/u;
+const isUiFile = (path: string): boolean => UI_FILE.test(path) && !TEST_UI_FILE.test(path);
 
 export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   const reasons: string[] = [];
@@ -385,11 +458,24 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       reasons.push(`These required local checks did not pass: ${missing.join(", ")}.`);
     }
   }
+  const fullHead = input.headSha.trim().toLowerCase();
+  const hasAnchoredTestProof = input.proof.checks.some(isAnchoredTestCheck);
+  const hasHeadPinnedTestProof = input.proof.checks.some(
+    (check) =>
+      isAnchoredTestCheck(check) &&
+      EXECUTED_TEST_COUNT.test(check.name) &&
+      checkMentionsHeadSha(check.name, fullHead),
+  );
+  const allDocsOnly = input.files.length > 0 && input.files.every(isDocsOnlyFile);
   if (input.repositoryHasCi === false) {
     if (input.localChecksPolicy._tag === "absent") {
-      reasons.push(
-        "The repository has no CI and no .github/nuko-merge.json naming the local checks that stand in for it.",
-      );
+      const grantedNoCiSafe =
+        input.taskGrant?.kind === "julio" && (allDocsOnly || hasHeadPinnedTestProof);
+      if (!grantedNoCiSafe) {
+        reasons.push(
+          "The repository has no CI and no .github/nuko-merge.json naming the local checks that stand in for it.",
+        );
+      }
     }
   } else if (!input.checks.some((check) => check.outcome.toLowerCase() === "success")) {
     // A neutral or skipped check alone shows nothing ran, so it cannot stand in for CI.
@@ -404,7 +490,6 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   const failed = input.proof.checks.filter((check) => check.result !== "passed");
   const flake = input.verifiedFlake;
   const flakeName = flake?.checkName.trim().toLowerCase() ?? "";
-  const fullHead = input.headSha.trim().toLowerCase();
   const hasPassingRerunProof =
     flakeName !== "" &&
     /^[0-9a-f]{40}$/u.test(fullHead) &&
@@ -452,14 +537,22 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (input.changedFiles > input.files.length) {
     reasons.push(`GitHub listed ${input.files.length} of its ${input.changedFiles} files.`);
   }
-  const hasAnchoredTestProof = input.proof.checks.some(
-    (check) => check.result === "passed" && ANCHORED_TEST_PROOF.test(check.name),
-  );
   // Executable `.github/workflows/*.yml` files always stay gated behind manual approval because
   // GitHub's Pull Request merge API pins only expectedHeadOid and cannot pin baseRef/baseSha at merge time.
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
   const sensitive = input.files.flatMap((file) => {
     if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
+    if (hasAnchoredTestProof && input.taskGrant?.kind === "julio" && isTestOnlyAccessFile(file)) {
+      return [];
+    }
+    if (
+      file.previousPath === undefined &&
+      CONVEX_SCHEMA_FILE.test(file.path) &&
+      (input.convexSchemaSafety === "comment_only" ||
+        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "julio"))
+    ) {
+      return [];
+    }
     return [file.path, file.previousPath].flatMap((path) => {
       if (path === undefined || path === "") return [];
       const area = nukoSensitiveArea(path);
@@ -476,9 +569,21 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (failed.length > 0 && !flakeCleared) {
     reasons.push(`The proof lists failed checks: ${failed.map((check) => check.name).join(", ")}.`);
   }
+  const touchesMdx = input.files.some(
+    (file) =>
+      /\.mdx$/iu.test(file.path) ||
+      (file.previousPath !== undefined && /\.mdx$/iu.test(file.previousPath)),
+  );
+  if (touchesMdx && !hasAnchoredTestProof) {
+    reasons.push("It changes an executable MDX page, but the proof lists no passing test run.");
+  }
+  const visualProofs = [...input.proof.screenshots, ...(input.bodyVisualProofs ?? [])];
   if (
-    input.files.some((file) => UI_FILE.test(file.path)) &&
-    !input.proof.screenshots.some(nukoIsVisualProof)
+    input.files.some(
+      (file) =>
+        isUiFile(file.path) || (file.previousPath !== undefined && isUiFile(file.previousPath)),
+    ) &&
+    !visualProofs.some(nukoIsVisualProof)
   ) {
     reasons.push("It changes what people see, but the proof has no screenshot or recording.");
   }

@@ -11,6 +11,8 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOwnerMessage, nukoCallerRunFor } from "../botTurnNote.ts";
 import { holdsSecret } from "../memory/secrets.ts";
+import { ownerMessageWithholdsMerge } from "./lineage.ts";
+import { nukoDeriveBotTurnTaskGrant } from "./propagate.ts";
 import {
   activeRsiCompilerStore,
   hasLiveOwnerCorrection,
@@ -36,7 +38,8 @@ export type PreActionViolationCode =
   | "unverified_live_status"
   | "false_julio_rule_attribution"
   | "recurring_human_friction_default"
-  | "prescriptive_open_delegation";
+  | "prescriptive_open_delegation"
+  | "redundant_merge_ask";
 
 export type PreActionVerdict =
   | { readonly ok: true }
@@ -797,12 +800,134 @@ export const evaluateThreadLaunchPreAction = (input: {
   );
 };
 
+// Strict positive allowlist for single-PR, merge-only approval cards so any extra action
+// ("and enable the webhook", "plus 569", deploy/publish/install options) is never suppressed.
+const PURE_SINGLE_PR_MERGE_SENTENCE_RE =
+  /^\s*(?:(?:should\s+(?:i|we)\s+)?merge\s+(?:pr\s*#?\d+|#\d+)(?:\s*\([^)\n]{1,100}\))?|merge\s+(?:it|this(?:\s+pr)?))\s*\?\s*$/iu;
+const PURE_MERGE_YES_OPTION_RE =
+  /^\s*(?:yes(?:,\s*(?:merge(?:\s+(?:it|this|pr\s*#?\d+|#\d+))?)?)?|merge(?:\s+(?:it|this|pr\s*#?\d+|#\d+))?)\s*$/iu;
+const PURE_MERGE_NO_OPTION_RE =
+  /^\s*(?:no(?:,\s*(?:hold(?:\s+it)?|wait|not\s+(?:now|yet)|leave\s+it(?:\s+open)?))?|not\s+(?:now|yet)|hold(?:\s+it)?|wait)\s*$/iu;
+
+const BODY_EXTRA_ACTION_RE =
+  /\b(?:after\s+merg|deploy|redeploy|publish|ota\b|enable|turn\s+(?:it\s+)?on|activate|install|notify|email|migrate|import|set\s+counts|webhook|delete|remove|revert|keep\s+(?:it|#\d+))\b/iu;
+
+const isPureSinglePrMergeCard = (
+  question: string,
+  options: ReadonlyArray<{ readonly label: string; readonly detail?: string | undefined }>,
+): boolean => {
+  if (options.length < 2) return false;
+  let hasYes = false;
+  for (const opt of options) {
+    if (opt.detail !== undefined && opt.detail.trim() !== "") return false;
+    if (PURE_MERGE_YES_OPTION_RE.test(opt.label)) {
+      hasYes = true;
+    } else if (!PURE_MERGE_NO_OPTION_RE.test(opt.label)) {
+      return false;
+    }
+  }
+  if (!hasYes) return false;
+  const questionSentences = question
+    .trim()
+    .split(/(?<=[.!?])\s+/u)
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+  const askSentences = questionSentences.filter((s) => s.endsWith("?"));
+  if (askSentences.length !== 1) return false;
+  if (!PURE_SINGLE_PR_MERGE_SENTENCE_RE.test(askSentences[0]!)) return false;
+  if (
+    BODY_EXTRA_ACTION_RE.test(question) ||
+    /\([^)]*\b(?:and|plus)\b[^)]*\)/iu.test(askSentences[0]!)
+  ) {
+    return false;
+  }
+  return true;
+};
+
+const checkRedundantMergeAsk = (
+  question: string,
+  options: ReadonlyArray<{ readonly label: string; readonly detail?: string | undefined }>,
+  observations: ReadonlyArray<TurnObservation> | undefined,
+  ownerMessage: string | undefined,
+  taskGrantWithheld: boolean | undefined,
+): PreActionVerdict => {
+  if (observations === undefined || observations.length === 0) return { ok: true };
+  if (
+    taskGrantWithheld === true ||
+    (ownerMessage !== undefined &&
+      (OWNER_ASKED_APPROVAL_RE.test(ownerMessage) || ownerMessageWithholdsMerge(ownerMessage)))
+  ) {
+    return { ok: true };
+  }
+  if (!isPureSinglePrMergeCard(question, options)) {
+    return { ok: true };
+  }
+  const fullCardText = [question, ...options.map((opt) => opt.label)].join("\n");
+  const refs = claimedPullRequestRefs(fullCardText);
+  // Only suppress unambiguous single-PR redundant merge cards; never suppress multi-PR cards.
+  if (refs.length !== 1) return { ok: true };
+
+  // Track the latest mergeGate outcome per distinct PR identity; any later recheck_unsafe cancels
+  // auto_merge. An unqualified `#N` only blocks when EVERY checked PR matching `#N` is auto_merge.
+  const latestByPr = new Map<
+    string,
+    {
+      readonly host: string | null;
+      readonly repo: string | null;
+      readonly number: number;
+      readonly outcome: "auto_merge" | "waits_for_julio" | "recheck_unsafe";
+    }
+  >();
+  for (const obs of observations) {
+    const mg = obs.mergeGate;
+    if (mg === undefined) continue;
+    if (mg.outcome === "recheck_unsafe") {
+      if (mg.number === null) {
+        for (const [key, entry] of latestByPr) {
+          latestByPr.set(key, { ...entry, outcome: "recheck_unsafe" });
+        }
+      } else {
+        const key = `${mg.host ?? "*"}:${mg.repo ?? "*"}#${mg.number}`;
+        latestByPr.set(key, {
+          host: mg.host,
+          repo: mg.repo,
+          number: mg.number,
+          outcome: "recheck_unsafe",
+        });
+      }
+      continue;
+    }
+    if (mg.number === null) continue;
+    const key = `${mg.host ?? "*"}:${mg.repo ?? "*"}#${mg.number}`;
+    latestByPr.set(key, {
+      host: mg.host,
+      repo: mg.repo,
+      number: mg.number,
+      outcome: mg.outcome,
+    });
+  }
+  const entries = [...latestByPr.values()];
+  const allApproved = refs.every((ref) => {
+    const matching = entries.filter((entry) => prEntryMatchesRef(entry, ref));
+    return matching.length > 0 && matching.every((entry) => entry.outcome === "auto_merge");
+  });
+  if (!allApproved) return { ok: true };
+  return {
+    ok: false,
+    code: "redundant_merge_ask",
+    message:
+      "Blocked: t3_bot_merge_check already returned autoMerge: true for this PR in this turn. Merge it automatically with pull_request_merge + t3_bot_merge_recheck and report it in one batched line instead of sending Julio a merge card.",
+  };
+};
+
 /** Checks a Bot's `t3_bot_ask` question card before showing it to Julio. */
 export const evaluateBotAskPreAction = (input: {
   readonly question: string;
   readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string | undefined }>;
   readonly botThreadId?: ThreadId | undefined;
   readonly ownerMessage?: string | undefined;
+  readonly taskGrantWithheld?: boolean | undefined;
+  readonly observations?: ReadonlyArray<TurnObservation> | undefined;
   readonly constitution?: ConstitutionStore | undefined;
   readonly worldFacts?: WorldFactStore | undefined;
   readonly rsiStore?: RsiCompilerStore | undefined;
@@ -816,6 +941,15 @@ export const evaluateBotAskPreAction = (input: {
       opt.detail === undefined ? opt.label : `${opt.label}: ${opt.detail}`,
     ),
   ].join("\n");
+
+  const redundantMerge = checkRedundantMergeAsk(
+    input.question,
+    input.options,
+    input.observations,
+    input.ownerMessage,
+    input.taskGrantWithheld,
+  );
+  if (!redundantMerge.ok) return redundantMerge;
 
   const ownerAskedApprovals =
     input.ownerMessage !== undefined && OWNER_ASKED_APPROVAL_RE.test(input.ownerMessage);
@@ -1058,12 +1192,26 @@ export const nukoGuardBotAsk = Effect.fn("NukoPreAction.guardBotAsk")(function* 
   readonly question: string;
   readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string | undefined }>;
 }) {
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+  const callerRun = Option.isSome(threadsOpt)
+    ? yield* nukoCallerRunFor(threadsOpt.value, input.botThreadId).pipe(
+        Effect.orElseSucceed(() => null),
+      )
+    : null;
   const ownerMessage = yield* readAttestedOwnerMessageText(input.botThreadId);
+  const activeDerived =
+    callerRun === null
+      ? undefined
+      : yield* nukoDeriveBotTurnTaskGrant(input.botThreadId, { callerRun });
+  const observations =
+    callerRun === null ? [] : getTurnObservations(input.botThreadId, callerRun.id);
   const verdict = evaluateBotAskPreAction({
     question: input.question,
     options: input.options,
     botThreadId: input.botThreadId,
     ownerMessage,
+    taskGrantWithheld: activeDerived?.grant.mergeWithheld === true,
+    observations,
   });
   if (!verdict.ok) return yield* preActionFailure(verdict);
 });

@@ -11,11 +11,19 @@ export interface PullRequestCheckObservation {
   readonly state: "passing" | "pending" | "failing" | "unknown";
 }
 
+export interface MergeGateObservation {
+  readonly host: string | null;
+  readonly repo: string | null;
+  readonly number: number | null;
+  readonly outcome: "auto_merge" | "waits_for_julio" | "recheck_unsafe";
+}
+
 export interface TurnObservation {
   readonly toolName: string;
   readonly summary: string;
   readonly observedAtMs: number;
   readonly pullRequests?: ReadonlyArray<PullRequestCheckObservation> | undefined;
+  readonly mergeGate?: MergeGateObservation | undefined;
 }
 
 const MAX_OBSERVATION_RUNS = 200;
@@ -290,6 +298,43 @@ const extractPullRequestObservations = (
   return undefined;
 };
 
+const extractMergeGateObservation = (
+  toolName: string,
+  output: unknown,
+): MergeGateObservation | undefined => {
+  const payload = unwrapPayload(output);
+  if (payload === undefined) return undefined;
+  if (toolName === "t3_bot_merge_check") {
+    const pr = asRecord(payload.pullRequest);
+    const identity = parsePrIdentity({
+      host: pr?.host,
+      repo: pr?.repository ?? pr?.repo,
+      number: pr?.number,
+      url: pr?.url,
+    });
+    return {
+      ...identity,
+      outcome: payload.autoMerge === true ? "auto_merge" : "waits_for_julio",
+    };
+  }
+  if (toolName === "t3_bot_merge_recheck") {
+    const next = typeof payload.next === "string" ? payload.next : "";
+    const unsafe =
+      (payload.baseMoved === true && payload.baseMoveDisjoint !== true) ||
+      /\b(?:do\s+not\s+revert\s+it\s+yourself|unverified)\b/iu.test(next);
+    if (unsafe) {
+      const identity = parsePrIdentity({
+        host: payload.host,
+        repo: payload.repository ?? payload.repo,
+        number: payload.number,
+        url: payload.pullRequestUrl ?? payload.url,
+      });
+      return { ...identity, outcome: "recheck_unsafe" };
+    }
+  }
+  return undefined;
+};
+
 const structuredStatusPrefix = (output: unknown): string => {
   const outer = asRecord(output);
   if (outer === undefined) return "";
@@ -337,6 +382,7 @@ export const recordTurnObservation = (
   const summary = summarizeToolOutput(output);
   if (summary === "") return;
   const pullRequests = extractPullRequestObservations(toolName, output);
+  const mergeGate = extractMergeGateObservation(toolName, output);
   const key = `${threadId}:${runId}`;
   let list = turnObservations.get(key);
   if (list === undefined) {
@@ -348,11 +394,13 @@ export const recordTurnObservation = (
     turnObservations.set(key, list);
   }
   if (list.length >= MAX_OBSERVATIONS_PER_RUN) list.shift();
-  list.push(
-    pullRequests === undefined
-      ? { toolName, summary, observedAtMs }
-      : { toolName, summary, observedAtMs, pullRequests },
-  );
+  list.push({
+    toolName,
+    summary,
+    observedAtMs,
+    ...(pullRequests === undefined ? {} : { pullRequests }),
+    ...(mergeGate === undefined ? {} : { mergeGate }),
+  });
 };
 
 export const getTurnObservations = (

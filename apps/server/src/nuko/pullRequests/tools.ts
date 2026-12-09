@@ -140,6 +140,7 @@ export const NukoBotMergeRecheck = Tool.make("t3_bot_merge_recheck", {
     "Right after merging a pull request t3_bot_merge_check allowed: whether the head it approved merged into the branch that check allowed, as the check saw it. GitHub pins the head commit, not the base, so a commit that landed in between merged without anyone reviewing the two together. Merge with the merge or squash method; a rebase of several commits cannot be checked and goes to Julio.",
   parameters: MergeRecheckParameters,
   success: Schema.Struct({
+    pullRequestUrl: Schema.optional(Schema.String),
     merged: Schema.NullOr(Schema.Boolean),
     mergeCommit: Schema.NullOr(Schema.String),
     mergedInto: Schema.NullOr(Schema.String),
@@ -438,6 +439,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
   // pull_request_merge already confirmed the merge: a failed read leaves only its checks unknown.
   if (read._tag === "Failure" && input.merged === true) {
     return {
+      pullRequestUrl: input.pullRequestUrl,
       merged: true,
       mergeCommit: null,
       mergedInto: null,
@@ -451,6 +453,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
   }
   if (read._tag === "Failure") {
     return {
+      pullRequestUrl: input.pullRequestUrl,
       merged: null,
       mergeCommit: null,
       mergedInto: null,
@@ -463,28 +466,29 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
     };
   }
   const { intoCheckedBranch, headIsApproved, baseRewritten, ...shown } = read.success;
+  const withUrl = { pullRequestUrl: input.pullRequestUrl, ...shown };
   if (!shown.merged && input.merged === true) {
     return {
-      ...shown,
+      ...withUrl,
       merged: true,
       next: "pull_request_merge said it merged, but GitHub does not show it yet. Run t3_bot_merge_recheck again shortly with the same arguments; if GitHub still disagrees, report it merged with its base and head unverified, and tell Julio.",
     };
   }
   if (!shown.merged) {
     return {
-      ...shown,
+      ...withUrl,
       next: 'It has not merged yet; it may be in a merge queue. Report it not merged, call watch_pull_request on it with until "merged", and when it merges run t3_bot_merge_recheck again with the same headSha, baseSha, baseRef and method, and merged true. If the watch answers that it already merged, run that recheck right away, before you end your turn.',
     };
   }
   if (intoCheckedBranch === false) {
     return {
-      ...shown,
+      ...withUrl,
       next: `It merged into ${shown.mergedInto ?? "another branch"}, not ${input.baseRef}, the branch the check allowed. ${ASK_JULIO}`,
     };
   }
   if (headIsApproved !== true) {
     return {
-      ...shown,
+      ...withUrl,
       next:
         headIsApproved === false
           ? `The head that merged (${shown.mergedHead?.slice(0, 12)}) is not ${input.headSha.slice(0, 12)}, the head the check approved: commits nobody reviewed merged with it. ${ASK_JULIO}`
@@ -493,7 +497,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
   }
   if (shown.baseMoved === false && intoCheckedBranch === true) {
     return {
-      ...shown,
+      ...withUrl,
       next: "The approved head merged onto the base commit the check saw. Report it merged.",
     };
   }
@@ -504,12 +508,12 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
     shown.baseMoveDisjoint === true
   ) {
     return {
-      ...shown,
+      ...withUrl,
       next: "The base moved while merging, but every commit that landed in between touched strictly disjoint non-sensitive files. Report it merged.",
     };
   }
   return {
-    ...shown,
+    ...withUrl,
     next:
       shown.baseMoved === true
         ? baseRewritten

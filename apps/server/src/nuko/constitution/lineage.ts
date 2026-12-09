@@ -242,6 +242,10 @@ const evaluateSingleOwnerMessage = (
   };
 };
 
+/** Returns true when an owner message or card reply withholds automatic merging. */
+export const ownerMessageWithholdsMerge = (text: string): boolean =>
+  evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
+
 /**
  * Derives a server-attested task merge grant from a Bot turn that Julio started (typed messages
  * including steers, or a picked card option). Preserves any hold across later steers in the same

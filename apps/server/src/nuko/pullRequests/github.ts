@@ -7,7 +7,8 @@ import * as Schema from "effect/Schema";
 import { nukoLoginPath } from "../loginPath.ts";
 import { recordKnownRepoVisibility } from "../constitution/preAction.ts";
 import * as ReadOutcome from "../readOutcome.ts";
-import type { LocalChecksPolicy, MergeGateFile } from "./mergeGate.ts";
+import { classifyConvexSchemaDiff, type ConvexSchemaSafety } from "./convexSchemaSafety.ts";
+import { type LocalChecksPolicy, type MergeGateFile, nukoIsVisualProof } from "./mergeGate.ts";
 
 export class NukoGhError extends Schema.TaggedError<NukoGhError>()("NukoGhError", {
   message: Schema.String,
@@ -20,7 +21,7 @@ const execGh = (args: ReadonlyArray<string>, path: string) =>
     const child = NodeChildProcess.execFile(
       "gh",
       [...args],
-      { timeout: RUN_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PATH: path } },
+      { timeout: RUN_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, PATH: path } },
       (error, stdout, stderr) => {
         if (error === null) return resume(Effect.succeed(stdout));
         const detail = String(stderr).trim().split("\n").at(-1) ?? "";
@@ -70,6 +71,10 @@ export interface PullRequestFacts {
   readonly mergeQueue: boolean | null;
   /** Required local checks from the exact base commit, or the policy's read state. */
   readonly localChecksPolicy: LocalChecksPolicy;
+  /** Verified screenshot/recording URLs extracted from the GitHub pull request body. */
+  readonly bodyVisualProofs: ReadonlyArray<string>;
+  /** Pinned base-vs-head classification when convex/schema.ts changed. */
+  readonly convexSchemaSafety?: ConvexSchemaSafety | undefined;
 }
 
 const MERGE_POLICY_NAME = "nuko-merge.json";
@@ -104,7 +109,7 @@ const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
     isPrivate
     defaultBranchRef { name }
     pullRequest(number: $number) {
-      url title state isDraft mergeable headRefOid baseRefName changedFiles isMergeQueueEnabled
+      url title body state isDraft mergeable headRefOid baseRefName changedFiles isMergeQueueEnabled
       baseRef { target { oid ... on Commit {
         checkSuites(first: 100) { nodes { checkRuns { totalCount } } }
         status { contexts { state } }
@@ -160,6 +165,38 @@ const parseCheckPage = (stdout: string) =>
     ),
   );
 
+const GITHUB_ATTACHMENT_URL_RE =
+  /https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
+const MARKDOWN_MEDIA_URL_RE = /!\[[^\]]*\]\((https:\/\/[^)\s]+)\)/giu;
+const HTML_MEDIA_SRC_RE = /<(?:img|video|source)\b[^>]*\bsrc=["'](https:\/\/[^"'\s]+)["']/giu;
+
+/** Strips HTML comments (including unclosed ones) and fenced code blocks before proof extraction. */
+const stripHiddenMarkdown = (body: string): string =>
+  body
+    .replace(/```[\s\S]*?(?:```|$)/gu, "")
+    .replace(/~~~[\s\S]*?(?:~~~|$)/gu, "")
+    .replace(/<!--[\s\S]*?(?:-->|$)/gu, "");
+
+/** Extracts verified screenshot/recording URLs from visible rendered PR body content only. */
+export const extractBodyVisualProofs = (body: string): ReadonlyArray<string> => {
+  const visible = stripHiddenMarkdown(body);
+  if (visible.trim() === "") return [];
+  const urls = new Set<string>();
+  for (const match of visible.matchAll(GITHUB_ATTACHMENT_URL_RE)) {
+    const candidate = match[0];
+    if (nukoIsVisualProof(candidate)) urls.add(candidate);
+  }
+  for (const match of visible.matchAll(MARKDOWN_MEDIA_URL_RE)) {
+    const candidate = match[1] ?? "";
+    if (nukoIsVisualProof(candidate)) urls.add(candidate);
+  }
+  for (const match of visible.matchAll(HTML_MEDIA_SRC_RE)) {
+    const candidate = match[1] ?? "";
+    if (nukoIsVisualProof(candidate)) urls.add(candidate);
+  }
+  return [...urls];
+};
+
 /** Everything the facts need except the file list and Actions settings, from FACTS_QUERY. */
 export const parsePullRequestQuery = (stdout: string) => {
   const repository = record(record(record(JSON.parse(stdout) as unknown).data).repository);
@@ -181,6 +218,7 @@ export const parsePullRequestQuery = (stdout: string) => {
   return {
     url: text(pull.url),
     title: text(pull.title),
+    bodyVisualProofs: extractBodyVisualProofs(text(pull.body)),
     state: text(pull.state) || "unknown",
     isDraft: pull.isDraft === true,
     mergeable: text(pull.mergeable) || "UNKNOWN",
@@ -226,12 +264,29 @@ export const parseMergePolicyTree = (stdout: string): LocalChecksPolicy => {
   return parsed === null ? ReadOutcome.unreadable() : ReadOutcome.present(parsed);
 };
 
-/** The REST file list, pages slurped: it names where a renamed file came from. */
+const parsePullRequestFilePages = (stdout: string): ReadonlyArray<unknown> => {
+  try {
+    const parsed = JSON.parse(stdout) as unknown;
+    return (Array.isArray(parsed) ? parsed : []).flatMap((page) =>
+      Array.isArray(page) ? page : [page],
+    );
+  } catch {
+    // `gh api --paginate --jq '[...]'` emits one JSON array per line (one per page).
+    const lines = stdout
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    if (lines.length === 0) throw new SyntaxError("Empty pull request file list");
+    return lines.flatMap((line) => {
+      const page = JSON.parse(line) as unknown;
+      return Array.isArray(page) ? page : [page];
+    });
+  }
+};
+
+/** The REST file list, paginated: it names where a renamed file came from without multi-MB patches. */
 export const parsePullRequestFiles = (stdout: string): ReadonlyArray<MergeGateFile> => {
-  const pages = JSON.parse(stdout) as unknown;
-  const items = (Array.isArray(pages) ? pages : []).flatMap((page) =>
-    Array.isArray(page) ? page : [page],
-  );
+  const items = parsePullRequestFilePages(stdout);
   // Never attach unpinned patches from /pulls/{n}/files; workflow cost inspection pins patches to baseSha...headSha.
   return items.map(record).map((file) => ({
     path: text(file.filename),
@@ -244,10 +299,7 @@ export const parsePullRequestFiles = (stdout: string): ReadonlyArray<MergeGateFi
 const FILE_REF_SHA_RE = /(?:[?&]ref=|\/raw\/)([0-9a-f]{40})(?:[/?#&]|$)/i;
 
 const extractPullFileRefShas = (stdout: string): ReadonlyArray<string> => {
-  const pages = JSON.parse(stdout) as unknown;
-  const items = (Array.isArray(pages) ? pages : []).flatMap((page) =>
-    Array.isArray(page) ? page : [page],
-  );
+  const items = parsePullRequestFilePages(stdout);
   const refs: Array<string> = [];
   for (const raw of items) {
     const file = record(raw);
@@ -259,6 +311,23 @@ const extractPullFileRefShas = (stdout: string): ReadonlyArray<string> => {
     }
   }
   return refs;
+};
+
+const CONVEX_SCHEMA_PATH_RE = /(^|\/)convex\/schema\.ts$/iu;
+
+const parseRegularBlobFromTree = (stdout: string, fileName: string): string | null => {
+  const response = record(JSON.parse(stdout) as unknown);
+  if (response.errors !== undefined) return null;
+  const tree = record(record(response.data).repository).object;
+  if (tree === null) return null;
+  const entries = record(tree).entries;
+  if (!Array.isArray(entries)) return null;
+  const matches = list(entries).filter((item) => item.name === fileName);
+  if (matches.length !== 1) return null;
+  const entry = matches[0]!;
+  if (entry.type !== "blob" || entry.mode !== REGULAR_FILE_MODE) return null;
+  const blobObj = record(entry.object);
+  return typeof blobObj.text === "string" ? blobObj.text : null;
 };
 
 const PULL_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/;
@@ -367,8 +436,9 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
     .run([
       "api",
       "--paginate",
-      "--slurp",
       `repos/${owner}/${repo}/pulls/${number}/files?per_page=100`,
+      "--jq",
+      "[.[] | {filename, previous_filename, additions, deletions, status, contents_url, raw_url}]",
     ])
     .pipe(
       Effect.flatMap((stdout) =>
@@ -381,6 +451,59 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
         }),
       ),
     );
+  const readRegularBlobAtCommit = (commitSha: string, filePath: string): Effect.Effect<string | null> => {
+    const slashIdx = filePath.lastIndexOf("/");
+    const dirExpr = slashIdx === -1 ? `${commitSha}:` : `${commitSha}:${filePath.slice(0, slashIdx)}`;
+    const baseName = slashIdx === -1 ? filePath : filePath.slice(slashIdx + 1);
+    return gh
+      .run([
+        "api",
+        "graphql",
+        "-f",
+        `query=${POLICY_QUERY}`,
+        "-f",
+        `owner=${owner}`,
+        "-f",
+        `repo=${repo}`,
+        "-f",
+        `expression=${dirExpr}`,
+      ])
+      .pipe(
+        Effect.flatMap((stdout) =>
+          Effect.try({
+            try: () => parseRegularBlobFromTree(stdout, baseName),
+            catch: readFailed("gh returned a schema tree Nuko could not read."),
+          }),
+        ),
+        Effect.orElseSucceed(() => null),
+      );
+  };
+  const inspectConvexSchemaSafety = Effect.fn("Nuko.inspectConvexSchemaSafety")(function* (
+    baseSha: string,
+    headSha: string,
+    changedFiles: ReadonlyArray<MergeGateFile>,
+  ): Effect.fn.Return<ConvexSchemaSafety | undefined> {
+    const schemaFiles = changedFiles.filter(
+      (file) =>
+        CONVEX_SCHEMA_PATH_RE.test(file.path) ||
+        (file.previousPath !== undefined && CONVEX_SCHEMA_PATH_RE.test(file.previousPath)),
+    );
+    if (schemaFiles.length === 0) return undefined;
+    if (!/^[0-9a-f]{40}$/i.test(baseSha) || !/^[0-9a-f]{40}$/i.test(headSha)) return "unsafe";
+    let overall: ConvexSchemaSafety = "comment_only";
+    for (const file of schemaFiles) {
+      if (file.previousPath !== undefined) return "unsafe";
+      const [baseText, headText] = yield* Effect.all(
+        [readRegularBlobAtCommit(baseSha, file.path), readRegularBlobAtCommit(headSha, file.path)],
+        { concurrency: "unbounded" },
+      );
+      if (baseText === null || headText === null) return "unsafe";
+      const verdict = classifyConvexSchemaDiff(baseText, headText);
+      if (verdict === "unsafe") return "unsafe";
+      if (verdict === "additive") overall = "additive";
+    }
+    return overall;
+  });
   // The file list is read after the base, as before: a pull request retargeted in between then
   // shows the new base with its files, or the old base, which the gate refuses.
   const withPolicy = query.pipe(
@@ -402,11 +525,17 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
                 message: "Pull request head changed while reading its file list.",
               });
             }
+            const convexSchemaSafety = yield* inspectConvexSchemaSafety(
+              facts.baseSha,
+              facts.headSha,
+              changed,
+            );
             return {
               ...facts,
               checks,
               files: changed,
               localChecksPolicy: policy,
+              ...(convexSchemaSafety === undefined ? {} : { convexSchemaSafety }),
             };
           }),
         ),
