@@ -3880,12 +3880,12 @@
     "."
   ],
   "7b982ccd479d80db": [["cause"], " Zmiana mogła się nie zapisać."],
-  "7bd2d68682d72401": [["host"], " przestał odpowiadać. Może być uśpiony albo poza siecią."],
   "0ff98f039699bbb3": [
     "Połączenie z ",
     ["host"],
     " zerwało się przed odpowiedzią. Zmiana mogła się nie zapisać."
   ],
+  "7bd2d68682d72401": [["host"], " przestał odpowiadać. Może być uśpiony albo poza siecią."],
   "849d98121b8e81c5": [["host"], " nie jest połączony."],
   "94a5dfddd1675dfb": [["headline"], "."],
   "0d202098cb7556e8": [["headline"], ". ", ["step"]],
@@ -25448,6 +25448,61 @@
   "eeb1387135b7fac1": "Przekroczono limit czasu oczekiwania na uwierzytelnioną sesję po bootstrapie.",
   "aee0d3fc14ca731a": "Podaj token parowania, aby kontynuować.",
   "819c3ca502415a0b": "Lokalne środowisko jest wyłączone.",
+  "83056c02103998af": "Nie udało się zatwierdzić tej prośby",
+  "b1ccc504b90fad9d": "Prośba zatwierdzona, ale reguła nie została zapisana",
+  "519752c238eb6174": "Zatwierdzono i zapisano regułę na następny raz",
+  "89e4c5c259270e26": "Edytuj regułę",
+  "fc3c0e75084b31bd": "Wygasłe zatwierdzenia",
+  "32b7e6d16a5ca5a2": "Odtąd zawsze zezwalaj",
+  "263b8c61dff20846": [
+    "Twoja reguła już mówi: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Dodaje regułę: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3b94afcb6ed5f59f": "Zatwierdzono automatycznie na podstawie zapisanej reguły",
+  "98dd70ee67990861": "Edytuj regułę",
+  "976cfb3ac4589928": [
+    "Brak odpowiedzi na czas, więc bot „",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "” tego nie zrobił:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Zezwalaj",
+  "40d2aded403b871e": "Pytaj",
+  "769428d3d6c4e602": "Typ reguły",
+  "871a23ac9044dbae": "Reguła",
+  "852d770ba0394d81": "Reguły zatwierdzania",
+  "881df29270377d6b": "Zapisane reguły zatwierdzania",
+  "6a4bb3be7f6ec55a": ["Edytuj regułę: ", ["text"]],
+  "f355e75a61f4509d": ["Usuń regułę: ", ["text"]],
+  "03ed2b35c6f2a73f": "Nowa reguła",
+  "0b1de4788e30626c": "Na przykład: uruchamianie zestawu testów w jego obszarze roboczym",
+  "b0ac4c70c89e07d7": "Na przykład: wszystko, co wypycha zmiany do zdalnego repozytorium",
+  "e76a642bf2ea5ba0": "Edytuj regułę zatwierdzania",
+  "87920be4ca867afa": "Ta reguła została usunięta.",
+  "111b7c5fe65f1f95": "Tylko urządzenie, które może zmieniać ustawienia, może edytować reguły.",
+  "22011b8feec185fe": "Usuń regułę",
+  "51829d20001814fb": "Zapisz regułę",
+  "8e62fe4d6f65ab0f": "Po własnych kontrolach serwer sprawdza pod kątem tych reguł wszystkie polecenia i zmiany plików, o które prosi agent. Pytaj ma pierwszeństwo przed Zezwalaj, a gdy kontrola nie ma pewności, pyta Ciebie. Reguły nigdy nie obejmują danych uwierzytelniających, chronionych ścieżek ani szerszego dostępu; te nadal trafiają do Ciebie.",
+  "17894372adb439a9": "Dodaj regułę",
+  "a34e3943096fcdfd": "Tylko urządzenie, które może zmieniać ustawienia, może dodawać lub edytować reguły.",
+  "721e2bfd10f8bd14": "Nie udało się zaktualizować reguł zatwierdzania",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",

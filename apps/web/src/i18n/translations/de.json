@@ -3256,14 +3256,14 @@
     "."
   ],
   "7b982ccd479d80db": [["cause"], " Die Änderung wurde vielleicht nicht gespeichert."],
-  "7bd2d68682d72401": [
-    ["host"],
-    " antwortet nicht mehr. Er schläft vielleicht oder ist nicht im Netzwerk."
-  ],
   "0ff98f039699bbb3": [
     "Die Verbindung zu ",
     ["host"],
     " brach ab, bevor er antwortete. Die Änderung wurde vielleicht nicht gespeichert."
+  ],
+  "7bd2d68682d72401": [
+    ["host"],
+    " antwortet nicht mehr. Er schläft vielleicht oder ist nicht im Netzwerk."
   ],
   "849d98121b8e81c5": [["host"], " ist nicht verbunden."],
   "94a5dfddd1675dfb": [["headline"], "."],
@@ -23900,6 +23900,61 @@
   "eeb1387135b7fac1": "Zeitüberschreitung beim Warten auf eine authentifizierte Sitzung nach dem Bootstrap.",
   "aee0d3fc14ca731a": "Gib ein Kopplungstoken ein, um fortzufahren.",
   "819c3ca502415a0b": "Die lokale Umgebung ist deaktiviert.",
+  "83056c02103998af": "Diese Anfrage konnte nicht genehmigt werden",
+  "b1ccc504b90fad9d": "Anfrage genehmigt, aber die Regel wurde nicht gespeichert",
+  "519752c238eb6174": "Genehmigt und eine Regel für nächstes Mal gespeichert",
+  "89e4c5c259270e26": "Regel bearbeiten",
+  "fc3c0e75084b31bd": "Verfallene Genehmigungen",
+  "32b7e6d16a5ca5a2": "Künftig immer erlauben",
+  "263b8c61dff20846": [
+    "Deine Regel sagt bereits: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Fügt die Regel hinzu: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3b94afcb6ed5f59f": "Automatisch genehmigt durch deine gespeicherte Regel",
+  "98dd70ee67990861": "Regel bearbeiten",
+  "976cfb3ac4589928": [
+    "Keine Antwort rechtzeitig, daher hat ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " das nicht ausgeführt:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Erlauben",
+  "40d2aded403b871e": "Erst fragen",
+  "769428d3d6c4e602": "Regeltyp",
+  "871a23ac9044dbae": "Regel",
+  "852d770ba0394d81": "Genehmigungsregeln",
+  "881df29270377d6b": "Gespeicherte Genehmigungsregeln",
+  "6a4bb3be7f6ec55a": ["Regel bearbeiten: ", ["text"]],
+  "f355e75a61f4509d": ["Regel entfernen: ", ["text"]],
+  "03ed2b35c6f2a73f": "Neue Regel",
+  "0b1de4788e30626c": "Zum Beispiel: die Testsuite im Arbeitsbereich des Workers ausführen",
+  "b0ac4c70c89e07d7": "Zum Beispiel: alles, was zu einem Remote pusht",
+  "e76a642bf2ea5ba0": "Genehmigungsregel bearbeiten",
+  "87920be4ca867afa": "Diese Regel wurde entfernt.",
+  "111b7c5fe65f1f95": "Nur ein Gerät, das Einstellungen ändern darf, kann Regeln bearbeiten.",
+  "22011b8feec185fe": "Regel entfernen",
+  "51829d20001814fb": "Regel speichern",
+  "8e62fe4d6f65ab0f": "Jeder Befehl und jede Dateiänderung, die ein Worker anfragt, wird nach den eigenen Prüfungen des Servers mit diesen Regeln abgeglichen. Erst fragen hat Vorrang vor Erlauben, und wenn die Prüfung unsicher ist, fragt sie dich. Regeln gelten nie für Zugangsdaten, geschützte Pfade oder weitergehende Zugriffe; diese landen weiterhin bei dir.",
+  "17894372adb439a9": "Regel hinzufügen",
+  "a34e3943096fcdfd": "Nur ein Gerät, das Einstellungen ändern darf, kann Regeln hinzufügen oder bearbeiten.",
+  "721e2bfd10f8bd14": "Die Genehmigungsregeln konnten nicht aktualisiert werden",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",

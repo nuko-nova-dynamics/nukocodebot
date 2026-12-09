@@ -3176,12 +3176,12 @@
     "."
   ],
   "7b982ccd479d80db": [["cause"], " The change may not have saved."],
-  "7bd2d68682d72401": [["host"], " stopped responding. It may be asleep or off the network."],
   "0ff98f039699bbb3": [
     "The connection to ",
     ["host"],
     " dropped before it answered. The change may not have saved."
   ],
+  "7bd2d68682d72401": [["host"], " stopped responding. It may be asleep or off the network."],
   "849d98121b8e81c5": [["host"], " is not connected."],
   "94a5dfddd1675dfb": [["headline"], "."],
   "0d202098cb7556e8": [["headline"], ". ", ["step"]],
@@ -23526,6 +23526,61 @@
   "eeb1387135b7fac1": "Timed out waiting for authenticated session after bootstrap.",
   "aee0d3fc14ca731a": "Enter a pairing token to continue.",
   "819c3ca502415a0b": "The local environment is disabled.",
+  "83056c02103998af": "Could not approve this request",
+  "b1ccc504b90fad9d": "Approved this request, but the rule was not saved",
+  "519752c238eb6174": "Approved, and saved a rule for next time",
+  "89e4c5c259270e26": "Edit rule",
+  "fc3c0e75084b31bd": "Lapsed approvals",
+  "32b7e6d16a5ca5a2": "Always allow next time",
+  "263b8c61dff20846": [
+    "Your rule already says: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Adds the rule: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3b94afcb6ed5f59f": "Auto-approved by your saved rule",
+  "98dd70ee67990861": "Edit rule",
+  "976cfb3ac4589928": [
+    "No answer in time, so ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " didn't do this:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Allow",
+  "40d2aded403b871e": "Ask first",
+  "769428d3d6c4e602": "Rule type",
+  "871a23ac9044dbae": "Rule",
+  "852d770ba0394d81": "Approval rules",
+  "881df29270377d6b": "Saved approval rules",
+  "6a4bb3be7f6ec55a": ["Edit rule: ", ["text"]],
+  "f355e75a61f4509d": ["Remove rule: ", ["text"]],
+  "03ed2b35c6f2a73f": "New rule",
+  "0b1de4788e30626c": "Such as: running the test suite in its workspace",
+  "b0ac4c70c89e07d7": "Such as: anything that pushes to a remote",
+  "e76a642bf2ea5ba0": "Edit approval rule",
+  "87920be4ca867afa": "This rule was removed.",
+  "111b7c5fe65f1f95": "Only a device that can change settings can edit rules.",
+  "22011b8feec185fe": "Remove rule",
+  "51829d20001814fb": "Save rule",
+  "8e62fe4d6f65ab0f": "Each command or file change a worker asks for is checked against these rules after the server's own checks. Ask first wins over Allow, and when the check is unsure it asks you. Rules never cover credentials, protected paths or wider access; those still come to you.",
+  "17894372adb439a9": "Add rule",
+  "a34e3943096fcdfd": "Only a device that can change settings can add or edit rules.",
+  "721e2bfd10f8bd14": "Failed to update the approval rules",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",

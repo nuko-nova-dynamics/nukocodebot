@@ -8648,6 +8648,9 @@
     " zerwało się przed odpowiedzią. Zmiana mogła się nie zapisać."
   ],
   "7bd2d68682d72401": [["host"], " przestał odpowiadać. Może być uśpiony albo poza siecią."],
+  "849d98121b8e81c5": [["host"], " nie jest połączony."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "791903bd25b0cffd": [
     [
       "count",
@@ -9023,9 +9026,6 @@
   "c0fbf267bcd525b8": "Zaloguj się do Nuko Connect przed wczytaniem danych relaya.",
   "501e594307541b6b": "Nie udało się wczytać danych Nuko Connect.",
   "3d04fa76db44a4c8": ["To połączenie wymaga ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " nie jest połączony."],
-  "94a5dfddd1675dfb": [["headline"], "."],
-  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "0521142bfed308ba": [
     "Zdalny punkt końcowy środowiska ",
     ["url"],
@@ -15847,6 +15847,7 @@
   "85107917eb19ef20": ["Asked ", ["name"], ": ", ["text"]],
   "225cc8137f183034": ["Saved to shared memory: ", ["text"]],
   "4dd97da9b55605e2": ["Saved to memory: ", ["text"]],
+  "04a04f5b23095d79": [["title"], ": zatwierdzono automatycznie na podstawie zapisanej reguły"],
   "7293688513184e0a": "rutynę",
   "4fc2e095d9428d7e": ["Uruchomiono ", ["name"]],
   "a16958549c596969": [

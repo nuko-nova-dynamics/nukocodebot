@@ -7935,6 +7935,9 @@
     " a été coupée avant sa réponse. La modification n'a peut-être pas été enregistrée."
   ],
   "7bd2d68682d72401": [["host"], " ne répond plus. Il est peut-être en veille ou hors réseau."],
+  "849d98121b8e81c5": [["host"], " n’est pas connecté."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "791903bd25b0cffd": [
     [
       "count",
@@ -8326,9 +8329,6 @@
   "c0fbf267bcd525b8": "Connectez-vous à Nuko Connect avant de charger les données du relais.",
   "501e594307541b6b": "Impossible de charger les données Nuko Connect.",
   "3d04fa76db44a4c8": ["Cette connexion nécessite ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " n’est pas connecté."],
-  "94a5dfddd1675dfb": [["headline"], "."],
-  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "0521142bfed308ba": [
     "Le point de terminaison distant de l’environnement ",
     ["url"],
@@ -14807,6 +14807,7 @@
   "85107917eb19ef20": ["Asked ", ["name"], ": ", ["text"]],
   "225cc8137f183034": ["Saved to shared memory: ", ["text"]],
   "4dd97da9b55605e2": ["Saved to memory: ", ["text"]],
+  "04a04f5b23095d79": [["title"], " : approuvé automatiquement par votre règle enregistrée"],
   "7293688513184e0a": "une routine",
   "4fc2e095d9428d7e": ["A lancé ", ["name"]],
   "a16958549c596969": ["A lancé ", ["name"], " ", ["count"], " fois"],

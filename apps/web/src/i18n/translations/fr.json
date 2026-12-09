@@ -3251,12 +3251,12 @@
     "."
   ],
   "7b982ccd479d80db": [["cause"], " La modification n'a peut-être pas été enregistrée."],
-  "7bd2d68682d72401": [["host"], " ne répond plus. Il est peut-être en veille ou hors réseau."],
   "0ff98f039699bbb3": [
     "La connexion à ",
     ["host"],
     " a été coupée avant sa réponse. La modification n'a peut-être pas été enregistrée."
   ],
+  "7bd2d68682d72401": [["host"], " ne répond plus. Il est peut-être en veille ou hors réseau."],
   "849d98121b8e81c5": [["host"], " n’est pas connecté."],
   "94a5dfddd1675dfb": [["headline"], "."],
   "0d202098cb7556e8": [["headline"], ". ", ["step"]],
@@ -23927,6 +23927,61 @@
   "eeb1387135b7fac1": "Délai dépassé en attendant la session authentifiée après l’amorçage.",
   "aee0d3fc14ca731a": "Saisissez un jeton d’appairage pour continuer.",
   "819c3ca502415a0b": "L’environnement local est désactivé.",
+  "83056c02103998af": "Impossible d’approuver cette demande",
+  "b1ccc504b90fad9d": "Demande approuvée, mais la règle n’a pas été enregistrée",
+  "519752c238eb6174": "Approuvée, et une règle a été enregistrée pour la prochaine fois",
+  "89e4c5c259270e26": "Modifier la règle",
+  "fc3c0e75084b31bd": "Approbations expirées",
+  "32b7e6d16a5ca5a2": "Toujours autoriser désormais",
+  "263b8c61dff20846": [
+    "Votre règle indique déjà : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Ajoute la règle : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3b94afcb6ed5f59f": "Approuvé automatiquement par votre règle enregistrée",
+  "98dd70ee67990861": "Modifier la règle",
+  "976cfb3ac4589928": [
+    "Pas de réponse à temps, donc ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " n’a pas fait ceci :",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Autoriser",
+  "40d2aded403b871e": "Demander",
+  "769428d3d6c4e602": "Type de règle",
+  "871a23ac9044dbae": "Règle",
+  "852d770ba0394d81": "Règles d’approbation",
+  "881df29270377d6b": "Règles d’approbation enregistrées",
+  "6a4bb3be7f6ec55a": ["Modifier la règle : ", ["text"]],
+  "f355e75a61f4509d": ["Supprimer la règle : ", ["text"]],
+  "03ed2b35c6f2a73f": "Nouvelle règle",
+  "0b1de4788e30626c": "Par exemple : lancer la suite de tests dans son espace de travail",
+  "b0ac4c70c89e07d7": "Par exemple : tout ce qui pousse vers un dépôt distant",
+  "e76a642bf2ea5ba0": "Modifier la règle d’approbation",
+  "87920be4ca867afa": "Cette règle a été supprimée.",
+  "111b7c5fe65f1f95": "Seul un appareil autorisé à modifier les paramètres peut modifier les règles.",
+  "22011b8feec185fe": "Supprimer la règle",
+  "51829d20001814fb": "Enregistrer la règle",
+  "8e62fe4d6f65ab0f": "Chaque commande ou modification de fichier demandée par un exécutant est comparée à ces règles après les propres vérifications du serveur. Demander l’emporte sur Autoriser, et quand la vérification a un doute, elle vous pose la question. Les règles ne couvrent jamais les identifiants, les chemins protégés ni les accès plus larges ; ceux-ci vous sont toujours soumis.",
+  "17894372adb439a9": "Ajouter une règle",
+  "a34e3943096fcdfd": "Seul un appareil autorisé à modifier les paramètres peut ajouter ou modifier des règles.",
+  "721e2bfd10f8bd14": "Impossible de mettre à jour les règles d’approbation",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",

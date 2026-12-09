@@ -3228,12 +3228,12 @@
     "."
   ],
   "7b982ccd479d80db": [["cause"], " A alteração pode não ter sido salva."],
-  "7bd2d68682d72401": [["host"], " parou de responder. Talvez esteja em repouso ou fora da rede."],
   "0ff98f039699bbb3": [
     "A conexão com ",
     ["host"],
     " caiu antes da resposta. A alteração pode não ter sido salva."
   ],
+  "7bd2d68682d72401": [["host"], " parou de responder. Talvez esteja em repouso ou fora da rede."],
   "849d98121b8e81c5": [["host"], " não está conectado."],
   "94a5dfddd1675dfb": [["headline"], "."],
   "0d202098cb7556e8": [["headline"], ". ", ["step"]],
@@ -23828,6 +23828,61 @@
   "eeb1387135b7fac1": "Tempo esgotado aguardando a sessão autenticada após a inicialização.",
   "aee0d3fc14ca731a": "Informe um token de pareamento para continuar.",
   "819c3ca502415a0b": "O ambiente local está desativado.",
+  "83056c02103998af": "Não foi possível aprovar esta solicitação",
+  "b1ccc504b90fad9d": "Solicitação aprovada, mas a regra não foi salva",
+  "519752c238eb6174": "Aprovada, e uma regra foi salva para a próxima vez",
+  "89e4c5c259270e26": "Editar regra",
+  "fc3c0e75084b31bd": "Aprovações expiradas",
+  "32b7e6d16a5ca5a2": "Sempre permitir daqui em diante",
+  "263b8c61dff20846": [
+    "Sua regra já diz: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Adiciona a regra: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3b94afcb6ed5f59f": "Aprovado automaticamente pela sua regra salva",
+  "98dd70ee67990861": "Editar regra",
+  "976cfb3ac4589928": [
+    "Sem resposta a tempo, então ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " não fez isto:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Permitir",
+  "40d2aded403b871e": "Perguntar",
+  "769428d3d6c4e602": "Tipo de regra",
+  "871a23ac9044dbae": "Regra",
+  "852d770ba0394d81": "Regras de aprovação",
+  "881df29270377d6b": "Regras de aprovação salvas",
+  "6a4bb3be7f6ec55a": ["Editar regra: ", ["text"]],
+  "f355e75a61f4509d": ["Remover regra: ", ["text"]],
+  "03ed2b35c6f2a73f": "Nova regra",
+  "0b1de4788e30626c": "Por exemplo: executar a suíte de testes na área de trabalho dele",
+  "b0ac4c70c89e07d7": "Por exemplo: qualquer coisa que faça push para um remoto",
+  "e76a642bf2ea5ba0": "Editar regra de aprovação",
+  "87920be4ca867afa": "Esta regra foi removida.",
+  "111b7c5fe65f1f95": "Só um dispositivo que pode alterar as configurações pode editar regras.",
+  "22011b8feec185fe": "Remover regra",
+  "51829d20001814fb": "Salvar regra",
+  "8e62fe4d6f65ab0f": "Cada comando ou alteração de arquivo que um trabalhador pede é comparado com estas regras depois das verificações do próprio servidor. Perguntar tem prioridade sobre Permitir, e quando a verificação não tem certeza, ela pergunta a você. As regras nunca cobrem credenciais, caminhos protegidos ou acesso mais amplo; esses pedidos continuam chegando a você.",
+  "17894372adb439a9": "Adicionar regra",
+  "a34e3943096fcdfd": "Só um dispositivo que pode alterar as configurações pode adicionar ou editar regras.",
+  "721e2bfd10f8bd14": "Falha ao atualizar as regras de aprovação",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",

@@ -3231,14 +3231,14 @@
     "."
   ],
   "7b982ccd479d80db": [["cause"], " Ändringen kanske inte sparades."],
-  "7bd2d68682d72401": [
-    ["host"],
-    " har slutat svara. Den kan vara i viloläge eller utanför nätverket."
-  ],
   "0ff98f039699bbb3": [
     "Anslutningen till ",
     ["host"],
     " bröts innan den svarade. Ändringen kanske inte sparades."
+  ],
+  "7bd2d68682d72401": [
+    ["host"],
+    " har slutat svara. Den kan vara i viloläge eller utanför nätverket."
   ],
   "849d98121b8e81c5": [["host"], " är inte ansluten."],
   "94a5dfddd1675dfb": [["headline"], "."],
@@ -23665,6 +23665,61 @@
   "eeb1387135b7fac1": "Tidsgränsen överskreds i väntan på en autentiserad session efter uppstart.",
   "aee0d3fc14ca731a": "Ange en parkopplingstoken för att fortsätta.",
   "819c3ca502415a0b": "Den lokala miljön är inaktiverad.",
+  "83056c02103998af": "Det gick inte att godkänna den här begäran",
+  "b1ccc504b90fad9d": "Begäran godkändes, men regeln sparades inte",
+  "519752c238eb6174": "Godkänd, och en regel sparades till nästa gång",
+  "89e4c5c259270e26": "Redigera regel",
+  "fc3c0e75084b31bd": "Förfallna godkännanden",
+  "32b7e6d16a5ca5a2": "Tillåt alltid från och med nu",
+  "263b8c61dff20846": [
+    "Din regel säger redan: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Lägger till regeln: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3b94afcb6ed5f59f": "Godkänd automatiskt av din sparade regel",
+  "98dd70ee67990861": "Redigera regel",
+  "976cfb3ac4589928": [
+    "Inget svar i tid, så ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " gjorde inte detta:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Tillåt",
+  "40d2aded403b871e": "Fråga först",
+  "769428d3d6c4e602": "Regeltyp",
+  "871a23ac9044dbae": "Regel",
+  "852d770ba0394d81": "Godkännanderegler",
+  "881df29270377d6b": "Sparade godkännanderegler",
+  "6a4bb3be7f6ec55a": ["Redigera regel: ", ["text"]],
+  "f355e75a61f4509d": ["Ta bort regel: ", ["text"]],
+  "03ed2b35c6f2a73f": "Ny regel",
+  "0b1de4788e30626c": "Till exempel: köra testsviten i dess arbetsyta",
+  "b0ac4c70c89e07d7": "Till exempel: allt som pushar till en fjärr",
+  "e76a642bf2ea5ba0": "Redigera godkännanderegel",
+  "87920be4ca867afa": "Den här regeln har tagits bort.",
+  "111b7c5fe65f1f95": "Bara en enhet som kan ändra inställningar kan redigera regler.",
+  "22011b8feec185fe": "Ta bort regel",
+  "51829d20001814fb": "Spara regel",
+  "8e62fe4d6f65ab0f": "Varje kommando eller filändring som en arbetare ber om kontrolleras mot de här reglerna efter serverns egna kontroller. Fråga först går före Tillåt, och när kontrollen är osäker frågar den dig. Regler gäller aldrig inloggningsuppgifter, skyddade sökvägar eller bredare åtkomst; de kommer fortfarande till dig.",
+  "17894372adb439a9": "Lägg till regel",
+  "a34e3943096fcdfd": "Bara en enhet som kan ändra inställningar kan lägga till eller redigera regler.",
+  "721e2bfd10f8bd14": "Det gick inte att uppdatera godkännandereglerna",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",

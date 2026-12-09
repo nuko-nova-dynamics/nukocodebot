@@ -3238,12 +3238,12 @@
     "."
   ],
   "7b982ccd479d80db": [["cause"], " Puede que el cambio no se haya guardado."],
-  "7bd2d68682d72401": [["host"], " dejó de responder. Puede estar en reposo o fuera de la red."],
   "0ff98f039699bbb3": [
     "La conexión con ",
     ["host"],
     " se cortó antes de que respondiera. Puede que el cambio no se haya guardado."
   ],
+  "7bd2d68682d72401": [["host"], " dejó de responder. Puede estar en reposo o fuera de la red."],
   "849d98121b8e81c5": [["host"], " no está conectado."],
   "94a5dfddd1675dfb": [["headline"], "."],
   "0d202098cb7556e8": [["headline"], ". ", ["step"]],
@@ -23806,6 +23806,61 @@
   "eeb1387135b7fac1": "Se agotó el tiempo de espera de la sesión autenticada tras el arranque.",
   "aee0d3fc14ca731a": "Introduce un token de emparejamiento para continuar.",
   "819c3ca502415a0b": "El entorno local está desactivado.",
+  "83056c02103998af": "No se pudo aprobar esta solicitud",
+  "b1ccc504b90fad9d": "Solicitud aprobada, pero la regla no se guardó",
+  "519752c238eb6174": "Aprobada, y se guardó una regla para la próxima vez",
+  "89e4c5c259270e26": "Editar regla",
+  "fc3c0e75084b31bd": "Aprobaciones vencidas",
+  "32b7e6d16a5ca5a2": "Permitir siempre a partir de ahora",
+  "263b8c61dff20846": [
+    "Tu regla ya dice: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Añade la regla: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3b94afcb6ed5f59f": "Aprobado automáticamente por tu regla guardada",
+  "98dd70ee67990861": "Editar regla",
+  "976cfb3ac4589928": [
+    "Sin respuesta a tiempo, así que ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " no hizo esto:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Permitir",
+  "40d2aded403b871e": "Preguntar",
+  "769428d3d6c4e602": "Tipo de regla",
+  "871a23ac9044dbae": "Regla",
+  "852d770ba0394d81": "Reglas de aprobación",
+  "881df29270377d6b": "Reglas de aprobación guardadas",
+  "6a4bb3be7f6ec55a": ["Editar regla: ", ["text"]],
+  "f355e75a61f4509d": ["Quitar regla: ", ["text"]],
+  "03ed2b35c6f2a73f": "Nueva regla",
+  "0b1de4788e30626c": "Por ejemplo: ejecutar el conjunto de pruebas en su espacio de trabajo",
+  "b0ac4c70c89e07d7": "Por ejemplo: cualquier cosa que haga push a un remoto",
+  "e76a642bf2ea5ba0": "Editar regla de aprobación",
+  "87920be4ca867afa": "Esta regla se quitó.",
+  "111b7c5fe65f1f95": "Solo un dispositivo que puede cambiar los ajustes puede editar reglas.",
+  "22011b8feec185fe": "Quitar regla",
+  "51829d20001814fb": "Guardar regla",
+  "8e62fe4d6f65ab0f": "Cada comando o cambio de archivo que pide un trabajador se compara con estas reglas después de las comprobaciones propias del servidor. Preguntar tiene prioridad sobre Permitir, y cuando la comprobación no está segura, te pregunta. Las reglas nunca cubren credenciales, rutas protegidas ni accesos más amplios; esos siguen llegando a ti.",
+  "17894372adb439a9": "Añadir regla",
+  "a34e3943096fcdfd": "Solo un dispositivo que puede cambiar los ajustes puede añadir o editar reglas.",
+  "721e2bfd10f8bd14": "No se pudieron actualizar las reglas de aprobación",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
   "cbac6a59ac4d66d2": "Changes to its instructions",
