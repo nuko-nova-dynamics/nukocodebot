@@ -162,8 +162,8 @@ export interface RoutineSaveRequest {
   readonly modelSelection?: ModelSelection | null | undefined;
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. Omitted: unchanged. */
   readonly botServers?: boolean | undefined;
-  /** Override whether this routine pauses automatically while the user is away. */
-  readonly pauseWhenAway?: boolean | undefined;
+  /** Override whether this routine pauses automatically while the user is away; null uses the default. */
+  readonly pauseWhenAway?: boolean | null | undefined;
 }
 
 /** Whether a routine's stored model is its Bot's: the same provider instance and model. */
@@ -390,6 +390,7 @@ const make = Effect.gen(function* () {
             ? { botServers: owner.botServers }
             : {}),
           pauseWhenAway: effectivePauseWhenAway,
+          pauseWhenAwayIsDefault: owner.pauseWhenAway === null,
           pausedWhileAway: owner.pausedWhileAway,
         },
       ];
@@ -661,17 +662,20 @@ const make = Effect.gen(function* () {
     const saveFailed = () => fail("Could not save the routine.", id);
     const scheduleTypeChanged =
       existing !== null && !(asksUser && clockFaster) && existing.schedule.type !== schedule.type;
-    // Set after the task saved, so a refused save leaves the routine as it was.
-    // Changing schedule type without an explicit away-pause override clears any old override so the
-    // new trigger type's safe default applies (e.g. converting a clock routine into a webhook watcher).
+    // Set after the task saves so a refused save leaves the routine unchanged.
+    // A schedule-type change without an override resets to the new trigger's default;
+    // on an existing routine waiting for faster-clock approval, pauseWhenAway waits in pending.
+    const deferredPauseWhenAway = existing !== null && asksUser && clockFaster;
     const setOwnModel = updateRoutineOwner(sql, id, {
       ...(existing !== null && request.modelSelection !== undefined ? { ownModel } : {}),
       ...(request.botServers === undefined ? {} : { botServers: request.botServers }),
-      ...(request.pauseWhenAway !== undefined
-        ? { pauseWhenAway: request.pauseWhenAway }
-        : scheduleTypeChanged
-          ? { pauseWhenAway: null }
-          : {}),
+      ...(deferredPauseWhenAway
+        ? {}
+        : request.pauseWhenAway !== undefined
+          ? { pauseWhenAway: request.pauseWhenAway }
+          : scheduleTypeChanged
+            ? { pauseWhenAway: null }
+            : {}),
     }).pipe(Effect.mapError(saveFailed));
     const modelChanged =
       existing !== null &&
@@ -701,6 +705,11 @@ const make = Effect.gen(function* () {
       if (request.modelSelection !== undefined)
         yield* upsert({ enabled: existing.enabled, schedule: existing.schedule });
       yield* setOwnModel;
+      if (request.pauseWhenAway !== undefined && owner?.pendingChange != null) {
+        yield* updateRoutineOwner(sql, id, {
+          pending: { ...owner.pendingChange, pauseWhenAway: request.pauseWhenAway },
+        }).pipe(Effect.mapError(saveFailed));
+      }
       if (modelChanged || botServersChanged) {
         yield* resetRoutineFailures(sql, id).pipe(Effect.ignoreCause({ log: true }));
       }
@@ -735,6 +744,7 @@ const make = Effect.gen(function* () {
         enabled,
         requestedAt: now,
         requestId,
+        ...(request.pauseWhenAway === undefined ? {} : { pauseWhenAway: request.pauseWhenAway }),
       };
       // A new routine exists but stays off at the hourly default; a changed one keeps running
       // as it was.
@@ -794,6 +804,9 @@ const make = Effect.gen(function* () {
               ...(request.prompt === undefined ? {} : { prompt }),
               ...(request.projectId === undefined ? {} : { projectId: pendingProject }),
               ...(request.enabled === undefined ? {} : { enabled }),
+              ...(request.pauseWhenAway === undefined
+                ? {}
+                : { pauseWhenAway: request.pauseWhenAway }),
             }
           : null,
         ...(liveEnabled && owner?.pausedWhileAway ? { pausedWhileAway: false } : {}),
@@ -869,6 +882,7 @@ const make = Effect.gen(function* () {
           schedule: pending.schedule,
           projectId: pending.projectId,
           enabled: pendingPauseId !== null ? false : pending.enabled,
+          ...(pending.pauseWhenAway === undefined ? {} : { pauseWhenAway: pending.pauseWhenAway }),
         },
         { kind: "user", by },
         pendingPauseId !== null ? { preservePendingAutoPause: true } : undefined,

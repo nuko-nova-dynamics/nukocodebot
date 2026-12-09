@@ -140,6 +140,8 @@ export const RoutinePendingChange = Schema.Struct({
   webhookEveryMs: Schema.optional(Schema.Number),
   /** Names this request, so a decision answers it and not a newer one. */
   requestId: Schema.optional(Schema.String),
+  /** Explicit away-pause override carried into approval; null restores the default. */
+  pauseWhenAway: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
 export type RoutinePendingChange = typeof RoutinePendingChange.Type;
 
@@ -200,6 +202,11 @@ export const Routine = Schema.Struct({
    * webhooks/watchers, and one-time routines. Absent from older servers.
    */
   pauseWhenAway: Schema.optional(Schema.Boolean),
+  /**
+   * Whether `pauseWhenAway` uses the default for this routine's trigger (no explicit override).
+   * Absent from older servers.
+   */
+  pauseWhenAwayIsDefault: Schema.optional(Schema.Boolean),
   /** Paused automatically while the user was away; resumes when the user asks on return. */
   pausedWhileAway: Schema.optional(Schema.Boolean),
 });

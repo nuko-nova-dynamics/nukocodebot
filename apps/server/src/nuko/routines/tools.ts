@@ -68,6 +68,12 @@ export const RoutineSummary = Schema.Struct({
   lastResult: Schema.NullOr(RoutineResult),
   /** A change of yours that runs faster than hourly, held until the user approves it. */
   waitingForUser: Schema.Boolean,
+  /** Whether this routine pauses automatically while the user is away (the value in effect). */
+  pauseWhenAway: Schema.Boolean,
+  /** True when pauseWhenAway uses the default for this routine's trigger; false when explicitly overridden. */
+  pauseWhenAwayIsDefault: Schema.Boolean,
+  /** Paused automatically while the user was away; resumes when the user asks on return. */
+  pausedWhileAway: Schema.Boolean,
   /** A webhook routine starts at most once every this many minutes; null: no limit. */
   minIntervalMinutes: Schema.optional(Schema.NullOr(Schema.Number)),
   /** Who let it run faster than hourly, and when. */
@@ -99,7 +105,7 @@ const MinIntervalMinutes = Schema.optional(
 const RoutineList = Tool.make("t3_bot_routine_list", {
   ...shared,
   description:
-    "List your routines: standing jobs of yours that start by themselves on a clock, on a webhook, or once. Shows each one's trigger, last run and last result.",
+    "List your routines: standing jobs of yours that start by themselves on a clock, on a webhook, or once. Shows each one's trigger, away-pause state, last run and last result.",
   success: Schema.Struct({ routines: Schema.Array(RoutineSummary) }),
 })
   .annotate(Tool.Title, "List your routines")
@@ -156,6 +162,12 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
       Schema.NullOr(ModelSelection).annotate({
         description:
           "Omit unless the user asks: each run uses your model as it is then. A model here stays with this routine (values from orchestrator_capabilities); null makes it follow yours again. Only in a turn the user's own message started. Not for your heartbeat.",
+      }),
+    ),
+    pauseWhenAway: Schema.optional(
+      Schema.NullOr(Schema.Boolean).annotate({
+        description:
+          "Whether this routine pauses automatically after 24h without user activity. True or false overrides; null restores the default (true for recurring clock routines except heartbeat and nightly catch-up; false for webhooks and one-time routines). Omitted: keep current setting, or reset to the new trigger's default if schedule.type changes.",
       }),
     ),
   }),

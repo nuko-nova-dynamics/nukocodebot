@@ -96,6 +96,9 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
     lastRunStatus: task.lastRunStatus,
     lastResult: routine.lastResult,
     waitingForUser: routine.pendingChange !== null,
+    pauseWhenAway: routine.pauseWhenAway ?? false,
+    pauseWhenAwayIsDefault: routine.pauseWhenAwayIsDefault ?? true,
+    pausedWhileAway: routine.pausedWhileAway ?? false,
     ...(routine.webhookEveryMs === undefined
       ? {}
       : {

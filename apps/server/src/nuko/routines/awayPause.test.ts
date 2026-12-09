@@ -1,15 +1,33 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ROUTINE_AWAY_THRESHOLD_MS, type ScheduledTaskId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  ROUTINE_AWAY_THRESHOLD_MS,
+  RunId,
+  type ScheduledTaskId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { McpSchema, McpServer } from "effect/ai";
 
+import * as BotService from "../../bots/BotService.ts";
+import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
+import * as CheckBackService from "../checkBacks/CheckBackService.ts";
+import * as IntentService from "../intents/IntentService.ts";
+import * as HistorySearchService from "../memory/HistorySearchService.ts";
+import * as ProposalService from "../proposals/ProposalService.ts";
+import * as WaitService from "../waits/WaitService.ts";
+import * as WatcherService from "../watchers/WatcherService.ts";
+import { RoutineToolkit, routineToolHandlers } from "./mcp.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { botId, makeRoutineWorld } from "./RoutineTestkit.ts";
 import { defaultPauseWhenAway } from "./routineStore.ts";
@@ -330,6 +348,215 @@ describe("Routine away-pause", () => {
           assert.isTrue((yield* routineOf(recurring2.task.id)).task.enabled);
           assert.isFalse((yield* routineOf(expiringOnce.task.id)).task.enabled);
         }),
+      );
+    },
+  );
+
+  it.effect(
+    "exposes pauseWhenAway (true/false/null) on t3_bot_routine_save and reports pauseWhenAway, default state, and pausedWhileAway in t3_bot_routine_list",
+    () => {
+      const world = makeRoutineWorld();
+      Object.assign(world.bot, {
+        activeRunId: RunId.make("run:bot"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      });
+      const tools = McpHttpServer.toolkitRegistration(RoutineToolkit, routineToolHandlers).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(
+          Layer.mock(BotService.BotService)({
+            isBot: (threadId) => Effect.succeed(world.threads.get(threadId)?.botConfig != null),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(WatcherService.WatcherService)({ list: () => Effect.succeed([]) }),
+        ),
+        Layer.provide(Layer.mock(WaitService.WaitService)({})),
+        Layer.provide(Layer.mock(CheckBackService.CheckBackService)({})),
+        Layer.provide(Layer.mock(HistorySearchService.BotHistorySearchService)({})),
+        Layer.provide(Layer.mock(IntentService.IntentService)({})),
+        Layer.provide(Layer.mock(ProposalService.ProposalService)({})),
+      );
+      const clientInfo = { name: "away-pause-tools-test", version: "1" };
+      const client = McpSchema.McpServerClient.of({
+        clientId: 1,
+        clientCapabilities: {},
+        clientInfo,
+        protocolVersion: "2025-06-18",
+        initializePayload: { capabilities: {}, clientInfo, protocolVersion: "2025-06-18" },
+        getClient: Effect.die("In-process calls need no client connection."),
+      });
+
+      interface ToolRoutine {
+        readonly routineId: ScheduledTaskId;
+        readonly title: string;
+        readonly paused: boolean;
+        readonly waitingForUser: boolean;
+        readonly pauseWhenAway: boolean;
+        readonly pauseWhenAwayIsDefault: boolean;
+        readonly pausedWhileAway: boolean;
+      }
+
+      return Effect.gen(function* () {
+        const routines = yield* RoutineService.RoutineService;
+        const server = yield* McpServer.McpServer;
+        const call = (name: string, args: object = {}) =>
+          server.callTool({ name, arguments: args }).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("env:here"),
+              requestNamespace: botId,
+              capabilities: new Set(["orchestration" as const]),
+              issuedAt: 1,
+              client: undefined,
+              thread: {
+                threadId: botId,
+                bot: true,
+                providerSessionId: `session:${botId}`,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+              },
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+
+        const save = (args: object) =>
+          call("t3_bot_routine_save", args).pipe(
+            Effect.map((result) => {
+              assert.isNotTrue(result.isError, JSON.stringify(result.content));
+              return result.structuredContent as ToolRoutine;
+            }),
+          );
+        const list = () =>
+          call("t3_bot_routine_list").pipe(
+            Effect.map((result) => {
+              assert.isNotTrue(result.isError, JSON.stringify(result.content));
+              return (result.structuredContent as { readonly routines: ReadonlyArray<ToolRoutine> })
+                .routines;
+            }),
+          );
+
+        // 1. Recurring interval routine defaults to pauseWhenAway: true (default).
+        const mail = yield* save({
+          title: "Hourly mail check",
+          prompt: "Check urgent mail.",
+          schedule: { type: "interval", everyMs: 3_600_000 },
+        });
+        assert.isTrue(mail.pauseWhenAway);
+        assert.isTrue(mail.pauseWhenAwayIsDefault);
+        assert.isFalse(mail.pausedWhileAway);
+
+        // 2. Fixed-time routine created with explicit pauseWhenAway: false.
+        const health = yield* save({
+          title: "Nightly fleet health check",
+          prompt: "Check fleet health.",
+          schedule: { type: "fixed_time", timeOfDay: "03:00" },
+          pauseWhenAway: false,
+        });
+        assert.isFalse(health.pauseWhenAway);
+        assert.isFalse(health.pauseWhenAwayIsDefault);
+        assert.isFalse(health.pausedWhileAway);
+
+        // 3. Metadata-only update: opt out -> explicit true -> null restores default.
+        const optedOut = yield* save({ routineId: mail.routineId, pauseWhenAway: false });
+        assert.isFalse(optedOut.pauseWhenAway);
+        assert.isFalse(optedOut.pauseWhenAwayIsDefault);
+
+        const explicitTrue = yield* save({ routineId: mail.routineId, pauseWhenAway: true });
+        assert.isTrue(explicitTrue.pauseWhenAway);
+        assert.isFalse(explicitTrue.pauseWhenAwayIsDefault);
+
+        const restored = yield* save({ routineId: mail.routineId, pauseWhenAway: null });
+        assert.isTrue(restored.pauseWhenAway);
+        assert.isTrue(restored.pauseWhenAwayIsDefault);
+
+        // 4. Webhook routine defaults to false, overrides to true, null restores false.
+        const webhook = yield* save({
+          title: "Urgent alerts",
+          prompt: "Handle alert: {{body}}",
+          schedule: { type: "webhook" },
+        });
+        assert.isFalse(webhook.pauseWhenAway);
+        assert.isTrue(webhook.pauseWhenAwayIsDefault);
+
+        const webhookOn = yield* save({ routineId: webhook.routineId, pauseWhenAway: true });
+        assert.isTrue(webhookOn.pauseWhenAway);
+        assert.isFalse(webhookOn.pauseWhenAwayIsDefault);
+
+        const webhookDefault = yield* save({ routineId: webhook.routineId, pauseWhenAway: null });
+        assert.isFalse(webhookDefault.pauseWhenAway);
+        assert.isTrue(webhookDefault.pauseWhenAwayIsDefault);
+
+        // 5. After 24h away, t3_bot_routine_list reflects pausedWhileAway accurately.
+        yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
+        assert.strictEqual((yield* routines.checkAwayPause()).pausedCount, 1);
+
+        const listed = yield* list();
+        const byId = new Map(listed.map((routine) => [routine.routineId, routine]));
+
+        const mailListed = byId.get(mail.routineId)!;
+        assert.isTrue(mailListed.paused);
+        assert.isTrue(mailListed.pauseWhenAway);
+        assert.isTrue(mailListed.pauseWhenAwayIsDefault);
+        assert.isTrue(mailListed.pausedWhileAway);
+
+        const healthListed = byId.get(health.routineId)!;
+        assert.isFalse(healthListed.paused);
+        assert.isFalse(healthListed.pauseWhenAway);
+        assert.isFalse(healthListed.pauseWhenAwayIsDefault);
+        assert.isFalse(healthListed.pausedWhileAway);
+
+        const webhookListed = byId.get(webhook.routineId)!;
+        assert.isFalse(webhookListed.paused);
+        assert.isFalse(webhookListed.pauseWhenAway);
+        assert.isTrue(webhookListed.pauseWhenAwayIsDefault);
+        assert.isFalse(webhookListed.pausedWhileAway);
+
+        // 6. Approving a webhook -> faster clock switch preserves an explicit pauseWhenAway: false,
+        //    and omitting pauseWhenAway on a schedule-type switch resets to the new trigger's default.
+        const pendingOptOut = yield* save({
+          routineId: webhook.routineId,
+          schedule: { type: "interval", everyMs: 600_000 },
+          pauseWhenAway: false,
+        });
+        assert.isTrue(pendingOptOut.waitingForUser);
+        // Live webhook stays untouched until approved.
+        assert.isTrue(pendingOptOut.pauseWhenAwayIsDefault);
+
+        const pendingBeforeApprove = yield* routineOf(webhook.routineId);
+        const approvedOptOut = yield* routines.decide({
+          id: webhook.routineId,
+          approve: true,
+          from: "page",
+          ...(pendingBeforeApprove.pendingChange?.requestId === undefined
+            ? {}
+            : { requestId: pendingBeforeApprove.pendingChange.requestId }),
+        });
+        assert.isFalse(approvedOptOut.pauseWhenAway);
+        assert.isFalse(approvedOptOut.pauseWhenAwayIsDefault);
+
+        const webhookDefaultSwitch = yield* save({
+          title: "Second webhook",
+          prompt: "Handle alert: {{body}}",
+          schedule: { type: "webhook" },
+          pauseWhenAway: false,
+        });
+        yield* save({
+          routineId: webhookDefaultSwitch.routineId,
+          schedule: { type: "interval", everyMs: 600_000 },
+        });
+        const pendingSwitch = yield* routineOf(webhookDefaultSwitch.routineId);
+        const approvedDefaultSwitch = yield* routines.decide({
+          id: webhookDefaultSwitch.routineId,
+          approve: true,
+          from: "page",
+          ...(pendingSwitch.pendingChange?.requestId === undefined
+            ? {}
+            : { requestId: pendingSwitch.pendingChange.requestId }),
+        });
+        assert.isTrue(approvedDefaultSwitch.pauseWhenAway);
+        assert.isTrue(approvedDefaultSwitch.pauseWhenAwayIsDefault);
+      }).pipe(
+        Effect.provide(tools.pipe(Layer.provideMerge(world.layer))),
+        Effect.provideService(ServerActivation, Effect.never),
+        Effect.provide(SqlitePersistence.layerMemory),
       );
     },
   );
