@@ -1,9 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import {
   AuthSettingsWriteScope,
@@ -14,18 +9,17 @@ import {
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
 
 import { AppTextInput as TextInput } from "../../components/ui/AppText";
-import * as Dialog from "../../components/ui/Dialog";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
-import { m } from "../../i18n/messages";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { alertNukoBotFailure } from "./botFailure";
 
 /** A Bot's title, whether it is the chief, and whom it reports to, on its page. */
 export function NukoBotChainSection(props: {
@@ -74,11 +68,12 @@ export function NukoBotChainSection(props: {
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, nukoBotChain },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      Dialog.alert(
-        gt`Failed to update Bot`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
+      alertNukoBotFailure({
+        title: gt`Failed to update Bot`,
+        environmentId: props.threadRef.environmentId,
+        result,
+        resend: () => save(nukoBotChain),
+      });
     });
   const commitTitle = () => {
     const next = title.trim();

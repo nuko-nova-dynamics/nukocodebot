@@ -508,6 +508,10 @@
       "types": "./src/nuko/botRoster.ts",
       "default": "./src/nuko/botRoster.ts"
     },
+    "./nuko/bot-failure": {
+      "types": "./src/nuko/botFailure.ts",
+      "default": "./src/nuko/botFailure.ts"
+    },
     "./nuko/bot-chat-times": {
       "types": "./src/nuko/botChatTimes.ts",
       "default": "./src/nuko/botChatTimes.ts"

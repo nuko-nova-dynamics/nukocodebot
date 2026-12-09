@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   type EnrollmentAction,
   enrollmentActionLabel,
@@ -8,23 +7,18 @@ import {
   enrollmentStatusLabel,
   sortEnrollments,
 } from "@t3tools/client-runtime/nuko/standby-enrollments";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, StandbyEnrollment } from "@t3tools/contracts";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";
-import * as Dialog from "../../../components/ui/Dialog";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ListSection } from "../../../components/ui/ListSection";
-import { m } from "../../../i18n/messages";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { standbyEnrollmentEnvironment } from "./enrollmentsState";
+import { alertNukoBotFailure } from "../botFailure";
 
 /**
  * The Bots whose home chose this machine as its standby. Nothing shows until a home has asked, and
@@ -48,11 +42,11 @@ export function NukoStandbyEnrollmentsSection(props: { readonly environmentId: E
     setBusyId(enrollment.enrollmentId);
     const result = await decide({ environmentId, input: enrollmentDecision(enrollment, action) });
     setBusyId(null);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-    Dialog.alert(
-      gt`Failed to update standby request`,
-      errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-    );
+    alertNukoBotFailure({
+      title: gt`Failed to update standby request`,
+      environmentId: environmentId,
+      result,
+    });
   };
 
   return (

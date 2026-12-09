@@ -7813,6 +7813,50 @@
   "269fc3767a4e79e1": ["Svarar med ", ["backup"]],
   "5890f9e65807c0e3": ["Tillbaka till ", ["main"], " när den svarar."],
   "12be603c1f707247": ["Byt till ", ["model"]],
+  "f1e45bf5befed9ce": "Den här botens dator finns inte längre bland appens anslutningar.",
+  "d63a78520d5e034d": [
+    "Den här enhetens åtkomst till ",
+    ["host"],
+    " tillåter inte den här ändringen. Parkoppla den igen med en länk som tillåter den."
+  ],
+  "9cb392123f1a8864": "Nuko på värden angav ingen orsak.",
+  "f0a5e4a28b8d0a08": "Den här enheten är offline. Försök igen när den är online.",
+  "94510f14a42ce036": [
+    "Din inloggning på ",
+    ["host"],
+    " har gått ut. Logga in igen eller parkoppla enheten med en ny länk från ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "Den här enhetens åtkomst till ",
+    ["host"],
+    " har återkallats. Godkänn eller parkoppla den igen på ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " har inte godkänt den här enheten än. Godkänn den i Inställningar > Delning och åtkomst på ",
+    ["host"],
+    "."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " godtar inte längre den här enhetens inloggning. Parkoppla den igen med en ny länk från ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " Ändringen kanske inte sparades."],
+  "0ff98f039699bbb3": [
+    "Anslutningen till ",
+    ["host"],
+    " bröts innan den svarade. Ändringen kanske inte sparades."
+  ],
+  "7bd2d68682d72401": [
+    ["host"],
+    " har slutat svara. Den kan vara i viloläge eller utanför nätverket."
+  ],
   "791903bd25b0cffd": [
     [
       "count",
@@ -8189,6 +8233,8 @@
   "501e594307541b6b": "Kunde inte läsa in data från Nuko Connect.",
   "3d04fa76db44a4c8": ["Den här anslutningen kräver ", ["scope"], "."],
   "849d98121b8e81c5": [["host"], " är inte ansluten."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "0521142bfed308ba": [
     "Fjärrmiljöns slutpunkt ",
     ["url"],
@@ -12451,6 +12497,8 @@
   "4b4347a583a51a97": "Behöver dig",
   "bab7c92e58ba25f2": "Ingen Bot tar hand om det här projektet",
   "78247486af7674b0": "Lägg till det från en Bots sida, under Projekt. Alla Bots kan fortfarande arbeta i det.",
+  "1acc10c693475d05": "Botens dator",
+  "24d9585faad8e4c3": "Inte nu",
   "f5e7433b460e2114": "Projektet lades inte till",
   "3b89afbe41e33667": "Sökväg till mappen",
   "d9d9a3d7a0cf8739": ["PR #", ["number"]],

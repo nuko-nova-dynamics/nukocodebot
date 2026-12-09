@@ -1,10 +1,5 @@
 import { nukoIsBot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import {
   type NukoBotChainUpdate,
@@ -13,7 +8,7 @@ import {
   nukoSameProject,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable } from "react-native";
 
@@ -22,12 +17,12 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import * as Dialog from "../../components/ui/Dialog";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListSection } from "../../components/ui/ListSection";
-import { m } from "../../i18n/messages";
 import { useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { alertNukoBotFailure } from "./botFailure";
 
 const isOf = (ref: NukoBotProject) => (project: EnvironmentProject) =>
   nukoSameProject(ref, { environmentId: project.environmentId, projectId: project.id });
@@ -133,11 +128,11 @@ export function NukoBotProjectsSection(props: {
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, nukoBotChain },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      Dialog.alert(
-        gt`Failed to update Bot`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
+      alertNukoBotFailure({
+        title: gt`Failed to update Bot`,
+        environmentId: props.threadRef.environmentId,
+        result,
+      });
     });
   const close = () => {
     setAdding(false);

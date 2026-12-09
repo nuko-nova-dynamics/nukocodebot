@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
   homeName,
@@ -10,10 +9,6 @@ import {
   standbyStatusLine,
 } from "@t3tools/client-runtime/nuko/standby";
 import { enrollmentDecision } from "@t3tools/client-runtime/nuko/standby-enrollments";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, type ScopedThreadRef, type StandbyStatus } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -46,9 +41,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
-import { toastManager } from "~/components/ui/toast";
 import { useNowMinute } from "~/hooks/useNowMinute";
-import { m } from "~/i18n/messages";
+import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { useEnvironments } from "~/state/environments";
 import { peerLinkEnvironment, useLinkedEnvironments } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
@@ -124,12 +118,10 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
       }),
     });
     setBusy(false);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-    toastManager.add({
-      type: "error",
+    toastNukoBotFailure({
       title: gt`Failed to update standby`,
-      description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+      environmentId,
+      result,
     });
   };
 
@@ -141,12 +133,10 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
       input: enrollmentDecision(request, "approve"),
     });
     setApproving(false);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-    toastManager.add({
-      type: "error",
+    toastNukoBotFailure({
       title: gt`Failed to update standby request`,
-      description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+      environmentId: standbyId,
+      result,
     });
   };
 

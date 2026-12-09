@@ -1,8 +1,3 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import {
   AuthSettingsWriteScope,
@@ -27,8 +22,7 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
-import { toastManager } from "~/components/ui/toast";
-import { m } from "~/i18n/messages";
+import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { useQuietThreadShells } from "~/state/entities";
 import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
@@ -82,12 +76,11 @@ export function NukoBotChainSettings(props: { threadRef: ScopedThreadRef; canWri
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, nukoBotChain },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      toastManager.add({
-        type: "error",
+      toastNukoBotFailure({
         title: gt`Failed to update Bot`,
-        description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+        environmentId: props.threadRef.environmentId,
+        result,
+        resend: () => save(nukoBotChain),
       });
     });
   const commitTitle = () => {

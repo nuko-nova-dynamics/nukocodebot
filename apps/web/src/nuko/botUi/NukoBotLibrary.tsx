@@ -13,6 +13,7 @@ import {
   nukoBotLibrarySources,
   nukoLibraryGroups,
 } from "./botLibrary.logic";
+import { NukoBotHostNote } from "./NukoBotHostNote";
 
 type TurnItems = ReturnType<typeof useThreadVisibleTurnItems>;
 
@@ -80,7 +81,9 @@ export function NukoBotLibrary(props: { threadRef: ScopedThreadRef }) {
       {groups.length === 0 ? (
         <p className="px-2.5 text-xs text-muted-foreground">
           {items.length === 0 ? (
-            <T>Pages and media this Bot links in its messages show up here.</T>
+            <NukoBotHostNote environmentId={props.threadRef.environmentId}>
+              <T>Pages and media this Bot links in its messages show up here.</T>
+            </NukoBotHostNote>
           ) : (
             <T>Nothing of this kind yet.</T>
           )}

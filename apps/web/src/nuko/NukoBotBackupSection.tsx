@@ -1,9 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { type ModelSelection, nukoIsBot, type ScopedThreadRef } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT } from "gt-react";
@@ -14,9 +9,8 @@ import { ThreadDetailsControl } from "~/components/chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "~/components/settings/settingsLayout";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { toastManager } from "~/components/ui/toast";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
-import { m } from "~/i18n/messages";
+import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { getCustomModelOptionsByInstance } from "~/modelSelection";
 import { providerInstanceEntriesFor } from "~/providerInstances";
 import { botFilesEnvironment } from "~/state/botFiles";
@@ -52,12 +46,11 @@ export function NukoBotBackupSection(props: { threadRef: ScopedThreadRef }) {
       environmentId,
       input: { threadId, nukoBotChain: { backupModel } },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      toastManager.add({
-        type: "error",
+      toastNukoBotFailure({
         title: gt`Failed to update Bot`,
-        description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+        environmentId: environmentId,
+        result,
+        resend: () => save(backupModel),
       });
     });
 

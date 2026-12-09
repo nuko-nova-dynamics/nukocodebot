@@ -1,11 +1,6 @@
 import { nukoIsBot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import {
   applyNukoBotNotificationsChange,
   type NukoBotNotificationsChange,
@@ -16,19 +11,18 @@ import {
   nukoUrgentAlerts,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Platform } from "react-native";
 
-import * as Dialog from "../../../components/ui/Dialog";
 import { ListSection } from "../../../components/ui/ListSection";
 import { ListToggleRow } from "../../../components/ui/ListToggleRow";
-import { m } from "../../../i18n/messages";
 import { botFilesEnvironment } from "../../../state/botFiles";
 import { useQuietThreadShell } from "../../../state/entities";
 import { threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { formatTimeOfDay, MenuRow, PickerRow, timeOfDayDate } from "../routines/RoutineEditor";
+import { alertNukoBotFailure } from "../botFailure";
 
 const deviceTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const clockOf = (date: Date) =>
@@ -56,11 +50,11 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
         nukoBotChain: { notifications: applyNukoBotNotificationsChange(settings, change) },
       },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      Dialog.alert(
-        gt`Failed to update Bot`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
+      alertNukoBotFailure({
+        title: gt`Failed to update Bot`,
+        environmentId: props.threadRef.environmentId,
+        result,
+      });
     });
 
   const levelLabels: Record<NukoNotifyLevel, string> = {

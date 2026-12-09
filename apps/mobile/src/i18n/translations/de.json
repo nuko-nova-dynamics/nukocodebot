@@ -7854,6 +7854,50 @@
   "269fc3767a4e79e1": ["Antwortet mit ", ["backup"]],
   "5890f9e65807c0e3": ["Zurück zu ", ["main"], ", sobald es antwortet."],
   "12be603c1f707247": ["Zu ", ["model"], " wechseln"],
+  "f1e45bf5befed9ce": "Der Rechner dieses Bots ist nicht mehr unter den Verbindungen dieser App.",
+  "d63a78520d5e034d": [
+    "Der Zugriff dieses Geräts auf ",
+    ["host"],
+    " erlaubt diese Änderung nicht. Kopple es erneut mit einem Link, der sie erlaubt."
+  ],
+  "9cb392123f1a8864": "Nuko auf dem Host hat keinen Grund genannt.",
+  "f0a5e4a28b8d0a08": "Dieses Gerät ist offline. Versuche es erneut, sobald es wieder online ist.",
+  "94510f14a42ce036": [
+    "Deine Anmeldung auf ",
+    ["host"],
+    " ist abgelaufen. Melde dich erneut an oder kopple dieses Gerät mit einem neuen Link von ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "Der Zugriff dieses Geräts auf ",
+    ["host"],
+    " wurde widerrufen. Genehmige oder kopple es erneut auf ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " hat dieses Gerät noch nicht genehmigt. Genehmige es auf ",
+    ["host"],
+    " unter Einstellungen > Freigabe & Zugriff."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " akzeptiert die Anmeldung dieses Geräts nicht mehr. Kopple es erneut mit einem neuen Link von ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " Die Änderung wurde vielleicht nicht gespeichert."],
+  "0ff98f039699bbb3": [
+    "Die Verbindung zu ",
+    ["host"],
+    " brach ab, bevor er antwortete. Die Änderung wurde vielleicht nicht gespeichert."
+  ],
+  "7bd2d68682d72401": [
+    ["host"],
+    " antwortet nicht mehr. Er schläft vielleicht oder ist nicht im Netzwerk."
+  ],
   "791903bd25b0cffd": [
     [
       "count",
@@ -8250,6 +8294,8 @@
   "501e594307541b6b": "T3-Connect-Daten konnten nicht geladen werden.",
   "3d04fa76db44a4c8": ["Diese Verbindung erfordert ", ["scope"], "."],
   "849d98121b8e81c5": [["host"], " ist nicht verbunden."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "0521142bfed308ba": [
     "Der Endpunkt der Remote-Umgebung ",
     ["url"],
@@ -12574,6 +12620,8 @@
   "4b4347a583a51a97": "Braucht dich",
   "bab7c92e58ba25f2": "Kein Bot kümmert sich um dieses Projekt",
   "78247486af7674b0": "Füge es auf der Seite eines Bots unter „Projekte“ hinzu. Jeder Bot kann weiterhin darin arbeiten.",
+  "1acc10c693475d05": "Der Rechner des Bots",
+  "24d9585faad8e4c3": "Nicht jetzt",
   "f5e7433b460e2114": "Projekt nicht hinzugefügt",
   "3b89afbe41e33667": "Ordnerpfad",
   "d9d9a3d7a0cf8739": ["PR #", ["number"]],

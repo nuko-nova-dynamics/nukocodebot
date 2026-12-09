@@ -1,17 +1,12 @@
 import { nukoIsBot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import {
   type NukoBotProject,
   nukoHomeProjectChoices,
   nukoSameProject,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable } from "react-native";
 
@@ -20,11 +15,11 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import * as Dialog from "../../components/ui/Dialog";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListSection } from "../../components/ui/ListSection";
-import { m } from "../../i18n/messages";
 import { useProjects } from "../../state/entities";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { alertNukoBotFailure } from "./botFailure";
 
 const ACTION_ROW_CLASS =
   "min-h-14 flex-row items-center gap-3 bg-grouped-card px-4 py-3 active:opacity-70";
@@ -99,11 +94,12 @@ export function NukoBotHomeSection(props: {
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, nukoBotChain: { homeProject } },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      Dialog.alert(
-        gt`Failed to update Bot`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
+      alertNukoBotFailure({
+        title: gt`Failed to update Bot`,
+        environmentId: props.threadRef.environmentId,
+        result,
+        resend: () => save(homeProject),
+      });
     });
   };
   const title = project?.title ?? (live ? gt`Project no longer exists` : gt`Project not loaded`);

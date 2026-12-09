@@ -1,10 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import {
   NUKO_BOT_GOAL_TEXT_MAX_CHARS,
   type NukoBotChainUpdate,
@@ -13,21 +8,20 @@ import {
   nukoIsBot,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
-import * as Dialog from "../../components/ui/Dialog";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
 import { Menu } from "../../components/ui/Menu";
-import { m } from "../../i18n/messages";
 import { useNowMinuteMs } from "../../lib/clock";
 import { uuidv4 } from "../../lib/uuid";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { alertNukoBotFailure } from "./botFailure";
 
 const localDay = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -226,11 +220,11 @@ export function NukoBotGoalsSection(props: {
       input: { threadId: props.threadRef.threadId, nukoBotChain },
     }).then((result) => {
       if (result._tag !== "Failure") return true;
-      if (!isAtomCommandInterrupted(result))
-        Dialog.alert(
-          gt`Failed to update Bot`,
-          errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-        );
+      alertNukoBotFailure({
+        title: gt`Failed to update Bot`,
+        environmentId: props.threadRef.environmentId,
+        result,
+      });
       return false;
     });
   // The draft stays until the server takes it, so a refused goal is not lost.

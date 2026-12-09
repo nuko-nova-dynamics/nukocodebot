@@ -3845,6 +3845,50 @@
   "269fc3767a4e79e1": ["Odpowiada przez ", ["backup"]],
   "5890f9e65807c0e3": ["Wróci do ", ["main"], ", gdy zacznie odpowiadać."],
   "12be603c1f707247": ["Przełącz na ", ["model"]],
+  "f1e45bf5befed9ce": "Komputera tego Bota nie ma już w połączeniach tej aplikacji.",
+  "d63a78520d5e034d": [
+    "Dostęp tego urządzenia do ",
+    ["host"],
+    " nie pozwala na tę zmianę. Sparuj je ponownie linkiem, który na nią pozwala."
+  ],
+  "9cb392123f1a8864": "Nuko na hoście nie podał powodu.",
+  "f0a5e4a28b8d0a08": "To urządzenie jest offline. Spróbuj ponownie, gdy wróci do sieci.",
+  "94510f14a42ce036": [
+    "Twoje logowanie na ",
+    ["host"],
+    " wygasło. Zaloguj się ponownie albo sparuj to urządzenie nowym linkiem z ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "Dostęp tego urządzenia do ",
+    ["host"],
+    " został cofnięty. Zatwierdź je lub sparuj ponownie na ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " jeszcze nie zatwierdził tego urządzenia. Zatwierdź je w Ustawienia > Udostępnianie i dostęp na ",
+    ["host"],
+    "."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " nie akceptuje już logowania tego urządzenia. Sparuj je ponownie nowym linkiem z ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " Zmiana mogła się nie zapisać."],
+  "7bd2d68682d72401": [["host"], " przestał odpowiadać. Może być uśpiony albo poza siecią."],
+  "0ff98f039699bbb3": [
+    "Połączenie z ",
+    ["host"],
+    " zerwało się przed odpowiedzią. Zmiana mogła się nie zapisać."
+  ],
+  "849d98121b8e81c5": [["host"], " nie jest połączony."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "791903bd25b0cffd": [
     [
       "count",
@@ -4227,7 +4271,6 @@
   "c0fbf267bcd525b8": "Zaloguj się do Nuko Connect przed załadowaniem danych relay.",
   "501e594307541b6b": "Nie udało się załadować danych Nuko Connect.",
   "3d04fa76db44a4c8": ["To połączenie wymaga ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " nie jest połączony."],
   "0521142bfed308ba": [
     "Zdalny punkt końcowy środowiska ",
     ["url"],
@@ -25731,6 +25774,7 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "Nowa wiadomość",
+  "1acc10c693475d05": "Komputer Bota",
   "c831431c28a962c5": "Odepnij",
   "d8efb431c88cac4b": "Przypnij",
   "6697777f0efc4822": "Oznacz jako nieprzeczytane",

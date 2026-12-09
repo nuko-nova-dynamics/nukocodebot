@@ -7863,6 +7863,47 @@
   "269fc3767a4e79e1": ["Responde con ", ["backup"]],
   "5890f9e65807c0e3": ["Vuelve a ", ["main"], " cuando responda."],
   "12be603c1f707247": ["Cambiar a ", ["model"]],
+  "f1e45bf5befed9ce": "La máquina de este Bot ya no está en las conexiones de esta app.",
+  "d63a78520d5e034d": [
+    "El acceso de este dispositivo a ",
+    ["host"],
+    " no permite este cambio. Vuelve a vincularlo con un enlace que lo permita."
+  ],
+  "9cb392123f1a8864": "Nuko en el host no dijo por qué.",
+  "f0a5e4a28b8d0a08": "Este dispositivo no tiene conexión. Vuelve a intentarlo cuando se conecte.",
+  "94510f14a42ce036": [
+    "Tu sesión en ",
+    ["host"],
+    " caducó. Vuelve a iniciar sesión o vincula este dispositivo con un enlace nuevo de ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "Se revocó el acceso de este dispositivo a ",
+    ["host"],
+    ". Apruébalo o vincúlalo de nuevo en ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " aún no aprobó este dispositivo. Apruébalo en Ajustes > Compartir y acceso en ",
+    ["host"],
+    "."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " ya no acepta el inicio de sesión de este dispositivo. Vuelve a vincularlo con un enlace nuevo de ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " Puede que el cambio no se haya guardado."],
+  "0ff98f039699bbb3": [
+    "La conexión con ",
+    ["host"],
+    " se cortó antes de que respondiera. Puede que el cambio no se haya guardado."
+  ],
+  "7bd2d68682d72401": [["host"], " dejó de responder. Puede estar en reposo o fuera de la red."],
   "791903bd25b0cffd": [
     [
       "count",
@@ -8239,6 +8280,8 @@
   "501e594307541b6b": "No se pudieron cargar los datos de Nuko Connect.",
   "3d04fa76db44a4c8": ["Esta conexión requiere ", ["scope"], "."],
   "849d98121b8e81c5": [["host"], " no está conectado."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "0521142bfed308ba": [
     "El endpoint del entorno remoto ",
     ["url"],
@@ -12540,6 +12583,8 @@
   "4b4347a583a51a97": "Te necesitan",
   "bab7c92e58ba25f2": "Ningún Bot se ocupa de este proyecto",
   "78247486af7674b0": "Añádelo desde la página de un Bot, en Proyectos. Cualquier Bot puede seguir trabajando en él.",
+  "1acc10c693475d05": "La máquina del Bot",
+  "24d9585faad8e4c3": "Ahora no",
   "f5e7433b460e2114": "No se añadió el proyecto",
   "3b89afbe41e33667": "Ruta de la carpeta",
   "d9d9a3d7a0cf8739": ["PR #", ["number"]],

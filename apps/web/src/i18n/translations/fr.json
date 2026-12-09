@@ -3216,6 +3216,50 @@
   "269fc3767a4e79e1": ["Répond avec ", ["backup"]],
   "5890f9e65807c0e3": ["Retour à ", ["main"], " dès qu'il répond."],
   "12be603c1f707247": ["Passer à ", ["model"]],
+  "f1e45bf5befed9ce": "La machine de ce Bot ne figure plus dans les connexions de cette app.",
+  "d63a78520d5e034d": [
+    "L'accès de cet appareil à ",
+    ["host"],
+    " n'autorise pas cette modification. Associez-le de nouveau avec un lien qui l'autorise."
+  ],
+  "9cb392123f1a8864": "Nuko sur l'hôte n'a pas donné de raison.",
+  "f0a5e4a28b8d0a08": "Cet appareil est hors ligne. Réessayez une fois qu'il est de nouveau en ligne.",
+  "94510f14a42ce036": [
+    "Votre connexion à ",
+    ["host"],
+    " a expiré. Reconnectez-vous, ou associez cet appareil avec un nouveau lien de ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "L'accès de cet appareil à ",
+    ["host"],
+    " a été révoqué. Approuvez-le ou associez-le de nouveau sur ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " n'a pas encore approuvé cet appareil. Approuvez-le dans Paramètres > Partage et accès sur ",
+    ["host"],
+    "."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " n'accepte plus la connexion de cet appareil. Associez-le de nouveau avec un nouveau lien de ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " La modification n'a peut-être pas été enregistrée."],
+  "7bd2d68682d72401": [["host"], " ne répond plus. Il est peut-être en veille ou hors réseau."],
+  "0ff98f039699bbb3": [
+    "La connexion à ",
+    ["host"],
+    " a été coupée avant sa réponse. La modification n'a peut-être pas été enregistrée."
+  ],
+  "849d98121b8e81c5": [["host"], " n’est pas connecté."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "791903bd25b0cffd": [
     [
       "count",
@@ -3610,7 +3654,6 @@
   "c0fbf267bcd525b8": "Connectez-vous à Nuko Connect avant de charger les données du relais.",
   "501e594307541b6b": "Impossible de charger les données Nuko Connect.",
   "3d04fa76db44a4c8": ["Cette connexion nécessite ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " n’est pas connecté."],
   "0521142bfed308ba": [
     "Le point de terminaison distant de l’environnement ",
     ["url"],
@@ -24199,6 +24242,7 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "Nouveau message",
+  "1acc10c693475d05": "La machine du Bot",
   "c831431c28a962c5": "Désépingler",
   "d8efb431c88cac4b": "Épingler",
   "6697777f0efc4822": "Marquer comme non lu",

@@ -13,6 +13,7 @@ import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-react";
 
 import { m } from "../i18n/messages";
+import { noteGuardDenial } from "../nuko/botUi/guardDenial"; // nuko:
 
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "./session";
 import { useAtomCommand } from "./use-atom-command";
@@ -45,10 +46,12 @@ export function useOrchestrationCommand<W extends { readonly environmentId: Envi
     if (!permitted(value.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
-          new EnvironmentAuthorizationError({
-            requiredScope: AuthOrchestrationOperateScope,
-            message: m(ORCHESTRATION_OPERATE_DENIED_MESSAGE),
-          }),
+          noteGuardDenial(
+            new EnvironmentAuthorizationError({
+              requiredScope: AuthOrchestrationOperateScope,
+              message: m(ORCHESTRATION_OPERATE_DENIED_MESSAGE),
+            }),
+          ), // nuko: lets a Bot's error say the connection failed, not the permission
         ),
       );
     }

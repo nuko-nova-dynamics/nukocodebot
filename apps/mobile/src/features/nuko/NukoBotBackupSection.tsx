@@ -1,23 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { type ModelSelection, nukoIsBot, type ScopedThreadRef } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { msg, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useState } from "react";
 
-import * as Dialog from "../../components/ui/Dialog";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListSection } from "../../components/ui/ListSection";
-import { m } from "../../i18n/messages";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { alertNukoBotFailure } from "./botFailure";
 
 /** The model a Bot's turn retries on once when its provider or model fails, on its page. */
 export function NukoBotBackupSection(props: {
@@ -52,11 +46,12 @@ export function NukoBotBackupSection(props: {
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, nukoBotChain: { backupModel } },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      Dialog.alert(
-        gt`Failed to update Bot`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
+      alertNukoBotFailure({
+        title: gt`Failed to update Bot`,
+        environmentId: props.threadRef.environmentId,
+        result,
+        resend: () => save(backupModel),
+      });
     });
   };
 

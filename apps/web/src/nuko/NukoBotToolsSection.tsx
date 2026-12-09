@@ -1,5 +1,4 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   type NukoBotToolFixButton,
   nukoBotToolSecretName,
@@ -29,7 +28,6 @@ import {
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
-  squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthProvidersManageScope,
@@ -85,7 +83,8 @@ import { Input } from "~/components/ui/input";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { toastManager } from "~/components/ui/toast";
-import { m } from "~/i18n/messages";
+import { nukoBotFailureOf, toastNukoBotFailure } from "~/nuko/botUi/botFailure";
+import { NukoBotHostNote } from "~/nuko/botUi/NukoBotHostNote";
 import { cn } from "~/lib/utils";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { useProjects, useQuietThreadShell } from "~/state/entities";
@@ -129,7 +128,7 @@ function NukoBotToolFix(props: {
   const { check } = props;
   const failed = (result: AtomCommandResult<unknown, unknown> & { readonly _tag: "Failure" }) => {
     if (isAtomCommandInterrupted(result)) return;
-    setError(thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`);
+    setError(nukoBotFailureOf(environmentId, result).description);
   };
 
   const { button } = props;
@@ -412,12 +411,10 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
         inspection.refresh();
         return;
       }
-      if (isAtomCommandInterrupted(result)) return;
-      toastManager.add({
-        type: "error",
+      toastNukoBotFailure({
         title: gt`Failed to update Bot`,
-        description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+        environmentId: props.threadRef.environmentId,
+        result,
       });
     });
 
@@ -749,7 +746,9 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
           ) : null}
           {rows.length === 0 && homeRows.length === 0 ? (
             <p className="px-2.5 text-xs text-muted-foreground">
-              {gt`No tools on ${{ machine }} yet.`}
+              <NukoBotHostNote environmentId={props.threadRef.environmentId}>
+                {gt`No tools on ${{ machine }} yet.`}
+              </NukoBotHostNote>
             </p>
           ) : null}
           {rows.length === 0 ? null : (

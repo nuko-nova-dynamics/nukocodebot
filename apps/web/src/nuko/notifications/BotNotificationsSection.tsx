@@ -1,10 +1,5 @@
 import { nukoIsBot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import {
   applyNukoBotNotificationsChange,
   type NukoBotNotificationsChange,
@@ -29,8 +24,7 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
-import { toastManager } from "~/components/ui/toast";
-import { m } from "~/i18n/messages";
+import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { useQuietThreadShell } from "~/state/entities";
 import { threadEnvironment } from "~/state/threads";
@@ -60,12 +54,10 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
         nukoBotChain: { notifications: applyNukoBotNotificationsChange(settings, change) },
       },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      toastManager.add({
-        type: "error",
+      toastNukoBotFailure({
         title: gt`Failed to update Bot`,
-        description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+        environmentId: props.threadRef.environmentId,
+        result,
       });
     });
 

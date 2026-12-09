@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   deriveNukoBackupNotice,
   nukoModelName,
@@ -8,17 +7,12 @@ import {
   nukoSwitchLabel,
   nukoTroubleText,
 } from "@t3tools/client-runtime/nuko/backup-model";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, MessageId, type ScopedThreadRef } from "@t3tools/contracts";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
 import { Button } from "../../../components/ui/Button";
-import * as Dialog from "../../../components/ui/Dialog";
 import { Notice } from "../../../components/ui/Notice";
 import { m } from "../../../i18n/messages";
 import { uuidv4 } from "../../../lib/uuid";
@@ -28,6 +22,7 @@ import { stickyComposerModelSelectionAtom } from "../../../state/use-composer-dr
 import { threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useQuietThreadStructure } from "../../../state/use-thread-detail";
+import { alertNukoBotFailure } from "../botFailure";
 
 /**
  * A Bot chat's line about its model: it answers on its backup, or its last turn failed because
@@ -84,11 +79,12 @@ export function NukoBackupNotice(props: { readonly threadRef: ScopedThreadRef })
       },
     });
     setSwitchingRunId(null);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-    Dialog.alert(
-      m(msg("Could not switch the Bot's model")),
-      errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-    );
+    // No resend: a second start could run the Bot twice.
+    alertNukoBotFailure({
+      title: m(msg("Could not switch the Bot's model")),
+      environmentId: props.threadRef.environmentId,
+      result,
+    });
   };
   return (
     <View className="gap-2 px-4 pb-3">

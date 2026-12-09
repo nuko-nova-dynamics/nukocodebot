@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   type EnrollmentAction,
   enrollmentActionLabel,
@@ -8,18 +7,13 @@ import {
   enrollmentStatusLabel,
   sortEnrollments,
 } from "@t3tools/client-runtime/nuko/standby-enrollments";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, StandbyEnrollment } from "@t3tools/contracts";
 import { part, plural, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { SettingsRow, SettingsSection } from "~/components/settings/settingsLayout";
-import { toastManager } from "~/components/ui/toast";
-import { m } from "~/i18n/messages";
+import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { usePeerLinkHosts } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -107,12 +101,10 @@ function NukoStandbyEnrollments(props: {
       input: enrollmentDecision(enrollment, action),
     });
     setBusyId(null);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-    toastManager.add({
-      type: "error",
+    toastNukoBotFailure({
       title: gt`Failed to update standby request`,
-      description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+      environmentId,
+      result,
     });
   };
 

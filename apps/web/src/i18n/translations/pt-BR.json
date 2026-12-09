@@ -3193,6 +3193,50 @@
   "269fc3767a4e79e1": ["Respondendo com ", ["backup"]],
   "5890f9e65807c0e3": ["Volta para ", ["main"], " quando responder."],
   "12be603c1f707247": ["Mudar para ", ["model"]],
+  "f1e45bf5befed9ce": "A máquina deste Bot não está mais nas conexões deste app.",
+  "d63a78520d5e034d": [
+    "O acesso deste dispositivo a ",
+    ["host"],
+    " não permite esta alteração. Pareie-o de novo com um link que a permita."
+  ],
+  "9cb392123f1a8864": "O Nuko no host não disse o motivo.",
+  "f0a5e4a28b8d0a08": "Este dispositivo está offline. Tente de novo quando ele voltar a ficar online.",
+  "94510f14a42ce036": [
+    "Seu login em ",
+    ["host"],
+    " expirou. Entre de novo ou pareie este dispositivo com um link novo de ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "O acesso deste dispositivo a ",
+    ["host"],
+    " foi revogado. Aprove ou pareie de novo em ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " ainda não aprovou este dispositivo. Aprove em Configurações > Compartilhamento e acesso em ",
+    ["host"],
+    "."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " não aceita mais o login deste dispositivo. Pareie de novo com um link novo de ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " A alteração pode não ter sido salva."],
+  "7bd2d68682d72401": [["host"], " parou de responder. Talvez esteja em repouso ou fora da rede."],
+  "0ff98f039699bbb3": [
+    "A conexão com ",
+    ["host"],
+    " caiu antes da resposta. A alteração pode não ter sido salva."
+  ],
+  "849d98121b8e81c5": [["host"], " não está conectado."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "791903bd25b0cffd": [
     [
       "count",
@@ -3575,7 +3619,6 @@
   "c0fbf267bcd525b8": "Entre no Nuko Connect antes de carregar os dados do relay.",
   "501e594307541b6b": "Não foi possível carregar os dados do Nuko Connect.",
   "3d04fa76db44a4c8": ["Esta conexão exige ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " não está conectado."],
   "0521142bfed308ba": [
     "O endpoint do ambiente remoto ",
     ["url"],
@@ -24100,6 +24143,7 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "Nova mensagem",
+  "1acc10c693475d05": "A máquina do Bot",
   "c831431c28a962c5": "Desafixar",
   "d8efb431c88cac4b": "Fixar",
   "6697777f0efc4822": "Marcar como não lido",

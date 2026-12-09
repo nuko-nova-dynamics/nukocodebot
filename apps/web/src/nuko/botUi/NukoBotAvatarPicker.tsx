@@ -7,7 +7,6 @@ import {
   type AvatarState,
   botAvatarFor,
 } from "@t3tools/client-runtime/state/bot-avatar";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { BotAvatarChoice, BotAvatarShape, ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
@@ -16,11 +15,11 @@ import { BotAvatar } from "~/components/bot/BotAvatar";
 import { useBotFidget } from "~/components/bot/useBotFidget";
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
-import { toastManager } from "~/components/ui/toast";
 import { cn } from "~/lib/utils";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 
 // A white avatar on the light theme needs an edge to be seen; the dark theme needs none.
 export const NUKO_AVATAR_EDGE_CLASS = "drop-shadow-xs drop-shadow-black/70 dark:drop-shadow-none";
@@ -65,8 +64,12 @@ export function NukoBotAvatarPicker(props: {
       environmentId: props.threadRef.environmentId,
       input: { threadId, botAvatar: avatar },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      toastManager.add({ type: "error", title: gt`Failed to update Bot` });
+      toastNukoBotFailure({
+        title: gt`Failed to update Bot`,
+        environmentId: props.threadRef.environmentId,
+        result,
+        resend: () => pick(avatar),
+      });
     });
   return (
     <Popover>

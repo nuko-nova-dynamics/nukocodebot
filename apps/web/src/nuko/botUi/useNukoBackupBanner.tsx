@@ -1,4 +1,3 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   deriveNukoBackupNotice,
   nukoModelName,
@@ -8,10 +7,6 @@ import {
   nukoSwitchLabel,
   nukoTroubleText,
 } from "@t3tools/client-runtime/nuko/backup-model";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import {
   AuthOrchestrationOperateScope,
@@ -24,8 +19,8 @@ import { useState } from "react";
 
 import type { ComposerBannerStackItem } from "~/components/chat/ComposerBannerStack";
 import { Button } from "~/components/ui/button";
-import { toastManager } from "~/components/ui/toast";
 import { m } from "~/i18n/messages";
+import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { newMessageId } from "~/lib/utils";
 import { useEnvironmentProviders } from "~/state/environments";
 import { useComposerDraftStore } from "~/composerDraftStore";
@@ -102,12 +97,11 @@ export function useNukoBackupBanner(
       },
     });
     setSwitchingRunId(null);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-    toastManager.add({
-      type: "error",
+    // No resend: a second start could run the Bot twice.
+    toastNukoBotFailure({
       title: m(msg("Could not switch the Bot's model")),
-      description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+      environmentId,
+      result,
     });
   };
   return {

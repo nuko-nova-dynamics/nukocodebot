@@ -1,5 +1,4 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   type NukoBotToolFixButton,
   nukoBotToolSecretName,
@@ -29,7 +28,6 @@ import {
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
-  squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthProvidersManageScope,
@@ -48,7 +46,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Redacted from "effect/Redacted";
-import { msg, useGT } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { use, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 
@@ -60,7 +58,6 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
-import { m } from "../../i18n/messages";
 import { relativeTime } from "../../lib/time";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -70,6 +67,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { McpSignInSheet } from "../threads/McpSignInSheet";
 import { botChatEnvironment } from "./botChat/botChatState";
 import { standbyEnvironment } from "./standby/standbyState";
+import { alertNukoBotFailure, nukoBotFailureOf } from "./botFailure";
 
 const PICKER_LIMIT = 40;
 // A standby's rows are for reading: the fixes and edits act on the Bot's home.
@@ -105,9 +103,7 @@ function NukoBotToolFix(props: {
   const { check } = props;
   const failed = (result: AtomCommandResult<unknown, unknown> & { readonly _tag: "Failure" }) => {
     if (isAtomCommandInterrupted(result)) return;
-    setError(
-      errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-    );
+    setError(nukoBotFailureOf(props.threadRef.environmentId, result).description);
   };
   const errorLine =
     error === null ? null : (
@@ -380,11 +376,11 @@ export function NukoBotToolsSection(props: {
         inspection.refresh();
         return;
       }
-      if (isAtomCommandInterrupted(result)) return;
-      Dialog.alert(
-        gt`Failed to update Bot`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
+      alertNukoBotFailure({
+        title: gt`Failed to update Bot`,
+        environmentId: props.threadRef.environmentId,
+        result,
+      });
     });
   const sourceLabel = (from: NukoBotToolSource | undefined) => {
     if (from === undefined) return gt`1Password, Agent Secrets`;

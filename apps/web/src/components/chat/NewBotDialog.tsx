@@ -1,12 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { nukoNewBotOfferedTools } from "@t3tools/client-runtime/nuko/bot-tools";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
@@ -24,7 +20,6 @@ import { Atom } from "effect/reactivity";
 import { useState, type FormEvent } from "react";
 
 import { useEnvironmentSettings } from "~/hooks/useSettings";
-import { m } from "~/i18n/messages";
 import { getCustomModelOptionsByInstance, selectsPlanAgent } from "~/modelSelection";
 import { providerInstanceEntriesFor } from "~/providerInstances";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -33,6 +28,7 @@ import { useProjects } from "~/state/entities";
 import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
+import { nukoBotFailureAction, nukoBotFailureOf } from "~/nuko/botUi/botFailure";
 import { botChatEnvironment } from "~/nuko/botUi/state";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -135,6 +131,7 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
     });
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorAction, setErrorAction] = useState<ReturnType<typeof nukoBotFailureAction>>(null);
 
   const instanceEntries = providerInstanceEntriesFor(providers, settings, null);
   const selection = picked ?? scheduledTaskDefaultModel(settings, null, instanceEntries);
@@ -155,6 +152,7 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
     if (!ready || selection === null) return;
     setPending(true);
     setError(null);
+    setErrorAction(null);
     const result = await create({
       environmentId,
       // The Bot names itself once it knows its job.
@@ -182,7 +180,10 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
-      setError(thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`);
+      const failure = nukoBotFailureOf(environmentId, result);
+      setError(failure.description);
+      // No resend: a create whose reply was lost may have made the Bot already.
+      setErrorAction(nukoBotFailureAction(environmentId, failure, undefined));
     }
   };
 
@@ -220,6 +221,9 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
                     // Each machine has its own providers, so its default model applies.
                     setPicked(null);
                     setHomeId(null);
+                    // The failure and its Reconnect were about the machine just left.
+                    setError(null);
+                    setErrorAction(null);
                   }}
                 >
                   <SelectTrigger aria-label={gt`Machine`} className="w-full" size="sm">
@@ -352,6 +356,21 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
             {error === null ? null : (
               <p className="text-destructive text-xs" role="alert">
                 {error}
+                {errorAction === null ? null : (
+                  <>
+                    {" "}
+                    <InlineButton
+                      tone="muted"
+                      onClick={() => {
+                        errorAction.run();
+                        setError(null);
+                        setErrorAction(null);
+                      }}
+                    >
+                      {errorAction.label}
+                    </InlineButton>
+                  </>
+                )}
               </p>
             )}
           </form>

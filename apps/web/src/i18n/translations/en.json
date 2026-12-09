@@ -3141,6 +3141,50 @@
   "269fc3767a4e79e1": ["Answering on ", ["backup"]],
   "5890f9e65807c0e3": ["Back to ", ["main"], " once it answers."],
   "12be603c1f707247": ["Switch to ", ["model"]],
+  "f1e45bf5befed9ce": "This Bot's machine is no longer in this app's connections.",
+  "d63a78520d5e034d": [
+    "This device's access to ",
+    ["host"],
+    " does not allow this change. Pair it again with a link that grants it."
+  ],
+  "9cb392123f1a8864": "Nuko on the host did not say why.",
+  "f0a5e4a28b8d0a08": "This device is offline. Try again once it's back online.",
+  "94510f14a42ce036": [
+    "Your sign-in on ",
+    ["host"],
+    " expired. Sign in again, or pair this device with a new link from ",
+    ["host"],
+    "."
+  ],
+  "16f14e05360dfbab": [
+    "This device's access to ",
+    ["host"],
+    " was revoked. Approve or pair it again on ",
+    ["host"],
+    "."
+  ],
+  "2303af750e489e45": [
+    ["host"],
+    " has not approved this device yet. Approve it in Settings > Sharing & access on ",
+    ["host"],
+    "."
+  ],
+  "900470a6f9118fac": [
+    ["host"],
+    " no longer accepts this device's sign-in. Pair it again with a new link from ",
+    ["host"],
+    "."
+  ],
+  "7b982ccd479d80db": [["cause"], " The change may not have saved."],
+  "7bd2d68682d72401": [["host"], " stopped responding. It may be asleep or off the network."],
+  "0ff98f039699bbb3": [
+    "The connection to ",
+    ["host"],
+    " dropped before it answered. The change may not have saved."
+  ],
+  "849d98121b8e81c5": [["host"], " is not connected."],
+  "94a5dfddd1675dfb": [["headline"], "."],
+  "0d202098cb7556e8": [["headline"], ". ", ["step"]],
   "791903bd25b0cffd": [
     [
       "count",
@@ -3515,7 +3559,6 @@
   "c0fbf267bcd525b8": "Sign in to Nuko Connect before loading relay data.",
   "501e594307541b6b": "Could not load Nuko Connect data.",
   "3d04fa76db44a4c8": ["This connection requires ", ["scope"], "."],
-  "849d98121b8e81c5": [["host"], " is not connected."],
   "0521142bfed308ba": [
     "Remote environment endpoint ",
     ["url"],
@@ -23798,6 +23841,7 @@
     " is working…"
   ],
   "bc975d9ae412d9e4": "New message",
+  "1acc10c693475d05": "The Bot's machine",
   "c831431c28a962c5": "Unpin",
   "d8efb431c88cac4b": "Pin",
   "6697777f0efc4822": "Mark as unread",

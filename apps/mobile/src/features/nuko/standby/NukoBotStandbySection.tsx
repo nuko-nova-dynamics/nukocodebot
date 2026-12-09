@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
   homeName,
@@ -9,13 +8,9 @@ import {
   standbyStatusLine,
 } from "@t3tools/client-runtime/nuko/standby";
 import { enrollmentDecision } from "@t3tools/client-runtime/nuko/standby-enrollments";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { msg, T, useGT, useMessages, Var } from "gt-react-native";
+import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
 
 import { RelativeTime } from "../../../components/RelativeTime";
@@ -24,7 +19,6 @@ import * as Dialog from "../../../components/ui/Dialog";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../../components/ui/ListChoiceRow";
 import { ListSection } from "../../../components/ui/ListSection";
-import { m } from "../../../i18n/messages";
 import { useNowMinuteMs } from "../../../lib/clock";
 import { useEnvironments } from "../../../state/environments";
 import { peerLinkEnvironment, useLinkedEnvironments } from "../../../state/peerLinks";
@@ -32,6 +26,7 @@ import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { standbyEnrollmentEnvironment } from "./enrollmentsState";
 import { standbyEnvironment } from "./standbyState";
+import { alertNukoBotFailure } from "../botFailure";
 
 /**
  * A Bot's home and standby on its page. Home always answers on its own; the standby holds a copy
@@ -98,11 +93,11 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
       }),
     });
     setBusy(false);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-    Dialog.alert(
-      gt`Failed to update standby`,
-      errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-    );
+    alertNukoBotFailure({
+      title: gt`Failed to update standby`,
+      environmentId: environmentId,
+      result,
+    });
   };
   const choose = (target: { readonly environmentId: EnvironmentId; readonly label: string }) =>
     Dialog.confirm({
@@ -120,11 +115,11 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
       input: enrollmentDecision(request, "approve"),
     });
     setApproving(false);
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-    Dialog.alert(
-      gt`Failed to update standby request`,
-      errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-    );
+    alertNukoBotFailure({
+      title: gt`Failed to update standby request`,
+      environmentId: standbyId,
+      result,
+    });
   };
 
   const statusKind = status.data?.status ?? "none";

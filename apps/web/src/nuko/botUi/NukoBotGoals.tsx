@@ -1,9 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import {
   NUKO_BOT_GOAL_TEXT_MAX_CHARS,
   type NukoBotChainUpdate,
@@ -47,9 +42,8 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { toastManager } from "~/components/ui/toast";
 import { useNowMinute } from "~/hooks/useNowMinute";
-import { m } from "~/i18n/messages";
+import { toastNukoBotFailure } from "~/nuko/botUi/botFailure";
 import { cn, randomUUID } from "~/lib/utils";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { useQuietThreadShell } from "~/state/entities";
@@ -500,12 +494,11 @@ export function NukoBotGoals(props: { threadRef: ScopedThreadRef }) {
       input: { threadId: props.threadRef.threadId, nukoBotChain },
     }).then((result) => {
       if (result._tag !== "Failure") return true;
-      if (isAtomCommandInterrupted(result)) return false;
-      toastManager.add({
-        type: "error",
+      // No resend: the goal card's own state shows the change did not land, and the user redoes it.
+      toastNukoBotFailure({
         title: gt`Failed to update Bot`,
-        description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+        environmentId: props.threadRef.environmentId,
+        result,
       });
       return false;
     });
