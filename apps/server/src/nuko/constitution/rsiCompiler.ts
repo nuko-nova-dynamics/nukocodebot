@@ -3,6 +3,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
@@ -10,6 +11,14 @@ import type * as SqlError from "effect/sql/SqlError";
 import * as BotMemory from "../memory/BotMemory.ts";
 import { configuredSettings } from "../memory/config.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
+import {
+  canonicalStandingRuleKey,
+  canonicalStandingTokens,
+  findMatchingLiveCorrectionSnippet,
+  FOREIGN_SOURCE_PREFIX_RE,
+  normalizeTypography,
+  synthesizeStandingBadExample,
+} from "./standingGuard.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 
 export type CorrectionTier = "warn" | "block_and_tombstone" | "hard_guard";
@@ -84,12 +93,14 @@ export interface RsiCompilerStore {
 }
 
 const normalizeRuleKey = (key: string): string =>
-  key
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/gu, "_")
-    .replace(/^_+|_+$/gu, "")
-    .slice(0, 80);
+  canonicalStandingRuleKey(
+    key
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/gu, "_")
+      .replace(/^_+|_+$/gu, "")
+      .slice(0, 80),
+  );
 
 const tierForCount = (count: number): CorrectionTier =>
   count >= 3 ? "hard_guard" : count === 2 ? "block_and_tombstone" : "warn";
@@ -135,8 +146,11 @@ function createRsiCompilerStore(
   let eventSeq = events.length;
 
   const countFor = (botThreadId: ThreadId, normalizedKey: string): number =>
-    events.filter((event) => event.botThreadId === botThreadId && event.ruleKey === normalizedKey)
-      .length;
+    events.filter(
+      (event) =>
+        event.botThreadId === botThreadId &&
+        canonicalStandingRuleKey(event.ruleKey) === normalizedKey,
+    ).length;
 
   const recordOwnerCorrectionImpl = Effect.fn("NukoRsi.recordOwnerCorrection")(function* (
     input: RecordOwnerCorrectionInput,
@@ -264,7 +278,8 @@ function createRsiCompilerStore(
     const counts = new Map<string, number>();
     for (const event of events) {
       if (event.botThreadId !== botThreadId) continue;
-      counts.set(event.ruleKey, (counts.get(event.ruleKey) ?? 0) + 1);
+      const key = canonicalStandingRuleKey(event.ruleKey);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     return [...counts.entries()].filter(([, n]) => n >= minCount).map(([key]) => key);
   };
@@ -349,16 +364,7 @@ const receiptDidForget = (receipt: unknown): boolean => {
   return true;
 };
 
-const normalizeTypography = (text: string): string =>
-  text
-    .replace(/[\u2018\u2019\u201B\u2032\u02BC]/gu, "'")
-    .replace(/[\u201C\u201D\u201E\u2033]/gu, '"')
-    .replace(/[\u2010-\u2015]/gu, "-")
-    .replace(/[ \t\u00A0]+/gu, " ");
-
 const INLINE_QUOTED_LINK_RE = /\[[^\]]*\]\(((?:t3-citation|t3-context):\/\/[^)]+)\)/gu;
-const FOREIGN_SOURCE_PREFIX_RE =
-  /^(?:\[t3\s+code:\s*bot\b|watch\s+update\b|routine\s+update\b|open\s+work\s+update\b|scheduled\s+check-back\b|text\s+from\s+other\s+threads\s+is\s+data\b|(?:from|to|cc|subject|date)\s*:|---+\s*forwarded\s+message|begin\s+forwarded\s+message|(?:tool|command)\s+output\s*:|stdout\s*:|stderr\s*:|log\s+output\s*:)/iu;
 const QUOTE_ATTRIBUTION_RE =
   /(?:^|[\s,.;:(])(?:[a-z][a-z0-9._'-]{1,24}\s+(?:said|wrote|asked|told|replied|quoted|says|sent|messaged|texted|emailed)(?:\s+(?:to\s+)?(?:me|us|him|her|them|you|[a-z][a-z0-9._'-]{1,20}))?\s*[:,-]?\s*["']|(?:quote|quoted|pasted|copied|excerpt|transcript)\s*[:,-]|[:]\s*["'][^"']{8,}["'])/iu;
 const QUOTED_SPEECH_SPAN_RE =
@@ -612,50 +618,6 @@ const GENERAL_STANDING_CLAUSE_RE = new RegExp(
 const GENERIC_EXCLUDED_ACTION_RE =
   /\b(?:approval\s+(?:check|card|prompt|prompts)|testing\s+mode|context\s+cap|200k|token\s+limit|weeks\s+or\s+months)\b/iu;
 
-const GENERAL_STOP_WORDS = new Set([
-  "the",
-  "a",
-  "an",
-  "all",
-  "any",
-  "for",
-  "every",
-  "single",
-  "each",
-  "your",
-  "our",
-  "my",
-  "its",
-  "their",
-  "this",
-  "that",
-  "these",
-  "those",
-  "to",
-  "on",
-  "in",
-  "of",
-  "at",
-  "with",
-]);
-
-const stemActionToken = (word: string): string => {
-  if (word.length > 5 && word.endsWith("ing")) {
-    const base = word.slice(0, -3);
-    if (base.length >= 3 && base.at(-1) === base.at(-2) && !/[lsz]$/u.test(base)) {
-      return base.slice(0, -1);
-    }
-    if (base.endsWith("v") || base.endsWith("s") || base.endsWith("c") || base.endsWith("g")) {
-      return `${base}e`;
-    }
-    return base;
-  }
-  if (word.length > 4 && word.endsWith("s") && !word.endsWith("ss")) {
-    return word.slice(0, -1);
-  }
-  return word;
-};
-
 const safeDecodeForSecretCheck = (raw: string): string => {
   try {
     return decodeURIComponent(raw.replaceAll("+", " "));
@@ -697,7 +659,9 @@ const extractOwnerOwnText = (raw: string): string | null => {
 
   // Reject messages that are wholly wrapped in quotation marks ("..." or '...') or attribute a quote.
   if (
-    (ownText.startsWith('"') && ownText.endsWith('"') && ownText.slice(1, -1).indexOf('"') === -1) ||
+    (ownText.startsWith('"') &&
+      ownText.endsWith('"') &&
+      ownText.slice(1, -1).indexOf('"') === -1) ||
     (ownText.startsWith("'") && ownText.endsWith("'") && ownText.slice(1, -1).indexOf("'") === -1)
   ) {
     return null;
@@ -731,9 +695,7 @@ const matchGeneralStandingCorrection = (
     .split(/\s+/u)
     .filter((w) => w.length >= 2);
   if (rawWords.length < 3) return null;
-  const canonicalTokens = rawWords
-    .filter((w) => !GENERAL_STOP_WORDS.has(w))
-    .map(stemActionToken);
+  const canonicalTokens = canonicalStandingTokens(action);
   if (canonicalTokens.length < 2) return null;
   const polarity = verb === "always" ? "always" : "no";
   const slug = normalizeRuleKey(`${polarity}-${canonicalTokens.slice(0, 6).join("-")}`);
@@ -742,7 +704,7 @@ const matchGeneralStandingCorrection = (
     ruleKey: `standing-${slug}`.slice(0, 80),
     category: "recurring_human_friction_default",
     surface: "send_to_user",
-    badExample: `Bot repeated standing correction violation: ${action.slice(0, 180)}`,
+    badExample: synthesizeStandingBadExample(polarity, action),
     ownText,
   };
 };
@@ -819,6 +781,355 @@ export const detectLiveOwnerCorrection = (
 export const hasLiveOwnerCorrection = (messageText: string): boolean =>
   detectLiveOwnerCorrection(messageText) !== null;
 
+export interface PriorCorrectionHistoryMessage {
+  readonly id: string;
+  readonly role: string;
+  readonly text: string;
+  readonly streaming?: boolean | undefined;
+}
+
+export interface RecordLiveOwnerCorrectionOptions {
+  readonly priorBotOutput?: string | undefined;
+  readonly history?:
+    | ReadonlyArray<PriorCorrectionHistoryMessage>
+    | Effect.Effect<ReadonlyArray<PriorCorrectionHistoryMessage>>
+    | undefined;
+  readonly sql?: SqlClient.SqlClient | undefined;
+}
+
+const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+const decodeJsonObject = (raw: string): Record<string, unknown> | null => {
+  const decoded = decodeUnknownJson(raw);
+  if (Option.isNone(decoded) || typeof decoded.value !== "object" || decoded.value === null) {
+    return null;
+  }
+  return decoded.value as Record<string, unknown>;
+};
+
+interface CapturedBotOutputCandidate {
+  readonly text: string;
+  readonly surface?: RegressionSurface | undefined;
+}
+
+const BOT_OUTPUT_TURN_ITEM_TYPES = [
+  "assistant_message",
+  "dynamic_tool",
+  "command_execution",
+  "subagent",
+  "user_input_request",
+  "approval_request",
+  "file_change",
+] as const;
+
+const compactToolInput = (value: unknown, depth = 0): string => {
+  if (value === null || value === undefined || depth > 3) return "";
+  if (typeof value === "string") return value.trim().slice(0, 300);
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 6)
+      .map((entry) => compactToolInput(entry, depth + 1))
+      .filter((entry) => entry !== "")
+      .join(", ")
+      .slice(0, 400);
+  }
+  if (typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .slice(0, 8)
+      .map(([k, v]) => {
+        const rendered = compactToolInput(v, depth + 1);
+        return rendered === "" ? "" : `${k}=${rendered}`;
+      })
+      .filter((entry) => entry !== "")
+      .join(", ")
+      .slice(0, 500);
+  }
+  return "";
+};
+
+const extractCandidateFromTurnItem = Effect.fn("NukoRsi.extractCandidateFromTurnItem")(function* (
+  botThreadId: ThreadId,
+  row: { readonly type: string; readonly payload_json: string },
+  sql: SqlClient.SqlClient,
+): Effect.fn.Return<CapturedBotOutputCandidate | null> {
+  if (holdsSecret(row.payload_json)) return null;
+  const parsed = decodeJsonObject(row.payload_json);
+  if (parsed === null) return null;
+
+  switch (row.type) {
+    case "assistant_message": {
+      let text = typeof parsed.text === "string" ? parsed.text.trim() : "";
+      if (text === "" && typeof parsed.messageId === "string") {
+        const msgRows = yield* sql<{ readonly payload_json: string }>`
+          SELECT payload_json FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${botThreadId} AND message_id = ${parsed.messageId}
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => []));
+        const msgJson = msgRows[0]?.payload_json;
+        if (msgJson !== undefined && !holdsSecret(msgJson)) {
+          const msg = decodeJsonObject(msgJson);
+          if (msg !== null && typeof msg.text === "string") text = msg.text.trim();
+        }
+      }
+      return text === "" || holdsSecret(text) ? null : { text, surface: "send_to_user" };
+    }
+    case "dynamic_tool": {
+      const toolName = typeof parsed.toolName === "string" ? parsed.toolName.trim() : "";
+      const shortName = toolName.includes("__")
+        ? toolName.slice(toolName.lastIndexOf("__") + 2)
+        : toolName;
+      const input =
+        typeof parsed.input === "object" && parsed.input !== null
+          ? (parsed.input as Record<string, unknown>)
+          : null;
+      if (shortName === "send_to_user" && input !== null && typeof input.message === "string") {
+        const text = input.message.trim();
+        return text === "" || holdsSecret(text) ? null : { text, surface: "send_to_user" };
+      }
+      if ((shortName === "t3_thread_launch" || shortName === "delegate_task") && input !== null) {
+        const raw =
+          typeof input.message === "string"
+            ? input.message
+            : typeof input.prompt === "string"
+              ? input.prompt
+              : typeof input.brief === "string"
+                ? input.brief
+                : typeof input.task === "string"
+                  ? input.task
+                  : "";
+        const text = raw.trim();
+        return text === "" || holdsSecret(text) ? null : { text, surface: "thread_launch" };
+      }
+      if (shortName === "t3_bot_ask" && input !== null && typeof input.question === "string") {
+        const parts = [input.question.trim()];
+        if (Array.isArray(input.options)) {
+          for (const opt of input.options) {
+            if (
+              typeof opt === "object" &&
+              opt !== null &&
+              typeof (opt as { label?: unknown }).label === "string"
+            ) {
+              const label = (opt as { label: string }).label.trim();
+              const detail =
+                typeof (opt as { detail?: unknown }).detail === "string"
+                  ? (opt as { detail: string }).detail.trim()
+                  : "";
+              parts.push(detail === "" ? label : `${label}: ${detail}`);
+            }
+          }
+        }
+        const text = parts.filter((p) => p !== "").join("\n");
+        return text === "" || holdsSecret(text) ? null : { text, surface: "bot_ask" };
+      }
+      if (shortName === "t3_bot_message" && input !== null && typeof input.message === "string") {
+        const text = input.message.trim();
+        return text === "" || holdsSecret(text) ? null : { text, surface: "bot_message" };
+      }
+      const summary = compactToolInput(parsed.input);
+      const text =
+        toolName === "" ? summary : summary === "" ? toolName : `${toolName}: ${summary}`;
+      return text === "" || holdsSecret(text) ? null : { text };
+    }
+    case "command_execution": {
+      const text = typeof parsed.input === "string" ? parsed.input.trim() : "";
+      return text === "" || holdsSecret(text) ? null : { text };
+    }
+    case "subagent": {
+      const text = typeof parsed.prompt === "string" ? parsed.prompt.trim() : "";
+      return text === "" || holdsSecret(text) ? null : { text, surface: "thread_launch" };
+    }
+    case "user_input_request": {
+      const questions = Array.isArray(parsed.questions)
+        ? parsed.questions
+            .map((q) =>
+              typeof q === "object" &&
+              q !== null &&
+              typeof (q as { question?: unknown }).question === "string"
+                ? (q as { question: string }).question.trim()
+                : "",
+            )
+            .filter((q) => q !== "")
+        : [];
+      const text = questions.join("\n");
+      return text === "" || holdsSecret(text) ? null : { text, surface: "bot_ask" };
+    }
+    case "approval_request": {
+      const text = [parsed.prompt, parsed.reason]
+        .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+        .map((v) => v.trim())
+        .join(" - ");
+      return text === "" || holdsSecret(text) ? null : { text, surface: "bot_ask" };
+    }
+    case "file_change": {
+      const fileName = typeof parsed.fileName === "string" ? parsed.fileName.trim() : "";
+      const newStr = typeof parsed.newStr === "string" ? parsed.newStr.trim().slice(0, 300) : "";
+      const text = fileName === "" ? "" : newStr === "" ? fileName : `${fileName}: ${newStr}`;
+      return text === "" || holdsSecret(text) ? null : { text };
+    }
+    default:
+      return null;
+  }
+});
+
+const capturePriorOffendingBotOutput = Effect.fn("NukoRsi.capturePriorOffendingBotOutput")(
+  function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly messageId?: string | undefined;
+    readonly detected: DetectedLiveOwnerCorrection;
+    readonly options?: RecordLiveOwnerCorrectionOptions | undefined;
+  }): Effect.fn.Return<CapturedBotOutputCandidate | null> {
+    const candidates: Array<CapturedBotOutputCandidate> = [];
+
+    if (
+      input.options?.priorBotOutput !== undefined &&
+      input.options.priorBotOutput.trim() !== "" &&
+      !holdsSecret(input.options.priorBotOutput)
+    ) {
+      candidates.push({ text: input.options.priorBotOutput.trim() });
+    }
+
+    const sqlOpt =
+      input.options?.sql !== undefined
+        ? Option.some(input.options.sql)
+        : yield* Effect.serviceOption(SqlClient.SqlClient);
+
+    let sawTurnItems = false;
+    if (candidates.length === 0 && Option.isSome(sqlOpt)) {
+      const sql = sqlOpt.value;
+      const anchorOrdinal =
+        input.messageId === undefined
+          ? undefined
+          : (yield* sql<{ readonly ordinal: number }>`
+              SELECT ordinal FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${input.botThreadId}
+                AND type = 'user_message'
+                AND json_extract(payload_json, '$.messageId') = ${input.messageId}
+              ORDER BY ordinal DESC
+              LIMIT 1
+            `.pipe(Effect.orElseSucceed(() => [])))[0]?.ordinal;
+
+      const itemRows = yield* sql<{
+        readonly type: string;
+        readonly run_id: string | null;
+        readonly payload_json: string;
+      }>`
+        SELECT type, run_id, payload_json FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${input.botThreadId}
+          AND (${sql.in("type", BOT_OUTPUT_TURN_ITEM_TYPES)} OR type = 'user_message')
+          ${anchorOrdinal === undefined ? sql`` : sql`AND ordinal < ${anchorOrdinal}`}
+        ORDER BY ordinal DESC
+        LIMIT 12
+      `.pipe(Effect.orElseSucceed(() => []));
+
+      // Skip consecutive user messages right before the correction (double-texting), then take
+      // Bot outputs strictly from the immediately preceding Bot segment (never crossing a steer).
+      const recentRows: Array<{
+        readonly type: string;
+        readonly run_id: string | null;
+        readonly payload_json: string;
+      }> = [];
+      let latestRunId: string | null = null;
+      for (const row of itemRows) {
+        if (row.type === "user_message") {
+          if (recentRows.length > 0) break;
+          continue;
+        }
+        if (recentRows.length === 0) {
+          latestRunId = row.run_id;
+        } else if (latestRunId !== null && row.run_id !== latestRunId) {
+          break;
+        } else if (latestRunId === null && recentRows.length >= 2) {
+          break;
+        }
+        recentRows.push(row);
+        if (recentRows.length >= 6) break;
+      }
+      sawTurnItems = recentRows.length > 0;
+
+      for (const row of recentRows) {
+        const candidate = yield* extractCandidateFromTurnItem(input.botThreadId, row, sql);
+        if (candidate !== null) candidates.push(candidate);
+      }
+    }
+
+    if (!sawTurnItems && candidates.length === 0 && input.options?.history !== undefined) {
+      const resolved = Effect.isEffect(input.options.history)
+        ? yield* input.options.history.pipe(
+            Effect.orElseSucceed(() => [] as ReadonlyArray<PriorCorrectionHistoryMessage>),
+          )
+        : input.options.history;
+      const end =
+        input.messageId === undefined
+          ? -1
+          : resolved.findIndex((entry) => entry.id === input.messageId);
+      const before = end === -1 ? resolved : resolved.slice(0, end);
+      const lastBot = before.findLast(
+        (entry) => entry.role === "assistant" && entry.text.trim() !== "",
+      );
+      if (lastBot !== undefined && !holdsSecret(lastBot.text)) {
+        candidates.push({ text: lastBot.text.trim(), surface: "send_to_user" });
+      }
+    }
+
+    if (!sawTurnItems && candidates.length === 0 && Option.isSome(sqlOpt)) {
+      const sql = sqlOpt.value;
+      const msgRows = yield* (
+        input.messageId === undefined
+          ? sql<{ readonly payload_json: string }>`
+              SELECT payload_json FROM orchestration_v2_projection_messages
+              WHERE thread_id = ${input.botThreadId} AND role = 'assistant'
+              ORDER BY created_at DESC, message_id DESC
+              LIMIT 1
+            `
+          : sql<{ readonly payload_json: string }>`
+              SELECT payload_json FROM orchestration_v2_projection_messages
+              WHERE thread_id = ${input.botThreadId}
+                AND role = 'assistant'
+                AND message_id <> ${input.messageId}
+                AND (
+                  NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_messages
+                    WHERE thread_id = ${input.botThreadId} AND message_id = ${input.messageId}
+                  )
+                  OR created_at <= (
+                    SELECT created_at FROM orchestration_v2_projection_messages
+                    WHERE thread_id = ${input.botThreadId} AND message_id = ${input.messageId}
+                    LIMIT 1
+                  )
+                )
+              ORDER BY created_at DESC, message_id DESC
+              LIMIT 1
+            `
+      ).pipe(Effect.orElseSucceed(() => []));
+      const payloadJson = msgRows[0]?.payload_json;
+      if (payloadJson !== undefined && !holdsSecret(payloadJson)) {
+        const parsed = decodeJsonObject(payloadJson);
+        if (
+          parsed !== null &&
+          typeof parsed.text === "string" &&
+          parsed.text.trim() !== "" &&
+          !holdsSecret(parsed.text)
+        ) {
+          candidates.push({ text: parsed.text.trim(), surface: "send_to_user" });
+        }
+      }
+    }
+
+    for (const candidate of candidates) {
+      const snippet = findMatchingLiveCorrectionSnippet(
+        input.detected.ruleKey,
+        input.detected.badExample,
+        candidate.text,
+      );
+      if (snippet !== null) {
+        return { text: snippet, surface: candidate.surface };
+      }
+    }
+    return null;
+  },
+);
+
 const MAX_SEEN_CORRECTION_MESSAGES = 500;
 const seenCorrectionMessages = new Set<string>();
 
@@ -830,6 +1141,7 @@ export const nukoRecordLiveOwnerCorrection = Effect.fn("NukoRsi.recordLiveOwnerC
     messageId?: string,
     store: RsiCompilerStore = activeRsiCompilerStore(),
     botConfig?: ThreadBotConfig | null,
+    options?: RecordLiveOwnerCorrectionOptions,
   ) {
     const detected = detectLiveOwnerCorrection(messageText);
     if (detected === null) return null;
@@ -842,6 +1154,26 @@ export const nukoRecordLiveOwnerCorrection = Effect.fn("NukoRsi.recordLiveOwnerC
       }
       seenCorrectionMessages.add(dedupeKey);
     }
+    const captured = yield* capturePriorOffendingBotOutput({
+      botThreadId,
+      messageId,
+      detected,
+      options,
+    });
+    const existingCase =
+      captured === null
+        ? store
+            .listRegressionCases(botThreadId)
+            .find(
+              (entry) =>
+                canonicalStandingRuleKey(entry.ruleKey) === normalizeRuleKey(detected.ruleKey),
+            )
+        : undefined;
+    const resolvedBadExample = captured?.text ?? existingCase?.badExample ?? detected.badExample;
+    const resolvedSurface =
+      detected.ruleKey.startsWith("standing-") && captured?.surface !== undefined
+        ? captured.surface
+        : (existingCase?.surface ?? detected.surface);
     const memoryOpt = yield* Effect.serviceOption(BotMemory.BotMemory);
     let forgetMemory: RecordOwnerCorrectionInput["forgetMemory"];
     if (Option.isSome(memoryOpt)) {
@@ -860,8 +1192,8 @@ export const nukoRecordLiveOwnerCorrection = Effect.fn("NukoRsi.recordLiveOwnerC
         ruleKey: detected.ruleKey,
         summary: detected.ownText,
         category: detected.category,
-        surface: detected.surface,
-        badExample: detected.badExample,
+        surface: resolvedSurface,
+        badExample: resolvedBadExample,
         ownerMessage: detected.ownText,
         ...(detected.retiredText === undefined
           ? {}

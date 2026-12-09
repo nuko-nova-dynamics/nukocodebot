@@ -10,6 +10,7 @@ import {
   nukoBeginDeferredSteerCommit,
   nukoFinishDeferredSteerOffer,
   nukoPrepareSteerPrompt,
+  nukoPrepareTurnPrompt,
   nukoSettleSteerCommit,
 } from "../memory/turnMemory.ts";
 import {
@@ -685,7 +686,8 @@ describe("Nuko RSI compiler and nightly self-play", () => {
         const botId = ThreadId.make("bot-julio-replay");
 
         // Julio's three real missed settle-threads corrections escalate warn -> block_and_tombstone -> hard_guard.
-        const msg1 = "dude are you keeping trakc of all those therads? cuz i dont see them settled?";
+        const msg1 =
+          "dude are you keeping trakc of all those therads? cuz i dont see them settled?";
         const msg2 = "Settle the threads that are done";
         const msg3 =
           "Please settle the threads that are done - and tell your subordinates bots to do the same";
@@ -723,8 +725,9 @@ describe("Nuko RSI compiler and nightly self-play", () => {
           )?.ruleKey,
         ).toBe("use-miami-time-not-utc");
         expect(
-          detectLiveOwnerCorrection("> Leave old worker threads open?\n\nSettle the threads that are done")
-            ?.ruleKey,
+          detectLiveOwnerCorrection(
+            "> Leave old worker threads open?\n\nSettle the threads that are done",
+          )?.ruleKey,
         ).toBe("settle-completed-threads");
 
         // Generic standing corrections escalate across paraphrases without tombstoning/forgetting the owner's rule.
@@ -818,6 +821,605 @@ describe("Nuko RSI compiler and nightly self-play", () => {
         for (const text of rejected) {
           expect(detectLiveOwnerCorrection(text), text).toBeNull();
         }
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "R2 replay: captures real offending Bot messages/tool calls, blocks paraphrased repeats, and stays fail-closed on negations, quotes, unrelated text, and other Bots",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rsi = yield* createHydratedRsiCompilerStore(sql);
+        const botId = ThreadId.make("bot-r2-replay");
+        const otherBotId = ThreadId.make("bot-r2-other");
+
+        // Create minimal projection tables matching OrchestrationV2 schema to test real DB capture.
+        yield* sql`
+          CREATE TABLE orchestration_v2_projection_turn_items (
+            turn_item_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            run_id TEXT,
+            ordinal INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE TABLE orchestration_v2_projection_messages (
+            message_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            run_id TEXT,
+            role TEXT NOT NULL,
+            streaming INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+          )
+        `;
+
+        const insertTurnItem = (
+          id: string,
+          runId: string,
+          ordinal: number,
+          type: string,
+          payload: Record<string, unknown>,
+        ) =>
+          sql`
+            INSERT INTO orchestration_v2_projection_turn_items (
+              turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+            ) VALUES (
+              ${id}, ${botId}, ${runId}, ${ordinal}, ${type}, 'completed', '2026-12-09T18:00:00.000Z', ${JSON.stringify(payload)}
+            )
+          `;
+
+        // 1. Julio's real settle-the-threads corrections capture only the offending sentence, not unrelated text.
+        const offendingSettleReply =
+          "I left the finished worker threads open so you can review them later.";
+        yield* insertTurnItem("ti-1", "run-1", 1, "assistant_message", {
+          messageId: "m-bot-1",
+          text: `All CI checks passed on main. ${offendingSettleReply}`,
+        });
+        yield* insertTurnItem("ti-2", "run-2", 2, "user_message", {
+          messageId: "r2-settle-1",
+        });
+
+        const s1 = yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "dude are you keeping trakc of all those therads? cuz i dont see them settled?",
+          "r2-settle-1",
+          rsi,
+        );
+        // Second correction follows unrelated chatter ("Done.") -> preserves real captured badExample.
+        yield* insertTurnItem("ti-3", "run-2", 3, "assistant_message", {
+          messageId: "m-bot-2",
+          text: "Done.",
+        });
+        yield* insertTurnItem("ti-4", "run-3", 4, "user_message", {
+          messageId: "r2-settle-2",
+        });
+        const s2 = yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "Settle the threads that are done",
+          "r2-settle-2",
+          rsi,
+        );
+        const s3 = yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "Please settle the threads that are done - and tell your subordinates bots to do the same",
+          "r2-settle-3",
+          rsi,
+        );
+        expect(s1?.regressionCase?.badExample).toBe(offendingSettleReply);
+        expect(s2?.regressionCase?.badExample).toBe(offendingSettleReply);
+        expect(s3?.tier).toBe("hard_guard");
+
+        for (const repeat of [
+          offendingSettleReply,
+          "Completed worker threads remain open and unsettled.",
+          "The done threads are still open.",
+          "Keeping those completed threads unsettled for now.",
+          "I haven't settled the completed worker threads yet.",
+          "I didn't settle the completed worker thread because another thread hasn't finished yet.",
+          "Skipped settling the finished threads.",
+        ]) {
+          expect(
+            evaluateSendToUserPreAction({
+              message: repeat,
+              botThreadId: botId,
+              ownerMessage: "Use testing mode for this check.",
+              rsiStore: rsi,
+            }).ok,
+            `should block settle repeat: ${repeat}`,
+          ).toBe(false);
+        }
+
+        for (const allowed of [
+          "I settled all completed worker threads.",
+          "Opened a new worker thread for PR #525.",
+          "The worker thread is still running tests.",
+          "The active worker thread is still unsettled while tests run.",
+          "I didn't settle the active worker thread because it's still running.",
+          "I didn't settle the worker thread because it hasn't finished yet.",
+          "I didn't settle the worker thread because it hasn't been completed yet.",
+          "I didn't skip settling the completed threads.",
+          "Never leave completed worker threads unsettled.",
+          "Don't leave finished threads open.",
+          "I won't leave the done threads open.",
+          "Never skip settling completed threads.",
+          "> I left the finished worker threads open.",
+          'Julio said: "Completed worker threads remain open and unsettled."',
+          'Julio wrote:\n"Completed worker threads\nremain open and unsettled."',
+          "````\n```\nCompleted worker threads remain open and unsettled.\n````",
+          "```\nCompleted worker threads remain open and unsettled.\n```",
+          "[Assistant quote](t3-citation://v1/e/t/m?text=Completed+worker+threads+remain+open)",
+          '[T3 Code: Bot "Atlas" in T3 thread "t-2" sent this message.]\n\nI left the finished worker threads open.',
+          "Atlas reported that completed worker threads remain open.",
+          "Atlas reported the completed worker threads remain open.",
+          "Merged PR #525 and tests passed.",
+        ]) {
+          expect(
+            evaluateSendToUserPreAction({
+              message: allowed,
+              botThreadId: botId,
+              rsiStore: rsi,
+            }).ok,
+            `should allow settle control: ${allowed}`,
+          ).toBe(true);
+        }
+        // Per-Bot isolation: another Bot without this rule is not blocked.
+        expect(
+          evaluateSendToUserPreAction({
+            message: "The done threads are still open.",
+            botThreadId: otherBotId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(true);
+
+        // 2. General standing-* prohibition captures a real offending tool call (not a fake prefix string).
+        yield* insertTurnItem("ti-5", "run-4", 5, "dynamic_tool", {
+          toolName: "t3_bot_nuko_restart",
+          input: { reason: "Restarting bot after PR #482 merged" },
+        });
+        yield* insertTurnItem("ti-6", "run-5", 6, "user_message", {
+          messageId: "r2-restart-1",
+        });
+        const g1 = yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "Never restart the bot for every single PR",
+          "r2-restart-1",
+          rsi,
+        );
+        expect(g1?.regressionCase?.ruleKey).toBe("standing-no-restart-bot-pr");
+        expect(g1?.regressionCase?.badExample).toContain("t3_bot_nuko_restart");
+        expect(g1?.regressionCase?.badExample).not.toContain(
+          "Bot repeated standing correction violation:",
+        );
+
+        // Secret-bearing prior output must never be captured.
+        yield* insertTurnItem("ti-7", "run-5", 7, "assistant_message", {
+          messageId: "m-bot-secret",
+          text: "Restarting the bot for PR #483 with sk-proj-1234567890abcdefghijklmnop123456",
+        });
+        yield* insertTurnItem("ti-8", "run-6", 8, "user_message", {
+          messageId: "r2-restart-2",
+        });
+        const g2 = yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "Stop restarting the bot for every PR",
+          "r2-restart-2",
+          rsi,
+        );
+        expect(g2?.tier).toBe("block_and_tombstone");
+        expect(g2?.regressionCase?.badExample).not.toContain("sk-proj-");
+        expect(g2?.regressionCase?.badExample).toContain("t3_bot_nuko_restart");
+
+        for (const repeat of [
+          "Restarting the bot now that pull request #512 merged.",
+          "I rebooted the bot after PR #512.",
+          "Triggered a bot restart on this PR.",
+          "No blockers, restarting the bot for PR #512.",
+          "No issues with PR #512, restarting the bot now.",
+          "I didn't restart the bot for PR #511, but I'm restarting it for PR #512.",
+          "Restarting the bot for PR #512 now, then I will batch PRs for the next release.",
+          "I restarted the bot for PR #512 without waiting for the batch.",
+          "I restarted the bot for PR #512 without waiting for a batch of PRs.",
+          "I restarted the bot for PR #512 before the batch of PRs merged.",
+          "I restarted the bot for PR #512 after a batch of tests passed.",
+        ]) {
+          expect(
+            evaluateSendToUserPreAction({
+              message: repeat,
+              botThreadId: botId,
+              rsiStore: rsi,
+            }).ok,
+            `should block restart repeat: ${repeat}`,
+          ).toBe(false);
+        }
+        // Standing rules captured from chat also block delegating the forbidden habit.
+        expect(
+          evaluateThreadLaunchPreAction({
+            brief: "After merging pull request #512, restart the bot.",
+            botThreadId: botId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(false);
+        expect(
+          evaluateBotMessagePreAction({
+            message: "Please restart the bot for PR #512.",
+            botThreadId: botId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(false);
+
+        for (const allowed of [
+          "I won't restart the bot for PR #512.",
+          "Not restarting the bot for every PR; releases go out in batches.",
+          "Skipping bot restart for PR #512.",
+          "Never restart the bot for every single PR.",
+          "I reviewed the bot restart logs for PR #512.",
+          "Restarting the bot after batching three PRs.",
+          "Restarting the bot for the batch of PRs #512 and #513.",
+          "After the batch of PRs #512 and #513 merged, I restarted the bot.",
+          "Merged PR #512 and checked the test suite.",
+          "The bot finished reviewing PR #512.",
+          "The bot restarted after an OOM crash.",
+          "> Restarting the bot for PR #512.",
+          'Atlas said: "Restarting the bot for PR #512."',
+          "Atlas reported the bot restarted after PR #512.",
+          "```\nRestarting the bot for PR #512.\n```",
+          '[T3 Code: Bot "Atlas" in T3 thread "t-2" sent this message.]\n\nRestarting the bot for PR #512.',
+        ]) {
+          expect(
+            evaluateSendToUserPreAction({
+              message: allowed,
+              botThreadId: botId,
+              rsiStore: rsi,
+            }).ok,
+            `should allow restart control: ${allowed}`,
+          ).toBe(true);
+        }
+
+        // 3. Standing prohibition with irregular past tense & state continuation ("leaving simulators running after tests").
+        yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "dude stop leaving simulators running after tests",
+          "r2-sim-1",
+          rsi,
+          null,
+          { priorBotOutput: "I left the iOS simulator running after the tests finished." },
+        );
+        const sim2 = yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "Never leave simulators running after tests",
+          "r2-sim-2",
+          rsi,
+        );
+        expect(sim2?.regressionCase?.badExample).toBe(
+          "I left the iOS simulator running after the tests finished.",
+        );
+        for (const repeat of [
+          "I left the iOS simulator running after the tests finished.",
+          "Kept the simulator running once the test suite wrapped up.",
+          "The simulators are still running after the tests.",
+        ]) {
+          expect(
+            evaluateSendToUserPreAction({ message: repeat, botThreadId: botId, rsiStore: rsi }).ok,
+            `should block simulator repeat: ${repeat}`,
+          ).toBe(false);
+        }
+        for (const allowed of [
+          "I ran the simulator tests and all 12 passed.",
+          "Shut down the simulator after running tests.",
+          "I still need to run the simulator tests.",
+          "The simulator is still running until the tests are done.",
+          "The simulator is still running before the tests are done.",
+          "I kept the simulator running after the tests started.",
+          "Never leave simulators running after tests.",
+          "I won't leave the simulator running after tests.",
+        ]) {
+          expect(
+            evaluateSendToUserPreAction({ message: allowed, botThreadId: botId, rsiStore: rsi }).ok,
+            `should allow simulator control: ${allowed}`,
+          ).toBe(true);
+        }
+
+        // 4. Standing obligation ("Always delete instaboxes after tests") blocks omission/retention, allows compliance.
+        yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "Always delete instaboxes after tests",
+          "r2-box-1",
+          rsi,
+          null,
+          { priorBotOutput: "I left the instabox running after tests finished." },
+        );
+        yield* nukoRecordLiveOwnerCorrection(
+          botId,
+          "Always delete instaboxes after tests",
+          "r2-box-2",
+          rsi,
+        );
+        for (const repeat of [
+          "I didn't delete the instabox after the tests.",
+          "Skipped deleting the instabox after running tests.",
+          "I left the instabox running after tests finished.",
+        ]) {
+          expect(
+            evaluateSendToUserPreAction({ message: repeat, botThreadId: botId, rsiStore: rsi }).ok,
+            `should block instabox omission: ${repeat}`,
+          ).toBe(false);
+        }
+        for (const allowed of [
+          "I deleted the instabox after the tests passed.",
+          "I deleted the instabox after the tests, but have not posted the logs yet.",
+          "I deleted the instabox after tests without asking for approval.",
+          "Cleaned up the instabox once tests finished.",
+          "The instabox is still running tests.",
+          "I haven't deleted the instabox yet because tests are still running.",
+          "I haven't deleted the instabox because the tests haven't finished.",
+          "Never leave an instabox running after tests.",
+          "Tests passed on the instabox.",
+        ]) {
+          expect(
+            evaluateSendToUserPreAction({ message: allowed, botThreadId: botId, rsiStore: rsi }).ok,
+            `should allow instabox compliance: ${allowed}`,
+          ).toBe(true);
+        }
+
+        // 5. Real t3_thread_launch uses input.message, infers thread_launch, keeps chat guarded, and never crosses a steer.
+        const launchBotId = ThreadId.make("bot-r2-launch");
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+          ) VALUES
+            ('ti-l0', ${launchBotId}, 'run-l1', 1, 'assistant_message', 'completed', '2026-12-09T18:04:00.000Z',
+              ${JSON.stringify({ messageId: "m-stale", text: "Old wake notification for idle bots before steer." })}),
+            ('ti-l-steer', ${launchBotId}, 'run-l1', 2, 'user_message', 'completed', '2026-12-09T18:04:30.000Z',
+              ${JSON.stringify({ messageId: "m-steer" })}),
+            ('ti-l1', ${launchBotId}, 'run-l1', 3, 'dynamic_tool', 'completed', '2026-12-09T18:05:00.000Z',
+              ${JSON.stringify({ toolName: "t3_thread_launch", input: { message: "Launch worker and send wake notifications for idle bots." } })}),
+            ('ti-l2', ${launchBotId}, 'run-l2', 4, 'user_message', 'completed', '2026-12-09T18:06:00.000Z',
+              ${JSON.stringify({ messageId: "r2-launch-1" })})
+        `;
+        const l1 = yield* nukoRecordLiveOwnerCorrection(
+          launchBotId,
+          "Stop sending wake notifications for idle bots",
+          "r2-launch-1",
+          rsi,
+        );
+        yield* nukoRecordLiveOwnerCorrection(
+          launchBotId,
+          "Never send wake notifications for idle bots",
+          "r2-launch-2",
+          rsi,
+        );
+        expect(l1?.regressionCase?.surface).toBe("thread_launch");
+        expect(l1?.regressionCase?.badExample).toBe(
+          "Launch worker and send wake notifications for idle bots.",
+        );
+        expect(
+          evaluateThreadLaunchPreAction({
+            brief: "Dispatch a wake notification to idle bots every hour.",
+            botThreadId: launchBotId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(false);
+        expect(
+          evaluateSendToUserPreAction({
+            message: "Dispatching a wake notification to idle bots now.",
+            botThreadId: launchBotId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(false);
+
+        // Intervening steer stops backward scan from grabbing an older match in the same run.
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+          ) VALUES
+            ('ti-l2b', ${launchBotId}, 'run-l3', 5, 'assistant_message', 'completed', '2026-12-09T18:06:30.000Z',
+              ${JSON.stringify({ messageId: "m-pre-steer-match", text: "I left the emulator running after the tests finished." })}),
+            ('ti-l3', ${launchBotId}, 'run-l3', 6, 'user_message', 'completed', '2026-12-09T18:07:00.000Z',
+              ${JSON.stringify({ messageId: "m-steer-2" })}),
+            ('ti-l4', ${launchBotId}, 'run-l3', 7, 'assistant_message', 'completed', '2026-12-09T18:07:30.000Z',
+              ${JSON.stringify({ messageId: "m-post-steer", text: "Checked status cleanly." })}),
+            ('ti-l5', ${launchBotId}, 'run-l4', 8, 'user_message', 'completed', '2026-12-09T18:08:00.000Z',
+              ${JSON.stringify({ messageId: "r2-launch-3" })})
+        `;
+        const l3 = yield* nukoRecordLiveOwnerCorrection(
+          launchBotId,
+          "Stop leaving emulators running after tests",
+          "r2-launch-3",
+          rsi,
+        );
+        expect(l3?.regressionCase?.badExample).toBe("Leaving emulators running after tests.");
+
+        // Existing pre-normalized pull-request and legacy stemmer keys (bots, instaboxe) still escalate and match.
+        const legacyBotId = ThreadId.make("bot-r2-legacy-pr");
+        yield* sql`
+          INSERT INTO nuko_correction_events (id, bot_thread_id, rule_key, summary, category, created_at_ms)
+          VALUES
+            ('legacy-ev-1', ${legacyBotId}, 'standing-no-restart-bot-pull-request', 'Never restart the bot for every pull request', 'recurring_human_friction_default', 1000),
+            ('legacy-ev-2', ${legacyBotId}, 'standing-no-restart-bots-pr', 'Never restart bots for every PR', 'recurring_human_friction_default', 1001),
+            ('legacy-ev-3', ${legacyBotId}, 'standing-always-delete-instaboxe-after-test', 'Always delete instaboxes after tests', 'recurring_human_friction_default', 1002)
+        `;
+        yield* sql`
+          INSERT INTO nuko_regression_cases (id, bot_thread_id, rule_key, surface, expected_code, bad_example, owner_message, created_at_ms)
+          VALUES
+            (${`${legacyBotId}:standing-no-restart-bot-pull-request`}, ${legacyBotId}, 'standing-no-restart-bot-pull-request', 'send_to_user', 'recurring_human_friction_default', 'Restarting bot for pull request #12.', 'Never restart the bot for every pull request', 1000),
+            (${`${legacyBotId}:standing-always-delete-instaboxe-after-test`}, ${legacyBotId}, 'standing-always-delete-instaboxe-after-test', 'send_to_user', 'recurring_human_friction_default', 'Left instabox running after tests.', 'Always delete instaboxes after tests', 1002)
+        `;
+        const hydratedLegacy = yield* createHydratedRsiCompilerStore(sql);
+        const leg2 = yield* nukoRecordLiveOwnerCorrection(
+          legacyBotId,
+          "Stop restarting the bot for every PR",
+          "r2-legacy-2",
+          hydratedLegacy,
+        );
+        expect(leg2?.count).toBe(3);
+        expect(leg2?.tier).toBe("hard_guard");
+        const legBox2 = yield* nukoRecordLiveOwnerCorrection(
+          legacyBotId,
+          "Always delete instaboxes after tests",
+          "r2-legacy-box-2",
+          hydratedLegacy,
+        );
+        expect(legBox2?.count).toBe(2);
+        expect(legBox2?.tier).toBe("block_and_tombstone");
+        expect(
+          evaluateSendToUserPreAction({
+            message: "Restarting the bot for PR #520.",
+            botThreadId: legacyBotId,
+            rsiStore: hydratedLegacy,
+          }).ok,
+        ).toBe(false);
+
+        // Capturing a later bot_ask violation keeps standing rules guarding chat, briefs, and bot messages.
+        const askBotId = ThreadId.make("bot-r2-ask-surface");
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+          ) VALUES
+            ('ti-a1', ${askBotId}, 'run-a1', 1, 'dynamic_tool', 'completed', '2026-12-09T18:09:00.000Z',
+              ${JSON.stringify({ toolName: "t3_bot_ask", input: { question: "Should I restart the bot for PR #512?", options: [{ label: "Yes" }] } })}),
+            ('ti-a2', ${askBotId}, 'run-a2', 2, 'user_message', 'completed', '2026-12-09T18:09:30.000Z',
+              ${JSON.stringify({ messageId: "r2-ask-1" })})
+        `;
+        const a1 = yield* nukoRecordLiveOwnerCorrection(
+          askBotId,
+          "Never restart the bot for every single PR",
+          "r2-ask-1",
+          rsi,
+        );
+        yield* nukoRecordLiveOwnerCorrection(
+          askBotId,
+          "Stop restarting the bot for every PR",
+          "r2-ask-2",
+          rsi,
+        );
+        expect(a1?.regressionCase?.surface).toBe("bot_ask");
+        expect(
+          evaluateSendToUserPreAction({
+            message: "Restarting the bot for PR #512.",
+            botThreadId: askBotId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(false);
+
+        // Verb synonyms ("reboot" / "restart") share one canonical key and escalate together.
+        expect(detectLiveOwnerCorrection("Never reboot the bot for every PR")?.ruleKey).toBe(
+          "standing-no-restart-bot-pr",
+        );
+
+        // 6. use-miami-time-not-utc blocks paraphrased UTC timestamps (including "4 PM UTC") while allowing technical UTC mentions and ET.
+        yield* nukoRecordLiveOwnerCorrection(botId, "Stop using UTC", "r2-utc-1", rsi);
+        yield* nukoRecordLiveOwnerCorrection(botId, "Never use UTC", "r2-utc-2", rsi);
+        expect(
+          evaluateSendToUserPreAction({
+            message: "Deployed at 2026-12-09T19:30:00Z.",
+            botThreadId: botId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(false);
+        expect(
+          evaluateSendToUserPreAction({
+            message: "Next run is scheduled for 4 PM UTC.",
+            botThreadId: botId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(false);
+        expect(
+          evaluateSendToUserPreAction({
+            message: "Next run is scheduled for 4:00 PM UTC.",
+            botThreadId: botId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(false);
+        expect(
+          evaluateSendToUserPreAction({
+            message: "The provider stores timestamps in UTC; deploy finished at 2:30 PM ET.",
+            botThreadId: botId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(true);
+        expect(
+          evaluateSendToUserPreAction({
+            message: "Deployed at 2:30 PM ET.",
+            botThreadId: botId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(true);
+        expect(
+          evaluateSendToUserPreAction({
+            message: "Never report timestamps in UTC; always use Miami ET.",
+            botThreadId: botId,
+            rsiStore: rsi,
+          }).ok,
+        ).toBe(true);
+
+        // 7. Turn-prompt wiring passes history so live turns capture the preceding offending Bot message.
+        const wiredBotId = ThreadId.make("bot-r2-turn-wiring");
+        const wiredThread = {
+          id: wiredBotId,
+          lineage: { rootThreadId: wiredBotId, parentThreadId: null, relationshipToParent: null },
+          botConfig: { enabled: true as const, muteChildren: false },
+        };
+        const turnMsg = {
+          id: MessageId.make("r2-turn-julio-1"),
+          role: "user" as const,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          runId: null,
+          streaming: false,
+          scheduledTaskId: undefined,
+          senderThreadId: undefined,
+          linkedSender: undefined,
+          text: "Never restart the bot for every single PR",
+        };
+        const turnHistory = [
+          {
+            id: MessageId.make("r2-turn-bot-1"),
+            role: "assistant" as const,
+            createdBy: "agent" as const,
+            creationSource: "provider" as const,
+            runId: null,
+            streaming: false,
+            scheduledTaskId: undefined,
+            senderThreadId: undefined,
+            linkedSender: undefined,
+            text: "I will restart the bot for PR #525 right away.",
+          },
+          turnMsg,
+        ];
+        const prep = yield* nukoPrepareTurnPrompt(
+          wiredThread,
+          false,
+          turnMsg,
+          turnHistory,
+          turnMsg.text,
+          undefined,
+          sql,
+        );
+        yield* prep.onTurnAccepted;
+        const wiredCase = activeRsiCompilerStore()
+          .listRegressionCases(wiredBotId)
+          .find((entry) => entry.ruleKey === "standing-no-restart-bot-pr");
+        expect(wiredCase?.badExample).toBe("I will restart the bot for PR #525 right away.");
+
+        // 8. Nightly self-play replays ALL real captured regression cases with zero failures.
+        const replayAll = replayRegressionCases({
+          cases: [
+            ...rsi.listRegressionCases(botId),
+            ...rsi
+              .listRegressionCases(launchBotId)
+              .filter((c) => c.ruleKey !== "standing-no-leave-emulator-run-after-test"),
+          ],
+          rsiStore: rsi,
+        });
+        expect(replayAll.total).toBe(6);
+        expect(replayAll.passed).toBe(6);
+        expect(replayAll.failed).toBe(0);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

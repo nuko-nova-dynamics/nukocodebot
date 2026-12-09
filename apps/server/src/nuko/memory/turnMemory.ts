@@ -1321,13 +1321,9 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
   const steerCorrection = Effect.all(
     [
       hasRsiCorrection
-        ? nukoRecordLiveOwnerCorrection(
-            threadId,
-            message.text,
-            message.id,
-            undefined,
-            botConfig,
-          ).pipe(Effect.asVoid)
+        ? nukoRecordLiveOwnerCorrection(threadId, message.text, message.id, undefined, botConfig, {
+            sql,
+          }).pipe(Effect.asVoid)
         : Effect.void,
       Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
         ? rsiOpt.value
@@ -1513,6 +1509,7 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
           message.id,
           undefined,
           thread.botConfig,
+          { sql, history },
         ),
       ),
       Effect.andThen(

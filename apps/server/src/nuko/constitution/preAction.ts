@@ -19,6 +19,7 @@ import {
   type RegressionSurface,
   type RsiCompilerStore,
 } from "./rsiCompiler.ts";
+import { canonicalStandingRuleKey, matchesCompiledGuard } from "./standingGuard.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 import {
   getTurnObservations,
@@ -643,7 +644,11 @@ const extractSpecMechanisms = (text: string): ReadonlySet<string> => {
 };
 
 const rsiEntryOverriddenByOwner = (
-  entry: { readonly expectedCode: PreActionViolationCode; readonly badExample: string },
+  entry: {
+    readonly ruleKey: string;
+    readonly expectedCode: PreActionViolationCode;
+    readonly badExample: string;
+  },
   ownerMessage: string | undefined,
 ): boolean => {
   if (ownerMessage === undefined || hasLiveOwnerCorrection(ownerMessage)) return false;
@@ -656,7 +661,11 @@ const rsiEntryOverriddenByOwner = (
         !SENSITIVE_AREA_RE.test(clause),
     );
   }
-  if (entry.expectedCode === "recurring_human_friction_default") {
+  if (
+    entry.expectedCode === "recurring_human_friction_default" &&
+    (entry.ruleKey === "no-oauth-testing-mode-default" ||
+      FRICTION_DEFAULT_RE.test(entry.badExample))
+  ) {
     return hasNonNegatedOwnerClause(ownerMessage, (clause) =>
       OWNER_AFFIRMATIVE_TESTING_MODE_RE.test(clause),
     );
@@ -684,17 +693,13 @@ const checkRsiHardGuards = (
   const blockingRules = new Set(rsiStore.listBlockingRules(botThreadId));
   if (blockingRules.size === 0) return { ok: true };
   const hardGuards = new Set(rsiStore.listHardGuards(botThreadId));
-  const logicalLines = mergeLogicalLines(text);
   for (const entry of rsiStore.listRegressionCases(botThreadId)) {
-    if (entry.surface !== surface || !blockingRules.has(entry.ruleKey)) continue;
+    const canonicalKey = canonicalStandingRuleKey(entry.ruleKey);
+    const surfaceMatches = entry.surface === surface || canonicalKey.startsWith("standing-");
+    if (!surfaceMatches || !blockingRules.has(canonicalKey)) continue;
     if (rsiEntryOverriddenByOwner(entry, ownerMessage)) continue;
-    const expected = entry.badExample.trim().toLowerCase();
-    if (expected === "") continue;
-    const matched = logicalLines.some(
-      (line) => !NEGATION_RE.test(line) && line.toLowerCase().includes(expected),
-    );
-    if (matched) {
-      const label = hardGuards.has(entry.ruleKey)
+    if (matchesCompiledGuard(entry, text)) {
+      const label = hardGuards.has(canonicalKey)
         ? `RSI hard guard (${entry.ruleKey})`
         : `RSI block_and_tombstone guard (${entry.ruleKey})`;
       return {
