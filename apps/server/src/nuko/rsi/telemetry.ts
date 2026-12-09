@@ -378,6 +378,8 @@ export interface RecordTurnTelemetryInput {
   readonly providerTurnId?: string | null | undefined;
   readonly category: RsiTelemetryCategory;
   readonly triggerKind?: RsiTelemetryTriggerKind | undefined;
+  readonly routineTaskId?: string | null | undefined;
+  readonly routineTitle?: string | null | undefined;
   readonly provider?: string | null | undefined;
   readonly model?: string | null | undefined;
   readonly inputTokens: number;
@@ -471,6 +473,8 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     providerTurnId: input.providerTurnId ?? null,
     category: input.category,
     triggerKind: input.triggerKind ?? "other",
+    routineTaskId: input.routineTaskId ?? null,
+    routineTitle: input.routineTitle ?? null,
     provider: input.provider ?? null,
     model: input.model ?? null,
     inputTokens,
@@ -803,42 +807,88 @@ export function normalizeTurnUsageForTelemetry(
   };
 }
 
-const resolveRoutineKindForTurn = Effect.fn("NukoRsi.resolveRoutineKindForTurn")(function* (
+interface ResolvedTurnRoutine {
+  readonly kind: TelemetryRoutineKind | null;
+  readonly taskId: string | null;
+  readonly title: string | null;
+}
+
+const resolveRoutineForTurn = Effect.fn("NukoRsi.resolveRoutineForTurn")(function* (
   sql: SqlClient.SqlClient,
   input: {
     readonly threadId: ThreadId;
     readonly scheduledTaskId: string | null;
     readonly allowThreadHistoryFallback: boolean;
   },
-) {
-  const mapRow = (
-    row: { readonly kind: string | null } | undefined,
-  ): TelemetryRoutineKind | null => {
-    if (row === undefined) return null;
-    if (row.kind === "heartbeat") return "heartbeat";
-    if (row.kind === "dream") return "dream";
+): Effect.fn.Return<ResolvedTurnRoutine | null> {
+  const mapKind = (kind: string | null): TelemetryRoutineKind => {
+    if (kind === "heartbeat") return "heartbeat";
+    if (kind === "dream") return "dream";
     return "routine";
   };
 
   if (input.scheduledTaskId !== null) {
-    const byTask = yield* sql<{ readonly kind: string | null }>`
-      SELECT kind FROM nuko_routines WHERE task_id = ${input.scheduledTaskId} LIMIT 1
-    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly kind: string | null }>));
-    const mapped = mapRow(byTask[0]);
-    if (mapped !== null) return mapped;
+    const byTask = yield* sql<{
+      readonly kind: string | null;
+      readonly title: string | null;
+    }>`
+      SELECT r.kind AS kind, st.title AS title
+      FROM nuko_routines r
+      LEFT JOIN scheduled_tasks st ON st.task_id = r.task_id
+      WHERE r.task_id = ${input.scheduledTaskId}
+      LIMIT 1
+    `.pipe(
+      Effect.orElseSucceed(
+        () => [] as ReadonlyArray<{ readonly kind: string | null; readonly title: string | null }>,
+      ),
+    );
+    if (byTask[0] !== undefined) {
+      return {
+        kind: mapKind(byTask[0].kind),
+        taskId: input.scheduledTaskId,
+        title: byTask[0].title,
+      };
+    }
+    const taskTitle = yield* sql<{ readonly title: string | null }>`
+      SELECT title FROM scheduled_tasks WHERE task_id = ${input.scheduledTaskId} LIMIT 1
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly title: string | null }>));
+    return {
+      kind: null,
+      taskId: input.scheduledTaskId,
+      title: taskTitle[0]?.title ?? null,
+    };
   }
 
   if (!input.allowThreadHistoryFallback) return null;
 
-  const byThread = yield* sql<{ readonly kind: string | null }>`
-    SELECT r.kind AS kind
+  const byThread = yield* sql<{
+    readonly kind: string | null;
+    readonly task_id: string;
+    readonly title: string | null;
+  }>`
+    SELECT r.kind AS kind, run.task_id AS task_id, st.title AS title
     FROM nuko_routine_runs run
     JOIN nuko_routines r ON r.task_id = run.task_id
+    LEFT JOIN scheduled_tasks st ON st.task_id = run.task_id
     WHERE run.thread_id = ${input.threadId}
     ORDER BY run.started_at DESC
     LIMIT 1
-  `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly kind: string | null }>));
-  return mapRow(byThread[0]);
+  `.pipe(
+    Effect.orElseSucceed(
+      () =>
+        [] as ReadonlyArray<{
+          readonly kind: string | null;
+          readonly task_id: string;
+          readonly title: string | null;
+        }>,
+    ),
+  );
+  if (byThread[0] === undefined) return null;
+  return {
+    kind: mapKind(byThread[0].kind),
+    taskId: byThread[0].task_id,
+    title: byThread[0].title,
+  };
 });
 
 export interface HandleOrchestrationDomainEventForRsiDeps {
@@ -938,11 +988,12 @@ export function handleOrchestrationDomainEventForRsi(
 
       const usage = normalizeTurnUsageForTelemetry(turn);
       const modelCalls = estimateTurnModelCalls(sortedMatchingItems);
-      const routineKind = yield* resolveRoutineKindForTurn(deps.sql, {
+      const routineInfo = yield* resolveRoutineForTurn(deps.sql, {
         threadId: event.threadId,
         scheduledTaskId,
         allowThreadHistoryFallback: initiatingTrigger === null || initiatingTrigger === "scheduled",
       });
+      const routineKind = routineInfo?.kind ?? null;
       const durationMs =
         turn.startedAt !== null && turn.completedAt !== null
           ? Math.max(
@@ -988,6 +1039,14 @@ export function handleOrchestrationDomainEventForRsi(
         providerTurnId: turn.id,
         category,
         triggerKind,
+        routineTaskId:
+          category === "routine" || category === "dream"
+            ? (routineInfo?.taskId ?? scheduledTaskId)
+            : null,
+        routineTitle:
+          category === "routine" || category === "dream"
+            ? (routineInfo?.title ?? thread.title ?? null)
+            : null,
         provider: thread.modelSelection.instanceId,
         model,
         inputTokens: usage.inputTokens,

@@ -244,6 +244,7 @@ function RoutineRow(props: {
   onDecide: (approve: boolean) => void;
   onUseBotModel: () => void;
   onBotServers: (allowed: boolean) => void;
+  onPauseWhenAway: (pauseWhenAway: boolean) => void;
   onOpenRun: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
@@ -299,15 +300,18 @@ function RoutineRow(props: {
     task.nextRunAt,
     m,
   );
+  const pausedWhileAway = props.routine.pausedWhileAway === true;
   const statusText = retired
     ? gt({ context: "routine state" })`Off`
     : props.routine.pausedWithBot
       ? gt`Paused while its Bot is archived`
-      : !task.enabled
-        ? gt({ context: "routine state" })`Paused`
-        : blockedByPolicy
-          ? task.blockedByPolicy
-          : gt({ context: "routine state" })`Active`;
+      : pausedWhileAway
+        ? gt`Paused while away`
+        : !task.enabled
+          ? gt({ context: "routine state" })`Paused`
+          : blockedByPolicy
+            ? task.blockedByPolicy
+            : gt({ context: "routine state" })`Active`;
   const compactSubtitle =
     pendingChange !== null
       ? gt`Waiting for your OK`
@@ -315,7 +319,7 @@ function RoutineRow(props: {
         ? routineRunLabel("needsYou", m)
         : blockedByPolicy
           ? task.blockedByPolicy
-          : retired || props.routine.pausedWithBot || !task.enabled
+          : retired || props.routine.pausedWithBot || pausedWhileAway || !task.enabled
             ? statusText
             : scheduleText;
 
@@ -364,7 +368,7 @@ function RoutineRow(props: {
             <span
               className={cn(
                 "truncate text-2xs leading-tight",
-                pendingChange !== null || waitingForYou || blockedByPolicy
+                pendingChange !== null || waitingForYou || blockedByPolicy || pausedWhileAway
                   ? "text-warning"
                   : "text-muted-foreground",
               )}
@@ -499,6 +503,32 @@ function RoutineRow(props: {
                     Turned off for good: <Var>{disabledReason}</Var>
                   </T>
                 </p>
+              ) : null}
+
+              {pausedWhileAway ? (
+                <p className="rounded-lg border border-warning/35 bg-warning-surface/35 px-2.5 py-2 text-2xs leading-snug text-foreground/90">
+                  <T>
+                    Paused automatically while you were away to avoid wasted spend. Turn it back on
+                    whenever you're ready.
+                  </T>
+                </p>
+              ) : null}
+
+              {props.routine.pauseWhenAway !== undefined && !retired ? (
+                <label className="flex items-start gap-2 text-2xs text-muted-foreground">
+                  <Switch
+                    size="sm"
+                    checked={props.routine.pauseWhenAway}
+                    disabled={!props.canOperate || props.busy}
+                    onCheckedChange={props.onPauseWhenAway}
+                  />
+                  <span className="leading-snug">
+                    <T>
+                      Pause automatically while you're away. Keep off for urgent alerts, mail
+                      watchers, heartbeats, and nightly catch-up.
+                    </T>
+                  </span>
+                </label>
               ) : null}
 
               {props.routine.botServers !== undefined ? (
@@ -667,6 +697,12 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
   const [trigger, setTrigger] = useState<TriggerDraft>(() =>
     triggerDraftFor(routine?.task.schedule ?? null, new Date()),
   );
+  const [pauseWhenAway, setPauseWhenAway] = useState<boolean>(
+    () =>
+      routine?.pauseWhenAway ??
+      (routine?.kind !== "heartbeat" && trigger.kind !== "webhook" && trigger.kind !== "once"),
+  );
+  const [pauseWhenAwayTouched, setPauseWhenAwayTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -715,6 +751,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
           enabled: routine?.task.enabled ?? true,
           schedule: scheduled.schedule,
           projectId: named?.id ?? null,
+          ...(pauseWhenAwayTouched ? { pauseWhenAway } : {}),
         },
         isScratch: named === undefined,
       }),
@@ -777,7 +814,27 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
                 value={trigger.kind}
                 onValueChange={(kind) => {
                   const known = TRIGGER_KINDS.find((candidate) => candidate === kind);
-                  if (known) setTrigger({ ...trigger, kind: known });
+                  if (known) {
+                    setTrigger({ ...trigger, kind: known });
+                    if (!pauseWhenAwayTouched) {
+                      const nextScheduleType =
+                        known === "hours" || known === "minutes"
+                          ? "interval"
+                          : known === "daily"
+                            ? "fixed_time"
+                            : known;
+                      setPauseWhenAway(
+                        routine !== null && nextScheduleType === routine.task.schedule.type
+                          ? (routine.pauseWhenAway ??
+                              (routine.kind !== "heartbeat" &&
+                                nextScheduleType !== "webhook" &&
+                                nextScheduleType !== "once"))
+                          : routine?.kind !== "heartbeat" &&
+                              nextScheduleType !== "webhook" &&
+                              nextScheduleType !== "once",
+                      );
+                    }
+                  }
                 }}
               >
                 <div className="grid w-48 shrink-0 grid-cols-1">
@@ -857,6 +914,27 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
               </SelectPopup>
             </Select>
           </div>
+          <label className="flex items-start gap-2.5 rounded-lg border border-border/45 bg-foreground/[0.02] px-3 py-2 text-xs text-muted-foreground dark:bg-white/[0.025]">
+            <Switch
+              size="sm"
+              checked={pauseWhenAway}
+              onCheckedChange={(checked) => {
+                setPauseWhenAwayTouched(true);
+                setPauseWhenAway(checked);
+              }}
+            />
+            <span className="flex flex-col gap-0.5 leading-snug">
+              <span className="font-medium text-foreground/90">
+                <T>Pause while away</T>
+              </span>
+              <span className="text-2xs">
+                <T>
+                  Pauses automatically when you have been away for 24 hours to avoid wasted spend.
+                  Leave off for urgent alerts, mail watchers, heartbeats, and nightly catch-up.
+                </T>
+              </span>
+            </span>
+          </label>
           {error === null ? null : (
             <p role="alert" className="text-xs text-destructive">
               {error}
@@ -902,9 +980,15 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
   const runNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, { label: "routine run" });
   const decide = useAtomCommand(routineEnvironment.decide, { label: "routine decide" });
   const save = useAtomCommand(routineEnvironment.save, { label: "routine save" });
+  const resolveAwayPause = useAtomCommand(routineEnvironment.resolveAwayPause, {
+    label: "routine away pause resolve",
+  });
   const [editing, setEditing] = useState<Editing | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const routines = routinesForBot(query.data, threadId);
+  const pausedWhileAwayCount = routines.filter(
+    (routine) => routine.pausedWhileAway === true,
+  ).length;
   const heartbeat = query.data === undefined ? null : heartbeatSaveInput(threadId, routines);
   const dream = query.data === undefined ? null : dreamSaveInput(threadId, routines);
   const focus = useNukoRoutineFocus(props.threadRef);
@@ -959,6 +1043,63 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
       </Dialog>
       {/* Kept last and never empty, so the section always shows. */}
       <div className="px-0.5">
+        {pausedWhileAwayCount > 0 ? (
+          <div
+            role="status"
+            data-nuko-away-paused-card=""
+            className="mb-1.5 flex flex-col gap-2 rounded-xl border border-warning/35 bg-warning-surface/35 px-2.5 py-2 text-2xs"
+          >
+            <div className="flex flex-col gap-0.5">
+              <span className="font-medium text-foreground">
+                <T>Routines paused while you were away</T>
+              </span>
+              <span className="leading-snug text-muted-foreground">
+                {pausedWhileAwayCount === 1 ? (
+                  <T>1 routine was paused to avoid wasted spend.</T>
+                ) : (
+                  <T>
+                    <Var>{pausedWhileAwayCount}</Var> routines were paused to avoid wasted spend.
+                  </T>
+                )}
+              </span>
+            </div>
+            {canOperate ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={busyId !== null}
+                  onClick={() =>
+                    void withBusy("away-resume", () =>
+                      resolveAwayPause({
+                        environmentId,
+                        input: { action: "resume", botThreadId: threadId },
+                      }),
+                    )
+                  }
+                >
+                  <PlayIcon className="size-3" />
+                  <T>Resume routines</T>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busyId !== null}
+                  onClick={() =>
+                    void withBusy("away-keep", () =>
+                      resolveAwayPause({
+                        environmentId,
+                        input: { action: "keep_paused", botThreadId: threadId },
+                      }),
+                    )
+                  }
+                >
+                  <T>Keep paused</T>
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {routines.length === 0 ? (
           <p className="rounded-xl border border-border/45 bg-foreground/[0.02] px-3 py-2.5 text-xs text-muted-foreground dark:bg-white/[0.025]">
             {query.error ?? (
@@ -995,6 +1136,14 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
                     save({
                       environmentId,
                       input: { id: routine.task.id, botThreadId: threadId, botServers: allowed },
+                    }),
+                  )
+                }
+                onPauseWhenAway={(pauseWhenAway) =>
+                  void withBusy(routine.task.id, () =>
+                    save({
+                      environmentId,
+                      input: { id: routine.task.id, botThreadId: threadId, pauseWhenAway },
                     }),
                   )
                 }

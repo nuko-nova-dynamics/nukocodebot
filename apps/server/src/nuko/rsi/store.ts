@@ -132,6 +132,107 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
       "ALTER TABLE nuko_rsi_telemetry ADD COLUMN cache_eligible_input_tokens INTEGER",
     );
   }
+  const addedRoutineTaskId = !telemetryCols.has("routine_task_id");
+  if (addedRoutineTaskId) {
+    yield* sql.unsafe("ALTER TABLE nuko_rsi_telemetry ADD COLUMN routine_task_id TEXT");
+  }
+  const addedRoutineTitle = !telemetryCols.has("routine_title");
+  if (addedRoutineTitle) {
+    yield* sql.unsafe("ALTER TABLE nuko_rsi_telemetry ADD COLUMN routine_title TEXT");
+  }
+  if (addedRoutineTaskId || addedRoutineTitle) {
+    // One-time backfill for historical routine telemetry so pruning/deletion keeps attribution.
+    // Match by `run_id` first so multiple scheduled tasks sharing one thread never collide;
+    // fall back to thread-level matching only when the thread maps to a single distinct task.
+    yield* sql`
+      UPDATE nuko_rsi_telemetry
+      SET routine_task_id = COALESCE(
+        routine_task_id,
+        (
+          SELECT json_extract(m.payload_json, '$.scheduledTaskId')
+          FROM orchestration_v2_projection_messages AS m
+          WHERE nuko_rsi_telemetry.run_id IS NOT NULL
+            AND m.run_id = nuko_rsi_telemetry.run_id
+            AND m.role = 'user'
+            AND json_extract(m.payload_json, '$.scheduledTaskId') IS NOT NULL
+          LIMIT 1
+        )
+      )
+      WHERE routine_task_id IS NULL
+        AND run_id IS NOT NULL
+        AND (
+          category IN ('routine', 'dream')
+          OR trigger_kind IN ('routine', 'heartbeat', 'dream')
+        )
+    `.pipe(Effect.ignore);
+    yield* sql`
+      UPDATE nuko_rsi_telemetry
+      SET routine_task_id = COALESCE(
+        routine_task_id,
+        (
+          SELECT CASE WHEN COUNT(DISTINCT rr.task_id) = 1 THEN MIN(rr.task_id) ELSE NULL END
+          FROM nuko_routine_runs AS rr
+          WHERE rr.thread_id = nuko_rsi_telemetry.thread_id
+        )
+      )
+      WHERE routine_task_id IS NULL
+        AND (
+          category IN ('routine', 'dream')
+          OR trigger_kind IN ('routine', 'heartbeat', 'dream')
+        )
+    `.pipe(Effect.ignore);
+    yield* sql`
+      UPDATE nuko_rsi_telemetry
+      SET routine_task_id = COALESCE(
+        routine_task_id,
+        (
+          SELECT CASE
+            WHEN COUNT(DISTINCT json_extract(m.payload_json, '$.scheduledTaskId')) = 1
+              THEN MIN(json_extract(m.payload_json, '$.scheduledTaskId'))
+            ELSE NULL
+          END
+          FROM orchestration_v2_projection_messages AS m
+          WHERE m.thread_id = nuko_rsi_telemetry.thread_id
+            AND m.role = 'user'
+            AND json_extract(m.payload_json, '$.scheduledTaskId') IS NOT NULL
+        )
+      )
+      WHERE routine_task_id IS NULL
+        AND (
+          category IN ('routine', 'dream')
+          OR trigger_kind IN ('routine', 'heartbeat', 'dream')
+        )
+    `.pipe(Effect.ignore);
+    yield* sql`
+      UPDATE nuko_rsi_telemetry
+      SET routine_title = COALESCE(
+        routine_title,
+        (
+          SELECT st.title
+          FROM scheduled_tasks AS st
+          WHERE st.task_id = nuko_rsi_telemetry.routine_task_id
+          LIMIT 1
+        )
+      )
+      WHERE routine_task_id IS NOT NULL
+        AND routine_title IS NULL
+    `.pipe(Effect.ignore);
+    yield* sql`
+      UPDATE nuko_rsi_telemetry
+      SET routine_title = COALESCE(
+        routine_title,
+        (
+          SELECT pt.title
+          FROM orchestration_v2_projection_threads AS pt
+          WHERE pt.thread_id = nuko_rsi_telemetry.thread_id
+          LIMIT 1
+        )
+      )
+      WHERE routine_task_id IS NOT NULL
+        AND routine_title IS NULL
+        AND thread_id <> bot_thread_id
+    `.pipe(Effect.ignore);
+  }
 
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_rsi_avoided_work (
@@ -1408,6 +1509,8 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
     readonly providerTurnId?: string | null;
     readonly category: RsiTelemetryCategory;
     readonly triggerKind?: RsiTelemetryTriggerKind;
+    readonly routineTaskId?: string | null;
+    readonly routineTitle?: string | null;
     readonly provider?: string | null;
     readonly model?: string | null;
     readonly inputTokens: number;
@@ -1431,7 +1534,8 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
 ) {
   yield* sql`
     INSERT OR REPLACE INTO nuko_rsi_telemetry (
-      id, bot_thread_id, thread_id, run_id, provider_turn_id, category, trigger_kind, provider,
+      id, bot_thread_id, thread_id, run_id, provider_turn_id, category, trigger_kind,
+      routine_task_id, routine_title, provider,
       model, input_tokens, cache_eligible_input_tokens, output_tokens, cached_tokens,
       cache_creation_tokens, reasoning_tokens,
       usd_cost, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
@@ -1439,6 +1543,7 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
     ) VALUES (
       ${entry.id}, ${entry.botThreadId}, ${entry.threadId}, ${entry.runId ?? null},
       ${entry.providerTurnId ?? null}, ${entry.category}, ${entry.triggerKind ?? "other"},
+      ${entry.routineTaskId ?? null}, ${entry.routineTitle ?? null},
       ${entry.provider ?? null}, ${entry.model ?? null},
       ${Math.max(0, Math.round(entry.inputTokens))},
       ${

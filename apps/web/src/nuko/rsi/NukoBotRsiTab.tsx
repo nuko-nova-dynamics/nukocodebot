@@ -19,6 +19,7 @@ import { formatCount, formatTokens, formatUsd } from "@t3tools/shared/usageForma
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import {
   AlertTriangleIcon,
+  BarChart3Icon,
   CheckIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
@@ -73,6 +74,7 @@ import {
   type RsiObservatoryTab,
   type RsiPermissions,
 } from "./NukoBotRsiObservatory";
+import { NukoUsageReviewDialog } from "./NukoUsageReviewDialog";
 import { rsiEnvironment } from "./state";
 
 const PANEL_EXPERIMENT_LIMIT = 5;
@@ -885,6 +887,7 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
   const m = useMessages();
   const [observatoryOpen, setObservatoryOpen] = useState(false);
   const [observatoryTab, setObservatoryTab] = useState<RsiObservatoryTab>("overview");
+  const [usageReviewOpen, setUsageReviewOpen] = useState(false);
 
   const query = useEnvironmentQuery(
     rsiEnvironment.live({
@@ -1284,9 +1287,26 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
                 </span>
               </span>
             </div>
+            <Button
+              size="xs"
+              variant="outline"
+              className="w-full"
+              onClick={() => setUsageReviewOpen(true)}
+            >
+              <BarChart3Icon className="size-3" />
+              <T>Review my usage</T>
+            </Button>
           </div>
         </div>
       </ThreadDetailsSection>
+
+      <NukoUsageReviewDialog
+        open={usageReviewOpen}
+        onOpenChange={setUsageReviewOpen}
+        environmentId={props.threadRef.environmentId}
+        botThreadRef={props.threadRef}
+        botName={props.botName}
+      />
 
       <NukoBotRsiObservatory
         open={observatoryOpen}
@@ -1298,6 +1318,10 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
         actions={actions}
         permissions={permissions}
         environmentId={props.threadRef.environmentId}
+        onOpenUsageReview={() => {
+          setObservatoryOpen(false);
+          setUsageReviewOpen(true);
+        }}
       />
     </>
   );

@@ -14,6 +14,7 @@ import {
   type RsiEvaluationRun,
   type RsiFleetBotSummary,
   type RsiFleetOverview,
+  type RsiFleetUsageReview,
   type RsiHillClimbPoint,
   type RsiImprovement,
   type RsiKnowledgeScope,
@@ -113,6 +114,7 @@ import {
   loadCachedUsageRateTable,
   recordTurnTelemetryAndDetectWeaknesses,
 } from "./telemetry.ts";
+import { readFleetUsageReview } from "./usageReview.ts";
 
 const decodeMemoryPolicy = Schema.decodeUnknownOption(RsiMemoryPolicy);
 const decodeDreamPolicy = Schema.decodeUnknownOption(RsiDreamPolicy);
@@ -222,6 +224,9 @@ export interface RsiServiceShape {
   readonly getBotSnapshot: (botThreadId: ThreadId) => Effect.Effect<RsiBotSnapshot, NukoRsiError>;
   readonly subscribe: (botThreadId: ThreadId) => Stream.Stream<RsiBotSnapshot, NukoRsiError>;
   readonly fleetOverview: () => Effect.Effect<RsiFleetOverview, NukoRsiError>;
+  readonly usageReview: (options?: {
+    readonly windowHours?: number | undefined;
+  }) => Effect.Effect<RsiFleetUsageReview, NukoRsiError>;
   readonly updateBudget: (
     botThreadId: ThreadId,
     patch: Partial<Omit<RsiBudgetConfig, "botThreadId" | "updatedAt">>,
@@ -596,6 +601,27 @@ const make = Effect.gen(function* () {
         Queue.offerUnsafe(queue, botThreadId);
       }),
     ).pipe(Stream.mapEffect(() => getBotSnapshot(botThreadId)));
+
+  const usageReview: RsiServiceShape["usageReview"] = Effect.fn("NukoRsi.usageReview")(
+    function* (options) {
+      const botNames = new Map<ThreadId, string>();
+      if (Option.isSome(projectionsOpt)) {
+        const botRows = yield* projectionsOpt.value.listBots().pipe(Effect.orElseSucceed(() => []));
+        for (const row of botRows) {
+          const thread = yield* projectionsOpt.value
+            .findThread(row.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (thread !== null && thread.title.trim() !== "") {
+            botNames.set(row.threadId, thread.title.trim());
+          }
+        }
+      }
+      return yield* readFleetUsageReview(sql, {
+        windowHours: options?.windowHours,
+        botNames,
+      }).pipe(Effect.mapError(sqlErr));
+    },
+  );
 
   const fleetOverview = Effect.fn("NukoRsi.fleetOverview")(function* () {
     const now = yield* DateTime.now;
@@ -2063,6 +2089,7 @@ const make = Effect.gen(function* () {
     getBotSnapshot,
     subscribe,
     fleetOverview,
+    usageReview,
     updateBudget,
     dismissWeakness,
     observeWeakness,

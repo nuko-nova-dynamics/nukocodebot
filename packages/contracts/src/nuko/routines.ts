@@ -31,6 +31,12 @@ export const ROUTINE_UNAPPROVED_MIN_INTERVAL_MS = 3_600_000;
 /** The fastest rate a Bot may ask for, even with the user's approval: once a minute. */
 export const ROUTINE_FASTEST_INTERVAL_MS = 60_000;
 
+/**
+ * How long without user messages or active app presence across any device before opt-in/default
+ * recurring routines pause automatically to avoid wasted spend (24 hours).
+ */
+export const ROUTINE_AWAY_THRESHOLD_MS = 24 * 60 * 60_000;
+
 /** The last line a run writes when it found nothing that needs the Bot. */
 export const ROUTINE_NOTHING_TO_REPORT = "NOTHING TO REPORT";
 
@@ -78,6 +84,7 @@ export const NUKO_ROUTINE_WS_METHODS = {
   routinesSubscribe: "nuko.routines.subscribe",
   routinesSave: "nuko.routines.save",
   routinesDecide: "nuko.routines.decide",
+  routinesResolveAwayPause: "nuko.routines.resolveAwayPause",
 } as const;
 
 /** `nothing`: the run said NOTHING TO REPORT. `attention`: it reported something. `failed`: its turn did not complete. */
@@ -187,8 +194,27 @@ export const Routine = Schema.Struct({
    * while on. Absent from older servers.
    */
   botServers: Schema.optional(Schema.Boolean),
+  /**
+   * Whether this routine pauses automatically while the user is away. Defaults to true for
+   * recurring clock routines (except heartbeat and nightly catch-up) and false for urgent alerts,
+   * webhooks/watchers, and one-time routines. Absent from older servers.
+   */
+  pauseWhenAway: Schema.optional(Schema.Boolean),
+  /** Paused automatically while the user was away; resumes when the user asks on return. */
+  pausedWhileAway: Schema.optional(Schema.Boolean),
 });
 export type Routine = typeof Routine.Type;
+
+/** Fleet-wide state for routines automatically paused while the user was away. */
+export const RoutineAwayPauseState = Schema.Struct({
+  /** Number of routines currently paused because the user was away. */
+  pausedCount: Schema.Int,
+  /** When routines were paused while away; null when none are away-paused. */
+  pausedAt: Schema.NullOr(IsoDateTime),
+  /** True once the user returned and has not yet answered whether to resume them. */
+  welcomeBackPending: Schema.Boolean,
+});
+export type RoutineAwayPauseState = typeof RoutineAwayPauseState.Type;
 
 export const RoutineListInput = Schema.Struct({});
 export type RoutineListInput = typeof RoutineListInput.Type;
@@ -202,6 +228,8 @@ export const RoutineListResult = Schema.Struct({
   runThreadIds: Schema.Array(ThreadId),
   /** The server's IANA zone for fixed-time schedules. */
   timeZone: Schema.optional(TrimmedNonEmptyString),
+  /** Away-pause state and welcome-back prompt flag. Absent from older servers. */
+  awayPause: Schema.optional(RoutineAwayPauseState),
 });
 export type RoutineListResult = typeof RoutineListResult.Type;
 
@@ -222,6 +250,8 @@ export const RoutineSaveInput = Schema.Struct({
   modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. Only from the page. */
   botServers: Schema.optional(Schema.Boolean),
+  /** Override whether this routine pauses automatically while the user is away. */
+  pauseWhenAway: Schema.optional(Schema.Boolean),
 });
 export type RoutineSaveInput = typeof RoutineSaveInput.Type;
 
@@ -238,6 +268,20 @@ export const RoutineDecideInput = Schema.Struct({
   requestId: Schema.optional(Schema.String),
 });
 export type RoutineDecideInput = typeof RoutineDecideInput.Type;
+
+/** The user answers the welcome-back prompt for routines paused while away. */
+export const RoutineResolveAwayPauseInput = Schema.Struct({
+  action: Schema.Literals(["resume", "keep_paused"]),
+  /** Optional Bot scope; when omitted, applies to every away-paused routine. */
+  botThreadId: Schema.optional(ThreadId),
+});
+export type RoutineResolveAwayPauseInput = typeof RoutineResolveAwayPauseInput.Type;
+
+export const RoutineResolveAwayPauseResult = Schema.Struct({
+  resumedCount: Schema.Int,
+  keptPausedCount: Schema.Int,
+});
+export type RoutineResolveAwayPauseResult = typeof RoutineResolveAwayPauseResult.Type;
 
 export class RoutineError extends Schema.TaggedError<RoutineError>()("RoutineError", {
   message: Schema.String,
@@ -263,11 +307,18 @@ const NukoRoutinesDecideRpc = Rpc.make(NUKO_ROUTINE_WS_METHODS.routinesDecide, {
   error: Schema.Union([RoutineError, EnvironmentAuthorizationError]),
 });
 
+const NukoRoutinesResolveAwayPauseRpc = Rpc.make(NUKO_ROUTINE_WS_METHODS.routinesResolveAwayPause, {
+  payload: RoutineResolveAwayPauseInput,
+  success: RoutineResolveAwayPauseResult,
+  error: Schema.Union([RoutineError, EnvironmentAuthorizationError]),
+});
+
 /** Pause, resume, run now and delete use the scheduled task RPCs on `task.id`. */
 export const NUKO_ROUTINE_RPCS = [
   NukoRoutinesSubscribeRpc,
   NukoRoutinesSaveRpc,
   NukoRoutinesDecideRpc,
+  NukoRoutinesResolveAwayPauseRpc,
 ] as const;
 
 /** Scopes the server requires for each routine RPC. */
@@ -275,16 +326,19 @@ export const NUKO_ROUTINE_RPC_SCOPES = {
   [NUKO_ROUTINE_WS_METHODS.routinesSubscribe]: AuthOrchestrationReadScope,
   [NUKO_ROUTINE_WS_METHODS.routinesSave]: AuthOrchestrationOperateScope,
   [NUKO_ROUTINE_WS_METHODS.routinesDecide]: AuthOrchestrationOperateScope,
+  [NUKO_ROUTINE_WS_METHODS.routinesResolveAwayPause]: AuthOrchestrationOperateScope,
 } as const;
 
 /** Saving a routine starts agents on a clock, as saving a scheduled task does. */
 export const NUKO_ROUTINE_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_ROUTINE_WS_METHODS.routinesSave]: AuthOrchestrationOperateScope,
   [NUKO_ROUTINE_WS_METHODS.routinesDecide]: AuthOrchestrationOperateScope,
+  [NUKO_ROUTINE_WS_METHODS.routinesResolveAwayPause]: AuthOrchestrationOperateScope,
 } as const;
 
 export const NUKO_ROUTINE_RPC_AGGREGATES = {
   [NUKO_ROUTINE_WS_METHODS.routinesSubscribe]: "scheduledTasks",
   [NUKO_ROUTINE_WS_METHODS.routinesSave]: "scheduledTasks",
   [NUKO_ROUTINE_WS_METHODS.routinesDecide]: "scheduledTasks",
+  [NUKO_ROUTINE_WS_METHODS.routinesResolveAwayPause]: "scheduledTasks",
 } as const;

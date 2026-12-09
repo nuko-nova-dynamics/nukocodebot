@@ -7,6 +7,7 @@ import {
   type NukoRsiRunEvalInput,
   type NukoRsiSubscribeInput,
   type NukoRsiUpdateBudgetInput,
+  type NukoRsiUsageReviewInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -24,6 +25,12 @@ export const nukoRsiRpcHandlers = Effect.fn("NukoRsi.rpcHandlers")(function* () 
       Option.isNone(rsi) ? Stream.fail(unavailable) : rsi.value.subscribe(input.threadId),
     [NUKO_RSI_WS_METHODS.fleetOverview]: () =>
       Option.isNone(rsi) ? Effect.fail(unavailable) : rsi.value.fleetOverview(),
+    [NUKO_RSI_WS_METHODS.usageReview]: (input: NukoRsiUsageReviewInput) =>
+      Option.isNone(rsi)
+        ? Effect.fail(unavailable)
+        : rsi.value.usageReview(
+            input.windowHours === undefined ? {} : { windowHours: input.windowHours },
+          ),
     [NUKO_RSI_WS_METHODS.decideImprovement]: (input: NukoRsiDecideImprovementInput) =>
       Option.isNone(rsi)
         ? Effect.fail(unavailable)

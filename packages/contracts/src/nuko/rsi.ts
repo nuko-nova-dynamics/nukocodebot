@@ -555,6 +555,89 @@ export const RsiFleetOverview = Schema.Struct({
 });
 export type RsiFleetOverview = typeof RsiFleetOverview.Type;
 
+export const RsiUsageReviewBotRow = Schema.Struct({
+  botThreadId: ThreadId,
+  botName: ShortText,
+  turns: Schema.Int,
+  totalTokens: Schema.Int,
+  inputTokens: Schema.Int,
+  outputTokens: Schema.Int,
+  cachedTokens: Schema.Int,
+  cacheHitRate: Schema.NullOr(Schema.Number),
+  usdCost: Schema.Number,
+  shareOfSpend: Schema.Number,
+  routineUsdCost: Schema.Number,
+  chatUsdCost: Schema.Number,
+  workerUsdCost: Schema.Number,
+  compactionCount: Schema.Int,
+});
+export type RsiUsageReviewBotRow = typeof RsiUsageReviewBotRow.Type;
+
+export const RsiUsageReviewRoutineRow = Schema.Struct({
+  taskId: ShortText,
+  title: ShortText,
+  botThreadId: ThreadId,
+  botName: ShortText,
+  runs: Schema.Int,
+  totalTokens: Schema.Int,
+  usdCost: Schema.Number,
+  enabled: Schema.Boolean,
+  pauseWhenAway: Schema.Boolean,
+  pausedWhileAway: Schema.Boolean,
+});
+export type RsiUsageReviewRoutineRow = typeof RsiUsageReviewRoutineRow.Type;
+
+export const RsiUsageReviewTriggerRow = Schema.Struct({
+  triggerKind: RsiTelemetryTriggerKind,
+  turns: Schema.Int,
+  totalTokens: Schema.Int,
+  usdCost: Schema.Number,
+  shareOfSpend: Schema.Number,
+});
+export type RsiUsageReviewTriggerRow = typeof RsiUsageReviewTriggerRow.Type;
+
+export const RsiUsageReviewModelRow = Schema.Struct({
+  model: ShortText,
+  turns: Schema.Int,
+  totalTokens: Schema.Int,
+  usdCost: Schema.Number,
+  shareOfSpend: Schema.Number,
+  cacheHitRate: Schema.NullOr(Schema.Number),
+});
+export type RsiUsageReviewModelRow = typeof RsiUsageReviewModelRow.Type;
+
+export const RsiUsageReviewSuggestion = Schema.Struct({
+  id: RsiId,
+  severity: Schema.Literals(["info", "warning"]),
+  title: ShortText,
+  detail: MediumText,
+});
+export type RsiUsageReviewSuggestion = typeof RsiUsageReviewSuggestion.Type;
+
+/** Fleet-wide spend audit computed directly from `nuko_rsi_telemetry`. */
+export const RsiFleetUsageReview = Schema.Struct({
+  generatedAt: IsoDateTime,
+  windowHours: Schema.Int,
+  totalTurns: Schema.Int,
+  totalTokens: Schema.Int,
+  totalUsdCost: Schema.Number,
+  todayTokens: Schema.Int,
+  todayUsdCost: Schema.Number,
+  cacheHitRate: Schema.NullOr(Schema.Number),
+  cacheSavingsUsd: Schema.Number,
+  byBot: Schema.Array(RsiUsageReviewBotRow),
+  byTrigger: Schema.Array(RsiUsageReviewTriggerRow),
+  byModel: Schema.Array(RsiUsageReviewModelRow),
+  topRoutines: Schema.Array(RsiUsageReviewRoutineRow),
+  suggestions: Schema.Array(RsiUsageReviewSuggestion),
+});
+export type RsiFleetUsageReview = typeof RsiFleetUsageReview.Type;
+
+export const NukoRsiUsageReviewInput = Schema.Struct({
+  windowHours: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 720 }))),
+});
+export type NukoRsiUsageReviewInput = typeof NukoRsiUsageReviewInput.Type;
+
 export class NukoRsiError extends Schema.TaggedError<NukoRsiError>()("NukoRsiError", {
   message: Schema.String,
 }) {}
@@ -621,6 +704,7 @@ export type NukoRsiRunEvalInput = typeof NukoRsiRunEvalInput.Type;
 export const NUKO_RSI_WS_METHODS = {
   subscribe: "nuko.rsi.subscribe",
   fleetOverview: "nuko.rsi.fleetOverview",
+  usageReview: "nuko.rsi.usageReview",
   decideImprovement: "nuko.rsi.decideImprovement",
   updateBudget: "nuko.rsi.updateBudget",
   dismissWeakness: "nuko.rsi.dismissWeakness",
@@ -640,6 +724,11 @@ export const NUKO_RSI_RPCS = [
   Rpc.make(NUKO_RSI_WS_METHODS.fleetOverview, {
     payload: Schema.Struct({}),
     success: RsiFleetOverview,
+    error: rsiRpcError,
+  }),
+  Rpc.make(NUKO_RSI_WS_METHODS.usageReview, {
+    payload: NukoRsiUsageReviewInput,
+    success: RsiFleetUsageReview,
     error: rsiRpcError,
   }),
   Rpc.make(NUKO_RSI_WS_METHODS.decideImprovement, {
@@ -680,12 +769,14 @@ export const NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES = {
 export const NUKO_RSI_RPC_SCOPES = {
   [NUKO_RSI_WS_METHODS.subscribe]: AuthOrchestrationReadScope,
   [NUKO_RSI_WS_METHODS.fleetOverview]: AuthOrchestrationReadScope,
+  [NUKO_RSI_WS_METHODS.usageReview]: AuthOrchestrationReadScope,
   ...NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
 export const NUKO_RSI_RPC_AGGREGATES = {
   [NUKO_RSI_WS_METHODS.subscribe]: "nukoRsi",
   [NUKO_RSI_WS_METHODS.fleetOverview]: "nukoRsi",
+  [NUKO_RSI_WS_METHODS.usageReview]: "nukoRsi",
   [NUKO_RSI_WS_METHODS.decideImprovement]: "nukoRsi",
   [NUKO_RSI_WS_METHODS.updateBudget]: "nukoRsi",
   [NUKO_RSI_WS_METHODS.dismissWeakness]: "nukoRsi",

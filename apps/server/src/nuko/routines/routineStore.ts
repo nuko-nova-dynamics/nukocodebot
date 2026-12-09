@@ -41,6 +41,10 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["last_heartbeat_hash", "TEXT"],
   ["last_attention_sig", "TEXT"],
   ["last_attention_at", "TEXT"],
+  // Null: follow defaultPauseWhenAway; 0: keep running while away; 1: pause while away.
+  ["pause_when_away", "INTEGER"],
+  // Paused automatically by Nuko because the user was away; cleared on resume or keep-paused.
+  ["paused_while_away", "INTEGER NOT NULL DEFAULT 0"],
 ];
 const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["result_run_ordinal", "INTEGER"],
@@ -108,6 +112,15 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
       created_at TEXT NOT NULL
     )
   `;
+  // Singleton state for away-pause tracking across restarts.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_away_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      last_user_activity_at TEXT NOT NULL,
+      away_paused_at TEXT,
+      welcome_back_pending INTEGER NOT NULL DEFAULT 0
+    )
+  `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_task ON nuko_routine_runs (task_id, started_at)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_thread ON nuko_routine_runs (thread_id)`;
 });
@@ -134,6 +147,8 @@ interface RoutineRow {
   readonly last_heartbeat_hash?: string | null;
   readonly last_attention_sig?: string | null;
   readonly last_attention_at?: string | null;
+  readonly pause_when_away?: number | null;
+  readonly paused_while_away?: number;
 }
 
 export interface RoutineOwnerRow {
@@ -172,6 +187,10 @@ export interface RoutineOwnerRow {
   readonly lastAttentionSig: string | null;
   /** ISO timestamp of the last delivered attention wake. */
   readonly lastAttentionAt: string | null;
+  /** Explicit per-routine override for pausing while away; null uses the safe default. */
+  readonly pauseWhenAway: boolean | null;
+  /** True while this routine is paused automatically because the user was away. */
+  readonly pausedWhileAway: boolean;
 }
 
 const PendingJson = Schema.fromJsonString(RoutinePendingChange);
@@ -213,6 +232,11 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   lastHeartbeatHash: row.last_heartbeat_hash ?? null,
   lastAttentionSig: row.last_attention_sig ?? null,
   lastAttentionAt: row.last_attention_at ?? null,
+  pauseWhenAway:
+    row.pause_when_away === undefined || row.pause_when_away === null
+      ? null
+      : row.pause_when_away === 1,
+  pausedWhileAway: row.paused_while_away === 1,
 });
 
 export const listRoutineOwners = (sql: SqlClient.SqlClient) =>
@@ -261,6 +285,8 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
     readonly pausedWithBot?: boolean;
     readonly ownModel?: boolean;
     readonly botServers?: boolean;
+    readonly pauseWhenAway?: boolean | null;
+    readonly pausedWhileAway?: boolean;
   },
 ) {
   if (fields.pending !== undefined) {
@@ -285,6 +311,13 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
   }
   if (fields.botServers !== undefined) {
     yield* sql`UPDATE nuko_routines SET bot_servers = ${fields.botServers ? 1 : 0} WHERE task_id = ${taskId}`;
+  }
+  if (fields.pauseWhenAway !== undefined) {
+    const value = fields.pauseWhenAway === null ? null : fields.pauseWhenAway ? 1 : 0;
+    yield* sql`UPDATE nuko_routines SET pause_when_away = ${value} WHERE task_id = ${taskId}`;
+  }
+  if (fields.pausedWhileAway !== undefined) {
+    yield* sql`UPDATE nuko_routines SET paused_while_away = ${fields.pausedWhileAway ? 1 : 0} WHERE task_id = ${taskId}`;
   }
 });
 
@@ -370,7 +403,8 @@ export const commitAutoPauseWake = Effect.fn("RoutineStore.commitAutoPauseWake")
         SET auto_pause_occurrence_id = NULL,
             last_auto_paused_occurrence_id = ${occurrenceId},
             pending_json = ${updatedPendingJson},
-            paused_with_bot = 0
+            paused_with_bot = 0,
+            paused_while_away = 0
         WHERE task_id = ${taskId}
       `;
       yield* sql`
@@ -1062,4 +1096,127 @@ export const isRoutineRunThread = (sql: SqlClient.SqlClient, threadId: string) =
     one: number;
   }>`SELECT 1 AS one FROM nuko_routine_runs WHERE thread_id = ${threadId} LIMIT 1`.pipe(
     Effect.map((rows) => rows.length > 0),
+  );
+
+/**
+ * Safe default for whether a routine pauses automatically while the user is away.
+ * Keeps urgent alerting/maintenance routines running: heartbeats (failure alerts),
+ * nightly catch-up/update, webhook/watcher routines (e.g. urgent mail via Behest),
+ * and one-time routines. Pauses recurring clock routines (including digests/dreams/voice checks).
+ */
+export function defaultPauseWhenAway(input: {
+  readonly kind: RoutineKind | null;
+  readonly scheduleType: "interval" | "fixed_time" | "once" | "webhook";
+  readonly isCatchUp: boolean;
+}): boolean {
+  if (input.kind === "heartbeat") return false;
+  if (input.isCatchUp) return false;
+  if (input.scheduleType === "webhook" || input.scheduleType === "once") return false;
+  return true;
+}
+
+export interface AwayStateRow {
+  readonly lastUserActivityAt: string;
+  readonly awayPausedAt: string | null;
+  readonly welcomeBackPending: boolean;
+}
+
+export const ensureAwayState = (sql: SqlClient.SqlClient, nowIso: string) =>
+  sql`
+    INSERT INTO nuko_away_state (id, last_user_activity_at, away_paused_at, welcome_back_pending)
+    VALUES (1, ${nowIso}, NULL, 0)
+    ON CONFLICT (id) DO NOTHING
+  `.pipe(Effect.asVoid);
+
+export const readAwayState = (sql: SqlClient.SqlClient, fallbackIso: string) =>
+  sql<{
+    readonly last_user_activity_at: string;
+    readonly away_paused_at: string | null;
+    readonly welcome_back_pending: number;
+  }>`SELECT last_user_activity_at, away_paused_at, welcome_back_pending FROM nuko_away_state WHERE id = 1`.pipe(
+    Effect.map((rows): AwayStateRow => {
+      const row = rows[0];
+      if (row === undefined) {
+        return {
+          lastUserActivityAt: fallbackIso,
+          awayPausedAt: null,
+          welcomeBackPending: false,
+        };
+      }
+      return {
+        lastUserActivityAt: row.last_user_activity_at,
+        awayPausedAt: row.away_paused_at,
+        welcomeBackPending: row.welcome_back_pending === 1,
+      };
+    }),
+  );
+
+/**
+ * Records genuine user activity (messages or active app presence) monotonically.
+ * When activity arrives after routines were paused while away, arms the welcome-back prompt.
+ */
+export const touchUserActivity = (sql: SqlClient.SqlClient, atIso: string) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      yield* ensureAwayState(sql, atIso);
+      const [row] = yield* sql<{
+        readonly last_user_activity_at: string;
+        readonly away_paused_at: string | null;
+        readonly welcome_back_pending: number;
+      }>`SELECT last_user_activity_at, away_paused_at, welcome_back_pending FROM nuko_away_state WHERE id = 1`;
+      const [paused] = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM nuko_routines WHERE paused_while_away = 1
+      `;
+      const pausedCount = paused?.count ?? 0;
+      const previous = row?.last_user_activity_at ?? atIso;
+      const nextActivity = atIso > previous ? atIso : previous;
+      const shouldArmWelcomeBack =
+        pausedCount > 0 &&
+        row?.welcome_back_pending !== 1 &&
+        (row?.away_paused_at == null || nextActivity > row.away_paused_at);
+      if (shouldArmWelcomeBack) {
+        yield* sql`
+          UPDATE nuko_away_state
+          SET last_user_activity_at = ${nextActivity}, welcome_back_pending = 1
+          WHERE id = 1
+        `;
+        return { welcomeBackTriggered: true };
+      }
+      if (nextActivity !== previous) {
+        yield* sql`
+          UPDATE nuko_away_state
+          SET last_user_activity_at = ${nextActivity}
+          WHERE id = 1
+        `;
+      }
+      return { welcomeBackTriggered: false };
+    }),
+  );
+
+export const markAwayPaused = (sql: SqlClient.SqlClient, atIso: string) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      yield* ensureAwayState(sql, atIso);
+      yield* sql`
+        UPDATE nuko_away_state
+        SET away_paused_at = ${atIso}, welcome_back_pending = 0
+        WHERE id = 1
+      `;
+    }),
+  );
+
+export const clearAwayPausePromptIfEmpty = (sql: SqlClient.SqlClient) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      const [paused] = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM nuko_routines WHERE paused_while_away = 1
+      `;
+      if ((paused?.count ?? 0) === 0) {
+        yield* sql`
+          UPDATE nuko_away_state
+          SET away_paused_at = NULL, welcome_back_pending = 0
+          WHERE id = 1
+        `;
+      }
+    }),
   );

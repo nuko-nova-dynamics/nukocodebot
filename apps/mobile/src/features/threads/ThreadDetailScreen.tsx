@@ -662,6 +662,27 @@ function ThreadDetailBody(
   );
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports mobile foreground return as an explicit open so routine away-pause sees user return on an already-open chat
+  useEffect(() => {
+    let lastState = AppState.currentState;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const returnedToForeground = lastState !== "active" && nextState === "active";
+      lastState = nextState;
+      if (returnedToForeground) {
+        void visitThread({
+          environmentId: props.environmentId,
+          input: {
+            threadId: props.selectedThread.id,
+            visitedAt: new Date().toISOString(),
+            opened: true,
+          },
+        });
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [props.environmentId, props.selectedThread.id, visitThread]);
   const anyRunStop = useAtomValue(
     props.selectedThreadDetailRef === null
       ? NO_RUN_STOP_ATOM

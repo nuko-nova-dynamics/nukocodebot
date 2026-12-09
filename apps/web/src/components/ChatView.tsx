@@ -393,6 +393,7 @@ import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { BotBoardPanel } from "./bot/BotBoardPanel";
 import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
+import { useNukoAwayPauseBanner } from "../nuko/routines/useNukoAwayPauseBanner"; // nuko:
 import { NukoPeerChatHeaderButton, NukoPeerChatOverlay } from "../nuko/botUi/NukoPeerChat"; // nuko:
 import { deriveBotPeerConversationsFromItems } from "./bot/botTimelineRows.logic"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
@@ -3138,6 +3139,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const nukoBackupBanner = useNukoBackupBanner(environmentId, serverProjection);
+  const nukoAwayPauseBanner = useNukoAwayPauseBanner(environmentId, isBotThread);
   const nukoSwitchPreview = useNukoBotSwitchPreview(isBotThread ? activeThreadRef : null);
   // nuko: the question card typed words answer (or hold for a choice if answered elsewhere).
   const nukoAnswerTarget = useNukoAnswerTarget(
@@ -3151,6 +3153,7 @@ export default function ChatView(props: ChatViewProps) {
   const composerBannerItems = (() => {
     const handoffItems = [
       ...(threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem]),
+      ...nukoAwayPauseBanner, // nuko: welcome-back prompt for routines paused while away
       ...nukoBackupBanner.items, // nuko: a Bot's backup model or its one-tap switch
       ...nukoSwitchPreview, // nuko: what a provider switch does to a Bot's tools
       ...nukoAnswerBanner, // nuko: the question card typed words answer
@@ -4312,6 +4315,7 @@ export default function ChatView(props: ChatViewProps) {
                   bot={timelineBot}
                   botChatRunIds={timelineBotChatRunIds}
                   botFoldedQuestionIds={timelineBotFoldedQuestionIds}
+                  botPeerActiveRunId={botPeerActiveRunId}
                   onOpenPeerChat={timelineBot !== null ? onOpenPeerChatStable : undefined}
                   latestRun={activeActivityRun}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}

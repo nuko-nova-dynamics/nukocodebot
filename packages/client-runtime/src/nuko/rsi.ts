@@ -1,4 +1,9 @@
-import { NUKO_RSI_WS_METHODS, type RsiBotSnapshot, type RsiImprovement } from "@t3tools/contracts";
+import {
+  NUKO_RSI_WS_METHODS,
+  type RsiBotSnapshot,
+  type RsiFleetUsageReview,
+  type RsiImprovement,
+} from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -26,6 +31,11 @@ export function createRsiEnvironmentAtoms<R, E>(
     fleetOverview: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:nuko:rsi:fleet-overview",
       tag: NUKO_RSI_WS_METHODS.fleetOverview,
+      staleTimeMs: 15_000,
+    }),
+    usageReview: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:rsi:usage-review",
+      tag: NUKO_RSI_WS_METHODS.usageReview,
       staleTimeMs: 15_000,
     }),
     decideImprovement: createEnvironmentRpcCommand(runtime, {
@@ -217,4 +227,56 @@ export function formatRsiDelta(delta: number | null | undefined): string {
   const pct = Math.round(delta * 1000) / 10;
   if (pct === 0) return "0.0%";
   return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
+}
+
+export const USAGE_REVIEW_CHAT_QUESTION =
+  "What's using the most, and how could my Bots and routines use less?";
+
+/**
+ * Formats a concise chat request for the one-click "Review my usage" handoff into a Bot's chat,
+ * grounding the Bot with the fleet's existing `nuko_rsi_telemetry` totals.
+ */
+export function buildUsageReviewChatMessage(review: RsiFleetUsageReview | null): string {
+  if (review === null || (review.totalTurns === 0 && review.totalTokens === 0)) {
+    return USAGE_REVIEW_CHAT_QUESTION;
+  }
+  const lines: string[] = [
+    USAGE_REVIEW_CHAT_QUESTION,
+    "",
+    `Fleet telemetry (last ${review.windowHours}h): $${review.totalUsdCost.toFixed(2)} across ${review.totalTurns} turns (${review.totalTokens.toLocaleString("en-US")} tokens; 24h: $${review.todayUsdCost.toFixed(2)}).`,
+  ];
+  if (review.byBot.length > 0) {
+    lines.push(
+      `Top Bots: ${review.byBot
+        .slice(0, 5)
+        .map(
+          (bot) =>
+            `${bot.botName} $${bot.usdCost.toFixed(2)} (${Math.round(bot.shareOfSpend * 100)}%)`,
+        )
+        .join(", ")}.`,
+    );
+  }
+  if (review.topRoutines.length > 0) {
+    lines.push(
+      `Top routines: ${review.topRoutines
+        .slice(0, 5)
+        .map(
+          (routine) =>
+            `"${routine.title}" on ${routine.botName} ($${routine.usdCost.toFixed(2)}, ${routine.runs} runs, pause-when-away: ${routine.pauseWhenAway ? "on" : "off"})`,
+        )
+        .join("; ")}.`,
+    );
+  }
+  if (review.byTrigger.length > 0) {
+    lines.push(
+      `By trigger: ${review.byTrigger
+        .slice(0, 5)
+        .map(
+          (row) =>
+            `${row.triggerKind} $${row.usdCost.toFixed(2)} (${Math.round(row.shareOfSpend * 100)}%)`,
+        )
+        .join(", ")}.`,
+    );
+  }
+  return lines.join("\n");
 }

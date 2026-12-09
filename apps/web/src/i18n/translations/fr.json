@@ -24189,6 +24189,8 @@
   "320893870494e943": ["Discussion de Bots avec ", ["name"]],
   "42311b0150c637c1": ["Discussion avec ", ["name"]],
   "a4f6ece7b994bc99": [["label"], ", ", ["count"], " messages"],
+  "0cbeb4f9cc7001e5": "Consommation élevée de tokens dans ce chat de groupe",
+  "a313d351f2276f19": "Le chat de groupe consomme des tokens rapidement",
   "08446d306efd2de0": "Discussions de Bots",
   "f4085ec13713a9f1": "Un autre Bot",
   "3906ecdcac665576": "Un autre fil",
@@ -24196,6 +24198,7 @@
   "67cb19ef47197d69": ["Discussion de Bots entre ", ["bot"], " et ", ["peer"]],
   "e6e80a244b9aea2f": "Fermer la discussion",
   "1103690bb29e22be": "Conversations entre Bots",
+  "435fd07a0d5bc730": "Masquer l'avis d'utilisation du chat de groupe",
   "8adb77d0f0ec51ba": "Discussions de Bots",
   "3988c2324d77aa09": [
     {
@@ -24224,6 +24227,22 @@
       "v": "v"
     }
   ],
+  "f1a62a34e0b66bab": [
+    "Trafic élevé dans ce chat de groupe : ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " messages entre",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Bots. Les messages non adressés réveillent plusieurs Bots et peuvent consommer des tokens rapidement."
+  ],
+  "003485c82687944f": "Les chats de groupe peuvent consommer plus de tokens lorsque des messages non adressés réveillent plusieurs Bots.",
+  "e0cc7502438cab7d": "Examiner mon utilisation",
   "7d01985acff81c92": "Fermer la discussion",
   "8023339b50b840a9": ["Question : ", ["question"]],
   "7fe71aca8a6f731a": "Ignorer la question",
@@ -24307,6 +24326,7 @@
   "bcf926cc605e7520": ["Earlier runs of ", ["title"]],
   "b1784a7ea2d92ed8": "Désactivée",
   "1c0808129c295592": "En pause tant que le Bot est archivé",
+  "8c44eaa968986457": "En pause pendant votre absence",
   "e110e5cc8a551be0": "En pause",
   "39bd382bf7347f12": "Active",
   "ce17b93b507738ae": "En attente de votre accord",
@@ -24346,6 +24366,8 @@
       "v": "v"
     }
   ],
+  "1da1e4fbefee0eb5": "Mise en pause automatiquement pendant votre absence pour éviter des dépenses inutiles. Réactivez-la quand vous êtes prêt.",
+  "f677a3b1eedbafa0": "Mettre en pause automatiquement pendant votre absence. Laisser désactivé pour les alertes urgentes, la surveillance d'e-mails, les heartbeats et le rattrapage nocturne.",
   "bbe609e583f15c1d": "Use the Bot's servers and secrets. Off by default: outside events start these runs.",
   "dcbf346da3a3431e": [
     "Model: ",
@@ -24373,9 +24395,22 @@
   "537b386051c8204c": "hours",
   "cb20a44dabc40ee5": "minutes",
   "e1d2217c6145fc51": "After you save, copy the routine's URL from its row. Signatures and filters are in Settings.",
+  "e360821f1127d490": "Mettre en pause en cas d'absence",
+  "d5855f9f08aa0dc1": "Se met automatiquement en pause après 24 heures d'absence pour éviter des dépenses inutiles. Laisser désactivé pour les alertes urgentes, la surveillance d'e-mails, les heartbeats et le rattrapage nocturne.",
   "58393c8f9e8dc125": "Delete this routine?",
   "f25c44f01964f42d": "New routine",
   "d1db56b4c40dcb2d": "Edit routine",
+  "7d8ee8f171231350": "Routines mises en pause pendant votre absence",
+  "ef234e9c1eac1577": "1 routine a été mise en pause pour éviter des dépenses inutiles.",
+  "6d67aada09aa4bfe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routines ont été mises en pause pour éviter des dépenses inutiles."
+  ],
+  "1de93368283e7927": "Reprendre les routines",
+  "771c38827bfe1511": "Garder en pause",
   "674fece548820818": "Routines are standing jobs this Bot runs by itself, on a clock or a webhook.",
   "4612820b58f52558": "An hourly look around this Bot's area that only speaks up when something changed.",
   "1a9297f7010b87fd": "Turn on heartbeat",
@@ -24456,6 +24491,16 @@
       }
     ]
   ],
+  "234964fdd70bb184": "J'ai mis vos routines en pause pendant votre absence pour éviter des dépenses inutiles. Voulez-vous que je les redémarre ?",
+  "d23c6711c07c713d": "1 routine en pause pendant l'absence · les alertes urgentes sont restées actives.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routines en pause pendant l'absence · les alertes urgentes sont restées actives."
+  ],
+  "63eb1896789c06c4": "Les garder en pause",
   "dcbd7f7aa8841a8a": "Eval score",
   "15cc476907935d32": "No eval delta yet",
   "242376929723007b": ["Delta ", ["delta"]],
@@ -24795,6 +24840,49 @@
   "71c06ad818656cfd": "Travail évité",
   "36181b3a994e83da": "Adoptée",
   "58ede59cbc1e4ab4": "Reverted",
+  "7035f55315054bad": "Impossible d'envoyer la demande d'examen d'utilisation",
+  "fa61574fd2830623": "Actualiser l'examen d'utilisation",
+  "9bc3b17a7995beca": [["saved"], " économisé"],
+  "1bff05e3f914eb90": [["bots"], " Bots actifs"],
+  "7d21d7abbf9b4b29": "Chat utilisateur",
+  "ba571f5c53647318": "Réveils de Bots et groupes",
+  "f1faa5e52febaafa": "Dream nocturne",
+  "5ace9bd7e9aa8db5": "Compactage",
+  "8e96051ef594329e": "Expériences RSI",
+  "5aa49d675a0d33ef": "Vérification RSI",
+  "36a8db98cdcea217": "Qu'est-ce qui consomme le plus, et comment mes Bots et routines peuvent-ils consommer moins ?",
+  "fbc8e99d5374b261": "Chargement de la télémétrie d'utilisation de la flotte…",
+  "dccd47f508e2c7cd": [
+    "Dépenses (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "464cd3eeac77bbe1": "Dernières 24 h",
+  "2d001aa4ef60ca27": "Taux de succès du cache",
+  "b26a6e61e047c4d9": "Tours de la flotte",
+  "873c977aa5218fbb": "Pistes pour consommer moins",
+  "a4eb90bef664f7f3": "Aucune télémétrie de Bot enregistrée sur cette période pour l'instant. Les dépenses des Bots, routines et modèles apparaissent ici automatiquement à la fin des tours.",
+  "b4d1f10ec8af5017": "Principaux Bots",
+  "896e2017b3a9f37c": "Cache",
+  "86ef48f7b0967a6e": "Principales routines",
+  "95a84e85f00fa031": "Routine",
+  "a9b9ca79badd55ea": "Pause d'absence",
+  "ac42870d52567d34": "En pause (absence)",
+  "c3be2a03984de134": "Pause en cas d'absence",
+  "d484332c64604602": "Reste active",
+  "7d455e6f573e92ed": "Par déclencheur",
+  "3998c67c2898b9c5": "Par modèle",
+  "d22200df3eba68b6": [
+    "Demander à ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " dans le chat"
+  ],
   "d722765a2445ae5c": "1 evaluation",
   "e236aa76aa12b1fb": [["count"], " evaluations"],
   "e31c1448af098f10": "Evaluation score trajectory over time",

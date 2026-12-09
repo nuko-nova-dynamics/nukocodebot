@@ -18,6 +18,9 @@ import {
   type RoutineKind,
   type RoutineListResult,
   type RoutinePendingChange,
+  type RoutineResolveAwayPauseInput,
+  type RoutineResolveAwayPauseResult,
+  ROUTINE_AWAY_THRESHOLD_MS,
   ROUTINE_FASTEST_INTERVAL_MS,
   ROUTINE_RECENT_RUNS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
@@ -42,6 +45,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -57,6 +61,7 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import { forkParked } from "../../serverActivation.ts";
 import { nukoBotRoster } from "../botRoster.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
+import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
 import {
   DREAM_FAILED_TEXT,
@@ -103,14 +108,19 @@ import {
   webhookEveryMs,
 } from "./routineTriggers.ts";
 import {
+  clearAwayPausePromptIfEmpty,
   commitAutoPauseWake,
+  defaultPauseWhenAway,
+  ensureAwayState,
   ensureRoutineTables,
+  markAwayPaused,
   markRoutineDefaultDone,
   findOccurrence,
   HANDED_OFF_REASON,
   findOccurrenceByThread,
   findRoutineOwner,
   insertRoutineOwner,
+  isRoutineRunThread,
   listRoutineOwners,
   markHandled,
   markOccurrence,
@@ -119,6 +129,7 @@ import {
   previousRunFailed,
   type Occurrence,
   occurrenceSummaries,
+  readAwayState,
   recentOccurrences,
   pruneRoutineOwners,
   recentRunThreadIds,
@@ -126,6 +137,7 @@ import {
   routineDefaultDone,
   type RoutineOwnerRow,
   settleOccurrence,
+  touchUserActivity,
   unfinishedOccurrences,
   unhandledWakes,
   updateOccurrenceChecklistParts,
@@ -150,6 +162,8 @@ export interface RoutineSaveRequest {
   readonly modelSelection?: ModelSelection | null | undefined;
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. Omitted: unchanged. */
   readonly botServers?: boolean | undefined;
+  /** Override whether this routine pauses automatically while the user is away. */
+  readonly pauseWhenAway?: boolean | undefined;
 }
 
 /** Whether a routine's stored model is its Bot's: the same provider instance and model. */
@@ -203,6 +217,16 @@ export class RoutineService extends Context.Service<
       /** The request the user decided on; a newer one is refused. */
       readonly requestId?: string | undefined;
     }) => Effect.Effect<Routine, RoutineError>;
+    /** Resumes or keeps paused routines that were automatically paused while the user was away. */
+    readonly resolveAwayPause: (
+      input: RoutineResolveAwayPauseInput,
+    ) => Effect.Effect<RoutineResolveAwayPauseResult, RoutineError>;
+    /** Records genuine user activity (messages or active presence) for away-pause tracking. */
+    readonly recordUserActivity: (atIso?: string) => Effect.Effect<void>;
+    /** Evaluates inactivity and pauses eligible routines when the user has been away past threshold. */
+    readonly checkAwayPause: (options?: {
+      readonly thresholdMs?: number | undefined;
+    }) => Effect.Effect<{ readonly pausedCount: number }>;
     /**
      * Records a routine run's end and wakes its Bot when the result needs attention. False when
      * the run is not a routine's own run, so upstream handles it.
@@ -295,6 +319,7 @@ const make = Effect.gen(function* () {
       );
 
   yield* ensureRoutineTables(sql);
+  yield* ensureAwayState(sql, DateTime.formatIso(yield* DateTime.now)).pipe(Effect.ignore);
   yield* ensureDreamTable(sql);
   yield* ensureMorningBriefTable(sql);
   yield* ensureVoiceCheckTable(sql);
@@ -316,10 +341,12 @@ const make = Effect.gen(function* () {
     const runsByTask = yield* recentOccurrences(sql, ROUTINE_RECENT_RUNS).pipe(
       Effect.mapError(readFailed),
     );
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
     const since = DateTime.formatIso(
       DateTime.makeUnsafe(DateTime.toEpochMillis(yield* DateTime.now) - QUIET_RUN_WINDOW_MS),
     );
     const runThreadIds = yield* recentRunThreadIds(sql, since).pipe(Effect.mapError(readFailed));
+    const awayState = yield* readAwayState(sql, nowIso).pipe(Effect.mapError(readFailed));
     const byTask = new Map(owners.map((owner) => [owner.taskId, owner]));
     const skipByTask = new Map(skips.map((skip) => [skip.task_id, skip]));
     const activeByTask = new Map(active.map((row) => [row.task_id, row.thread_id]));
@@ -328,6 +355,13 @@ const make = Effect.gen(function* () {
       if (owner === undefined) return [];
       const skip = skipByTask.get(task.id);
       const activeThread = activeByTask.get(task.id);
+      const effectivePauseWhenAway =
+        owner.pauseWhenAway ??
+        defaultPauseWhenAway({
+          kind: owner.kind,
+          scheduleType: task.schedule.type,
+          isCatchUp: task.prompt === catchUpRoutinePrompt,
+        });
       return [
         {
           task,
@@ -355,10 +389,23 @@ const make = Effect.gen(function* () {
           ...(task.schedule.type === "webhook" || owner.botServers
             ? { botServers: owner.botServers }
             : {}),
+          pauseWhenAway: effectivePauseWhenAway,
+          pausedWhileAway: owner.pausedWhileAway,
         },
       ];
     });
-    return { routines, runThreadIds, ...(timeZone === undefined ? {} : { timeZone }) };
+    const pausedCount = routines.filter((routine) => routine.pausedWhileAway === true).length;
+    const awayPause = {
+      pausedCount,
+      pausedAt: pausedCount > 0 ? awayState.awayPausedAt : null,
+      welcomeBackPending: pausedCount > 0 && awayState.welcomeBackPending,
+    };
+    return {
+      routines,
+      runThreadIds,
+      ...(timeZone === undefined ? {} : { timeZone }),
+      awayPause,
+    };
   });
 
   const routineById = Effect.fn("RoutineService.routineById")(function* (id: ScheduledTaskId) {
@@ -612,10 +659,19 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.mapError(() => fail("Could not save the routine.")));
     }
     const saveFailed = () => fail("Could not save the routine.", id);
+    const scheduleTypeChanged =
+      existing !== null && !(asksUser && clockFaster) && existing.schedule.type !== schedule.type;
     // Set after the task saved, so a refused save leaves the routine as it was.
+    // Changing schedule type without an explicit away-pause override clears any old override so the
+    // new trigger type's safe default applies (e.g. converting a clock routine into a webhook watcher).
     const setOwnModel = updateRoutineOwner(sql, id, {
       ...(existing !== null && request.modelSelection !== undefined ? { ownModel } : {}),
       ...(request.botServers === undefined ? {} : { botServers: request.botServers }),
+      ...(request.pauseWhenAway !== undefined
+        ? { pauseWhenAway: request.pauseWhenAway }
+        : scheduleTypeChanged
+          ? { pauseWhenAway: null }
+          : {}),
     }).pipe(Effect.mapError(saveFailed));
     const modelChanged =
       existing !== null &&
@@ -626,11 +682,13 @@ const make = Effect.gen(function* () {
       existing !== null &&
       request.botServers !== undefined &&
       request.botServers !== (owner?.botServers ?? false);
-    // A model or servers change alone keeps the routine's trigger, its approval and any
-    // waiting request.
+    // A model, servers, or away-pause change alone keeps the routine's trigger, its approval and
+    // any waiting request.
     if (
       existing !== null &&
-      (request.modelSelection !== undefined || request.botServers !== undefined) &&
+      (request.modelSelection !== undefined ||
+        request.botServers !== undefined ||
+        request.pauseWhenAway !== undefined) &&
       [
         request.title,
         request.prompt,
@@ -738,8 +796,12 @@ const make = Effect.gen(function* () {
               ...(request.enabled === undefined ? {} : { enabled }),
             }
           : null,
+        ...(liveEnabled && owner?.pausedWhileAway ? { pausedWhileAway: false } : {}),
         ...trigger,
       }).pipe(Effect.mapError(saveFailed));
+      if (liveEnabled && owner?.pausedWhileAway) {
+        yield* clearAwayPausePromptIfEmpty(sql).pipe(Effect.ignore);
+      }
       if (resetsFailures) {
         yield* resetRoutineFailures(sql, id, internal).pipe(Effect.ignoreCause({ log: true }));
       }
@@ -1402,10 +1464,17 @@ const make = Effect.gen(function* () {
   );
 
   /** Pauses a Bot's routines while it is archived, and turns them off once it or the project is gone. */
+  const isExpiredOneTimeTask = (task: Pick<ScheduledTask, "schedule">, nowMs: number): boolean => {
+    if (task.schedule.type !== "once") return false;
+    const runAtMs = Date.parse(task.schedule.runAt);
+    return !Number.isFinite(runAtMs) || runAtMs <= nowMs;
+  };
+
   const reconcileOwners = Effect.fn("RoutineService.reconcileOwners")(function* () {
     yield* pruneRoutineOwners(sql).pipe(
       Effect.catchCause((cause) => Effect.logWarning("Could not prune routine owners", { cause })),
     );
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const { tasks } = yield* scheduledTasks.list();
     const byId = new Map(tasks.map((task) => [task.id, task]));
     for (const owner of yield* listRoutineOwners(sql)) {
@@ -1433,6 +1502,7 @@ const make = Effect.gen(function* () {
         yield* updateRoutineOwner(sql, owner.taskId, {
           disabledReason: "The routine's Bot was deleted.",
           pending: null,
+          pausedWhileAway: false,
         });
         continue;
       }
@@ -1450,8 +1520,13 @@ const make = Effect.gen(function* () {
         yield* updateRoutineOwner(sql, owner.taskId, {
           disabledReason: "The routine's project was deleted.",
           pending: null,
+          pausedWhileAway: false,
         });
         continue;
+      }
+      if (owner.pausedWhileAway && task.enabled) {
+        // Recover from a crash between marking paused_while_away and disabling the scheduled task.
+        yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: false });
       }
       if (botOutcome._tag === "unreadable") continue;
       if (bot?.archivedAt != null) {
@@ -1462,12 +1537,27 @@ const make = Effect.gen(function* () {
       } else if (
         !projectUnreadable &&
         owner.pausedWithBot &&
+        !owner.pausedWhileAway &&
         owner.autoPauseOccurrenceId === null
       ) {
-        yield* scheduledTasks.setEnabled({ id: task.id, enabled: true }).pipe(asRoutineSave);
-        yield* updateRoutineOwner(sql, owner.taskId, { pausedWithBot: false });
+        if (isExpiredOneTimeTask(task, nowMs)) {
+          yield* updateRoutineOwner(sql, owner.taskId, { pausedWithBot: false });
+          continue;
+        }
+        const restoreOutcome = yield* scheduledTasks
+          .setEnabled({ id: task.id, enabled: true })
+          .pipe(asRoutineSave, Effect.result);
+        if (restoreOutcome._tag === "Success") {
+          yield* updateRoutineOwner(sql, owner.taskId, { pausedWithBot: false });
+        } else {
+          yield* Effect.logWarning(
+            "Could not restore archived routine; leaving paused_with_bot for retry.",
+            { taskId: task.id, error: restoreOutcome.failure },
+          );
+        }
       }
     }
+    yield* clearAwayPausePromptIfEmpty(sql).pipe(Effect.ignore);
     yield* notify;
   }, saveLock.withPermit);
 
@@ -1798,7 +1888,198 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  // After the server is up: settle what a restart left, then follow Bots being archived.
+  const configuredAwayThresholdMs = (): number => {
+    const raw = process.env.NUKO_AWAY_PAUSE_MS;
+    if (raw !== undefined && raw.trim() !== "") {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed);
+    }
+    return ROUTINE_AWAY_THRESHOLD_MS;
+  };
+
+  const recordUserActivity: RoutineService["Service"]["recordUserActivity"] = Effect.fn(
+    "RoutineService.recordUserActivity",
+  )(function* (atIso?: string) {
+    yield* saveLock.withPermit(
+      Effect.gen(function* () {
+        const stamp = atIso ?? DateTime.formatIso(yield* DateTime.now);
+        const result = yield* touchUserActivity(sql, stamp).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not record user activity for away-pause.", { cause }).pipe(
+              Effect.as({ welcomeBackTriggered: false }),
+            ),
+          ),
+        );
+        if (result.welcomeBackTriggered) {
+          yield* notify;
+        }
+      }),
+    );
+  });
+
+  const checkAwayPause: RoutineService["Service"]["checkAwayPause"] = (options) =>
+    saveLock.withPermit(
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(now);
+        const nowMs = DateTime.toEpochMillis(now);
+        const thresholdMs = options?.thresholdMs ?? configuredAwayThresholdMs();
+        const awayState = yield* readAwayState(sql, nowIso);
+        const lastActiveMs = Date.parse(awayState.lastUserActivityAt);
+        if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs < thresholdMs) {
+          return { pausedCount: 0 };
+        }
+        const { tasks } = yield* scheduledTasks.list();
+        const byId = new Map(tasks.map((task) => [task.id, task]));
+        const owners = yield* listRoutineOwners(sql);
+        let pausedCount = 0;
+        for (const owner of owners) {
+          const task = byId.get(owner.taskId);
+          if (
+            task === undefined ||
+            !task.enabled ||
+            owner.disabledReason !== null ||
+            owner.pausedWithBot ||
+            owner.pausedWhileAway ||
+            owner.autoPauseOccurrenceId !== null
+          ) {
+            continue;
+          }
+          const shouldPause =
+            owner.pauseWhenAway ??
+            defaultPauseWhenAway({
+              kind: owner.kind,
+              scheduleType: task.schedule.type,
+              isCatchUp: task.prompt === catchUpRoutinePrompt,
+            });
+          if (!shouldPause) continue;
+          // Persist the resume marker BEFORE disabling the task so a crash after disable never
+          // strands a routine off without appearing in the welcome-back prompt.
+          yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: true });
+          const disableOutcome = yield* scheduledTasks
+            .setEnabled({ id: task.id, enabled: false })
+            .pipe(asRoutineSave, Effect.result);
+          if (disableOutcome._tag === "Failure") {
+            yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: false }).pipe(
+              Effect.ignoreCause({ log: true }),
+            );
+            yield* Effect.logWarning("Could not away-pause routine.", {
+              taskId: task.id,
+              error: disableOutcome.failure,
+            });
+            continue;
+          }
+          pausedCount += 1;
+        }
+        if (pausedCount > 0) {
+          yield* markAwayPaused(sql, nowIso);
+          yield* notify;
+        }
+        return { pausedCount };
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not evaluate away-pause for routines.", { cause }).pipe(
+            Effect.as({ pausedCount: 0 }),
+          ),
+        ),
+      ),
+    );
+
+  const resolveAwayPause: RoutineService["Service"]["resolveAwayPause"] = (input) =>
+    saveLock.withPermit(
+      Effect.gen(function* () {
+        const readFailed = () => fail("Could not read routines.");
+        const saveFailed = () => fail("Could not update away-paused routines.");
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const { tasks } = yield* scheduledTasks.list().pipe(Effect.mapError(fromTaskError));
+        const byId = new Map(tasks.map((task) => [task.id, task]));
+        const owners = (yield* listRoutineOwners(sql).pipe(Effect.mapError(readFailed))).filter(
+          (owner) =>
+            owner.pausedWhileAway &&
+            (input.botThreadId === undefined || owner.botThreadId === input.botThreadId),
+        );
+        let resumedCount = 0;
+        let keptPausedCount = 0;
+        for (const owner of owners) {
+          const task = byId.get(owner.taskId);
+          if (
+            input.action === "resume" &&
+            task !== undefined &&
+            owner.disabledReason === null &&
+            owner.autoPauseOccurrenceId === null
+          ) {
+            const botOutcome = yield* ReadOutcome.fromNullable(
+              projections.findThread(owner.botThreadId),
+              {
+                onUnreadable: (error) =>
+                  Effect.logWarning(
+                    "Could not verify Bot while resuming away-paused routine; keeping marker for retry.",
+                    { taskId: owner.taskId, errorKind: error._tag },
+                  ),
+              },
+            );
+            if (botOutcome._tag === "unreadable") {
+              continue;
+            }
+            const bot = botOutcome._tag === "present" ? botOutcome.value : null;
+            if (
+              bot !== null &&
+              nukoIsBot(bot) &&
+              bot.deletedAt === null &&
+              bot.archivedAt === null
+            ) {
+              const enableOutcome = yield* scheduledTasks
+                .setEnabled({ id: task.id, enabled: true })
+                .pipe(asRoutineSave, Effect.result);
+              if (enableOutcome._tag === "Success") {
+                yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: false }).pipe(
+                  Effect.mapError(saveFailed),
+                );
+                resumedCount += 1;
+                continue;
+              }
+              if (isExpiredOneTimeTask(task, nowMs)) {
+                // An opted-in one-time routine whose runAt passed while away cannot re-enable;
+                // clear its away marker so it never blocks subsequent routines in the batch.
+                yield* updateRoutineOwner(sql, owner.taskId, { pausedWhileAway: false }).pipe(
+                  Effect.mapError(saveFailed),
+                );
+                keptPausedCount += 1;
+                continue;
+              }
+              yield* Effect.logWarning(
+                "Could not resume away-paused routine; keeping marker for retry.",
+                { taskId: owner.taskId, error: enableOutcome.failure },
+              );
+              continue;
+            }
+            if (bot?.archivedAt != null) {
+              yield* updateRoutineOwner(sql, owner.taskId, {
+                pausedWhileAway: false,
+                ...(isExpiredOneTimeTask(task, nowMs) ? {} : { pausedWithBot: true }),
+              }).pipe(Effect.mapError(saveFailed));
+              keptPausedCount += 1;
+              continue;
+            }
+          }
+          yield* updateRoutineOwner(sql, owner.taskId, {
+            pausedWhileAway: false,
+            ...(input.action === "keep_paused" &&
+            owner.pendingChange !== null &&
+            owner.pendingChange.enabled
+              ? { pending: { ...owner.pendingChange, enabled: false } }
+              : {}),
+          }).pipe(Effect.mapError(saveFailed));
+          keptPausedCount += 1;
+        }
+        yield* clearAwayPausePromptIfEmpty(sql).pipe(Effect.mapError(saveFailed));
+        yield* touchUserActivity(sql, DateTime.formatIso(yield* DateTime.now)).pipe(Effect.ignore);
+        yield* notify;
+        return { resumedCount, keptPausedCount };
+      }),
+    );
+
+  // After the server is up: settle what a restart left, then follow Bots being archived and user activity.
   yield* forkParked(reconcile());
   const ownerSignals = yield* PubSub.subscribe(events.ownersChanged);
   yield* forkParked(
@@ -1807,20 +2088,61 @@ const make = Effect.gen(function* () {
     ),
   );
   yield* forkParked(
-    Stream.runForEach(
-      engine.streamDomainEvents.pipe(
-        Stream.filter(
-          (event) =>
-            event.type === "thread.archived" ||
-            event.type === "thread.unarchived" ||
-            event.type === "thread.deleted",
+    Stream.runForEach(engine.streamDomainEvents, (event) => {
+      if (
+        event.type === "thread.archived" ||
+        event.type === "thread.unarchived" ||
+        event.type === "thread.deleted"
+      ) {
+        return reconcileOwners().pipe(Effect.ignoreCause({ log: true }));
+      }
+      if (
+        event.type === "message.updated" &&
+        event.payload.role === "user" &&
+        event.payload.notification === undefined &&
+        event.payload.delegatedCompletion === undefined &&
+        nukoIsJulioMessage(event.payload)
+      ) {
+        return recordUserActivity(DateTime.formatIso(event.payload.createdAt));
+      }
+      // Only count explicit thread opens (payload.opens present), never passive read receipts
+      // emitted by an unattended open tab when wakes or run updates arrive.
+      if (event.type === "thread.visit-recorded" && event.payload.opens !== undefined) {
+        return isRoutineRunThread(sql, event.threadId).pipe(
+          Effect.orElseSucceed(() => true),
+          Effect.flatMap((isRoutineWorker) =>
+            isRoutineWorker
+              ? Effect.void
+              : recordUserActivity(DateTime.formatIso(event.occurredAt)),
+          ),
+        );
+      }
+      return Effect.void;
+    }).pipe(Effect.ignoreCause({ log: true })),
+  );
+  yield* forkParked(
+    Effect.sleep(Duration.minutes(1)).pipe(
+      Effect.andThen(
+        Effect.repeat(
+          checkAwayPause().pipe(Effect.ignoreCause({ log: true })),
+          Schedule.spaced(Duration.minutes(5)),
         ),
       ),
-      () => reconcileOwners().pipe(Effect.ignoreCause({ log: true })),
-    ).pipe(Effect.ignoreCause({ log: true })),
+      Effect.ignoreCause({ log: true }),
+    ),
   );
 
-  return RoutineService.of({ list, subscribe, save, decide, handleRunSettled, reconcile });
+  return RoutineService.of({
+    list,
+    subscribe,
+    save,
+    decide,
+    resolveAwayPause,
+    recordUserActivity,
+    checkAwayPause,
+    handleRunSettled,
+    reconcile,
+  });
 });
 
 export const layer = Layer.effect(RoutineService, make);

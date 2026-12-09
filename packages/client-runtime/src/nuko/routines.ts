@@ -64,6 +64,17 @@ export function createRoutineEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
       },
     }),
+    /** Resumes or keeps paused routines that were automatically paused while the user was away. */
+    resolveAwayPause: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:routines:resolve-away-pause",
+      tag: NUKO_ROUTINE_WS_METHODS.routinesResolveAwayPause,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.botThreadId ?? "all"]),
+      },
+    }),
   };
 }
 
@@ -173,6 +184,8 @@ export interface RoutineDraft {
   readonly schedule: ScheduledTaskUpsertSchedule;
   /** Null: No project. */
   readonly projectId: ProjectId | null;
+  /** Whether this routine pauses automatically while the user is away. */
+  readonly pauseWhenAway?: boolean | undefined;
 }
 
 export const NEW_ROUTINE_DRAFT: RoutineDraft = {
@@ -198,6 +211,9 @@ export function routineSaveInput(input: {
     enabled: input.draft.enabled,
     schedule: input.draft.schedule,
     projectId: input.isScratch ? null : input.draft.projectId,
+    ...(input.draft.pauseWhenAway === undefined
+      ? {}
+      : { pauseWhenAway: input.draft.pauseWhenAway }),
   };
 }
 

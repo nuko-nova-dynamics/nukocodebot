@@ -110,6 +110,9 @@ export interface TimelineRowSharedState {
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
   bot: TimelineBot | null;
+  /** Shared Bot peer-chat run context from ChatView so group-chat pills and overlay assess identical messages. */
+  botPeerActiveRunId?: string | null | undefined;
+  botChatRunIds?: ReadonlySet<string> | undefined;
   /** Opens a Bot's separate Bot-to-Bot conversation channel at a peer exchange. */
   onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
 }

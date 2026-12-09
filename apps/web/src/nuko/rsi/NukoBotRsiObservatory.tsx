@@ -2342,6 +2342,7 @@ function CostsPanel(props: {
   actions: RsiActions;
   permissions: RsiPermissions;
   environmentId?: EnvironmentId | undefined;
+  onOpenUsageReview?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const locale = useLocale();
@@ -2846,6 +2847,7 @@ export function NukoBotRsiObservatory(props: {
   actions: RsiActions;
   permissions: RsiPermissions;
   environmentId?: EnvironmentId | undefined;
+  onOpenUsageReview?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const { snapshot } = props;
@@ -2904,6 +2906,16 @@ export function NukoBotRsiObservatory(props: {
               >
                 {snapshot.budget.autonomousEnabled ? gt`Autonomous on` : gt`Autonomous paused`}
               </Badge>
+            ) : null}
+            {props.onOpenUsageReview !== undefined ? (
+              <Button
+                size="xs"
+                variant="outline"
+                className="ml-auto"
+                onClick={props.onOpenUsageReview}
+              >
+                <T>Review my usage</T>
+              </Button>
             ) : null}
           </div>
           <DialogDescription>

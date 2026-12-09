@@ -59,6 +59,7 @@ import { heartbeatLaunchParts } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
+  clearAwayPausePromptIfEmpty,
   deleteRoutineOwner,
   ensureRoutineTables,
   findOccurrence,
@@ -799,24 +800,31 @@ export const routineScheduledTasks = <E, R, E2, R2>(
               const owner = yield* findRoutineOwner(sql, input.id).pipe(
                 Effect.orElseSucceed(() => null),
               );
-              // The user's own toggle also outranks a pause the Bot's archive made, so a later
-              // restore does not undo it; re-enabling clears any failure streak or pending pause.
+              // The user's own toggle also outranks a pause the Bot's archive or away guard made,
+              // so a later restore does not undo it; re-enabling clears any failure streak or pending pause.
               if (
                 owner !== null &&
-                (input.enabled || owner.pendingChange !== null || owner.pausedWithBot)
+                (input.enabled ||
+                  owner.pendingChange !== null ||
+                  owner.pausedWithBot ||
+                  owner.pausedWhileAway)
               ) {
                 if (input.enabled) {
                   yield* resetRoutineFailures(sql, input.id).pipe(
                     Effect.ignoreCause({ log: true }),
                   );
                 }
-                if (owner.pendingChange !== null || owner.pausedWithBot) {
+                if (owner.pendingChange !== null || owner.pausedWithBot || owner.pausedWhileAway) {
                   yield* updateRoutineOwner(sql, input.id, {
                     pausedWithBot: false,
+                    pausedWhileAway: false,
                     ...(owner.pendingChange === null
                       ? {}
                       : { pending: { ...owner.pendingChange, enabled: input.enabled } }),
                   }).pipe(Effect.ignoreCause({ log: true }));
+                  if (owner.pausedWhileAway) {
+                    yield* clearAwayPausePromptIfEmpty(sql).pipe(Effect.ignoreCause({ log: true }));
+                  }
                 }
                 yield* PubSub.publish(events.changed, undefined);
               }
@@ -829,6 +837,7 @@ export const routineScheduledTasks = <E, R, E2, R2>(
             Effect.gen(function* () {
               const result = yield* base.delete(input);
               yield* deleteRoutineOwner(sql, input.id).pipe(Effect.ignoreCause({ log: true }));
+              yield* clearAwayPausePromptIfEmpty(sql).pipe(Effect.ignoreCause({ log: true }));
               yield* PubSub.publish(events.changed, undefined);
               return result;
             }),

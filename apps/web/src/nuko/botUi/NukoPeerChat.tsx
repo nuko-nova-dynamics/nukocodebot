@@ -13,18 +13,104 @@ import type {
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { ArrowUpRightIcon, MessageSquareIcon, MessagesSquareIcon, XIcon } from "lucide-react";
-import { use, useEffect, useRef } from "react";
+import {
+  AlertTriangleIcon,
+  ArrowUpRightIcon,
+  BarChart3Icon,
+  MessageSquareIcon,
+  MessagesSquareIcon,
+  XIcon,
+} from "lucide-react";
+import { use, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { deriveBotPeerConversationsFromItems } from "~/components/bot/botTimelineRows.logic";
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowContext";
 import { Button } from "~/components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell, useThreadVisibleTurnItems } from "~/state/entities";
 import { formatDayAwareTimestamp } from "~/timestampFormat";
+import { NukoUsageReviewDialog } from "../rsi/NukoUsageReviewDialog";
+import { assessGroupChatTokenBurn } from "./groupChatUsage.logic";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
+
+const GROUP_BURN_CLOCK_INTERVAL_MS = 60_000;
+
+let sharedBurnClockMs = Date.now();
+const sharedBurnClockListeners = new Set<() => void>();
+let sharedBurnClockTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeSharedBurnClock(listener: () => void): () => void {
+  if (sharedBurnClockListeners.size === 0) {
+    sharedBurnClockMs = Date.now();
+    sharedBurnClockTimer = setInterval(() => {
+      sharedBurnClockMs = Date.now();
+      for (const notify of sharedBurnClockListeners) notify();
+    }, GROUP_BURN_CLOCK_INTERVAL_MS);
+  }
+  sharedBurnClockListeners.add(listener);
+  return () => {
+    sharedBurnClockListeners.delete(listener);
+    if (sharedBurnClockListeners.size === 0 && sharedBurnClockTimer !== null) {
+      clearInterval(sharedBurnClockTimer);
+      sharedBurnClockTimer = null;
+    }
+  };
+}
+
+function subscribeIdleClock(): () => void {
+  return () => {};
+}
+
+function getSharedBurnClockSnapshot(): number {
+  return sharedBurnClockMs;
+}
+
+/** Shared minute clock so every timeline pill and the peer-chat overlay evaluate the 1h window in lockstep. */
+function useSharedMinuteClock(active: boolean): number {
+  return useSyncExternalStore(
+    active ? subscribeSharedBurnClock : subscribeIdleClock,
+    getSharedBurnClockSnapshot,
+    getSharedBurnClockSnapshot,
+  );
+}
+
+function latestMessageMs(messages: ReadonlyArray<{ readonly createdAt: string }>): number {
+  let latest = 0;
+  for (const message of messages) {
+    const parsed = Date.parse(message.createdAt);
+    if (Number.isFinite(parsed) && parsed > latest) latest = parsed;
+  }
+  return latest;
+}
+
+function assessGroupConversationBurn(input: {
+  readonly homeEnvironmentId: EnvironmentId;
+  readonly isGroup: boolean;
+  readonly members: ReadonlyArray<NukoBotGroupMember> | undefined;
+  readonly selfBot:
+    | {
+        readonly threadId: ThreadId;
+        readonly name: string;
+        readonly avatar: BotAvatarChoice | null;
+      }
+    | undefined;
+  readonly messages: ReadonlyArray<{ readonly createdAt: string }>;
+  readonly clockMs: number;
+}) {
+  const groupMembers = input.isGroup
+    ? dedupeGroupMembers(input.homeEnvironmentId, input.members, input.selfBot)
+    : [];
+  const tokenBurn = assessGroupChatTokenBurn({
+    isGroup: input.isGroup,
+    memberCount: groupMembers.length,
+    messages: input.messages,
+    nowMs: Math.max(input.clockMs, latestMessageMs(input.messages)),
+  });
+  return { groupMembers, tokenBurn };
+}
 
 function useResolvedPeer(homeEnvironmentId: EnvironmentId, peer: NukoPeerRef) {
   const peerEnvId = peer.environmentId ?? homeEnvironmentId;
@@ -235,6 +321,25 @@ export function NukoPeerChatTimelineRow(props: {
   const { marker } = props.row;
   const isGroup = marker.peer.groupId !== undefined;
   const resolved = useResolvedPeer(ctx.activeThreadEnvironmentId, marker.peer);
+  const groupTurnItems = useThreadVisibleTurnItems(isGroup ? ctx.threadRef : null);
+  const clockMs = useSharedMinuteClock(isGroup);
+  const conversation = isGroup
+    ? deriveBotPeerConversationsFromItems(groupTurnItems, {
+        activeRunId: ctx.botPeerActiveRunId ?? null,
+        homeEnvironmentId: ctx.activeThreadEnvironmentId,
+        knownChatRunIds: ctx.botChatRunIds,
+      }).find((candidate) => candidate.peer.key === marker.peer.key)
+    : undefined;
+  const pillHighBurn =
+    isGroup &&
+    assessGroupConversationBurn({
+      homeEnvironmentId: ctx.activeThreadEnvironmentId,
+      isGroup: true,
+      members: conversation?.peer.members ?? marker.peer.members,
+      selfBot: ctx.bot ?? undefined,
+      messages: conversation?.messages ?? [],
+      clockMs,
+    }).tokenBurn.level === "high";
   const fallbackName = isGroup
     ? gt({ context: "fallback name for a Bot group chat" })`Bot group chat`
     : resolved.isBot
@@ -298,6 +403,19 @@ export function NukoPeerChatTimelineRow(props: {
           <MessageSquareIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
         )}
         <span className="min-w-0 truncate">{label}</span>
+        {pillHighBurn ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  aria-label={gt`High token usage in this group chat`}
+                  className="size-1.5 shrink-0 rounded-full bg-warning"
+                />
+              }
+            />
+            <TooltipPopup side="top">{gt`Group chat is burning tokens quickly`}</TooltipPopup>
+          </Tooltip>
+        ) : null}
         {marker.messageCount > 1 ? (
           <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.25 text-2xs font-medium tabular-nums text-muted-foreground group-hover/peer-pill:bg-background/70 group-hover/peer-pill:text-foreground">
             {marker.messageCount}
@@ -418,6 +536,11 @@ export function NukoPeerChatOverlay(props: {
 }) {
   const gt = useGT();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [dismissedNoticeKeys, setDismissedNoticeKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [usageReviewOpen, setUsageReviewOpen] = useState(false);
+  const clockMs = useSharedMinuteClock(true);
   const homeEnvironmentId = props.threadRef.environmentId;
   const turnItems = useThreadVisibleTurnItems(props.threadRef);
   const conversations = deriveBotPeerConversationsFromItems(turnItems, {
@@ -477,10 +600,17 @@ export function NukoPeerChatOverlay(props: {
       : resolvedPeer.isBot
         ? gt({ context: "fallback name for another Bot" })`Another Bot`
         : gt({ context: "fallback name for another thread" })`Another thread`);
-  const groupMembers = isGroup
-    ? dedupeGroupMembers(homeEnvironmentId, activeConversation.peer.members, props.bot)
-    : [];
+  const { groupMembers, tokenBurn } = assessGroupConversationBurn({
+    homeEnvironmentId,
+    isGroup,
+    members: activeConversation.peer.members,
+    selfBot: props.bot,
+    messages: activeConversation.messages,
+    clockMs,
+  });
   const memberList = groupMembers.map((member) => member.name).join(", ");
+  const noticeKey = `${activeConversation.peer.key}:${tokenBurn.level}`;
+  const showTokenBurnNotice = tokenBurn.level !== "none" && !dismissedNoticeKeys.has(noticeKey);
 
   return (
     <section
@@ -612,6 +742,68 @@ export function NukoPeerChatOverlay(props: {
         ) : null}
       </div>
 
+      {showTokenBurnNotice ? (
+        <div
+          role={tokenBurn.level === "high" ? "alert" : "status"}
+          data-nuko-group-usage-notice={tokenBurn.level}
+          className={cn(
+            "shrink-0 border-b px-4 py-2 text-xs",
+            tokenBurn.level === "high"
+              ? "border-warning/35 bg-warning-surface/40 text-foreground"
+              : "border-border/60 bg-foreground/[0.025] text-muted-foreground dark:bg-white/[0.03]",
+          )}
+        >
+          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <AlertTriangleIcon
+                aria-hidden
+                className={cn(
+                  "size-3.5 shrink-0",
+                  tokenBurn.level === "high" ? "text-warning" : "text-icon-muted",
+                )}
+              />
+              <span className="min-w-0 leading-snug">
+                {tokenBurn.level === "high" ? (
+                  <T>
+                    High group chat traffic: <Var>{tokenBurn.totalCount}</Var> messages across{" "}
+                    <Var>{groupMembers.length}</Var> Bots. Unaddressed posts wake multiple Bots and
+                    can burn tokens quickly.
+                  </T>
+                ) : (
+                  <T>
+                    Group chats can use more tokens when unaddressed messages wake multiple Bots.
+                  </T>
+                )}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                size="xs"
+                variant={tokenBurn.level === "high" ? "outline" : "ghost"}
+                onClick={() => setUsageReviewOpen(true)}
+              >
+                <BarChart3Icon className="size-3" />
+                <T>Review my usage</T>
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Dismiss group chat usage notice`}
+                onClick={() =>
+                  setDismissedNoticeKeys((current) => {
+                    const next = new Set(current);
+                    next.add(noticeKey);
+                    return next;
+                  })
+                }
+              >
+                <XIcon aria-hidden className="size-3.5" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <div
         ref={scrollRef}
         className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-4 py-4"
@@ -644,6 +836,14 @@ export function NukoPeerChatOverlay(props: {
           <T>Close chat</T>
         </Button>
       </div>
+
+      <NukoUsageReviewDialog
+        open={usageReviewOpen}
+        onOpenChange={setUsageReviewOpen}
+        environmentId={homeEnvironmentId}
+        botThreadRef={props.threadRef}
+        botName={props.bot.name}
+      />
     </section>
   );
 }

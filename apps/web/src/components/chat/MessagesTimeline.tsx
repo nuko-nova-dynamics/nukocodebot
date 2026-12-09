@@ -317,6 +317,8 @@ interface MessagesTimelineProps {
   botChatRunIds?: ReadonlySet<string>;
   /** Question ids whose drawn card lies above the loaded rows. */
   botFoldedQuestionIds?: ReadonlySet<string>;
+  /** Active Bot run id matching NukoPeerChatOverlay so group-chat burn state stays identical. */
+  botPeerActiveRunId?: string | null | undefined;
   /** Opens a Bot's separate Bot-to-Bot conversation channel at a peer exchange. */
   onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
   routeThreadKey: string;
@@ -499,6 +501,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   bot = null,
   botChatRunIds = EMPTY_BOT_CHAT_RUN_IDS,
   botFoldedQuestionIds = EMPTY_BOT_CHAT_RUN_IDS,
+  botPeerActiveRunId = null,
   onOpenPeerChat,
 }: MessagesTimelineProps) {
   const windowsHost =
@@ -1568,6 +1571,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
     bot,
+    botPeerActiveRunId,
+    botChatRunIds,
     onOpenPeerChat,
   };
   const compactionAwaitingRow =

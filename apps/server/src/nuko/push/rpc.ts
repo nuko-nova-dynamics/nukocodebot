@@ -16,6 +16,7 @@ import type { SessionCredentialChange } from "../../auth/SessionStore.ts";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import { rpcAuthorizationError } from "../../auth/RpcAuthorization.ts";
 import { BotService } from "../../bots/BotService.ts";
+import * as RoutineService from "../routines/RoutineService.ts";
 import { NukoPush } from "./service.ts";
 
 let nextDesktopViewerSeq = 0;
@@ -74,6 +75,7 @@ export const nukoPushRpcHandlers = Effect.fn("NukoPush.rpcHandlers")(function* (
 ) {
   const push = yield* service;
   const bots = yield* Effect.serviceOption(BotService);
+  const routines = yield* Effect.serviceOption(RoutineService.RoutineService);
   // Prefer the WebSocket connection scope over the RPC handler layer's build scope,
   // which closes before the upgraded socket starts serving requests.
   const connectionScope = yield* Effect.serviceOption(NukoPushConnectionScope);
@@ -122,6 +124,9 @@ export const nukoPushRpcHandlers = Effect.fn("NukoPush.rpcHandlers")(function* (
         }
         if (seq !== latestPresenceSeq) return;
         yield* push.value.setDesktopPresence(viewerId, input);
+        if (Option.isSome(routines)) {
+          yield* routines.value.recordUserActivity().pipe(Effect.ignoreCause({ log: true }));
+        }
       },
     ),
   };

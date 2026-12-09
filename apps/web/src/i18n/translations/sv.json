@@ -23927,6 +23927,8 @@
   "320893870494e943": ["Bot-chatt med ", ["name"]],
   "42311b0150c637c1": ["Chatt med ", ["name"]],
   "a4f6ece7b994bc99": [["label"], ", ", ["count"], " meddelanden"],
+  "0cbeb4f9cc7001e5": "Hög tokenförbrukning i den här gruppchatten",
+  "a313d351f2276f19": "Gruppchatten förbrukar tokens snabbt",
   "08446d306efd2de0": "Bot-chattar",
   "f4085ec13713a9f1": "En annan Bot",
   "3906ecdcac665576": "En annan tråd",
@@ -23934,6 +23936,7 @@
   "67cb19ef47197d69": ["Bot-chatt mellan ", ["bot"], " och ", ["peer"]],
   "e6e80a244b9aea2f": "Stäng chatt",
   "1103690bb29e22be": "Bot-konversationer",
+  "435fd07a0d5bc730": "Stäng meddelande om gruppchattens förbrukning",
   "8adb77d0f0ec51ba": "Bot-chattar",
   "3988c2324d77aa09": [
     {
@@ -23962,6 +23965,22 @@
       "v": "v"
     }
   ],
+  "f1a62a34e0b66bab": [
+    "Hög trafik i gruppchatten: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " meddelanden mellan",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Botar. Oadresserade inlägg väcker flera Botar och kan förbruka tokens snabbt."
+  ],
+  "003485c82687944f": "Gruppchattar kan använda fler tokens när oadresserade meddelanden väcker flera Botar.",
+  "e0cc7502438cab7d": "Granska min användning",
   "7d01985acff81c92": "Stäng chatt",
   "8023339b50b840a9": ["Fråga: ", ["question"]],
   "7fe71aca8a6f731a": "Avfärda fråga",
@@ -24045,6 +24064,7 @@
   "bcf926cc605e7520": ["Earlier runs of ", ["title"]],
   "b1784a7ea2d92ed8": "Av",
   "1c0808129c295592": "Pausad medan boten är arkiverad",
+  "8c44eaa968986457": "Pausad under frånvaro",
   "e110e5cc8a551be0": "Pausad",
   "39bd382bf7347f12": "Aktiv",
   "ce17b93b507738ae": "Väntar på ditt godkännande",
@@ -24084,6 +24104,8 @@
       "v": "v"
     }
   ],
+  "1da1e4fbefee0eb5": "Pausades automatiskt medan du var borta för att undvika onödiga kostnader. Slå på den igen när du är redo.",
+  "f677a3b1eedbafa0": "Pausa automatiskt medan du är borta. Lämna av för brådskande varningar, e-postbevakare, heartbeats och nattlig uppdatering.",
   "bbe609e583f15c1d": "Use the Bot's servers and secrets. Off by default: outside events start these runs.",
   "dcbf346da3a3431e": [
     "Model: ",
@@ -24111,9 +24133,22 @@
   "537b386051c8204c": "hours",
   "cb20a44dabc40ee5": "minutes",
   "e1d2217c6145fc51": "After you save, copy the routine's URL from its row. Signatures and filters are in Settings.",
+  "e360821f1127d490": "Pausa vid frånvaro",
+  "d5855f9f08aa0dc1": "Pausas automatiskt när du har varit borta i 24 timmar för att undvika onödiga kostnader. Lämna av för brådskande varningar, e-postbevakare, heartbeats och nattlig uppdatering.",
   "58393c8f9e8dc125": "Delete this routine?",
   "f25c44f01964f42d": "New routine",
   "d1db56b4c40dcb2d": "Edit routine",
+  "7d8ee8f171231350": "Rutiner pausade medan du var borta",
+  "ef234e9c1eac1577": "1 rutin pausades för att undvika onödiga kostnader.",
+  "6d67aada09aa4bfe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutiner pausades för att undvika onödiga kostnader."
+  ],
+  "1de93368283e7927": "Återuppta rutiner",
+  "771c38827bfe1511": "Behåll pausade",
   "674fece548820818": "Routines are standing jobs this Bot runs by itself, on a clock or a webhook.",
   "4612820b58f52558": "An hourly look around this Bot's area that only speaks up when something changed.",
   "1a9297f7010b87fd": "Turn on heartbeat",
@@ -24194,6 +24229,16 @@
       }
     ]
   ],
+  "234964fdd70bb184": "Jag pausade dina rutiner medan du var borta för att undvika onödiga kostnader. Vill du att jag startar dem igen?",
+  "d23c6711c07c713d": "1 rutin pausad under frånvaro · brådskande varningar förblev på.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutiner pausade under frånvaro · brådskande varningar förblev på."
+  ],
+  "63eb1896789c06c4": "Låt dem vara pausade",
   "dcbd7f7aa8841a8a": "Eval score",
   "15cc476907935d32": "No eval delta yet",
   "242376929723007b": ["Delta ", ["delta"]],
@@ -24533,6 +24578,49 @@
   "71c06ad818656cfd": "Undviket arbete",
   "36181b3a994e83da": "Antagen",
   "58ede59cbc1e4ab4": "Reverted",
+  "7035f55315054bad": "Kunde inte skicka begäran om användningsgranskning",
+  "fa61574fd2830623": "Uppdatera användningsgranskning",
+  "9bc3b17a7995beca": [["saved"], " sparat"],
+  "1bff05e3f914eb90": [["bots"], " aktiva Botar"],
+  "7d21d7abbf9b4b29": "Användarchatt",
+  "ba571f5c53647318": "Bot-väckningar och grupper",
+  "f1faa5e52febaafa": "Nattlig Dream",
+  "5ace9bd7e9aa8db5": "Komprimering",
+  "8e96051ef594329e": "RSI-experiment",
+  "5aa49d675a0d33ef": "RSI-verifiering",
+  "36a8db98cdcea217": "Vad använder mest, och hur kan mina Botar och rutiner använda mindre?",
+  "fbc8e99d5374b261": "Läser in flottans användningstelemetri…",
+  "dccd47f508e2c7cd": [
+    "Kostnad (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "464cd3eeac77bbe1": "Senaste 24 tim",
+  "2d001aa4ef60ca27": "Cacheträfffrekvens",
+  "b26a6e61e047c4d9": "Flottans turer",
+  "873c977aa5218fbb": "Sätt att använda mindre",
+  "a4eb90bef664f7f3": "Ingen Bot-telemetri registrerad i det här fönstret än. Kostnader för Botar, rutiner och modeller visas här automatiskt när turer slutförs.",
+  "b4d1f10ec8af5017": "Topp-Botar",
+  "896e2017b3a9f37c": "Cache",
+  "86ef48f7b0967a6e": "Topprutiner",
+  "95a84e85f00fa031": "Rutin",
+  "a9b9ca79badd55ea": "Frånvaropaus",
+  "ac42870d52567d34": "Pausad under frånvaro",
+  "c3be2a03984de134": "Pausas vid frånvaro",
+  "d484332c64604602": "Förblir på",
+  "7d455e6f573e92ed": "Efter utlösare",
+  "3998c67c2898b9c5": "Efter modell",
+  "d22200df3eba68b6": [
+    "Fråga ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " i chatten"
+  ],
   "d722765a2445ae5c": "1 evaluation",
   "e236aa76aa12b1fb": [["count"], " evaluations"],
   "e31c1448af098f10": "Evaluation score trajectory over time",

@@ -93,6 +93,11 @@ describe("Nuko RSI WS RPC handlers", () => {
 
         const overview = yield* handlers[NUKO_RSI_WS_METHODS.fleetOverview]();
         assert.isTrue(overview.bots.some((b) => b.botThreadId === BOT_ID));
+
+        const review = yield* handlers[NUKO_RSI_WS_METHODS.usageReview]({ windowHours: 168 });
+        assert.strictEqual(review.windowHours, 168);
+        assert.isTrue(Array.isArray(review.byBot));
+        assert.isTrue(Array.isArray(review.topRoutines));
       }).pipe(Effect.provide(makeLayer())),
   );
 });

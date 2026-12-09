@@ -6,6 +6,7 @@ import {
   RoutineError,
   type RoutineListResult,
   type RoutineDecideInput,
+  type RoutineResolveAwayPauseInput,
   type RoutineSaveInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -48,5 +49,7 @@ export const routineRpcHandlers = Effect.fn("RoutineRpc.handlers")(function* (
       withRoutines((routines) =>
         routines.decide(input).pipe(Effect.map((routine) => ({ routine }))),
       ),
+    [NUKO_ROUTINE_WS_METHODS.routinesResolveAwayPause]: (input: RoutineResolveAwayPauseInput) =>
+      withRoutines((routines) => routines.resolveAwayPause(input)),
   } as const;
 });
