@@ -667,6 +667,11 @@ export interface ProviderAdapterV2TurnInput {
    * the prompt only on a conversation's first turn and after compaction.
    */
   readonly nukoSessionInstructions?: string;
+  /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
+  readonly readLatestProviderTurnOrdinal?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerThreadId: ProviderThreadId;
+  }) => Effect.Effect<number>;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<

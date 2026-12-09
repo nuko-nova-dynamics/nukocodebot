@@ -10868,6 +10868,8 @@
     }
   ],
   "247271111f0b1553": ["Se connecter à ", ["server"]],
+  "44217ed844aab32e": ["Ne plus demander de se connecter à ", ["server"]],
+  "7833bb766b06f6d4": "Ne plus demander",
   "03266c0790a8be16": ["Connecté à ", ["server"]],
   "306fd4c64675a616": [["server"], " needs a sign-in in Nuko"],
   "40444c5493b45927": "L'agent a besoin de cette connexion pour utiliser le serveur. Vous la terminerez dans votre navigateur.",

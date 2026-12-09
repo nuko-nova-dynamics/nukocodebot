@@ -151,6 +151,22 @@ const make = Effect.gen(function* () {
   });
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const notices = yield* McpSignInNotices.McpSignInNotices;
+  /** A sign-in turns the server's notice back on, so a later lapse in it is announced again. */
+  const restoreNotice = (server: string) =>
+    Option.isNone(settings)
+      ? Effect.void
+      : settings.value.getSettings.pipe(
+          Effect.flatMap((current) =>
+            current.dismissedMcpSignIns.includes(server)
+              ? settings.value.updateSettings({
+                  dismissedMcpSignIns: current.dismissedMcpSignIns.filter(
+                    (name) => name !== server,
+                  ),
+                })
+              : Effect.void,
+          ),
+          Effect.ignoreCause({ log: true }),
+        );
   const gatewayEnabled = Option.isNone(settings)
     ? Effect.succeed(false)
     : settings.value.getSettings.pipe(
@@ -365,7 +381,10 @@ const make = Effect.gen(function* () {
         providerThread,
         server: input.server,
       });
-      if (authorizationUrl === null) yield* signedIn(input, providerThread);
+      if (authorizationUrl === null) {
+        yield* signedIn(input, providerThread);
+        yield* restoreNotice(input.server);
+      }
       return {
         authorizationUrl,
         signedInAt: authorizationUrl === null ? DateTime.formatIso(yield* DateTime.now) : null,
@@ -446,6 +465,7 @@ const make = Effect.gen(function* () {
         yield* signedIn(input, {
           providerInstanceId: input.checkedInstanceId ?? target.providerInstanceId,
         });
+        yield* restoreNotice(input.server);
         yield* connectSignedIn(input);
         return { signedInAt: DateTime.formatIso(yield* DateTime.now) };
       }
@@ -456,6 +476,7 @@ const make = Effect.gen(function* () {
         callbackUrl: input.callbackUrl,
       });
       yield* signedIn(input, providerThread);
+      yield* restoreNotice(input.server);
       return { signedInAt: DateTime.formatIso(yield* DateTime.now) };
     },
     (effect, input) =>
@@ -636,6 +657,7 @@ const make = Effect.gen(function* () {
     yield* client
       .complete(server, input.callbackUrl)
       .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
+    yield* restoreNotice(input.server);
     // Live sessions offered the server connect it now, as after a thread's own sign-in. Each is
     // best effort: one that can't still picks the sign-in up when it next opens.
     if (Option.isSome(gateway)) {

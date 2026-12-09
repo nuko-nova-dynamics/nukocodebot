@@ -6,7 +6,7 @@ export const ASSISTANT_CITATION_MAX_TEXT_LENGTH = 8_000;
 export const ASSISTANT_CITATION_MAX_COMMENT_LENGTH = 8_000;
 export const ASSISTANT_CITATION_CONTEXT_LENGTH = 32;
 // Provider message IDs nest and re-encode their thread and turn IDs, so they outgrow a few hundred characters.
-const ASSISTANT_CITATION_MAX_ID_LENGTH = 4_096;
+export const ASSISTANT_CITATION_MAX_ID_LENGTH = 4_096;
 
 /** Positions are UTF-16 offsets, not Markdown offsets. */
 export const AssistantCitation = Schema.Struct({
@@ -33,7 +33,7 @@ export type AssistantCitation = typeof AssistantCitation.Type;
 const ASSISTANT_CITATION_PROTOCOL = "t3-citation:";
 export const ASSISTANT_CITATION_HREF_PREFIX = `${ASSISTANT_CITATION_PROTOCOL}//v1/`;
 // Percent encoding needs up to nine characters per UTF-16 code unit; 1k covers keys and offsets.
-const ASSISTANT_CITATION_MAX_HREF_LENGTH =
+export const ASSISTANT_CITATION_MAX_HREF_LENGTH =
   9 *
     (ASSISTANT_CITATION_MAX_TEXT_LENGTH +
       ASSISTANT_CITATION_MAX_COMMENT_LENGTH +

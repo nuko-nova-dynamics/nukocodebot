@@ -2,11 +2,14 @@ import {
   ASSISTANT_CITATION_CONTEXT_LENGTH,
   ASSISTANT_CITATION_HREF_PREFIX,
   ASSISTANT_CITATION_LINK_PATTERN,
+  ASSISTANT_CITATION_MAX_HREF_LENGTH,
   type AssistantCitation,
   parseAssistantCitationHref,
 } from "@t3tools/contracts";
 
 export { parseAssistantCitationHref };
+
+export const MAX_CITATION_HREF_LENGTH = ASSISTANT_CITATION_MAX_HREF_LENGTH;
 
 const CITATION_LINK = ASSISTANT_CITATION_LINK_PATTERN;
 
