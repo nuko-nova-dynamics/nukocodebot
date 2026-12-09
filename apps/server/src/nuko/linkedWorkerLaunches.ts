@@ -2,6 +2,8 @@ import { LINKED_RETRY_LIMIT_MS, nextReadRetry } from "./linkedWorkerRetry.ts";
 import * as Clock from "effect/Clock";
 import {
   EnvironmentId,
+  nukoIsBoxLaunchPending,
+  nukoUnexpectedBoxLaunch,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
   type ProviderInstanceId,
@@ -204,6 +206,7 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
       pending.environmentId,
       { ...pending.params, clientRequestId: pending.requestId },
     );
+    if (nukoIsBoxLaunchPending(result)) return yield* nukoUnexpectedBoxLaunch();
     // The round exists before the watch, so a worker that ends at once still ends its round.
     // A crash in between leaves the pending file, and its retry finds the same round.
     yield* recordOpenWork({

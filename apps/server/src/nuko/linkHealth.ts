@@ -11,6 +11,7 @@ import * as BotService from "../bots/BotService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import { isManagedBox } from "./boxes/registry.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 
 /**
@@ -103,8 +104,13 @@ export const renewIdleLinks = Effect.fn("Nuko.renewIdleLinks")(function* (
 ) {
   const now = yield* Clock.currentTimeMillis;
   const stored = yield* Effect.forEach(yield* links.names, (name) => links.get(name.environmentId));
+  // A box lives a week at most, well inside a link's 30 days, and a call would wake it.
   const due = stored.flatMap((link) =>
-    Option.isSome(link) && linkNeedsRenewal(link.value.expiresAt, now) ? [link.value] : [],
+    Option.isSome(link) &&
+    !isManagedBox(link.value.environmentId) &&
+    linkNeedsRenewal(link.value.expiresAt, now)
+      ? [link.value]
+      : [],
   );
   yield* Effect.forEach(
     due,

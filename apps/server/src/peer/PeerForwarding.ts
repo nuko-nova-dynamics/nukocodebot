@@ -31,6 +31,7 @@ import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { readCaller, unavailable } from "../mcp/threadAccess.ts";
 import { linkedAttachmentError } from "../nuko/linkedAttachmentError.ts"; // nuko:
+import { nukoBoxWaitCapMs } from "../nuko/boxes/registry.ts"; // nuko:
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -251,7 +252,7 @@ const make = Effect.gen(function* () {
       {
         ...input,
         timeoutMs: Math.min(
-          MAX_WAIT_TIMEOUT_MS,
+          nukoBoxWaitCapMs(environmentId, MAX_WAIT_TIMEOUT_MS), // nuko: instabox drops a quiet request at ~21 s
           Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
         ),
       },

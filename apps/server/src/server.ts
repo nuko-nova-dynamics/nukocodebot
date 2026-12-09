@@ -24,6 +24,7 @@ import { nukoConstitutionLayer } from "./nuko/constitution/store.ts"; // nuko:
 import { nukoWorldFactsLayer } from "./nuko/constitution/preAction.ts"; // nuko:
 import { nukoLaunchEffectProbesLayer } from "./nuko/constitution/verifyEffect.ts"; // nuko:
 import { nukoRsiLayer } from "./nuko/constitution/rsiCompiler.ts"; // nuko:
+import { nukoBoxesLayer } from "./nuko/boxes/service.ts"; // nuko:
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
 import { withBotToolsElsewhere } from "./nuko/botTools/runtime.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
@@ -1073,6 +1074,7 @@ const layerMakeRoutes = Layer.mergeAll(
         ),
         PeerThreadRelay.layer,
         PeerClientPairing.layer,
+        nukoBoxesLayer.pipe(Layer.provide(LinkedWorkers.layer)), // nuko: worker threads on their own instabox box
       ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
     ),
     // Grouped because `.pipe` is only typed up to 20 steps.

@@ -1,3 +1,4 @@
+import { isManagedBox } from "../nuko/boxes/registry.ts"; // nuko:
 import {
   AuthMcpClientAccess,
   AuthMcpRegistrationError,
@@ -679,6 +680,7 @@ const make = Effect.gen(function* () {
     now: DateTime.Utc,
   ): Effect.fn.Return<PeerLinkSummary> {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
+    if (isManagedBox(link.environmentId)) return { ...link, status: "reachable" }; // nuko: a probe would wake a paused box
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
     const answered = yield* Effect.raceAll(

@@ -1,3 +1,4 @@
+import { nukoIsBoxLaunchPending, nukoUnexpectedBoxLaunch } from "@t3tools/contracts"; // nuko:
 import {
   CommandId,
   type EnvironmentId,
@@ -387,6 +388,7 @@ const make = Effect.gen(function* () {
           },
         },
       );
+      if (nukoIsBoxLaunchPending(launched)) return yield* nukoUnexpectedBoxLaunch(); // nuko:
       const link = yield* links.get(target.environmentId).pipe(
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),

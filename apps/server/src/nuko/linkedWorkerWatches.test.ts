@@ -22,6 +22,7 @@ import {
   nukoLinkedWorkerOwner,
   repairLinkedItems,
 } from "./linkedWorkerWatches.ts";
+import { managedBoxes } from "./boxes/registry.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { makeWorkerStallTracker, WORKER_STALL_THRESHOLD_MS } from "./workerStallWatch.ts";
 
@@ -608,6 +609,20 @@ it.effect("puts an ended item back to running only when its worker works after i
     expect(resumed).toEqual(["item-remote"]);
     expect(watched).toEqual([{ ...followed, reason: "launched" }]);
     expect(reads.filter((read) => read === oldPeer)).toHaveLength(1);
+  }),
+);
+
+it.effect("never reads an ended item on a Nuko box, so a paused box stays asleep", () =>
+  Effect.gen(function* () {
+    const box = EnvironmentId.make("box-env");
+    managedBoxes.set(box, "https://box.example");
+    const { reads, pass } = repairing(
+      [endedItem(box, "on-box"), endedItem(target.environmentId)],
+      () =>
+        Effect.fail(new OrchestratorMcpFailure({ code: "orchestration_error", message: "unread" })),
+    );
+    yield* pass().pipe(Effect.ensuring(Effect.sync(() => managedBoxes.delete(box))));
+    expect(reads).toEqual([target.environmentId]);
   }),
 );
 

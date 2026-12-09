@@ -24,6 +24,9 @@ import {
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
   NukoBotWorkerToolNames, // nuko:
+  NukoBoxOption, // nuko:
+  nukoBoxLaunchSuccess, // nuko:
+  nukoWithBoxDescription, // nuko:
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -135,8 +138,10 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
   .annotate(Tool.OpenWorld, true);
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
-  description:
+  // nuko: names `box`, so a search for instabox finds this tool.
+  description: nukoWithBoxDescription(
     "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+  ),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -171,19 +176,23 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     // nuko: a Bot's worker gets only the Bot's own tools it is handed here by name.
     botTools: Schema.optional(NukoBotWorkerToolNames),
+    box: Schema.optional(NukoBoxOption), // nuko: a new instabox box for this thread (nuko/boxes)
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   }),
-  success: Schema.Struct({
-    threadId: ThreadId,
-    link: Schema.optional(Schema.String),
-    projectId: ProjectId,
-    modelSelection: ModelSelection,
-    runId: Schema.NullOr(RunId),
-    status: Schema.NullOr(OrchestrationV2RunStatus),
-  }),
+  // nuko: a box launch answers at once with the box being made.
+  success: nukoBoxLaunchSuccess(
+    Schema.Struct({
+      threadId: ThreadId,
+      link: Schema.optional(Schema.String),
+      projectId: ProjectId,
+      modelSelection: ModelSelection,
+      runId: Schema.NullOr(RunId),
+      status: Schema.NullOr(OrchestrationV2RunStatus),
+    }),
+  ),
   dependencies: [
     ...shared.dependencies,
     ThreadLaunchService.ThreadLaunchService,

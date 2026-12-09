@@ -42,6 +42,7 @@ import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
+import { isManagedBox } from "./boxes/registry.ts";
 import {
   ACTIVE_RUN_STATUSES,
   formatWorkerStallDetail,
@@ -518,8 +519,11 @@ export const repairLinkedItems = Effect.fn("Nuko.repairLinkedItems")(function* (
   state: LinkedRepairState,
 ) {
   const now = yield* Clock.currentTimeMillis;
+  // An ended item on a Nuko box is idle there, and reading it would wake the paused box.
   const items = (yield* openWork.linkedEndedItems).filter(
-    (item) => now - item.endedAtMs < OPEN_WORK_THRESHOLDS.resumeCheckForMs,
+    (item) =>
+      now - item.endedAtMs < OPEN_WORK_THRESHOLDS.resumeCheckForMs &&
+      !isManagedBox(item.environmentId),
   );
   const ids = new Set(items.map((item) => item.id));
   for (const id of state.checkedAt.keys()) if (!ids.has(id)) state.checkedAt.delete(id);

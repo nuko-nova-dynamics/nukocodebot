@@ -1,0 +1,683 @@
+import {
+  EnvironmentId,
+  OrchestratorMcpFailure,
+  PeerLinkError,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { assert, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { type BoxControllerDeps, makeBoxController } from "./controller.ts";
+import { type InstaboxBox, type InstaboxClientShape, InstaboxError } from "./instabox.ts";
+import { daySpendUsd, hourlyCostUsd, limitRefusal, MAX_LIVE_BOXES } from "./limits.ts";
+import { isManagedBox, managedBoxes } from "./registry.ts";
+import { boxStore, insertBox, readBox } from "./store.ts";
+
+const caller = ThreadId.make("caller-thread");
+const owner = EnvironmentId.make("owner-env");
+const boxEnv = "box-env-1";
+const scope = {
+  environmentId: owner,
+  thread: { threadId: caller },
+} as unknown as McpInvocationScope;
+
+const box = (overrides: Partial<InstaboxBox> = {}): InstaboxBox => ({
+  id: "m_box1",
+  name: "nuko-box",
+  state: "running",
+  vcpus: 4,
+  metadata: {},
+  createdAt: null,
+  ...overrides,
+});
+
+/** An instabox that makes one box and records every call. */
+const fakeInstabox = (
+  options: {
+    readonly workers?: number;
+    readonly createFails?: boolean;
+    readonly lookupFails?: boolean;
+  } = {},
+) => {
+  const calls: Array<{ readonly op: string; readonly args: unknown }> = [];
+  const listed: Array<InstaboxBox> = [];
+  const client: InstaboxClientShape = {
+    create: (input) =>
+      Effect.suspend(() => {
+        calls.push({ op: "create", args: input });
+        if (options.createFails === true)
+          return Effect.fail(new InstaboxError({ op: "create", message: "quota exceeded" }));
+        listed.push(box({ name: input.name, metadata: { ...input.metadata } }));
+        return Effect.succeed(box({ name: input.name, metadata: { ...input.metadata } }));
+      }),
+    get: () => Effect.succeed(null),
+    list: (meta) =>
+      Effect.suspend(() => {
+        calls.push({ op: "list", args: meta });
+        if (options.lookupFails === true && meta["nuko-request"] !== undefined)
+          return Effect.fail(new InstaboxError({ op: "ls", message: "instabox ls failed" }));
+        if (meta.role === "nuko-worker")
+          return Effect.succeed([
+            ...Array.from({ length: options.workers ?? 0 }, (_, i) => box({ id: `m_${i}` })),
+            ...listed.filter((entry) => entry.metadata.role === "nuko-worker"),
+          ]);
+        return Effect.succeed(
+          listed.filter((entry) =>
+            Object.entries(meta).every(([key, value]) => entry.metadata[key] === value),
+          ),
+        );
+      }),
+    resize: (id, size) => Effect.sync(() => void calls.push({ op: "resize", args: { id, size } })),
+    publishPort: (id, port) =>
+      Effect.sync(() => {
+        calls.push({ op: "publish", args: { id, port } });
+        return "https://box.example";
+      }),
+    ssh: (id, command) =>
+      Effect.sync(() => {
+        if (command.includes("git clone")) {
+          calls.push({ op: "clone", args: command });
+          return { exitCode: 0, stdout: "NUKO_CLONED\n" };
+        }
+        if (command.includes("worker-boot.json"))
+          return { exitCode: 0, stdout: '{"status":"ok","notes":""}' };
+        if (command.includes(".well-known"))
+          return { exitCode: 0, stdout: JSON.stringify({ environmentId: boxEnv }) };
+        if (command.includes(" pair "))
+          return { exitCode: 0, stdout: "https://box.example/pair#token=pairing-code-123456\n" };
+        return { exitCode: 1, stdout: "" };
+      }),
+    remove: (id) =>
+      Effect.sync(() => {
+        calls.push({ op: "remove", args: id });
+        listed.splice(0, listed.length, ...listed.filter((entry) => entry.id !== id));
+      }),
+  };
+  return { client, calls, ops: () => calls.map((call) => call.op) };
+};
+
+const harness = Effect.fn(function* (
+  instabox: InstaboxClientShape,
+  options: {
+    readonly launchFails?: boolean;
+    readonly spendStopUsd?: number;
+    readonly fork?: BoxControllerDeps["fork"];
+  } = {},
+) {
+  const sql = yield* boxStore;
+  const wakes: Array<{ readonly key: string; readonly text: string; readonly outcome: string }> =
+    [];
+  const forwarded: Array<{ readonly tool: string; readonly params: Record<string, unknown> }> = [];
+  const links: Array<string> = [];
+  const unlinks: Array<string> = [];
+  const prepared: Array<{ readonly tool: string; readonly params: Record<string, unknown> }> = [];
+  const registerProject: BoxControllerDeps["registerProject"] = (_env, project) =>
+    Effect.sync(() => {
+      prepared.push({ tool: "t3_project_create", params: { ...project } });
+      return { id: ProjectId.make("box-project") };
+    });
+  const forward = ((
+    _scope: unknown,
+    tool: { readonly name: string },
+    _env: unknown,
+    params: never,
+  ) =>
+    Effect.suspend((): Effect.Effect<unknown, OrchestratorMcpFailure> => {
+      forwarded.push({ tool: tool.name, params });
+      if (options.launchFails === true)
+        return Effect.fail(
+          new OrchestratorMcpFailure({ code: "orchestration_error", message: "no provider" }),
+        );
+      return Effect.succeed({
+        threadId: ThreadId.make("box-thread"),
+        link: "t3-thread://box-thread",
+        projectId: ProjectId.make("box-project"),
+        modelSelection: {},
+        runId: null,
+        status: null,
+      });
+    })) as unknown as BoxControllerDeps["forward"];
+  const deps: BoxControllerDeps = {
+    sql,
+    instabox,
+    ownerEnvironmentId: owner,
+    ownerLabel: "test-nuko",
+    links: {
+      link: (input) =>
+        Effect.sync(() => {
+          links.push(`${input.url} ${input.access} ${input.expectedEnvironmentId}`);
+        }),
+      unlink: (environmentId) =>
+        Effect.sync(() => {
+          unlinks.push(environmentId);
+        }),
+    },
+    forward,
+    registerProject,
+    answersAs: () => Effect.succeed(boxEnv),
+    wake: (input) => Effect.sync(() => void wakes.push(input)),
+    // Inline, so a test sees provisioning finish before launch answers.
+    fork: options.fork ?? ((effect) => effect),
+    spendStopUsd: options.spendStopUsd ?? 5,
+  };
+  return { controller: makeBoxController(deps), sql, wakes, forwarded, prepared, links, unlinks };
+});
+
+const request = (overrides: Record<string, unknown> = {}) => ({
+  scope,
+  callerThreadId: caller,
+  size: 4 as const,
+  repository: null,
+  params: { title: "Box work", message: "Answer with OK." },
+  requestId: "box-req-1",
+  ...overrides,
+});
+
+it.effect("makes a box, links it with full access, launches there and wakes the caller", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, wakes, forwarded, links } = yield* harness(instabox.client);
+    const pending = yield* controller.launch(request());
+    assert.equal(pending.status, "provisioning");
+    assert.equal(pending.requestId, "box-req-1");
+    const create = instabox.calls.find((call) => call.op === "create")?.args as {
+      idempotencyKey: string;
+      autoSuspend: string;
+      metadata: Record<string, string>;
+    };
+    assert.equal(create.idempotencyKey, "box-req-1");
+    assert.equal(create.autoSuspend, "10m");
+    expect(create.metadata).toMatchObject({
+      role: "nuko-worker",
+      "managed-by": "nuko",
+      "owner-env": owner,
+      thread: caller,
+    });
+    assert.match(create.metadata["expires-at"] ?? "", /^\d{4}-\d{2}-\d{2}T/);
+    // Size 4 is the snapshot's own size: no resize.
+    assert.notInclude(instabox.ops(), "resize");
+    expect(links).toEqual([`https://box.example full-access ${boxEnv}`]);
+    expect(forwarded.map((call) => call.tool)).toEqual(["t3_thread_launch"]);
+    expect(forwarded[0]?.params).toMatchObject({
+      scratch: true,
+      clientRequestId: "nuko-box:box-req-1",
+    });
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.state, "ready");
+    assert.equal(row?.thread_id, "box-thread");
+    assert.isTrue(isManagedBox(boxEnv));
+    assert.equal(wakes[0]?.outcome, "completed");
+    assert.include(wakes[0]?.text ?? "", "t3-thread://box-thread");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "resizes for 8, clones the caller's branch over ssh into a fresh folder, and registers it",
+  () =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const { controller, forwarded, prepared } = yield* harness(instabox.client);
+      yield* controller.launch(
+        request({
+          size: 8,
+          repository: {
+            remoteUrl: "https://github.com/acme/nuko.git",
+            title: "Nuko",
+            branch: "feature/x",
+          },
+        }),
+      );
+      expect(instabox.calls.find((call) => call.op === "resize")?.args).toEqual({
+        id: "m_box1",
+        size: { vcpus: 8, memMib: 16384 },
+      });
+      const clone = String(instabox.calls.find((call) => call.op === "clone")?.args);
+      assert.include(clone, "--branch 'feature/x'");
+      // Never the snapshot's own ~/Projects/nuko.
+      assert.include(clone, "'/data/home/work/box-req-1/nuko'");
+      // Registered as this server's own link, then launched as the caller.
+      expect(prepared).toEqual([
+        {
+          tool: "t3_project_create",
+          params: { title: "Nuko", workspaceRoot: "/data/home/work/box-req-1/nuko" },
+        },
+      ]);
+      expect(forwarded.map((call) => call.tool)).toEqual(["t3_thread_launch"]);
+      expect(forwarded[0]?.params).toMatchObject({ projectId: "box-project" });
+      managedBoxes.clear();
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("refuses past the org's box limit or the day's spend, and makes nothing", () =>
+  Effect.gen(function* () {
+    const full = fakeInstabox({ workers: MAX_LIVE_BOXES });
+    const { controller } = yield* harness(full.client);
+    const refused = yield* Effect.flip(controller.launch(request()));
+    assert.include(refused.message, `limit ${MAX_LIVE_BOXES}`);
+    assert.notInclude(full.ops(), "create");
+
+    const spent = fakeInstabox();
+    const { controller: broke, sql } = yield* harness(spent.client, { spendStopUsd: 0.01 });
+    yield* TestClock.setTime(Date.parse("2026-12-09T18:00:00.000Z"));
+    yield* insertBox(sql, {
+      id: "earlier",
+      box_name: "earlier",
+      size: 8,
+      owner_environment: owner,
+      caller_thread_id: caller,
+      parent_thread_id: null,
+      depth: 1,
+      expires_at: "2099-01-01T00:00:00.000Z",
+      created_at: "2026-12-09T17:00:00.000Z",
+    });
+    yield* sql`UPDATE nuko_boxes SET box_id = 'm_old', state = 'ready' WHERE id = 'earlier'`;
+    const stopped = yield* Effect.flip(broke.launch(request({ requestId: "box-req-2" })));
+    assert.include(stopped.message, "daily stop");
+    assert.notInclude(spent.ops(), "create");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it("prices boxes and the day's spend from the ledger, and orders the limits", () => {
+  expect(hourlyCostUsd(4)).toBeCloseTo(0.0384, 4);
+  const now = Date.parse("2026-12-09T18:00:00.000Z");
+  const spend = daySpendUsd(
+    [
+      { size: 4, box_id: "a", created_at: "2026-12-09T17:00:00.000Z", ended_at: null },
+      // A box that was never made costs nothing.
+      { size: 8, box_id: null, created_at: "2026-12-09T17:00:00.000Z", ended_at: null },
+    ],
+    now,
+  );
+  expect(spend).toBeCloseTo(hourlyCostUsd(4), 6);
+  assert.include(
+    limitRefusal({ liveBoxes: 0, depth: 3, spendTodayUsd: 0, spendStopUsd: 5 }) ?? "",
+    "levels deep",
+  );
+  assert.isNull(limitRefusal({ liveBoxes: 11, depth: 1, spendTodayUsd: 4.99, spendStopUsd: 5 }));
+});
+
+it.effect("deletes the box, unlinks it and names the step when the launch there fails", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, wakes, unlinks } = yield* harness(instabox.client, {
+      launchFails: true,
+    });
+    const pending = yield* controller.launch(request());
+    assert.equal(pending.status, "provisioning");
+    expect(instabox.calls.filter((call) => call.op === "remove").map((call) => call.args)).toEqual([
+      "m_box1",
+    ]);
+    expect(unlinks).toEqual([boxEnv]);
+    assert.isFalse(isManagedBox(boxEnv));
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.state, "failed");
+    assert.equal(row?.step, "launch");
+    assert.isNotNull(row?.ended_at);
+    assert.equal(wakes[0]?.outcome, "failed");
+    assert.include(wakes[0]?.text ?? "", 'step "launch"');
+    assert.include(wakes[0]?.text ?? "", "Nothing was launched here instead");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a refused create leaves nothing and says so", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ createFails: true });
+    const { controller, sql, wakes } = yield* harness(instabox.client);
+    yield* controller.launch(request());
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.state, "failed");
+    assert.equal(row?.step, "create");
+    assert.include(row?.last_error ?? "", "quota exceeded");
+    assert.notInclude(instabox.ops(), "remove");
+    assert.include(wakes[0]?.text ?? "", 'step "create"');
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a retried request answers with its first box and makes no second one", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller } = yield* harness(instabox.client);
+    const first = yield* controller.launch(request());
+    const again = yield* controller.launch(request());
+    assert.equal(again.box, first.box);
+    expect(instabox.ops().filter((op) => op === "create")).toHaveLength(1);
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("the start sweep deletes a box a restart cut short, once, and tells its caller", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, wakes } = yield* harness(instabox.client);
+    // A create that reached instabox before the restart: the box exists, the row never learned it.
+    yield* instabox.client.create({
+      name: "cut-short",
+      snapshot: "nuko-worker",
+      idempotencyKey: "cut",
+      autoSuspend: "10m",
+      metadata: { "nuko-request": "cut", "managed-by": "nuko", "owner-env": owner },
+    });
+    yield* insertBox(sql, {
+      id: "cut",
+      box_name: "cut-short",
+      size: 4,
+      owner_environment: owner,
+      caller_thread_id: caller,
+      parent_thread_id: null,
+      depth: 1,
+      expires_at: "2099-01-01T00:00:00.000Z",
+      created_at: "2026-12-09T00:00:00.000Z",
+    });
+    yield* controller.sweep();
+    yield* controller.sweep();
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+    assert.include(wakes[0]?.text ?? "", "restarted");
+    const row = yield* readBox(sql, "cut");
+    assert.equal(row?.state, "failed");
+    assert.isNotNull(row?.ended_at);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("the sweep retries a delete that failed, and restore marks ready boxes as managed", () =>
+  Effect.gen(function* () {
+    let removeFails = true;
+    const instabox = fakeInstabox();
+    const removes: Array<string> = [];
+    const client: InstaboxClientShape = {
+      ...instabox.client,
+      remove: (id) =>
+        Effect.suspend(() => {
+          removes.push(id);
+          return removeFails
+            ? Effect.fail(new InstaboxError({ op: "rm", message: "busy" }))
+            : Effect.void;
+        }),
+    };
+    const { controller, sql } = yield* harness(client, { launchFails: true });
+    yield* controller.launch(request());
+    const kept = yield* readBox(sql, "box-req-1");
+    assert.isNull(kept?.ended_at ?? null);
+    removeFails = false;
+    yield* controller.sweep();
+    assert.isNotNull((yield* readBox(sql, "box-req-1"))?.ended_at ?? null);
+
+    const db = yield* SqlClient.SqlClient;
+    yield* db`UPDATE nuko_boxes SET state = 'ready', environment_id = 'env-r', box_url = 'https://r.example' WHERE id = 'box-req-1'`;
+    yield* controller.restore();
+    assert.isTrue(isManagedBox("env-r"));
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("link failures are retried, then the box is deleted", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const sql = yield* boxStore;
+    let attempts = 0;
+    const controller = makeBoxController({
+      sql,
+      instabox: instabox.client,
+      ownerEnvironmentId: owner,
+      ownerLabel: "test",
+      links: {
+        link: () =>
+          Effect.suspend(() => {
+            attempts++;
+            return Effect.fail(
+              new PeerLinkError({
+                reason: "pairing_rejected",
+                message: "code pairing-code-123456 refused",
+              }),
+            );
+          }),
+        unlink: () => Effect.void,
+      },
+      forward: (() => Effect.die("not reached")) as never,
+      registerProject: () => Effect.die("not reached"),
+      answersAs: () => Effect.succeed(boxEnv),
+      wake: () => Effect.void,
+      fork: (effect) => effect,
+      spendStopUsd: 5,
+    });
+    const fiber = yield* controller.launch(request()).pipe(Effect.forkChild);
+    // Two 5-second pauses between the three attempts; extra time moves nothing else.
+    for (let step = 0; step < 4; step++) yield* TestClock.adjust("5 seconds");
+    yield* Fiber.join(fiber);
+    assert.equal(attempts, 3);
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.step, "link");
+    assert.notInclude(row?.last_error ?? "", "pairing-code-123456");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("counts creates still in flight, and a same-key retry replays instead of failing", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ workers: MAX_LIVE_BOXES - 1 });
+    // Provisioning never starts, so the first box is still in flight and not listed.
+    const { controller } = yield* harness(instabox.client, { fork: () => Effect.void });
+    const [first, again] = yield* Effect.all(
+      [controller.launch(request()), controller.launch(request())],
+      {
+        concurrency: "unbounded",
+      },
+    );
+    assert.equal(again.box, first.box);
+    const refused = yield* Effect.flip(controller.launch(request({ requestId: "box-req-2" })));
+    assert.include(refused.message, `limit ${MAX_LIVE_BOXES}`);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a failed lookup during cleanup stays open and is not reported as deleted", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ lookupFails: true });
+    const { controller, sql, wakes } = yield* harness(instabox.client);
+    yield* insertBox(sql, {
+      id: "cut",
+      box_name: "cut-short",
+      size: 4,
+      owner_environment: owner,
+      caller_thread_id: caller,
+      parent_thread_id: null,
+      depth: 1,
+      expires_at: "2099-01-01T00:00:00.000Z",
+      created_at: "2026-12-09T00:00:00.000Z",
+    });
+    yield* controller.sweep();
+    assert.isNull((yield* readBox(sql, "cut"))?.ended_at ?? null);
+    assert.notInclude(wakes[0]?.text ?? "", "was deleted");
+    assert.include(wakes[0]?.text ?? "", "could not look for the box");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a recovered box is deleted only when this server made it for that request", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql } = yield* harness(instabox.client);
+    yield* instabox.client.create({
+      name: "someone-elses",
+      snapshot: "nuko-worker",
+      idempotencyKey: "x",
+      autoSuspend: "10m",
+      metadata: { "nuko-request": "cut", "managed-by": "nuko", "owner-env": "another-env" },
+    });
+    yield* insertBox(sql, {
+      id: "cut",
+      box_name: "cut-short",
+      size: 4,
+      owner_environment: owner,
+      caller_thread_id: caller,
+      parent_thread_id: null,
+      depth: 1,
+      expires_at: "2099-01-01T00:00:00.000Z",
+      created_at: "2026-12-09T00:00:00.000Z",
+    });
+    yield* controller.sweep();
+    assert.notInclude(instabox.ops(), "remove");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a box deleted by hand stops counting toward the day's spend", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql } = yield* harness(instabox.client);
+    yield* insertBox(sql, {
+      id: "gone",
+      box_name: "gone",
+      size: 8,
+      owner_environment: owner,
+      caller_thread_id: caller,
+      parent_thread_id: null,
+      depth: 1,
+      expires_at: "2099-01-01T00:00:00.000Z",
+      created_at: "1970-01-01T00:00:00.000Z",
+    });
+    yield* sql`UPDATE nuko_boxes SET box_id = 'm_gone', state = 'ready' WHERE id = 'gone'`;
+    yield* controller.launch(request());
+    const row = yield* readBox(sql, "gone");
+    assert.equal(row?.state, "deleted");
+    assert.isNotNull(row?.ended_at ?? null);
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("counts a listed create once, and a worktree request clones the default branch", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ workers: MAX_LIVE_BOXES - 2 });
+    const { controller, sql } = yield* harness(instabox.client, { fork: () => Effect.void });
+    yield* controller.launch(request());
+    // instabox already lists the first box, whose create has not answered here yet.
+    yield* instabox.client.create({
+      name: "listed",
+      snapshot: "nuko-worker",
+      idempotencyKey: "box-req-1",
+      autoSuspend: "10m",
+      metadata: { role: "nuko-worker", "owner-env": owner, "nuko-request": "box-req-1" },
+    });
+    yield* controller.launch(request({ requestId: "box-req-2" }));
+    assert.equal((yield* readBox(sql, "box-req-2"))?.state, "creating");
+
+    const cloning = fakeInstabox();
+    const { controller: worktree } = yield* harness(cloning.client);
+    yield* worktree.launch(
+      request({
+        requestId: "box-req-3",
+        repository: {
+          remoteUrl: "https://github.com/acme/app.git",
+          title: "app",
+          branch: "feature/x",
+        },
+        params: {
+          title: "Box work",
+          message: "Go.",
+          workspaceStrategy: { type: "worktree", baseRef: "origin/main", branch: "feature/x" },
+        },
+      }),
+    );
+    assert.notInclude(String(cloning.calls.find((call) => call.op === "clone")?.args), "--branch");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a create that turns ready while the org is listed still takes its slot", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ workers: MAX_LIVE_BOXES - 1 });
+    const { controller, sql } = yield* harness(instabox.client, { fork: () => Effect.void });
+    yield* controller.launch(request());
+    // The listing misses the first box, which becomes ready before the count is taken.
+    const listing: InstaboxClientShape = {
+      ...instabox.client,
+      list: (meta) =>
+        instabox.client
+          .list(meta)
+          .pipe(
+            Effect.tap(() =>
+              meta.role === "nuko-worker"
+                ? sql`UPDATE nuko_boxes SET state = 'ready', box_id = 'm_late' WHERE id = 'box-req-1'`.pipe(
+                    Effect.orDie,
+                  )
+                : Effect.void,
+            ),
+          ),
+    };
+    const racing = yield* harness(listing, { fork: () => Effect.void });
+    const refused = yield* Effect.flip(
+      racing.controller.launch(request({ requestId: "box-req-2" })),
+    );
+    assert.include(refused.message, `limit ${MAX_LIVE_BOXES}`);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a create that fails while the org is listed frees its slot", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ workers: MAX_LIVE_BOXES - 1 });
+    const { controller, sql } = yield* harness(instabox.client, { fork: () => Effect.void });
+    yield* controller.launch(request());
+    const listing: InstaboxClientShape = {
+      ...instabox.client,
+      list: (meta) =>
+        instabox.client
+          .list(meta)
+          .pipe(
+            Effect.tap(() =>
+              meta.role === "nuko-worker"
+                ? sql`UPDATE nuko_boxes SET state = 'failed', ended_at = '2026-12-09T00:00:00.000Z' WHERE id = 'box-req-1'`.pipe(
+                    Effect.orDie,
+                  )
+                : Effect.void,
+            ),
+          ),
+    };
+    const racing = yield* harness(listing, { fork: () => Effect.void });
+    const pending = yield* racing.controller.launch(request({ requestId: "box-req-2" }));
+    assert.equal(pending.status, "provisioning");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a failed create keeps its slot until its box is confirmed gone", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ workers: MAX_LIVE_BOXES - 1 });
+    const { controller, sql } = yield* harness(instabox.client, { fork: () => Effect.void });
+    yield* controller.launch(request());
+    // The listing misses the first box, whose provisioning fails but whose delete is still pending.
+    const listing: InstaboxClientShape = {
+      ...instabox.client,
+      list: (meta) =>
+        instabox.client
+          .list(meta)
+          .pipe(
+            Effect.tap(() =>
+              meta.role === "nuko-worker"
+                ? sql`UPDATE nuko_boxes SET state = 'failed', box_id = 'm_late' WHERE id = 'box-req-1'`.pipe(
+                    Effect.orDie,
+                  )
+                : Effect.void,
+            ),
+          ),
+    };
+    const racing = yield* harness(listing, { fork: () => Effect.void });
+    const refused = yield* Effect.flip(
+      racing.controller.launch(request({ requestId: "box-req-2" })),
+    );
+    assert.include(refused.message, `limit ${MAX_LIVE_BOXES}`);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a request that failed before admission holds its slot until its box is gone", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox({ workers: MAX_LIVE_BOXES - 1 });
+    const { controller, sql } = yield* harness(instabox.client, { fork: () => Effect.void });
+    yield* controller.launch(request());
+    yield* sql`UPDATE nuko_boxes SET state = 'failed', box_id = 'm_unlisted' WHERE id = 'box-req-1'`;
+    const refused = yield* Effect.flip(controller.launch(request({ requestId: "box-req-2" })));
+    assert.include(refused.message, `limit ${MAX_LIVE_BOXES}`);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

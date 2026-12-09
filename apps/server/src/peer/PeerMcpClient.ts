@@ -1,5 +1,6 @@
 import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
 import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoWakeBox } from "../nuko/boxes/wake.ts"; // nuko:
 import {
   type ForwardedLineageBundle,
   nukoPeerRuleBundleHeader,
@@ -257,6 +258,7 @@ const make = Effect.gen(function* () {
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
+      yield* nukoWakeBox(httpClient, input.environmentId); // nuko: a paused box answers 502/503 while it resumes
       const resolved = yield* links.resolve(input.environmentId);
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,

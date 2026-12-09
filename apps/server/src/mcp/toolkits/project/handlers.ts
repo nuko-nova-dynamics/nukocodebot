@@ -4,6 +4,8 @@ import { nukoHandToolsAroundLaunch } from "../../../nuko/botTools/handTools.ts";
 import { nukoPropagateRuleBundleAroundLaunch } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { nukoGuardThreadLaunch } from "../../../nuko/constitution/preAction.ts"; // nuko:
 import { nukoRegisterLaunchEffectProbe } from "../../../nuko/constitution/verifyEffect.ts"; // nuko:
+import { nukoBoxLaunch } from "../../../nuko/boxes/service.ts"; // nuko:
+import { nukoIsBoxLaunchPending } from "@t3tools/contracts"; // nuko:
 import {
   CommandId,
   linkOriginIsFenced,
@@ -249,6 +251,8 @@ const launchesThread = McpToolAccess.startsThreads(
   (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
     Effect.gen(function* () {
+      if (input.box !== undefined && input.box !== false)
+        return yield* nukoBoxLaunch(input, linkOrigin); // nuko:
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
@@ -648,6 +652,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     launchesThread,
     (input, environmentId, launched) =>
       Effect.gen(function* () {
+        if (nukoIsBoxLaunchPending(launched)) return launched; // nuko: a box launch is never forwarded
         const { scope, threads, caller } = yield* loadCaller();
         const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
         // A task or a workflow step there belongs to its run here, not to a group.
