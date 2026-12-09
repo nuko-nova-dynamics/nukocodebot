@@ -15,11 +15,19 @@ import {
 } from "react";
 import { View } from "react-native";
 
+import { nukoBotSystemActivityLabel } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
+import { AppText as Text } from "../../../components/ui/AppText";
+import { m } from "../../../i18n/messages";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { BotNameLine } from "../../bots/BotFeedRows";
-import { botFeedOpensTimeGroup, nukoPeerChatOf, nukoRoutineRunOf } from "../../bots/botFeed.logic";
+import {
+  botFeedOpensTimeGroup,
+  nukoPeerChatOf,
+  nukoRoutineRunOf,
+  nukoSystemActivityOf,
+} from "../../bots/botFeed.logic";
 import { NukoRoutineRunRow } from "../botChat/NukoBotActionRow";
 import { NukoPeerChatRow } from "../botChat/NukoPeerChat";
 import type { BotIdentity } from "../../bots/useBotSenders";
@@ -247,9 +255,21 @@ export function nukoBotRows<
       );
     }
     const rendered = render(info, props);
+    if (props.bot === null) return rendered;
     // Only message rows are reshaped, and those carry every field `FeedRow` reads.
-    return props.bot === null
-      ? rendered
-      : nukoBotRow(props.bot, info.item as unknown as FeedRow, rendered, props);
+    const body = nukoBotRow(props.bot, info.item as unknown as FeedRow, rendered, props);
+    const systemActivity = nukoSystemActivityOf(info.item);
+    if (systemActivity === null) return body;
+    return (
+      <View className="my-1.5 rounded-2xl border border-dashed border-border bg-surface-muted/50 px-3 py-2">
+        <View className="mb-1 flex-row items-center gap-1.5">
+          <View className="size-1.5 rounded-full bg-foreground-muted opacity-60" />
+          <Text className="font-t3-medium text-2xs text-foreground-muted">
+            {nukoBotSystemActivityLabel(systemActivity, m)}
+          </Text>
+        </View>
+        {body}
+      </View>
+    );
   };
 }

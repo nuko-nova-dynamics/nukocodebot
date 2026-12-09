@@ -8,6 +8,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useRenderedAppearance } from "~/hooks/useTheme";
+import { useClientSettings } from "~/hooks/useSettings";
 import { useThreadProjection } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { useDebouncedValue } from "~/state/queries";
@@ -60,8 +61,11 @@ export function useThreadFind({
   const stored = useThreadFindStore();
   const state = isOpen ? stored : CLOSED_THREAD_FIND;
   const theme = useRenderedAppearance();
+  const botDeveloperView = useClientSettings((settings) => settings.botDeveloperView);
   const requestId =
-    state.localSelection && state.localSelection.theme !== theme
+    state.localSelection &&
+    (state.localSelection.theme !== theme ||
+      state.localSelection.includeBotSystemActivity !== botDeveloperView)
       ? state.navigationId
       : state.requestId;
   const setState = (update: (previous: ThreadFindState) => Partial<ThreadFindState>) =>
@@ -80,6 +84,7 @@ export function useThreadFind({
     providerInstanceId,
     progressive,
     theme,
+    botDeveloperView,
   );
   const status: "loading" | "error" | null = remote.error
     ? "error"
@@ -91,6 +96,7 @@ export function useThreadFind({
     remote.data,
     remote.navigationId,
     theme,
+    botDeveloperView,
   );
   const count = remote.data?.totalMatches ?? 0;
   const activeIndex = localSelection?.activeIndex ?? remote.data?.activeIndex ?? 0;
@@ -128,6 +134,7 @@ export function useThreadFind({
         remote.data,
         remote.navigationId,
         theme,
+        botDeveloperView,
       );
       const pending = previous.navigationId !== (local?.navigationId ?? remote.navigationId);
       const selected = local?.match ?? remote.data?.match;
@@ -159,6 +166,7 @@ export function useThreadFind({
           navigationId: nextNavigationId,
           localSelection: {
             theme,
+            includeBotSystemActivity: botDeveloperView,
             base: remote.data,
             baseNavigationId: remote.navigationId,
             activeIndex: nextIndex,
@@ -296,8 +304,15 @@ function rebaseLocalSelection(
   data: OrchestrationV2SearchThreadResult | null,
   navigationId: number,
   theme: ThemeAppearance,
+  includeBotSystemActivity: boolean,
 ) {
-  if (!selection || !data || selection.theme !== theme) return null;
+  if (
+    !selection ||
+    !data ||
+    selection.theme !== theme ||
+    selection.includeBotSystemActivity !== includeBotSystemActivity
+  )
+    return null;
   if (selection.base === data && selection.baseNavigationId === navigationId) return selection;
   if (navigationId >= selection.navigationId) return null;
   const entry = data.navigation?.find((entry) => entry.entryId === selection.match.entryId);
@@ -317,6 +332,7 @@ function useServerResults(
   providerInstanceId: ProviderInstanceId | null,
   progressive: boolean,
   theme: ThemeAppearance,
+  includeBotSystemActivity: boolean,
 ) {
   const skillLabels = serverSkills
     ? null
@@ -338,6 +354,7 @@ function useServerResults(
             skills: skillLabels ?? EMPTY_SKILLS,
             serverSkills,
             providerInstanceId,
+            includeBotSystemActivity,
           }),
         }
       : null;
@@ -359,6 +376,7 @@ function useServerResults(
         normalizedQuery,
         serverSkills ? providerInstanceId : skillLabels,
         theme,
+        includeBotSystemActivity,
       ])
     : null;
   const [previous, setPrevious] = useState({

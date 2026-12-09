@@ -78,6 +78,8 @@ export type NukoPeerScanEntry =
       readonly text: string;
       readonly createdAt: string;
       readonly createdBy: string;
+      readonly creationSource?: string | undefined;
+      readonly idleCompaction?: string | undefined;
       readonly scheduledTaskId?: string | undefined;
       readonly senderThreadId?: ThreadId | undefined;
       readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
@@ -294,6 +296,8 @@ export function nukoExtractPeerChat(
       const msg = {
         id: entry.messageId,
         createdBy: entry.createdBy,
+        creationSource: entry.creationSource,
+        idleCompaction: entry.idleCompaction,
         scheduledTaskId: entry.scheduledTaskId,
         senderThreadId: entry.senderThreadId,
         linkedSender: entry.linkedSender,
@@ -464,6 +468,8 @@ export function nukoExtractPeerChat(
           isBotChatMessage({
             id: entry.messageId,
             createdBy: entry.createdBy,
+            creationSource: entry.creationSource,
+            idleCompaction: entry.idleCompaction,
             scheduledTaskId: entry.scheduledTaskId,
             senderThreadId: entry.senderThreadId,
             linkedSender: entry.linkedSender,

@@ -550,6 +550,7 @@ describe("threadHistoryMerge", () => {
         ...row(2).item,
         type: "user_message",
         messageId: "routine-1",
+        scheduledTaskId: "routine-1",
         createdBy: "system",
         creationSource: "server",
         inputIntent: "turn_start",
@@ -689,6 +690,93 @@ describe("threadHistoryMerge", () => {
         },
       ),
     ).not.toBeNull();
+    // Pages containing only hidden Bot system housekeeping (flush prompt + quiet memory save + FLUSHED)
+    // keep auto-continuing until a visible chat row is reached.
+    const flushPromptRow = {
+      ...row(1),
+      item: {
+        ...row(1).item,
+        id: "item-flush-u",
+        type: "user_message",
+        messageId: "pre-compact-flush:bot-1:run-0",
+        runId: "run-flush",
+        createdBy: "agent",
+        creationSource: "server",
+        text: "[Pre-compaction memory flush]",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    const flushQuietMemRow = {
+      ...row(2),
+      item: {
+        ...row(2).item,
+        id: "item-flush-mem",
+        type: "dynamic_tool",
+        runId: "run-flush",
+        status: "completed",
+        toolName: "mcp__t3-code__t3_bot_remember",
+        output: { nukoChat: { kind: "memory", memory: "own", text: "Saved fact" } },
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    const flushReplyRow = {
+      ...row(3),
+      item: {
+        ...row(3).item,
+        id: "item-flush-a",
+        type: "assistant_message",
+        runId: "run-flush",
+        status: "completed",
+        text: "FLUSHED",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [flushPromptRow, flushQuietMemRow, flushReplyRow],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).not.toBeNull();
+    // Even when a page contains ONLY the split background run's quiet memory save (starter cut off),
+    // Load earlier still continues paging.
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [flushQuietMemRow],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).not.toBeNull();
+    // A real human message stops continuation.
+    const humanPromptRow = {
+      ...row(4),
+      item: {
+        ...row(4).item,
+        id: "item-human-u",
+        type: "user_message",
+        messageId: "msg-human-1",
+        runId: "run-human",
+        createdBy: "user",
+        creationSource: "web",
+        text: "Hello",
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [humanPromptRow],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        { botThread: true },
+      ),
+    ).toBeNull();
   });
 
   it("restores pruned backing messages from history pages without clobbering retained pending-task or workflow references", () => {

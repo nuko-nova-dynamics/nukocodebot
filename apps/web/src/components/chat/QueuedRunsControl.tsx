@@ -15,6 +15,8 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import {
+  isBotSystemMessage,
+  nukoIsBot,
   parseGoalCommand,
   type ChatAttachment as ContractChatAttachment,
   type EnvironmentId,
@@ -43,6 +45,7 @@ import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
 import { cn } from "~/lib/utils";
@@ -141,8 +144,12 @@ export function QueuedRunsControl({
     props.environmentId,
     queuedImageAttachmentResources,
   );
+  const botDeveloperView = useClientSettings((settings) => settings.botDeveloperView);
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
-  const queued = workflow?.queuedRuns ?? [];
+  const hideBotSystemQueued = nukoIsBot(projection?.thread, true) && !botDeveloperView;
+  const queued = (workflow?.queuedRuns ?? []).filter(
+    (entry) => !hideBotSystemQueued || !entry.message || !isBotSystemMessage(entry.message),
+  );
   const hasQueuedCardAnswer = queued.some(({ run }) =>
     nukoIsQuestionAnswerMessage(run.userMessageId),
   );

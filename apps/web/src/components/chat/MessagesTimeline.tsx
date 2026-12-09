@@ -130,6 +130,7 @@ import {
   windowBotTimelineRows,
 } from "../bot/botTimelineRows.logic";
 import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import { nukoBotSystemActivityLabel } from "@t3tools/client-runtime/nuko/bot-transcript"; // nuko:
 import { useNukoLoadTurnStart } from "~/nuko/botUi/useNukoLoadTurnStart"; // nuko:
 import { NukoRoutineRunTimelineRow } from "~/nuko/botUi/NukoBotActions"; // nuko:
 import { nukoBotTimeAbove } from "~/nuko/botUi/NukoBotChat"; // nuko:
@@ -775,10 +776,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   // Do not synthesize phantom [bot-greeting, bot-presence] rows before the Bot's initial projection
   // arrives; otherwise restore settles on the placeholder rows and MVCP fights the real rows.
+  const botDeveloperView = useClientSettings((settings) => settings.botDeveloperView);
   const botDetailLoading = bot !== null && detailLoading && timelineEntries.length === 0;
   const botHasServerHistory = historyControls?.hasMoreHistory === true;
   const rawRows = useIncrementalTimelineRows(
-    `${listIdentityKey}\0${workspaceRoot ?? ""}\0${bot !== null}\0${bot?.threadId ?? ""}\0${bot?.greeting?.text ?? ""}\0${botHasServerHistory}\0${botDetailLoading}`,
+    `${listIdentityKey}\0${workspaceRoot ?? ""}\0${bot !== null}\0${bot?.threadId ?? ""}\0${bot?.greeting?.text ?? ""}\0${botHasServerHistory}\0${botDetailLoading}\0${botDeveloperView}`,
     {
       timelineEntries,
       pendingApprovalRequestIds,
@@ -808,6 +810,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           suppressGreetingRow: botHasServerHistory,
           chatRunIds: botChatRunIds,
           foldedQuestionIds: botFoldedQuestionIds,
+          developerView: botDeveloperView,
         },
   );
   const allRows = botDetailLoading ? [] : rawRows;
@@ -2164,6 +2167,7 @@ function getItemType(item: MessagesTimelineRow) {
 
 // Bot action cards (questions, proposals, memory cards) differ sharply from single-line events.
 function getBotItemType(item: MessagesTimelineRow) {
+  if (item.nukoSystemActivity !== undefined) return `system:${item.nukoSystemActivity}`;
   if (item.kind === "event") {
     const action = nukoBotActionOf(item.projectedItem.item);
     if (action !== null) {
@@ -2179,6 +2183,7 @@ function getBotItemType(item: MessagesTimelineRow) {
 }
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+  const resolveMessages = useMessages();
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
   const isWorkLogRow =
@@ -2189,42 +2194,10 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
   const isExpandedToolGroupHeader =
     (row.kind === "work-toggle" || row.kind === "work-live" || row.kind === "thinking") &&
     row.expanded === true;
+  const systemActivity = row.nukoSystemActivity;
 
-  return (
-    <div
-      className={cn(
-        isWorkLogRow || isSubagentGroup
-          ? undefined
-          : row.kind === "turn-fold" || row.kind === "working"
-            ? "pb-1.5"
-            : row.kind === "message" && row.groupedWithNext
-              ? "pb-1"
-              : (row.kind === "message" &&
-                    row.message.role === "assistant" &&
-                    !row.showAssistantMeta) ||
-                  row.kind === "worktree-setup" ||
-                  row.kind === "event" ||
-                  row.kind === "nuko-routine-run" || // nuko:
-                  row.kind === "nuko-peer-chat" || // nuko:
-                  row.kind === "attempt-fold" ||
-                  row.kind === "html-render" ||
-                  row.kind === "sent-message" ||
-                  row.kind === "mcp-app" ||
-                  row.kind === "viewed-images"
-                ? "pb-2"
-                : "pb-4",
-        (row.kind === "message" && row.message.role === "assistant") ||
-          row.kind === "assistant-meta"
-          ? "group/assistant"
-          : null,
-      )}
-      data-timeline-row-id={row.id}
-      data-timeline-row-kind={row.kind}
-      data-message-id={
-        row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
-      }
-      data-message-role={row.kind === "message" ? row.message.role : undefined}
-    >
+  const content = (
+    <>
       {isWorkLogRow ? (
         <WorkLogBlock
           continues={row.continuesWorkLog}
@@ -2271,6 +2244,59 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "bot-presence" ? <BotPresenceTimelineRow row={row} /> : null}
       {row.kind === "nuko-routine-run" ? <NukoRoutineRunTimelineRow row={row} /> : null}
       {row.kind === "nuko-peer-chat" ? <NukoPeerChatTimelineRow row={row} /> : null}
+    </>
+  );
+
+  return (
+    <div
+      className={cn(
+        isWorkLogRow || isSubagentGroup
+          ? undefined
+          : row.kind === "turn-fold" || row.kind === "working"
+            ? "pb-1.5"
+            : row.kind === "message" && row.groupedWithNext
+              ? "pb-1"
+              : (row.kind === "message" &&
+                    row.message.role === "assistant" &&
+                    !row.showAssistantMeta) ||
+                  row.kind === "worktree-setup" ||
+                  row.kind === "event" ||
+                  row.kind === "nuko-routine-run" || // nuko:
+                  row.kind === "nuko-peer-chat" || // nuko:
+                  row.kind === "attempt-fold" ||
+                  row.kind === "html-render" ||
+                  row.kind === "sent-message" ||
+                  row.kind === "mcp-app" ||
+                  row.kind === "viewed-images"
+                ? "pb-2"
+                : "pb-4",
+        (row.kind === "message" && row.message.role === "assistant") ||
+          row.kind === "assistant-meta"
+          ? "group/assistant"
+          : null,
+      )}
+      data-timeline-row-id={row.id}
+      data-timeline-row-kind={row.kind}
+      data-nuko-system-activity={systemActivity}
+      data-message-id={
+        row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
+      }
+      data-message-role={row.kind === "message" ? row.message.role : undefined}
+    >
+      {systemActivity === undefined ? (
+        content
+      ) : (
+        <div className="rounded-xl border border-dashed border-border/70 bg-muted/25 px-3 py-2">
+          <div className="mb-1.5 flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+            <span
+              aria-hidden="true"
+              className="inline-block size-1.5 rounded-full bg-muted-foreground/60"
+            />
+            <span>{nukoBotSystemActivityLabel(systemActivity, resolveMessages)}</span>
+          </div>
+          {content}
+        </div>
+      )}
     </div>
   );
 });

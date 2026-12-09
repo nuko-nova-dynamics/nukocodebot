@@ -11,8 +11,15 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
-import type { ChatAttachment, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import {
+  isBotSystemMessage,
+  nukoIsBot,
+  type ChatAttachment,
+  type EnvironmentId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import { msg, T, useGT, useMessages } from "gt-react-native";
@@ -42,6 +49,7 @@ import { serverEnvironment } from "../../state/server";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { beginQueuedRunEdit, useQueuedRunEdit } from "../../state/queued-run-edit";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -69,10 +77,29 @@ function useThreadQueueWorkflow(target: QueueTarget) {
   return useAtomValue(environmentThreadDetails.queueWorkflowAtom(target));
 }
 
+const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<ReturnType<typeof useThreadQueueWorkflow>>(null).pipe(
+  Atom.withLabel("mobile-thread-queue-workflow:empty"),
+);
+
 export function useThreadQueuedCount(target: QueueTarget | null) {
-  return useAtomValue(
+  const shell = useQuietThreadShell(target);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const botDeveloperView = AsyncResult.isSuccess(preferences)
+    ? preferences.value.botDeveloperView === true
+    : false;
+  const isBot = nukoIsBot(shell, true);
+  const rawCount = useAtomValue(
     target === null ? EMPTY_QUEUED_COUNT_ATOM : environmentThreadDetails.queuedCountAtom(target),
   );
+  const workflow = useAtomValue(
+    target !== null && isBot && !botDeveloperView
+      ? environmentThreadDetails.queueWorkflowAtom(target)
+      : EMPTY_QUEUE_WORKFLOW_ATOM,
+  );
+  if (!isBot || botDeveloperView || workflow === null) return rawCount;
+  return workflow.queuedRuns.filter(
+    (entry) => !entry.message || !isBotSystemMessage(entry.message),
+  ).length;
 }
 
 type QueuedRunMessage = NonNullable<
@@ -142,7 +169,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const gt = useGT();
   const m = useMessages();
   const workflow = useThreadQueueWorkflow(target);
-  const workspaceMissing = useMissingWorkspace(useQuietThreadShell(target)) !== null;
+  const threadShell = useQuietThreadShell(target);
+  const workspaceMissing = useMissingWorkspace(threadShell) !== null;
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const botDeveloperView = AsyncResult.isSuccess(preferences)
+    ? preferences.value.botDeveloperView === true
+    : false;
+  const hideBotSystemQueued = nukoIsBot(threadShell, true) && !botDeveloperView;
   const threadKey = scopedThreadKey(target.environmentId, target.threadId);
   const editing = useQueuedRunEdit(threadKey);
   const pendingRequests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(target));
@@ -163,7 +196,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const busyRef = useRef(false);
-  const queuedRuns = workflow?.queuedRuns ?? [];
+  const queuedRuns = (workflow?.queuedRuns ?? []).filter(
+    (entry) => !hideBotSystemQueued || !entry.message || !isBotSystemMessage(entry.message),
+  );
   const hasQueuedCardAnswer = queuedRuns.some(({ run }) =>
     nukoIsQuestionAnswerMessage(run.userMessageId),
   );

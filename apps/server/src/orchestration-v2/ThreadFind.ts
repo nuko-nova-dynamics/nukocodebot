@@ -1,6 +1,8 @@
 import {
   isBotChatMessage,
   isBotPeerMessage,
+  isBotSetupPromptCandidate,
+  isBotSystemMessage,
   OrchestrationV2TurnItemJson,
   type OrchestrationV2ProjectedTurnItem,
   OrchestrationV2SearchThreadInput,
@@ -217,6 +219,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         query: Schema.optional(Schema.String),
         skills: OrchestrationV2SearchThreadInput.fields.skills,
         theme: OrchestrationV2SearchThreadInput.fields.theme,
+        includeBotSystemActivity: OrchestrationV2SearchThreadInput.fields.includeBotSystemActivity,
       }),
     ),
   );
@@ -320,21 +323,25 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       renderedSnapshot: RenderedSnapshot,
     ) {
       const { threadId, theme } = input;
-      const active = yield* sql<{ cwd: string | null; is_bot: number }>`
+      const active = yield* sql<{ cwd: string | null; is_bot: number; bot_greets: number }>`
       SELECT COALESCE(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root) AS cwd,
-        COALESCE(json_extract(t.payload_json, '$.botConfig.enabled') = 1, 0) AS is_bot
+        COALESCE(json_extract(t.payload_json, '$.botConfig.enabled') = 1, 0) AS is_bot,
+        COALESCE(json_extract(t.payload_json, '$.botConfig.greets') = 1, 0) AS bot_greets
       FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id = t.project_id
       WHERE t.thread_id = ${threadId} AND t.deleted_at IS NULL AND p.deleted_at IS NULL
     `;
       if (!active[0]) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
       const cwd = active[0].cwd ?? undefined;
       const isBot = active[0].is_bot === 1;
+      const botGreets = active[0].bot_greets === 1;
+      const includeBotSystemActivity = input.includeBotSystemActivity === true ? true : undefined;
       const cacheKey = yield* encodeCacheKey({
         threadId,
         cwd,
         query: input.query,
         skills: input.skills ?? [],
         ...(theme === undefined ? {} : { theme }),
+        ...(includeBotSystemActivity === undefined ? {} : { includeBotSystemActivity }),
       });
       const cached = scans.get(cacheKey);
       if (cached && cached.sequence === (yield* readRevision(cached.sourceThreadIds))) {
@@ -348,6 +355,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         cwd,
         skills: input.skills ?? [],
         ...(theme === undefined ? {} : { theme }),
+        ...(includeBotSystemActivity === undefined ? {} : { includeBotSystemActivity }),
       });
       const rendered = renderedSnapshot.current;
       if (
@@ -431,6 +439,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       }
       return {
         isBot,
+        botGreets,
         payloads,
         toolPayloads,
         questionCardPayloads,
@@ -498,41 +507,71 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           )
             embeddedResultRunIds.add(item.runId);
         }
-        // nuko: Bot-to-Bot / peer messages and their replies live in the separate Bot-to-Bot
-        // channel rather than main-chat rows, so exclude them from main-chat Find results.
-        const peerExcludedPositions = new Set<number>();
+        // nuko: Bot-to-Bot / peer messages live in the Bot-to-Bot channel, and system housekeeping
+        // prompts/replies (plus a non-greeting Bot's setup prompt) are hidden in default Bot chat
+        // unless Bot developer view is enabled.
+        const excludedPositions = new Set<number>();
         if (data.isBot && data.rendered === undefined) {
-          const ownerByRun = new Map<string, "human" | "peer">();
+          const includeSystem = input.includeBotSystemActivity === true;
+          const ownerByRun = new Map<string, "human" | "peer" | "system">();
+          let seenFirstUserMessage = false;
           for (const payload of payloads) {
+            if (payload.type === "user_input_request") {
+              if (payload.runId !== null) {
+                const { item } = yield* decode(payload);
+                if (item.type === "user_input_request" && item.questionAnswer !== undefined) {
+                  ownerByRun.set(payload.runId, "human");
+                }
+              }
+              continue;
+            }
             if (payload.type === "user_message") {
               const { item } = yield* decode(payload);
               if (item.type !== "user_message") continue;
+              const isFirstUserMessage = !seenFirstUserMessage;
+              seenFirstUserMessage = true;
               const msg = {
                 id: item.messageId,
                 createdBy: item.createdBy ?? "user",
+                creationSource: item.creationSource,
+                idleCompaction: item.idleCompaction,
                 scheduledTaskId: item.scheduledTaskId,
                 senderThreadId: item.senderThreadId,
                 linkedSender: item.linkedSender,
+                nukoBotGroup: item.nukoBotGroup,
+                inputIntent: item.inputIntent,
               };
               if (isBotPeerMessage(msg)) {
-                peerExcludedPositions.add(payload.position);
+                excludedPositions.add(payload.position);
                 if (payload.runId !== null) ownerByRun.set(payload.runId, "peer");
+              } else if (isBotSystemMessage(msg) || msg.scheduledTaskId !== undefined) {
+                if (!includeSystem) excludedPositions.add(payload.position);
+                if (payload.runId !== null && ownerByRun.get(payload.runId) !== "human") {
+                  ownerByRun.set(payload.runId, "system");
+                }
+              } else if (
+                isFirstUserMessage &&
+                data.botGreets !== true &&
+                nukoQuestionAnswerQuestionId(item.messageId) === null &&
+                isBotSetupPromptCandidate(msg)
+              ) {
+                if (!includeSystem) excludedPositions.add(payload.position);
+                if (payload.runId !== null) ownerByRun.set(payload.runId, "human");
               } else if (isBotChatMessage(msg) && payload.runId !== null) {
                 ownerByRun.set(payload.runId, "human");
               }
-            } else if (
-              payload.type === "assistant_message" &&
-              payload.runId !== null &&
-              ownerByRun.get(payload.runId) === "peer"
-            ) {
-              peerExcludedPositions.add(payload.position);
+            } else if (payload.type === "assistant_message" && payload.runId !== null) {
+              const owner = ownerByRun.get(payload.runId);
+              if (owner === "peer" || (!includeSystem && owner !== "human")) {
+                excludedPositions.add(payload.position);
+              }
             }
           }
         }
         const rows =
           data.rendered ??
           payloads.filter((row) => {
-            if (peerExcludedPositions.has(row.position)) return false;
+            if (excludedPositions.has(row.position)) return false;
             if (row.type === "user_input_request") return false;
             if (row.type !== "user_message") return true;
             if (foldedAnswerRunIds.get(row.entryId) === row.runId) return false;

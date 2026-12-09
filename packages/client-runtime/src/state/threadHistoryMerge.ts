@@ -1,5 +1,6 @@
 import {
   isBotChatMessage,
+  isBotSystemMessage,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2Subagent,
@@ -777,14 +778,25 @@ export const EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET: EarlierHistoryContinuati
   bytes: 0,
 };
 
+function isQuietBackgroundMemoryAction(
+  item: OrchestrationV2TurnItem,
+  chatRunIds: ReadonlySet<string>,
+): boolean {
+  if (item.runId === null || chatRunIds.has(item.runId)) return false;
+  const action = nukoBotActionOf(item);
+  return action !== null && action.kind === "memory" && action.saveId === undefined;
+}
+
 function isBotChatVisibleTurnItem(
   item: OrchestrationV2TurnItem,
   chatRunIds: ReadonlySet<string>,
   shownReplies: ReturnType<typeof nukoBotReplies>,
   activeRunId: string | null,
 ): boolean {
+  if (item.type === "user_message") {
+    return !isBotSystemMessage({ ...item, id: item.messageId });
+  }
   if (
-    item.type === "user_message" ||
     item.type === "proposed_plan" ||
     item.type === "approval_request" ||
     item.type === "subagent" ||
@@ -812,12 +824,12 @@ function isBotChatVisibleTurnItem(
       return (
         sentMessageFromToolItem(item) !== undefined ||
         htmlRenderFromToolItem(item) !== undefined ||
-        nukoBotActionOf(item) !== null
+        (nukoBotActionOf(item) !== null && !isQuietBackgroundMemoryAction(item, chatRunIds))
       );
     }
     return false;
   }
-  return nukoBotActionOf(item) !== null;
+  return nukoBotActionOf(item) !== null && !isQuietBackgroundMemoryAction(item, chatRunIds);
 }
 
 function collectShownBotReplies(
@@ -892,6 +904,12 @@ export function nextEarlierHistoryContinuationBudget(
           item.type === "user_message" &&
           item.runId !== null &&
           isBotChatMessage({ ...item, id: item.messageId })
+        ) {
+          chatRunIds.add(item.runId);
+        } else if (
+          item.type === "user_input_request" &&
+          item.runId !== null &&
+          item.questionAnswer !== undefined
         ) {
           chatRunIds.add(item.runId);
         }

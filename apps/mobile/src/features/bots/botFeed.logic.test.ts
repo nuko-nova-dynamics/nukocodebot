@@ -19,8 +19,10 @@ import {
   deriveBotPeerConversations,
   nukoPeerChatOf,
   nukoRoutineRunOf,
+  nukoSystemActivityOf,
 } from "./botFeed.logic";
 import { nukoFeedHoldsSentMessage, nukoIsSentMessage } from "../nuko/chat/sentMessageId";
+import { appendPendingThreadMessages, createThreadFeedGrouping } from "../threads/pending-thread-feed";
 
 const runId = RunId.make("turn-1");
 const threadId = ThreadId.make("bot");
@@ -742,6 +744,143 @@ describe("createBotFeedDeriver", () => {
       ["from-peer", "JWC", "Should we move Sunday lunch to 1pm?"],
       ["to-peer", "self", "1pm works great for me."],
       ["from-peer", "Miami Web AI", "1pm works for me too!"],
+    ]);
+  });
+
+  it("hides Nuko housekeeping messages and their replies by default, and surfaces them marked in developer view", () => {
+    const rHuman = RunId.make("run-human");
+    const rFlush = RunId.make("run-flush");
+    const rCompact = RunId.make("run-compact");
+    const rResume = RunId.make("run-resume");
+
+    const sysMessage = (
+      id: string,
+      second: number,
+      text: string,
+      runId: RunId,
+      extra: Record<string, unknown>,
+    ): ThreadFeedEntry => {
+      const entry = message(id, "user", second, text, runId);
+      if (entry.type !== "message") throw new Error("expected message");
+      return { ...entry, message: { ...entry.message, ...extra } };
+    };
+
+    const flushMemory = group("g-flush-mem", 2, [
+      activity("a-flush-mem", 2, {
+        type: "dynamic_tool",
+        id: "a-flush-mem",
+        status: "completed",
+        runId: rFlush,
+        toolName: "mcp__t3-code__t3_bot_remember",
+        output: { nukoChat: { kind: "memory", memory: "own", text: "Saved fact" } },
+      }),
+    ]);
+    const rWake = RunId.make("run-wake");
+    const wakeGroup = group("g-wake", 6, [
+      activity("a-wake", 6, {
+        type: "notification",
+        id: "a-wake",
+        status: "completed",
+        runId: rWake,
+        source: { kind: "delegated_task", taskIds: ["node-1"] },
+        summary: "Delegated task finished",
+      }),
+      activity("a-wake-mem", 6, {
+        type: "dynamic_tool",
+        id: "a-wake-mem",
+        status: "completed",
+        runId: rWake,
+        toolName: "mcp__t3-code__t3_bot_remember",
+        output: { nukoChat: { kind: "memory", memory: "own", text: "Saved wake fact" } },
+      }),
+    ]);
+    const sentEntry: ThreadFeedEntry = {
+      type: "sent-message",
+      id: "sent-1",
+      createdAt: at(7),
+      runId: rWake,
+      text: "Release is ready.",
+    };
+
+    const feed: ThreadFeedEntry[] = [
+      sysMessage("pre-compact-flush:bot-1:run-0", 1, "[Pre-compaction memory flush]", rFlush, {
+        createdBy: "agent",
+        creationSource: "server",
+      }),
+      flushMemory,
+      message("a-flushed", "assistant", 3, "FLUSHED", rFlush),
+      sysMessage("idle-compact:bot-1:run-flush", 4, "/compact", rCompact, {
+        createdBy: "agent",
+        creationSource: "server",
+        idleCompaction: "beforeCacheExpires",
+      }),
+      sysMessage("limit-resume:bot-1:1", 5, "Continue where you left off.", rResume, {
+        createdBy: "agent",
+        creationSource: "server",
+      }),
+      wakeGroup,
+      sentEntry,
+      message("u-human", "user", 8, "Status?", rHuman),
+      message("a-human", "assistant", 9, "All green.", rHuman),
+    ];
+
+    const derive = createBotFeedDeriver();
+    const defaultResult = derive(feed, settled);
+    expect(defaultResult.rows.map((row) => row.id)).toEqual(["sent-1", "u-human", "a-human"]);
+
+    const devResult = derive(feed, { ...settled, developerView: true });
+    // Labels must survive both pending-message merging and feed-grouping cloning (what ThreadFeed renders).
+    const groupFeed = createThreadFeedGrouping();
+    const groupedDevRows = groupFeed(appendPendingThreadMessages(devResult.rows, feed, []), {});
+    expect(groupedDevRows.map((row) => [row.id, nukoSystemActivityOf(row)])).toEqual([
+      ["pre-compact-flush:bot-1:run-0", "pre-compact-flush"],
+      ["nuko-action:a-flush-mem", "background-activity"],
+      ["a-flushed", "system-reply"],
+      ["idle-compact:bot-1:run-flush", "idle-compact"],
+      ["limit-resume:bot-1:1", "limit-resume"],
+      ["nuko-sys:a-wake", "system-notification"],
+      ["nuko-action:a-wake-mem", "background-activity"],
+      ["sent-1", null],
+      ["u-human", null],
+      ["a-human", null],
+    ]);
+
+    // A split background run whose starter was paged out still hides quiet memory saves in default view
+    // and marks them in developer view; a live streaming reply to a human turn is never labeled as
+    // background activity in developer view.
+    const rOrphan = RunId.make("run-orphan-flush");
+    const rLiveHuman = RunId.make("run-live-human");
+    const orphanMem = group("g-orphan-mem", 1, [
+      activity("a-orphan-mem", 1, {
+        type: "dynamic_tool",
+        id: "a-orphan-mem",
+        status: "completed",
+        runId: rOrphan,
+        toolName: "mcp__t3-code__t3_bot_remember",
+        output: { nukoChat: { kind: "memory", memory: "own", text: "Orphan flush fact" } },
+      }),
+    ]);
+    const liveFeed: ThreadFeedEntry[] = [
+      orphanMem,
+      sysMessage("u-live", 2, "How is it going?", rLiveHuman, {
+        createdBy: "user",
+        creationSource: "mobile",
+      }),
+      message("a-live-streaming", "assistant", 3, "Working on it...", rLiveHuman),
+    ];
+    const liveRunning: ThreadFeedLatestRun = {
+      runId: rLiveHuman,
+      status: "running",
+      startedAt: at(2),
+      completedAt: null,
+      turnEnded: false,
+    };
+    const liveDefault = derive(liveFeed, { ...settled, latestRun: liveRunning });
+    expect(liveDefault.rows.map((row) => row.id)).toEqual(["u-live"]);
+    const liveDev = derive(liveFeed, { ...settled, latestRun: liveRunning, developerView: true });
+    expect(liveDev.rows.map((row) => [row.id, nukoSystemActivityOf(row)])).toEqual([
+      ["nuko-action:a-orphan-mem", "background-activity"],
+      ["u-live", null],
     ]);
   });
 });

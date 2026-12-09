@@ -14,7 +14,7 @@ import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards"; 
 import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
-import type { BotPresenceFeedEntry } from "../bots/botFeed.logic";
+import { nukoSystemActivityOf, type BotPresenceFeedEntry } from "../bots/botFeed.logic";
 import type {
   AcknowledgedThreadMessage,
   QueuedThreadMessage,
@@ -94,6 +94,7 @@ export function createThreadFeedGrouping() {
         entry.message.role === "user" &&
         !isCompactionCommandFeedEntry(entry) &&
         !nukoIsFoldedCardAnswerMessage(entry.message) && // nuko: divider-only folded card answer
+        nukoSystemActivityOf(entry) === null && // nuko: developer-view system prompts stay standalone
         entry.message.id !== options.workflowOpeningMessageId
         ? entry.message
         : undefined;

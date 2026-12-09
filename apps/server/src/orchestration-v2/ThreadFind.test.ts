@@ -1168,4 +1168,122 @@ describe("V2 history materialization", () => {
       assert.strictEqual(second.match?.entryId, "human-a");
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "excludes Bot system housekeeping prompts and background replies from default Find, and includes them in Bot developer view",
+    () =>
+      Effect.gen(function* () {
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const botThreadId = ThreadId.make("thread:bot-find-sys");
+        const setupRunId = RunId.make("run:bot-setup");
+        const flushRunId = RunId.make("run:bot-flush");
+        const compactRunId = RunId.make("run:bot-compact");
+        const wakeRunId = RunId.make("run:bot-wake");
+        const humanRunId = RunId.make("run:bot-human-sys");
+        const peerRunId = RunId.make("run:bot-peer-sys");
+        yield* createProject(projectId);
+        const baseCreated = thread(botThreadId, projectId);
+        if (baseCreated.type !== "thread.created") throw new Error("expected thread.created");
+        yield* commit([
+          {
+            ...baseCreated,
+            payload: {
+              ...baseCreated.payload,
+              botConfig: { enabled: true, muteChildren: true },
+            },
+          },
+          run(botThreadId, setupRunId, 1),
+          run(botThreadId, flushRunId, 2),
+          run(botThreadId, compactRunId, 3),
+          run(botThreadId, wakeRunId, 4),
+          run(botThreadId, humanRunId, 5),
+          run(botThreadId, peerRunId, 6),
+        ]);
+        yield* putItems([
+          {
+            ...item(
+              "setup-u",
+              1,
+              "find-needle Introduce yourself in a few lines",
+              "user_message",
+              botThreadId,
+            ),
+            runId: setupRunId,
+            createdBy: "user",
+            creationSource: "server",
+          } as OrchestrationV2TurnItem,
+          {
+            ...item("setup-a", 2, "find-needle Hi! I am your Bot.", "assistant_message", botThreadId),
+            runId: setupRunId,
+          },
+          {
+            ...item(
+              "pre-compact-flush:bot-find-sys:run-0",
+              3,
+              "find-needle [Pre-compaction memory flush]",
+              "user_message",
+              botThreadId,
+            ),
+            runId: flushRunId,
+            createdBy: "agent",
+            creationSource: "server",
+          } as OrchestrationV2TurnItem,
+          {
+            ...item("flush-a", 4, "find-needle FLUSHED", "assistant_message", botThreadId),
+            runId: flushRunId,
+          },
+          {
+            ...item(
+              "idle-compact:bot-find-sys:run-1",
+              5,
+              "find-needle /compact",
+              "user_message",
+              botThreadId,
+            ),
+            runId: compactRunId,
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "beforeCacheExpires",
+          } as OrchestrationV2TurnItem,
+          {
+            ...item("wake-a", 6, "find-needle background wake reply", "assistant_message", botThreadId),
+            runId: wakeRunId,
+          },
+          {
+            ...item("human-u", 7, "find-needle human question", "user_message", botThreadId),
+            runId: humanRunId,
+            createdBy: "user",
+            creationSource: "web",
+          } as OrchestrationV2TurnItem,
+          {
+            ...item("human-a", 8, "find-needle human answer", "assistant_message", botThreadId),
+            runId: humanRunId,
+          },
+          {
+            ...item("peer-u", 9, "find-needle peer msg", "user_message", botThreadId),
+            runId: peerRunId,
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread:other-bot"),
+          } as OrchestrationV2TurnItem,
+        ]);
+
+        // Default Find sees the Bot's intro reply plus the human prompt and reply (hiding setup-u and housekeeping).
+        const defaultFound = yield* projection.searchThread({
+          threadId: botThreadId,
+          query: "find-needle",
+        });
+        assert.strictEqual(defaultFound.totalMatches, 3);
+        assert.strictEqual(defaultFound.match?.entryId, "setup-a");
+
+        // Developer view Find includes setup-u, system prompts, and background replies, while still excluding peer chat.
+        const devFound = yield* projection.searchThread({
+          threadId: botThreadId,
+          query: "find-needle",
+          includeBotSystemActivity: true,
+        });
+        assert.strictEqual(devFound.totalMatches, 8);
+        assert.strictEqual(devFound.match?.entryId, "setup-u");
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

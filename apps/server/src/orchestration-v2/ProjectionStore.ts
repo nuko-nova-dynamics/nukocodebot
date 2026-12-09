@@ -10576,6 +10576,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ON message.run_id = wanted_run.value
               WHERE message.thread_id = ${threadId} AND message.role = 'user'
                 AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+                AND json_extract(message.payload_json, '$.idleCompaction') IS NULL
+                AND message.message_id NOT LIKE 'pre-compact-flush:%'
+                AND message.message_id NOT LIKE 'idle-compact:%'
                 AND json_extract(message.payload_json, '$.createdBy') = 'user'
                 AND json_extract(message.payload_json, '$.senderThreadId') IS NULL
                 AND (

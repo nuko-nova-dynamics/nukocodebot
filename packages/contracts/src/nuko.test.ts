@@ -1,6 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { isBotChatMessage, isBotPeerMessage } from "./bots.ts";
+import {
+  botSystemMessageKind,
+  isBotChatMessage,
+  isBotPeerMessage,
+  isBotSystemMessage,
+} from "./bots.ts";
 import {
   applyNukoBotChainUpdate,
   nukoBotLatestLine,
@@ -171,5 +176,118 @@ describe("Nuko reporting chain & identity", () => {
     };
     expect(isBotPeerMessage(groupMsg)).toBe(true);
     expect(isBotChatMessage(groupMsg)).toBe(false);
+  });
+
+  it("classifies Nuko housekeeping user messages by metadata and keeps human/peer/routine messages out", () => {
+    expect(
+      botSystemMessageKind({
+        id: "pre-compact-flush:bot-1:run-1",
+        createdBy: "agent",
+        creationSource: "server",
+      }),
+    ).toBe("pre-compact-flush");
+    expect(
+      botSystemMessageKind({
+        id: "idle-compact:bot-1:run-1",
+        createdBy: "agent",
+        creationSource: "server",
+        idleCompaction: "beforeCacheExpires",
+      }),
+    ).toBe("idle-compact");
+    expect(
+      botSystemMessageKind({
+        id: "msg-on-return",
+        createdBy: "user",
+        creationSource: "web",
+        idleCompaction: "onReturn",
+      }),
+    ).toBe("idle-compact");
+    expect(
+      isBotChatMessage({
+        id: "msg-on-return",
+        createdBy: "user",
+        creationSource: "web",
+        idleCompaction: "onReturn",
+      }),
+    ).toBe(false);
+    expect(
+      botSystemMessageKind({
+        id: "limit-resume:bot-1:run-1:req-1",
+        createdBy: "agent",
+        creationSource: "server",
+      }),
+    ).toBe("limit-resume");
+    expect(
+      botSystemMessageKind({
+        id: "nuko-backup:run-1",
+        createdBy: "system",
+        creationSource: "server",
+      }),
+    ).toBe("backup-continuation");
+    // A human backup continuation keeps its turn in chat so the Bot's reply remains visible.
+    expect(
+      isBotSystemMessage({
+        id: "nuko-backup:run-2",
+        createdBy: "user",
+        creationSource: "server",
+      }),
+    ).toBe(false);
+    expect(
+      isBotChatMessage({
+        id: "nuko-backup:run-2",
+        createdBy: "user",
+        creationSource: "server",
+      }),
+    ).toBe(true);
+    expect(
+      botSystemMessageKind({
+        id: "msg-sys",
+        createdBy: "system",
+        creationSource: "server",
+      }),
+    ).toBe("system-message");
+    expect(
+      botSystemMessageKind({
+        id: "msg-delegated",
+        createdBy: "agent",
+        creationSource: "server",
+      }),
+    ).toBe("system-message");
+
+    // Human messages, card answers, peer replies, routines, and thread moves stay non-system.
+    expect(isBotSystemMessage({ id: "m-human", createdBy: "user", creationSource: "web" })).toBe(
+      false,
+    );
+    expect(
+      isBotSystemMessage({
+        id: "async-answer:req-1",
+        createdBy: "user",
+        creationSource: "server",
+      }),
+    ).toBe(false);
+    expect(
+      isBotSystemMessage({
+        id: "m-peer",
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: "bot-2",
+      }),
+    ).toBe(false);
+    expect(
+      isBotSystemMessage({
+        id: "m-routine",
+        createdBy: "agent",
+        creationSource: "server",
+        scheduledTaskId: "task-1",
+      }),
+    ).toBe(false);
+    expect(
+      isBotSystemMessage({
+        id: "thread:import:deadbeef:continue",
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: { threadId: "old-1" },
+      }),
+    ).toBe(false);
   });
 });

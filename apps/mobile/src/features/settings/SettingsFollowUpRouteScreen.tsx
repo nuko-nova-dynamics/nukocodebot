@@ -44,6 +44,9 @@ export function SettingsFollowUpRouteScreen() {
   const streamingHapticsEnabled = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value.streamingHapticsEnabled === true
     : false;
+  const botDeveloperView = AsyncResult.isSuccess(preferencesResult)
+    ? preferencesResult.value.botDeveloperView === true
+    : false;
 
   const content = (
     <ScrollView
@@ -85,6 +88,17 @@ export function SettingsFollowUpRouteScreen() {
           disabled={!preferencesReady}
           onValueChange={(value) => {
             void savePreferences({ streamingHapticsEnabled: value });
+          }}
+        />
+      </SettingsSection>
+      <SettingsSection title={gt`Bots`}>
+        <SettingsSwitchRow
+          label={gt`Bot developer view`}
+          subtitle={gt`Show background Nuko activity in Bot chats, including pre-compaction flushes, auto-compactions, system wakes, and their replies.`}
+          value={botDeveloperView}
+          disabled={!preferencesReady}
+          onValueChange={(value) => {
+            void savePreferences({ botDeveloperView: value });
           }}
         />
       </SettingsSection>

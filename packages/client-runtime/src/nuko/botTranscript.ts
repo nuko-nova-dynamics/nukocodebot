@@ -4,28 +4,59 @@ import {
   type WorkLogPresentationEntry,
   workEntryDisplayIndicatesToolFailure,
 } from "../work-log/presentation.ts";
-import type { ScheduledTaskId } from "@t3tools/contracts";
+import {
+  type BotSystemActivityKind,
+  isBotSetupPromptCandidate,
+  type ScheduledTaskId,
+} from "@t3tools/contracts";
 import { nukoBotToolStatus, type NukoBotStatusIcon } from "@t3tools/shared/nuko/botToolStatus";
-import { mFallback, type M } from "gt-i18n";
+import { mFallback, msg, type M } from "gt-i18n";
 
 export type { NukoBotStatusIcon };
 
-/** A nongreeting Bot's setup is a server-written opening turn, never a client message
- * or an explicit steer. Old rows without provenance keep the existing first-row fallback. */
+/** A nongreeting Bot's setup is a server-written opening turn, never a client message,
+ * an explicit steer, or a background Nuko/system housekeeping prompt. Old rows without
+ * provenance keep the existing first-row fallback. */
 export function nukoMaybeSetupPrompt(first: {
+  readonly id?: string | undefined;
   readonly createdBy?: string | undefined;
   readonly creationSource?: string | undefined;
+  readonly idleCompaction?: string | undefined;
   readonly scheduledTaskId?: string | undefined;
   readonly inputIntent?: string | undefined;
 }): boolean {
-  if (first.scheduledTaskId !== undefined) return false;
-  const own = (first.createdBy ?? "user") === "user";
-  return !(
-    own &&
-    (first.creationSource === "web" ||
-      first.creationSource === "mobile" ||
-      first.inputIntent === "steer")
-  );
+  return isBotSetupPromptCandidate(first);
+}
+
+/** Label shown above hidden background items when Bot developer view is turned on. */
+export function nukoBotSystemActivityLabel(
+  kind: BotSystemActivityKind,
+  resolve: M = mFallback,
+): string {
+  switch (kind) {
+    case "pre-compact-flush":
+      return resolve(msg("System activity · Pre-compaction flush"));
+    case "idle-compact":
+      return resolve(msg("System activity · Auto-compaction"));
+    case "limit-resume":
+      return resolve(msg("System activity · Auto-resume"));
+    case "backup-continuation":
+      return resolve(msg("System activity · Backup continuation"));
+    case "setup-prompt":
+      return resolve(msg("System activity · Setup prompt"));
+    case "routine-prompt":
+      return resolve(msg("System activity · Routine prompt"));
+    case "system-message":
+      return resolve(msg("System activity · System prompt"));
+    case "system-reply":
+      return resolve(msg("System activity · Background reply"));
+    case "system-notification":
+      return resolve(msg("System activity · System notification"));
+    case "background-activity":
+      return resolve(msg("System activity · Background activity"));
+    case "compaction":
+      return resolve(msg("System activity · Context compaction"));
+  }
 }
 
 /** One thing a running Bot did, for the step list under its working line. */

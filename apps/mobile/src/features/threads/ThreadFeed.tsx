@@ -464,6 +464,7 @@ export interface ThreadFeedProps {
   /** The cached messages can be out of date while the thread checks in; they dim until it is current. */
   readonly syncing?: boolean;
   readonly toolCallVisibility?: ToolCallVisibility;
+  readonly botDeveloperView?: boolean;
   readonly windowsHost?: boolean;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
@@ -3430,6 +3431,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           latestRun: props.latestRun,
           chatRunIds: botChatRunIds,
           foldedQuestionIds: botFoldedQuestionIds,
+          developerView: props.botDeveloperView === true,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,
           greeting:
             botConfig?.greets === true

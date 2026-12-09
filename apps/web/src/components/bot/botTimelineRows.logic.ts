@@ -1,4 +1,6 @@
 import {
+  type BotSystemActivityKind,
+  botSystemMessageKind,
   type EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
@@ -121,6 +123,8 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
           text: presentation.text,
           createdAt: entry.createdAt,
           createdBy: sender.createdBy,
+          creationSource: message.creationSource,
+          idleCompaction: message.idleCompaction,
           scheduledTaskId: message.scheduledTaskId,
           senderThreadId: message.senderThreadId,
           linkedSender: message.linkedSender,
@@ -302,6 +306,8 @@ export function deriveBotPeerConversationsFromItems(
         text: presentation.text,
         createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
         createdBy: sender.createdBy,
+        creationSource: item.creationSource,
+        idleCompaction: item.idleCompaction,
         scheduledTaskId: item.scheduledTaskId,
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
@@ -410,6 +416,8 @@ export function deriveBotTimelineRows(
   suppressGreetingRow = false,
   /** Home environment id so local vs cross-machine Bot-to-Bot traffic groups under one peer key. */
   homeEnvironmentId?: EnvironmentId,
+  /** When true, surfaces background Nuko/system activity and its replies clearly marked for debugging. */
+  developerView = false,
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -481,6 +489,8 @@ export function deriveBotTimelineRows(
   }
   const rows: MessagesTimelineRow[] =
     greeting === null || suppressGreetingRow ? [] : [greetingRow(greeting, threadId)];
+  const humanJoinedRuns = new Set<string>(knownChatRunIds);
+  const humanSeenInWindow = new Set<string>();
   const peerGap = createPeerGapBuffer();
   const flushPeerMarkers = () => {
     for (const marker of peerGap.flush()) {
@@ -493,7 +503,26 @@ export function deriveBotTimelineRows(
     }
   };
   for (const entry of input.timelineEntries) {
-    if (entry.id === setupPromptId) continue;
+    if (entry.id === setupPromptId) {
+      if (entry.kind === "message" && entry.message.runId !== null) {
+        humanSeenInWindow.add(entry.message.runId);
+        humanJoinedRuns.add(entry.message.runId);
+      }
+      if (!developerView) continue;
+      const row = botRow(
+        entry,
+        effectiveRules,
+        activeRunId,
+        input.pendingApprovalRequestIds,
+        true,
+        humanJoinedRuns,
+      );
+      if (row !== null) {
+        flushPeerMarkers();
+        rows.push({ ...row, nukoSystemActivity: "setup-prompt" });
+      }
+      continue;
+    }
     const peerMsg = peer.entryPeerMessage.get(entry.id);
     if (peerMsg !== undefined) {
       peerGap.add(peerMsg);
@@ -501,10 +530,51 @@ export function deriveBotTimelineRows(
     }
     if (entry.kind === "message" && entry.message.role === "user") {
       if (entry.message.scheduledTaskId !== undefined) {
+        if (entry.message.runId !== null && !humanSeenInWindow.has(entry.message.runId)) {
+          humanJoinedRuns.delete(entry.message.runId);
+        }
         flushPeerMarkers();
-        // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
-        nukoAddRoutineRun(rows, entry.id, entry.createdAt, entry.message.scheduledTaskId);
+        if (developerView) {
+          const row = botRow(
+            entry,
+            effectiveRules,
+            activeRunId,
+            input.pendingApprovalRequestIds,
+            true,
+            humanJoinedRuns,
+          );
+          if (row !== null) {
+            rows.push({ ...row, nukoSystemActivity: "routine-prompt" });
+          }
+        } else {
+          // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
+          nukoAddRoutineRun(rows, entry.id, entry.createdAt, entry.message.scheduledTaskId);
+        }
         continue;
+      }
+      const systemKind = botSystemMessageKind(chatSender(entry.message));
+      if (systemKind !== null) {
+        if (entry.message.runId !== null && !humanSeenInWindow.has(entry.message.runId)) {
+          humanJoinedRuns.delete(entry.message.runId);
+        }
+        if (!developerView) continue;
+        const row = botRow(
+          entry,
+          effectiveRules,
+          activeRunId,
+          input.pendingApprovalRequestIds,
+          true,
+          humanJoinedRuns,
+        );
+        if (row !== null) {
+          flushPeerMarkers();
+          rows.push({ ...row, nukoSystemActivity: systemKind });
+        }
+        continue;
+      }
+      if (entry.message.runId !== null && isBotChatMessage(chatSender(entry.message))) {
+        humanSeenInWindow.add(entry.message.runId);
+        humanJoinedRuns.add(entry.message.runId);
       }
       const answerQuestionId = nukoQuestionAnswerQuestionId(entry.message.id);
       if (answerQuestionId !== null && drawnQuestionIds.has(answerQuestionId)) {
@@ -513,7 +583,14 @@ export function deriveBotTimelineRows(
           item?.type === "user_message" &&
           (item.modelSwitch !== undefined || item.freshContext === true);
         if (!hasDivider) continue;
-        const row = botRow(entry, effectiveRules, activeRunId, input.pendingApprovalRequestIds);
+        const row = botRow(
+          entry,
+          effectiveRules,
+          activeRunId,
+          input.pendingApprovalRequestIds,
+          developerView,
+          humanJoinedRuns,
+        );
         if (row?.kind === "message") {
           flushPeerMarkers();
           rows.push({
@@ -523,13 +600,40 @@ export function deriveBotTimelineRows(
         }
         continue;
       }
+    } else if (entry.kind === "work") {
+      const workItem = entry.entry.projectedItem?.item;
+      if (entry.entry.questionAnswer !== undefined) {
+        const answerRunId = entry.entry.runId ?? workItem?.runId ?? null;
+        if (answerRunId !== null) {
+          humanSeenInWindow.add(answerRunId);
+          humanJoinedRuns.add(answerRunId);
+        }
+      } else if (workItem?.type === "notification" && workItem.source?.kind !== "nuko_bot_group") {
+        const wakeRunId = entry.entry.runId ?? workItem.runId ?? null;
+        if (wakeRunId !== null && !humanSeenInWindow.has(wakeRunId)) {
+          humanJoinedRuns.delete(wakeRunId);
+        }
+      }
     }
-    // Keep non-interactive memory noise from peer-only turns out of Julio's main chat.
-    if (isPeerOnlyQuietAction(entry, peer.peerOnlyRunIds)) continue;
-    const row = botRow(entry, effectiveRules, activeRunId, input.pendingApprovalRequestIds);
+    // Keep non-interactive memory noise from non-human background turns out of Julio's main chat,
+    // even when history paging cuts off the run's starter prompt or wake notification.
+    const quietBackground = isQuietBackgroundAction(entry, chatRunIds);
+    if (quietBackground && !developerView) continue;
+    const row = botRow(
+      entry,
+      effectiveRules,
+      activeRunId,
+      input.pendingApprovalRequestIds,
+      developerView,
+      humanJoinedRuns,
+    );
     if (row !== null) {
       flushPeerMarkers();
-      rows.push(row);
+      rows.push(
+        quietBackground && developerView
+          ? { ...row, nukoSystemActivity: "background-activity" }
+          : row,
+      );
     }
   }
   flushPeerMarkers();
@@ -617,6 +721,7 @@ export interface BotChatLine {
   readonly text: string;
   readonly createdBy: string;
   readonly creationSource?: string | undefined;
+  readonly idleCompaction?: string | undefined;
   readonly scheduledTaskId?: string | undefined;
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
@@ -664,6 +769,8 @@ export function botChatRules(
           text: line.text,
           createdAt: "",
           createdBy: line.createdBy,
+          creationSource: line.creationSource,
+          idleCompaction: line.idleCompaction,
           scheduledTaskId: line.scheduledTaskId,
           senderThreadId: line.senderThreadId as never,
           linkedSender: line.linkedSender as never,
@@ -717,9 +824,11 @@ function chatSender(message: Extract<TimelineEntry, { kind: "message" }>["messag
   return { ...message, createdBy: message.createdBy ?? "user" };
 }
 
-/** Non-interactive memory lines emitted during a peer-only turn stay out of Julio's main chat. */
-function isPeerOnlyQuietAction(entry: TimelineEntry, peerOnlyRunIds: ReadonlySet<string>): boolean {
-  if (peerOnlyRunIds.size === 0) return false;
+/** Non-interactive memory lines emitted during a non-human background turn stay out of Julio's main chat. */
+function isQuietBackgroundAction(
+  entry: TimelineEntry,
+  chatRunIds: ReadonlySet<string>,
+): boolean {
   const item =
     entry.kind === "work"
       ? entry.entry.projectedItem?.item
@@ -728,7 +837,7 @@ function isPeerOnlyQuietAction(entry: TimelineEntry, peerOnlyRunIds: ReadonlySet
         : undefined;
   if (item === undefined) return false;
   const runId = entry.kind === "work" ? (entry.entry.runId ?? item.runId) : item.runId;
-  if (runId == null || !peerOnlyRunIds.has(runId)) return false;
+  if (runId == null || chatRunIds.has(runId)) return false;
   const action = nukoBotActionOf(item);
   if (action === null) return false;
   return action.kind === "memory" && action.saveId === undefined;
@@ -739,17 +848,23 @@ function botRow(
   rules: ReturnType<typeof botChatRules>,
   activeRunId: string | null,
   pendingApprovalRequestIds: MessagesTimelineRowsInput["pendingApprovalRequestIds"],
+  developerView = false,
+  humanJoinedRuns: ReadonlySet<string> = rules.chatRunIds,
 ): MessagesTimelineRow | null {
   switch (entry.kind) {
     case "message": {
       const { message } = entry;
       const reply = message.role === "assistant";
       // The rules key replies by timeline entry id, as toPeerScanEntries recorded them.
-      if (
-        reply &&
-        !botChatShowsReply({ id: entry.id, runId: message.runId ?? null }, rules, activeRunId)
-      )
-        return null;
+      const isHumanTurnReply = message.runId !== null && humanJoinedRuns.has(message.runId);
+      const showsInChat =
+        !reply ||
+        botChatShowsReply({ id: entry.id, runId: message.runId ?? null }, rules, activeRunId);
+      if (!showsInChat) {
+        // Never label an in-flight or intermediate reply to a human prompt as background activity,
+        // while still surfacing background replies emitted before a human steer joined the run.
+        if (!developerView || isHumanTurnReply || message.text.trim() === "") return null;
+      }
       return {
         kind: "message",
         id: entry.id,
@@ -760,6 +875,7 @@ function botRow(
         showAssistantCopyButton: reply,
         assistantCopyStreaming: message.streaming,
         ...(reply ? { botAvatar: true as const } : {}),
+        ...(!showsInChat ? { nukoSystemActivity: "system-reply" as BotSystemActivityKind } : {}),
       };
     }
     case "work": {
@@ -774,15 +890,36 @@ function botRow(
         (work.itemType === "error" && work.toolLifecycleStatus === "failed") ||
         (item?.type === "system_notice" && item.nukoBotTool === true) ||
         (item?.type === "approval_request" && pendingApprovalRequestIds?.has(item.requestId));
-      return shown
-        ? {
-            kind: "work",
-            id: entry.id,
-            createdAt: entry.createdAt,
-            groupedEntries: [work],
-            isExpandedToolGroup: false,
-          }
-        : null;
+      if (shown) {
+        return {
+          kind: "work",
+          id: entry.id,
+          createdAt: entry.createdAt,
+          groupedEntries: [work],
+          isExpandedToolGroup: false,
+        };
+      }
+      if (developerView && item?.type === "notification") {
+        return {
+          kind: "work",
+          id: entry.id,
+          createdAt: entry.createdAt,
+          groupedEntries: [work],
+          isExpandedToolGroup: false,
+          nukoSystemActivity: "system-notification",
+        };
+      }
+      if (developerView && item?.type === "compaction") {
+        return {
+          kind: "work",
+          id: entry.id,
+          createdAt: entry.createdAt,
+          groupedEntries: [work],
+          isExpandedToolGroup: false,
+          nukoSystemActivity: "compaction",
+        };
+      }
+      return null;
     }
     case "event":
       // A worker it started shows as one line that opens the worker.

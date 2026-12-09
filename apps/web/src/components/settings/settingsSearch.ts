@@ -586,6 +586,16 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "bot-developer-view",
+    title: msg("Bot developer view"),
+    to: "/settings/chat",
+    searchTerms: [
+      msg(
+        "bot developer view system activity hidden messages pre-compaction flush compact idle logging debug wakes",
+      ),
+    ],
+  },
+  {
     id: "screen-reader-announcements",
     title: msg("Screen reader announcements"),
     to: "/settings/chat",

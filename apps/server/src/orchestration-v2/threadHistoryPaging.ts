@@ -7,7 +7,7 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { botChatRunIds, isBotChatMessage } from "@t3tools/contracts";
+import { botChatRunIds, isBotChatMessage, isBotSystemMessage } from "@t3tools/contracts";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import {
   htmlRenderFromToolItem,
@@ -133,9 +133,12 @@ type HistoryRow = Pick<
     readonly messageId?: string;
     readonly inputIntent?: string;
     readonly createdBy?: string;
+    readonly creationSource?: string | undefined;
+    readonly idleCompaction?: string | undefined;
     readonly scheduledTaskId?: string | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?: unknown;
+    readonly nukoBotGroup?: unknown;
     readonly runId?: string | null;
     readonly status?: OrchestrationV2TurnItem["status"];
     readonly parentItemId?: string | null;
@@ -880,6 +883,8 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
         isBotChatMessage({
           id: item.messageId,
           createdBy: item.createdBy ?? "user",
+          creationSource: item.creationSource,
+          idleCompaction: item.idleCompaction,
           scheduledTaskId: item.scheduledTaskId,
           senderThreadId: item.senderThreadId,
           linkedSender: item.linkedSender,
@@ -921,10 +926,23 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
 function isBotWindowVisibleItem<Row extends HistoryRow>(
   row: Row,
   shownAssistantIds: ReadonlySet<string>,
+  chatRunIds: ReadonlySet<string> | undefined,
 ): boolean {
   const item = row.item;
   switch (item.type) {
     case "user_message":
+      return !isBotSystemMessage({
+        id: item.messageId,
+        createdBy: item.createdBy,
+        creationSource: item.creationSource,
+        idleCompaction: item.idleCompaction,
+        scheduledTaskId: item.scheduledTaskId,
+        senderThreadId: item.senderThreadId,
+        linkedSender: item.linkedSender,
+        nukoBotGroup: item.nukoBotGroup,
+        text: item.text,
+        attachments: item.attachments,
+      });
     case "thread_created":
     case "proposed_plan":
     case "approval_request":
@@ -941,11 +959,24 @@ function isBotWindowVisibleItem<Row extends HistoryRow>(
       const toolInput = { toolName: item.toolName, output: item.output };
       if (mcpAppFromToolItem(toolInput) !== undefined) return true;
       if (item.status !== "completed") return false;
-      return (
+      if (
         sentMessageFromToolItem(toolInput) !== undefined ||
-        htmlRenderFromToolItem(toolInput) !== undefined ||
-        nukoChatEventFromToolItem(toolInput) !== undefined
-      );
+        htmlRenderFromToolItem(toolInput) !== undefined
+      ) {
+        return true;
+      }
+      const chatEvent = nukoChatEventFromToolItem(toolInput);
+      if (chatEvent === undefined) return false;
+      if (
+        chatEvent.kind === "memory" &&
+        chatEvent.saveId === undefined &&
+        item.runId != null &&
+        chatRunIds !== undefined &&
+        !chatRunIds.has(item.runId)
+      ) {
+        return false;
+      }
+      return true;
     }
     case "user_input_request":
       return item.hasQuestionAnswer === true || item.questionAnswer !== undefined;
@@ -988,6 +1019,38 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   let botVisibleItems = 0;
   const botVisibleLimit = policy.maxBotVisibleItems;
   const candidates = input.items.slice(0, end);
+  const botEffectiveChatRunIds =
+    botVisibleLimit === undefined
+      ? undefined
+      : (() => {
+          const runs = new Set<string>(input.botChatRunIds);
+          for (const row of candidates) {
+            const item = row.item;
+            if (
+              item.type === "user_message" &&
+              item.runId != null &&
+              isBotChatMessage({
+                id: item.messageId,
+                createdBy: item.createdBy ?? "user",
+                creationSource: item.creationSource,
+                idleCompaction: item.idleCompaction,
+                scheduledTaskId: item.scheduledTaskId,
+                senderThreadId: item.senderThreadId,
+                linkedSender: item.linkedSender,
+                nukoBotGroup: item.nukoBotGroup,
+              })
+            ) {
+              runs.add(item.runId);
+            } else if (
+              item.type === "user_input_request" &&
+              item.runId != null &&
+              (item.hasQuestionAnswer === true || item.questionAnswer !== undefined)
+            ) {
+              runs.add(item.runId);
+            }
+          }
+          return runs;
+        })();
   const botShownAssistantIds =
     botVisibleLimit !== undefined
       ? shownBotWindowAssistantIds(candidates, input.botChatRunIds, input.botActiveRunId)
@@ -1025,7 +1088,10 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
     if (selected.length > 0 && encodedBytes + rowBytes > policy.maxEncodedBytes) break;
     selected.push(row);
     encodedBytes += rowBytes;
-    if (botShownAssistantIds !== undefined && isBotWindowVisibleItem(row, botShownAssistantIds)) {
+    if (
+      botShownAssistantIds !== undefined &&
+      isBotWindowVisibleItem(row, botShownAssistantIds, botEffectiveChatRunIds)
+    ) {
       botVisibleItems += 1;
     }
     if (isThreadHistoryUserTurn(row.item)) userTurns += 1;

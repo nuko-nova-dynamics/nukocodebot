@@ -52,6 +52,7 @@ interface BotTimelineRowsOptions {
   readonly suppressGreetingRow?: boolean;
   readonly chatRunIds: ReadonlySet<string>;
   readonly foldedQuestionIds?: ReadonlySet<string>;
+  readonly developerView?: boolean;
 }
 
 interface TimelineRowsEntry {
@@ -60,6 +61,7 @@ interface TimelineRowsEntry {
   readonly projection: ReturnType<typeof deriveMessagesTimelineRowsWithState>;
   readonly chatRunIds: ReadonlySet<string> | null; // nuko:
   readonly foldedQuestionIds: ReadonlySet<string> | null; // nuko:
+  readonly developerView: boolean; // nuko:
 }
 
 function createRowsProjector() {
@@ -84,13 +86,15 @@ function createRowsProjector() {
     }
     const chatRunIds = bot?.chatRunIds ?? null; // nuko:
     const foldedQuestionIds = bot?.foldedQuestionIds ?? null; // nuko:
+    const developerView = bot?.developerView === true; // nuko:
     const reusable = current?.identity === identity && current.locale === locale ? current : null;
     const previous = reusable?.projection ?? null;
     if (
       reusable &&
       sameRowsInput(reusable.projection.input, input) &&
       sameRunIds(reusable.chatRunIds, chatRunIds) && // nuko:
-      sameRunIds(reusable.foldedQuestionIds, foldedQuestionIds) // nuko:
+      sameRunIds(reusable.foldedQuestionIds, foldedQuestionIds) && // nuko:
+      reusable.developerView === developerView // nuko:
     ) {
       return reusable.projection.rows;
     }
@@ -107,10 +111,11 @@ function createRowsProjector() {
               bot.threadId,
               bot.suppressGreetingRow,
               bot.environmentId,
+              developerView,
             ),
           }
         : deriveMessagesTimelineRowsWithState(input, previous, resolve);
-    current = { identity, locale, projection, chatRunIds, foldedQuestionIds };
+    current = { identity, locale, projection, chatRunIds, foldedQuestionIds, developerView };
     return projection.rows;
   };
 }

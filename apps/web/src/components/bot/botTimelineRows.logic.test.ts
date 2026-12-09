@@ -612,18 +612,18 @@ describe("deriveBotTimelineRows", () => {
     expect(rowsB.at(-1)?.id).toBe("bot-presence:bot-b");
 
     // Suppressing the greeting row when older history is unloaded must not flip setup-prompt detection.
-    const baseSystemMsg = message("from-server", "user", 2, "Server note");
+    const baseServerMsg = message("from-server", "user", 2, "Server note");
     const fromServer: TimelineEntry =
-      baseSystemMsg.kind === "message"
+      baseServerMsg.kind === "message"
         ? {
-            ...baseSystemMsg,
+            ...baseServerMsg,
             message: {
-              ...baseSystemMsg.message,
-              createdBy: "system",
+              ...baseServerMsg.message,
+              createdBy: "user",
               creationSource: "server",
             },
           }
-        : baseSystemMsg;
+        : baseServerMsg;
     // Without greeting config, this first loaded message would be hidden as a setup prompt.
     const withoutGreeting = deriveBotTimelineRows(
       { timelineEntries: [fromServer], isWorking: false },
@@ -1026,6 +1026,182 @@ describe("deriveBotTimelineRows", () => {
       ["from-peer", "JWC", "Should we move Sunday lunch to 1pm?"],
       ["to-peer", "self", "1pm works great for me."],
       ["from-peer", "Miami Web AI", "1pm works for me too!"],
+    ]);
+  });
+
+  it("hides Nuko housekeeping messages and their replies by default, and surfaces them marked in developer view", () => {
+    const rHuman = RunId.make("run-human");
+    const rFlush = RunId.make("run-flush");
+    const rCompact = RunId.make("run-compact");
+    const rResume = RunId.make("run-resume");
+    const rSys = RunId.make("run-sys");
+
+    const sysMessage = (
+      id: string,
+      second: number,
+      text: string,
+      runId: RunId,
+      extra: Record<string, unknown>,
+    ): TimelineEntry => {
+      const entry = message(id, "user", second, text, runId);
+      if (entry.kind !== "message") throw new Error("expected message");
+      return { ...entry, message: { ...entry.message, ...extra } };
+    };
+
+    const flushMemory = work("w-flush-mem", 3, {
+      runId: rFlush,
+      projectedItem: {
+        item: {
+          type: "dynamic_tool",
+          id: "w-flush-mem",
+          status: "completed",
+          runId: rFlush,
+          toolName: "mcp__t3-code__t3_bot_remember",
+          output: { nukoChat: { kind: "memory", memory: "own", text: "Saved fact" } },
+        },
+      } as never,
+    });
+    const rWake = RunId.make("run-wake");
+    const wakeNotice = work("w-wake", 8, {
+      runId: rWake,
+      projectedItem: {
+        item: {
+          type: "notification",
+          id: "w-wake",
+          status: "completed",
+          runId: rWake,
+          source: { kind: "delegated_task", taskIds: ["node-1"] },
+          summary: "Delegated task finished",
+        },
+      } as never,
+    });
+    const wakeMemory = work("w-wake-mem", 8, {
+      runId: rWake,
+      projectedItem: {
+        item: {
+          type: "dynamic_tool",
+          id: "w-wake-mem",
+          status: "completed",
+          runId: rWake,
+          toolName: "mcp__t3-code__t3_bot_remember",
+          output: { nukoChat: { kind: "memory", memory: "own", text: "Saved wake fact" } },
+        },
+      } as never,
+    });
+    const sent: TimelineEntry = {
+      id: "sent-1",
+      kind: "sent-message",
+      createdAt: at(10),
+      runId: rWake,
+      text: "Release is ready.",
+    };
+    const err = work("w-err", 11, { runId: rSys, tone: "error", label: "Provider failed" });
+
+    const timelineEntries: TimelineEntry[] = [
+      sysMessage("pre-compact-flush:bot-1:run-0", 1, "[Pre-compaction memory flush]", rFlush, {
+        createdBy: "agent",
+        creationSource: "server",
+      }),
+      flushMemory,
+      message("a-flushed", "assistant", 4, "FLUSHED", rFlush),
+      sysMessage("idle-compact:bot-1:run-flush", 5, "/compact", rCompact, {
+        createdBy: "agent",
+        creationSource: "server",
+        idleCompaction: "beforeCacheExpires",
+      }),
+      message("a-compact", "assistant", 6, "Compacted.", rCompact),
+      sysMessage("limit-resume:bot-1:1", 7, "Continue where you left off.", rResume, {
+        createdBy: "agent",
+        creationSource: "server",
+      }),
+      wakeNotice,
+      wakeMemory,
+      sysMessage("sys-1", 9, "Internal system check", rSys, {
+        createdBy: "system",
+        creationSource: "server",
+      }),
+      sent,
+      err,
+      message("u-human", "user", 12, "What is the status?", rHuman),
+      message("a-human", "assistant", 13, "Everything is green.", rHuman),
+    ];
+
+    // Default view hides all housekeeping, FLUSHED (even when flush opens the window), and flush/wake memory noise,
+    // while preserving send_to_user, errors, and real human turns.
+    const defaultRows = chatRows({ timelineEntries, isWorking: false });
+    expect(defaultRows.map((row) => row.id)).toEqual(["sent-1", "w-err", "u-human", "a-human"]);
+
+    // Developer view surfaces every hidden system prompt, background reply, memory line, and notification marked.
+    const devRows = deriveBotTimelineRows(
+      { timelineEntries, isWorking: false },
+      null,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true,
+    ).filter((row) => row.kind !== "bot-presence");
+    expect(devRows.map((row) => [row.id, row.nukoSystemActivity ?? null])).toEqual([
+      ["pre-compact-flush:bot-1:run-0", "pre-compact-flush"],
+      ["w-flush-mem", "background-activity"],
+      ["a-flushed", "system-reply"],
+      ["idle-compact:bot-1:run-flush", "idle-compact"],
+      ["a-compact", "system-reply"],
+      ["limit-resume:bot-1:1", "limit-resume"],
+      ["w-wake", "system-notification"],
+      ["w-wake-mem", "background-activity"],
+      ["sys-1", "system-message"],
+      ["sent-1", null],
+      ["w-err", null],
+      ["u-human", null],
+      ["a-human", null],
+    ]);
+
+    // A split background run whose starter was paged out still hides quiet memory saves in default view
+    // and marks them in developer view; meanwhile a live streaming reply to a human turn is never
+    // labeled as background activity in developer view.
+    const rOrphan = RunId.make("run-orphan-flush");
+    const rLiveHuman = RunId.make("run-live-human");
+    const orphanMem = work("w-orphan-mem", 1, {
+      runId: rOrphan,
+      projectedItem: {
+        item: {
+          type: "dynamic_tool",
+          id: "w-orphan-mem",
+          status: "completed",
+          runId: rOrphan,
+          toolName: "mcp__t3-code__t3_bot_remember",
+          output: { nukoChat: { kind: "memory", memory: "own", text: "Orphan flush fact" } },
+        },
+      } as never,
+    });
+    const liveEntries: TimelineEntry[] = [
+      orphanMem,
+      sysMessage("u-live", 2, "How is it going?", rLiveHuman, {
+        createdBy: "user",
+        creationSource: "web",
+      }),
+      message("a-live-streaming", "assistant", 3, "Working on it...", rLiveHuman),
+    ];
+    expect(
+      chatRows({ timelineEntries: liveEntries, isWorking: true, runningRunId: rLiveHuman }).map(
+        (r) => r.id,
+      ),
+    ).toEqual(["u-live"]);
+    const liveDevRows = deriveBotTimelineRows(
+      { timelineEntries: liveEntries, isWorking: true, runningRunId: rLiveHuman },
+      null,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true,
+    ).filter((row) => row.kind !== "bot-presence");
+    expect(liveDevRows.map((row) => [row.id, row.nukoSystemActivity ?? null])).toEqual([
+      ["w-orphan-mem", "background-activity"],
+      ["u-live", null],
     ]);
   });
 });

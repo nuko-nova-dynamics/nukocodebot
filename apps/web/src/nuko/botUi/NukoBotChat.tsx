@@ -115,7 +115,7 @@ export function NukoBotChatStyles(props: {
     // The theme inlines --color-message into `bg-message`, so the bubble's background is set here.
     tint === null
       ? null
-      : `${chat} [data-timeline-row-kind="message"]:not(:has(> [data-nuko-bot-reply]))${ownRow} .bg-message { background-color: ${tint}; }`,
+      : `${chat} [data-timeline-row-kind="message"]:not([data-nuko-system-activity]):not(:has(> [data-nuko-bot-reply]))${ownRow} .bg-message { background-color: ${tint}; }`,
     // Only while the composer shows this placeholder; an answer or approval prompt keeps wrapping.
     placeholder === null
       ? null

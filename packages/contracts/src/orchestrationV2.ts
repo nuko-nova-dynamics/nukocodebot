@@ -5394,6 +5394,8 @@ export const OrchestrationV2SearchThreadInput = Schema.Struct({
   start: Schema.optionalKey(
     Schema.Struct({ entryId: TrimmedNonEmptyString, occurrence: NonNegativeInt }),
   ),
+  /** nuko: when true on a Bot thread, include hidden system housekeeping prompts and replies. */
+  includeBotSystemActivity: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SearchThreadInput = typeof OrchestrationV2SearchThreadInput.Type;
 

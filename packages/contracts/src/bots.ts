@@ -162,6 +162,25 @@ export const ThreadBotConfig = Schema.Struct({
 export type ThreadBotConfig = typeof ThreadBotConfig.Type;
 
 const THREAD_MOVE_MESSAGE_ID = /^thread:import:[0-9a-f]+:continue$/;
+const PRE_COMPACT_FLUSH_MESSAGE_PREFIX = "pre-compact-flush:";
+const IDLE_COMPACT_MESSAGE_PREFIX = "idle-compact:";
+const LIMIT_RESUME_MESSAGE_PREFIX = "limit-resume:";
+const BACKUP_CONTINUATION_MESSAGE_PREFIX = "nuko-backup:";
+const BOT_COMPACTION_COMMAND_TEXT = "/compact";
+
+/** Category of background or system activity shown in a Bot chat's developer view. */
+export type BotSystemActivityKind =
+  | "pre-compact-flush"
+  | "idle-compact"
+  | "limit-resume"
+  | "backup-continuation"
+  | "setup-prompt"
+  | "routine-prompt"
+  | "system-message"
+  | "system-reply"
+  | "system-notification"
+  | "background-activity"
+  | "compaction";
 
 /**
  * Whether a user-role message in a Bot's thread came from another Bot or thread (via
@@ -191,14 +210,104 @@ export function isBotPeerMessage(message: {
 }
 
 /**
+ * Classifies a Nuko/server housekeeping user-role message in a Bot's thread (pre-compaction
+ * memory flush, idle/on-return `/compact`, usage-limit auto-resume, system backup continuation,
+ * or other non-peer server/system prompts) using message metadata rather than text matching.
+ * Returns null for human messages, Bot-to-Bot peer messages, and scheduled routine runs.
+ */
+export function botSystemMessageKind(message: {
+  readonly id?: string | undefined;
+  readonly createdBy?: string | undefined;
+  readonly creationSource?: string | undefined;
+  readonly idleCompaction?: string | undefined;
+  readonly scheduledTaskId?: string | undefined;
+  readonly senderThreadId?: string | undefined;
+  readonly linkedSender?: unknown;
+  readonly nukoBotGroup?: unknown;
+  readonly text?: string | undefined;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
+}):
+  | "pre-compact-flush"
+  | "idle-compact"
+  | "limit-resume"
+  | "backup-continuation"
+  | "system-message"
+  | null {
+  if (message.scheduledTaskId !== undefined) return null;
+  if (isBotPeerMessage(message)) return null;
+  if (message.id !== undefined) {
+    if (message.id.startsWith(PRE_COMPACT_FLUSH_MESSAGE_PREFIX)) return "pre-compact-flush";
+    if (message.id.startsWith(IDLE_COMPACT_MESSAGE_PREFIX)) return "idle-compact";
+    if (message.id.startsWith(LIMIT_RESUME_MESSAGE_PREFIX)) return "limit-resume";
+    if (
+      message.id.startsWith(BACKUP_CONTINUATION_MESSAGE_PREFIX) &&
+      message.createdBy !== "user"
+    ) {
+      return "backup-continuation";
+    }
+  }
+  if (message.idleCompaction !== undefined) return "idle-compact";
+  if (message.createdBy === "system") return "system-message";
+  if (message.createdBy === "agent" && message.creationSource !== "mcp") {
+    if (
+      message.text !== undefined &&
+      message.text.trim().toLowerCase() === BOT_COMPACTION_COMMAND_TEXT &&
+      (message.attachments === undefined || message.attachments.length === 0)
+    ) {
+      return "idle-compact";
+    }
+    return "system-message";
+  }
+  return null;
+}
+
+/**
+ * Whether a user-role message in a Bot's thread is background Nuko/server upkeep that should stay
+ * hidden in the default Bot chat view and appear marked as system activity in developer view.
+ */
+export function isBotSystemMessage(
+  message: Parameters<typeof botSystemMessageKind>[0],
+): boolean {
+  return botSystemMessageKind(message) !== null;
+}
+
+/**
+ * Whether a Bot's opening user message is a server-written setup prompt (hidden in default Bot
+ * chat when the Bot has no greeting, shown in Developer View). Old rows without provenance keep
+ * the existing first-row fallback.
+ */
+export function isBotSetupPromptCandidate(first: {
+  readonly id?: string | undefined;
+  readonly createdBy?: string | undefined;
+  readonly creationSource?: string | undefined;
+  readonly idleCompaction?: string | undefined;
+  readonly scheduledTaskId?: string | undefined;
+  readonly inputIntent?: string | undefined;
+}): boolean {
+  if (first.scheduledTaskId !== undefined) return false;
+  if (isBotSystemMessage(first)) return false;
+  const own = (first.createdBy ?? "user") === "user";
+  return (
+    own &&
+    !(
+      first.creationSource === "web" ||
+      first.creationSource === "mobile" ||
+      first.inputIntent === "steer"
+    )
+  );
+}
+
+/**
  * Whether the message that starts a Bot's turn belongs in the human's main chat: the user's own
- * message (or a forwarded guest message). Scheduled tasks, system wakes, and Bot-to-Bot / peer
- * messages (`isBotPeerMessage`) stay out of the main chat; those turns reach the user only through
- * `send_to_user` (or cards like `t3_bot_ask`) unless the user joins the turn.
+ * message (or a forwarded guest message). Scheduled tasks, system wakes, housekeeping messages,
+ * and Bot-to-Bot / peer messages (`isBotPeerMessage`) stay out of the main chat; those turns reach
+ * the user only through `send_to_user` (or cards like `t3_bot_ask`) unless the user joins the turn.
  */
 export function isBotChatMessage(message: {
   readonly id?: string | undefined;
   readonly createdBy: string;
+  readonly creationSource?: string | undefined;
+  readonly idleCompaction?: string | undefined;
   readonly scheduledTaskId?: string | undefined;
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
@@ -206,6 +315,7 @@ export function isBotChatMessage(message: {
 }): boolean {
   if (message.scheduledTaskId !== undefined) return false;
   if (isBotPeerMessage(message)) return false;
+  if (isBotSystemMessage(message)) return false;
   return message.createdBy === "user";
 }
 

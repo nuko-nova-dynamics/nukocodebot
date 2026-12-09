@@ -1475,6 +1475,7 @@ export function ChatSettingsPanel() {
 
       <SettingsSection id="activity" title={gt`Activity`}>
         <ToolCallVisibilityRow />
+        <BotDeveloperViewRow />
       </SettingsSection>
 
       <SettingsSection id="screen-reader" title={gt`Screen reader`}>
@@ -1482,6 +1483,37 @@ export function ChatSettingsPanel() {
         <ScreenReaderWindowTitleRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function BotDeveloperViewRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting("bot-developer-view")}
+      devicePreference
+      description={gt`Show background Nuko activity in Bot chats, including pre-compaction flushes, auto-compactions, system wakes, and their replies.`}
+      resetAction={
+        settings.botDeveloperView !== DEFAULT_UNIFIED_SETTINGS.botDeveloperView ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset Bot developer view to default`}
+            onClick={() =>
+              updateSettings({ botDeveloperView: DEFAULT_UNIFIED_SETTINGS.botDeveloperView })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.botDeveloperView}
+          onCheckedChange={(checked) => updateSettings({ botDeveloperView: Boolean(checked) })}
+          aria-label={gt`Bot developer view`}
+        />
+      }
+    />
   );
 }
 

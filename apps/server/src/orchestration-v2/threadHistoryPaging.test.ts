@@ -1908,6 +1908,7 @@ describe("threadHistoryPaging", () => {
           messageId: MessageId.make(`routine-msg-${turn}`),
           createdBy: "system",
           creationSource: "server",
+          scheduledTaskId: "routine-1",
           inputIntent: "turn_start",
           text: `Routine #${turn}`,
           attachments: [],
@@ -2091,5 +2092,109 @@ describe("threadHistoryPaging", () => {
           row.item.runId !== RunId.make("run-chat-23")),
     );
     expect(activeVisibleRows).toHaveLength(BOT_THREAD_INITIAL_VISIBLE_ITEMS);
+  });
+
+  it("does not count quiet memory saves from non-human background runs against the 40-row Bot window", () => {
+    const items: OrchestrationV2ProjectedTurnItem[] = [];
+    let ordinal = 0;
+
+    // Older human turn before a pre-compaction flush.
+    const olderRun = RunId.make("run-older-human");
+    const olderBase = makeRow(ordinal);
+    items.push({
+      ...olderBase,
+      sourceItemId: TurnItemId.make("older-human-u"),
+      item: {
+        ...olderBase.item,
+        id: TurnItemId.make("older-human-u"),
+        type: "user_message",
+        runId: olderRun,
+        messageId: MessageId.make("older-human-u"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text: "Earlier question",
+        attachments: [],
+      } as unknown as OrchestrationV2TurnItem,
+    });
+    ordinal += 1;
+
+    // Flush run with a quiet memory save (no saveId).
+    const flushRun = RunId.make("run-flush");
+    const flushStart = makeRow(ordinal);
+    items.push({
+      ...flushStart,
+      sourceItemId: TurnItemId.make("flush-u"),
+      item: {
+        ...flushStart.item,
+        id: TurnItemId.make("flush-u"),
+        type: "user_message",
+        runId: flushRun,
+        messageId: MessageId.make("pre-compact-flush:bot-1:run-0"),
+        createdBy: "agent",
+        creationSource: "server",
+        inputIntent: "turn_start",
+        text: "[Pre-compaction memory flush]",
+        attachments: [],
+      } as unknown as OrchestrationV2TurnItem,
+    });
+    ordinal += 1;
+    const flushMem = makeRow(ordinal);
+    items.push({
+      ...flushMem,
+      sourceItemId: TurnItemId.make("flush-mem"),
+      item: {
+        ...flushMem.item,
+        id: TurnItemId.make("flush-mem"),
+        type: "dynamic_tool",
+        runId: flushRun,
+        status: "completed",
+        toolName: "mcp__t3-code__t3_bot_remember",
+        input: {},
+        output: { nukoChat: { kind: "memory", memory: "own", text: "Saved fact" } },
+      } as unknown as OrchestrationV2TurnItem,
+    });
+    ordinal += 1;
+
+    // 39 newer visible human user messages.
+    for (let i = 0; i < BOT_THREAD_INITIAL_VISIBLE_ITEMS - 1; i += 1) {
+      const r = RunId.make(`run-new-${i}`);
+      const base = makeRow(ordinal);
+      items.push({
+        ...base,
+        sourceItemId: TurnItemId.make(`new-u-${i}`),
+        item: {
+          ...base.item,
+          id: TurnItemId.make(`new-u-${i}`),
+          type: "user_message",
+          runId: r,
+          messageId: MessageId.make(`new-u-${i}`),
+          createdBy: "user",
+          creationSource: "web",
+          inputIntent: "turn_start",
+          text: `Message ${i}`,
+          attachments: [],
+        } as unknown as OrchestrationV2TurnItem,
+      });
+      ordinal += 1;
+    }
+
+    const baseProjection = makeProjection(items);
+    const botProjection = {
+      ...baseProjection,
+      thread: {
+        ...baseProjection.thread,
+        botConfig: { enabled: true as const, muteChildren: true },
+      },
+    } as unknown as ReturnType<typeof makeProjection>;
+
+    const bounded = buildBoundedThreadProjection({
+      projection: botProjection,
+      snapshotSequence: 70,
+    });
+    // Because flush-mem is not counted as a visible row, the 40-row window reaches past it to older-human-u.
+    expect(bounded.projection.visibleTurnItems.some((row) => row.sourceItemId === "older-human-u")).toBe(
+      true,
+    );
   });
 });
