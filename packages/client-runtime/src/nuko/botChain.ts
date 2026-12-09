@@ -229,6 +229,9 @@ export interface NukoNeedsYouItem<T> {
     /** Whether the request offers a one-time accept (Yes) and a decline (No). */
     readonly yes: boolean;
     readonly no: boolean;
+    /** What it asks for, so "Always allow next time" can name the rule it adds. */
+    readonly requestKind: string;
+    readonly detail?: string;
   };
 }
 
@@ -519,6 +522,8 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
               // answers it on the worker, where every choice it offers is shown.
               yes: nukoApprovalOffers(approval.options, "accept"),
               no: nukoApprovalOffers(approval.options, "decline"),
+              requestKind: approval.requestKind,
+              ...(approval.detail === undefined ? {} : { detail: approval.detail }),
             },
           }),
     });

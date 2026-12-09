@@ -1,9 +1,12 @@
 import {
   applyNukoBotChainUpdate,
+  type NukoApprovalRule,
   type NukoBotChainUpdate,
   type NukoBotProject,
   type NukoNamedChainBot,
+  nukoApprovalRuleRefusal,
   nukoBotChainRefusal,
+  nukoChangesApprovalRules,
   nukoBotGoalsListRefusal,
   nukoBotGoalsRefusal,
   nukoBotToolsRefusal,
@@ -176,6 +179,19 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     if (editor._tag === "None" || !editor.value)
       return yield* Effect.fail("Only Julio can change Acts for me from the Bot page.");
   }
+  // Rules widen what is approved without the Bot, so like Acts for me only Julio's page sets them.
+  if (nukoChangesApprovalRules(update)) {
+    const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
+    if (editor._tag === "None" || !editor.value)
+      return yield* Effect.fail("Only Julio can change approval rules, from the Bot's page.");
+    const refusal = nukoApprovalRuleRefusal(thread.botConfig.approvalRules, update);
+    if (refusal !== null) return yield* Effect.fail(refusal);
+  }
+  if (
+    update.addApprovalLapse !== undefined &&
+    (yield* Effect.serviceOption(NukoAuthorityEditor))._tag === "Some"
+  )
+    return yield* Effect.fail("A lapsed approval is recorded by the server.");
   const managers = (update.toolsChange?.requestedBy ?? []).filter(
     (managerId) => managerId !== command.threadId,
   );
@@ -462,6 +478,11 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
   if (command.botConfig?.actsForMe === true)
     return yield* Effect.fail("Set Acts for me after creating the Bot.");
   if (
+    command.botConfig?.approvalRules !== undefined ||
+    command.botConfig?.approvalLapses !== undefined
+  )
+    return yield* Effect.fail("Add approval rules after creating the Bot.");
+  if (
     command.botConfig?.toolsNeedYou !== undefined &&
     (yield* Effect.serviceOption(NukoAuthorityEditor))._tag === "Some"
   )
@@ -569,11 +590,43 @@ export const NUKO_ORGANIZE_ONLY_KEYS = ["nukoBotChain", "nukoApprovalQuestions"]
 
 const BOT_APPROVAL_PREFIX = "nuko-bot-approval:";
 
-/** The command id of a Bot's answer to a worker's approval, which names the Bot. */
-export const nukoBotApprovalCommandId = (botId: ThreadId, unique: string, needsAuthority = false) =>
-  CommandId.make(
-    `${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:${needsAuthority ? "authority:" : ""}${unique}`,
+/** FNV-1a over the text: enough to tell an edited rule set from the one that was checked. */
+const textStamp = (text: string) => {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${hash.toString(16)}${text.length.toString(16)}`;
+};
+
+/** A stamp of the whole rule set an answer was decided under; any added or edited rule changes it. */
+export const nukoApprovalRulesStamp = (
+  rules: ReadonlyArray<Pick<NukoApprovalRule, "id" | "kind" | "text">> | undefined,
+) =>
+  textStamp(
+    (rules ?? []).map(({ id, kind, text }) => `${id}\u0000${kind}\u0000${text}`).join("\u0001"),
   );
+
+/** The command id of a Bot's answer to a worker's approval, which names the Bot. */
+export const nukoBotApprovalCommandId = (
+  botId: ThreadId,
+  unique: string,
+  needsAuthority = false,
+  /** The rule set the answer was decided under; the lock refuses an accept if it changed. */
+  rules?: ReadonlyArray<Pick<NukoApprovalRule, "id" | "kind" | "text">>,
+  /** The saved Allow rule that approved it without the Bot, for the record. */
+  ruleId?: string,
+) =>
+  CommandId.make(
+    `${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:${needsAuthority ? "authority:" : ""}${rules === undefined ? "" : `rules:${nukoApprovalRulesStamp(rules)}:`}${ruleId === undefined ? "" : `rule:${encodeURIComponent(ruleId)}:`}${unique}`,
+  );
+
+/** The rule-set stamp a Bot approval command carries, or undefined when it carries none. */
+const approvalRulesStampOf = (commandId: string, botId: ThreadId) => {
+  const rest = commandId.slice(`${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:`.length);
+  return /^(?:authority:)?rules:([^:]*):/u.exec(rest)?.[1];
+};
 
 const approvingBot = (command: OrchestrationV2ServerCommand) => {
   if (command.type !== "runtime-request.respond") return undefined;
@@ -619,6 +672,16 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
   }
   if (command.decision !== "decline" && asked) {
     return "The Bot asked Julio about this approval, so only he can accept it.";
+  }
+  // Julio's rules may have changed while they were checked: an accept stands only under the set
+  // it was decided with. One decided before any rule existed carries no stamp.
+  const rules = bot.botConfig.approvalRules ?? [];
+  const stamp = approvalRulesStampOf(command.commandId, botId);
+  if (
+    command.decision === "accept" &&
+    (stamp === undefined ? rules.length > 0 : stamp !== nukoApprovalRulesStamp(rules))
+  ) {
+    return "Julio changed his approval rules before this was applied. List the approvals again.";
   }
   return null;
 });

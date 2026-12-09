@@ -394,6 +394,48 @@ it.effect("only a settings-capable client can give or revoke Bot standing author
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("only a settings-capable client can add, change or remove approval rules", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const id = named("rules");
+    yield* t.create(id, bot);
+    const rule = {
+      id: "r1",
+      kind: "allow" as const,
+      text: "Running the test suite",
+      createdAt: "2026-12-01T10:00:00.000Z",
+    };
+    // A Bot's own tools run on the server with no grant; a client without settings has none.
+    assert.isTrue(yield* t.chain(id, { addApprovalRule: rule }).pipe(Effect.isFailure));
+    assert.isTrue(
+      yield* t
+        .chain(id, { addApprovalRule: rule })
+        .pipe(nukoClientAuthorityEditor(["orchestration:operate"]), Effect.isFailure),
+    );
+    yield* t
+      .chain(id, { addApprovalRule: rule })
+      .pipe(nukoClientAuthorityEditor(["settings:write"]));
+    assert.deepEqual((yield* t.configOf(id))?.approvalRules, [rule]);
+    assert.isTrue(
+      yield* t.chain(id, { changeApprovalRule: { id: "r1", kind: "ask" } }).pipe(Effect.isFailure),
+    );
+    assert.isTrue(yield* t.chain(id, { removeApprovalRule: "r1" }).pipe(Effect.isFailure));
+    yield* t
+      .chain(id, { changeApprovalRule: { id: "r1", kind: "ask" } })
+      .pipe(nukoClientAuthorityEditor(["settings:write"]));
+    assert.strictEqual((yield* t.configOf(id))?.approvalRules?.[0]?.kind, "ask");
+    yield* t
+      .chain(id, { removeApprovalRule: "r1" })
+      .pipe(nukoClientAuthorityEditor(["settings:write"]));
+    assert.isUndefined((yield* t.configOf(id))?.approvalRules);
+    assert.isTrue(
+      yield* t
+        .create(named("born-with-rules"), { ...bot, approvalRules: [rule] })
+        .pipe(nukoClientAuthorityEditor(["settings:write"]), Effect.isFailure),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "a Bot's tools need the settings grant from a client, and a page save on an older set is refused",
   () =>

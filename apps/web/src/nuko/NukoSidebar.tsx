@@ -10,6 +10,7 @@ import {
   nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
 import { routineApprovals } from "@t3tools/client-runtime/nuko/routines";
+import { NukoAlwaysAllowButton, useNukoWorkerBot } from "./approvalRules/NukoApprovalRuleActions";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { BotGroups } from "@t3tools/client-runtime/state/thread-grouping";
 import {
@@ -118,6 +119,7 @@ export function NukoTreeGuides(props: { guide: NukoTreeGuide | undefined; avatar
 function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>["approval"]> }) {
   const gt = useGT();
   const { thread, requestId } = props.approval;
+  const botRef = useNukoWorkerBot(thread);
   const connected = Option.isSome(usePreparedConnection(thread.environmentId));
   const canRespond =
     useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) &&
@@ -135,7 +137,7 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
     setResponding(false);
   };
   return (
-    <div className="flex gap-1.5 ps-8 pe-2 pb-1.5">
+    <div className="flex flex-wrap gap-1.5 ps-8 pe-2 pb-1.5">
       {props.approval.yes ? (
         <Button
           size="compact"
@@ -154,6 +156,19 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
         >
           {gt({ context: "answer to a yes or no question" })`No`}
         </Button>
+      ) : null}
+      {props.approval.yes ? (
+        <NukoAlwaysAllowButton
+          botRef={botRef}
+          worker={thread}
+          approval={{
+            requestId,
+            requestKind: props.approval.requestKind,
+            detail: props.approval.detail,
+            live: props.approval.live && connected,
+          }}
+          className="flex w-full min-w-0 flex-col items-start gap-1"
+        />
       ) : null}
     </div>
   );

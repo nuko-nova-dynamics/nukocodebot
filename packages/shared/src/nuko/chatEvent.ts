@@ -33,6 +33,7 @@ const NUKO_CHAT_TOOLS: ReadonlySet<string> = new Set([
   "t3_thread_send",
   "t3_bot_message",
   "t3_bot_group_message",
+  "t3_bot_approval",
 ]);
 
 // The spellings providers give T3 tools: `mcp__t3-code__x`, `t3-code.x`, or the bare name.

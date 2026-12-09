@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { OtherThreadApproval } from "../chat/ChildThreadApprovals";
 import { ComposerBanner } from "../chat/ComposerBanner";
+import { NukoWorkerAlwaysAllow } from "~/nuko/approvalRules/NukoApprovalRuleActions"; // nuko:
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 
 function WorkerApproval({ request }: { request: BotWorkerRequest }) {
@@ -41,6 +42,7 @@ function WorkerApproval({ request }: { request: BotWorkerRequest }) {
       <CollapsiblePanel>
         <div className="ps-6 pe-4 pt-0.5 pb-2 sm:ps-5.5">
           <OtherThreadApproval thread={request.thread} approval={approval} />
+          <NukoWorkerAlwaysAllow request={request} /> {/* nuko: */}
         </div>
       </CollapsiblePanel>
     </Collapsible>

@@ -11,6 +11,7 @@ import { useBotAvatarReaction } from "~/components/bot/useBotAvatarReaction";
 import { useBotBoard } from "~/components/bot/useBotBoard";
 import { useQuietThreadShell } from "~/state/entities";
 import { NukoBotBackupSection } from "../NukoBotBackupSection";
+import { NukoApprovalRulesSection } from "../approvalRules/NukoApprovalRules";
 import { NukoBotHomeSection } from "../NukoBotHomeSection";
 import { NukoBotProjectsSection } from "../NukoBotProjectsSection";
 import { NukoBotToolsSection } from "../NukoBotToolsSection";
@@ -140,6 +141,7 @@ export function NukoBotPanel(props: {
           <NukoBotProjectsSection threadRef={props.threadRef} />
           <NukoBotToolsSection threadRef={props.threadRef} />
           <NukoBotBackupSection threadRef={props.threadRef} />
+          <NukoApprovalRulesSection threadRef={props.threadRef} />
           <BotNotificationsSection threadRef={props.threadRef} />
         </Tabs.Panel>
       </Tabs.Root>

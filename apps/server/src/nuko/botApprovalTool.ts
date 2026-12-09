@@ -4,6 +4,10 @@ import * as NodeOS from "node:os";
 import {
   CommandId,
   EnvironmentId,
+  type ModelSelection,
+  type NukoApprovalRule,
+  NukoApprovalRuleId,
+  NukoChatOutputFields,
   NUKO_APPROVAL_QUESTION_MAX_CHARS,
   NUKO_APPROVAL_QUESTIONS_MAX,
   type NukoApprovalQuestion,
@@ -34,7 +38,15 @@ import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import { dispatchFailure, newCommandId } from "../mcp/threadAccess.ts";
+import { assertSameLink } from "../mcp/linkOrigin.ts";
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import {
+  assertLiveCaller,
+  assertTargetWithinLimits,
+  dispatchFailure,
+  loadCaller,
+  newCommandId,
+} from "../mcp/threadAccess.ts";
 import { PeerLinks } from "../peer/PeerLinks.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -48,6 +60,7 @@ import {
   classifyBotApproval,
 } from "./approvalClassifier.ts";
 import { approvalPathIsUnaliased } from "./approvalPathScope.ts";
+import { nukoCachedRuleDecision, type NukoRuleDecision } from "./approvalRules.ts";
 import { nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
 import {
   collectAttestedTargets,
@@ -104,6 +117,16 @@ const Parameters = Schema.Struct({
 });
 type Parameters = typeof Parameters.Type;
 
+type ListResult = {
+  readonly autoApproved?: ReadonlyArray<{
+    readonly threadId: ThreadId;
+    readonly title: string;
+    readonly requestId: RuntimeRequestId;
+    readonly rule: string;
+    readonly ruleId: string;
+  }>;
+};
+
 /** Listed to Bots only, like upstream's t3_bot_ tools. */
 export const NukoBotApproval = Tool.make("t3_bot_approval", {
   failure: OrchestratorMcpFailure,
@@ -124,6 +147,19 @@ export const NukoBotApproval = Tool.make("t3_bot_approval", {
   success: Schema.Union([
     Schema.Struct({
       approvals: Schema.Array(Approval),
+      /** Approved without the Bot by one of Julio's saved Allow rules; nothing left to answer. */
+      autoApproved: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            threadId: ThreadId,
+            title: Schema.String,
+            requestId: RuntimeRequestId,
+            rule: Schema.String,
+            ruleId: NukoApprovalRuleId,
+          }),
+        ),
+      ),
+      ...NukoChatOutputFields,
       skippedWorkers: Schema.optional(
         Schema.Array(
           Schema.Struct({
@@ -177,6 +213,27 @@ const supportsFeedback = (request: OrchestrationV2RuntimeRequest) =>
 
 const clip = (text: string, max: number) =>
   text.length <= max ? text : `${text.slice(0, max)}… (${text.length - max} more characters)`;
+
+/** Julio's saved approval rules for one Bot, and the model its rule checks fall back to. */
+interface ApprovalRules {
+  readonly botId: ThreadId;
+  readonly rules: ReadonlyArray<NukoApprovalRule>;
+  readonly botModel: ModelSelection;
+}
+
+/** The command, or each file the change touches, as the rule check reads it. */
+const actionText = (action: ApprovalAction | undefined, item: ApprovalItem | undefined) =>
+  action?.type === "command_execution"
+    ? action.input
+    : action?.type === "file_change"
+      ? (action.changes ?? [])
+          .map((change) =>
+            change.oldPath === undefined
+              ? `${change.operation} ${change.path}`
+              : `${change.operation} ${change.oldPath} -> ${change.path}`,
+          )
+          .join("\n")
+      : item?.prompt;
 
 const cwdInAction = (action: string | undefined) =>
   action
@@ -279,6 +336,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
   approvalProjectIds: ReadonlyArray<ProjectId> | undefined,
   botId?: ThreadId,
   extraAttestedTargets?: ReadonlyArray<string>,
+  rules?: ApprovalRules,
 ) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const ref = { projectId: worker.projectId, threadId: worker.id };
@@ -438,7 +496,33 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
           verdict = { kind: "julio", reason: taint.reason };
         }
       }
-      return { request, item, action, workspace, verdict, outsideOnlyTargets: outsideTargets };
+      // Julio's rules come last, and only for what every check above left to the Bot: Ask-first
+      // makes it his, Allow lets the server approve it. They never reopen a gate.
+      let rule: NukoRuleDecision = { kind: "none" };
+      if (verdict.kind === "bot" && rules !== undefined && rules.rules.length > 0) {
+        rule = yield* nukoCachedRuleDecision(
+          { botId: rules.botId, threadId: worker.id, requestId: request.id },
+          rules.rules,
+          {
+            requestKind: item?.requestKind ?? request.kind,
+            worker: worker.title,
+            action: actionText(action, item),
+            cwd: cwdInAction(item?.prompt) ?? workspace,
+            reason: item?.reason,
+          },
+          rules.botModel,
+        );
+        if (rule.kind === "ask") verdict = { kind: "julio", reason: rule.reason };
+      }
+      return {
+        request,
+        item,
+        action,
+        workspace,
+        verdict,
+        outsideOnlyTargets: outsideTargets,
+        rule,
+      };
     }),
   );
 });
@@ -448,6 +532,34 @@ const botConfig = Effect.fn("Nuko.approvingBotConfig")(function* (botId: ThreadI
   const bot = yield* threads.getThreadShell(botId).pipe(Effect.mapError(unreadable));
   return nukoIsBot(bot) ? bot.botConfig : undefined;
 });
+
+/** The Bot's rules, or undefined when it has none, so no rule check runs. */
+const rulesFor = Effect.fn("Nuko.approvalRules")(function* (botId: ThreadId) {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const bot = yield* threads.getThreadShell(botId).pipe(Effect.mapError(unreadable));
+  if (!nukoIsBot(bot)) return undefined;
+  const rules = bot.botConfig.approvalRules ?? [];
+  return rules.length === 0
+    ? undefined
+    : ({ botId, rules, botModel: bot.modelSelection } satisfies ApprovalRules);
+});
+
+/**
+ * The calling Bot's mode limit when it could answer this worker's approval itself, with the
+ * checks McpToolAccess.writesThreads makes for respond; undefined when it could not.
+ */
+const callerAnswerLimit = Effect.fn("Nuko.approvalCallerAnswerLimit")(
+  function* (worker: OrchestrationV2ThreadShell) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    if (scope.client?.access === "read-only") return undefined;
+    const caller = yield* loadCaller();
+    yield* assertLiveCaller(caller);
+    yield* assertTargetWithinLimits(caller.limits, worker, scope.client);
+    yield* assertSameLink(caller, worker);
+    return caller.limits;
+  },
+  Effect.orElseSucceed(() => undefined),
+);
 
 const openQuestions = (botId: ThreadId) =>
   botConfig(botId).pipe(Effect.map((config) => config?.approvalQuestions ?? []));
@@ -706,24 +818,94 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
   const workerIds = yield* store.listGroupedWorkerIds(botId).pipe(Effect.mapError(unreadable));
   const config = yield* botConfig(botId);
   const projectIds = yield* localApprovalProjects(config);
-  const questions = config?.approvalQuestions ?? [];
+  const rules = yield* rulesFor(botId);
+  let questions = config?.approvalQuestions ?? [];
   const approvals: Array<Approval> = [];
+  const autoApproved: Array<NonNullable<ListResult["autoApproved"]>[number]> = [];
+  const random = yield* SecureRandom.SecureRandom;
   for (const workerId of workerIds) {
     const worker = yield* threads.getThreadShell(workerId).pipe(Effect.orElseSucceed(() => null));
     if (!isWorkerOf(botId, worker) || worker!.pendingRuntimeRequest === null) continue;
-    const pending = yield* pendingApprovals(worker!, projectIds, botId);
+    const pending = yield* pendingApprovals(worker!, projectIds, botId, undefined, rules);
     if (pending.length === 0) continue;
     // A worker moved to another Bot while its approvals were read is no longer this Bot's.
     const still = yield* threads.getThreadShell(workerId).pipe(Effect.orElseSucceed(() => null));
     if (!isWorkerOf(botId, still)) continue;
     const task = yield* firstTask(worker!);
-    for (const { request, item, action, workspace, verdict, outsideOnlyTargets } of pending) {
-      const asked = questions.find(
+    for (const { request, item, action, workspace, verdict, outsideOnlyTargets, rule } of pending) {
+      let asked = questions.find(
         (open) =>
           open.environmentId === undefined &&
           open.threadId === worker!.id &&
           open.requestId === request.id,
       );
+      // An Allow rule answers it here, only where the Bot could answer it itself, and the
+      // orchestrator checks the modes and the rule set again under its lock. Anything that stops
+      // it leaves the approval listed as before.
+      const limit =
+        rule.kind === "allow" &&
+        verdict.kind === "bot" &&
+        asked === undefined &&
+        botDecisions(verdict, item, false).includes("accept")
+          ? yield* callerAnswerLimit(still!)
+          : undefined;
+      if (rule.kind === "allow" && limit !== undefined) {
+        const accepted = yield* threads
+          .dispatch({
+            type: "runtime-request.respond",
+            commandId: nukoBotApprovalCommandId(
+              botId,
+              yield* random.uuidV4(),
+              verdict.kind === "bot" && verdict.needsAuthority === true,
+              rules?.rules ?? [],
+              rule.rule.id,
+            ),
+            threadId: worker!.id,
+            requestId: request.id,
+            decision: "accept",
+          })
+          .pipe(
+            Effect.provideService(DispatchModeLimit, limit),
+            Effect.as(true),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Approval rule could not approve; the Bot decides", { cause }).pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
+        if (accepted) {
+          autoApproved.push({
+            threadId: worker!.id,
+            title: worker!.title,
+            requestId: request.id,
+            rule: rule.rule.text,
+            ruleId: rule.rule.id,
+          });
+          continue;
+        }
+      }
+      // An Ask-first rule hands it to Julio at once, with the rule as the reason.
+      if (rule.kind === "ask" && asked === undefined) {
+        const what = item?.prompt?.split("\n")[0]?.trim();
+        const question = {
+          threadId: worker!.id,
+          requestId: request.id,
+          question: clip(
+            `${worker!.title} wants to ${what ? `run \`${what}\`` : "do something"}. ${rule.reason} Allow it? Yes / No`,
+            NUKO_APPROVAL_QUESTION_MAX_CHARS - 20,
+          ),
+          askedAt: DateTime.formatIso(yield* DateTime.now),
+        };
+        questions = yield* changeQuestions(botId, (open) =>
+          isOpen(open, request.id) ? open : withQuestion(open, question),
+        );
+        asked = questions.find(
+          (open) =>
+            open.environmentId === undefined &&
+            open.threadId === worker!.id &&
+            open.requestId === request.id,
+        );
+      }
       const command = action?.type === "command_execution" ? action.input : item?.prompt;
       const cwd = cwdInAction(item?.prompt) ?? workspace;
       approvals.push({
@@ -755,7 +937,22 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
         live.has(`${question.threadId}\n${question.requestId}`),
     ),
   );
-  return { approvals };
+  return {
+    approvals,
+    ...(autoApproved.length === 0
+      ? {}
+      : {
+          autoApproved,
+          nukoChat: {
+            kind: "approval_rule" as const,
+            approvals: autoApproved.slice(0, 10).map(({ threadId, title, ruleId }) => ({
+              threadId,
+              title: clip(title, 200),
+              ruleId,
+            })),
+          },
+        }),
+  };
 });
 
 const pendingApproval = Effect.fn("Nuko.pendingWorkerApproval")(function* (
@@ -766,7 +963,8 @@ const pendingApproval = Effect.fn("Nuko.pendingWorkerApproval")(function* (
   const requestId = yield* required(input.requestId, "requestId");
   const worker = yield* workerOf(botId, threadId);
   const projectIds = yield* localApprovalProjects(yield* botConfig(botId));
-  const found = (yield* pendingApprovals(worker, projectIds, botId)).find(
+  const rules = yield* rulesFor(botId);
+  const found = (yield* pendingApprovals(worker, projectIds, botId, undefined, rules)).find(
     ({ request }) => request.id === requestId,
   );
   if (found === undefined) {
@@ -774,7 +972,7 @@ const pendingApproval = Effect.fn("Nuko.pendingWorkerApproval")(function* (
       `Approval ${requestId} is not pending on thread ${threadId}. It may be answered already; list again.`,
     );
   }
-  return { worker, ...found };
+  return { worker, rules, ...found };
 });
 
 const forPerson = (verdict: BotApprovalVerdict) =>
@@ -788,7 +986,7 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
   if (input.environmentId !== undefined)
     return yield* linkedCall(botId, input.environmentId, input);
   const decision = yield* required(input.decision, "decision");
-  const { worker, request, item, verdict } = yield* pendingApproval(botId, input);
+  const { worker, request, item, verdict, rules } = yield* pendingApproval(botId, input);
   if (verdict.kind === "person") return yield* forPerson(verdict);
   const questions = yield* openQuestions(botId);
   const asked = questions.some(
@@ -845,6 +1043,7 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
         botId,
         yield* random.uuidV4(),
         verdict.kind === "bot" && verdict.needsAuthority === true,
+        rules?.rules ?? [],
       ),
       threadId: worker.id,
       requestId: request.id,

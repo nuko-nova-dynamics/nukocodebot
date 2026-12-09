@@ -16,7 +16,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import { makeLocalWorkerStallWatcher } from "../nuko/workerStallWatch.ts"; // nuko:
 import { makeLaunchEffectWatcher } from "../nuko/constitution/verifyEffect.ts"; // nuko:
-import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
+import { NUKO_WAKE_MILESTONES, nukoBackfillApprovalLapses } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { makeNukoBotChatLine } from "../nuko/botChatLine.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
@@ -189,6 +189,13 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.ignoreCause({ log: true })),
     );
     yield* forkParked(nukoChatLine.backfill().pipe(Effect.ignoreCause({ log: true }))); // nuko:
+    // nuko: approvals startup recovery expired before this subscription leave lapse notices too.
+    if (Option.isSome(sql))
+      yield* forkParked(
+        nukoBackfillApprovalLapses(sql.value, projections, threadManagement).pipe(
+          Effect.ignoreCause({ log: true }),
+        ),
+      );
     yield* forkParked(nukoHomeMoves.follow); // nuko:
     yield* forkParked(nukoBackup.follow); // nuko:
     if (Option.isSome(nukoQuestions)) yield* forkParked(nukoQuestions.value.follow); // nuko:

@@ -26,6 +26,14 @@ import {
   nukoBotGoalsAfter,
 } from "./nuko/botGoals.ts";
 import {
+  type NukoApprovalLapse,
+  type NukoApprovalRule,
+  NukoApprovalRulesFields,
+  NukoApprovalRulesUpdateFields,
+  nukoApprovalLapsesAfter,
+  nukoApprovalRulesAfter,
+} from "./nuko/approvalRules.ts";
+import {
   NukoBotMessagePriority,
   NukoBotNotifications,
   nukoNotificationsRefusal,
@@ -42,6 +50,7 @@ import { type NukoOpenWorkItem, NukoOpenWorkList } from "./nuko/openWork.ts";
 import { NukoBotOnBackup } from "./nuko/backupModel.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
+export * from "./nuko/approvalRules.ts";
 export * from "./nuko/backupModel.ts";
 export * from "./nuko/botGoals.ts";
 export * from "./nuko/botProjects.ts";
@@ -208,6 +217,8 @@ export const NukoBotChainFields = {
   onBackup: Schema.optional(NukoBotOnBackup),
   /** Only the server sets it: some of its own skills or tools need the user. */
   toolsNeedYou: Schema.optional(NukoBotToolsNeedYou),
+  /** Julio's plain-English approval rules, and approvals that lapsed unanswered. */
+  ...NukoApprovalRulesFields,
 };
 
 /**
@@ -270,6 +281,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   onBackup: Schema.optional(Schema.NullOr(NukoBotOnBackup)),
   /** Only the server sets it, on its own; null clears it. */
   toolsNeedYou: Schema.optional(Schema.NullOr(NukoBotToolsNeedYou)),
+  /** Each changes one approval rule or lapse notice, so two edits at once cannot undo each other. */
+  ...NukoApprovalRulesUpdateFields,
 });
 export type NukoBotChainUpdate = typeof NukoBotChainUpdate.Type;
 
@@ -297,6 +310,8 @@ export interface NukoChainConfig {
   readonly backupModel?: ModelSelection | undefined;
   readonly onBackup?: NukoBotOnBackup | undefined;
   readonly toolsNeedYou?: NukoBotToolsNeedYou | undefined;
+  readonly approvalRules?: ReadonlyArray<NukoApprovalRule> | undefined;
+  readonly approvalLapses?: ReadonlyArray<NukoApprovalLapse> | undefined;
 }
 
 export interface NukoBotCandidate<C extends object = object> {
@@ -433,8 +448,12 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     backupModel: oldBackupModel,
     onBackup: oldOnBackup,
     toolsNeedYou: oldToolsNeedYou,
+    approvalRules: oldApprovalRules,
+    approvalLapses: oldApprovalLapses,
     ...rest
   } = config;
+  const approvalRules = nukoApprovalRulesAfter(oldApprovalRules, update);
+  const approvalLapses = nukoApprovalLapsesAfter(oldApprovalLapses, update);
   const chief = update.chief === undefined ? oldChief : update.chief ? true : undefined;
   const reportsTo =
     chief === true ? undefined : update.reportsTo === undefined ? oldReportsTo : update.reportsTo;
@@ -513,6 +532,8 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(backupModel == null ? {} : { backupModel }),
     ...(onBackup == null ? {} : { onBackup }),
     ...(toolsNeedYou == null ? {} : { toolsNeedYou }),
+    ...(approvalRules.length === 0 ? {} : { approvalRules }),
+    ...(approvalLapses.length === 0 ? {} : { approvalLapses }),
   } as unknown as C;
 }
 

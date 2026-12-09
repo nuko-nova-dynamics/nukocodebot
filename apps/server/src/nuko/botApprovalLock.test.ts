@@ -11,9 +11,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -23,7 +25,12 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { NUKO_WAKE_MILESTONES, nukoWakesOnAnswer } from "./approvalWake.ts";
+import {
+  NUKO_WAKE_MILESTONES,
+  nukoBackfillApprovalLapses,
+  nukoWakesOnAnswer,
+} from "./approvalWake.ts";
+import { nukoClientAuthorityEditor } from "./actsForMe.ts";
 import { nukoBotApprovalCommandId } from "./botChain.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -166,5 +173,132 @@ it.effect("5. closes the question of the request that resolved, and only that on
     assert.lengthOf(yield* questions(), 1);
     assert.isTrue(yield* nukoWakesOnAnswer(resolved(requestA), projections, orchestrator));
     assert.deepEqual(yield* questions(), []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("8. a Bot's accept is refused once Julio changed his rules after it was decided", () =>
+  Effect.gen(function* () {
+    const { orchestrator, group } = yield* setUp;
+    yield* group(ada);
+    const rule = {
+      id: "tests",
+      kind: "allow" as const,
+      text: "Running the test suite",
+      createdAt: "2026-12-01T10:00:00.000Z",
+    };
+    const askRule = {
+      id: "push",
+      kind: "ask" as const,
+      text: "Anything that pushes",
+      createdAt: "2026-12-01T10:00:00.000Z",
+    };
+    const chain = (nukoBotChain: Record<string, unknown>, tag: string) =>
+      orchestrator
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`rules:${tag}`),
+          threadId: ada,
+          nukoBotChain,
+        })
+        .pipe(nukoClientAuthorityEditor(["settings:write"]));
+    yield* chain({ addApprovalRule: rule }, "add");
+    const answerUnder = (
+      unique: string,
+      decidedUnder: ReadonlyArray<{ id: string; kind: "allow" | "ask"; text: string }> | undefined,
+    ) =>
+      Effect.exit(
+        orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: nukoBotApprovalCommandId(ada, unique, false, decidedUnder, "tests"),
+          threadId: worker,
+          requestId: requestA,
+          decision: "accept",
+        }),
+      ).pipe(Effect.map((exit) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "ok")));
+    // Past Nuko's check, the orchestrator finds no such request: the rule set still held.
+    assert.include(yield* answerUnder("1", [rule]), "was not found");
+    // An Ask-first rule added while the check ran stops the Allow it decided.
+    yield* chain({ addApprovalRule: askRule }, "add-ask");
+    assert.include(yield* answerUnder("2", [rule]), "changed his approval rules");
+    assert.include(yield* answerUnder("3", [rule, askRule]), "was not found");
+    yield* chain({ changeApprovalRule: { id: "tests", text: "Running one test file" } }, "edit");
+    assert.include(yield* answerUnder("4", [rule, askRule]), "changed his approval rules");
+    // An accept decided with no rule set at all is refused while rules exist.
+    assert.include(yield* answerUnder("5", undefined), "changed his approval rules");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("10. approvals startup recovery expired leave lapse notices once", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, group } = yield* setUp;
+    yield* group(ada);
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runtime_requests
+        (runtime_request_id, thread_id, node_id, kind, status, created_at, resolved_at, payload_json)
+      VALUES
+        (${requestA}, ${worker}, 'node-1', 'command', 'expired', ${now}, ${now}, '{}'),
+        (${requestB}, ${worker}, 'node-1', 'user_input', 'expired', ${now}, ${now}, '{}'),
+        ('request-mcp-form', ${worker}, 'node-1', 'mcp-elicitation', 'expired', ${now}, ${now}, '{}')
+    `;
+    yield* nukoBackfillApprovalLapses(sql, projections, orchestrator);
+    yield* nukoBackfillApprovalLapses(sql, projections, orchestrator);
+    const lapses = (yield* projections.getThread(ada)).botConfig?.approvalLapses ?? [];
+    assert.deepEqual(
+      lapses.map(({ requestId }) => requestId),
+      [requestA],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("9. an approval nobody answered before it lapsed leaves a plain notice on its Bot", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, group } = yield* setUp;
+    yield* group(ada);
+    const expired = {
+      id: MilestoneId.make("milestone:expired"),
+      type: "thread.input_resolved",
+      threadId: worker,
+      workflowRunId: null,
+      occurredAt: "2026-11-28T10:05:00Z",
+      requestId: requestA,
+      kind: "approval",
+      resolution: "expired",
+    } as unknown as MilestoneEvent;
+    yield* nukoWakesOnAnswer(expired, projections, orchestrator);
+    const lapses = (yield* projections.getThread(ada)).botConfig?.approvalLapses ?? [];
+    assert.deepEqual(
+      lapses.map(({ threadId, requestId, at }) => ({ threadId, requestId, at })),
+      [{ threadId: worker, requestId: requestA, at: "2026-11-28T10:05:00Z" }],
+    );
+    // Only the server records one; a client may clear it.
+    const fromClient = yield* Effect.exit(
+      orchestrator
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("lapse:client"),
+          threadId: ada,
+          nukoBotChain: {
+            addApprovalLapse: {
+              threadId: worker,
+              requestId: requestB,
+              title: "x",
+              at: "2026-11-28T10:06:00Z",
+            },
+          },
+        })
+        .pipe(nukoClientAuthorityEditor(["settings:write"])),
+    );
+    assert.isTrue(Exit.isFailure(fromClient));
+    yield* orchestrator
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("lapse:clear"),
+        threadId: ada,
+        nukoBotChain: { removeApprovalLapse: requestA },
+      })
+      .pipe(nukoClientAuthorityEditor([]));
+    assert.isUndefined((yield* projections.getThread(ada)).botConfig?.approvalLapses);
   }).pipe(Effect.provide(layerTest)),
 );

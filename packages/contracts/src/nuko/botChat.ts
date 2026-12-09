@@ -16,6 +16,7 @@ import {
   TurnItemId,
 } from "../baseSchemas.ts";
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
+import { NukoApprovalRuleId } from "./approvalRules.ts";
 import { NukoBotGroupMember } from "./botGroupChat.ts";
 import {
   NukoBotSecretAddInput,
@@ -135,6 +136,13 @@ export const NukoBotChatEvent = Schema.Union([
       Schema.isMaxLength(NUKO_BOT_QUESTION_OPTIONS_MAX),
     ),
     multiSelect: Schema.optional(Schema.Boolean),
+  }),
+  /** Workers' actions that one of Julio's saved approval rules approved, with the rule each used. */
+  Schema.Struct({
+    kind: Schema.Literal("approval_rule"),
+    approvals: Schema.Array(
+      Schema.Struct({ threadId: ThreadId, title: Line, ruleId: NukoApprovalRuleId }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(10)),
   }),
 ]);
 export type NukoBotChatEvent = typeof NukoBotChatEvent.Type;

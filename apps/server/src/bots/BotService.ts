@@ -400,7 +400,7 @@ const wakeNotification = (
         detail,
       };
     case "thread.input_resolved": // nuko:
-      return nukoAnsweredNotification(name, detail); // nuko:
+      return nukoAnsweredNotification(name, detail, event); // nuko:
     case "pr.watch_wake":
       return {
         source: { kind: "monitor" },

@@ -45,6 +45,7 @@ import {
   nukoWorkerLineState,
 } from "./botActions.logic";
 import { RoutineApprovalCard } from "../routines/RoutineApprovalCard";
+import { NukoAutoApprovedLine } from "../approvalRules/NukoApprovalRuleActions";
 import { NukoQuestionCard } from "./NukoQuestionCard";
 import { nukoShowRoutine } from "./botPanelFocus";
 import { botChatEnvironment } from "./state";
@@ -701,6 +702,20 @@ export function NukoBotActionTimelineRow(props: { item: OrchestrationV2TurnItem 
           botName={bot.name}
           event={action}
         />
+      );
+    case "approval_rule":
+      return (
+        <div className="flex flex-col gap-0.5">
+          {action.approvals.map((approved) => (
+            <NukoAutoApprovedLine
+              key={`${approved.threadId}:${approved.ruleId}`}
+              botRef={scopeThreadRef(environmentId, bot.threadId)}
+              title={approved.title}
+              ruleId={approved.ruleId}
+              onOpenWorker={() => ctx.onOpenThread(approved.threadId)}
+            />
+          ))}
+        </div>
       );
     case "proactive_proposal":
       return (

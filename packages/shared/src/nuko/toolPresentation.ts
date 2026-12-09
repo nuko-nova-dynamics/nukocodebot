@@ -26,6 +26,12 @@ export const NUKO_T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = 
     icon: "t3-code",
     summaryAction: "thread-update",
   },
+  t3_bot_approval: {
+    displayName: "Answer a worker's approval",
+    labels: ["Check", "Checking", "Checked", "its workers' approvals"],
+    icon: "t3-code",
+    summaryAction: "thread-update",
+  },
   t3_bot_list: {
     displayName: "List Bots",
     labels: ["List", "Listing", "Listed", "Bots"],

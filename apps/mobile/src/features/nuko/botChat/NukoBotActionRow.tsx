@@ -863,6 +863,24 @@ export function NukoBotActionRow(props: {
           event={action}
         />
       );
+    case "approval_rule":
+      return (
+        <View>
+          {action.approvals.map((approved) => {
+            const label = gt`${{ title: approved.title }}: auto-approved by your saved rule`;
+            return (
+              <ActionLine
+                key={`${approved.threadId}:${approved.ruleId}`}
+                icon="checkmark.circle"
+                label={label}
+                onOpen={() => open(approved.threadId)}
+              >
+                {label}
+              </ActionLine>
+            );
+          })}
+        </View>
+      );
     case "proactive_proposal":
       return (
         <ProactiveProposalCard
