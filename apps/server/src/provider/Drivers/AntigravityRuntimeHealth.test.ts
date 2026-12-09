@@ -55,7 +55,6 @@ const makeHarness = Effect.fn("AntigravityRuntimeHealthTest.makeHarness")(functi
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const node = yield* HostProcess.ExecutablePath;
-  const environment = yield* HostProcess.Environment;
   const agent = yield* path.fromFileUrl(
     new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
   );
@@ -69,9 +68,13 @@ const makeHarness = Effect.fn("AntigravityRuntimeHealthTest.makeHarness")(functi
         file,
         [
           "#!/bin/sh",
+          // A shell builtin reads the version, so the fake needs nothing else on PATH.
+          ...(version === "variable"
+            ? [`IFS= read -r fixture_version < ${shellQuote(versionFile)} || :`]
+            : []),
           ...(source === "path"
             ? [
-                `if [ "$1" = "--version" ]; then printf '%s\\n' ${version === "variable" ? `"$(cat ${shellQuote(versionFile)})"` : shellQuote(version)}; exit 0; fi`,
+                `if [ "$1" = "--version" ]; then printf '%s\\n' ${version === "variable" ? '"$fixture_version"' : shellQuote(version)}; exit 0; fi`,
                 'if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then exit 0; fi',
               ]
             : []),
@@ -80,7 +83,7 @@ const makeHarness = Effect.fn("AntigravityRuntimeHealthTest.makeHarness")(functi
                 `if [ -n "$T3CODE_THREAD_ID" ]; then export T3_ACP_AGENT_VERSION=1.5.12; exec ${shellQuote(node)} ${shellQuote(agent)} "$@"; fi`,
               ]
             : []),
-          `export T3_ACP_AGENT_VERSION=${version === "variable" ? `$(cat ${shellQuote(versionFile)})` : shellQuote(version)}`,
+          `export T3_ACP_AGENT_VERSION=${version === "variable" ? '"$fixture_version"' : shellQuote(version)}`,
           `exec ${shellQuote(node)} ${shellQuote(agent)} "$@"`,
           "",
         ].join("\n"),
@@ -90,6 +93,11 @@ const makeHarness = Effect.fn("AntigravityRuntimeHealthTest.makeHarness")(functi
   yield* writeRuntime(initialTarget, "variable");
   yield* fs.writeFileString(versionFile, "1.5.12");
   if (symlink) yield* fs.symlink(initialTarget, executable);
+
+  // A compatible `agy` the host has installed (on PATH, or in the vendor install folder under
+  // HOME) would stand in for an incompatible fake, so PATH holds only the fake and HOME is scratch.
+  const home = path.join(root, "home");
+  yield* fs.makeDirectory(home);
 
   const installation = yield* AntigravityInstallation.makeAntigravityInstallation({
     baseDir: root,
@@ -105,7 +113,8 @@ const makeHarness = Effect.fn("AntigravityRuntimeHealthTest.makeHarness")(functi
       ...(source === "override" ? { binaryPath: executable } : {}),
     },
     environment: [
-      { name: "PATH", value: `${root}:${environment.PATH ?? ""}`, sensitive: false },
+      { name: "PATH", value: root, sensitive: false },
+      { name: "HOME", value: home, sensitive: false },
       { name: "T3_ACP_ANTIGRAVITY", value: "1", sensitive: false },
     ],
   }).pipe(Effect.provideService(AntigravityInstallation.AntigravityInstallation, installation));

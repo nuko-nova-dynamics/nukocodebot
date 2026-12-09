@@ -1,5 +1,5 @@
 import type { Tool } from "effect/ai";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
@@ -16,6 +16,7 @@ import { nukoCodexRuleEntries } from "./sessionRules.ts";
 const MAX_SINGLE_TOOL_DESCRIPTION_CHARS = 1_600;
 const MAX_TOTAL_TOOL_DESCRIPTION_CHARS = 29_000;
 const MAX_TOTAL_ADVERTISED_SCHEMA_CHARS = 92_000;
+// Applies to the longer, 1Password variant too. Codex's hard limit is per rule chunk, checked below.
 const MAX_SESSION_INSTRUCTIONS_CHARS = 16_000;
 
 const TOOL_NAME_PATTERN = /^t3_(?:bot|peer)_[a-z0-9_]+$/u;
@@ -93,30 +94,40 @@ describe("Nuko prompt and tool surface guard", () => {
     expect([...namedInRules].filter((name) => !byName.has(name))).toEqual([]);
   });
 
-  it("keeps botSessionInstructions deterministic, cache-stable, and within Codex chunk limits", () => {
-    const first = botSessionInstructions();
-    const second = botSessionInstructions();
-    expect(first).toBe(second);
-    expect(first.length).toBeGreaterThan(0);
-    expect(first.length).toBeLessThanOrEqual(MAX_SESSION_INSTRUCTIONS_CHARS);
+  afterEach(() => vi.unstubAllEnvs());
 
-    for (const { label, regex } of VOLATILE_PATTERNS) {
-      expect(
-        regex.test(first),
-        `botSessionInstructions must not embed volatile ${label} (busts prompt cache)`,
-      ).toBe(false);
-    }
+  // The rules add a 1Password line when the host has a token, so check both variants on any host.
+  it.each([
+    { variant: "without 1Password", token: "" },
+    { variant: "with 1Password", token: "op-test-token" },
+  ])(
+    "keeps botSessionInstructions $variant deterministic, cache-stable, and within Codex chunk limits",
+    ({ token }) => {
+      vi.stubEnv("OP_SERVICE_ACCOUNT_TOKEN", token);
+      const first = botSessionInstructions();
+      const second = botSessionInstructions();
+      expect(first).toBe(second);
+      expect(first.length).toBeGreaterThan(0);
+      expect(first.length).toBeLessThanOrEqual(MAX_SESSION_INSTRUCTIONS_CHARS);
 
-    const entries = nukoCodexRuleEntries(first);
-    const values = Object.values(entries).map((entry) => entry.value);
-    expect(values.length).toBeGreaterThan(0);
-    for (const [key, entry] of Object.entries(entries)) {
-      const bytes = Buffer.byteLength(entry.value, "utf8");
-      expect(
-        bytes,
-        `Codex rule entry ${key} (${bytes} bytes) exceeds ${CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES}`,
-      ).toBeLessThanOrEqual(CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES);
-    }
-    expect(values.join("\n")).toBe(first);
-  });
+      for (const { label, regex } of VOLATILE_PATTERNS) {
+        expect(
+          regex.test(first),
+          `botSessionInstructions must not embed volatile ${label} (busts prompt cache)`,
+        ).toBe(false);
+      }
+
+      const entries = nukoCodexRuleEntries(first);
+      const values = Object.values(entries).map((entry) => entry.value);
+      expect(values.length).toBeGreaterThan(0);
+      for (const [key, entry] of Object.entries(entries)) {
+        const bytes = Buffer.byteLength(entry.value, "utf8");
+        expect(
+          bytes,
+          `Codex rule entry ${key} (${bytes} bytes) exceeds ${CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES}`,
+        ).toBeLessThanOrEqual(CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES);
+      }
+      expect(values.join("\n")).toBe(first);
+    },
+  );
 });

@@ -65,6 +65,8 @@ async function startGraphiti() {
     ],
   ]);
   let mode: "up" | "down" | "stalled" = "up";
+  // Graphiti turns an episode into facts later; a test can hold that to see an unindexed save.
+  let indexing = true;
   const { promise: requested, resolve: markRequested } = Promise.withResolvers<void>();
   const episodeWaiters: (() => void)[] = [];
   const server = NodeHttp.createServer(async (request, response) => {
@@ -113,7 +115,7 @@ async function startGraphiti() {
     const held = episodes.some(({ group, id }) => group === body.group && id === body.id);
     if (!held) {
       episodes.push(body);
-      if (body.source === "text") {
+      if (indexing && body.source === "text") {
         const groupFacts = facts.get(body.group) ?? [];
         groupFacts.push({
           fact: String(body.body).replace(
@@ -154,6 +156,10 @@ async function startGraphiti() {
     nextEpisode: () => new Promise<void>((resolve) => episodeWaiters.push(resolve)),
     setMode: (next: typeof mode) => {
       mode = next;
+    },
+    /** While false, saved episodes are held but not turned into facts. */
+    setIndexing: (next: boolean) => {
+      indexing = next;
     },
     [Symbol.asyncDispose]: () => {
       server.closeAllConnections();

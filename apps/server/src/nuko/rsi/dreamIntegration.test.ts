@@ -786,7 +786,8 @@ describe("dreamIntegration RSI bridge", () => {
         const afterSkipReports = yield* listDreamReports(sql, botThreadId);
         assert.strictEqual(afterSkipReports.length, 1);
         assert.strictEqual(afterSkipReports[0]!.status, "skipped");
-        assert.strictEqual(afterSkipReports[0]!.workerThreadsReviewed, 1);
+        // The message gate runs before the RSI context loads, so a skipped dream reviews no worker.
+        assert.strictEqual(afterSkipReports[0]!.workerThreadsReviewed, 0);
 
         // Add a 4th owner message -> dream launches with RSI context & persists reviewed counts.
         yield* insertOwnerMessage(sql, {

@@ -588,7 +588,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
             stateDir: NodePath.join(dir, ".state"),
           } as ServerConfig.ServerConfig["Service"]),
           Layer.succeed(HostProcess.HomeDirectory, NodeOS.homedir()),
-          Layer.succeed(HostProcess.Platform, "darwin"),
+          // The read opens a real file, so it runs the descriptor check of the host it runs on.
         );
 
         const runRead = (input: Parameters<typeof nukoBotFileRead>[0]) =>

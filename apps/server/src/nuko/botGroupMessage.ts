@@ -105,7 +105,8 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  // Only a Bot can post, so only a Bot thread lists it (the same check as the handler's).
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
 /**
  * Linked-only peer endpoint for delivering a group message (woken turn or passive transcript

@@ -1598,9 +1598,12 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
           () => Effect.succeed(botConfig),
           { background: inline },
         );
-        // Simulate Hindsight not yet indexing the new save on recall (only the old pre-end copy exists).
+        // Simulate neither engine's search returning the new save on recall (Hindsight holds only the
+        // old pre-end copy; Graphiti acknowledges the save but its search misses the new fact).
         const originalPush = hsDualRestore.results.push.bind(hsDualRestore.results);
         hsDualRestore.results.push = () => hsDualRestore.results.length;
+        graphiti.setIndexing(false);
+        const episodesBeforeBlocked = graphiti.episodes.length;
         const blockedRestore = yield* restoreAutoRetiredMemory({
           botThreadId: jwcBotId,
           retirementId: retiredLog[0]!.id,
@@ -1608,9 +1611,14 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
         });
         expect(blockedRestore.restored).toBe(false);
         expect(getRecentAutoRetirements(jwcBotId)).toHaveLength(1);
+        // The blocked attempt still delivered the restored line to Graphiti.
+        expect(graphiti.episodes.length).toBe(episodesBeforeBlocked + 1);
+        const restoredEpisode = graphiti.episodes.at(-1)!.id;
         hsDualRestore.results.push = originalPush;
+        graphiti.setIndexing(true);
 
-        // Once the engine recalls the restored line as current, undo succeeds and clears its record.
+        // Once search returns the restored line as current, from the episode the blocked attempt
+        // delivered, undo succeeds and clears its record.
         graphiti.facts.set(group, [
           {
             uuid: "edge-old-submit-job-restored",
@@ -1618,6 +1626,7 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
             valid_at: "2026-12-08T01:00:00+00:00",
             invalid_at: null,
             created_at: "2026-12-08T01:00:00+00:00",
+            episodes: [restoredEpisode],
           },
         ]);
         const episodesBeforeRestore = graphiti.episodes.length;
@@ -1627,8 +1636,13 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
           memory,
         });
         expect(restored.restored).toBe(true);
-        expect(graphiti.episodes.length).toBe(episodesBeforeRestore + 1);
-        expect(graphiti.episodes.at(-1)?.body).toContain("launchctl submit -l nuko.wacli-sync");
+        // The blocked attempt already delivered the line, so the retry sends no duplicate episode.
+        expect(graphiti.episodes.length).toBe(episodesBeforeRestore);
+        expect(
+          graphiti.episodes.filter(({ body }) =>
+            body.includes("launchctl submit -l nuko.wacli-sync"),
+          ),
+        ).toHaveLength(1);
         expect(getRecentAutoRetirements(jwcBotId)).toEqual([]);
 
         // F3: Metadata-scoped shared rule retired by correction keeps its recovered scope in the undo log & restore.

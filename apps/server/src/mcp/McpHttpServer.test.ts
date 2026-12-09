@@ -2619,6 +2619,7 @@ it.effect(
           "t3_bot_file_read", // nuko: P35 lets a Bot read a file here or on a linked machine
           "t3_bot_file_write", // nuko: P38 lets a Bot change a file here or on a linked machine
           "t3_bot_goals_update", // nuko: a Bot's standing goals
+          "t3_bot_group_message", // nuko: Bot-to-Bot group chats
           "t3_bot_instructions", // nuko: Bots can manage their instructions
           "t3_bot_list", // nuko: any thread reaches a Bot by name
           "t3_bot_mcp_call", // nuko: a machine's own MCP servers, here or linked
