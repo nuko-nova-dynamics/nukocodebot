@@ -22,6 +22,7 @@ from graphiti_core import Graphiti
 from graphiti_core.cross_encoder.client import CrossEncoderClient
 from graphiti_core.driver.falkordb_driver import FalkorDriver
 from graphiti_core.embedder.client import EmbedderClient
+from graphiti_core.errors import GroupIdValidationError
 from graphiti_core.llm_client.client import LLMClient
 from graphiti_core.llm_client.config import LLMConfig
 
@@ -430,6 +431,121 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('FULLTEXT', rel_after.get('name', []))
         self.assertIn('FULLTEXT', rel_after.get('fact', []))
         self.assertNotIn('RANGE', rel_after.get('group_id', []))
+
+    def test_build_fulltext_query_formats_hyphenated_and_multi_group_ids(self) -> None:
+        driver = server.NukoFalkorDriver(falkor_db=self.db)
+        fields = server.FULLTEXT_CONTENT_FIELDS
+        self.assertEqual(
+            driver.build_fulltext_query(
+                'hermes-home Miami', ['nuko-bot-82051165-3d8d-4a5f-823e-bdd2ade08f4f']
+            ),
+            f'(@group_id:("nuko bot 82051165 3d8d 4a5f 823e bdd2ade08f4f")) (@{fields}:(hermes | home | Miami))',
+        )
+        self.assertEqual(
+            driver.build_fulltext_query('alpha', ['nuko_bot_1', 'nuko-shared']),
+            f'(@group_id:("nuko_bot_1"|"nuko shared")) (@{fields}:(alpha))',
+        )
+        self.assertEqual(driver.build_fulltext_query('the and of', ['nuko-shared']), '')
+        self.assertEqual(driver.build_fulltext_query('alpha', None), f'(@{fields}:(alpha))')
+        with self.assertRaises(GroupIdValidationError):
+            driver.build_fulltext_query('alpha', ['bad group!'])
+
+    async def test_hyphenated_group_id_matches_bm25_fulltext_without_semantic_hit(self) -> None:
+        group = 'nuko-bot-82051165-3d8d-4a5f-823e-bdd2ade08f4f'
+        other_group = 'nuko-bot-11111111-2222-3333-4444-555555555555'
+        driver = server.NukoFalkorDriver(falkor_db=self.db)
+        await driver.clone(group).ensure_indices(create_if_missing=True)
+
+        gr = self.db.select_graph(group)
+        # Store an embedding orthogonal to the query vector so semantic search returns 0 hits
+        # and the result can ONLY come from BM25 fulltext search.
+        stored_vec = [1.0] + [0.0] * 1023
+        query_vec = [0.0, 1.0] + [0.0] * 1022
+        await gr.query(
+            """
+            CREATE (a:Entity {uuid: 'n1', group_id: $g, name: 'Hermes'})
+            CREATE (b:Entity {uuid: 'n2', group_id: $g, name: 'Embed'})
+            CREATE (a)-[:RELATES_TO {
+                uuid: 'edge-bm25',
+                group_id: $g,
+                name: 'RUNS_ON',
+                fact: 'hermes-home runs memory-embed on port 8796',
+                episodes: [],
+                created_at: '2026-12-09T12:00:00+00:00',
+                fact_embedding: vecf32($v)
+            }]->(b)
+            CREATE (c:Entity {uuid: 'n3', group_id: $other, name: 'Other'})
+            CREATE (d:Entity {uuid: 'n4', group_id: $other, name: 'Target'})
+            CREATE (c)-[:RELATES_TO {
+                uuid: 'edge-other',
+                group_id: $other,
+                name: 'RUNS_ON',
+                fact: 'hermes-home unrelated fact in another group',
+                episodes: [],
+                created_at: '2026-12-09T12:00:00+00:00',
+                fact_embedding: vecf32($v)
+            }]->(d)
+            """,
+            {'g': group, 'other': other_group, 'v': stored_vec},
+        )
+
+        client = Graphiti(
+            graph_driver=driver,
+            llm_client=StubLLMClient(),
+            embedder=FakeEmbedder(vector=query_vec),
+            cross_encoder=StubCrossEncoder(),
+        )
+        resp = await server.search(
+            server.Query(group=group, query='hermes-home memory-embed', limit=5), client
+        )
+        self.assertEqual(len(resp['facts']), 1)
+        self.assertEqual(resp['facts'][0]['uuid'], 'edge-bm25')
+        self.assertIn('hermes-home', resp['facts'][0]['fact'])
+
+    async def test_search_terms_matching_group_id_do_not_return_unrelated_facts(self) -> None:
+        group = 'nuko-shared'
+        driver = server.NukoFalkorDriver(falkor_db=self.db)
+        await driver.clone(group).ensure_indices(create_if_missing=True)
+
+        gr = self.db.select_graph(group)
+        stored_vec = [1.0] + [0.0] * 1023
+        query_vec = [0.0, 1.0] + [0.0] * 1022
+        await gr.query(
+            """
+            CREATE (a:Entity {uuid: 'n1', group_id: $g, name: 'Payroll'})
+            CREATE (b:Entity {uuid: 'n2', group_id: $g, name: 'Pricing'})
+            CREATE (a)-[:RELATES_TO {
+                uuid: 'edge-payroll',
+                group_id: $g,
+                name: 'PAYS',
+                fact: 'Staff payroll runs every Friday',
+                episodes: [],
+                created_at: '2026-12-09T12:00:00+00:00',
+                fact_embedding: vecf32($v)
+            }]->(b)
+            CREATE (b)-[:RELATES_TO {
+                uuid: 'edge-pricing',
+                group_id: $g,
+                name: 'COSTS',
+                fact: 'Nuko Pro pricing is 20 dollars',
+                episodes: [],
+                created_at: '2026-12-09T12:00:00+00:00',
+                fact_embedding: vecf32($v)
+            }]->(a)
+            """,
+            {'g': group, 'v': stored_vec},
+        )
+
+        client = Graphiti(
+            graph_driver=driver,
+            llm_client=StubLLMClient(),
+            embedder=FakeEmbedder(vector=query_vec),
+            cross_encoder=StubCrossEncoder(),
+        )
+        resp = await server.search(
+            server.Query(group=group, query='Nuko pricing', limit=5), client
+        )
+        self.assertEqual([f['uuid'] for f in resp['facts']], ['edge-pricing'])
 
 
 if __name__ == '__main__':

@@ -95,15 +95,15 @@ const ABOUT_JULIO_BUDGET = 800;
 /** Each engine gets its own time; the turn waits for the slower one at most. */
 const TURN_BUDGETS: Record<EngineName, RecallBudget> = {
   hindsight: {
-    timeoutMs: 3_000,
+    timeoutMs: 5_000,
     concurrency: 4,
     maxTokens: 250,
     limit: 0,
     includeStalenessWitness: true,
   },
-  honcho: { timeoutMs: 1_500, concurrency: 4, maxTokens: 0, limit: 5 },
+  honcho: { timeoutMs: 5_000, concurrency: 4, maxTokens: 0, limit: 5 },
   graphiti: {
-    timeoutMs: 2_000,
+    timeoutMs: 5_000,
     concurrency: 4,
     maxTokens: 0,
     limit: 5,

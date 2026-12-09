@@ -351,7 +351,7 @@ it.effect("adds Graphiti's facts to the turn and gives up on it after its budget
       Effect.forkChild,
     );
     yield* Effect.promise(() => graphiti.requested);
-    yield* TestClock.adjust("2 seconds");
+    yield* TestClock.adjust("5 seconds");
     expect(yield* Fiber.join(turn)).toBe("Prompt\n\n[Bot memory is unavailable for this turn.]");
   }),
 );

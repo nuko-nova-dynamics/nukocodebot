@@ -20,11 +20,14 @@ from falkordb.asyncio import FalkorDB
 from fastapi import Depends, FastAPI, Header, HTTPException
 from graphiti_core import Graphiti
 from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
+from graphiti_core.driver.falkordb import STOPWORDS
+from graphiti_core.driver.falkordb.fulltext import sanitize_falkor_fulltext_query
 from graphiti_core.driver.falkordb_driver import FalkorDriver
 from graphiti_core.edges import EntityEdge
 from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
 from graphiti_core.errors import EdgeNotFoundError
 from graphiti_core.graph_queries import get_fulltext_indices, get_range_indices
+from graphiti_core.helpers import validate_group_ids
 from graphiti_core.llm_client.config import LLMConfig
 from graphiti_core.llm_client.openai_client import OpenAIClient
 from graphiti_core.nodes import EpisodeType
@@ -44,6 +47,7 @@ RELATES_TO_RANGE_INDEX_WITHOUT_GROUP_ID = (
 )
 DROP_RELATES_TO_GROUP_ID_RANGE_INDEX = 'DROP INDEX FOR ()-[e:RELATES_TO]-() ON (e.group_id)'
 RELATES_TO_FULLTEXT_FIELDS = ('name', 'fact', 'group_id')
+FULLTEXT_CONTENT_FIELDS = 'name|fact|summary|content|source|source_description'
 EXPECTED_INDEX_LABELS = frozenset(
     {
         'Community',
@@ -118,6 +122,40 @@ class NukoFalkorDriver(FalkorDriver):
                 break
             self._clones.pop(oldest_key, None)
         return cloned
+
+    def build_fulltext_query(
+        self, query: str, group_ids: list[str] | None = None, max_query_length: int = 128
+    ) -> str:
+        """Build a FalkorDB RediSearch query that matches hyphenated group IDs.
+
+        graphiti-core's build_falkor_fulltext_query escapes hyphens inside quotes
+        (@group_id:"nuko\\-bot\\-..."), which returns 0 hits in FalkorDB because RediSearch
+        tokenizes hyphens into separate words when indexing. Replacing separators with spaces
+        matches the indexed token sequence as an exact phrase while keeping group isolation.
+        """
+        validate_group_ids(group_ids)
+
+        group_filter = ''
+        if group_ids:
+            sanitized_groups = [sanitize_falkor_fulltext_query(gid) for gid in group_ids]
+            if all(sanitized_groups):
+                phrases = [f'"{gid}"' for gid in sanitized_groups]
+                group_filter = f'(@group_id:({"|".join(phrases)}))'
+
+        filtered_words = [
+            word
+            for word in sanitize_falkor_fulltext_query(query).split()
+            if word.lower() not in STOPWORDS
+        ]
+        if not filtered_words:
+            return ''
+
+        sanitized_query = ' | '.join(filtered_words)
+        if len(sanitized_query.split(' ')) + len(group_ids or []) >= max_query_length:
+            return ''
+
+        scoped_query = f'(@{FULLTEXT_CONTENT_FIELDS}:({sanitized_query}))'
+        return f'{group_filter} {scoped_query}' if group_filter else scoped_query
 
     async def execute_query(self, cypher_query_, **kwargs: Any):
         read_only = kwargs.pop('routing_', None) == 'r'

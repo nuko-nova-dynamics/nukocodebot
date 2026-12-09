@@ -481,7 +481,7 @@ it.effect("keeps the fast bank's memory when another bank times out before a tur
       Effect.forkChild,
     );
     yield* Effect.promise(() => hindsight.stalledRequest);
-    yield* TestClock.adjust("3 seconds");
+    yield* TestClock.adjust("5 seconds");
     const prompt = yield* Fiber.join(pending);
 
     expect(prompt).toContain("Shared fact");
@@ -780,7 +780,7 @@ it.live("puts Honcho beside Hindsight and keeps Hindsight when Honcho stalls", (
   }),
 );
 
-it.effect("drops stalled Honcho after its 1.5s budget while keeping Hindsight", () =>
+it.effect("drops stalled Honcho after its 5s budget while keeping Hindsight", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;
     const honcho = yield* honchoFixture;
@@ -792,7 +792,7 @@ it.effect("drops stalled Honcho after its 1.5s budget while keeping Hindsight", 
       "Prompt",
     ).pipe(Effect.forkChild);
     yield* Effect.promise(() => honcho.queried);
-    yield* TestClock.adjust("1500 millis");
+    yield* TestClock.adjust("5 seconds");
     const prompt = yield* Fiber.join(turn);
     expect(prompt).toContain("Acme first");
     expect(prompt).not.toContain("About Julio");
