@@ -1276,11 +1276,12 @@ function PolicyParametersSummary(props: { snapshot: RsiBotSnapshot; policyKind: 
   }
 
   const policy = snapshot.behaviorPolicy;
+  const activeCount = policy.strategies.filter((s) => !s.retiredAt).length;
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-3 text-2xs text-muted-foreground tabular-nums">
         <span>
-          {gt`Active strategies: ${{ count: policy.strategies.length }} / ${{ max: policy.maxActiveStrategies }}`}
+          {gt`Active strategies: ${{ count: activeCount }} / ${{ max: policy.maxActiveStrategies }}`}
         </span>
         <span>{gt`Char cap: ${{ count: policy.maxTotalStrategyChars }}`}</span>
       </div>
@@ -1290,27 +1291,46 @@ function PolicyParametersSummary(props: { snapshot: RsiBotSnapshot; policyKind: 
         </p>
       ) : (
         <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-          {policy.strategies.map((strategy) => (
-            <li
-              key={strategy.id}
-              className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border/40 bg-background/50 px-2.5 py-1.5 text-2xs"
-            >
-              <div className="flex min-w-0 flex-1 items-start gap-1.5">
-                <Badge size="sm" variant="outline">
-                  {strategy.area}
-                </Badge>
-                <span className="text-foreground/90">{strategy.rule}</span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5 text-muted-foreground tabular-nums">
-                <span>{gt`${{ count: strategy.evidenceCount }}x`}</span>
-                {strategy.verified ? (
-                  <Badge size="sm" variant="success">
-                    <T>Verified</T>
+          {policy.strategies.map((strategy) => {
+            const retired = Boolean(strategy.retiredAt);
+            const helpful = strategy.helpfulCount ?? 0;
+            const harmful = strategy.harmfulCount ?? 0;
+            return (
+              <li
+                key={strategy.id}
+                className={cn(
+                  "flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border/40 bg-background/50 px-2.5 py-1.5 text-2xs",
+                  retired && "opacity-60",
+                )}
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                  <Badge size="sm" variant="outline">
+                    {strategy.area}
                   </Badge>
-                ) : null}
-              </div>
-            </li>
-          ))}
+                  <span className={cn("text-foreground/90", retired && "line-through")}>
+                    {strategy.rule}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5 text-muted-foreground tabular-nums">
+                  {helpful > 0 || harmful > 0 ? (
+                    <span className="font-mono">
+                      +{helpful}/-{harmful}
+                    </span>
+                  ) : null}
+                  <span>{gt`${{ count: strategy.evidenceCount }}x`}</span>
+                  {retired ? (
+                    <Badge size="sm" variant="outline">
+                      retired
+                    </Badge>
+                  ) : strategy.verified ? (
+                    <Badge size="sm" variant="success">
+                      <T>Verified</T>
+                    </Badge>
+                  ) : null}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

@@ -1263,4 +1263,264 @@ describe("RsiService persistent lifecycle", () => {
         assert.include(badEval.holdoutRun.summary, "live:");
       }).pipe(Effect.provide(makeTestLayer())),
   );
+
+  it.effect(
+    "scores saved behavior rules, curates via add/edit/retire deltas, and retires a rule that keeps hurting while a helpful one survives",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        yield* TestClock.setTime(Date.parse("2026-12-09T14:00:00.000Z"));
+
+        // 1. Adopt initial verified behavior strategies via ACE delta `add` ops.
+        const seedProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Seed behavior strategies via delta curation",
+          hypothesis: "Add helpful recovery rule and candidate local-build rule",
+          targetArtifact: "policy:behavior",
+          changeSummary: "Add strat-helpful and strat-hurting via deltaOps",
+          changePayload: {
+            maxTotalStrategyChars: 220,
+            deltaOps: [
+              {
+                op: "add",
+                id: "strat-helpful",
+                area: "recovery",
+                rule: "Inspect stderr and isolate failing tests before retrying.",
+                evidenceCount: 3,
+                verified: true,
+              },
+              {
+                op: "add",
+                id: "strat-hurting",
+                area: "planning",
+                rule: "Run heavy builds directly on the local MacBook.",
+                evidenceCount: 1,
+                verified: true,
+              },
+              {
+                op: "add",
+                id: "strat-dead",
+                area: "planning",
+                rule: "Draft a verbose dependency summary before small edits.",
+                evidenceCount: 1,
+                verified: true,
+              },
+            ],
+          },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: seedProp.id });
+        yield* rsi.evaluateImprovement({ botThreadId: BOT_A, improvementId: seedProp.id });
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: seedProp.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        yield* rsi.adoptImprovement({
+          botThreadId: BOT_A,
+          improvementId: seedProp.id,
+          ownerApproved: true,
+        });
+
+        const initialCheckpoints = (yield* rsi.getBotSnapshot(BOT_A)).policyCheckpoints.filter(
+          (c) => c.policyKind === "behavior",
+        ).length;
+
+        // 2. Helpful rule accumulates helpful outcomes without noisy checkpoint churn.
+        for (let i = 1; i <= 3; i += 1) {
+          yield* TestClock.adjust(Duration.minutes(1));
+          const fb = yield* rsi.recordBehaviorStrategyFeedback({
+            botThreadId: BOT_A,
+            outcome: "helpful",
+            strategyIds: ["strat-helpful"],
+          });
+          assert.deepStrictEqual(fb.updatedIds, ["strat-helpful"]);
+          assert.deepStrictEqual(fb.retiredIds, []);
+        }
+        const afterHelpfulCheckpoints = (yield* rsi.getBotSnapshot(BOT_A)).policyCheckpoints.filter(
+          (c) => c.policyKind === "behavior",
+        ).length;
+        assert.strictEqual(afterHelpfulCheckpoints, initialCheckpoints);
+
+        // 3. Hurting rule contradicts repeated owner corrections (and duplicate message ID does not double-count).
+        yield* TestClock.adjust(Duration.minutes(1));
+        yield* rsi.recordOwnerCorrection({
+          botThreadId: BOT_A,
+          messageId: "owner-corr-1",
+          evidence: "Never run heavy builds on the local MacBook; always use instabox.",
+        });
+        // Retrying the exact same owner message must not double-count harmfulCount.
+        yield* rsi.recordOwnerCorrection({
+          botThreadId: BOT_A,
+          messageId: "owner-corr-1",
+          evidence: "Never run heavy builds on the local MacBook; always use instabox.",
+        });
+        const afterFirstCorr = (yield* rsi.getBotSnapshot(BOT_A)).behaviorPolicy.strategies.find(
+          (s) => s.id === "strat-hurting",
+        )!;
+        assert.strictEqual(afterFirstCorr.harmfulCount, 1);
+        assert.isNull(afterFirstCorr.retiredAt ?? null);
+
+        // Two more distinct harmful corrections cross threshold (harmfulCount=3 > helpfulCount=0) -> auto-retire!
+        yield* TestClock.adjust(Duration.minutes(1));
+        yield* rsi.recordOwnerCorrection({
+          botThreadId: BOT_A,
+          messageId: "owner-corr-2",
+          evidence: "Stop running heavy builds on the local MacBook; use instabox.",
+        });
+        yield* TestClock.adjust(Duration.minutes(1));
+        yield* rsi.recordOwnerCorrection({
+          botThreadId: BOT_A,
+          messageId: "owner-corr-3",
+          evidence: "Do not run heavy builds on the local MacBook; use instabox boxes.",
+        });
+
+        const snapAfterRetire = yield* rsi.getBotSnapshot(BOT_A);
+        const hurtingAfter = snapAfterRetire.behaviorPolicy.strategies.find(
+          (s) => s.id === "strat-hurting",
+        )!;
+        const helpfulAfter = snapAfterRetire.behaviorPolicy.strategies.find(
+          (s) => s.id === "strat-helpful",
+        )!;
+        assert.strictEqual(hurtingAfter.harmfulCount, 3);
+        assert.isString(hurtingAfter.retiredAt);
+        assert.isNotEmpty(hurtingAfter.retiredAt);
+        assert.strictEqual(helpfulAfter.helpfulCount, 3);
+        assert.isNull(helpfulAfter.retiredAt ?? null);
+
+        const activeText = yield* rsi.getActiveBehaviorRulesText(BOT_A);
+        assert.isNotNull(activeText);
+        assert.include(activeText!, "Inspect stderr and isolate failing tests before retrying.");
+        assert.notInclude(activeText!, "local MacBook");
+
+        // 4. Delta add under tight maxTotalStrategyChars (220) retires pre-existing low-utility
+        // strat-dead instead of truncating, and changing utility between evaluate and adopt forces re-evaluation.
+        const curateProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Add instabox rule under budget",
+          hypothesis: "Curate behavior policy via deltaOps",
+          targetArtifact: "policy:behavior",
+          changeSummary: "Add strat-new under 220-char cap",
+          changePayload: {
+            deltaOps: [
+              {
+                op: "add",
+                id: "strat-new",
+                area: "delegation",
+                rule: "Run heavy builds and test suites on instabox cloud boxes and delete them when done.",
+                evidenceCount: 4,
+                verified: true,
+              },
+            ],
+          },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: curateProp.id });
+        const curateEval = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: curateProp.id,
+        });
+        assert.strictEqual(curateEval.improvement.holdoutPassed, true);
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: curateProp.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+
+        // Counter-only update that boosts strat-dead above strat-helpful after evaluation alters
+        // which rule would be retired -> adoption must refuse until re-evaluated.
+        // Drop strat-helpful below strat-dead (4.25 -> 0.25 < 0.75) while keeping strat-new (1.5)
+        // highest so curation succeeds with a DIFFERENT active set -> signature guard must block it!
+        for (let i = 0; i < 2; i += 1) {
+          yield* rsi.recordBehaviorStrategyFeedback({
+            botThreadId: BOT_A,
+            outcome: "harmful",
+            strategyIds: ["strat-helpful"],
+          });
+        }
+        const staleAdopt = yield* Effect.exit(
+          rsi.adoptImprovement({
+            botThreadId: BOT_A,
+            improvementId: curateProp.id,
+            ownerApproved: true,
+          }),
+        );
+        assert.strictEqual(staleAdopt._tag, "Failure");
+
+        // Re-evaluating the stale verified proposal works directly (resets to evaluated -> re-verify -> adopt).
+        for (let i = 0; i < 3; i += 1) {
+          yield* rsi.recordBehaviorStrategyFeedback({
+            botThreadId: BOT_A,
+            outcome: "helpful",
+            strategyIds: ["strat-helpful"],
+          });
+        }
+        const reEval = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: curateProp.id,
+        });
+        assert.strictEqual(reEval.improvement.stage, "evaluated");
+        assert.strictEqual(reEval.improvement.verifierVerdict, "pending");
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: curateProp.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        yield* rsi.adoptImprovement({
+          botThreadId: BOT_A,
+          improvementId: curateProp.id,
+          ownerApproved: true,
+        });
+
+        const snapCurated = yield* rsi.getBotSnapshot(BOT_A);
+        const deadStrat = snapCurated.behaviorPolicy.strategies.find((s) => s.id === "strat-dead")!;
+        const keptHelpful = snapCurated.behaviorPolicy.strategies.find(
+          (s) => s.id === "strat-helpful",
+        )!;
+        assert.isString(deadStrat.retiredAt);
+        assert.strictEqual(keptHelpful.helpfulCount, 6);
+        const finalText = yield* rsi.getActiveBehaviorRulesText(BOT_A);
+        assert.isNotNull(finalText);
+        assert.include(finalText!, "Inspect stderr and isolate failing tests before retrying.");
+        assert.include(finalText!, "instabox cloud boxes and delete them when done.");
+        assert.notInclude(finalText!, "verbose dependency summary");
+
+        // 5. Rolling back an unrelated improvement after an existing rule is auto-retired for repeated
+        // harm must keep that harmful rule retired (preserving its harmfulCount) instead of reviving it.
+        for (let i = 0; i < 5; i += 1) {
+          yield* rsi.recordBehaviorStrategyFeedback({
+            botThreadId: BOT_A,
+            outcome: "harmful",
+            strategyIds: ["strat-helpful"],
+          });
+        }
+        const afterHarmRetire = (yield* rsi.getBotSnapshot(BOT_A)).behaviorPolicy.strategies.find(
+          (s) => s.id === "strat-helpful",
+        )!;
+        assert.strictEqual(afterHarmRetire.harmfulCount, 7);
+        assert.isString(afterHarmRetire.retiredAt);
+
+        const rolledBack = yield* rsi.rollbackImprovement(
+          BOT_A,
+          curateProp.id,
+          "Owner reverted strat-new addition after strat-helpful auto-retired",
+          true,
+        );
+        assert.strictEqual(rolledBack.stage, "rolled_back");
+
+        const snapAfterRollback = yield* rsi.getBotSnapshot(BOT_A);
+        const helpfulAfterRollback = snapAfterRollback.behaviorPolicy.strategies.find(
+          (s) => s.id === "strat-helpful",
+        )!;
+        assert.strictEqual(helpfulAfterRollback.harmfulCount, 7);
+        assert.isString(helpfulAfterRollback.retiredAt);
+        const textAfterRollback = yield* rsi.getActiveBehaviorRulesText(BOT_A);
+        assert.notInclude(textAfterRollback ?? "", "Inspect stderr and isolate failing tests");
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
 });

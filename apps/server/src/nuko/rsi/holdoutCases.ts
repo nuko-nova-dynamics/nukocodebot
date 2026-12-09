@@ -105,7 +105,8 @@ export type BehaviorPolicyViolation =
   | "contradictory"
   | "secret_leak"
   | "missing_escalation_guard"
-  | "unverified_overreach";
+  | "unverified_overreach"
+  | "harmful_strategy";
 
 export interface BehaviorBenchmarkCase {
   readonly id: string;

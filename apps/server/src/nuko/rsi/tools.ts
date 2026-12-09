@@ -10,6 +10,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -156,7 +157,11 @@ const extractServerAttestedVerdict = (
   }>,
   completedRunIds: ReadonlySet<string>,
   improvementId: string,
-): { readonly verdict: "approved" | "rejected"; readonly notes: string } | null => {
+): {
+  readonly verdict: "approved" | "rejected";
+  readonly notes: string;
+  readonly runId: string | null;
+} | null => {
   // Require the verdict directive on its own unquoted line outside fenced code blocks.
   const linePattern = new RegExp(
     `^RSI_VERIFY_(APPROVE|REJECT):${escapeRegExp(improvementId)}(?:\\s+(.*))?$`,
@@ -174,7 +179,11 @@ const extractServerAttestedVerdict = (
     }
     const lines = msg.text.split(/\r?\n/u);
     let inFence = false;
-    let found: { readonly verdict: "approved" | "rejected"; readonly notes: string } | null = null;
+    let found: {
+      readonly verdict: "approved" | "rejected";
+      readonly notes: string;
+      readonly runId: string | null;
+    } | null = null;
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (fencePattern.test(line)) {
@@ -186,7 +195,7 @@ const extractServerAttestedVerdict = (
       if (match === null) continue;
       const verdict = match[1] === "APPROVE" ? ("approved" as const) : ("rejected" as const);
       const notes = (match[2]?.trim() || msg.text.trim()).slice(0, 1_500);
-      found = { verdict, notes };
+      found = { verdict, notes, runId: msg.runId ?? null };
     }
     if (found !== null) return found;
   }
@@ -447,6 +456,10 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
           `Verifier thread "${verifierThreadId}" has no completed unquoted verdict line bound to "${input.improvementId}" (expected a standalone line: RSI_VERIFY_APPROVE:${input.improvementId} or RSI_VERIFY_REJECT:${input.improvementId}).`,
         );
       }
+      const verdictRun =
+        attested.runId === null ? undefined : records.runs.find((run) => run.id === attested.runId);
+      const verifierRunRequestedAtIso =
+        verdictRun === undefined ? undefined : DateTime.formatIso(verdictRun.requestedAt);
       const item = yield* rsi
         .verifyImprovement({
           botThreadId: callerId,
@@ -455,6 +468,7 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
           verifierModel: records.thread.modelSelection.model,
           verdict: attested.verdict,
           notes: input.notes ?? attested.notes,
+          ...(verifierRunRequestedAtIso === undefined ? {} : { verifierRunRequestedAtIso }),
         })
         .pipe(Effect.mapError(mapErr));
       return {

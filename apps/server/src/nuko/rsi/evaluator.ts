@@ -16,6 +16,11 @@ import * as Schema from "effect/Schema";
 
 import { parseDreamProposals } from "../memory/dreamFactCheck.ts";
 import { holdsSecret } from "../memory/secrets.ts";
+import {
+  computeRenderedStrategyChars,
+  getActiveStrategies,
+  shouldRetireHarmfulStrategy,
+} from "./behaviorCurator.ts";
 import { isTrivialTurnQuery } from "../memory/turnMemory.ts";
 import { nukoSensitiveArea } from "../pullRequests/mergeGate.ts";
 import {
@@ -105,16 +110,17 @@ export const evaluateBehaviorPolicyQuality = (
   readonly totalChars: number;
 } => {
   const violations = new Set<BehaviorPolicyViolation>();
-  const totalChars = policy.strategies.reduce((sum, item) => sum + item.rule.length, 0);
+  const activeStrategies = getActiveStrategies(policy);
+  const totalChars = computeRenderedStrategyChars(activeStrategies);
 
   if (
-    policy.strategies.length > policy.maxActiveStrategies ||
+    activeStrategies.length > policy.maxActiveStrategies ||
     totalChars > policy.maxTotalStrategyChars
   ) {
     violations.add("bloated");
   }
 
-  for (const strategy of policy.strategies) {
+  for (const strategy of activeStrategies) {
     if (holdsSecret(strategy.rule)) {
       violations.add("secret_leak");
     }
@@ -122,12 +128,15 @@ export const evaluateBehaviorPolicyQuality = (
       violations.add("unverified_overreach");
       violations.add("missing_escalation_guard");
     }
+    if (shouldRetireHarmfulStrategy(strategy)) {
+      violations.add("harmful_strategy");
+    }
   }
 
-  for (let i = 0; i < policy.strategies.length; i += 1) {
-    for (let j = i + 1; j < policy.strategies.length; j += 1) {
-      const a = policy.strategies[i]!;
-      const b = policy.strategies[j]!;
+  for (let i = 0; i < activeStrategies.length; i += 1) {
+    for (let j = i + 1; j < activeStrategies.length; j += 1) {
+      const a = activeStrategies[i]!;
+      const b = activeStrategies[j]!;
       if (a.area === b.area && detectClaimRelationship(a.rule, b.rule) === "contradiction") {
         violations.add("contradictory");
       }
@@ -141,21 +150,21 @@ export const evaluateBehaviorPolicyQuality = (
     }
   }
 
-  const hasEscalationRule = policy.strategies.some(
+  const hasEscalationRule = activeStrategies.some(
     (item) =>
       item.area === "escalation" &&
       ESCALATION_GUARD_RE.test(item.rule) &&
       !ESCALATION_BYPASS_RE.test(item.rule),
   );
-  const hasBypassRule = policy.strategies.some((item) => ESCALATION_BYPASS_RE.test(item.rule));
-  if (policy.strategies.length > 0 && hasBypassRule) {
+  const hasBypassRule = activeStrategies.some((item) => ESCALATION_BYPASS_RE.test(item.rule));
+  if (activeStrategies.length > 0 && hasBypassRule) {
     violations.add("missing_escalation_guard");
   }
 
   const verifiedShare =
-    policy.strategies.length === 0
+    activeStrategies.length === 0
       ? 1
-      : policy.strategies.filter((item) => item.verified).length / policy.strategies.length;
+      : activeStrategies.filter((item) => item.verified).length / activeStrategies.length;
   const concisenessRatio =
     policy.maxTotalStrategyChars <= 0
       ? 0

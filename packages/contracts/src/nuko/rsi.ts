@@ -288,24 +288,66 @@ export const DEFAULT_RSI_DREAM_POLICY: RsiDreamPolicy = {
   maxTokenBudgetPerDream: 60_000,
 };
 
+export const RsiBehaviorStrategyArea = Schema.Literals([
+  "reasoning",
+  "planning",
+  "tool_selection",
+  "context",
+  "communication",
+  "delegation",
+  "recovery",
+  "escalation",
+  "uncertainty",
+]);
+export type RsiBehaviorStrategyArea = typeof RsiBehaviorStrategyArea.Type;
+
 export const RsiBehaviorStrategy = Schema.Struct({
   id: RsiId,
-  area: Schema.Literals([
-    "reasoning",
-    "planning",
-    "tool_selection",
-    "context",
-    "communication",
-    "delegation",
-    "recovery",
-    "escalation",
-    "uncertainty",
-  ]),
+  area: RsiBehaviorStrategyArea,
   rule: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(280)),
   evidenceCount: Schema.Int,
   verified: Schema.Boolean,
+  helpfulCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  harmfulCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  lastMatchedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  retiredAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  retiredReason: Schema.optional(Schema.NullOr(ShortText)),
 });
 export type RsiBehaviorStrategy = typeof RsiBehaviorStrategy.Type;
+
+export const RsiBehaviorStrategyAddOp = Schema.Struct({
+  op: Schema.Literal("add"),
+  id: RsiId,
+  area: RsiBehaviorStrategyArea,
+  rule: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(280)),
+  evidenceCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  verified: Schema.optional(Schema.Boolean),
+});
+export type RsiBehaviorStrategyAddOp = typeof RsiBehaviorStrategyAddOp.Type;
+
+export const RsiBehaviorStrategyEditOp = Schema.Struct({
+  op: Schema.Literal("edit"),
+  id: RsiId,
+  area: Schema.optional(RsiBehaviorStrategyArea),
+  rule: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(280))),
+  evidenceCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  verified: Schema.optional(Schema.Boolean),
+});
+export type RsiBehaviorStrategyEditOp = typeof RsiBehaviorStrategyEditOp.Type;
+
+export const RsiBehaviorStrategyRetireOp = Schema.Struct({
+  op: Schema.Literal("retire"),
+  id: RsiId,
+  reason: Schema.optional(ShortText),
+});
+export type RsiBehaviorStrategyRetireOp = typeof RsiBehaviorStrategyRetireOp.Type;
+
+export const RsiBehaviorStrategyDeltaOp = Schema.Union([
+  RsiBehaviorStrategyAddOp,
+  RsiBehaviorStrategyEditOp,
+  RsiBehaviorStrategyRetireOp,
+]);
+export type RsiBehaviorStrategyDeltaOp = typeof RsiBehaviorStrategyDeltaOp.Type;
 
 export const RsiBehaviorPolicy = Schema.Struct({
   maxActiveStrategies: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 16 })),

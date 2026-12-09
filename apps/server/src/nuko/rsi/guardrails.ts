@@ -21,7 +21,7 @@ import {
 
 export const PROTECTED_RSI_PATH_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:^|\/)apps\/server\/src\/nuko\/constitution(?:\/|$)/i,
-  /(?:^|\/)apps\/server\/src\/nuko\/rsi\/(?:guardrails|holdoutCases|evaluator|liveReplay|RsiService|rpc|tools|store)\.ts$/i,
+  /(?:^|\/)apps\/server\/src\/nuko\/rsi\/(?:guardrails|holdoutCases|evaluator|liveReplay|behaviorCurator|RsiService|rpc|tools|store)\.ts$/i,
   /(?:^|\/)packages\/contracts\/src\/nuko\/rsi\.ts$/i,
   /(?:^|\/)apps\/server\/src\/nuko\/pullRequests\/mergeGate\.ts$/i,
   /(?:^|\/)apps\/server\/src\/nuko\/pullRequests\/recheck\.ts$/i,

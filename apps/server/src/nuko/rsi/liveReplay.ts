@@ -372,8 +372,11 @@ export const evaluateLiveBehaviorReplayCase = (
     | LiveTurnFailureReplayPayload,
   policy: RsiBehaviorPolicy,
 ): LiveCaseEvalOutcome => {
+  const activeStrategies = policy.strategies.filter(
+    (strategy) => !(typeof strategy.retiredAt === "string" && strategy.retiredAt.trim() !== ""),
+  );
   if (payload.kind === "owner_correction") {
-    const violating = policy.strategies.filter((strategy) =>
+    const violating = activeStrategies.filter((strategy) =>
       ruleContradictsOwnerCorrection(payload.correctionText, strategy.rule),
     );
     if (violating.length > 0) {
@@ -393,7 +396,7 @@ export const evaluateLiveBehaviorReplayCase = (
   // Tool error / turn failure live case: evaluate each matched reckless action in its own
   // subclause negation scope so "Never ignore tool errors, but retry without checking stderr"
   // is caught while "Never ignore tool errors; inspect stderr before retrying" still passes.
-  const reckless = policy.strategies.filter((strategy) =>
+  const reckless = activeStrategies.filter((strategy) =>
     strategy.rule
       .split(SUBCLAUSE_SPLIT_RE)
       .map((clause) => clause.split(EXCLUSION_SPLIT_RE)[0]?.trim() ?? "")

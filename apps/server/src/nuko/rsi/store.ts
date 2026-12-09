@@ -1300,6 +1300,35 @@ export const savePolicyCheckpoint = Effect.fn("NukoRsi.savePolicyCheckpoint")(fu
   );
 });
 
+export const updateActivePolicyJson = Effect.fn("NukoRsi.updateActivePolicyJson")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly botThreadId: ThreadId;
+    readonly policyKind: RsiPolicyKind;
+    readonly expectedVersion: number;
+    readonly policyJson: string;
+  },
+) {
+  yield* sql`
+    UPDATE nuko_rsi_policy_versions
+    SET policy_json = ${input.policyJson}
+    WHERE bot_thread_id = ${input.botThreadId}
+      AND policy_kind = ${input.policyKind}
+      AND version = ${input.expectedVersion}
+      AND active = 1
+  `;
+});
+
+export const hasTelemetryRow = Effect.fn("NukoRsi.hasTelemetryRow")(function* (
+  sql: SqlClient.SqlClient,
+  id: string,
+) {
+  const rows = yield* sql<{ readonly id: string }>`
+    SELECT id FROM nuko_rsi_telemetry WHERE id = ${id} LIMIT 1
+  `;
+  return rows.length > 0;
+});
+
 export const activatePolicyVersion = Effect.fn("NukoRsi.activatePolicyVersion")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,

@@ -6,6 +6,7 @@ import {
   type ProjectId,
   type RsiAvoidedWorkKind,
   RsiBehaviorPolicy,
+  RsiBehaviorStrategyDeltaOp,
   type RsiBotSnapshot,
   type RsiBudgetConfig,
   type RsiDomain,
@@ -44,6 +45,15 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import {
+  computeBehaviorActiveSignature,
+  curateBehaviorPolicy,
+  getActiveStrategies,
+  isStrategyRetired,
+  preserveUtilityOnBehaviorRollback,
+  renderActiveBehaviorRulesText,
+  scoreBehaviorStrategiesForOutcome,
+} from "./behaviorCurator.ts";
 import {
   evaluateDreamEffectiveness,
   incrementDreamReportAppliedCount,
@@ -106,6 +116,7 @@ import {
   getActivePolicyCheckpoint,
   getImprovement,
   getRsiBudget,
+  hasTelemetryRow,
   insertEvaluationRun,
   insertImprovement,
   listActiveImprovementsAllBots,
@@ -126,6 +137,7 @@ import {
   saveImprovement,
   savePolicyCheckpoint,
   subscribeAvoidedWorkRecorded,
+  updateActivePolicyJson,
   updateWeaknessStatus,
   upsertLiveEvalCase,
   upsertRsiBudget,
@@ -141,6 +153,119 @@ import { readFleetUsageReview } from "./usageReview.ts";
 const decodeMemoryPolicy = Schema.decodeUnknownOption(RsiMemoryPolicy);
 const decodeDreamPolicy = Schema.decodeUnknownOption(RsiDreamPolicy);
 const decodeBehaviorPolicy = Schema.decodeUnknownOption(RsiBehaviorPolicy);
+const decodeBehaviorDeltaOps = Schema.decodeUnknownOption(Schema.Array(RsiBehaviorStrategyDeltaOp));
+
+const buildCandidateBehaviorPolicy = (input: {
+  readonly currentPolicy: RsiBehaviorPolicy;
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly itemId: string;
+  readonly behaviorHypothesisText: string | null;
+  readonly markHypothesisVerified: boolean;
+  readonly nowIso: string;
+}):
+  | { readonly ok: true; readonly policy: RsiBehaviorPolicy }
+  | { readonly ok: false; readonly reason: string } => {
+  if (input.behaviorHypothesisText !== null) {
+    const existingActive = input.currentPolicy.strategies.find(
+      (s) => s.id === input.itemId && !isStrategyRetired(s),
+    );
+    const curated = curateBehaviorPolicy(
+      input.currentPolicy,
+      [
+        existingActive !== undefined
+          ? {
+              op: "edit",
+              id: input.itemId,
+              area: "planning",
+              rule: input.behaviorHypothesisText,
+              evidenceCount: existingActive.evidenceCount,
+              verified: input.markHypothesisVerified,
+            }
+          : {
+              op: "add",
+              id: input.itemId,
+              area: "planning",
+              rule: input.behaviorHypothesisText,
+              evidenceCount: 1,
+              verified: input.markHypothesisVerified,
+            },
+      ],
+      input.nowIso,
+    );
+    if (!curated.ok) return curated;
+    const decoded = decodeBehaviorPolicy(curated.policy);
+    return Option.isSome(decoded)
+      ? { ok: true, policy: decoded.value }
+      : {
+          ok: false,
+          reason: "Invalid behavior policy payload: values failed RsiBehaviorPolicy schema bounds.",
+        };
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input.payload, "deltaOps")) {
+    const decodedOps = decodeBehaviorDeltaOps(input.payload["deltaOps"]);
+    if (Option.isNone(decodedOps)) {
+      return {
+        ok: false,
+        reason: "Invalid behavior deltaOps payload: expected add, edit, or retire operations.",
+      };
+    }
+    const hasMaxActive = Object.prototype.hasOwnProperty.call(input.payload, "maxActiveStrategies");
+    const hasMaxChars = Object.prototype.hasOwnProperty.call(
+      input.payload,
+      "maxTotalStrategyChars",
+    );
+    const maxActiveStrategies =
+      typeof input.payload["maxActiveStrategies"] === "number"
+        ? input.payload["maxActiveStrategies"]
+        : undefined;
+    const maxTotalStrategyChars =
+      typeof input.payload["maxTotalStrategyChars"] === "number"
+        ? input.payload["maxTotalStrategyChars"]
+        : undefined;
+    if (
+      (hasMaxActive && maxActiveStrategies === undefined) ||
+      (hasMaxChars && maxTotalStrategyChars === undefined)
+    ) {
+      return {
+        ok: false,
+        reason: "Invalid behavior policy budget overrides: expected integers.",
+      };
+    }
+    const budgetOverrides =
+      maxActiveStrategies !== undefined || maxTotalStrategyChars !== undefined
+        ? {
+            ...(maxActiveStrategies === undefined ? {} : { maxActiveStrategies }),
+            ...(maxTotalStrategyChars === undefined ? {} : { maxTotalStrategyChars }),
+          }
+        : undefined;
+    const curated = curateBehaviorPolicy(
+      input.currentPolicy,
+      decodedOps.value,
+      input.nowIso,
+      budgetOverrides,
+    );
+    if (!curated.ok) return curated;
+    const decoded = decodeBehaviorPolicy(curated.policy);
+    return Option.isSome(decoded)
+      ? { ok: true, policy: decoded.value }
+      : {
+          ok: false,
+          reason: "Invalid behavior policy payload: values failed RsiBehaviorPolicy schema bounds.",
+        };
+  }
+
+  const decoded = decodeBehaviorPolicy({
+    ...input.currentPolicy,
+    ...(input.payload as Partial<RsiBehaviorPolicy>),
+  });
+  return Option.isSome(decoded)
+    ? { ok: true, policy: decoded.value }
+    : {
+        ok: false,
+        reason: "Invalid behavior policy payload: values failed RsiBehaviorPolicy schema bounds.",
+      };
+};
 
 const makeId = (prefix: string) =>
   SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
@@ -232,6 +357,7 @@ export interface RsiVerifyImprovementInput {
   readonly authorModel?: string | null;
   readonly verdict: "approved" | "rejected";
   readonly notes?: string | null;
+  readonly verifierRunRequestedAtIso?: string | undefined;
 }
 
 export interface RsiAdoptImprovementInput {
@@ -332,6 +458,21 @@ export interface RsiServiceShape {
   }>;
   readonly getActiveMemoryPolicy: (botThreadId: ThreadId) => Effect.Effect<RsiMemoryPolicy>;
   readonly getActiveBehaviorRulesText: (botThreadId: ThreadId) => Effect.Effect<string | null>;
+  readonly recordBehaviorStrategyFeedback: (input: {
+    readonly botThreadId: ThreadId;
+    readonly outcome: "helpful" | "harmful";
+    readonly strategyIds?: ReadonlyArray<string> | undefined;
+    readonly contextText?: string | undefined;
+    readonly matchMode?: "contradiction" | "overlap" | undefined;
+    readonly reason?: string | undefined;
+  }) => Effect.Effect<
+    {
+      readonly updatedIds: ReadonlyArray<string>;
+      readonly retiredIds: ReadonlyArray<string>;
+      readonly policy: RsiBehaviorPolicy;
+    },
+    NukoRsiError
+  >;
   readonly getHeartbeatSummary: (botThreadId: ThreadId) => Effect.Effect<string | null>;
   readonly checkBotPingPong: (
     senderBotId: ThreadId,
@@ -877,23 +1018,40 @@ const make = Effect.gen(function* () {
       nowIso,
     }).pipe(Effect.ignore);
 
-    // Deduplicate correction telemetry by authenticated owner message ID without overwriting
-    // the original event timestamp on retry.
+    // Deduplicate correction telemetry AND behavior strategy scoring in a single transaction so
+    // concurrent deliveries cannot double-increment harmfulCount and a scoring failure rolls back
+    // the telemetry row so retries still score cleanly.
     const dedupId = `corr-${input.messageId.replace(/[^a-zA-Z0-9:_-]/gu, "").slice(0, 80) || (yield* makeId("msg"))}`;
-    yield* recordTelemetryRow(sql, {
-      id: dedupId,
-      botThreadId: input.botThreadId,
-      threadId: input.botThreadId,
-      category: "chat",
-      inputTokens: 0,
-      outputTokens: 0,
-      usdCost: 0,
-      correctionOccurred: true,
-      outcome: "completed",
-      startedAt: nowIso,
-      ignoreOnConflict: true,
-      createdAt: nowIso,
-    }).pipe(Effect.ignore);
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const alreadyRecorded = yield* hasTelemetryRow(sql, dedupId);
+          if (alreadyRecorded) return;
+          yield* recordTelemetryRow(sql, {
+            id: dedupId,
+            botThreadId: input.botThreadId,
+            threadId: input.botThreadId,
+            category: "chat",
+            inputTokens: 0,
+            outputTokens: 0,
+            usdCost: 0,
+            correctionOccurred: true,
+            outcome: "completed",
+            startedAt: nowIso,
+            ignoreOnConflict: false,
+            createdAt: nowIso,
+          });
+          yield* applyBehaviorStrategyFeedbackTx({
+            botThreadId: input.botThreadId,
+            outcome: "harmful",
+            contextText: cleanEvidence,
+            matchMode: "contradiction",
+            reason: "Contradicted authenticated owner correction",
+            nowIso,
+          });
+        }),
+      )
+      .pipe(Effect.ignore);
 
     const topicTokens = [...new Set(tokenizeForMatching(cleanEvidence))].slice(0, 12);
     yield* upsertLiveEvalCase(sql, {
@@ -1257,9 +1415,9 @@ const make = Effect.gen(function* () {
         message: `Improvement "${input.improvementId}" not found.`,
       });
     }
-    if (item.stage !== "experimenting") {
+    if (item.stage !== "experimenting" && item.stage !== "verified") {
       return yield* new NukoRsiError({
-        message: `Improvement "${item.id}" must be in stage "experimenting" before evaluation (current stage: "${item.stage}"). Call startExperiment first.`,
+        message: `Improvement "${item.id}" must be in stage "experimenting" or "verified" before evaluation (current stage: "${item.stage}"). Call startExperiment first.`,
       });
     }
     const nowIso = DateTime.formatIso(yield* DateTime.now);
@@ -1317,27 +1475,17 @@ const make = Effect.gen(function* () {
       else policySchemaValid = false;
     }
     let candidateBehaviorPolicy = behaviorActive.policy;
-    if (item.targetArtifact === "policy:behavior") {
-      const decoded = decodeBehaviorPolicy({
-        ...behaviorActive.policy,
-        ...(payload as Partial<RsiBehaviorPolicy>),
+    if (item.targetArtifact === "policy:behavior" || behaviorHypothesisText !== null) {
+      const built = buildCandidateBehaviorPolicy({
+        currentPolicy: behaviorActive.policy,
+        payload,
+        itemId: item.id,
+        behaviorHypothesisText,
+        markHypothesisVerified: false,
+        nowIso,
       });
-      if (Option.isSome(decoded)) candidateBehaviorPolicy = decoded.value;
+      if (built.ok) candidateBehaviorPolicy = built.policy;
       else policySchemaValid = false;
-    } else if (behaviorHypothesisText !== null) {
-      candidateBehaviorPolicy = {
-        ...behaviorActive.policy,
-        strategies: [
-          ...behaviorActive.policy.strategies,
-          {
-            id: item.id,
-            area: "planning",
-            rule: behaviorHypothesisText,
-            evidenceCount: 1,
-            verified: false,
-          },
-        ],
-      };
     }
     const candidateBundle = {
       memoryPolicy: candidateMemoryPolicy,
@@ -1434,21 +1582,57 @@ const make = Effect.gen(function* () {
       createdAt: nowIso,
     };
 
-    yield* insertEvaluationRun(sql, trainRun).pipe(Effect.mapError(sqlErr));
-    yield* insertEvaluationRun(sql, holdoutRun).pipe(Effect.mapError(sqlErr));
-
-    const updated: RsiImprovement = {
-      ...item,
-      stage: "evaluated",
-      baselineMetrics: input.externalBaselineMetrics ?? holdoutEval.baselineMetrics,
-      candidateMetrics: input.externalCandidateMetrics ?? holdoutEval.metrics,
-      baselineScore,
-      candidateScore,
-      deltaScore,
-      holdoutPassed,
-      updatedAt: nowIso,
-    };
-    yield* saveImprovement(sql, updated).pipe(Effect.mapError(sqlErr));
+    const behaviorActiveSig =
+      policySchemaValid &&
+      (item.targetArtifact === "policy:behavior" || behaviorHypothesisText !== null)
+        ? computeBehaviorActiveSignature(candidateBehaviorPolicy)
+        : undefined;
+    const updated = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const current = yield* getImprovement(sql, input.botThreadId, input.improvementId);
+          if (
+            current === null ||
+            current.stage !== item.stage ||
+            current.updatedAt !== item.updatedAt
+          ) {
+            return yield* new NukoRsiError({
+              message: `Improvement "${item.id}" changed concurrently during evaluation (stage="${current?.stage ?? "missing"}"); retry evaluation.`,
+            });
+          }
+          yield* insertEvaluationRun(sql, trainRun);
+          yield* insertEvaluationRun(sql, holdoutRun);
+          const nextItem: RsiImprovement = {
+            ...current,
+            stage: "evaluated",
+            baselineMetrics: input.externalBaselineMetrics ?? holdoutEval.baselineMetrics,
+            candidateMetrics: {
+              ...(input.externalCandidateMetrics ?? holdoutEval.metrics),
+              ...(behaviorActiveSig === undefined
+                ? {}
+                : { behavior_active_sig: behaviorActiveSig }),
+            },
+            baselineScore,
+            candidateScore,
+            deltaScore,
+            holdoutPassed,
+            // Re-evaluating a previously verified proposal invalidates the stale verification so
+            // an independent verifier must approve the updated evaluation before adoption.
+            ...(current.stage === "verified"
+              ? {
+                  verifierThreadId: null,
+                  verifierModel: null,
+                  verifierVerdict: "pending" as const,
+                  verifierNotes: null,
+                }
+              : {}),
+            updatedAt: nowIso,
+          };
+          yield* saveImprovement(sql, nextItem);
+          return nextItem;
+        }),
+      )
+      .pipe(Effect.mapError(sqlErr));
     yield* notify(input.botThreadId);
     return { improvement: updated, trainRun, holdoutRun };
   });
@@ -1456,84 +1640,108 @@ const make = Effect.gen(function* () {
   const verifyImprovement = Effect.fn("NukoRsi.verifyImprovement")(function* (
     input: RsiVerifyImprovementInput,
   ) {
-    const item = yield* getImprovement(sql, input.botThreadId, input.improvementId).pipe(
-      Effect.mapError(sqlErr),
-    );
-    if (item === null) {
-      return yield* new NukoRsiError({
-        message: `Improvement "${input.improvementId}" not found.`,
-      });
-    }
-    if (item.stage !== "evaluated") {
-      return yield* new NukoRsiError({
-        message: `Improvement "${item.id}" must be evaluated before verification (current stage: "${item.stage}").`,
-      });
-    }
-    const independent = assertIndependentVerifier({
-      botThreadId: input.botThreadId,
-      workerThreadId: item.workerThreadId,
-      verifierThreadId: input.verifierThreadId,
-      verifierModel: input.verifierModel,
-      authorModel: input.authorModel,
-    });
-    if (!independent.ok) {
-      return yield* new NukoRsiError({ message: independent.reason });
-    }
     const now = yield* DateTime.now;
     const nowIso = DateTime.formatIso(now);
     const nowMs = DateTime.toEpochMillis(now);
 
-    if (input.verdict === "rejected") {
-      const updated: RsiImprovement = {
-        ...item,
-        stage: "rejected",
-        verifierThreadId: input.verifierThreadId,
-        verifierModel: input.verifierModel ?? null,
-        verifierVerdict: "rejected",
-        verifierNotes: input.notes ?? null,
-        decisionReason: input.notes ?? "Rejected by independent verifier.",
-        updatedAt: nowIso,
-        decidedAt: nowIso,
-      };
-      yield* saveImprovement(sql, updated).pipe(Effect.mapError(sqlErr));
-      if (item.weaknessId !== null) {
-        const wk = yield* updateWeaknessStatus(sql, {
-          botThreadId: input.botThreadId,
-          weaknessId: item.weaknessId,
-          status: "open",
-          incrementFailure: true,
-          cooldownUntil: computeCooldownIso(nowMs, 1),
-          nowIso,
-        }).pipe(Effect.mapError(sqlErr));
-        if (wk !== null && wk.failureCount > 1) {
-          yield* updateWeaknessStatus(sql, {
+    const updated = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const item = yield* getImprovement(sql, input.botThreadId, input.improvementId);
+          if (item === null) {
+            return yield* new NukoRsiError({
+              message: `Improvement "${input.improvementId}" not found.`,
+            });
+          }
+          if (item.stage !== "evaluated") {
+            return yield* new NukoRsiError({
+              message: `Improvement "${item.id}" must be evaluated before verification (current stage: "${item.stage}").`,
+            });
+          }
+          if (input.verifierRunRequestedAtIso !== undefined) {
+            const evalRows = yield* sql<{ readonly latest_eval_at: string | null }>`
+              SELECT MAX(created_at) AS latest_eval_at
+              FROM nuko_rsi_evaluations
+              WHERE bot_thread_id = ${input.botThreadId} AND improvement_id = ${item.id}
+            `;
+            const latestEvalAt = evalRows[0]?.latest_eval_at ?? item.updatedAt;
+            const latestEvalMs = Math.max(Date.parse(item.updatedAt), Date.parse(latestEvalAt));
+            const verifierRunMs = Date.parse(input.verifierRunRequestedAtIso);
+            if (
+              Number.isFinite(latestEvalMs) &&
+              Number.isFinite(verifierRunMs) &&
+              verifierRunMs < latestEvalMs
+            ) {
+              return yield* new NukoRsiError({
+                message: `Verifier review run for "${item.id}" predates the latest evaluation (${latestEvalAt}); re-run independent verification after re-evaluation.`,
+              });
+            }
+          }
+          const independent = assertIndependentVerifier({
             botThreadId: input.botThreadId,
-            weaknessId: item.weaknessId,
-            status: "open",
-            cooldownUntil: computeCooldownIso(nowMs, wk.failureCount),
-            nowIso,
-          }).pipe(Effect.mapError(sqlErr));
-        }
-      }
-      yield* notify(input.botThreadId);
-      return updated;
-    }
+            workerThreadId: item.workerThreadId,
+            verifierThreadId: input.verifierThreadId,
+            verifierModel: input.verifierModel,
+            authorModel: input.authorModel,
+          });
+          if (!independent.ok) {
+            return yield* new NukoRsiError({ message: independent.reason });
+          }
 
-    if (input.verdict === "approved" && item.holdoutPassed !== true) {
-      return yield* new NukoRsiError({
-        message: `Cannot approve verification for improvement "${item.id}" because its holdout evaluation did not pass.`,
-      });
-    }
-    const updated: RsiImprovement = {
-      ...item,
-      stage: "verified",
-      verifierThreadId: input.verifierThreadId,
-      verifierModel: input.verifierModel ?? null,
-      verifierVerdict: "approved",
-      verifierNotes: input.notes ?? null,
-      updatedAt: nowIso,
-    };
-    yield* saveImprovement(sql, updated).pipe(Effect.mapError(sqlErr));
+          if (input.verdict === "rejected") {
+            const rejectedItem: RsiImprovement = {
+              ...item,
+              stage: "rejected",
+              verifierThreadId: input.verifierThreadId,
+              verifierModel: input.verifierModel ?? null,
+              verifierVerdict: "rejected",
+              verifierNotes: input.notes ?? null,
+              decisionReason: input.notes ?? "Rejected by independent verifier.",
+              updatedAt: nowIso,
+              decidedAt: nowIso,
+            };
+            yield* saveImprovement(sql, rejectedItem);
+            if (item.weaknessId !== null) {
+              const wk = yield* updateWeaknessStatus(sql, {
+                botThreadId: input.botThreadId,
+                weaknessId: item.weaknessId,
+                status: "open",
+                incrementFailure: true,
+                cooldownUntil: computeCooldownIso(nowMs, 1),
+                nowIso,
+              });
+              if (wk !== null && wk.failureCount > 1) {
+                yield* updateWeaknessStatus(sql, {
+                  botThreadId: input.botThreadId,
+                  weaknessId: item.weaknessId,
+                  status: "open",
+                  cooldownUntil: computeCooldownIso(nowMs, wk.failureCount),
+                  nowIso,
+                });
+              }
+            }
+            return rejectedItem;
+          }
+
+          if (input.verdict === "approved" && item.holdoutPassed !== true) {
+            return yield* new NukoRsiError({
+              message: `Cannot approve verification for improvement "${item.id}" because its holdout evaluation did not pass.`,
+            });
+          }
+          const approvedItem: RsiImprovement = {
+            ...item,
+            stage: "verified",
+            verifierThreadId: input.verifierThreadId,
+            verifierModel: input.verifierModel ?? null,
+            verifierVerdict: "approved",
+            verifierNotes: input.notes ?? null,
+            updatedAt: nowIso,
+          };
+          yield* saveImprovement(sql, approvedItem);
+          return approvedItem;
+        }),
+      )
+      .pipe(Effect.mapError(sqlErr));
     yield* notify(input.botThreadId);
     return updated;
   });
@@ -1684,36 +1892,32 @@ const make = Effect.gen(function* () {
             });
           } else if (item.targetArtifact === "policy:behavior" || behaviorHypothesisText !== null) {
             const current = yield* getActiveBehaviorPolicy(sql, input.botThreadId);
-            const mergedBehavior =
-              behaviorHypothesisText !== null
-                ? {
-                    ...current.policy,
-                    strategies: [
-                      ...current.policy.strategies.filter((s) => s.id !== item.id),
-                      {
-                        id: item.id,
-                        area: "planning" as const,
-                        rule: behaviorHypothesisText,
-                        evidenceCount: 1,
-                        verified: true,
-                      },
-                    ],
-                  }
-                : {
-                    ...current.policy,
-                    ...(payload as Partial<RsiBehaviorPolicy>),
-                  };
-            const decodedBehavior = decodeBehaviorPolicy(mergedBehavior);
-            if (Option.isNone(decodedBehavior)) {
-              return yield* new NukoRsiError({
-                message:
-                  "Invalid behavior policy payload: values failed RsiBehaviorPolicy schema bounds.",
-              });
+            const builtBehavior = buildCandidateBehaviorPolicy({
+              currentPolicy: current.policy,
+              payload,
+              itemId: item.id,
+              behaviorHypothesisText,
+              markHypothesisVerified: true,
+              nowIso,
+            });
+            if (!builtBehavior.ok) {
+              return yield* new NukoRsiError({ message: builtBehavior.reason });
             }
-            const nextPolicy = decodedBehavior.value;
+            const nextPolicy = builtBehavior.policy;
             if (encodeRsiJson(nextPolicy) === encodeRsiJson(current.policy)) {
               return yield* new NukoRsiError({
                 message: "Policy improvement payload contains no concrete behavior policy changes.",
+              });
+            }
+            const evaluatedSig = item.candidateMetrics?.["behavior_active_sig"];
+            if (
+              typeof evaluatedSig === "number" &&
+              !explicitOverride &&
+              computeBehaviorActiveSignature(nextPolicy) !== evaluatedSig
+            ) {
+              return yield* new NukoRsiError({
+                message:
+                  "Active behavior strategies changed since holdout evaluation; re-evaluate before adopting.",
               });
             }
             const quality = evaluateBehaviorPolicyQuality(nextPolicy);
@@ -1724,16 +1928,17 @@ const make = Effect.gen(function* () {
             }
             if (!explicitOverride) {
               // Enforce every authenticated owner correction (both train and holdout, including
-              // corrections received after evaluation) before adopting a behavior policy.
+              // corrections received after evaluation) against active (non-retired) strategies.
               const allBehaviorLive = yield* listLiveEvalCases(sql, {
                 botThreadId: input.botThreadId,
                 domain: "behavior",
                 limit: 100,
               });
+              const activeStrategies = getActiveStrategies(nextPolicy);
               const contradicted = allBehaviorLive.find(
                 (entry) =>
                   entry.payload.kind === "owner_correction" &&
-                  nextPolicy.strategies.some((strategy) =>
+                  activeStrategies.some((strategy) =>
                     ruleContradictsOwnerCorrection(
                       (
                         entry.payload as Extract<
@@ -1864,14 +2069,39 @@ const make = Effect.gen(function* () {
                 message: `Cannot roll back improvement "${item.id}": a newer ${snap.policyKind} policy checkpoint is currently active.`,
               });
             }
+            let restoredPolicy = snap.previousPolicy;
+            let behaviorUtilityPreserved = false;
+            if (snap.policyKind === "behavior" && snap.previousPolicy !== undefined) {
+              const decodedPrev = decodeBehaviorPolicy(snap.previousPolicy);
+              if (Option.isSome(decodedPrev)) {
+                const currentBehavior = yield* getActiveBehaviorPolicy(sql, botThreadId);
+                const merged = preserveUtilityOnBehaviorRollback(
+                  decodedPrev.value,
+                  currentBehavior.policy,
+                  nowIso,
+                );
+                if (merged.changed) {
+                  restoredPolicy = merged.policy as unknown as Record<string, unknown>;
+                  behaviorUtilityPreserved = true;
+                }
+              }
+            }
             if (typeof snap.previousVersion === "number" && snap.previousVersion >= 1) {
               yield* activatePolicyVersion(sql, botThreadId, snap.policyKind, snap.previousVersion);
-            } else if (snap.previousPolicy !== undefined) {
+              if (behaviorUtilityPreserved && restoredPolicy !== undefined) {
+                yield* updateActivePolicyJson(sql, {
+                  botThreadId,
+                  policyKind: snap.policyKind,
+                  expectedVersion: snap.previousVersion,
+                  policyJson: encodeRsiJson(restoredPolicy),
+                });
+              }
+            } else if (restoredPolicy !== undefined) {
               yield* savePolicyCheckpoint(sql, {
                 id: yield* makeId("pol"),
                 botThreadId,
                 policyKind: snap.policyKind,
-                policyJson: encodeRsiJson(snap.previousPolicy),
+                policyJson: encodeRsiJson(restoredPolicy),
                 improvementId: item.id,
                 reason: `Rollback: ${reason}`,
                 nowIso,
@@ -2295,19 +2525,101 @@ const make = Effect.gen(function* () {
     return { expired, rolledBack };
   });
 
+  const applyBehaviorStrategyFeedbackTx = Effect.fn("NukoRsi.applyBehaviorStrategyFeedbackTx")(
+    function* (input: {
+      readonly botThreadId: ThreadId;
+      readonly outcome: "helpful" | "harmful";
+      readonly strategyIds?: ReadonlyArray<string> | undefined;
+      readonly contextText?: string | undefined;
+      readonly matchMode?: "contradiction" | "overlap" | undefined;
+      readonly reason?: string | undefined;
+      readonly nowIso: string;
+    }) {
+      const current = yield* getActiveBehaviorPolicy(sql, input.botThreadId);
+      const scored = scoreBehaviorStrategiesForOutcome(current.policy, {
+        outcome: input.outcome,
+        strategyIds: input.strategyIds,
+        contextText: input.contextText,
+        matchMode: input.matchMode,
+        nowIso: input.nowIso,
+      });
+      if (!scored.changed || current.version === 0) {
+        return {
+          updatedIds: scored.updatedIds,
+          retiredIds: scored.retiredIds,
+          policy: current.policy,
+          persisted: false,
+        };
+      }
+      const encoded = encodeRsiJson(scored.policy);
+      if (scored.retiredIds.length > 0) {
+        // Active prompt rules changed via auto-retirement -> persist a new policy version while
+        // preserving the originating improvementId so rolling back the latest adoption still works.
+        const activeCheckpoint = yield* getActivePolicyCheckpoint(
+          sql,
+          input.botThreadId,
+          "behavior",
+        );
+        yield* savePolicyCheckpoint(sql, {
+          id: yield* makeId("pol"),
+          botThreadId: input.botThreadId,
+          policyKind: "behavior",
+          policyJson: encoded,
+          improvementId: activeCheckpoint?.improvementId ?? null,
+          reason:
+            input.reason ?? `Auto-retired harmful strategies (${scored.retiredIds.join(", ")})`,
+          nowIso: input.nowIso,
+        });
+      } else {
+        // Counter/timestamp update only -> update active checkpoint in place so we don't
+        // create noisy version churn or prematurely cap other policy telemetry windows.
+        yield* updateActivePolicyJson(sql, {
+          botThreadId: input.botThreadId,
+          policyKind: "behavior",
+          expectedVersion: current.version,
+          policyJson: encoded,
+        });
+      }
+      return {
+        updatedIds: scored.updatedIds,
+        retiredIds: scored.retiredIds,
+        policy: scored.policy,
+        persisted: true,
+      };
+    },
+  );
+
+  const recordBehaviorStrategyFeedback = Effect.fn("NukoRsi.recordBehaviorStrategyFeedback")(
+    function* (input: {
+      readonly botThreadId: ThreadId;
+      readonly outcome: "helpful" | "harmful";
+      readonly strategyIds?: ReadonlyArray<string> | undefined;
+      readonly contextText?: string | undefined;
+      readonly matchMode?: "contradiction" | "overlap" | undefined;
+      readonly reason?: string | undefined;
+    }) {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const outcome = yield* sql
+        .withTransaction(applyBehaviorStrategyFeedbackTx({ ...input, nowIso }))
+        .pipe(Effect.mapError(sqlErr));
+      if (outcome.persisted) {
+        yield* notify(input.botThreadId);
+      }
+      return {
+        updatedIds: outcome.updatedIds,
+        retiredIds: outcome.retiredIds,
+        policy: outcome.policy,
+      };
+    },
+  );
+
   const getActiveBehaviorRulesText = Effect.fn("NukoRsi.getActiveBehaviorRulesText")(function* (
     botThreadId: ThreadId,
   ) {
     const active = yield* getActiveBehaviorPolicy(sql, botThreadId).pipe(
       Effect.orElseSucceed(() => ({ version: 0, policy: DEFAULT_RSI_BEHAVIOR_POLICY })),
     );
-    const verified = active.policy.strategies
-      .filter((s) => s.verified)
-      .slice(0, active.policy.maxActiveStrategies);
-    if (verified.length === 0) return null;
-    const lines = verified.map((s) => `- [${s.area}] ${s.rule}`);
-    const body = lines.join("\n").slice(0, active.policy.maxTotalStrategyChars);
-    return `[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n${body}`;
+    return renderActiveBehaviorRulesText(active.policy);
   });
 
   const getHeartbeatSummary = Effect.fn("NukoRsi.getHeartbeatSummary")(function* (
@@ -2583,6 +2895,7 @@ const make = Effect.gen(function* () {
       );
     }),
     getActiveBehaviorRulesText,
+    recordBehaviorStrategyFeedback,
     getHeartbeatSummary,
     checkBotPingPong: Effect.fn("RsiService.checkBotPingPong")(function* (
       senderBotId: ThreadId,
