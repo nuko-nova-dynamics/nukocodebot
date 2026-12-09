@@ -15,7 +15,13 @@ import * as Effect from "effect/Effect";
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
-import { nukoRunHumanReplies, nukoStoredPreview } from "./notifications/messagedKind.ts";
+import {
+  nukoMessaged,
+  nukoRunHumanReplies,
+  nukoRunHumanRepliesFromTurnItems,
+  nukoRunPeerTextsFromTurnItems,
+  nukoStoredPreview,
+} from "./notifications/messagedKind.ts";
 
 // A thread never changes role, so whether it is a Bot is read once per thread.
 const KNOWN_THREADS_LIMIT = 2_000;
@@ -140,37 +146,72 @@ export const makeNukoBotChatLine = (
   const runLine = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId, ended: boolean) {
     const { turnItems = [] } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
       turnItemRunId: runId,
-      turnItemTypes: ["user_message", "dynamic_tool"],
-      turnItemStatuses: ["completed"],
+      turnItemTypes: [
+        "user_message",
+        "assistant_message",
+        "dynamic_tool",
+        "user_input_request",
+        "notification",
+      ],
     });
     const users: Array<ShownLine | null> = [];
     for (const item of turnItems) users.push(yield* userLine(item));
     const chatRun = turnItems.some(
       (item) =>
-        item.type === "user_message" &&
-        isBotChatMessage({ ...item, id: item.messageId, createdBy: item.createdBy ?? "user" }),
+        (item.type === "user_message" &&
+          item.status === "completed" &&
+          isBotChatMessage({ ...item, id: item.messageId, createdBy: item.createdBy ?? "user" })) ||
+        (item.type === "user_input_request" &&
+          item.questionAnswer !== undefined &&
+          item.responseMode !== "message"),
     );
     let reply: ShownLine | null = null;
     if (ended && chatRun) {
-      const { messages = [] } = yield* projections.getThreadRecords(threadId, ["messages"], {
-        messageRunIds: [runId],
-        messageRoles: ["assistant"],
-      });
-      const runUsers = turnItems.flatMap((item) =>
-        item.type === "user_message"
-          ? [
-              {
-                id: item.messageId,
-                createdBy: item.createdBy ?? "user",
-                scheduledTaskId: item.scheduledTaskId,
-                senderThreadId: item.senderThreadId,
-                linkedSender: item.linkedSender,
-                createdAt: item.startedAt ?? item.updatedAt,
-              },
-            ]
-          : [],
+      const assistantTurnItems = turnItems.filter(
+        (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+          item.type === "assistant_message",
       );
-      const last = nukoRunHumanReplies(runUsers[0], runUsers, messages).at(-1);
+      let last:
+        | { readonly id?: string | undefined; readonly at: number; readonly text: string }
+        | undefined;
+      if (assistantTurnItems.length > 0) {
+        const omittedIds = assistantTurnItems
+          .filter((item) => item.textOmitted === true)
+          .map((item) => item.messageId);
+        const messageTextById =
+          omittedIds.length === 0
+            ? undefined
+            : new Map(
+                (yield* projections
+                  .getThreadRecords(threadId, ["messages"], { messageIds: omittedIds })
+                  .pipe(Effect.orElseSucceed(() => ({ messages: [] })))).messages.map((message) => [
+                  message.id,
+                  message.text,
+                ]),
+              );
+        last = nukoRunHumanRepliesFromTurnItems(turnItems, { messageTextById }).at(-1);
+      } else {
+        const { messages = [] } = yield* projections.getThreadRecords(threadId, ["messages"], {
+          messageRunIds: [runId],
+          messageRoles: ["assistant"],
+        });
+        const runUsers = turnItems.flatMap((item) =>
+          item.type === "user_message" && item.status === "completed"
+            ? [
+                {
+                  id: item.messageId,
+                  createdBy: item.createdBy ?? "user",
+                  scheduledTaskId: item.scheduledTaskId,
+                  senderThreadId: item.senderThreadId,
+                  linkedSender: item.linkedSender,
+                  nukoBotGroup: item.nukoBotGroup,
+                  createdAt: item.startedAt ?? item.updatedAt,
+                },
+              ]
+            : [],
+        );
+        last = nukoRunHumanReplies(undefined, runUsers, messages).at(-1);
+      }
       if (last !== undefined)
         reply = {
           key: `reply:${last.id ?? last.at}`,
@@ -206,22 +247,216 @@ export const makeNukoBotChatLine = (
   });
 
   /**
+   * Checks whether an existing `chatLine` or `messagePreview` came from a pre-fix peer
+   * message/reply or raw `"Assistant quote"` citation placeholder in the Bot's recent runs, and if
+   * so atomically replaces it under the orchestrator's thread lock (`replaceChatLineIfAt` /
+   * `replaceMessagePreviewIfAt`) so concurrent live updates can never be clobbered or rolled back.
+   */
+  const repairPollutedPreview = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    activeRunId: RunId | null,
+    config: {
+      readonly chatLine?: NukoBotChatLine | undefined;
+      readonly messagePreview?: string | undefined;
+      readonly messagedAt?: string | undefined;
+      readonly messagedPriority?: string | undefined;
+    },
+  ) {
+    const existingLine = config.chatLine;
+    const existingLineText = existingLine?.text;
+    const existingPreview =
+      config.messagedPriority === "urgent" ? undefined : config.messagePreview;
+    if (existingLineText === undefined && existingPreview === undefined) return;
+    const existingAt = existingLine === undefined ? Number.NaN : Date.parse(existingLine.at);
+    const existingMessagedAt =
+      config.messagedAt === undefined ? Number.NaN : Date.parse(config.messagedAt);
+    const { runs = [] } = yield* projections
+      .getThreadRecords(threadId, ["runs"], { latestRunLimit: 10 })
+      .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+    if (runs.length === 0) return;
+    const orderedRuns = [...runs].sort((left, right) => right.ordinal - left.ordinal);
+    const maybeRawCitation =
+      existingLine?.byUser === true && existingLineText?.includes("Assistant quote") === true;
+    let chatLinePolluted = false;
+    let messagePreviewPolluted = false;
+    for (const run of orderedRuns) {
+      const { turnItems = [] } = yield* projections
+        .getThreadRecords(threadId, ["turnItems"], {
+          turnItemRunId: run.id,
+          turnItemTypes: [
+            "user_message",
+            "assistant_message",
+            "user_input_request",
+            "notification",
+          ],
+        })
+        .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
+      const omittedIds = turnItems.flatMap((item) =>
+        (item.type === "user_message" || item.type === "assistant_message") &&
+        item.textOmitted === true
+          ? [item.messageId]
+          : [],
+      );
+      const messageTextById =
+        omittedIds.length === 0
+          ? undefined
+          : new Map(
+              (yield* projections
+                .getThreadRecords(threadId, ["messages"], { messageIds: omittedIds })
+                .pipe(Effect.orElseSucceed(() => ({ messages: [] })))).messages.map((message) => [
+                message.id,
+                message.text,
+              ]),
+            );
+      if (
+        !chatLinePolluted &&
+        maybeRawCitation &&
+        turnItems.some((item) => {
+          if (item.type !== "user_message" || item.status !== "completed") return false;
+          const raw =
+            item.textOmitted === true
+              ? (messageTextById?.get(item.messageId) ?? item.text)
+              : item.text;
+          return raw.includes("t3-citation://v1/") && nukoStoredPreview(raw) !== existingLineText;
+        })
+      ) {
+        chatLinePolluted = true;
+      }
+      const runCompletedAt =
+        run.completedAt != null ? DateTime.toEpochMillis(run.completedAt) : Number.NaN;
+      const peerLines = nukoRunPeerTextsFromTurnItems(turnItems, { messageTextById });
+      for (const peer of peerLines) {
+        const peerPreview = nukoStoredPreview(peer.text);
+        if (peerPreview === null) continue;
+        const minAt = Math.min(peer.startedAt ?? peer.at, peer.at) - 5_000;
+        const maxAt =
+          Math.max(
+            peer.startedAt ?? peer.at,
+            peer.at,
+            Number.isNaN(runCompletedAt) ? peer.at : runCompletedAt,
+          ) + 5_000;
+        if (
+          !chatLinePolluted &&
+          existingLineText !== undefined &&
+          peerPreview === existingLineText
+        ) {
+          if (Number.isNaN(existingAt) || (existingAt >= minAt && existingAt <= maxAt)) {
+            chatLinePolluted = true;
+          }
+        }
+        if (
+          !messagePreviewPolluted &&
+          existingPreview !== undefined &&
+          config.messagedAt !== undefined &&
+          peerPreview === existingPreview &&
+          !Number.isNaN(existingMessagedAt) &&
+          existingMessagedAt >= minAt &&
+          existingMessagedAt <= maxAt
+        ) {
+          messagePreviewPolluted = true;
+        }
+      }
+      if (
+        (existingLineText === undefined || chatLinePolluted) &&
+        (existingPreview === undefined || messagePreviewPolluted)
+      ) {
+        break;
+      }
+    }
+    if (!chatLinePolluted && !messagePreviewPolluted) return;
+
+    if (chatLinePolluted && existingLine !== undefined) {
+      let replacementLine: ShownLine | null = null;
+      for (const run of orderedRuns) {
+        const candidate = yield* runLine(threadId, run.id, activeRunId !== run.id);
+        if (candidate !== null) {
+          replacementLine = candidate;
+          break;
+        }
+      }
+      const nextChatLine: NukoBotChatLine | null =
+        replacementLine === null
+          ? null
+          : (() => {
+              const text = nukoStoredPreview(replacementLine.text);
+              return {
+                at: DateTime.formatIso(DateTime.makeUnsafe(replacementLine.at)),
+                ...(text === null ? {} : { text }),
+                ...(replacementLine.byUser ? { byUser: true as const } : {}),
+              };
+            })();
+      written.delete(threadId);
+      yield* engine.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`nuko-bot-chat-line-repair:${threadId}:${existingLine.at}`),
+        threadId,
+        nukoBotChain: {
+          chatLine: nextChatLine,
+          replaceChatLineIfAt: existingLine.at,
+        },
+      });
+    }
+
+    if (messagePreviewPolluted && config.messagedAt !== undefined) {
+      let replacementBotPreview: string | null = null;
+      for (const run of orderedRuns) {
+        const startedBy =
+          typeof projections.getRunMessage === "function"
+            ? yield* projections
+                .getRunMessage(threadId, run.id)
+                .pipe(Effect.orElseSucceed(() => undefined))
+            : undefined;
+        const preview = (yield* nukoMessaged(projections, threadId, run.id, startedBy).pipe(
+          Effect.orElseSucceed(() => ({ nukoBotChain: { messagePreview: null } })),
+        )).nukoBotChain.messagePreview;
+        if (preview !== null) {
+          replacementBotPreview = preview;
+          break;
+        }
+      }
+      yield* engine.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(
+          `nuko-bot-message-preview-repair:${threadId}:${config.messagedAt}`,
+        ),
+        threadId,
+        nukoBotChain: {
+          messagePreview: replacementBotPreview,
+          replaceMessagePreviewIfAt: config.messagedAt,
+        },
+      });
+    }
+  });
+
+  /**
    * Bots without a line yet, such as every Bot after an upgrade, take theirs from their latest
-   * run, so a row does not wait for the next message to catch up.
+   * run, so a row does not wait for the next message to catch up. Existing lines that came from a
+   * pre-fix peer reply or raw citation placeholder are repaired from recent runs.
    */
   const backfill = Effect.fnUntraced(function* () {
     const bots = yield* projections.listBots();
     for (const { threadId } of bots) {
       const config = yield* botConfig(threadId);
-      if (config === null || config.chatLine !== undefined) continue;
+      if (config === null) continue;
       const shell = yield* projections
         .getThreadShell(threadId)
         .pipe(Effect.orElseSucceed(() => null));
       if (shell?.latestRunId == null) continue;
+      if (config.chatLine !== undefined) {
+        yield* repairPollutedPreview(threadId, shell.activeRunId, config).pipe(
+          Effect.ignoreCause({ log: true }),
+        );
+        continue;
+      }
       const ended = shell.activeRunId !== shell.latestRunId;
       yield* write(threadId, yield* runLine(threadId, shell.latestRunId, ended)).pipe(
         Effect.ignoreCause({ log: true }),
       );
+      if (config.messagePreview !== undefined) {
+        yield* repairPollutedPreview(threadId, shell.activeRunId, config).pipe(
+          Effect.ignoreCause({ log: true }),
+        );
+      }
     }
   });
 

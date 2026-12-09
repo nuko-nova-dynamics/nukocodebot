@@ -377,6 +377,18 @@ it.effect("an alert says what the Bot said or asked, and never sends a secret to
       body: "Run pnpm install in the Nuko checkout?",
     });
 
+    // An opaque credential quoted in a citation link still holds its key label in `prefix`.
+    yield* request({
+      id: "quoted-secret",
+      threadId: botId,
+      choices: ["accept", "decline"],
+      text: "Confirm [Assistant quote](t3-citation://v1/env/thread/msg?text=mySuperSecretPass99&start=9&end=28&prefix=password%3D&suffix=)?",
+    });
+    assert.deepEqual(yield* words(), {
+      title: "Nico",
+      body: "Needs an approval.",
+    });
+
     yield* request({
       id: "which-machine",
       kind: "user_input",

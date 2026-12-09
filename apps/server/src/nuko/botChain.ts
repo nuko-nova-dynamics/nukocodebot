@@ -267,7 +267,9 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   )
     return yield* Effect.fail("Whether a Bot's tools need you is set by the server.");
   if (
-    update.chatLine !== undefined &&
+    (update.chatLine !== undefined ||
+      update.replaceChatLineIfAt !== undefined ||
+      update.replaceMessagePreviewIfAt !== undefined) &&
     (yield* Effect.serviceOption(NukoAuthorityEditor))._tag === "Some"
   )
     return yield* Effect.fail("A Bot's latest chat line is set by the server.");
@@ -276,19 +278,46 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     messagedListOnly,
     messagedPriority,
     messagePreview,
+    replaceMessagePreviewIfAt,
     progress,
     chatLine,
+    replaceChatLineIfAt,
     openWork,
     openWorkHidden,
     toolsNeedYou,
     ...settings
   } = update;
-  // Set only with messagedAt, like the message's kind and preview.
+  if (replaceChatLineIfAt !== undefined && chatLine === undefined) {
+    return yield* Effect.fail("A Bot's latest chat line repair requires chatLine.");
+  }
+  if (
+    replaceMessagePreviewIfAt !== undefined &&
+    (messagePreview === undefined ||
+      messagedKind !== undefined ||
+      messagedListOnly !== undefined ||
+      messagedPriority !== undefined ||
+      command.botMessagedAt !== undefined)
+  ) {
+    return yield* Effect.fail("A Bot's message preview repair changes only messagePreview.");
+  }
+  // Set only with messagedAt, like the message's kind and preview (except conditional preview repair).
   const messageMark =
     messagedKind !== undefined ||
     messagedListOnly !== undefined ||
     messagedPriority !== undefined ||
-    messagePreview !== undefined;
+    (messagePreview !== undefined && replaceMessagePreviewIfAt === undefined);
+  const previewRepair = replaceMessagePreviewIfAt !== undefined;
+  if (
+    previewRepair &&
+    (chatLine !== undefined ||
+      progress !== undefined ||
+      openWork !== undefined ||
+      openWorkHidden !== undefined ||
+      toolsNeedYou !== undefined ||
+      Object.values(settings).some((value) => value !== undefined))
+  ) {
+    return yield* Effect.fail("A Bot's message preview repair changes on its own.");
+  }
   if (
     chatLine !== undefined &&
     (messageMark ||

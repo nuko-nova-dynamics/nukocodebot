@@ -362,3 +362,81 @@ it.effect("previews Julio's steered reply when Julio joins a peer-started run", 
     assert.strictEqual(result.nukoBotChain.messagePreview, "Staging is green too.");
   }),
 );
+
+it.effect(
+  "uses ordinal-ordered turn items in nukoMessaged so peer steers never leak into messagePreview",
+  () =>
+    Effect.gen(function* () {
+      const runId = RunId.make("run:mixed-turn-items");
+      const miamiId = ThreadId.make("thread:miami");
+      const turnItems = [
+        {
+          id: "item-julio",
+          type: "user_message",
+          messageId: MessageId.make("m:julio"),
+          threadId: botId,
+          runId,
+          ordinal: 1,
+          status: "completed",
+          createdBy: "user",
+          creationSource: "web",
+          text: "Status?",
+          startedAt: DateTime.makeUnsafe("2026-12-08T22:41:00.000Z"),
+          updatedAt: DateTime.makeUnsafe("2026-12-08T22:41:00.000Z"),
+        },
+        {
+          id: "item-human-reply",
+          type: "assistant_message",
+          messageId: MessageId.make("a:human"),
+          threadId: botId,
+          runId,
+          ordinal: 2,
+          status: "completed",
+          streaming: false,
+          phase: "final_answer",
+          text: "All green on staging.",
+          completedAt: DateTime.makeUnsafe("2026-12-08T22:42:00.000Z"),
+          updatedAt: DateTime.makeUnsafe("2026-12-08T22:42:00.000Z"),
+        },
+        {
+          id: "item-peer-steer",
+          type: "user_message",
+          messageId: MessageId.make("m:peer"),
+          threadId: botId,
+          runId,
+          ordinal: 3,
+          status: "completed",
+          createdBy: "agent",
+          creationSource: "server",
+          senderThreadId: miamiId,
+          text: "Miami Web AI's answer to your message:\n\nAll good.",
+          startedAt: DateTime.makeUnsafe("2026-12-08T22:43:33.887Z"),
+          updatedAt: DateTime.makeUnsafe("2026-12-08T22:43:33.887Z"),
+        },
+        {
+          id: "item-peer-reply",
+          type: "assistant_message",
+          messageId: MessageId.make("a:peer"),
+          threadId: botId,
+          runId,
+          ordinal: 4,
+          status: "completed",
+          streaming: false,
+          phase: "final_answer",
+          text: "Nothing needs doing on my side either.",
+          completedAt: DateTime.makeUnsafe("2026-12-08T22:43:36.825Z"),
+          updatedAt: DateTime.makeUnsafe("2026-12-08T22:43:36.825Z"),
+        },
+      ];
+      const store = {
+        getThreadRecords: (_threadId: ThreadId, fields: ReadonlyArray<string>) => {
+          if (fields.includes("runs")) return Effect.succeed({ runs: [] });
+          if (fields.includes("turnItems")) return Effect.succeed({ turnItems });
+          return Effect.succeed({ messages: [] });
+        },
+      } as never;
+
+      const result = yield* nukoMessaged(store, botId, runId, undefined);
+      assert.strictEqual(result.nukoBotChain.messagePreview, "All green on staging.");
+    }),
+);

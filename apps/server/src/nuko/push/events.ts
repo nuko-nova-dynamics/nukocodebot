@@ -44,7 +44,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { NukoBotChat } from "../botChat/BotChatService.ts";
-import { holdsSecretValue } from "../memory/secrets.ts";
+import { holdsSecretValue, quotesHoldSecretValue } from "../memory/secrets.ts";
 import { shouldSuppressForDesktopActive } from "./desktopPresence.ts";
 import { RoutineEvents } from "../routines/RoutineEvents.ts";
 import {
@@ -268,8 +268,16 @@ const LINE_BY_KIND: Record<NukoNotifyKind, string> = {
  * and neither is text the item does not have; the kind's line stands in.
  */
 function alertText(item: CurrentItem): { readonly subtitle?: string; readonly body: string } {
+  const raw = item.text ?? "";
   const text = item.text == null ? null : nukoBotMessagePreview(item.text);
-  if (text === null || holdsSecretValue(item.text ?? "")) return { body: LINE_BY_KIND[item.kind] };
+  if (
+    text === null ||
+    holdsSecretValue(raw) ||
+    quotesHoldSecretValue(raw) ||
+    holdsSecretValue(text)
+  ) {
+    return { body: LINE_BY_KIND[item.kind] };
+  }
   return item.kind === "message"
     ? { body: text }
     : { subtitle: LINE_BY_KIND[item.kind], body: text };

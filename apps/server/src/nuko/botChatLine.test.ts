@@ -45,6 +45,50 @@ const userItem = (
     ...fields,
   }) as unknown as OrchestrationV2TurnItem;
 
+const assistantItem = (
+  id: string,
+  at: number,
+  text: string,
+  fields: Record<string, unknown> = {},
+): OrchestrationV2TurnItem =>
+  ({
+    id: TurnItemId.make(`item-${id}`),
+    type: "assistant_message",
+    messageId: MessageId.make(id),
+    threadId: botId,
+    runId,
+    nodeId: null,
+    text,
+    streaming: false,
+    status: "completed",
+    startedAt: DateTime.makeUnsafe(at),
+    completedAt: DateTime.makeUnsafe(at),
+    updatedAt: DateTime.makeUnsafe(at),
+    ...fields,
+  }) as unknown as OrchestrationV2TurnItem;
+
+const notificationItem = (
+  id: string,
+  at: number,
+  summary: string,
+  fields: Record<string, unknown> = {},
+): OrchestrationV2TurnItem =>
+  ({
+    id: TurnItemId.make(`item-${id}`),
+    type: "notification",
+    threadId: botId,
+    runId,
+    nodeId: null,
+    status: "completed",
+    source: { kind: "system" },
+    outcome: "updated",
+    summary,
+    startedAt: DateTime.makeUnsafe(at),
+    completedAt: DateTime.makeUnsafe(at),
+    updatedAt: DateTime.makeUnsafe(at),
+    ...fields,
+  }) as unknown as OrchestrationV2TurnItem;
+
 const sendItem = (id: string, at: number, message: string): OrchestrationV2TurnItem =>
   ({
     id: TurnItemId.make(id),
@@ -68,17 +112,44 @@ const settled = { type: "thread.run_settled", threadId: botId, runId };
 const world = (
   input: {
     readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly turnItemsByRun?: Readonly<Record<string, ReadonlyArray<OrchestrationV2TurnItem>>>;
+    readonly runs?: ReadonlyArray<{ readonly id: RunId; readonly ordinal: number }>;
     readonly replies?: ReadonlyArray<{ readonly at: number; readonly text: string }>;
     readonly activeRunId?: RunId | null;
+    readonly initialChatLine?: {
+      readonly at: string;
+      readonly text?: string;
+      readonly byUser?: true;
+    };
+    readonly initialMessagedAt?: string;
+    readonly initialMessagePreview?: string;
+    readonly seenCommandIds?: ReadonlySet<string>;
   } = {},
 ) => {
   const lines: Array<unknown> = [];
-  let config: Record<string, unknown> = { enabled: true, muteChildren: false };
+  const seen = new Set<string>(input.seenCommandIds);
+  let config: Record<string, unknown> = {
+    enabled: true,
+    muteChildren: false,
+    ...(input.initialChatLine === undefined ? {} : { chatLine: input.initialChatLine }),
+    ...(input.initialMessagedAt === undefined ? {} : { messagedAt: input.initialMessagedAt }),
+    ...(input.initialMessagePreview === undefined
+      ? {}
+      : { messagePreview: input.initialMessagePreview }),
+  };
   const reactor = makeNukoBotChatLine(
     {
-      dispatch: (command: { nukoBotChain: NukoBotChainUpdate }) =>
+      dispatch: (command: {
+        commandId: string;
+        botMessagedAt?: string;
+        nukoBotChain: NukoBotChainUpdate;
+      }) =>
         Effect.sync(() => {
-          lines.push(command.nukoBotChain.chatLine);
+          // Simulate orchestrator receipt deduplication: repeated commandIds are no-ops.
+          if (seen.has(command.commandId)) return;
+          seen.add(command.commandId);
+          if (command.nukoBotChain.chatLine !== undefined)
+            lines.push(command.nukoBotChain.chatLine);
           config = applyNukoBotChainUpdate(config, command.nukoBotChain);
         }),
     } as never,
@@ -94,17 +165,23 @@ const world = (
       getThreadRecords: (
         _threadId: ThreadId,
         fields: ReadonlyArray<string>,
-        filter: { readonly runIds?: ReadonlyArray<RunId> },
+        filter: { readonly runIds?: ReadonlyArray<RunId>; readonly turnItemRunId?: RunId },
       ) =>
         Effect.succeed(
           fields[0] === "runs"
             ? {
-                runs: [{ id: firstRunId, ordinal: 1 }].filter((run) =>
-                  filter.runIds?.includes(run.id),
+                runs: (input.runs ?? [{ id: firstRunId, ordinal: 1 }]).filter(
+                  (run) => filter.runIds === undefined || filter.runIds.includes(run.id),
                 ),
               }
             : fields[0] === "turnItems"
-              ? { turnItems: input.turnItems ?? [] }
+              ? {
+                  turnItems:
+                    filter.turnItemRunId !== undefined &&
+                    input.turnItemsByRun?.[filter.turnItemRunId] !== undefined
+                      ? input.turnItemsByRun[filter.turnItemRunId]!
+                      : (input.turnItems ?? []),
+                }
               : {
                   messages: (input.replies ?? []).map((reply, index) => ({
                     id: MessageId.make(`reply-${index}`),
@@ -270,5 +347,301 @@ it.effect(
       });
       yield* reactor.onRunSettled(settled);
       assert.deepStrictEqual(lines, [{ at: iso(2_000), text: "Staging is green." }]);
+    }),
+);
+
+it.effect(
+  "keeps JWC's sidebar line on Julio's human lane when Miami Web AI steers and finishes the run",
+  () =>
+    Effect.gen(function* () {
+      const miamiId = ThreadId.make("bot-miami");
+      const { reactor, config } = world({
+        turnItems: [
+          notificationItem("wake", 1_000, "Command finished", { ordinal: 1 }),
+          userItem("julio", 2_000, "did you get it?", { ordinal: 2 }),
+          sendItem("sent-1", 3_000, "Both items are moving."),
+          userItem("miami-1", 4_000, "For you, from my mail watch.", {
+            ordinal: 4,
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: miamiId,
+          }),
+          assistantItem("a-1", 5_000, "So far Q6-Q7...", { ordinal: 5 }),
+          userItem("miami-2", 6_000, "Miami Web AI's answer to your message:\n\nAll good.", {
+            ordinal: 6,
+            createdBy: "agent",
+            creationSource: "server",
+            senderThreadId: miamiId,
+          }),
+          assistantItem(
+            "a-2",
+            7_000,
+            "Nothing needs doing on my side either. Miami Web AI confirmed both items stay with me.",
+            { ordinal: 7 },
+          ),
+        ],
+      });
+      yield* reactor.onRunSettled(settled);
+      assert.deepStrictEqual(config().chatLine, {
+        at: iso(3_000),
+        text: "Both items are moving.",
+      });
+    }),
+);
+
+it.effect(
+  "uses turn-item ordinal order over skewed timestamps and skips commentary, cancelled, and group replies",
+  () =>
+    Effect.gen(function* () {
+      const { reactor, config } = world({
+        turnItems: [
+          notificationItem("wake", 1_000, "Background wake", { ordinal: 1 }),
+          assistantItem("private-pre-steer", 1_500, "Checking private wake logs.", { ordinal: 2 }),
+          userItem("julio", 2_000, "how is prod?", { ordinal: 3 }),
+          assistantItem("commentary", 2_200, "Checking pods now.", {
+            ordinal: 4,
+            phase: "commentary",
+          }),
+          assistantItem("human-reply", 2_500, "Prod is healthy.", {
+            ordinal: 5,
+            phase: "final_answer",
+          }),
+          assistantItem("cancelled", 2_600, "Aborted draft.", {
+            ordinal: 6,
+            status: "cancelled",
+          }),
+          // Skewed timestamp earlier than human-reply, but higher ordinal -> must still be peer-owned.
+          userItem("group-steer", 2_400, "Group ping", {
+            ordinal: 7,
+            createdBy: "agent",
+            creationSource: "mcp",
+            nukoBotGroup: { groupId: "life-chat", groupName: "Life chat", hop: 0 },
+          }),
+          assistantItem("group-reply", 2_450, "Group reply that must stay out of sidebar.", {
+            ordinal: 8,
+            phase: "final_answer",
+          }),
+        ],
+      });
+      yield* reactor.onRunSettled(settled);
+      assert.deepStrictEqual(config().chatLine, {
+        at: iso(2_500),
+        text: "Prod is healthy.",
+      });
+    }),
+);
+
+it.effect(
+  "shows Julio's citation comment in chatLine instead of 'Assistant quote' and still redacts secrets",
+  () =>
+    Effect.gen(function* () {
+      const { lines, reactor } = world();
+      const citation1 =
+        "[Assistant quote](t3-citation://v1/env/thread/msg?text=Stripe+setup&start=0&end=12&prefix=&suffix=&comment=they+need+bank+account+odnt+them%3F)";
+      const citation2 =
+        "[Assistant quote](t3-citation://v1/env/thread/msg?text=Domain+registered+in+JJ%27s+name&start=0&end=30&prefix=&suffix=)";
+      yield* reactor.onEvent(updated(userItem("cite-1", 1_000, `${citation1} ${citation2}`)));
+      const secretCitation =
+        "[Assistant quote](t3-citation://v1/env/thread/msg?text=ok&start=0&end=2&prefix=&suffix=&comment=use+ghp_abcdefghijklmnopqrstuvwxyz0123)";
+      yield* reactor.onEvent(updated(userItem("cite-2", 2_000, secretCitation)));
+      // An opaque password value quoted without its key label still holds its label in `prefix`.
+      const opaqueCredentialCitation =
+        "[Assistant quote](t3-citation://v1/env/thread/msg?text=mySuperSecretPass99&start=9&end=28&prefix=password%3D&suffix=)";
+      yield* reactor.onEvent(updated(userItem("cite-3", 3_000, opaqueCredentialCitation)));
+      assert.deepStrictEqual(lines, [
+        {
+          at: iso(1_000),
+          text: "they need bank account odnt them? Domain registered in JJ's name",
+          byUser: true,
+        },
+        {
+          at: iso(2_000),
+          byUser: true,
+        },
+        {
+          at: iso(3_000),
+          byUser: true,
+        },
+      ]);
+    }),
+);
+
+it.effect(
+  "does not let an answered async question card retroactively publish an earlier peer reply",
+  () =>
+    Effect.gen(function* () {
+      const miamiId = ThreadId.make("bot-miami");
+      const { lines, reactor } = world({
+        turnItems: [
+          userItem("peer-start", 1_000, "Check my mail watch.", {
+            ordinal: 1,
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: miamiId,
+          }),
+          {
+            id: TurnItemId.make("item-card"),
+            type: "user_input_request",
+            requestId: "req-1",
+            threadId: botId,
+            runId,
+            ordinal: 2,
+            status: "completed",
+            responseMode: "message",
+            questions: [],
+            questionAnswer: {
+              requestId: "req-1",
+              answers: { q1: "Yes" },
+              attachmentsByQuestionId: {},
+              questionTextById: { q1: "Approve?" },
+            },
+            startedAt: DateTime.makeUnsafe(1_500),
+            completedAt: DateTime.makeUnsafe(4_000),
+            updatedAt: DateTime.makeUnsafe(4_000),
+          } as unknown as OrchestrationV2TurnItem,
+          assistantItem("peer-reply", 2_000, "Peer-only answer before card was answered.", {
+            ordinal: 3,
+          }),
+        ],
+      });
+      yield* reactor.onRunSettled(settled);
+      assert.deepStrictEqual(lines, []);
+    }),
+);
+
+it.effect(
+  "repairs an existing pre-fix peer reply or raw 'Assistant quote' chatLine during startup backfill",
+  () =>
+    Effect.gen(function* () {
+      const miamiId = ThreadId.make("bot-miami");
+      const run978 = RunId.make("run-978");
+      const run979 = RunId.make("run-979");
+      const { config, reactor } = world({
+        runs: [
+          { id: run978, ordinal: 978 },
+          { id: run979, ordinal: 979 },
+        ],
+        initialChatLine: {
+          at: iso(7_000),
+          text: "Nothing needs doing on my side either. Miami Web AI confirmed both items stay with me.",
+        },
+        turnItemsByRun: {
+          [run978]: [
+            userItem("julio", 2_000, "did you get it?", { runId: run978, ordinal: 1 }),
+            sendItem("sent-1", 3_000, "Both items are moving."),
+            userItem("miami-2", 6_000, "Miami Web AI's answer", {
+              runId: run978,
+              ordinal: 3,
+              createdBy: "agent",
+              creationSource: "server",
+              senderThreadId: miamiId,
+            }),
+            assistantItem(
+              "a-2",
+              7_000,
+              "Nothing needs doing on my side either. Miami Web AI confirmed both items stay with me.",
+              { runId: run978, ordinal: 4 },
+            ),
+          ],
+          [run979]: [
+            notificationItem("wake-979", 8_000, "Open work update", { runId: run979, ordinal: 1 }),
+          ],
+        },
+      });
+      yield* reactor.backfill();
+      assert.deepStrictEqual(config().chatLine, {
+        at: iso(3_000),
+        text: "Both items are moving.",
+      });
+
+      const rawCitation =
+        "[Assistant quote](t3-citation://v1/env/thread/msg?text=Stripe+setup&start=0&end=12&prefix=&suffix=&comment=they+need+bank+account+odnt+them%3F)";
+      // Even when the original commandId already exists in orchestrator receipts, repair uses a
+      // distinct repair commandId so it never clears chatLine and leaves it empty.
+      const citationWorld = world({
+        runs: [{ id: runId, ordinal: 2 }],
+        initialChatLine: {
+          at: iso(5_000),
+          text: "Assistant quote Assistant quote",
+          byUser: true,
+        },
+        seenCommandIds: new Set([`nuko-bot-chat-line:${botId}:user:item-cite-old`]),
+        turnItemsByRun: {
+          [runId]: [userItem("cite-old", 5_000, `${rawCitation} ${rawCitation}`, { ordinal: 1 })],
+        },
+      });
+      yield* citationWorld.reactor.backfill();
+      assert.deepStrictEqual(citationWorld.config().chatLine, {
+        at: iso(5_000),
+        text: "they need bank account odnt them? they need bank account odnt them?",
+        byUser: true,
+      });
+
+      // Legacy Codex peer preview stamped at startedAt (7s before completedAt) AND mobile
+      // messagePreview both repair cleanly.
+      const codexPeerWorld = world({
+        runs: [{ id: runId, ordinal: 2 }],
+        initialChatLine: {
+          at: iso(10_000),
+          text: "Peer reply from a long turn.",
+        },
+        initialMessagedAt: iso(17_000),
+        initialMessagePreview: "Peer reply from a long turn.",
+        turnItemsByRun: {
+          [runId]: [
+            userItem("julio", 1_000, "status?", { ordinal: 1 }),
+            assistantItem("human-1", 2_000, "All good on staging.", { ordinal: 2 }),
+            userItem("peer-1", 9_000, "Ping from Miami", {
+              ordinal: 3,
+              createdBy: "agent",
+              senderThreadId: miamiId,
+            }),
+            assistantItem("peer-reply", 17_000, "Peer reply from a long turn.", {
+              ordinal: 4,
+              startedAt: DateTime.makeUnsafe(10_000),
+              completedAt: DateTime.makeUnsafe(17_000),
+            }),
+          ],
+        },
+      });
+      yield* codexPeerWorld.reactor.backfill();
+      assert.deepStrictEqual(codexPeerWorld.config().chatLine, {
+        at: iso(2_000),
+        text: "All good on staging.",
+      });
+      assert.strictEqual(codexPeerWorld.config().messagePreview, "All good on staging.");
+
+      // An older peer reply with the same text as a later urgent alert must not touch the alert.
+      const urgentWorld = world({
+        runs: [
+          { id: run978, ordinal: 978 },
+          { id: run979, ordinal: 979 },
+        ],
+        initialMessagedAt: iso(90_000),
+        initialMessagePreview: "Action needed.",
+        turnItemsByRun: {
+          [run978]: [
+            userItem("peer-old", 1_000, "Ping", {
+              runId: run978,
+              ordinal: 1,
+              createdBy: "agent",
+              senderThreadId: miamiId,
+            }),
+            assistantItem("peer-old-reply", 2_000, "Action needed.", {
+              runId: run978,
+              ordinal: 2,
+            }),
+          ],
+          [run979]: [
+            userItem("julio-late", 80_000, "Update?", { runId: run979, ordinal: 1 }),
+            assistantItem("human-late", 90_000, "Later chat reply.", {
+              runId: run979,
+              ordinal: 2,
+            }),
+          ],
+        },
+      });
+      yield* urgentWorld.reactor.backfill();
+      assert.strictEqual(urgentWorld.config().messagePreview, "Action needed.");
     }),
 );

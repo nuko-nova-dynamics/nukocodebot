@@ -49,7 +49,6 @@ import {
   type BotWatchReason,
   type BotWatchTarget,
   botWatchKey,
-  isBotChatMessage,
   BotWatch as BotWatchSchema,
   CommandId,
   type EnvironmentId,
@@ -94,7 +93,7 @@ import {
 } from "../nuko/approvalWake.ts"; // nuko:
 import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nuko:
 import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
-import { nukoMessaged, nukoRunHumanReplies } from "../nuko/notifications/messagedKind.ts"; // nuko:
+import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { nukoWorkerJulioNote } from "../nuko/workerJulioNote.ts"; // nuko:
 import {
   BATCH_WATCH_HOLD_MS,
@@ -1144,23 +1143,8 @@ const make = Effect.gen(function* () {
     at: string,
   ) {
     const message = yield* projectionStore.getRunMessage(threadId, runId);
-    const runUsers = (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-      messageRunIds: [runId],
-      messageRoles: ["user"],
-    })).messages;
-    const hasHumanInput =
-      (message !== undefined && isBotChatMessage(message)) ||
-      runUsers.some((candidate) => isBotChatMessage(candidate));
     const replied =
-      hasHumanInput &&
-      nukoRunHumanReplies(
-        message,
-        runUsers,
-        (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-          messageRunIds: [runId],
-          messageRoles: ["assistant"],
-        })).messages,
-      ).length > 0;
+      (yield* nukoLoadRunHumanReplies(projectionStore, threadId, runId, message)).length > 0;
     const sent =
       replied ||
       (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {

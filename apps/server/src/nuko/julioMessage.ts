@@ -20,6 +20,7 @@ export const nukoIsJulioMessage = (
     | "scheduledTaskId"
     | "senderThreadId"
     | "linkedSender"
+    | "nukoBotGroup"
     | "context"
   >,
 ): boolean =>
@@ -28,7 +29,8 @@ export const nukoIsJulioMessage = (
   message.scheduledTaskId === undefined &&
   message.context?.guest === undefined &&
   message.senderThreadId === undefined &&
-  message.linkedSender === undefined;
+  message.linkedSender === undefined &&
+  message.nukoBotGroup === undefined;
 
 /**
  * Refuses an agent's edit of a queued message Julio wrote. An edit replaces the text and keeps

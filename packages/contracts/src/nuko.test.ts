@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
+import { isBotChatMessage, isBotPeerMessage } from "./bots.ts";
 import {
   applyNukoBotChainUpdate,
   nukoBotLatestLine,
@@ -104,5 +105,71 @@ describe("Nuko reporting chain & identity", () => {
     expect(applyNukoBotChainUpdate({ chatLine: older }, { chatLine: steer }).chatLine).toEqual(
       steer,
     );
+    // Conditional repair replaces an older timestamp only when the precondition still matches.
+    expect(
+      applyNukoBotChainUpdate(
+        { chatLine: steer },
+        { chatLine: older, replaceChatLineIfAt: steer.at },
+      ).chatLine,
+    ).toEqual(older);
+    expect(
+      applyNukoBotChainUpdate(
+        { chatLine: steer },
+        { chatLine: older, replaceChatLineIfAt: "2026-12-06T03:51:00.000Z" },
+      ).chatLine,
+    ).toEqual(steer);
+    expect(
+      applyNukoBotChainUpdate(
+        { messagedAt: messaged.messagedAt, messagePreview: "peer leak" },
+        { messagePreview: "clean reply", replaceMessagePreviewIfAt: messaged.messagedAt },
+      ).messagePreview,
+    ).toBe("clean reply");
+    expect(
+      applyNukoBotChainUpdate(
+        { messagedAt: "2026-12-06T04:00:00.000Z", messagePreview: "new live reply" },
+        { messagePreview: "clean reply", replaceMessagePreviewIfAt: messaged.messagedAt },
+      ).messagePreview,
+    ).toBe("new live reply");
+  });
+
+  it("expands assistant citation links to their comment or quoted text instead of 'Assistant quote'", () => {
+    const withComment =
+      "[Assistant quote](t3-citation://v1/env/thread/msg?text=Stripe+requires+onboarding&start=0&end=24&prefix=&suffix=&comment=they+need+bank+account+odnt+them%3F)";
+    const quoteOnly =
+      "[Assistant quote](t3-citation://v1/env/thread/msg?text=Domain+registered+in+JJ%27s+name&start=0&end=30&prefix=&suffix=)";
+    expect(nukoBotMessagePreview(`${withComment} ${quoteOnly}`)).toBe(
+      "they need bank account odnt them? Domain registered in JJ's name",
+    );
+    expect(nukoBotMessagePreview(quoteOnly)).toBe("Domain registered in JJ's name");
+    expect(nukoBotMessagePreview(`${withComment} please check`)).toBe(
+      "they need bank account odnt them? please check",
+    );
+    expect(nukoBotMessagePreview(`\`\`\`\n${withComment}\n\`\`\`\nactual message`)).toBe(
+      "actual message",
+    );
+    const quotedCodeFence =
+      "[Assistant quote](t3-citation://v1/env/thread/msg?text=Look+at+this%3A%0A%60%60%60ts%0Aconst+secret+%3D+1%3B%0A%60%60%60%0Aand+confirm&start=0&end=46&prefix=&suffix=)";
+    expect(nukoBotMessagePreview(quotedCodeFence)).toBe("Look at this: and confirm");
+    const quotedTildeFence =
+      "[Assistant quote](t3-citation://v1/env/thread/msg?text=Before%0A~~~sh%0Aecho+hi%0A~~~%0AAfter&start=0&end=28&prefix=&suffix=)";
+    expect(nukoBotMessagePreview(quotedTildeFence)).toBe("Before After");
+    expect(nukoBotMessagePreview("````md\n```sh\necho hi\n```\n````\nDeployment succeeded")).toBe(
+      "Deployment succeeded",
+    );
+    expect(nukoBotMessagePreview("````\n````\nDeployment succeeded")).toBe("Deployment succeeded");
+    // Unvalidated citation links missing required selector params are not expanded.
+    expect(
+      nukoBotMessagePreview("[Assistant quote](t3-citation://v1/env/thread/msg?text=forged)"),
+    ).toBe("Assistant quote");
+  });
+
+  it("treats named Bot group messages as peer messages rather than human chat messages", () => {
+    const groupMsg = {
+      id: "m-group",
+      createdBy: "user",
+      nukoBotGroup: { groupId: "life-chat" },
+    };
+    expect(isBotPeerMessage(groupMsg)).toBe(true);
+    expect(isBotChatMessage(groupMsg)).toBe(false);
   });
 });

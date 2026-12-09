@@ -173,6 +173,7 @@ export function isBotPeerMessage(message: {
   readonly scheduledTaskId?: string | undefined;
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
+  readonly nukoBotGroup?: unknown;
 }): boolean {
   if (message.scheduledTaskId !== undefined) return false;
   if (
@@ -182,7 +183,11 @@ export function isBotPeerMessage(message: {
   ) {
     return false;
   }
-  return message.senderThreadId !== undefined || message.linkedSender !== undefined;
+  return (
+    message.senderThreadId !== undefined ||
+    message.linkedSender !== undefined ||
+    message.nukoBotGroup !== undefined
+  );
 }
 
 /**
@@ -197,6 +202,7 @@ export function isBotChatMessage(message: {
   readonly scheduledTaskId?: string | undefined;
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
+  readonly nukoBotGroup?: unknown;
 }): boolean {
   if (message.scheduledTaskId !== undefined) return false;
   if (isBotPeerMessage(message)) return false;

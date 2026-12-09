@@ -1,6 +1,11 @@
 import * as Schema from "effect/Schema";
 
 import {
+  ASSISTANT_CITATION_HREF_PREFIX,
+  ASSISTANT_CITATION_LINK_PATTERN,
+  parseAssistantCitationHref,
+} from "./assistantCitations.ts";
+import {
   EnvironmentId,
   IsoDateTime,
   RunId,
@@ -52,9 +57,25 @@ export const NukoBotMessagePreview = TrimmedNonEmptyString.check(
   Schema.isMaxLength(NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS),
 );
 
+const FENCED_CODE_BLOCK_PATTERN =
+  /(?:^|\r?\n)[ \t]{0,3}(?:(`{3,})[^\r\n]*(?:\r?\n(?:[\s\S]*?\r?\n)?[ \t]{0,3}\1`*[ \t]*(?=\r?\n|$)|[\s\S]*$)|(~{3,})[^\r\n]*(?:\r?\n(?:[\s\S]*?\r?\n)?[ \t]{0,3}\2~*[ \t]*(?=\r?\n|$)|[\s\S]*$))/g;
+
+function stripFencedCodeBlocks(text: string): string {
+  return text.replace(FENCED_CODE_BLOCK_PATTERN, " ");
+}
+
+function expandAssistantCitationLinksForPreview(text: string): string {
+  if (!text.includes(ASSISTANT_CITATION_HREF_PREFIX)) return text;
+  return text.replace(ASSISTANT_CITATION_LINK_PATTERN, (source, href: string) => {
+    const citation = parseAssistantCitationHref(href);
+    if (citation === null) return source;
+    return citation.comment?.trim() || citation.text.trim();
+  });
+}
+
 /** A Bot's message as the words a preview is cut from: markdown and code blocks removed. */
 export function nukoBotMessagePlainText(text: string): string {
-  return text
+  return stripFencedCodeBlocks(expandAssistantCitationLinksForPreview(stripFencedCodeBlocks(text)))
     .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/!?\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, "$1")
     .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
@@ -206,8 +227,10 @@ export const NukoBotChainUpdate = Schema.Struct({
   messagedListOnly: Schema.optional(Schema.NullOr(Schema.Literal(true))),
   /** Only the server sets it, together with `messagedAt`. */
   messagedPriority: Schema.optional(Schema.NullOr(NukoBotMessagePriority)),
-  /** Only the server sets it, together with `messagedAt`. */
+  /** Only the server sets it, together with `messagedAt` (or with `replaceMessagePreviewIfAt`). */
   messagePreview: Schema.optional(Schema.NullOr(NukoBotMessagePreview)),
+  /** Only the server sets it, with `messagePreview`: applies only while `messagedAt` still matches. Not stored. */
+  replaceMessagePreviewIfAt: Schema.optional(IsoDateTime),
   addProject: Schema.optional(NukoBotProject),
   removeProject: Schema.optional(NukoBotProject),
   /** Sets the Bot's home project; null takes it back to a scratch folder. */
@@ -233,8 +256,10 @@ export const NukoBotChainUpdate = Schema.Struct({
   toolsChange: Schema.optional(NukoBotToolsChange),
   /** Only the server sets it, on its own. */
   progress: Schema.optional(Schema.NullOr(NukoBotProgress)),
-  /** Only the server sets it, on its own. */
+  /** Only the server sets it, on its own (or with `replaceChatLineIfAt`). */
   chatLine: Schema.optional(Schema.NullOr(NukoBotChatLine)),
+  /** Only the server sets it, with `chatLine`: replaces only while `chatLine.at` still matches. Not stored. */
+  replaceChatLineIfAt: Schema.optional(IsoDateTime),
   /** Only the server sets it, on its own. Replaces the whole list; null or empty clears it. */
   openWork: Schema.optional(Schema.NullOr(NukoOpenWorkList)),
   /** Only the server sets it, with `openWork`; null or 0 clears it. */
@@ -256,6 +281,7 @@ export interface NukoChainConfig {
   readonly title?: string | undefined;
   readonly chief?: true | undefined;
   readonly notifications?: NukoBotNotifications | undefined;
+  readonly messagedAt?: string | undefined;
   readonly messagedKind?: "failedNight" | undefined;
   readonly messagedListOnly?: true | undefined;
   readonly messagedPriority?: NukoBotMessagePriority | undefined;
@@ -421,16 +447,28 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const messagedPriority =
     update.messagedPriority === undefined ? oldMessagedPriority : update.messagedPriority;
   const messagePreview =
-    update.messagePreview === undefined ? oldMessagePreview : update.messagePreview;
+    update.messagePreview === undefined
+      ? oldMessagePreview
+      : update.replaceMessagePreviewIfAt !== undefined
+        ? config.messagedAt === update.replaceMessagePreviewIfAt
+          ? update.messagePreview
+          : oldMessagePreview
+        : update.messagePreview;
   const progress = update.progress === undefined ? oldProgress : update.progress;
-  // Writes can arrive out of order (a late event, a run's end), so an older line never replaces a newer one.
+  // Writes can arrive out of order (a late event, a run's end), so an older line never replaces a newer one,
+  // unless the server performs a conditional repair matching the exact stored timestamp.
   const chatLine =
-    update.chatLine === undefined ||
-    (update.chatLine !== null &&
-      oldChatLine !== undefined &&
-      Date.parse(update.chatLine.at) < Date.parse(oldChatLine.at))
+    update.chatLine === undefined
       ? oldChatLine
-      : update.chatLine;
+      : update.replaceChatLineIfAt !== undefined
+        ? oldChatLine?.at === update.replaceChatLineIfAt
+          ? update.chatLine
+          : oldChatLine
+        : update.chatLine !== null &&
+            oldChatLine !== undefined &&
+            Date.parse(update.chatLine.at) < Date.parse(oldChatLine.at)
+          ? oldChatLine
+          : update.chatLine;
   const openWork = update.openWork === undefined ? oldOpenWork : update.openWork;
   const openWorkHidden =
     update.openWorkHidden === undefined ? oldOpenWorkHidden : update.openWorkHidden;

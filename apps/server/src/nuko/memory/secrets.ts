@@ -136,6 +136,17 @@ export const quotesHoldSecret = (text: string): boolean =>
   );
 
 /**
+ * Like `quotesHoldSecret`, but checks only for secret values (`holdsSecretValue`), so previews
+ * catch opaque credentials quoted without their key label while keeping benign file/path mentions.
+ */
+export const quotesHoldSecretValue = (text: string): boolean =>
+  collectAssistantCitations(text).some(
+    ({ citation }) =>
+      holdsSecretValue(`${citation.prefix}${citation.text}${citation.suffix}`) ||
+      (citation.comment !== undefined && holdsSecretValue(citation.comment)),
+  );
+
+/**
  * Text that shows a secret's value. Text that only names a credential file or command holds
  * none, so what Julio reads (a preview, an alert, a progress line) and the quote of his words a
  * worker receives are judged by this, not by `holdsSecret`.

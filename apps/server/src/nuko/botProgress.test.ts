@@ -1,11 +1,19 @@
 import { assert, it } from "@effect/vitest";
-import { MessageId, type OrchestrationV2DomainEvent, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  MessageId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { makeNukoBotProgress } from "./botProgress.ts";
 
 const botId = ThreadId.make("bot-ada");
+const peerId = ThreadId.make("bot-miami");
 const workerId = ThreadId.make("worker-1");
 const runId = RunId.make("run-1");
 
@@ -14,13 +22,14 @@ const assistantSays = (
   threadId: ThreadId,
   text: string,
   streaming = false,
+  id?: MessageId,
 ): OrchestrationV2DomainEvent => {
   count += 1;
   return {
     type: "message.updated",
     threadId,
     payload: {
-      id: MessageId.make(`message-${count}`),
+      id: id ?? MessageId.make(`message-${count}`),
       threadId,
       runId,
       nodeId: null,
@@ -34,9 +43,19 @@ const assistantSays = (
   } as unknown as OrchestrationV2DomainEvent;
 };
 
-const world = () => {
+const world = (
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem> = [],
+  extra?: {
+    readonly turnItemsByRun?: Readonly<Record<string, ReadonlyArray<OrchestrationV2TurnItem>>>;
+    readonly runs?: ReadonlyArray<{
+      readonly id: RunId;
+      readonly restartContinuationOfRunId?: RunId;
+    }>;
+  },
+) => {
   const dispatched: Array<{ readonly nukoBotChain: unknown }> = [];
   let progress: { runId: RunId; text: string } | undefined;
+  let currentTurnItems = turnItems;
   const progressOf = makeNukoBotProgress(
     {
       dispatch: (command: { nukoBotChain: { progress: typeof progress | null } }) =>
@@ -54,9 +73,36 @@ const world = () => {
               : null,
           lineage: { parentThreadId: null },
         })),
+      getThreadRecords: (
+        _threadId: ThreadId,
+        fields: ReadonlyArray<string>,
+        filter?: { readonly runIds?: ReadonlyArray<RunId>; readonly turnItemRunId?: RunId },
+      ) =>
+        Effect.sync(() => {
+          if (fields[0] === "runs") {
+            return {
+              runs: (extra?.runs ?? []).filter(
+                (run) => filter?.runIds === undefined || filter.runIds.includes(run.id),
+              ),
+            };
+          }
+          if (
+            filter?.turnItemRunId !== undefined &&
+            extra?.turnItemsByRun?.[filter.turnItemRunId] !== undefined
+          ) {
+            return { turnItems: extra.turnItemsByRun[filter.turnItemRunId]! };
+          }
+          return { turnItems: currentTurnItems };
+        }),
     } as never,
   );
-  return { dispatched, progress: progressOf };
+  return {
+    dispatched,
+    progress: progressOf,
+    setTurnItems: (next: ReadonlyArray<OrchestrationV2TurnItem>) => {
+      currentTurnItems = next;
+    },
+  };
 };
 
 it.effect(
@@ -78,5 +124,123 @@ it.effect(
         dispatched.map((command) => command.nukoBotChain),
         [{ progress: { runId, text: "Checking the build" } }, { progress: null }],
       );
+    }),
+);
+
+it.effect("keeps Bot-to-Bot DM, group chat, and peer-steered replies off progress", () =>
+  Effect.gen(function* () {
+    const peerItem = {
+      id: TurnItemId.make("item-peer"),
+      type: "user_message",
+      messageId: MessageId.make("peer-1"),
+      threadId: botId,
+      runId,
+      ordinal: 1,
+      status: "completed",
+      createdBy: "agent",
+      senderThreadId: peerId,
+      text: "Check my mail watch.",
+    } as unknown as OrchestrationV2TurnItem;
+    const { dispatched, progress, setTurnItems } = world([peerItem]);
+    yield* progress.onEvent(assistantSays(botId, "Nothing needs doing on my side either."));
+    assert.deepStrictEqual(dispatched, []);
+
+    // Named group chat turns stay out of progress as well.
+    setTurnItems([
+      {
+        id: TurnItemId.make("item-group"),
+        type: "user_message",
+        messageId: MessageId.make("group-1"),
+        threadId: botId,
+        runId,
+        ordinal: 1,
+        status: "completed",
+        createdBy: "agent",
+        nukoBotGroup: { groupId: "life-chat", groupName: "Life chat", hop: 0 },
+        text: "Dinner plans?",
+      } as unknown as OrchestrationV2TurnItem,
+    ]);
+    yield* progress.onEvent(assistantSays(botId, "Replying in Life chat."));
+    assert.deepStrictEqual(dispatched, []);
+
+    // A human-started run writes progress until a peer steer takes over the segment.
+    const humanItem = {
+      id: TurnItemId.make("item-human"),
+      type: "user_message",
+      messageId: MessageId.make("human-1"),
+      threadId: botId,
+      runId,
+      ordinal: 1,
+      status: "completed",
+      createdBy: "user",
+      text: "Status?",
+    } as unknown as OrchestrationV2TurnItem;
+    setTurnItems([humanItem]);
+    yield* progress.onEvent(assistantSays(botId, "Checking staging."));
+    setTurnItems([humanItem, { ...peerItem, ordinal: 3 }]);
+    yield* progress.onEvent(assistantSays(botId, "Peer-only answer."));
+    assert.deepStrictEqual(
+      dispatched.map((command) => command.nukoBotChain),
+      [{ progress: { runId, text: "Checking staging." } }],
+    );
+  }),
+);
+
+it.effect(
+  "suppresses progress for restart continuations of peer runs and nuko-bot-reply watch notifications",
+  () =>
+    Effect.gen(function* () {
+      const peerOriginRunId = RunId.make("run-peer-origin");
+      const resumed = world([], {
+        runs: [{ id: runId, restartContinuationOfRunId: peerOriginRunId }, { id: peerOriginRunId }],
+        turnItemsByRun: {
+          [runId]: [
+            {
+              id: TurnItemId.make("item-restart"),
+              type: "notification",
+              threadId: botId,
+              runId,
+              ordinal: 1,
+              status: "completed",
+              source: { kind: "system" },
+              outcome: "updated",
+              summary: "T3 Code restarted and resumed this turn",
+            } as unknown as OrchestrationV2TurnItem,
+          ],
+          [peerOriginRunId]: [
+            {
+              id: TurnItemId.make("item-peer-origin"),
+              type: "user_message",
+              messageId: MessageId.make("peer-origin"),
+              threadId: botId,
+              runId: peerOriginRunId,
+              ordinal: 1,
+              status: "completed",
+              createdBy: "agent",
+              senderThreadId: peerId,
+              text: "Check my mail watch.",
+            } as unknown as OrchestrationV2TurnItem,
+          ],
+        },
+      });
+      yield* resumed.progress.onEvent(assistantSays(botId, "Resumed peer work."));
+      assert.deepStrictEqual(resumed.dispatched, []);
+
+      // `replyToSender` broader-mode watch update carries `nuko-bot-reply:` in its turn item id.
+      const watchReply = world([
+        {
+          id: TurnItemId.make(`turn-item:message:nuko-bot-reply%3A${peerOriginRunId}%3A${botId}`),
+          type: "notification",
+          threadId: botId,
+          runId,
+          ordinal: 1,
+          status: "completed",
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "Miami Web AI answered",
+        } as unknown as OrchestrationV2TurnItem,
+      ]);
+      yield* watchReply.progress.onEvent(assistantSays(botId, "Processing peer answer."));
+      assert.deepStrictEqual(watchReply.dispatched, []);
     }),
 );
