@@ -868,6 +868,10 @@
       "types": "./src/nuko/standby.ts",
       "default": "./src/nuko/standby.ts"
     },
+    "./nuko/box-switches": {
+      "types": "./src/nuko/boxSwitches.ts",
+      "default": "./src/nuko/boxSwitches.ts"
+    },
     "./nuko/standby-enrollments": {
       "types": "./src/nuko/standbyEnrollments.ts",
       "default": "./src/nuko/standbyEnrollments.ts"

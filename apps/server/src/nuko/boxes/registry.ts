@@ -14,6 +14,17 @@ export const managedBoxes = {
   clear: () => boxes.clear(),
 };
 
+const lastUse = new Map<string, number>();
+
+/** A call from here reached the box: its owner's reader looks at it again soon. */
+export const noteBoxUse = (environmentId: string, atMs: number) => {
+  if (boxes.has(environmentId)) lastUse.set(environmentId, atMs);
+};
+
+/** Whether something here called the box after `sinceMs`. */
+export const boxUsedSince = (environmentId: string, sinceMs: number) =>
+  (lastUse.get(environmentId) ?? 0) > sinceMs;
+
 /** Whether `environmentId` is a box this server made and still owns. */
 export const isManagedBox = (environmentId: string) => boxes.has(environmentId);
 

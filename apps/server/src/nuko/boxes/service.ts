@@ -5,25 +5,29 @@ import * as NodePath from "node:path";
 
 import {
   CommandId,
+  type EnvironmentId,
   MessageId,
+  type NukoBoxOption,
   nukoBoxSize,
   nukoIsBot,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
-  type ProjectId,
+  type ProviderDriverKind,
   ThreadId,
 } from "@t3tools/contracts";
 import type * as Tool from "effect/ai/Tool";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as BotService from "../../bots/BotService.ts";
@@ -37,12 +41,15 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
+import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as Project from "../../project/ProjectService.ts";
 import { nukoSubjectKey } from "../botChat/askSource.ts";
 import * as BotChat from "../botChat/BotChatService.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
-import { type BoxController, makeBoxController } from "./controller.ts";
+import { makeBoxController } from "./controller.ts";
+import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
 import { InstaboxClient } from "./instabox.ts";
 import {
   type BoxLifetime,
@@ -52,34 +59,49 @@ import {
   WATCH_EVERY_MS,
 } from "./lifetime.ts";
 import { dailySpendStopUsd } from "./limits.ts";
-import { setBoxForwardedListener } from "./registry.ts";
+import { managedBoxes, setBoxForwardedListener } from "./registry.ts";
 import { NukoGh } from "../pullRequests/github.ts";
+import { BoxPairingCode } from "./pairing.ts";
+import { NukoPeerBoxAttach, NukoPeerBoxRequests, sweepInterruptedAttaches } from "./peer.ts";
+import { makeBoxReader, BUSY_READ_MS } from "./reader.ts";
 import { readCheckout } from "./repository.ts";
-import { boxStore } from "./store.ts";
+import { attachedRequests, requestStore, updateRequest } from "./requests.ts";
+import { boxRuntime, type BoxRuntime, setBoxRuntime } from "./runtime.ts";
+import { boxStore, readBox, updateBox } from "./store.ts";
+import { effectiveSwitch, readSelf, readSwitch, switchStore, writeSwitch } from "./switches.ts";
 import { ensureUsageTables, OBSERVE_EVERY_MS } from "./usage.ts";
+import { BoxReaderCall } from "./wake.ts";
 import { boxSpendWatcherEnabled, observeLedger, observeOrg } from "./watcher.ts";
 
 type LaunchParams = Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>;
 const ProjectCreate = ProjectToolkit.tools.t3_project_create;
+
+const encodeFailed = (name: string) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `The ${name} parameters did not encode.`,
+  });
 const encodeProjectCreate = Schema.encodeUnknownEffect(ProjectCreate.parametersSchema);
+const encodeBoxRequests = Schema.encodeUnknownEffect(NukoPeerBoxRequests.parametersSchema);
+const encodeBoxAttach = Schema.encodeUnknownEffect(NukoPeerBoxAttach.parametersSchema);
 
-interface ActiveBoxes {
-  readonly controller: BoxController;
-  readonly lifetime: BoxLifetime;
-  readonly linksEnabled: Effect.Effect<boolean>;
-  readonly projectRoot: (
-    projectId: ProjectId,
-  ) => Effect.Effect<{ readonly root: string; readonly title: string } | null>;
-  /** The caller's project and, when it works in one, its worktree. */
-  readonly callerThread: (threadId: string) => Effect.Effect<{
-    readonly projectId: ProjectId;
-    readonly worktreePath: string | null;
-  } | null>;
-}
+// Set by the layer at start: pull request 2's lifetime, which delegation and launches tell about
+// new boxes and turns (`nukoBoxLifetime()`).
+let lifetimeRef: BoxLifetime | undefined;
 
-// Set by the layer at start, like the launch effect probes: the launch handler reaches the
-// controller without a new upstream dependency.
-let active: ActiveBoxes | undefined;
+/** The tools this server calls on its boxes as itself, with their parameter encoders. */
+const serverCallEncoders: Record<
+  string,
+  (params: unknown) => Effect.Effect<unknown, OrchestratorMcpFailure>
+> = {
+  [ProjectCreate.name]: (params) =>
+    encodeProjectCreate(params).pipe(Effect.mapError(() => encodeFailed(ProjectCreate.name))),
+  [NukoPeerBoxRequests.name]: (params) =>
+    encodeBoxRequests(params).pipe(Effect.mapError(() => encodeFailed(NukoPeerBoxRequests.name))),
+  [NukoPeerBoxAttach.name]: (params) =>
+    encodeBoxAttach(params).pipe(Effect.mapError(() => encodeFailed(NukoPeerBoxAttach.name))),
+};
+const missingEncoder = () => Effect.fail(encodeFailed("server call"));
 
 const CLEANUP_RETRY = Duration.minutes(10);
 
@@ -90,7 +112,7 @@ const CLEANUP_RETRY = Duration.minutes(10);
  *
  * @public delegation on boxes (pull request 3) calls it.
  */
-export const nukoBoxLifetime = () => active?.lifetime;
+export const nukoBoxLifetime = () => lifetimeRef;
 
 const refuse = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -137,8 +159,12 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
     return yield* refuse(
       "A box clones from origin: use a worktree with an origin/<branch> baseRef and startFromOrigin: true, after pushing what it needs.",
     );
-  const boxes = active;
+  const boxes = boxRuntime();
   if (boxes === undefined) return yield* refuse("Boxes are not available on this server.");
+  if ((yield* readSelf(boxes.sql).pipe(Effect.orElseSucceed(() => undefined))) !== undefined)
+    return yield* refuse(
+      "This thread runs on a box, which makes no boxes itself. Use delegate_task with target.box for a child on its own box.",
+    );
   if (!(yield* boxes.linksEnabled))
     return yield* refuse(
       "Linked environments is off on this machine, and a box is a linked environment. Turn it on in Settings → Labs.",
@@ -175,23 +201,14 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
     repository = { ...checkout, title: project.title };
   }
 
-  const requestId =
-    input.clientRequestId === undefined
-      ? `box-${yield* SecureRandom.SecureRandom.pipe(
-          Effect.flatMap((random) => random.uuidV4()),
-          Effect.orDie,
-        )}`
-      : `box-${Hex.encode(
-          yield* Digest.Digest.pipe(
-            Effect.flatMap((digest) =>
-              digest.digest(
-                Digest.sha256,
-                new TextEncoder().encode(`${scope.requestNamespace}\n${input.clientRequestId}`),
-              ),
-            ),
-            Effect.orDie,
-          ),
-        ).slice(0, 32)}`;
+  const requestId = yield* boxRequestId(scope.requestNamespace, input.clientRequestId);
+  // The box's threads inherit the switch that applies to the new thread: its project's, not the caller's.
+  const callerProject = (yield* boxes.callerThread(scope.thread.threadId))?.projectId;
+  const switchSize = yield* switchSizeFor(
+    boxes,
+    scope.thread.threadId,
+    input.scratch === true ? undefined : (input.projectId ?? callerProject),
+  ).pipe(Effect.orElseSucceed(() => null));
   const {
     box: _box,
     projectId: _projectId,
@@ -207,6 +224,7 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
       repository,
       params,
       requestId,
+      switchSize,
     })
     .pipe(
       Effect.catchTags({
@@ -220,6 +238,98 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
       }),
     );
 });
+
+/**
+ * The box a `t3_thread_launch` gets: its own `box`, else the switch of the calling thread or target
+ * project. None for `box: false`, a linked environment's launch, or an outside client. On a box a
+ * switched launch is refused: children get boxes through delegate_task.
+ */
+export const nukoLaunchBox = Effect.fn("Nuko.boxForLaunch")(function* (
+  input: LaunchParams,
+  linkOrigin: unknown,
+) {
+  if (input.box !== undefined) return input.box === false ? undefined : input.box;
+  const boxes = boxRuntime();
+  if (boxes === undefined) return undefined;
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (linkOrigin !== undefined || scope.client?.linked === true || scope.thread === undefined)
+    return undefined;
+  const caller = yield* boxes.callerThread(scope.thread.threadId);
+  const projectId = input.scratch === true ? undefined : (input.projectId ?? caller?.projectId);
+  const size = yield* switchSizeFor(boxes, scope.thread.threadId, projectId).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+  if (size === null) return undefined;
+  if ((yield* readSelf(boxes.sql).pipe(Effect.orElseSucceed(() => undefined))) !== undefined)
+    return yield* refuse(
+      "The instabox switch is on, and a thread on a box starts box children with delegate_task, not t3_thread_launch. Use delegate_task, or pass box: false to launch on this box.",
+    );
+  return { size } as NukoBoxOption;
+});
+
+/**
+ * A thread a thread launched here inherits its thread-level switch, on or off, so its own launches
+ * and subagents follow it; a project's switch applies to the child by itself.
+ */
+export const nukoInheritBoxSwitch = Effect.fn("Nuko.boxInheritSwitch")(
+  function* (parentThreadId: string | undefined, childThreadId: string) {
+    const boxes = boxRuntime();
+    if (boxes === undefined || parentThreadId === undefined) return;
+    if ((yield* readSwitch(boxes.sql, "thread", childThreadId)) !== undefined) return;
+    const inherited = yield* effectiveSwitch(boxes.sql, {
+      threadId: parentThreadId,
+      projectId: undefined,
+      parentOf: boxes.parentOf,
+    });
+    // Only a switch set on the thread or its parents is copied; a box's default stays below its project.
+    if (inherited.from !== "thread" && inherited.from !== "parent") return;
+    yield* writeSwitch(boxes.sql, {
+      scope: "thread",
+      id: childThreadId,
+      on: inherited.on,
+      size: inherited.size,
+      setBy: `inherited:${parentThreadId}`,
+      setAt: DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)),
+    });
+  },
+  Effect.catchCause((cause) =>
+    Effect.logWarning("A launched thread could not inherit its instabox switch.", { cause }),
+  ),
+);
+
+/** Delegation is built after this layer; its layer hands the runtime its RemoteDelegation. */
+let delegation:
+  | {
+      readonly remote: RemoteDelegation.RemoteDelegation["Service"];
+      readonly threads: ThreadManagement.ThreadManagementService["Service"];
+      readonly driverOf: (instanceId: string) => Effect.Effect<ProviderDriverKind | undefined>;
+    }
+  | undefined;
+
+/**
+ * Hands box delivery the RemoteDelegation and thread services, which are built after the boxes
+ * layer (`server.ts` provides this one where delegation is available).
+ */
+export const nukoBoxDelegationLayer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const remote = yield* RemoteDelegation.RemoteDelegation;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const providers = yield* ProviderRegistry.ProviderRegistry;
+    delegation = {
+      remote,
+      threads,
+      driverOf: (instanceId) =>
+        providers.getProviders.pipe(
+          Effect.map((all) => all.find((provider) => provider.instanceId === instanceId)?.driver),
+        ),
+    };
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        delegation = undefined;
+      }),
+    );
+  }),
+);
 
 const answersAs = (httpClient: HttpClient.HttpClient) => (url: string) =>
   httpClient.execute(HttpClientRequest.get(`${url}/.well-known/t3/environment`)).pipe(
@@ -242,6 +352,10 @@ const BOX_THREAD_LIVE = new Set(["preparing", "queued", "starting", "running", "
 export const nukoBoxesLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const sql = yield* boxStore;
+    const digest = yield* Digest.Digest;
+    const random = yield* SecureRandom.SecureRandom;
+    yield* switchStore;
+    const requests = yield* requestStore;
     const instabox = yield* InstaboxClient;
     const links = yield* PeerLinks.PeerLinks;
     const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -315,6 +429,60 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         );
     });
 
+    const fork = (effect: Effect.Effect<void>) =>
+      effect.pipe(Effect.forkIn(layerScope), Effect.asVoid);
+    const fullAccess = { runtimeMode: "full-access", interactionMode: "default" } as const;
+
+    /** A T3 tool on a linked environment, as this server's own full-access link. */
+    const callAsServer = <T extends Tool.Any>(
+      environmentId: EnvironmentId,
+      tool: T,
+      params: Tool.Parameters<T>,
+    ): Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure> =>
+      (serverCallEncoders[tool.name] ?? missingEncoder)(params).pipe(
+        Effect.flatMap((args) =>
+          peers.call({
+            environmentId,
+            tool: tool.name,
+            arguments: args as Record<string, unknown>,
+            limits: fullAccess,
+            success: tool.successSchema as Schema.Decoder<Tool.Success<T>>,
+          }),
+        ),
+      ) as Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
+
+    /** Notes the box child's thread in whichever ledger has the request. */
+    const recorded = Effect.fn("Nuko.boxRecorded")(
+      function* (requestId: string, childThreadId: string, taskId: string) {
+        const own = yield* readBox(sql, requestId);
+        if (own !== undefined) {
+          yield* updateBox(sql, requestId, { thread_id: childThreadId });
+          // Pull request 2's lifetime watches the task's turn on the box from now on.
+          if (own.environment_id !== null && lifetimeRef !== undefined)
+            yield* lifetimeRef.noteTurnStarted(own.environment_id, childThreadId);
+        } else
+          yield* updateRequest(requests, requestId, {
+            state: "delegated",
+            child_thread_id: childThreadId,
+            task_id: taskId,
+            updated_at: DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)),
+          });
+      },
+      Effect.ignoreCause({ log: true }),
+    );
+
+    const deliver: BoxRuntime["deliver"] = (request, place) => {
+      const services = delegation;
+      if (services === undefined)
+        return wake({
+          threadId: request.callerThreadId,
+          key: `nuko-box:${place.requestId}:start`,
+          outcome: "completed",
+          text: `Box ${place.boxName} is ready, but delegation is not running on this server. To run the task there, call delegate_task again with the same task and target: { environmentId: "${place.environmentId}" }. Request ${place.requestId}.`,
+        }).pipe(Effect.as(false));
+      return makeDeliver({ ...services, wake, recorded })(request, place);
+    };
+
     const controller = makeBoxController({
       sql,
       instabox,
@@ -323,30 +491,24 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       links,
       forward: forwarding.call,
       registerProject: (environmentId, project) =>
-        encodeProjectCreate(project).pipe(
-          Effect.mapError(
-            () =>
-              new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: "The project to register did not encode.",
-              }),
-          ),
-          Effect.flatMap((args) =>
-            peers.call({
-              environmentId,
-              tool: ProjectCreate.name,
-              arguments: args as Record<string, unknown>,
-              // This server's own full-access link to a box it just made, not a caller's limits.
-              limits: { runtimeMode: "full-access", interactionMode: "default" },
-              success: ProjectCreate.successSchema,
-            }),
-          ),
-        ),
+        // This server's own full-access link to a box it just made, not a caller's limits.
+        callAsServer(environmentId, ProjectCreate, project),
       answersAs: answersAs(httpClient),
       wake,
-      fork: (effect) => effect.pipe(Effect.forkIn(layerScope), Effect.asVoid),
+      fork,
       spendStopUsd: dailySpendStopUsd(process.env),
       orgWideSpend,
+      identify: (environmentId, self) =>
+        callAsServer(environmentId, NukoPeerBoxRequests, { identify: self }).pipe(Effect.asVoid),
+      deliver,
+      attach: (parentEnvironmentId, input, pairingCode) =>
+        callAsServer(parentEnvironmentId, NukoPeerBoxAttach, input).pipe(
+          Effect.asVoid,
+          // The code goes in the request's metadata (pairing.ts), never in its arguments.
+          pairingCode === null
+            ? (effect) => effect
+            : Effect.provideService(BoxPairingCode, Redacted.make(pairingCode)),
+        ),
     });
     const config = yield* ServerConfig.ServerConfig;
     const gh = yield* NukoGh;
@@ -501,12 +663,42 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       fork: (effect) => effect.pipe(Effect.forkIn(layerScope), Effect.asVoid),
     });
     yield* lifetime.init;
-    setBoxForwardedListener(lifetime.noteForwarded);
+    // A box whose task the parent started by hand (after a refused automatic start) learns its
+    // thread from that launch, so the lifetime can watch and delete it like any other.
+    const adoptLaunch = Effect.fn("Nuko.boxAdoptLaunch")(function* (
+      environmentId: string,
+      result: unknown,
+    ) {
+      const threadId =
+        typeof result === "object" && result !== null && "threadId" in result
+          ? (result as { readonly threadId: unknown }).threadId
+          : undefined;
+      if (typeof threadId !== "string") return;
+      const rows = yield* sql<{ readonly id: string }>`
+        SELECT id FROM nuko_boxes WHERE environment_id = ${environmentId} AND kind = 'delegate'
+        AND state = 'ready' AND thread_id IS NULL
+      `;
+      for (const row of rows) yield* updateBox(sql, row.id, { thread_id: threadId });
+      if (rows.length > 0) yield* lifetime.noteTurnStarted(environmentId, threadId);
+    });
+    setBoxForwardedListener((environmentId, tool, params, result) =>
+      tool === "t3_thread_launch"
+        ? adoptLaunch(environmentId, result).pipe(Effect.ignoreCause({ log: true }))
+        : lifetime.noteForwarded(environmentId, tool, params, result),
+    );
     yield* Effect.addFinalizer(() => Effect.sync(() => setBoxForwardedListener(undefined)));
 
-    active = {
+    lifetimeRef = lifetime;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        lifetimeRef = undefined;
+      }),
+    );
+
+    const runtime: BoxRuntime = {
       controller,
-      lifetime,
+      sql,
+      environmentId: ownerEnvironmentId,
       linksEnabled: links.enabled,
       projectRoot: (projectId) =>
         projects.getById(projectId).pipe(
@@ -519,7 +711,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           Effect.orElseSucceed(() => null),
         ),
       callerThread: (threadId) =>
-        threads.getThreadShell(threadId as Parameters<typeof threads.getThreadShell>[0]).pipe(
+        threads.getThreadShell(threadId as ThreadId).pipe(
           Effect.map((shell) =>
             shell === null
               ? null
@@ -527,11 +719,71 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           ),
           Effect.orElseSucceed(() => null),
         ),
+      parentOf: (threadId) =>
+        threads.getThreadShell(threadId as ThreadId).pipe(
+          Effect.map((shell) =>
+            shell?.lineage.relationshipToParent === "subagent"
+              ? (shell.lineage.parentThreadId ?? null)
+              : null,
+          ),
+          Effect.orElseSucceed(() => null),
+        ),
+      anyTurnRunning: threads.listActiveShellIndex().pipe(
+        Effect.flatMap((entries) =>
+          Effect.forEach(
+            entries.filter((entry) => entry.mayBeLive),
+            (entry) =>
+              threads.getThreadShell(entry.id).pipe(
+                Effect.map((shell) => shell !== null && shell.activeRunId !== null),
+                Effect.orElseSucceed(() => false),
+              ),
+          ),
+        ),
+        Effect.map((running) => running.some(Boolean)),
+        Effect.orElseSucceed(() => false),
+      ),
+      wake,
+      deliver,
+      link: links.link,
+      unlink: links.unlink,
+      callAsServer,
+      fork,
+      requestIdFor: (requestNamespace, clientRequestId) =>
+        boxRequestId(requestNamespace, clientRequestId).pipe(
+          Effect.provideService(Digest.Digest, digest),
+          Effect.provideService(SecureRandom.SecureRandom, random),
+        ),
+      requestScopes: new Map(),
     };
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        active = undefined;
-      }),
+    setBoxRuntime(runtime);
+    yield* Effect.addFinalizer(() => Effect.sync(() => setBoxRuntime(undefined)));
+    // On a box: the child boxes it linked are managed boxes here too.
+    for (const row of yield* attachedRequests(requests).pipe(Effect.orElseSucceed(() => [])))
+      if (row.environment_id !== null && row.box_url !== null)
+        managedBoxes.set(row.environment_id, row.box_url);
+    yield* sweepInterruptedAttaches(runtime).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("The interrupted box attach sweep failed.", { cause }),
+      ),
+      Effect.forkIn(layerScope),
+    );
+
+    // The owner reads its awake boxes for child-box requests while their turns run.
+    const reader = makeBoxReader({
+      sql,
+      instabox,
+      ownerEnvironmentId,
+      controller,
+      read: (environmentId, identify) =>
+        callAsServer(environmentId, NukoPeerBoxRequests, { identify }).pipe(
+          Effect.provideService(BoxReaderCall, true),
+        ),
+    });
+    yield* reader.tick().pipe(
+      Effect.catchCause((cause) => Effect.logWarning("The Nuko box reader failed.", { cause })),
+      Effect.andThen(Effect.sleep(Duration.millis(BUSY_READ_MS))),
+      Effect.forever,
+      Effect.forkIn(layerScope),
     );
     yield* controller.restore();
     // In the background: instabox calls must not hold up the server's start.

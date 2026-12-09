@@ -117,6 +117,13 @@ const harness = Effect.fn(function* (
   const links: Array<string> = [];
   const unlinks: Array<string> = [];
   const prepared: Array<{ readonly tool: string; readonly params: Record<string, unknown> }> = [];
+  const identified: Array<Record<string, unknown>> = [];
+  const delivered: Array<Record<string, unknown>> = [];
+  const attached: Array<{
+    readonly parentEnvironmentId: string;
+    readonly input: Record<string, unknown>;
+    readonly pairingCode: string | null;
+  }> = [];
   const registerProject: BoxControllerDeps["registerProject"] = (_env, project) =>
     Effect.sync(() => {
       prepared.push({ tool: "t3_project_create", params: { ...project } });
@@ -165,8 +172,38 @@ const harness = Effect.fn(function* (
     // Inline, so a test sees provisioning finish before launch answers.
     fork: options.fork ?? ((effect) => effect),
     spendStopUsd: options.spendStopUsd ?? 5,
+    identify: (environmentId, self) =>
+      Effect.sync(() => void identified.push({ environmentId, ...self })),
+    deliver: (_request, place) =>
+      readBox(sql, place.requestId).pipe(
+        Effect.orDie,
+        Effect.map((row) => {
+          delivered.push({ ...place, stateDuringDelivery: row?.state });
+          return true;
+        }),
+      ),
+    attach: (parentEnvironmentId, input, pairingCode) =>
+      Effect.sync(
+        () =>
+          void attached.push({
+            parentEnvironmentId,
+            input: input as unknown as Record<string, unknown>,
+            pairingCode,
+          }),
+      ),
   };
-  return { controller: makeBoxController(deps), sql, wakes, forwarded, prepared, links, unlinks };
+  return {
+    controller: makeBoxController(deps),
+    sql,
+    wakes,
+    forwarded,
+    prepared,
+    links,
+    unlinks,
+    identified,
+    delivered,
+    attached,
+  };
 });
 
 const request = (overrides: Record<string, unknown> = {}) => ({
@@ -446,6 +483,9 @@ it.effect("link failures are retried, then the box is deleted", () =>
       wake: () => Effect.void,
       fork: (effect) => effect,
       spendStopUsd: 5,
+      identify: () => Effect.void,
+      deliver: () => Effect.succeed(true),
+      attach: () => Effect.void,
     });
     const fiber = yield* controller.launch(request()).pipe(Effect.forkChild);
     // Two 5-second pauses between the three attempts; extra time moves nothing else.
@@ -679,5 +719,231 @@ it.effect("a request that failed before admission holds its slot until its box i
     yield* sql`UPDATE nuko_boxes SET state = 'failed', box_id = 'm_unlisted' WHERE id = 'box-req-1'`;
     const refused = yield* Effect.flip(controller.launch(request({ requestId: "box-req-2" })));
     assert.include(refused.message, `limit ${MAX_LIVE_BOXES}`);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const repository = {
+  remoteUrl: "https://github.com/acme/app",
+  title: "app",
+  branch: "feature/x",
+};
+
+const delegateRequest = (overrides: Record<string, unknown> = {}) => ({
+  scope: scope as never,
+  callerThreadId: caller,
+  size: 4 as const,
+  repository,
+  input: { task: "Answer with OK." },
+  requestId: "box-del-1",
+  switchSize: 8,
+  ...overrides,
+});
+
+it.effect("a delegate box links, learns it is a box, gets the caller's branch, then delivers", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, links, identified, delivered, prepared, forwarded } = yield* harness(
+      instabox.client,
+    );
+    const pending = yield* controller.delegate(delegateRequest());
+    assert.equal(pending.status, "provisioning");
+    assert.include(pending.message, "woken when the task starts there");
+    expect(links).toEqual([`https://box.example full-access ${boxEnv}`]);
+    expect(identified).toEqual([
+      { environmentId: boxEnv, box: pending.box, depth: 1, switchSize: 8 },
+    ]);
+    const clone = instabox.calls.find((call) => call.op === "clone")?.args as string;
+    assert.include(clone, "--branch 'feature/x'");
+    assert.equal(prepared[0]?.params.title, "app");
+    // Delegation starts the task; nothing is launched by the controller itself.
+    expect(forwarded).toEqual([]);
+    // Still `creating` while the task starts, so a restart then leaves it to the start sweep.
+    expect(delivered).toEqual([
+      {
+        requestId: "box-del-1",
+        environmentId: boxEnv,
+        projectId: "box-project",
+        boxName: pending.box,
+        stateDuringDelivery: "creating",
+      },
+    ]);
+    const row = yield* readBox(sql, "box-del-1");
+    assert.equal(row?.kind, "delegate");
+    assert.equal(row?.parent_thread_id, caller);
+    assert.equal(row?.state, "ready");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const parentRow = (depth: number) =>
+  ({
+    id: "box-parent",
+    box_id: "m_parent",
+    box_name: "nuko-box-parent",
+    size: 4,
+    owner_environment: owner,
+    caller_thread_id: caller,
+    kind: "launch",
+    parent_thread_id: null,
+    parent_environment_id: null,
+    depth,
+    switch_size: null,
+    environment_id: "parent-env",
+    box_url: "https://parent.example",
+    thread_id: "parent-thread",
+    state: "ready",
+    step: "running",
+    last_error: null,
+    expires_at: "2099-01-01T00:00:00.000Z",
+    created_at: "2026-12-09T00:00:00.000Z",
+    ready_at: null,
+    ended_at: null,
+  }) as const;
+
+it.effect("a nested box is made, not linked here, and handed to its parent box with the code", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, links, attached } = yield* harness(instabox.client);
+    yield* controller.nested({
+      parent: parentRow(1),
+      id: "box-nested-1",
+      threadId: "thread-on-parent",
+      boxName: "nuko-box-1209-1500-ed1a",
+      size: 2,
+      repository,
+    });
+    expect(links).toEqual([]);
+    assert.equal(attached.length, 1);
+    assert.equal(attached[0]?.parentEnvironmentId, "parent-env");
+    assert.equal(attached[0]?.pairingCode, "pairing-code-123456");
+    // The code travels apart from the arguments.
+    assert.notInclude(JSON.stringify(attached[0]?.input), "pairing-code-123456");
+    expect(attached[0]?.input).toMatchObject({
+      requestId: "box-nested-1",
+      environmentId: boxEnv,
+      url: "https://box.example",
+      title: "app",
+    });
+    assert.isTrue(String(attached[0]?.input.workspaceRoot).endsWith("/box-nested-1/app"));
+    const create = instabox.calls.find((call) => call.op === "create")?.args as {
+      metadata: Record<string, string>;
+    };
+    expect(create.metadata).toMatchObject({
+      thread: "thread-on-parent",
+      "parent-env": "parent-env",
+    });
+    expect(instabox.calls.filter((call) => call.op === "resize")).toHaveLength(1);
+    const row = yield* readBox(sql, "box-nested-1");
+    assert.equal(row?.kind, "nested");
+    assert.equal(row?.depth, 2);
+    assert.equal(row?.parent_thread_id, "thread-on-parent");
+    assert.equal(row?.parent_environment_id, "parent-env");
+    assert.equal(row?.box_name, "nuko-box-1209-1500-ed1a");
+    assert.equal(row?.state, "ready");
+    assert.isFalse(isManagedBox(boxEnv));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a nested request past the depth limit makes nothing and tells the parent box", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, attached } = yield* harness(instabox.client);
+    yield* controller.nested({
+      parent: parentRow(2),
+      id: "box-nested-deep",
+      threadId: "thread-on-parent",
+      boxName: "nuko-box-deep",
+      size: 4,
+      repository: null,
+    });
+    expect(instabox.ops()).not.toContain("create");
+    assert.equal(attached.length, 1);
+    assert.include(String(attached[0]?.input.failed), "2 levels deep");
+    assert.isNull(attached[0]?.pairingCode ?? null);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a nested box its parent could not use is deleted without unlinking anything here", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, unlinks, attached } = yield* harness(instabox.client);
+    yield* controller.nested({
+      parent: parentRow(1),
+      id: "box-nested-2",
+      threadId: "thread-on-parent",
+      boxName: "nuko-box-n2",
+      size: 4,
+      repository: null,
+    });
+    yield* controller.failNested("box-nested-2", 'step "link": refused');
+    const row = yield* readBox(sql, "box-nested-2");
+    assert.equal(row?.state, "failed");
+    assert.isNotNull(row?.ended_at ?? null);
+    expect(unlinks).toEqual([]);
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
+    // The parent box hears the failure (it ignores one it reported itself).
+    assert.include(String(attached.at(-1)?.input.failed), "refused");
+    // Running it again changes nothing.
+    yield* controller.failNested("box-nested-2", "again");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a nested box with unsaved work is kept when its parent goes, and its caller told", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const dirty: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: (id, command, timeoutMs) =>
+        command.includes("@@DONE")
+          ? Effect.succeed({
+              exitCode: 0,
+              stdout: "@@REPO /data/home/work/x/app\nS /w: M a.ts\n@@DONE\n",
+            })
+          : instabox.client.ssh(id, command, timeoutMs),
+    };
+    const { controller, sql, wakes } = yield* harness(dirty);
+    yield* controller.nested({
+      parent: parentRow(1),
+      id: "box-nested-3",
+      threadId: "thread-on-parent",
+      boxName: "nuko-box-n3",
+      size: 4,
+      repository: null,
+    });
+    yield* controller.retireNested("box-nested-3");
+    const row = yield* readBox(sql, "box-nested-3");
+    assert.equal(row?.state, "ready");
+    assert.include(row?.last_error ?? "", "kept: ");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);
+    assert.include(wakes.at(-1)?.text ?? "", "was kept");
+    // Told once: a second pass changes nothing.
+    yield* controller.retireNested("box-nested-3");
+    expect(wakes.filter((wake) => wake.text.includes("was kept"))).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a clean nested box is deleted when its parent goes", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const clean: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: (id, command, timeoutMs) =>
+        command.includes("@@DONE")
+          ? Effect.succeed({ exitCode: 0, stdout: "@@REPO /data/home/work/x/app\n@@DONE\n" })
+          : instabox.client.ssh(id, command, timeoutMs),
+    };
+    const { controller, sql } = yield* harness(clean);
+    yield* controller.nested({
+      parent: parentRow(1),
+      id: "box-nested-4",
+      threadId: "thread-on-parent",
+      boxName: "nuko-box-n4",
+      size: 4,
+      repository: null,
+    });
+    yield* controller.retireNested("box-nested-4");
+    assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "deleted");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

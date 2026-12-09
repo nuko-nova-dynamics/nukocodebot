@@ -1,30 +1,17 @@
 import * as Rpc from "effect/rpc/Rpc";
 import * as Schema from "effect/Schema";
 
-import { AuthOrchestrationReadScope, EnvironmentAuthorizationError } from "../auth.ts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  EnvironmentAuthorizationError,
+} from "../auth.ts";
 import { EnvironmentId } from "../baseSchemas.ts";
 import { OrchestratorMcpFailure } from "../orchestratorMcp.ts";
 
-/** vCPUs of a worker box: 2 for light work, 4 by default, 8 for builds. */
-const NUKO_BOX_SIZES = [2, 4, 8] as const;
-export type NukoBoxSize = (typeof NUKO_BOX_SIZES)[number];
+import { type NukoBoxOption, type NukoBoxSize, NukoBoxSizeSchema } from "./boxOption.ts";
 
-// An integer with a check, not a literal union: Gemini refuses enums that hold numbers.
-const NukoBoxSizeSchema = Schema.Int.check(
-  Schema.makeFilter((size: number) =>
-    (NUKO_BOX_SIZES as ReadonlyArray<number>).includes(size) ? true : "A box size is 2, 4 or 8.",
-  ),
-).annotate({ description: "vCPUs: 2, 4 (default) or 8." });
-
-/** `t3_thread_launch`'s `box`: run the new thread on its own new instabox box. */
-export const NukoBoxOption = Schema.Union([
-  Schema.Boolean,
-  Schema.Struct({ size: Schema.optional(NukoBoxSizeSchema) }),
-]).annotate({
-  description:
-    "Run it on its own new instabox box; only when the user asks. `{ size: 8 }` for builds, `{ size: 2 }` for light work, else `true`. Omit `environmentId`.",
-});
-export type NukoBoxOption = typeof NukoBoxOption.Type;
+export * from "./boxOption.ts";
 
 /** The size a `box` option asks for, or null for no box. */
 export const nukoBoxSize = (option: NukoBoxOption | undefined): NukoBoxSize | null => {
@@ -66,6 +53,8 @@ export const nukoUnexpectedBoxLaunch = () =>
 
 export const NUKO_BOX_WS_METHODS = {
   forEnvironment: "nuko.boxes.forEnvironment",
+  switchesList: "nuko.boxes.switches.list",
+  switchSet: "nuko.boxes.switches.set",
 } as const;
 
 /** A linked environment; every thread on a box's environment runs on that box. */
@@ -101,18 +90,75 @@ export class NukoBoxError extends Schema.TaggedError<NukoBoxError>()("NukoBoxErr
   message: Schema.String,
 }) {}
 
+/**
+ * The instabox switch: while it is on for a thread or a project, the server gives every
+ * `t3_thread_launch` and `delegate_task` from that thread, or into that project, a box even when
+ * the agent did not ask; `box: false` overrides it once. A thread's switch beats its project's.
+ */
+export const NukoBoxSwitchScope = Schema.Literals(["thread", "project"]);
+export type NukoBoxSwitchScope = typeof NukoBoxSwitchScope.Type;
+
+export const NukoBoxSwitch = Schema.Struct({
+  scope: NukoBoxSwitchScope,
+  /** The thread or project id. */
+  id: Schema.String,
+  on: Schema.Boolean,
+  /** vCPUs of the boxes it makes. */
+  size: Schema.Int,
+  /** Who set it: the user in the app, or the thread that called `t3_box_switch`. */
+  setBy: Schema.String,
+  setAt: Schema.String,
+});
+export type NukoBoxSwitch = typeof NukoBoxSwitch.Type;
+
+export const NukoBoxSwitchSetInput = Schema.Struct({
+  scope: NukoBoxSwitchScope,
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  on: Schema.Boolean,
+  size: Schema.optional(NukoBoxSizeSchema),
+});
+export type NukoBoxSwitchSetInput = typeof NukoBoxSwitchSetInput.Type;
+
+export const NukoBoxSwitchesResult = Schema.Struct({ switches: Schema.Array(NukoBoxSwitch) });
+export type NukoBoxSwitchesResult = typeof NukoBoxSwitchesResult.Type;
+
+export class NukoBoxSwitchError extends Schema.TaggedError<NukoBoxSwitchError>()(
+  "NukoBoxSwitchError",
+  { message: Schema.String },
+) {}
+
+const switchError = Schema.Union([NukoBoxSwitchError, EnvironmentAuthorizationError]);
+
 export const NUKO_BOX_RPCS = [
   Rpc.make(NUKO_BOX_WS_METHODS.forEnvironment, {
     payload: NukoBoxForEnvironmentInput,
     success: Schema.NullOr(NukoBoxSummary),
     error: Schema.Union([NukoBoxError, EnvironmentAuthorizationError]),
   }),
+  Rpc.make(NUKO_BOX_WS_METHODS.switchesList, {
+    payload: Schema.Struct({}),
+    success: NukoBoxSwitchesResult,
+    error: switchError,
+  }),
+  Rpc.make(NUKO_BOX_WS_METHODS.switchSet, {
+    payload: NukoBoxSwitchSetInput,
+    success: NukoBoxSwitchesResult,
+    error: switchError,
+  }),
 ] as const;
+
+export const NUKO_BOX_CLIENT_GUARDED_RPC_SCOPES = {
+  [NUKO_BOX_WS_METHODS.switchSet]: AuthOrchestrationOperateScope,
+} as const;
 
 export const NUKO_BOX_RPC_SCOPES = {
   [NUKO_BOX_WS_METHODS.forEnvironment]: AuthOrchestrationReadScope,
+  [NUKO_BOX_WS_METHODS.switchesList]: AuthOrchestrationReadScope,
+  ...NUKO_BOX_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
 export const NUKO_BOX_RPC_AGGREGATES = {
   [NUKO_BOX_WS_METHODS.forEnvironment]: "nukoBoxes",
+  [NUKO_BOX_WS_METHODS.switchesList]: "nukoBoxes",
+  [NUKO_BOX_WS_METHODS.switchSet]: "nukoBoxes",
 } as const;

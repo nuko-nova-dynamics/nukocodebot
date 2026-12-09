@@ -13,6 +13,7 @@ import {
   OnePasswordReadError,
   readOnePasswordField,
 } from "./linkedCommandOp.ts";
+import { nukoBoxPeerMeta } from "./boxes/pairing.ts";
 import { nukoLoginPath } from "./loginPath.ts";
 
 const secretNamesCheck = Schema.makeFilter<Record<string, string>>(
@@ -69,11 +70,12 @@ export const resolveLinkedCommandSecrets = Effect.fn("Nuko.resolveLinkedCommandS
 export function nukoPeerToolParams(name: string, args: Record<string, unknown>) {
   const fiber = Fiber.getCurrent();
   const secrets = name === NUKO_LINKED_SECRET_RUN ? fiber?.getRef(LinkedCommandSecrets) : undefined;
-  return {
-    name,
-    arguments: args,
-    ...(secrets === undefined ? {} : { _meta: { [LINKED_SECRETS_META]: Redacted.value(secrets) } }),
+  const meta = {
+    ...(secrets === undefined ? {} : { [LINKED_SECRETS_META]: Redacted.value(secrets) }),
+    // A child box's pairing code for its parent box (boxes/pairing.ts).
+    ...nukoBoxPeerMeta(name),
   };
+  return { name, arguments: args, ...(Object.keys(meta).length === 0 ? {} : { _meta: meta }) };
 }
 
 const decodeLinkedSecretValues = Schema.decodeUnknownOption(LinkedSecretValues);

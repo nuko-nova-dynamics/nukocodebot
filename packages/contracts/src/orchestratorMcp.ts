@@ -3,6 +3,7 @@ import { NukoChatOutputFields, NukoMessageSeenFields } from "./nuko/botChat.ts";
 import { nukoWorkerActivityFields } from "./nuko/workerActivity.ts"; // nuko:
 import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
 import { NukoBotWorkerToolNames } from "./nuko/botTools.ts"; // nuko:
+import { NukoBoxOption } from "./nuko/boxOption.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
@@ -175,11 +176,16 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const NukoDelegateTarget = Schema.Struct({
+  ...OrchestratorMcpTarget.fields,
+  box: Schema.optional(NukoBoxOption),
+}); // nuko: a new instabox box for the child (nuko/boxes)
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
-    Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
+    Schema.Union([NukoDelegateTarget, Schema.fromJsonString(NukoDelegateTarget)]), // nuko:
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),

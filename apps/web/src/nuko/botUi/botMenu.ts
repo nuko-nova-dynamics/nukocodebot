@@ -17,6 +17,12 @@ import type { ThreadActionMenuId } from "~/components/threadActionMenu.logic";
 import { m } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { threadEnvironment } from "~/state/threads";
+import {
+  isNukoBoxMenuId,
+  type NukoBoxMenuId,
+  nukoBoxMenuAction,
+  nukoBoxMenuItems,
+} from "../boxes/boxMenu";
 import { nukoStartSectionRename } from "./sectionRename";
 import {
   nukoCanEditSidebarLayout,
@@ -26,6 +32,7 @@ import {
 } from "./sidebarLayout";
 
 export type NukoBotMenuId =
+  | NukoBoxMenuId
   | "nuko-bot:move"
   | "nuko-bot:hide"
   | "nuko-bot:show"
@@ -36,7 +43,7 @@ export type NukoBotMenuId =
 export { nukoSidebarBlankContextMenu } from "./sidebarLayout";
 
 export function isNukoBotMenuId(id: string): id is NukoBotMenuId {
-  return id.startsWith("nuko-bot:");
+  return id.startsWith("nuko-bot:") || isNukoBoxMenuId(id);
 }
 
 interface BotShell {
@@ -55,6 +62,23 @@ const keyOf = (thread: BotShell) =>
  * then what the thread menu already offers a Bot. Other threads keep their menu.
  */
 export function nukoBotMenuItems(
+  thread: BotShell,
+  items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
+  options: {
+    readonly isPinned: boolean;
+    readonly canPin: boolean;
+    /** Whether this session may set the thread's instabox switch, which ends every thread's menu. */
+    readonly canSwitchBoxes?: boolean;
+  },
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId | NukoBotMenuId>> {
+  return nukoBoxMenuItems(
+    { environmentId: thread.environmentId, scope: "thread", id: thread.id },
+    botMenuItems(thread, items, options),
+    options.canSwitchBoxes === true,
+  );
+}
+
+function botMenuItems(
   thread: BotShell,
   items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
   options: { readonly isPinned: boolean; readonly canPin: boolean },
@@ -178,6 +202,13 @@ function moveToSection(thread: BotShell, to: string | null) {
 }
 
 export function nukoBotMenuAction(thread: BotShell, id: NukoBotMenuId): void {
+  if (isNukoBoxMenuId(id)) {
+    void nukoBoxMenuAction(
+      { environmentId: thread.environmentId, scope: "thread", id: thread.id },
+      id,
+    );
+    return;
+  }
   const key = keyOf(thread);
   const layout = nukoCurrentSidebarLayout();
   if (id === "nuko-bot:hide" || id === "nuko-bot:show") {

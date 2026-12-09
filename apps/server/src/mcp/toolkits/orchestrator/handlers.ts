@@ -7,6 +7,7 @@ import {
   nukoReconcileLinkedWorkerBundle,
   nukoReconcileLocalWorkerTaskGrant,
 } from "../../../nuko/constitution/propagate.ts"; // nuko:
+import { nukoBoxDelegate } from "../../../nuko/boxes/delegate.ts"; // nuko:
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -40,6 +41,8 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const nukoBoxed = yield* nukoBoxDelegate(scope, input); // nuko: target.box, or the instabox switch
+      if (nukoBoxed !== undefined) return nukoBoxed; // nuko:
       return yield* service.delegateTask(scope, input);
     }),
   ),

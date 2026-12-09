@@ -81,6 +81,13 @@ import {
 } from "./openWork/tool.ts";
 
 import {
+  NukoPeerBoxAttach,
+  NukoPeerBoxRequests,
+  nukoPeerBoxAttachHandler,
+  nukoPeerBoxRequestsHandler,
+} from "./boxes/peer.ts";
+import { NukoBoxSwitch, nukoBoxSwitchHandler } from "./boxes/switchTool.ts";
+import {
   NukoBotWorkerMove,
   NukoPeerWorkerMove,
   nukoBotWorkerMoveHandler,
@@ -128,6 +135,9 @@ export const NukoBotTools = [
   NukoBotGroupMessage,
   NukoPeerGroupDeliver,
   NukoPeerGroupCasCommit,
+  NukoBoxSwitch,
+  NukoPeerBoxRequests,
+  NukoPeerBoxAttach,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -172,4 +182,7 @@ export const nukoBotHandlers = {
   t3_bot_group_message: nukoBotGroupMessageHandler,
   t3_peer_group_deliver: nukoPeerGroupDeliverHandler,
   t3_peer_group_cas_commit: nukoPeerGroupCasCommitHandler,
+  t3_box_switch: nukoBoxSwitchHandler,
+  t3_peer_box_requests: nukoPeerBoxRequestsHandler,
+  t3_peer_box_attach: nukoPeerBoxAttachHandler,
 };

@@ -1,10 +1,16 @@
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
-import { managedBoxUrl } from "./registry.ts";
+import { managedBoxUrl, noteBoxUse } from "./registry.ts";
+
+/** Set on the owner's own reads of a box, which must not count as use of it. */
+export const BoxReaderCall = Context.Reference<boolean>("nuko/boxes/BoxReaderCall", {
+  defaultValue: () => false,
+});
 
 /** How long a call waits for a paused box to resume (instabox says up to 45 s). */
 const BOX_WAKE_BUDGET_MS = 60_000;
@@ -31,6 +37,7 @@ export const nukoWakeBox = Effect.fn("Nuko.wakeBox")(function* (
   const url = managedBoxUrl(environmentId);
   if (url === undefined) return "not-a-box" as const;
   const started = yield* Clock.currentTimeMillis;
+  if (!(yield* BoxReaderCall)) noteBoxUse(environmentId, started);
   for (;;) {
     // Never past the budget, however late in it the probe starts.
     const left = BOX_WAKE_BUDGET_MS - ((yield* Clock.currentTimeMillis) - started);

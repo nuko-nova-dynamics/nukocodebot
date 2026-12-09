@@ -1,4 +1,5 @@
 import { nukoFitThreadReadToolDescription } from "../../../nuko/botThreadRead.ts"; // nuko:
+import { nukoBoxLaunchSuccess } from "@t3tools/contracts"; // nuko:
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -96,7 +97,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
   description:
     "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
   parameters: OrchestratorMcpDelegateTaskInput,
-  success: OrchestratorMcpDelegateTaskResult,
+  success: nukoBoxLaunchSuccess(OrchestratorMcpDelegateTaskResult), // nuko: a box child answers at once with its box being made
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,

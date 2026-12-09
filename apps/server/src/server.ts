@@ -24,7 +24,7 @@ import { nukoConstitutionLayer } from "./nuko/constitution/store.ts"; // nuko:
 import { nukoWorldFactsLayer } from "./nuko/constitution/preAction.ts"; // nuko:
 import { nukoLaunchEffectProbesLayer } from "./nuko/constitution/verifyEffect.ts"; // nuko:
 import { nukoRsiLayer } from "./nuko/constitution/rsiCompiler.ts"; // nuko:
-import { nukoBoxesLayer } from "./nuko/boxes/service.ts"; // nuko:
+import { nukoBoxDelegationLayer, nukoBoxesLayer } from "./nuko/boxes/service.ts"; // nuko:
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
 import { withBotToolsElsewhere } from "./nuko/botTools/runtime.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
@@ -1046,6 +1046,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),
+    Layer.provide(nukoBoxDelegationLayer), // nuko: box children start through RemoteDelegation, provided next
     // delegate_task to a linked environment, from /mcp and the follower above.
     Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
     // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.

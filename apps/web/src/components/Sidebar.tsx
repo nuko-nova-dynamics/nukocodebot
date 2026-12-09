@@ -338,6 +338,7 @@ import {
 } from "./sidebar/SidebarDraftBlock";
 import { SidebarBotBlock } from "./sidebar/SidebarBotBlock";
 import * as NukoBotMenu from "~/nuko/botUi/botMenu"; // nuko: the Bot right-click menu
+import * as NukoBoxMenu from "~/nuko/boxes/boxMenu"; // nuko: the instabox switch in project menus
 import { NukoNeedsYou } from "~/nuko/NukoSidebar"; // nuko:
 import { SidebarWorkersBlock } from "./sidebar/SidebarWorkersBlock";
 import {
@@ -1472,12 +1473,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ]
                 : []),
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },
+              ...NukoBoxMenu.nukoProjectBoxMenuItems(group), // nuko:
             ],
             position,
             source,
           ),
         );
         if (clicked._tag === "Failure") return;
+        if (NukoBoxMenu.nukoProjectBoxMenuAction(group, clicked.value)) return; // nuko:
         switch (clicked.value) {
           case "new-thread":
             startThreadInProjectFolder(group);
@@ -3288,6 +3291,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canPin:
                   configLoaded &&
                   readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+                canSwitchBoxes: readEnvironmentScope(
+                  threadRef.environmentId,
+                  AuthOrchestrationOperateScope,
+                ), // nuko:
               },
             ),
             position,

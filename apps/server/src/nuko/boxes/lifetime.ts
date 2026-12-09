@@ -182,7 +182,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const now = Clock.currentTimeMillis;
   const env = (row: BoxRow) => row.environment_id as EnvironmentId;
 
-  const ready = boxesIn(sql, "ready");
+  // A nested box is linked to its parent box, not here: the owner's reader retires it with its
+  // parent (reader.ts), since none of these reads can reach it.
+  const ready = boxesIn(sql, "ready").pipe(
+    Effect.map((rows) => rows.filter((row) => row.kind !== "nested")),
+  );
 
   /**
    * What the box cost: its recorded running time where the usage looks saw it (the badge's

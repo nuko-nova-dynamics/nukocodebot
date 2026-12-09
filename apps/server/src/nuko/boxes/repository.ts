@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Reads the caller's checkout with git.
 import * as NodeChildProcess from "node:child_process";
 
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
@@ -60,4 +61,31 @@ export const readCheckout = Effect.fn("Nuko.boxReadCheckout")(function* (checkou
     !branch.startsWith("-") &&
     (yield* git(checkout, ["check-ref-format", "--branch", branch])) !== null;
   return { remoteUrl, branch: valid ? branch : null };
+});
+
+/** The commit origin's `branch` is at now, asked of origin itself. Tests replace it. */
+export const OriginBranchTip = Context.Reference<
+  (checkout: string, branch: string) => Effect.Effect<string | null>
+>("nuko/boxes/OriginBranchTip", {
+  defaultValue: () => (checkout, branch) =>
+    git(checkout, ["ls-remote", "origin", `refs/heads/${branch}`]).pipe(
+      Effect.map((listed) => listed?.split(/\s+/)[0] ?? null),
+    ),
+});
+
+/**
+ * Whether HEAD is on the origin branch `branch` as origin has it now (not as last fetched), so a
+ * fresh clone of that branch holds this checkout's code. `stale`: origin's tip is not here yet.
+ */
+export const checkoutPublished = Effect.fn("Nuko.boxCheckoutPublished")(function* (
+  checkout: string,
+  branch: string,
+) {
+  const tip = yield* (yield* OriginBranchTip)(checkout, branch);
+  if (tip === null || !/^[0-9a-f]{40}$/.test(tip)) return "unpublished" as const;
+  if ((yield* git(checkout, ["cat-file", "-e", `${tip}^{commit}`])) === null)
+    return "stale" as const;
+  return (yield* git(checkout, ["merge-base", "--is-ancestor", "HEAD", tip])) === null
+    ? ("unpublished" as const)
+    : ("published" as const);
 });

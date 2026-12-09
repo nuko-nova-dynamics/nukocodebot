@@ -3,6 +3,7 @@ import {
   type NukoBoxLaunchPending,
   type NukoBoxSize,
   OrchestratorMcpFailure,
+  type OrchestratorMcpDelegateTaskInput,
   type PeerLinkCreateInput,
   type PeerLinkError,
   type ProjectId,
@@ -18,12 +19,16 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import type {
+  McpInvocationScope,
+  McpThreadInvocationScope,
+} from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import { type InstaboxClientShape, type InstaboxError, redact } from "./instabox.ts";
 import { boxSpec, limitRefusal, liveBoxCount } from "./limits.ts";
 import { managedBoxes } from "./registry.ts";
-import { boxesIn, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
+import { boxesIn, type BoxKind, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
+import { gitCheckCommand, lostWork, parseGitCheck } from "./boxGit.ts";
 import { todaySpendUsd } from "./usage.ts";
 
 const BOX_SNAPSHOT = "nuko-worker";
@@ -36,6 +41,7 @@ const ANSWER_TIMEOUT_MS = 3 * 60_000;
 const PUBLISH_TIMEOUT_MS = 4 * 60_000;
 const POLL = Duration.seconds(3);
 const CLONE_TIMEOUT_MS = 15 * 60_000;
+const GIT_CHECK_TIMEOUT_MS = 2 * 60_000;
 const BOX_NODE = "/data/home/.local/share/fnm/node-versions/v26.13.1/installation/bin/node";
 const BOX_HOME = "/data/home";
 /** The scopes the fleet script's pairing code carries: a full-access link. */
@@ -66,6 +72,53 @@ export interface BoxLaunchRequest {
   readonly params: BoxLaunchParams;
   /** Stable for a retried call (from its `clientRequestId`), else fresh. */
   readonly requestId: string;
+  /** The caller's instabox switch size when on: the box's threads inherit it. */
+  readonly switchSize?: number | null | undefined;
+}
+
+/** `delegate_task`'s input as a box child gets it: no `box`, no isolation (the box is one). */
+export type BoxDelegateInput = Omit<OrchestratorMcpDelegateTaskInput, "isolation" | "botTools">;
+
+/** A `delegate_task` child on its own box, asked for by a thread here. */
+export interface BoxDelegateRequest {
+  readonly scope: McpThreadInvocationScope;
+  readonly callerThreadId: ThreadId;
+  readonly size: NukoBoxSize;
+  readonly repository: BoxRepository;
+  readonly input: BoxDelegateInput;
+  readonly requestId: string;
+  readonly switchSize: number | null;
+}
+
+/** A child box for a thread on one of this server's boxes, which asked for it there. */
+export interface BoxNestedRequest {
+  /** The parent box's own row here. */
+  readonly parent: BoxRow;
+  readonly id: string;
+  /** The thread on the parent box whose child it is. */
+  readonly threadId: string;
+  readonly boxName: string;
+  readonly size: NukoBoxSize;
+  readonly repository: BoxRepository | null;
+}
+
+/** Where a box child runs once its box is ready. */
+export interface BoxPlace {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly boxName: string;
+  readonly requestId: string;
+}
+
+/** What `t3_peer_box_attach` hands the parent box: the new box, ready to link. */
+export interface BoxAttachment {
+  readonly requestId: string;
+  readonly boxName: string;
+  readonly url: string;
+  readonly environmentId: string;
+  /** The project's clone on the new box, or null for none. */
+  readonly workspaceRoot: string | null;
+  readonly title: string | null;
 }
 
 /** Everything the controller touches, so tests swap each part. */
@@ -108,6 +161,27 @@ export interface BoxControllerDeps {
   readonly spendStopUsd: number;
   /** The daily stop counts every worker box in the org: the spend watcher runs here. */
   readonly orgWideSpend?: boolean;
+  /**
+   * Tells a box it is one (`t3_peer_box_requests`): its name, depth, owner and the switch its
+   * threads inherit, so a box child asked for there waits for this server instead of being made
+   * there.
+   */
+  readonly identify: (
+    environmentId: EnvironmentId,
+    self: { readonly box: string; readonly depth: number; readonly switchSize: number | null },
+  ) => Effect.Effect<void, OrchestratorMcpFailure>;
+  /** Starts the delegated task on its ready box and tells the caller; reports, never fails. */
+  /** True when the task was recorded on the parent; false when the parent was told to start it there. */
+  readonly deliver: (request: BoxDelegateRequest, place: BoxPlace) => Effect.Effect<boolean>;
+  /**
+   * Hands a parent box a new child box (`t3_peer_box_attach`), with the pairing code in request
+   * metadata only; with `failed`, tells it the box could not be made.
+   */
+  readonly attach: (
+    parentEnvironmentId: EnvironmentId,
+    input: BoxAttachment | { readonly requestId: string; readonly failed: string },
+    pairingCode: string | null,
+  ) => Effect.Effect<void, OrchestratorMcpFailure>;
 }
 
 /** A provisioning step that failed, named for the caller's error. */
@@ -233,7 +307,8 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
   /** Deletes the box and forgets its link. Reports what could not be undone. */
   const cleanUp = Effect.fn("Nuko.boxCleanUp")(function* (row: BoxRow) {
     const problems: Array<string> = [];
-    if (row.environment_id !== null) {
+    // A nested box is linked to its parent box, not to this server.
+    if (row.environment_id !== null && row.kind !== "nested") {
       managedBoxes.delete(row.environment_id);
       yield* deps.links
         .unlink(row.environment_id as EnvironmentId)
@@ -287,19 +362,38 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     step: string,
     detail: string,
     problems: ReadonlyArray<string>,
-  ) =>
-    deps.wake({
+  ) => {
+    // A nested box's caller is a thread on its parent box: that box hears it and wakes it.
+    if (row.kind === "nested")
+      return row.parent_environment_id === null
+        ? Effect.void
+        : deps
+            .attach(
+              row.parent_environment_id as EnvironmentId,
+              {
+                requestId: row.id,
+                failed: `step "${step}": ${detail}${problems.length === 0 ? "" : ` (cleanup left work: ${problems.join("; ")})`}`,
+              },
+              null,
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not tell a box its child box failed.", { cause }),
+              ),
+            );
+    return deps.wake({
       threadId: row.caller_thread_id as ThreadId,
       key: `nuko-box:${row.id}:failed`,
       outcome: "failed",
       text: [
-        `Box launch failed at step "${step}": ${detail}`,
+        `Box ${row.kind === "delegate" ? "task" : "launch"} failed at step "${step}": ${detail}`,
         problems.length === 0
-          ? `The box ${row.box_name} was deleted. Nothing was launched here instead.`
-          : `Cleanup left work: ${problems.join("; ")}. Nothing was launched here instead.`,
-        `Request ${row.id}. Tell the user and wait for their call; do not launch it elsewhere on your own.`,
+          ? `The box ${row.box_name} was deleted. Nothing was ${row.kind === "delegate" ? "delegated" : "launched"} here instead.`
+          : `Cleanup left work: ${problems.join("; ")}. Nothing was ${row.kind === "delegate" ? "delegated" : "launched"} here instead.`,
+        `Request ${row.id}. Tell the user and wait for their call; do not run it elsewhere on your own.`,
       ].join("\n"),
     });
+  };
 
   const fail = Effect.fn("Nuko.boxFail")(function* (id: string, step: string, detail: string) {
     yield* updateBox(sql, id, { state: "failed", step, last_error: detail });
@@ -309,11 +403,8 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     yield* wakeFailure(row, step, detail, problems);
   });
 
-  /** Creates, boots, publishes, pairs, links, prepares the project and launches. */
-  const provision = Effect.fn("Nuko.boxProvision")(function* (
-    request: BoxLaunchRequest,
-    row: BoxRow,
-  ) {
+  /** Creates the box, sizes it, waits for its boot and publishes its Nuko. */
+  const makeBox = Effect.fn("Nuko.boxMake")(function* (row: BoxRow) {
     const id = row.id;
     yield* setStep(id, "create");
     const created = yield* instaboxStep(
@@ -327,17 +418,20 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
           role: "nuko-worker",
           "managed-by": "nuko",
           "owner-env": deps.ownerEnvironmentId,
-          thread: row.caller_thread_id,
+          thread: row.parent_thread_id ?? row.caller_thread_id,
           "nuko-request": id,
           "expires-at": row.expires_at,
+          ...(row.parent_environment_id === null
+            ? {}
+            : { "parent-env": row.parent_environment_id }),
         },
       }),
     );
     yield* updateBox(sql, id, { box_id: created.id });
 
-    if (request.size !== 4) {
+    if (row.size !== 4) {
       yield* setStep(id, "resize");
-      yield* instaboxStep("resize", instabox.resize(created.id, boxSpec(request.size)));
+      yield* instaboxStep("resize", instabox.resize(created.id, boxSpec(row.size)));
     }
 
     yield* setStep(id, "boot");
@@ -371,25 +465,36 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
       `${url} did not answer as the box's Nuko`,
     );
     yield* updateBox(sql, id, { box_url: url });
+    return { boxId: created.id, url, environmentId };
+  });
 
-    yield* setStep(id, "link");
+  /** A pairing code from the box, read over ssh: never kept, never logged. */
+  const pairingCode = Effect.fn("Nuko.boxPairingCode")(function* (boxId: string) {
+    const code = pairingCodeFrom(
+      (yield* instaboxStep("link", instabox.ssh(boxId, pairCommand(deps.ownerLabel)))).stdout,
+    );
+    if (code === null) return yield* failAt("link", "the box gave no pairing code");
+    return code;
+  });
+
+  /** Links the box to this server with full access, three tries. */
+  const linkHere = Effect.fn("Nuko.boxLink")(function* (
+    row: BoxRow,
+    made: { readonly boxId: string; readonly url: string; readonly environmentId: string },
+  ) {
+    yield* setStep(row.id, "link");
     // Recorded before pairing, so a restart mid-link leaves the sweep a link to remove.
-    yield* updateBox(sql, id, { environment_id: environmentId });
+    yield* updateBox(sql, row.id, { environment_id: made.environmentId });
     let linked = false;
     let lastLinkError = "";
     for (let attempt = 1; attempt <= 3 && !linked; attempt++) {
-      // The code lives only here: read over ssh, never kept, never logged.
-      const code = pairingCodeFrom(
-        (yield* instaboxStep("link", instabox.ssh(created.id, pairCommand(deps.ownerLabel))))
-          .stdout,
-      );
-      if (code === null) return yield* failAt("link", "the box gave no pairing code");
+      const code = yield* pairingCode(made.boxId);
       const result = yield* deps.links
         .link({
-          url,
+          url: made.url,
           pairingCode: code,
           access: "full-access",
-          expectedEnvironmentId: environmentId as EnvironmentId,
+          expectedEnvironmentId: made.environmentId as EnvironmentId,
           expectedLabel: row.box_name,
         })
         .pipe(
@@ -403,42 +508,88 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
       }
     }
     if (!linked) return yield* failAt("link", `linking failed three times (${lastLinkError})`);
-    managedBoxes.set(environmentId, url);
-    const target = environmentId as EnvironmentId;
+    managedBoxes.set(made.environmentId, made.url);
+    return made.environmentId as EnvironmentId;
+  });
+
+  /** Tells the box it is one. A box on an older Nuko lacks the tool: its own children fail there. */
+  const identify = (row: BoxRow, target: EnvironmentId, switchSize: number | null) =>
+    deps.identify(target, { box: row.box_name, depth: row.depth, switchSize }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("A Nuko box could not be told it is one.", {
+          box: row.box_name,
+          cause,
+        }),
+      ),
+    );
+
+  /** Clones the repository on the box over ssh into a folder new for this request. */
+  const cloneOnBox = Effect.fn("Nuko.boxClone")(function* (
+    row: BoxRow,
+    boxId: string,
+    repository: BoxRepository,
+    branch: string | null,
+  ) {
+    yield* setStep(row.id, "project");
+    const destination = `${BOX_HOME}/work/${row.id}/${cloneFolder(repository.remoteUrl)}`;
+    const cloned = yield* instaboxStep(
+      "project",
+      instabox.ssh(
+        boxId,
+        cloneCommand(repository.remoteUrl, destination, branch),
+        CLONE_TIMEOUT_MS,
+      ),
+    );
+    if (cloned.exitCode !== 0 || !cloned.stdout.includes("NUKO_CLONED"))
+      return yield* failAt("project", `git clone of ${repository.remoteUrl} failed on the box`);
+    return destination;
+  });
+
+  /** Clones the repository on the box and registers it there as a project. */
+  const prepareProject = Effect.fn("Nuko.boxPrepareProject")(function* (
+    row: BoxRow,
+    boxId: string,
+    target: EnvironmentId,
+    repository: BoxRepository,
+    branch: string | null,
+  ) {
+    const destination = yield* cloneOnBox(row, boxId, repository, branch);
+    const project = yield* deps
+      .registerProject(target, { title: repository.title, workspaceRoot: destination })
+      .pipe(
+        Effect.mapError(
+          (error) => new BoxStepFailed({ step: "project", detail: `register: ${error.message}` }),
+        ),
+      );
+    return project.id;
+  });
+
+  /** Creates, boots, publishes, pairs, links, prepares the project and launches. */
+  const provision = Effect.fn("Nuko.boxProvision")(function* (
+    request: BoxLaunchRequest,
+    row: BoxRow,
+  ) {
+    const id = row.id;
+    const made = yield* makeBox(row);
+    const target = yield* linkHere(row, made);
+    yield* identify(row, target, request.switchSize ?? null);
 
     let place: { readonly projectId: ProjectId } | { readonly scratch: true } = { scratch: true };
     const workspaceStrategy = request.params.workspaceStrategy;
     if (request.repository !== null) {
-      yield* setStep(id, "project");
-      const repository = request.repository;
-      const destination = `${BOX_HOME}/work/${id}/${cloneFolder(repository.remoteUrl)}`;
-      const cloned = yield* instaboxStep(
-        "project",
-        instabox.ssh(
-          created.id,
-          // A worktree request picks its own base and branch; the clone stays on the default.
-          cloneCommand(
-            repository.remoteUrl,
-            destination,
-            workspaceStrategy?.type === "worktree"
-              ? null
-              : workspaceStrategy?.type === "root" && workspaceStrategy.branch !== undefined
-                ? workspaceStrategy.branch
-                : repository.branch,
-          ),
-          CLONE_TIMEOUT_MS,
-        ),
+      // A worktree request picks its own base and branch; the clone stays on the default.
+      const projectId = yield* prepareProject(
+        row,
+        made.boxId,
+        target,
+        request.repository,
+        workspaceStrategy?.type === "worktree"
+          ? null
+          : workspaceStrategy?.type === "root" && workspaceStrategy.branch !== undefined
+            ? workspaceStrategy.branch
+            : request.repository.branch,
       );
-      if (cloned.exitCode !== 0 || !cloned.stdout.includes("NUKO_CLONED"))
-        return yield* failAt("project", `git clone of ${repository.remoteUrl} failed on the box`);
-      const project = yield* deps
-        .registerProject(target, { title: repository.title, workspaceRoot: destination })
-        .pipe(
-          Effect.mapError(
-            (error) => new BoxStepFailed({ step: "project", detail: `register: ${error.message}` }),
-          ),
-        );
-      place = { projectId: project.id };
+      place = { projectId };
     }
 
     yield* setStep(id, "launch");
@@ -475,21 +626,98 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     });
   });
 
-  const runProvision = (request: BoxLaunchRequest, row: BoxRow) =>
-    provision(request, row).pipe(
-      Effect.catchCause((cause) =>
-        // A server stopping mid-way leaves the row in `creating` for the sweep at its next start.
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.void
-          : Effect.gen(function* () {
-              const current = yield* readBox(sql, row.id);
-              const error = Cause.squash(cause);
-              const step = isStepFailed(error) ? error.step : (current?.step ?? "create");
-              yield* fail(row.id, step, describe(error));
-            }),
-      ),
-      Effect.ignoreCause({ log: true }),
+  /** Makes and links the box, clones the parent's repository there, then starts the task. */
+  const provisionDelegate = Effect.fn("Nuko.boxProvisionDelegate")(function* (
+    request: BoxDelegateRequest,
+    row: BoxRow,
+  ) {
+    const made = yield* makeBox(row);
+    const target = yield* linkHere(row, made);
+    yield* identify(row, target, request.switchSize);
+    const projectId = yield* prepareProject(
+      row,
+      made.boxId,
+      target,
+      request.repository,
+      request.repository.branch,
     );
+    // Still `creating` while the task starts: a restart meanwhile leaves the start sweep to delete
+    // the box and tell the caller, instead of a ready box whose task never starts.
+    yield* setStep(row.id, "delegate");
+    yield* deps.deliver(request, {
+      environmentId: target,
+      projectId,
+      boxName: row.box_name,
+      requestId: row.id,
+    });
+    yield* updateBox(sql, row.id, {
+      state: "ready",
+      step: "running",
+      ready_at: iso(yield* Clock.currentTimeMillis),
+    });
+  });
+
+  /**
+   * Makes a box for a thread on one of this server's boxes and hands it to that box, which links it
+   * and starts the task there. This server does not link it; the code goes in request metadata.
+   */
+  const provisionNested = Effect.fn("Nuko.boxProvisionNested")(function* (
+    request: BoxNestedRequest,
+    row: BoxRow,
+  ) {
+    const made = yield* makeBox(row);
+    yield* updateBox(sql, row.id, { environment_id: made.environmentId });
+    const destination =
+      request.repository === null
+        ? null
+        : yield* cloneOnBox(row, made.boxId, request.repository, request.repository.branch);
+    yield* setStep(row.id, "attach");
+    const parentEnvironment = request.parent.environment_id as EnvironmentId;
+    const code = yield* pairingCode(made.boxId);
+    yield* deps
+      .attach(
+        parentEnvironment,
+        {
+          requestId: row.id,
+          boxName: row.box_name,
+          url: made.url,
+          environmentId: made.environmentId,
+          workspaceRoot: destination,
+          title: request.repository?.title ?? null,
+        },
+        code,
+      )
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new BoxStepFailed({
+              step: "attach",
+              detail: error.message.split(code).join("<code>"),
+            }),
+        ),
+      );
+    yield* updateBox(sql, row.id, {
+      state: "ready",
+      step: "attached",
+      ready_at: iso(yield* Clock.currentTimeMillis),
+    });
+  });
+
+  const failOnError = (row: BoxRow) =>
+    Effect.catchCause((cause: Cause.Cause<unknown>) =>
+      // A server stopping mid-way leaves the row in `creating` for the sweep at its next start.
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.void
+        : Effect.gen(function* () {
+            const current = yield* readBox(sql, row.id);
+            const error = Cause.squash(cause);
+            const step = isStepFailed(error) ? error.step : (current?.step ?? "create");
+            yield* fail(row.id, step, describe(error));
+          }),
+    );
+
+  const runProvision = (request: BoxLaunchRequest, row: BoxRow) =>
+    provision(request, row).pipe(failOnError(row), Effect.ignoreCause({ log: true }));
 
   const pendingOf = (row: BoxRow): NukoBoxLaunchPending => ({
     status: "provisioning",
@@ -497,21 +725,32 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     requestId: row.id,
     message:
       row.state === "creating"
-        ? `Making box ${row.box_name}. This thread is woken with the new thread's link, or the error, when it is ready (about 1 to 3 minutes). Do not launch it again.`
+        ? row.kind === "delegate"
+          ? `Making box ${row.box_name}. This thread is woken when the task starts there (about 1 to 3 minutes), and again when it finishes. Do not delegate it again.`
+          : `Making box ${row.box_name}. This thread is woken with the new thread's link, or the error, when it is ready (about 1 to 3 minutes). Do not launch it again.`
         : row.state === "ready"
-          ? `Box ${row.box_name} is ready; its thread is ${row.thread_id} on environment ${row.environment_id}.`
+          ? `Box ${row.box_name} is ready on environment ${row.environment_id}.`
           : `Box ${row.box_name} ${row.state}: ${row.last_error ?? "no detail"}.`,
   });
 
   /**
-   * Checks the limits, records the request and starts provisioning; answers at once. One request
-   * at a time here, so two calls cannot both take the last slot; across devices the limit is as
-   * good as instabox's listing.
+   * Checks the limits and records the request. One request at a time here, so two calls cannot
+   * both take the last slot; across devices the limit is as good as instabox's listing. A retried
+   * request answers with its first row.
    */
-  const launch = Effect.fn("Nuko.boxLaunch")(function* (request: BoxLaunchRequest) {
-    // A retried call answers with the first one's box instead of making another.
-    const existing = yield* readBox(sql, request.requestId);
-    if (existing !== undefined) return pendingOf(existing);
+  const admit = Effect.fn("Nuko.boxAdmit")(function* (input: {
+    readonly requestId: string;
+    readonly size: NukoBoxSize;
+    readonly callerThreadId: string;
+    readonly kind: BoxKind;
+    readonly parentThreadId: string | null;
+    readonly parentEnvironmentId: string | null;
+    readonly depth: number;
+    readonly boxName?: string | undefined;
+    readonly switchSize?: number | null | undefined;
+  }) {
+    const existing = yield* readBox(sql, input.requestId);
+    if (existing !== undefined) return { row: existing, fresh: false } as const;
 
     const nowMs = yield* Clock.currentTimeMillis;
     // Read before the listing: a ready row missing from it is gone, and a creating row missing
@@ -547,7 +786,8 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     // A ready box someone deleted by hand stops costing from now on.
     for (const row of readyBefore) {
       if (row.box_id === null || listed.has(row.box_id)) continue;
-      if (row.environment_id !== null) managedBoxes.delete(row.environment_id);
+      if (row.environment_id !== null && row.kind !== "nested")
+        managedBoxes.delete(row.environment_id);
       yield* updateBox(sql, row.id, { state: "deleted", ended_at: iso(nowMs) });
     }
     // Creates still in flight take a slot until instabox lists their box.
@@ -565,32 +805,157 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
         (row.box_id === null || !listed.has(row.box_id)),
     ).length;
     const spend = yield* todaySpendUsd(sql, nowMs, deps.orgWideSpend === true);
-    // A box launch from here is a first level; nested boxes come with delegation on boxes.
-    const depth = 1;
     const refused = limitRefusal({
       liveBoxes: liveBoxCount(workers) + inFlight,
-      depth,
+      depth: input.depth,
       spendTodayUsd: spend,
       spendStopUsd: deps.spendStopUsd,
     });
     if (refused !== null) return yield* refusal(`No box was made. ${refused}`);
 
     yield* insertBox(sql, {
-      id: request.requestId,
-      box_name: boxName(nowMs, request.requestId),
-      size: request.size,
+      id: input.requestId,
+      box_name: input.boxName ?? boxName(nowMs, input.requestId),
+      size: input.size,
       owner_environment: deps.ownerEnvironmentId,
-      caller_thread_id: request.callerThreadId,
-      parent_thread_id: null,
-      depth,
+      caller_thread_id: input.callerThreadId,
+      kind: input.kind,
+      parent_thread_id: input.parentThreadId,
+      parent_environment_id: input.parentEnvironmentId,
+      depth: input.depth,
+      switch_size: input.switchSize ?? null,
       expires_at: iso(nowMs + EXPIRES_AFTER_MS),
       created_at: iso(nowMs),
     });
-    const row = yield* readBox(sql, request.requestId);
+    const row = yield* readBox(sql, input.requestId);
     if (row === undefined) return yield* refusal("The box request could not be saved.");
-    yield* deps.fork(runProvision(request, row));
-    return pendingOf(row);
+    return { row, fresh: true } as const;
   }, admission.withPermits(1));
+
+  /** `t3_thread_launch` with `box`: answers at once and provisions in the background. */
+  const launch = Effect.fn("Nuko.boxLaunch")(function* (request: BoxLaunchRequest) {
+    const { row, fresh } = yield* admit({
+      requestId: request.requestId,
+      size: request.size,
+      callerThreadId: request.callerThreadId,
+      kind: "launch",
+      parentThreadId: null,
+      parentEnvironmentId: null,
+      // A box launch from here is a first level.
+      depth: 1,
+      switchSize: request.switchSize,
+    });
+    if (fresh) yield* deps.fork(runProvision(request, row));
+    return pendingOf(row);
+  });
+
+  /** `delegate_task` with `box`: answers at once; the task starts once its box is ready. */
+  const delegate = Effect.fn("Nuko.boxDelegate")(function* (request: BoxDelegateRequest) {
+    const { row, fresh } = yield* admit({
+      requestId: request.requestId,
+      size: request.size,
+      callerThreadId: request.callerThreadId,
+      kind: "delegate",
+      parentThreadId: request.callerThreadId,
+      parentEnvironmentId: null,
+      depth: 1,
+      switchSize: request.switchSize,
+    });
+    if (fresh)
+      yield* deps.fork(
+        provisionDelegate(request, row).pipe(failOnError(row), Effect.ignoreCause({ log: true })),
+      );
+    return pendingOf(row);
+  });
+
+  /**
+   * A child box asked for on one of this server's boxes. Refused requests (limits) are reported
+   * to that box; nothing is made for them.
+   */
+  const nested = Effect.fn("Nuko.boxNested")(function* (request: BoxNestedRequest) {
+    const admitted = yield* admit({
+      requestId: request.id,
+      size: request.size,
+      callerThreadId: request.parent.caller_thread_id,
+      kind: "nested",
+      parentThreadId: request.threadId,
+      parentEnvironmentId: request.parent.environment_id,
+      depth: request.parent.depth + 1,
+      boxName: request.boxName,
+    }).pipe(
+      Effect.catchTags({
+        OrchestratorMcpFailure: (error) =>
+          request.parent.environment_id === null
+            ? Effect.void
+            : deps
+                .attach(
+                  request.parent.environment_id as EnvironmentId,
+                  { requestId: request.id, failed: error.message },
+                  null,
+                )
+                .pipe(Effect.ignoreCause({ log: true })),
+      }),
+    );
+    if (admitted === undefined || !admitted.fresh) return;
+    yield* deps.fork(
+      provisionNested(request, admitted.row).pipe(
+        failOnError(admitted.row),
+        Effect.ignoreCause({ log: true }),
+      ),
+    );
+  });
+
+  /** A nested box whose parent box reported that its task could not start: delete it. */
+  const failNested = Effect.fn("Nuko.boxFailNested")(function* (id: string, detail: string) {
+    const row = yield* readBox(sql, id);
+    if (row === undefined || row.kind !== "nested") return;
+    if (row.state === "failed" || row.state === "deleted") return;
+    yield* fail(id, row.state === "ready" ? "delegate" : row.step, detail);
+  });
+
+  /**
+   * A nested box whose parent box is gone: delete it (its link went with the parent box), unless
+   * it holds work a delete would lose; then it is kept and its caller told, once.
+   */
+  const retireNested = Effect.fn("Nuko.boxRetireNested")(function* (id: string) {
+    const row = yield* readBox(sql, id);
+    if (row?.kind !== "nested" || row.state !== "ready" || row.box_id === null) return;
+    if (row.last_error?.startsWith("kept: ") === true) return;
+    const checked = yield* instabox
+      .ssh(row.box_id, gitCheckCommand(row.id, null), GIT_CHECK_TIMEOUT_MS)
+      .pipe(Effect.result);
+    const git = checked._tag === "Success" ? parseGitCheck(checked.success.stdout) : null;
+    // A check that did not finish is tried again at the next pass.
+    if (git === null) return;
+    const lost = lostWork(git);
+    if (lost !== null) {
+      yield* updateBox(sql, id, { last_error: `kept: ${lost}` });
+      yield* deps.wake({
+        threadId: row.caller_thread_id as ThreadId,
+        key: `nuko-box:${id}:kept`,
+        outcome: "completed",
+        text: `Box ${row.box_name} (a child of a box that is gone) was kept: deleting it would lose ${lost}. Tell the user; delete it by hand once the work is saved (instabox rm ${row.box_id}).`,
+      });
+      return;
+    }
+    const problems = yield* cleanUp(row);
+    if (problems.length === 0) yield* updateBox(sql, id, { state: "deleted" });
+    else yield* Effect.logWarning("A nested box could not be deleted yet.", { id, problems });
+  });
+
+  /** Tells the parent box again that its child box failed, when it did not hear it the first time. */
+  const retellNested = Effect.fn("Nuko.boxRetellNested")(function* (id: string) {
+    const row = yield* readBox(sql, id);
+    if (row?.kind !== "nested" || row.state !== "failed" || row.parent_environment_id === null)
+      return;
+    yield* deps
+      .attach(
+        row.parent_environment_id as EnvironmentId,
+        { requestId: row.id, failed: `step "${row.step}": ${row.last_error ?? "no detail"}` },
+        null,
+      )
+      .pipe(Effect.ignoreCause({ log: true }));
+  });
 
   /**
    * After a restart: a box whose provisioning a restart cut short is deleted (it may hold a
@@ -615,11 +980,22 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
   /** Marks the linked boxes as managed again after a restart, before any call reaches one. */
   const restore = Effect.fn("Nuko.boxRestore")(function* () {
     for (const row of yield* boxesIn(sql, "ready"))
-      if (row.environment_id !== null && row.box_url !== null)
+      if (row.environment_id !== null && row.box_url !== null && row.kind !== "nested")
         managedBoxes.set(row.environment_id, row.box_url);
   });
 
-  return { launch, sweep, retryCleanups, restore, provision: runProvision };
+  return {
+    launch,
+    delegate,
+    nested,
+    failNested,
+    retellNested,
+    retireNested,
+    sweep,
+    retryCleanups,
+    restore,
+    provision: runProvision,
+  };
 };
 
 export type BoxController = ReturnType<typeof makeBoxController>;

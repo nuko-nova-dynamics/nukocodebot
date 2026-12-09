@@ -7,7 +7,7 @@ import type { BoxRow } from "./store.ts";
 /** Live worker boxes in the org, from every device and Executor (one `ls --meta role=nuko-worker`). */
 export const MAX_LIVE_BOXES = 12;
 /** A box thread's box thread may have one; no deeper. */
-const MAX_BOX_DEPTH = 2;
+export const MAX_BOX_DEPTH = 2;
 /** New boxes stop once the day's box spend passes this; running boxes go on. */
 const DEFAULT_DAILY_SPEND_STOP_USD = 5;
 
