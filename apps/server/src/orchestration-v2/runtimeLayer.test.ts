@@ -13908,5 +13908,245 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
         assert.equal(after.runs.find((run) => run.id === queuedRun.id)?.status, "queued");
       }),
     );
+
+    it.effect(
+      "enforces ifLatestMessageId atomically under the thread dispatch lock and redacts webhook tokens in conflicts",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projectId = queueResumeDisabledInstanceProjectId;
+          const threadId = ThreadId.make("runtime-layer-cas-thread");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`${threadId}:create`),
+            projectId,
+            threadId,
+            title: "Nico",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+
+          // Empty thread rejects any supplied ifLatestMessageId.
+          const emptyErr = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`${threadId}:cas-empty`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:m-empty`),
+              text: "Stale before first message",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              ifLatestMessageId: "m-nonexistent",
+              createdBy: "agent",
+              creationSource: "mcp",
+            })
+            .pipe(Effect.flip);
+          assert.equal(emptyErr._tag, "OrchestratorNewerMessageError");
+
+          // Initial message lands on the thread.
+          const openerId = MessageId.make(`${threadId}:m-0`);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`${threadId}:m-0`),
+            threadId,
+            messageId: openerId,
+            text: "Who can take this?",
+            attachments: [],
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+
+          // Concurrent race: a UI message with a webhook URL token vs a Bot reply guarded by ifLatestMessageId.
+          const uiDispatch = orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`${threadId}:ui-race`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:m-ui`),
+              text: "UI message https://example.com/v1/hooks/0123456789abcdef/task-9/topSecretTok",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "user",
+              creationSource: "web",
+            })
+            .pipe(Effect.exit);
+          const botDispatch = orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`${threadId}:bot-race`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:m-bot`),
+              text: "Bot answer",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              ifLatestMessageId: String(openerId),
+              createdBy: "agent",
+              creationSource: "mcp",
+            })
+            .pipe(Effect.exit);
+
+          // First let UI commit, then stale Bot send must fail with redacted newer_message.
+          const uiExit = yield* uiDispatch;
+          assert.equal(uiExit._tag, "Success");
+          const botExit = yield* botDispatch;
+          assert.equal(botExit._tag, "Failure");
+          if (botExit._tag === "Failure") {
+            const err = botExit.cause.reasons[0];
+            assert.isDefined(err);
+            assert.equal(
+              (err as { readonly error?: { readonly _tag?: string } }).error?._tag,
+              "OrchestratorNewerMessageError",
+            );
+            const msg = (err as { readonly error?: { readonly message?: string } }).error?.message ?? "";
+            assert.include(msg, `${threadId}:m-ui`);
+            assert.include(msg, "[withheld]");
+            assert.notInclude(msg, "topSecretTok");
+          }
+
+          // Two concurrent Bots racing on m-ui: exactly one succeeds, the other fails with OrchestratorNewerMessageError.
+          const [bot1Exit, bot2Exit] = yield* Effect.all(
+            [
+              orchestrator
+                .dispatch({
+                  type: "message.dispatch",
+                  commandId: CommandId.make(`${threadId}:bot-concurrent-1`),
+                  threadId,
+                  messageId: MessageId.make(`${threadId}:m-c1`),
+                  text: "Bot 1 answer",
+                  attachments: [],
+                  dispatchMode: { type: "queue_after_active" },
+                  ifLatestMessageId: `${threadId}:m-ui`,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                })
+                .pipe(Effect.exit),
+              orchestrator
+                .dispatch({
+                  type: "message.dispatch",
+                  commandId: CommandId.make(`${threadId}:bot-concurrent-2`),
+                  threadId,
+                  messageId: MessageId.make(`${threadId}:m-c2`),
+                  text: "Bot 2 answer",
+                  attachments: [],
+                  dispatchMode: { type: "queue_after_active" },
+                  ifLatestMessageId: `${threadId}:m-ui`,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                })
+                .pipe(Effect.exit),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const wins = [bot1Exit, bot2Exit].filter((exit) => exit._tag === "Success");
+          const losses = [bot1Exit, bot2Exit].filter((exit) => exit._tag === "Failure");
+          assert.equal(wins.length, 1);
+          assert.equal(losses.length, 1);
+
+          // Idempotent replay of the winning commandId succeeds without self-conflicting.
+          const winningCmd =
+            bot1Exit._tag === "Success"
+              ? { cmd: `${threadId}:bot-concurrent-1`, msg: `${threadId}:m-c1`, text: "Bot 1 answer" }
+              : { cmd: `${threadId}:bot-concurrent-2`, msg: `${threadId}:m-c2`, text: "Bot 2 answer" };
+          const replay = yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(winningCmd.cmd),
+            threadId,
+            messageId: MessageId.make(winningCmd.msg),
+            text: winningCmd.text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            ifLatestMessageId: `${threadId}:m-ui`,
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          assert.equal(replay.replayed, true);
+
+          // S3: an assistant message arriving later invalidates the previous user message head.
+          const events = yield* EventSink.EventSinkV2;
+          const beforeAssistant = yield* orchestrator.getThreadProjection(threadId);
+          const activeRun = beforeAssistant.runs[0]!;
+          const now = yield* DateTime.now;
+          const assistantMsgId = MessageId.make(`${threadId}:m-assistant`);
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:evt-assistant`),
+                type: "message.updated",
+                threadId,
+                runId: activeRun.id,
+                occurredAt: now,
+                payload: {
+                  id: assistantMsgId,
+                  threadId,
+                  runId: activeRun.id,
+                  nodeId: null,
+                  role: "assistant",
+                  text: "Already handled in assistant reply.",
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "agent",
+                  creationSource: "server",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          const afterAssistantErr = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`${threadId}:stale-after-assistant`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:m-after-asst`),
+              text: "Stale after assistant reply",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              ifLatestMessageId: winningCmd.msg,
+              createdBy: "agent",
+              creationSource: "mcp",
+            })
+            .pipe(Effect.flip);
+          assert.equal(afterAssistantErr._tag, "OrchestratorNewerMessageError");
+          assert.include(afterAssistantErr.message, String(assistantMsgId));
+          assert.include(afterAssistantErr.message, "Already handled in assistant reply.");
+
+          // S3: a later steer onto the active run advances the head past an earlier queued message.
+          const steerMsgId = MessageId.make(`${threadId}:m-steer-after-queued`);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`${threadId}:steer-after-queued`),
+            threadId,
+            messageId: steerMsgId,
+            text: "Steer arriving after queued run",
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId: activeRun.id },
+            ifLatestMessageId: String(assistantMsgId),
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const afterSteerErr = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`${threadId}:stale-after-steer`),
+              threadId,
+              messageId: MessageId.make(`${threadId}:m-after-steer`),
+              text: "Stale against pre-steer head",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              ifLatestMessageId: String(assistantMsgId),
+              createdBy: "agent",
+              creationSource: "mcp",
+            })
+            .pipe(Effect.flip);
+          assert.equal(afterSteerErr._tag, "OrchestratorNewerMessageError");
+          assert.include(afterSteerErr.message, String(steerMsgId));
+        }),
+    );
   },
 );

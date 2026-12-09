@@ -233,6 +233,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
+import { formatNewerMessageDetail } from "../nuko/botChatCas.ts"; // nuko:
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
@@ -377,6 +378,22 @@ export class OrchestratorThreadMovedError extends Schema.TaggedError<Orchestrato
   }
 }
 
+/** nuko: compare-and-swap send precondition failed under the target thread's dispatch lock. */
+export class OrchestratorNewerMessageError extends Schema.TaggedError<OrchestratorNewerMessageError>()(
+  "OrchestratorNewerMessageError",
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+    expectedMessageId: Schema.String,
+    latestMessageId: Schema.NullOr(Schema.String),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
 export class OrchestratorThreadAboveModeLimitError extends Schema.TaggedError<OrchestratorThreadAboveModeLimitError>()(
   "OrchestratorThreadAboveModeLimitError",
   {
@@ -468,6 +485,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
+  OrchestratorNewerMessageError, // nuko:
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -8233,6 +8251,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             keepRunIds,
             keepMessageId: command.messageId,
             ...(command.createdBy === "user" &&
+            command.ifLatestMessageId === undefined &&
             command.dispatchMode.type === "start_immediately" &&
             (command.deliveryIntent === undefined || command.deliveryIntent === "auto") &&
             command.notification === undefined &&
@@ -8248,6 +8267,62 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
       });
+    }
+    // nuko: Compare-and-swap precondition checked atomically under the thread's dispatch lock
+    // in durable message arrival order (including assistant messages and steers).
+    if (command.ifLatestMessageId !== undefined) {
+      const storedRecords = yield* projectionStore
+        .getThreadRecords(command.threadId, ["messages"], { orderMessagesByArrival: true })
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const arrivalMessages: Array<OrchestrationV2ConversationMessage> = [
+        ...storedRecords.messages,
+      ];
+      const indexById = new Map(arrivalMessages.map((msg, idx) => [msg.id, idx]));
+      const pendingEvents = yield* Ref.get(events);
+      for (const pending of pendingEvents) {
+        if (pending.threadId !== command.threadId || pending.type !== "message.updated") continue;
+        const existingIdx = indexById.get(pending.payload.id);
+        if (existingIdx !== undefined) {
+          arrivalMessages[existingIdx] = pending.payload;
+        } else {
+          indexById.set(pending.payload.id, arrivalMessages.length);
+          arrivalMessages.push(pending.payload);
+        }
+      }
+      const latest = arrivalMessages.at(-1);
+      if (latest === undefined || String(latest.id) !== command.ifLatestMessageId) {
+        const entries = arrivalMessages.map((msg) => ({
+          messageId: String(msg.id),
+          senderName:
+            msg.nukoBotTurn?.bot ??
+            msg.linkedSender?.title ??
+            (msg.role === "assistant"
+              ? projection.thread.title
+              : msg.createdBy === "user"
+                ? "User"
+                : msg.senderThreadId !== undefined
+                  ? String(msg.senderThreadId)
+                  : "Agent"),
+          text: msg.text,
+          createdAt: DateTime.formatIso(msg.createdAt),
+        }));
+        return yield* new OrchestratorNewerMessageError({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          expectedMessageId: command.ifLatestMessageId,
+          latestMessageId: latest === undefined ? null : String(latest.id),
+          detail: formatNewerMessageDetail({
+            entries,
+            ifLatestMessageId: command.ifLatestMessageId,
+            targetLabel: `${projection.thread.title}'s thread`,
+            retryTool: "t3_bot_message",
+          }),
+        });
+      }
     }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
@@ -12768,6 +12843,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             groupName: command.groupName,
             sender: command.sender,
             members: command.members,
+            ...(command.messageId === undefined ? {} : { messageId: command.messageId }),
+            ...(command.conversationId === undefined
+              ? {}
+              : { conversationId: command.conversationId }),
+            ...(command.authorityEnvironmentId === undefined
+              ? {}
+              : { authorityEnvironmentId: command.authorityEnvironmentId }),
           },
           outcome: "completed",
           summary: summary === "" ? command.groupName : summary,
@@ -18569,7 +18651,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Refusals depend on modes the user can change; a recorded rejection would block the retry.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
-            cause._tag === "OrchestratorRuntimeModeAboveCeilingError"
+            cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+            cause._tag === "OrchestratorNewerMessageError"
           ) {
             return yield* cause;
           }

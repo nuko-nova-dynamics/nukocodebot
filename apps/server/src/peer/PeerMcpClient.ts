@@ -355,8 +355,18 @@ const make = Effect.gen(function* () {
         ),
       );
       if (body.error !== undefined) {
+        // Only JSON-RPC parse/protocol/param errors (-32700, -32600..-32602) guarantee the tool
+        // did not run; internal/server errors (-32603, -32000..-32099) may happen after side effects.
+        const isClientProtocolError =
+          body.error.code === -32700 ||
+          body.error.code === -32600 ||
+          body.error.code === -32601 ||
+          body.error.code === -32602;
         return Result.fail(
-          new OrchestratorMcpFailure({ code: "invalid_request", message: body.error.message }),
+          new OrchestratorMcpFailure({
+            code: isClientProtocolError ? "invalid_request" : "orchestration_error",
+            message: body.error.message,
+          }),
         );
       }
       if (body.result === undefined) {

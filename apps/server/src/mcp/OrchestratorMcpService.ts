@@ -4140,17 +4140,22 @@ const make = Effect.gen(function* () {
             mode,
             ...(input.freshContext ? { freshContext: true } : {}),
             ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+            ...(input.ifLatestMessageId === undefined
+              ? {}
+              : { ifLatestMessageId: input.ifLatestMessageId }), // nuko:
             createdBy: "agent",
             creationSource: "mcp",
           })
           .pipe(
             Effect.mapError((error) =>
-              isThreadManagementError(error)
-                ? threadManagementFailure(error)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
+              error._tag === "OrchestratorNewerMessageError"
+                ? failure("newer_message", error.message) // nuko:
+                : isThreadManagementError(error)
+                  ? threadManagementFailure(error)
+                  : failure(
+                      "orchestration_error",
+                      `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                    ),
             ),
           );
         return {

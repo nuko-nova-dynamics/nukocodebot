@@ -21,6 +21,7 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -35,6 +36,11 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { nukoClip } from "./botChat/clip.ts";
+import {
+  type BotChatCasEntry,
+  BotChatCasService,
+  formatNewerMessageDetail,
+} from "./botChatCas.ts";
 import { findBot, sendHere } from "./botMessage.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
@@ -77,7 +83,7 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
     OrchestratorMcpService.OrchestratorMcpService,
   ],
   description:
-    "Start or post to a named group chat between Bots (local or across linked machines). Every member sees the transcript in a single compact pill in their chat. On a fresh post, every other member is woken. When replying inside a group-woken turn, the Bot that just spoke (and prior speakers in the chain) are not re-woken unless addressed with @BotName; they still receive the message in their transcript. Omit `members` when replying to keep the group's existing members.",
+    "Start or post to a named group chat between Bots (local or across linked machines). Every member sees the transcript in a single compact pill in their chat. On a fresh post, every other member is woken. When replying inside a group-woken turn, the Bot that just spoke (and prior speakers in the chain) are not re-woken unless addressed with @BotName; they still receive the message in their transcript. Omit `members` when replying to keep the group's existing members. Compare-and-swap via `ifLatestMessageId` (which defaults to the waking group message's ID during a group-woken turn) prevents double replies: if another Bot answered first, nothing is posted and the call fails with code `newer_message` showing what arrived so you can decide whether to reply.",
   parameters: Schema.Struct({
     group: TrimmedNonEmptyString.annotate({
       description: 'The group chat name, e.g. "Life chat" (single line, at most 120 characters).',
@@ -88,11 +94,16 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
     }),
     message: SendFields.message,
     mode: Schema.optional(Schema.Literals(["auto", "queue"])),
+    ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
+      description:
+        "Compare-and-swap precondition: post only if this messageId is still the latest message in the group chat. Defaults to the waking group message's ID inside a group-woken turn; on a race, nothing is posted and the call fails with code 'newer_message' showing the newer message(s).",
+    }),
     clientRequestId: SendFields.clientRequestId,
   }),
   success: Schema.Struct({
     groupId: Schema.String,
     groupName: Schema.String,
+    messageId: Schema.String,
     hop: Schema.Number,
     capReached: Schema.Boolean,
     delivered: Schema.Array(DeliveredMember),
@@ -127,6 +138,9 @@ export const NukoPeerGroupDeliver = Tool.make("t3_peer_group_deliver", {
     threadId: ThreadId,
     delivery: Schema.Literals(["wake", "record"]),
     deliveryId: TrimmedNonEmptyString,
+    messageId: Schema.optional(TrimmedNonEmptyString),
+    conversationId: Schema.optional(TrimmedNonEmptyString),
+    authorityEnvironmentId: Schema.optional(EnvironmentId),
     groupId: TrimmedNonEmptyString,
     groupName: TrimmedNonEmptyString,
     hop: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -146,8 +160,45 @@ export const NukoPeerGroupDeliver = Tool.make("t3_peer_group_deliver", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+/**
+ * Linked-only peer endpoint for atomically committing a group post on the conversation's single
+ * authority machine before any peer delivery occurs (prevents cross-machine double replies and
+ * lock-inversion deadlocks).
+ */
+export const NukoPeerGroupCasCommit = Tool.make("t3_peer_group_cas_commit", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [McpInvocationContext.McpInvocationContext, Threads.ThreadManagementService],
+  description:
+    "Internal linked-environment endpoint for atomically committing or rolling back a Bot group chat post on its authority machine.",
+  parameters: Schema.Struct({
+    action: Schema.optional(Schema.Literals(["commit", "rollback", "confirm"])),
+    conversationId: TrimmedNonEmptyString,
+    groupId: Schema.optional(TrimmedNonEmptyString),
+    groupName: TrimmedNonEmptyString,
+    memberKeys: Schema.Array(Schema.String),
+    members: Schema.optional(Schema.Array(NukoBotGroupMember)),
+    expectedLatestMessageId: Schema.optional(TrimmedNonEmptyString),
+    requireMatchOnEmpty: Schema.Boolean,
+    messageId: TrimmedNonEmptyString,
+    text: Schema.String,
+    idempotencyKey: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Struct({
+    committed: Schema.Literal(true),
+    alreadyCommitted: Schema.Boolean,
+  }),
+})
+  .annotate(Tool.Title, "Commit Bot group CAS")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 type GroupSendInput = typeof NukoBotGroupMessage.parametersSchema.Type;
 type PeerGroupDeliverInput = typeof NukoPeerGroupDeliver.parametersSchema.Type;
+type PeerGroupCasCommitInput = typeof NukoPeerGroupCasCommit.parametersSchema.Type;
 
 const failure = (code: OrchestratorMcpFailure["code"], message: string) =>
   mcpFailure(message, code);
@@ -166,11 +217,28 @@ const continuationOf = (run: OrchestrationV2Run) =>
   run.usageLimitContinuationOfRunId ??
   run.manualContinuationOfRunId;
 
+const isDefinitiveDeliveryFailure = (err: OrchestratorMcpFailure): boolean => {
+  if (err.code !== "orchestration_error") return true;
+  return (
+    err.message.includes("did not run there") ||
+    err.message.includes("cannot reach linked machines") ||
+    err.message.includes("has Linked environments turned off") ||
+    err.message.includes("refused to start an MCP session")
+  );
+};
+
+const isUnknownPeerCasToolError = (err: OrchestratorMcpFailure): boolean =>
+  err.code === "invalid_request" &&
+  (err.message.includes("Tool 't3_peer_group_cas_commit' not found") ||
+    err.message.includes("Unknown tool: t3_peer_group_cas_commit") ||
+    err.message.includes("Unknown tool 't3_peer_group_cas_commit'"));
+
 const readIncomingGroupContext = Effect.fn("Nuko.readIncomingGroupContext")(function* (
   callerThreadId: ThreadId,
   callerRunId: RunId | null,
   homeEnvironmentId: EnvironmentId,
   groupId: string,
+  requestedMessageId?: string,
 ) {
   const threads = yield* Threads.ThreadManagementService;
   const fallbackRecords = () => ({
@@ -181,29 +249,116 @@ const readIncomingGroupContext = Effect.fn("Nuko.readIncomingGroupContext")(func
     .getThreadRecords(callerThreadId, ["turnItems", "runs"])
     .pipe(Effect.orElseSucceed(fallbackRecords));
 
-  // Inherit the latest known roster for this group (even across turns or passive updates), while
-  // scoping the loop-guard context to the caller's run and its continuation ancestors.
-  let priorMembers: ReadonlyArray<NukoBotGroupMember> = [];
-  for (let i = records.turnItems.length - 1; i >= 0; i--) {
-    const item = records.turnItems[i]!;
-    if (item.type === "user_message" && item.nukoBotGroup?.groupId === groupId) {
-      priorMembers = item.nukoBotGroup.members;
-      break;
+  const scanPriorForConversation = (matchConversationId: string | undefined, strict: boolean) => {
+    let members: ReadonlyArray<NukoBotGroupMember> = [];
+    let conversationId: string | undefined;
+    let authorityEnvironmentId: EnvironmentId | undefined;
+    for (let i = records.turnItems.length - 1; i >= 0; i--) {
+      const item = records.turnItems[i]!;
+      if (item.type === "user_message" && item.nukoBotGroup?.groupId === groupId) {
+        if (strict && item.nukoBotGroup.conversationId !== matchConversationId) continue;
+        members = item.nukoBotGroup.members;
+        conversationId = item.nukoBotGroup.conversationId;
+        authorityEnvironmentId = item.nukoBotGroup.authorityEnvironmentId;
+        break;
+      }
+      if (
+        item.type === "notification" &&
+        item.source?.kind === "nuko_bot_group" &&
+        item.source.groupId === groupId
+      ) {
+        if (strict && item.source.conversationId !== matchConversationId) continue;
+        members = item.source.members;
+        conversationId = item.source.conversationId;
+        authorityEnvironmentId = item.source.authorityEnvironmentId;
+        break;
+      }
     }
-    if (
-      item.type === "notification" &&
-      item.source?.kind === "nuko_bot_group" &&
-      item.source.groupId === groupId
-    ) {
-      priorMembers = item.source.members;
-      break;
+    return { members, conversationId, authorityEnvironmentId };
+  };
+
+  const senderKeyOf = (
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
+  ) => {
+    const meta = item.nukoBotGroup!;
+    return item.linkedSender !== undefined
+      ? nukoBotGroupMemberKey(item.linkedSender.threadId, item.linkedSender.environmentId)
+      : item.senderThreadId !== undefined
+        ? nukoBotGroupMemberKey(item.senderThreadId, homeEnvironmentId)
+        : nukoBotGroupMemberKey(
+            meta.sender.threadId,
+            meta.sender.environmentId ?? homeEnvironmentId,
+          );
+  };
+
+  const scanPriorByMessageId = (messageId: string) => {
+    for (let i = records.turnItems.length - 1; i >= 0; i--) {
+      const item = records.turnItems[i]!;
+      if (
+        item.type === "user_message" &&
+        item.nukoBotGroup?.groupId === groupId &&
+        item.nukoBotGroup.messageId === messageId
+      ) {
+        const convId = item.nukoBotGroup.conversationId;
+        const freshest = convId === undefined ? null : scanPriorForConversation(convId, true);
+        const senderKey = senderKeyOf(item);
+        return {
+          members:
+            freshest !== null && freshest.members.length > 0
+              ? freshest.members
+              : item.nukoBotGroup.members,
+          conversationId: convId,
+          authorityEnvironmentId:
+            item.nukoBotGroup.authorityEnvironmentId ??
+            freshest?.authorityEnvironmentId ??
+            item.linkedSender?.environmentId ??
+            item.nukoBotGroup.sender.environmentId ??
+            homeEnvironmentId,
+          incoming: {
+            lastSpeakerKey: senderKey,
+            hop: item.nukoBotGroup.hop,
+            recentSpeakers: [...new Set([senderKey, ...item.nukoBotGroup.recentSpeakers])],
+          } satisfies NukoGroupIncomingContext,
+        };
+      }
+      if (
+        item.type === "notification" &&
+        item.source?.kind === "nuko_bot_group" &&
+        item.source.groupId === groupId &&
+        item.source.messageId === messageId
+      ) {
+        const convId = item.source.conversationId;
+        const freshest = convId === undefined ? null : scanPriorForConversation(convId, true);
+        return {
+          members:
+            freshest !== null && freshest.members.length > 0
+              ? freshest.members
+              : item.source.members,
+          conversationId: convId,
+          authorityEnvironmentId:
+            item.source.authorityEnvironmentId ??
+            freshest?.authorityEnvironmentId ??
+            item.source.sender.environmentId ??
+            homeEnvironmentId,
+          incoming: null as NukoGroupIncomingContext | null,
+        };
+      }
     }
-  }
+    return null;
+  };
+
+  const matchedMessageConversation =
+    requestedMessageId === undefined ? null : scanPriorByMessageId(requestedMessageId);
 
   if (callerRunId === null) {
+    const prior = scanPriorForConversation(undefined, false);
     return {
       incoming: null as NukoGroupIncomingContext | null,
-      members: priorMembers,
+      members: prior.members,
+      latestMessage: null as BotChatCasEntry | null,
+      conversationId: prior.conversationId,
+      authorityEnvironmentId: prior.authorityEnvironmentId,
+      matchedMessageConversation,
     };
   }
 
@@ -216,22 +371,41 @@ const readIncomingGroupContext = Effect.fn("Nuko.readIncomingGroupContext")(func
     cursor = run === undefined ? undefined : continuationOf(run);
   }
 
-  const runGroupItems = records.turnItems.filter(
+  const runUserMessages = records.turnItems.filter(
     (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
-      item.type === "user_message" &&
-      item.runId !== null &&
-      relevantRunIds.has(item.runId) &&
-      item.nukoBotGroup?.groupId === groupId,
+      item.type === "user_message" && item.runId !== null && relevantRunIds.has(item.runId),
   );
-  if (runGroupItems.length === 0) {
+  // Only a turn opened by this group counts as a group-woken turn; a same-name group message
+  // steered into an ordinary (or other-group) turn must not hijack the turn's default CAS anchor.
+  const turnOpener = runUserMessages[0];
+  const allRunGroupItems =
+    turnOpener?.nukoBotGroup?.groupId === groupId
+      ? runUserMessages.filter((item) => item.nukoBotGroup?.groupId === groupId)
+      : [];
+  if (allRunGroupItems.length === 0) {
+    const prior = scanPriorForConversation(undefined, false);
     return {
       incoming: null as NukoGroupIncomingContext | null,
-      members: priorMembers,
+      members: prior.members,
+      latestMessage: null as BotChatCasEntry | null,
+      conversationId: prior.conversationId,
+      authorityEnvironmentId: prior.authorityEnvironmentId,
+      matchedMessageConversation,
     };
   }
 
-  // Merge across every group message in this run chain (initial wake + any steers): take max hop
-  // and the union of all speakers so a late steer or continuation never weakens the loop guard.
+  // Bind the reply's conversation identity and default CAS anchor strictly to the waking message
+  // (never to a newer steer that arrived mid-turn or a passive update from another group sharing the name).
+  const wakingItem = allRunGroupItems[0]!;
+  const activeConversationId = wakingItem.nukoBotGroup?.conversationId;
+  const runGroupItems =
+    activeConversationId === undefined
+      ? allRunGroupItems
+      : allRunGroupItems.filter((item) => item.nukoBotGroup?.conversationId === activeConversationId);
+  const sameConvPrior = scanPriorForConversation(activeConversationId, true);
+
+  // Merge across every group message in this run chain (initial wake + any steers) for the same
+  // conversation: take max hop and the union of all speakers so a steer never weakens loop guards.
   let maxHop = 0;
   let lastSpeakerKey = "";
   const recentSet = new Set<string>();
@@ -239,19 +413,35 @@ const readIncomingGroupContext = Effect.fn("Nuko.readIncomingGroupContext")(func
   for (const item of runGroupItems) {
     const meta = item.nukoBotGroup!;
     if (meta.hop > maxHop) maxHop = meta.hop;
-    const senderKey =
-      item.linkedSender !== undefined
-        ? nukoBotGroupMemberKey(item.linkedSender.threadId, item.linkedSender.environmentId)
-        : item.senderThreadId !== undefined
-          ? nukoBotGroupMemberKey(item.senderThreadId, homeEnvironmentId)
-          : nukoBotGroupMemberKey(
-              meta.sender.threadId,
-              meta.sender.environmentId ?? homeEnvironmentId,
-            );
+    const senderKey = senderKeyOf(item);
     lastSpeakerKey = senderKey;
     recentSet.add(senderKey);
     for (const speaker of meta.recentSpeakers) recentSet.add(speaker);
   }
+
+  const wakingMeta = wakingItem.nukoBotGroup!;
+  const wakingSenderKey = senderKeyOf(wakingItem);
+  const sortedWakingMemberKeys = wakingMeta.members
+    .map((member) =>
+      nukoBotGroupMemberKey(member.threadId, member.environmentId ?? homeEnvironmentId),
+    )
+    .toSorted();
+  // Pre-B2 legacy wakes carry neither messageId nor authorityEnvironmentId: derive one shared
+  // deterministic conversation/head and pick the waking sender's environment as the single authority.
+  const wakingMessageId =
+    wakingMeta.messageId ??
+    `legacy_${yield* deliveryHash([groupId, String(wakingMeta.hop), wakingSenderKey, wakingItem.text])}`;
+  const legacyConversationId = `legacy_${yield* deliveryHash([groupId, ...sortedWakingMemberKeys])}`;
+  const legacyAuthority =
+    wakingItem.linkedSender?.environmentId ??
+    wakingMeta.sender.environmentId ??
+    homeEnvironmentId;
+  const latestMessage: BotChatCasEntry = {
+    messageId: wakingMessageId,
+    senderName: wakingMeta.sender.name,
+    text: wakingItem.text,
+    createdAt: wakingItem.startedAt === null ? "" : DateTime.formatIso(wakingItem.startedAt),
+  };
 
   return {
     incoming: {
@@ -259,7 +449,12 @@ const readIncomingGroupContext = Effect.fn("Nuko.readIncomingGroupContext")(func
       hop: maxHop,
       recentSpeakers: [...recentSet],
     },
-    members: priorMembers.length > 0 ? priorMembers : latestMembers,
+    members: sameConvPrior.members.length > 0 ? sameConvPrior.members : latestMembers,
+    latestMessage,
+    conversationId: activeConversationId ?? legacyConversationId,
+    authorityEnvironmentId:
+      wakingMeta.authorityEnvironmentId ?? sameConvPrior.authorityEnvironmentId ?? legacyAuthority,
+    matchedMessageConversation,
   };
 });
 
@@ -274,9 +469,35 @@ const assertLiveTargetBot = Effect.fn("Nuko.assertLiveTargetBot")(function* (thr
   return target;
 });
 
+/** Checks whether a group post with `deliveryId` was already stored on `threadId` (either woken or passively recorded). */
+const hasGroupDeliveryHere = Effect.fn("Nuko.hasGroupDeliveryHere")(function* (
+  threadId: ThreadId,
+  deliveryId: string,
+) {
+  const threads = yield* Threads.ThreadManagementService;
+  const turnItemId = TurnItemId.make(`nuko-group:${deliveryId}`);
+  const fallbackExisting = () => ({
+    turnItems: [] as ReadonlyArray<OrchestrationV2TurnItem>,
+    messages: [] as ReadonlyArray<{ readonly nukoBotGroup?: NukoBotGroupMeta }>,
+  });
+  const existing = yield* threads
+    .getThreadRecords(threadId, ["turnItems", "messages"])
+    .pipe(Effect.orElseSucceed(fallbackExisting));
+  return (
+    existing.turnItems.some(
+      (item) =>
+        item.id === turnItemId ||
+        (item.type === "user_message" && item.nukoBotGroup?.deliveryId === deliveryId),
+    ) || existing.messages.some((message) => message.nukoBotGroup?.deliveryId === deliveryId)
+  );
+});
+
 const recordPassiveHere = Effect.fn("Nuko.recordPassiveGroupMessage")(function* (input: {
   readonly threadId: ThreadId;
   readonly deliveryId: string;
+  readonly messageId?: string | undefined;
+  readonly conversationId?: string | undefined;
+  readonly authorityEnvironmentId?: EnvironmentId | undefined;
   readonly groupId: string;
   readonly groupName: string;
   readonly sender: NukoBotGroupMember;
@@ -286,21 +507,8 @@ const recordPassiveHere = Effect.fn("Nuko.recordPassiveGroupMessage")(function* 
   yield* assertLiveTargetBot(input.threadId);
   const threads = yield* Threads.ThreadManagementService;
   const turnItemId = TurnItemId.make(`nuko-group:${input.deliveryId}`);
-  // Deduplicate retries that flipped from wake (active or queued) to passive record under the same clientRequestId.
-  const fallbackExisting = () => ({
-    turnItems: [] as ReadonlyArray<OrchestrationV2TurnItem>,
-    messages: [] as ReadonlyArray<{ readonly nukoBotGroup?: NukoBotGroupMeta }>,
-  });
-  const existing = yield* threads
-    .getThreadRecords(input.threadId, ["turnItems", "messages"])
-    .pipe(Effect.orElseSucceed(fallbackExisting));
-  const alreadyDelivered =
-    existing.turnItems.some(
-      (item) =>
-        item.id === turnItemId ||
-        (item.type === "user_message" && item.nukoBotGroup?.deliveryId === input.deliveryId),
-    ) || existing.messages.some((message) => message.nukoBotGroup?.deliveryId === input.deliveryId);
-  if (alreadyDelivered) {
+  // Deduplicate retries that flipped between wake and passive record under the same deliveryId.
+  if (yield* hasGroupDeliveryHere(input.threadId, input.deliveryId)) {
     return { delivered: true as const };
   }
   yield* threads
@@ -314,6 +522,11 @@ const recordPassiveHere = Effect.fn("Nuko.recordPassiveGroupMessage")(function* 
       sender: input.sender,
       members: [...input.members],
       text: input.text,
+      ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+      ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
+      ...(input.authorityEnvironmentId === undefined
+        ? {}
+        : { authorityEnvironmentId: input.authorityEnvironmentId }),
     })
     .pipe(Effect.mapError((error) => failure("orchestration_error", String(error))));
   return { delivered: true as const };
@@ -369,6 +582,9 @@ const deliverFromLinkedPeer = Effect.fn("Nuko.deliverGroupFromLinkedPeer")(funct
     return yield* recordPassiveHere({
       threadId: input.threadId,
       deliveryId: input.deliveryId,
+      messageId: input.messageId,
+      conversationId: input.conversationId,
+      authorityEnvironmentId: input.authorityEnvironmentId,
       groupId,
       groupName: normalizedGroupName,
       sender: verifiedSender,
@@ -388,7 +604,16 @@ const deliverFromLinkedPeer = Effect.fn("Nuko.deliverGroupFromLinkedPeer")(funct
     sender: verifiedSender,
     members: sanitizedMembers,
     deliveryId: input.deliveryId,
+    ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+    ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
+    ...(input.authorityEnvironmentId === undefined
+      ? {}
+      : { authorityEnvironmentId: input.authorityEnvironmentId }),
   };
+  // Deduplicate retries that flipped from passive record to wake under the same deliveryId.
+  if (yield* hasGroupDeliveryHere(input.threadId, input.deliveryId)) {
+    return { delivered: true as const };
+  }
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   yield* service.sendToThread(
     scope,
@@ -402,6 +627,59 @@ const deliverFromLinkedPeer = Effect.fn("Nuko.deliverGroupFromLinkedPeer")(funct
   );
   return { delivered: true as const };
 });
+
+export const commitGroupCasFromLinkedPeer = Effect.fn("Nuko.commitGroupCasFromLinkedPeer")(
+  function* (input: PeerGroupCasCommitInput) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const linkedSender = scope.client?.senderThread;
+    if (
+      scope.client?.linked !== true ||
+      linkedSender === undefined ||
+      linkedSender.nukoBot === undefined
+    ) {
+      return yield* failure(
+        "capability_denied",
+        "Only an authenticated linked Bot can commit group chat messages here.",
+      );
+    }
+    const casOpt = yield* Effect.serviceOption(BotChatCasService);
+    if (Option.isNone(casOpt)) {
+      return yield* failure(
+        "orchestration_error",
+        "Group chat compare-and-swap service is unavailable on the authority machine.",
+      );
+    }
+    const callerKey = nukoBotGroupMemberKey(linkedSender.threadId, linkedSender.environmentId);
+    if (input.action === "rollback") {
+      yield* casOpt.value.rollbackIfLatest(input.conversationId, input.messageId, callerKey);
+      return { committed: true as const, alreadyCommitted: false };
+    }
+    if (input.action === "confirm") {
+      yield* casOpt.value.confirmAttempt(input.conversationId, input.messageId, callerKey);
+      return { committed: true as const, alreadyCommitted: true };
+    }
+    const senderName = nukoClip(linkedSender.title ?? linkedSender.nukoBotTurn?.bot ?? "Bot", 160);
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const scopedIdempotencyKey =
+      input.idempotencyKey === undefined ? undefined : `${callerKey}:${input.idempotencyKey}`;
+    return yield* casOpt.value.commitGroupMessage({
+      conversationId: input.conversationId,
+      groupId: input.groupId ?? nukoBotGroupId(input.groupName),
+      groupName: input.groupName,
+      authorityEnvironmentId: scope.environmentId,
+      callerKey,
+      memberKeys: [callerKey, ...input.memberKeys],
+      members: input.members,
+      expectedLatestMessageId: input.expectedLatestMessageId,
+      requireMatchOnEmpty: input.requireMatchOnEmpty,
+      messageId: input.messageId,
+      senderName,
+      text: input.text,
+      createdAt: nowIso,
+      idempotencyKey: scopedIdempotencyKey,
+    });
+  },
+);
 
 export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function* (
   input: GroupSendInput,
@@ -442,17 +720,62 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
       ? (callerShell.activeRunId ?? null)
       : (scope.nukoCallerRun?.id ?? null);
 
+  const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const casOpt = yield* Effect.serviceOption(BotChatCasService);
   const prior = yield* readIncomingGroupContext(
     callerShell.id,
     callerRunId,
     scope.environmentId,
     groupId,
+    input.ifLatestMessageId,
   );
+  // Outside a group-woken turn, resolve an explicit `ifLatestMessageId` from local wake/passive
+  // transcript metadata or local CAS before picking a conversation/authority; never fall back to
+  // a different same-name group's head when the message ID cannot be resolved.
+  const storedConversation =
+    prior.incoming !== null
+      ? null
+      : input.ifLatestMessageId !== undefined
+        ? (prior.matchedMessageConversation ??
+          (Option.isSome(casOpt)
+            ? yield* casOpt.value.findConversationByMessageId(
+                callerKey,
+                groupId,
+                input.ifLatestMessageId,
+              )
+            : null))
+        : prior.members.length === 0 && input.members === undefined && Option.isSome(casOpt)
+          ? yield* casOpt.value.findLatestConversationForMember(callerKey, groupId)
+          : null;
+  if (
+    prior.incoming === null &&
+    input.ifLatestMessageId !== undefined &&
+    storedConversation === null
+  ) {
+    return yield* failure(
+      "newer_message",
+      formatNewerMessageDetail({
+        entries: [],
+        ifLatestMessageId: input.ifLatestMessageId,
+        targetLabel: `group chat "${groupName}"`,
+        retryTool: "t3_bot_group_message",
+      }),
+    );
+  }
+  const effectivePriorMembers =
+    storedConversation !== null ? storedConversation.members : prior.members;
+  const effectivePriorConversationId =
+    storedConversation !== null ? storedConversation.conversationId : prior.conversationId;
+  const effectivePriorAuthority =
+    storedConversation !== null
+      ? storedConversation.authorityEnvironmentId
+      : prior.authorityEnvironmentId;
+
   const resolvedByKey = new Map<string, NukoBotGroupMember>();
   resolvedByKey.set(callerKey, callerMember);
 
-  // Inherit existing group members when replying into a known group.
-  for (const existing of prior.members) {
+  // Inherit existing group members when replying into a known group or following up an opener.
+  for (const existing of effectivePriorMembers) {
     const envId = existing.environmentId ?? scope.environmentId;
     const key = nukoBotGroupMemberKey(existing.threadId, envId);
     if (!resolvedByKey.has(key)) {
@@ -489,13 +812,125 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
   }
 
   const preparedMessage = yield* nukoPrepareBotMessage(input.message);
+  // Preserve loop guards both for group-woken turns and for explicit replies to a matched wake/steer.
+  const effectiveIncoming =
+    prior.incoming ??
+    (prior.matchedMessageConversation !== null ? prior.matchedMessageConversation.incoming : null);
   // Match @mentions against the Bot's own message before preAction attaches any owner quote.
   const decision = nukoSelectGroupRecipients({
     callerKey,
     members: allMembers,
     message: input.message,
-    incoming: prior.incoming,
+    incoming: effectiveIncoming,
   });
+
+  const nowMs = yield* Clock.currentTimeMillis;
+  const randInt = yield* Random.nextInt;
+  const nonce = input.clientRequestId ?? `${nowMs.toString(36)}-${Math.abs(randInt).toString(36)}`;
+  const groupMessageId = `grpmsg_${yield* deliveryHash([callerKey, groupId, nonce])}`;
+  const expectedLatestMessageId = input.ifLatestMessageId ?? prior.latestMessage?.messageId;
+  const idempotencyKey =
+    input.clientRequestId === undefined ? undefined : `${callerKey}:${input.clientRequestId}`;
+  const priorMemberKeys = new Set(
+    effectivePriorMembers.map((member) =>
+      nukoBotGroupMemberKey(member.threadId, member.environmentId ?? scope.environmentId),
+    ),
+  );
+  const reusesPriorConversation =
+    prior.incoming !== null ||
+    storedConversation !== null ||
+    (effectivePriorConversationId !== undefined &&
+      (input.members === undefined ||
+        allMembers.every((member) => {
+          const key = nukoBotGroupMemberKey(
+            member.threadId,
+            member.environmentId ?? scope.environmentId,
+          );
+          return key === callerKey || priorMemberKeys.has(key);
+        })));
+  const conversationId = reusesPriorConversation
+    ? (effectivePriorConversationId ?? `legacy:${groupId}`)
+    : `grp_${yield* deliveryHash([callerKey, groupId, nonce, "conv"])}`;
+  const authorityEnvironmentId = reusesPriorConversation
+    ? (effectivePriorAuthority ?? scope.environmentId)
+    : scope.environmentId;
+  const memberKeys = allMembers.map((member) =>
+    nukoBotGroupMemberKey(member.threadId, member.environmentId ?? scope.environmentId),
+  );
+  const remoteAuthority = PeerForwarding.remoteTarget(scope, authorityEnvironmentId);
+  const nowIso = DateTime.formatIso(yield* DateTime.now);
+  let alreadyCommitted = false;
+
+  // Commit on the single conversation authority BEFORE any peer delivery so concurrent replies
+  // across local and linked machines serialize without holding any lock across network I/O.
+  if (remoteAuthority === undefined) {
+    if (Option.isSome(casOpt)) {
+      const committed = yield* casOpt.value.commitGroupMessage({
+        conversationId,
+        groupId,
+        groupName,
+        authorityEnvironmentId,
+        callerKey,
+        memberKeys,
+        members: allMembers,
+        expectedLatestMessageId,
+        requireMatchOnEmpty: input.ifLatestMessageId !== undefined,
+        fallbackEntries: prior.latestMessage === null ? undefined : [prior.latestMessage],
+        messageId: groupMessageId,
+        senderName: callerMember.name,
+        text: preparedMessage,
+        createdAt: nowIso,
+        idempotencyKey,
+      });
+      alreadyCommitted = committed.alreadyCommitted;
+    } else if (expectedLatestMessageId !== undefined) {
+      const fallbackEntries = prior.latestMessage === null ? [] : [prior.latestMessage];
+      const latest = fallbackEntries.at(-1);
+      if (
+        (latest === undefined && input.ifLatestMessageId !== undefined) ||
+        (latest !== undefined && latest.messageId !== expectedLatestMessageId)
+      ) {
+        return yield* failure(
+          "newer_message",
+          formatNewerMessageDetail({
+            entries: fallbackEntries,
+            ifLatestMessageId: expectedLatestMessageId,
+            targetLabel: `group chat "${groupName}"`,
+            retryTool: "t3_bot_group_message",
+          }),
+        );
+      }
+    }
+  } else {
+    if (Option.isNone(forwarding)) {
+      return yield* failure("orchestration_error", "This machine cannot reach linked machines.");
+    }
+    const committed = yield* forwarding.value
+      .call(scope, NukoPeerGroupCasCommit, remoteAuthority, {
+        action: "commit",
+        conversationId,
+        groupId,
+        groupName,
+        memberKeys,
+        members: allMembers,
+        ...(expectedLatestMessageId === undefined ? {} : { expectedLatestMessageId }),
+        requireMatchOnEmpty: input.ifLatestMessageId !== undefined,
+        messageId: groupMessageId,
+        text: preparedMessage,
+        ...(input.clientRequestId === undefined ? {} : { idempotencyKey: input.clientRequestId }),
+      })
+      .pipe(
+        Effect.mapError((err) =>
+          isUnknownPeerCasToolError(err)
+            ? failure(
+                "orchestration_error",
+                `The linked machine hosting group chat "${groupName}" does not support compare-and-swap yet; upgrade it or start a new group chat from this machine.`,
+              )
+            : err,
+        ),
+      );
+    alreadyCommitted = committed.alreadyCommitted;
+  }
 
   const groupMeta: NukoBotGroupMeta = {
     groupId,
@@ -504,14 +939,33 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
     recentSpeakers: [...decision.recentSpeakers],
     sender: callerMember,
     members: allMembers,
+    messageId: groupMessageId,
+    conversationId,
+    authorityEnvironmentId,
   };
 
-  const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-  const nowMs = yield* Clock.currentTimeMillis;
-  const randInt = yield* Random.nextInt;
-  const nonce = input.clientRequestId ?? `${nowMs.toString(36)}-${Math.abs(randInt).toString(36)}`;
+  // Pre-B2 peers reject unknown top-level arguments on `t3_peer_group_deliver`; retry delivery
+  // without the new optional fields once CAS has already committed on the authority.
+  const deliverToLinkedPeer = (remoteEnv: EnvironmentId, payload: PeerGroupDeliverInput) =>
+    Option.isNone(forwarding)
+      ? Effect.fail(failure("orchestration_error", "This machine cannot reach linked machines."))
+      : forwarding.value.call(scope, NukoPeerGroupDeliver, remoteEnv, payload).pipe(
+          Effect.catch((err) => {
+            if (!err.message.includes("Unknown argument")) return Effect.fail(err);
+            const {
+              messageId: _msgId,
+              conversationId: _convId,
+              authorityEnvironmentId: _authEnv,
+              ...legacyPayload
+            } = payload;
+            return forwarding.value.call(scope, NukoPeerGroupDeliver, remoteEnv, legacyPayload);
+          }),
+          Effect.asVoid,
+        );
+
   const delivered: Array<typeof DeliveredMember.Type> = [];
   const failed: Array<typeof FailedMember.Type> = [];
+  let allDeliveriesDefinitivelyFailed = true;
 
   for (const member of decision.wake) {
     const memberEnv = member.environmentId ?? scope.environmentId;
@@ -520,34 +974,37 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
     const deliveryId = yield* deliveryHash([callerKey, groupId, nonce, memberKey]);
     const sendEffect =
       remoteEnv === undefined
-        ? sendHere(
-            scope,
-            member.threadId,
-            {
-              message: preparedMessage,
-              mode: input.mode,
-              clientRequestId: `grp:${deliveryId}`,
-            },
-            { markHandoff: false, nukoBotGroup: { ...groupMeta, deliveryId } },
-          ).pipe(Effect.asVoid)
-        : Option.isNone(forwarding)
-          ? Effect.fail(
-              failure("orchestration_error", "This machine cannot reach linked machines."),
-            )
-          : forwarding.value
-              .call(scope, NukoPeerGroupDeliver, remoteEnv, {
-                threadId: member.threadId,
-                delivery: "wake",
-                deliveryId,
-                groupId,
-                groupName,
-                hop: decision.hop,
-                recentSpeakers: [...decision.recentSpeakers],
-                members: allMembers,
-                text: preparedMessage,
-                mode: input.mode ?? "auto",
-              })
-              .pipe(Effect.asVoid);
+        ? hasGroupDeliveryHere(member.threadId, deliveryId).pipe(
+            Effect.flatMap((alreadyStored) =>
+              alreadyStored
+                ? Effect.void
+                : sendHere(
+                    scope,
+                    member.threadId,
+                    {
+                      message: preparedMessage,
+                      mode: input.mode,
+                      clientRequestId: `grp:${deliveryId}`,
+                    },
+                    { markHandoff: false, nukoBotGroup: { ...groupMeta, deliveryId } },
+                  ).pipe(Effect.asVoid),
+            ),
+          )
+        : deliverToLinkedPeer(remoteEnv, {
+            threadId: member.threadId,
+            delivery: "wake",
+            deliveryId,
+            messageId: groupMessageId,
+            conversationId,
+            authorityEnvironmentId,
+            groupId,
+            groupName,
+            hop: decision.hop,
+            recentSpeakers: [...decision.recentSpeakers],
+            members: allMembers,
+            text: preparedMessage,
+            mode: input.mode ?? "auto",
+          });
 
     const outcome = yield* sendEffect.pipe(Effect.result);
     if (outcome._tag === "Success") {
@@ -558,6 +1015,9 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         delivery: "woken",
       });
     } else {
+      if (!isDefinitiveDeliveryFailure(outcome.failure)) {
+        allDeliveriesDefinitivelyFailed = false;
+      }
       failed.push({
         bot: member.name,
         threadId: member.threadId,
@@ -577,29 +1037,29 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         ? recordPassiveHere({
             threadId: member.threadId,
             deliveryId,
+            messageId: groupMessageId,
+            conversationId,
+            authorityEnvironmentId,
             groupId,
             groupName,
             sender: callerMember,
             members: allMembers,
             text: preparedMessage,
           }).pipe(Effect.asVoid)
-        : Option.isNone(forwarding)
-          ? Effect.fail(
-              failure("orchestration_error", "This machine cannot reach linked machines."),
-            )
-          : forwarding.value
-              .call(scope, NukoPeerGroupDeliver, remoteEnv, {
-                threadId: member.threadId,
-                delivery: "record",
-                deliveryId,
-                groupId,
-                groupName,
-                hop: decision.hop,
-                recentSpeakers: [...decision.recentSpeakers],
-                members: allMembers,
-                text: preparedMessage,
-              })
-              .pipe(Effect.asVoid);
+        : deliverToLinkedPeer(remoteEnv, {
+            threadId: member.threadId,
+            delivery: "record",
+            deliveryId,
+            messageId: groupMessageId,
+            conversationId,
+            authorityEnvironmentId,
+            groupId,
+            groupName,
+            hop: decision.hop,
+            recentSpeakers: [...decision.recentSpeakers],
+            members: allMembers,
+            text: preparedMessage,
+          });
 
     const outcome = yield* recordEffect.pipe(Effect.result);
     if (outcome._tag === "Success") {
@@ -610,12 +1070,55 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
         delivery: "recorded",
       });
     } else {
+      if (!isDefinitiveDeliveryFailure(outcome.failure)) {
+        allDeliveriesDefinitivelyFailed = false;
+      }
       failed.push({
         bot: member.name,
         threadId: member.threadId,
         environmentId: memberEnv,
         reason: outcome.failure.message,
       });
+    }
+  }
+
+  // Only roll back once every active attempt definitively failed with zero deliveries; otherwise
+  // confirm delivery/unknown-outcome when a clientRequestId could overlap with another retry.
+  const shouldRollback =
+    delivered.length === 0 && failed.length > 0 && allDeliveriesDefinitivelyFailed;
+  if (shouldRollback) {
+    if (remoteAuthority === undefined && Option.isSome(casOpt)) {
+      yield* casOpt.value.rollbackIfLatest(conversationId, groupMessageId, callerKey);
+    } else if (remoteAuthority !== undefined && Option.isSome(forwarding)) {
+      yield* forwarding.value
+        .call(scope, NukoPeerGroupCasCommit, remoteAuthority, {
+          action: "rollback",
+          conversationId,
+          groupId,
+          groupName,
+          memberKeys,
+          requireMatchOnEmpty: false,
+          messageId: groupMessageId,
+          text: "",
+        })
+        .pipe(Effect.ignore);
+    }
+  } else if (input.clientRequestId !== undefined || alreadyCommitted) {
+    if (remoteAuthority === undefined && Option.isSome(casOpt)) {
+      yield* casOpt.value.confirmAttempt(conversationId, groupMessageId, callerKey);
+    } else if (remoteAuthority !== undefined && Option.isSome(forwarding)) {
+      yield* forwarding.value
+        .call(scope, NukoPeerGroupCasCommit, remoteAuthority, {
+          action: "confirm",
+          conversationId,
+          groupId,
+          groupName,
+          memberKeys,
+          requireMatchOnEmpty: false,
+          messageId: groupMessageId,
+          text: "",
+        })
+        .pipe(Effect.ignore);
     }
   }
 
@@ -633,6 +1136,7 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
   return {
     groupId,
     groupName,
+    messageId: groupMessageId,
     hop: decision.hop,
     capReached: decision.capReached,
     delivered,
@@ -647,3 +1151,7 @@ export const nukoPeerGroupDeliverHandler = McpToolAccess.writesThreads(
   (input: PeerGroupDeliverInput) => [input.threadId],
   deliverFromLinkedPeer,
 );
+
+export const nukoPeerGroupCasCommitHandler = McpToolAccess.writes(commitGroupCasFromLinkedPeer, {
+  linkedCallers: "allowed",
+});

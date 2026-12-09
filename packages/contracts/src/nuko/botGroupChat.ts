@@ -25,6 +25,9 @@ export const NukoBotGroupNotificationSource = Schema.Struct({
   groupName: GroupLabel,
   sender: NukoBotGroupMember,
   members: Schema.Array(NukoBotGroupMember),
+  messageId: Schema.optional(GroupLabel),
+  conversationId: Schema.optional(GroupLabel),
+  authorityEnvironmentId: Schema.optional(EnvironmentId),
 });
 export type NukoBotGroupNotificationSource = typeof NukoBotGroupNotificationSource.Type;
 
@@ -37,6 +40,9 @@ export const NukoBotGroupMeta = Schema.Struct({
   sender: NukoBotGroupMember,
   members: Schema.Array(NukoBotGroupMember),
   deliveryId: Schema.optional(GroupLabel),
+  messageId: Schema.optional(GroupLabel),
+  conversationId: Schema.optional(GroupLabel),
+  authorityEnvironmentId: Schema.optional(EnvironmentId),
 });
 export type NukoBotGroupMeta = typeof NukoBotGroupMeta.Type;
 

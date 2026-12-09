@@ -90,7 +90,7 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
     OrchestratorMcpService.OrchestratorMcpService,
   ],
   description:
-    "Message any of the user's Bots by its name, on this machine or a linked one. It arrives as a message from this thread, never as the user's. The Bot's answer comes back to this thread as a message, so end your turn instead of waiting. `machine` (a machine's name or environmentId) picks one when two Bots share a name.",
+    "Message any of the user's Bots by its name, on this machine or a linked one. It arrives as a message from this thread, never as the user's. The Bot's answer comes back to this thread as a message, so end your turn instead of waiting. `machine` (a machine's name or environmentId) picks one when two Bots share a name. Pass `ifLatestMessageId` to send only if that message is still the latest in the target Bot's thread; if another message arrived first, nothing is sent and the call fails with code `newer_message` showing what arrived so you can decide whether to reply.",
   parameters: Schema.Struct({
     bot: TrimmedNonEmptyString.annotate({
       description: "The Bot's name, as t3_bot_list shows it.",
@@ -98,6 +98,10 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
     message: SendFields.message,
     machine: Schema.optional(TrimmedNonEmptyString),
     mode: Schema.optional(Schema.Literals(["auto", "queue"])),
+    ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
+      description:
+        "Compare-and-swap precondition: send only if this messageId is still the latest message in the target Bot's thread. On a race, nothing is sent and the call fails with code 'newer_message' containing the newer message(s).",
+    }),
     clientRequestId: SendFields.clientRequestId,
   }),
   success: Schema.Struct({
@@ -249,7 +253,7 @@ type SendInput = typeof NukoBotMessage.parametersSchema.Type;
 export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
   scope: McpInvocationContext.McpInvocationScope,
   threadId: ThreadId,
-  input: Pick<SendInput, "message" | "mode" | "clientRequestId">,
+  input: Pick<SendInput, "message" | "mode" | "clientRequestId" | "ifLatestMessageId">,
   options?: {
     readonly markHandoff?: boolean | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
@@ -270,6 +274,9 @@ export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
       scope,
       {
         ...send,
+        ...(input.ifLatestMessageId === undefined
+          ? {}
+          : { ifLatestMessageId: input.ifLatestMessageId }),
         ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
       },
       options?.nukoBotGroup === undefined ? undefined : { nukoBotGroup: options.nukoBotGroup },
@@ -332,12 +339,15 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
   if (Option.isNone(forwarding))
     return yield* failure("orchestration_error", "This machine cannot reach linked machines.");
-  // The other machine checks the send as any t3_thread_send from here: the link's access and
-  // this thread's modes travel with it, and the message names this thread as its sender.
+  // The other machine checks the send (including any ifLatestMessageId CAS precondition) as any
+  // t3_thread_send from here: under the target thread's own dispatch lock.
   const sent = yield* forwarding.value.call(scope, ForwardedThreadSend, target, {
     threadId: bot.threadId,
     message,
     mode: input.mode ?? "auto",
+    ...(input.ifLatestMessageId === undefined
+      ? {}
+      : { ifLatestMessageId: input.ifLatestMessageId }),
     ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
   });
   const marked = yield* nukoMarkLinkedHandoff(

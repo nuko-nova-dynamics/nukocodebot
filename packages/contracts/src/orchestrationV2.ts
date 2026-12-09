@@ -4054,6 +4054,8 @@ export const OrchestrationV2Command = Schema.Union([
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+    /** nuko: compare-and-swap precondition; rejects when the thread's latest message does not match. */
+    ifLatestMessageId: Schema.optional(TrimmedNonEmptyString),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,
@@ -4620,6 +4622,9 @@ const OrchestrationV2InternalCommand = Schema.Union([
     sender: NukoBotGroupMember,
     members: Schema.Array(NukoBotGroupMember),
     text: Schema.String,
+    messageId: Schema.optional(TrimmedNonEmptyString),
+    conversationId: Schema.optional(TrimmedNonEmptyString),
+    authorityEnvironmentId: Schema.optional(EnvironmentId),
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

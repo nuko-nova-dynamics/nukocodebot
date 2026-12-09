@@ -587,6 +587,10 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
         "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
     }),
   ),
+  ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Compare-and-swap precondition: send only if this messageId is still the latest message on the thread. Fails with code `newer_message` if a newer message arrived or no message matches.",
+  }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
@@ -1145,6 +1149,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "orchestration_error",
       "thread_credential_required",
       "target_required",
+      "newer_message",
     ]),
     message: Schema.String,
   },

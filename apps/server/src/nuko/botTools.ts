@@ -28,8 +28,10 @@ import {
 } from "./botMessage.ts";
 import {
   NukoBotGroupMessage,
+  NukoPeerGroupCasCommit,
   NukoPeerGroupDeliver,
   nukoBotGroupMessageHandler,
+  nukoPeerGroupCasCommitHandler,
   nukoPeerGroupDeliverHandler,
 } from "./botGroupMessage.ts";
 import { NukoBotCreate, nukoBotCreateHandler } from "./botCreateTool.ts";
@@ -111,6 +113,7 @@ export const NukoBotTools = [
   NukoBotMessage,
   NukoBotGroupMessage,
   NukoPeerGroupDeliver,
+  NukoPeerGroupCasCommit,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -149,4 +152,5 @@ export const nukoBotHandlers = {
   t3_bot_message: nukoBotMessageHandler,
   t3_bot_group_message: nukoBotGroupMessageHandler,
   t3_peer_group_deliver: nukoPeerGroupDeliverHandler,
+  t3_peer_group_cas_commit: nukoPeerGroupCasCommitHandler,
 };

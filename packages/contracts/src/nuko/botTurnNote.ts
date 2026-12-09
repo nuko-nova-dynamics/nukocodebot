@@ -97,7 +97,11 @@ export function nukoRenderBotTurnNote(
       message.linkedSender?.environmentId === undefined
         ? `T3 thread ${quoted(thread)}`
         : `T3 thread ${quoted(thread)} on linked environment ${quoted(message.linkedSender.environmentId)}`;
-    const line = `[T3 Code: Bot ${quoted(group.sender.name)} in ${where} posted in Bot group chat ${quoted(group.groupName)} (members: ${nukoAgentText(memberNames)}; reply with t3_bot_group_message, mention @BotName to address someone directly) (verified by Nuko).]`;
+    const replyHint =
+      group.messageId === undefined
+        ? "reply with t3_bot_group_message"
+        : `messageId: ${quoted(group.messageId)}; reply with t3_bot_group_message passing ifLatestMessageId: ${quoted(group.messageId)}`;
+    const line = `[T3 Code: Bot ${quoted(group.sender.name)} in ${where} posted in Bot group chat ${quoted(group.groupName)} (members: ${nukoAgentText(memberNames)}; ${replyHint}, mention @BotName to address someone directly) (verified by Nuko).]`;
     return `${line}\n\n${body}`;
   }
   const turn = message.nukoBotTurn;

@@ -486,6 +486,8 @@ export interface ProjectionRecordFilter {
   readonly attemptIds?: ReadonlyArray<RunAttemptId>;
   readonly checkpointIds?: ReadonlyArray<CheckpointId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
+  /** nuko: order messages by SQLite insertion `rowid` (durable arrival order) instead of timestamp/id. */
+  readonly orderMessagesByArrival?: boolean;
   readonly recentMessageLimit?: number;
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
@@ -5497,9 +5499,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
                 ${
-                  filter?.recentMessageLimit === undefined
-                    ? sql`ORDER BY created_at ASC, message_id ASC`
-                    : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${filter.recentMessageLimit}`
+                  filter?.orderMessagesByArrival === true
+                    ? filter?.recentMessageLimit === undefined
+                      ? sql`ORDER BY rowid ASC`
+                      : sql`ORDER BY rowid DESC LIMIT ${filter.recentMessageLimit}`
+                    : filter?.recentMessageLimit === undefined
+                      ? sql`ORDER BY created_at ASC, message_id ASC`
+                      : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${filter.recentMessageLimit}`
                 }
               `.pipe(
                   Effect.map((rows) =>
@@ -5845,6 +5851,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           filter?.firstUserMessageItemForMessageId === undefined &&
           (filter?.turnItemTypes === undefined || filter.turnItemTypes.includes(type));
         if (
+          filter?.orderMessagesByArrival !== true &&
           fields !== undefined &&
           fields.includes("messages") &&
           messages.length > 1 &&
@@ -5870,7 +5877,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
           for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
         }
-        const orderedMessages = sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
+        const orderedMessages =
+          filter?.orderMessagesByArrival === true
+            ? messages
+            : sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
         const projection = {
           thread,
           runs,
