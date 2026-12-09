@@ -926,6 +926,44 @@ export const findNextQueuedAutoSafeImprovement = Effect.fn(
   return rows[0] === undefined ? null : improvementFromRow(rows[0]);
 });
 
+/**
+ * Selects the oldest hypothesized improvement eligible for deterministic offline evaluation
+ * (auto_safe policy proposals first, then guarded behavior/dream hypotheses). Never selects
+ * protected_control items or software changes requiring external repo test runs.
+ */
+export const findNextQueuedEvaluatableImprovement = Effect.fn(
+  "NukoRsi.findNextQueuedEvaluatableImprovement",
+)(function* (sql: SqlClient.SqlClient, botThreadId: ThreadId) {
+  const rows = yield* sql<ImprovementRow>`
+    SELECT * FROM nuko_rsi_improvements
+    WHERE bot_thread_id = ${botThreadId}
+      AND stage = 'hypothesized'
+      AND risk_tier != 'protected_control'
+      AND domain != 'software'
+      AND (
+        target_artifact IN ('policy:memory', 'policy:dream', 'policy:behavior')
+        OR (
+          domain = 'behavior'
+          AND target_artifact LIKE 'hypothesis:%'
+          AND TRIM(COALESCE(json_extract(change_payload_json, '$.text'), '')) != ''
+          AND LENGTH(TRIM(COALESCE(json_extract(change_payload_json, '$.text'), ''))) <= 280
+          AND instr(hypothesis, TRIM(COALESCE(json_extract(change_payload_json, '$.text'), ''))) > 0
+        )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM nuko_rsi_improvements AS active
+        WHERE active.bot_thread_id = nuko_rsi_improvements.bot_thread_id
+          AND active.target_artifact = nuko_rsi_improvements.target_artifact
+          AND active.stage = 'experimenting'
+      )
+    ORDER BY
+      CASE WHEN risk_tier = 'auto_safe' THEN 0 ELSE 1 END ASC,
+      created_at ASC
+    LIMIT 1
+  `;
+  return rows[0] === undefined ? null : improvementFromRow(rows[0]);
+});
+
 export const countActiveExperiments = Effect.fn("NukoRsi.countActiveExperiments")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
@@ -1907,6 +1945,47 @@ interface RecipeSummaryRow {
   readonly last_outcome: string | null;
   readonly updated_at: string;
 }
+
+export const readRsiExperimentTelemetry24h = Effect.fn("NukoRsi.readExperimentTelemetry24h")(
+  function* (sql: SqlClient.SqlClient, botThreadId: ThreadId) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const daySince = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 24 * 3_600_000));
+    const rows = yield* sql<{
+      readonly tokens: number;
+      readonly usd: number;
+    }>`
+      SELECT
+        COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
+        COALESCE(SUM(usd_cost), 0) AS usd
+      FROM nuko_rsi_telemetry
+      WHERE created_at >= ${daySince}
+        AND (
+          (
+            bot_thread_id = ${botThreadId}
+            AND (
+              category IN ('experiment', 'eval')
+              OR trigger_kind IN ('rsi_experiment', 'rsi_verifier')
+            )
+          )
+          OR thread_id IN (
+            SELECT worker_thread_id FROM nuko_rsi_improvements
+            WHERE bot_thread_id = ${botThreadId} AND worker_thread_id IS NOT NULL
+          )
+          OR (
+            (category IN ('experiment', 'eval') OR trigger_kind = 'rsi_verifier')
+            AND thread_id IN (
+              SELECT verifier_thread_id FROM nuko_rsi_improvements
+              WHERE bot_thread_id = ${botThreadId} AND verifier_thread_id IS NOT NULL
+            )
+          )
+        )
+    `;
+    return {
+      todayTokens: rows[0]?.tokens ?? 0,
+      todayUsdCost: roundUsd4(rows[0]?.usd ?? 0),
+    };
+  },
+);
 
 export const listRecipeSummaries = Effect.fn("NukoRsi.listRecipeSummaries")(function* (
   sql: SqlClient.SqlClient,

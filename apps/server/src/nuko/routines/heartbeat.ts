@@ -516,7 +516,11 @@ export const heartbeatSnapshotFingerprint = (
       }))
       .sort((a, b) => a.title.localeCompare(b.title)),
     nuko: snapshot.nuko === null ? null : [...snapshot.nuko].sort(),
-    rsiSummary: snapshot.rsiSummary ?? null,
+    // Exclude volatile rolling 24h USD spend so unchanged heartbeats do not bust the hash every tick.
+    rsiSummary:
+      snapshot.rsiSummary === undefined || snapshot.rsiSummary === null
+        ? null
+        : snapshot.rsiSummary.replace(/,?\s*24h spend=\$[0-9.]+\/\$[0-9.]+/u, ""),
     pullRequests:
       snapshot.pullRequests === undefined || snapshot.pullRequests === null
         ? null

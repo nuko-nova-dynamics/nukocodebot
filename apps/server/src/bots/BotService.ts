@@ -1,3 +1,4 @@
+import { ensureRsiTables, recordAvoidedWorkRow } from "../nuko/rsi/store.ts"; // nuko:
 import {
   ensureWorkerHeldEnds,
   makeWorkerHeldEnds,
@@ -874,6 +875,42 @@ const make = Effect.gen(function* () {
     }
   });
 
+  let rsiAvoidedTablesEnsured = false;
+  const noteAvoidedWake = (input: {
+    readonly id: string;
+    readonly botThreadId: ThreadId;
+    readonly kind: "wake_coalesced" | "wake_superseded";
+    readonly turnsSaved: number;
+    readonly detail: string;
+    readonly atMs: number;
+  }) => {
+    const turns = Math.max(1, Math.round(input.turnsSaved));
+    const ensure = rsiAvoidedTablesEnsured
+      ? Effect.void
+      : ensureRsiTables(sql).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              rsiAvoidedTablesEnsured = true;
+            }),
+          ),
+        );
+    return ensure.pipe(
+      Effect.andThen(
+        recordAvoidedWorkRow(sql, {
+          id: input.id,
+          botThreadId: input.botThreadId,
+          kind: input.kind,
+          measuredTokensSaved: 0,
+          estimatedTokensSaved: turns * 12_000,
+          estimatedUsdSaved: turns * 0.03,
+          detail: input.detail,
+          createdAt: DateTime.formatIso(DateTime.makeUnsafe(input.atMs)),
+        }),
+      ),
+      Effect.ignore,
+    );
+  };
+
   // nuko: sends what waits for one Bot, as one message per batch. A batch the thread refuses goes
   // out again one wake at a time, and a wake that fails waits for the next pass, so neither holds
   // back the wakes behind it.
@@ -901,8 +938,30 @@ const make = Effect.gen(function* () {
           ),
         ),
       );
-      if (delivered) yield* wakeBatch.sent(batch.id, yield* Clock.currentTimeMillis);
-      else if (batch.keys.length > 1) yield* wakeBatch.split(batch.id);
+      if (delivered) {
+        const sentAt = yield* Clock.currentTimeMillis;
+        yield* wakeBatch.sent(batch.id, sentAt);
+        if ((batch.supersededCount ?? 0) > 0) {
+          yield* noteAvoidedWake({
+            id: `aw-wake-superseded:${batch.id}`,
+            botThreadId,
+            kind: "wake_superseded",
+            turnsSaved: batch.supersededCount!,
+            detail: `Superseded ${batch.supersededCount} progress/stall wake(s) with terminal end wake`,
+            atMs: sentAt,
+          });
+        }
+        if ((batch.coalescedCount ?? 0) > 0) {
+          yield* noteAvoidedWake({
+            id: `aw-wake-coalesced:${batch.id}`,
+            botThreadId,
+            kind: "wake_coalesced",
+            turnsSaved: batch.coalescedCount!,
+            detail: `Coalesced ${batch.coalescedCount! + 1} wakes into 1 Bot turn`,
+            atMs: sentAt,
+          });
+        }
+      } else if (batch.keys.length > 1) yield* wakeBatch.split(batch.id);
       else skip.add(batch.keys[0]!);
     }
   });
@@ -1060,11 +1119,13 @@ const make = Effect.gen(function* () {
     };
     const candidate = worker.reply;
     const now = yield* Clock.currentTimeMillis;
+    let suppressedQuietReplyOrdinal: number | undefined;
     if (candidate !== undefined && candidate.ordinal > entry.observedOrdinal) {
       // nuko: a "still working" reply waits for the end; one that asks something wakes now. A
       // later quiet reply waits behind an unread one that may ask instead of replacing it.
+      const quietCandidate = isQuietProgressReply(candidate);
       const keep =
-        isQuietProgressReply(candidate) &&
+        quietCandidate &&
         entry.pending !== undefined &&
         !isQuietProgressReply(entry.pending) &&
         (yield* replyReadState(entry)) !== "read";
@@ -1072,9 +1133,24 @@ const make = Effect.gen(function* () {
       entry = keep
         ? { ...entry, held: candidate, observedOrdinal: candidate.ordinal, ended: false }
         : { ...current, pending: candidate, observedOrdinal: candidate.ordinal, ended: false };
-      if (worker.phase === "progress") yield* saveReply(key, entry, input.botThreadId);
+      if (worker.phase === "progress") {
+        yield* saveReply(key, entry, input.botThreadId);
+        if (quietCandidate && (keep || (yield* replyReadState(entry)) !== "read")) {
+          suppressedQuietReplyOrdinal = candidate.ordinal;
+        }
+      }
     }
     if (worker.phase === "progress") {
+      if (suppressedQuietReplyOrdinal !== undefined) {
+        yield* noteAvoidedWake({
+          id: `aw-quiet-reply:${input.botThreadId}:${worker.environmentId}:${worker.threadId}:${suppressedQuietReplyOrdinal}`,
+          botThreadId: input.botThreadId,
+          kind: "wake_superseded",
+          turnsSaved: 1,
+          detail: "Suppressed quiet still-working worker progress wake (folded into end wake)",
+          atMs: now,
+        });
+      }
       yield* sendProgress(key, entry, now);
       return;
     }

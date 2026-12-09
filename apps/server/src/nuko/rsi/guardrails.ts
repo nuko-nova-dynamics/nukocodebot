@@ -16,7 +16,7 @@ import {
   countAdoptionsSince,
   getRsiBudget,
   hasConflictingExperiment,
-  readTelemetrySummary,
+  readRsiExperimentTelemetry24h,
 } from "./store.ts";
 
 export const PROTECTED_RSI_PATH_PATTERNS: ReadonlyArray<RegExp> = [
@@ -186,7 +186,7 @@ export const checkRsiExperimentBudget = Effect.fn("NukoRsi.checkExperimentBudget
   },
 ) {
   const budget = yield* getRsiBudget(sql, botThreadId);
-  const telemetry = yield* readTelemetrySummary(sql, botThreadId, 24);
+  const experimentSpend = yield* readRsiExperimentTelemetry24h(sql, botThreadId);
 
   if (!budget.autonomousEnabled) {
     return { allowed: false as const, reason: "Autonomous RSI is disabled for this bot." };
@@ -200,17 +200,17 @@ export const checkRsiExperimentBudget = Effect.fn("NukoRsi.checkExperimentBudget
     };
   }
 
-  if (telemetry.todayTokens >= budget.dailyTokenBudget) {
+  if (experimentSpend.todayTokens >= budget.dailyTokenBudget) {
     return {
       allowed: false as const,
-      reason: `Daily token budget exhausted (${telemetry.todayTokens}/${budget.dailyTokenBudget}).`,
+      reason: `Daily token budget exhausted (${experimentSpend.todayTokens}/${budget.dailyTokenBudget}).`,
     };
   }
 
-  if (telemetry.todayUsdCost >= budget.dailyUsdBudget) {
+  if (experimentSpend.todayUsdCost >= budget.dailyUsdBudget) {
     return {
       allowed: false as const,
-      reason: `Daily USD budget exhausted ($${telemetry.todayUsdCost.toFixed(4)}/$${budget.dailyUsdBudget.toFixed(2)}).`,
+      reason: `Daily USD budget exhausted ($${experimentSpend.todayUsdCost.toFixed(4)}/$${budget.dailyUsdBudget.toFixed(2)}).`,
     };
   }
 

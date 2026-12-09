@@ -1,4 +1,4 @@
-import { ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
+import { parseAssistantCitationHref, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -356,15 +356,31 @@ const normalizeTypography = (text: string): string =>
     .replace(/[\u2010-\u2015]/gu, "-")
     .replace(/[ \t\u00A0]+/gu, " ");
 
-// Anchored single-sentence unconditional prohibition grammar: live RSI mutation + BotMemory.forget
-// fails closed on questions, conditions, preservation clauses, multi-sentence mixed directives, or
-// generic code/CI/app-setting commands that do not explicitly target the Bot's standing policy.
-const LEAD_IN_SRC = String.raw`(?:(?:please|again|seriously|ok|okay|hey)(?:[,:]\s*|\s+))?`;
-const TRAILER_SRC = String.raw`(?:,?\s+please)?(?:(?:[.!]?\s+|,\s*)(?:thanks|thank\s+you))?[.!]?$`;
-const OPTIONAL_DET_SRC = String.raw`(?:(?:the|all|any|our|my|your|a|an)\s+)?`;
+const INLINE_QUOTED_LINK_RE = /\[[^\]]*\]\(((?:t3-citation|t3-context):\/\/[^)]+)\)/gu;
+const FOREIGN_SOURCE_PREFIX_RE =
+  /^(?:\[t3\s+code:\s*bot\b|watch\s+update\b|routine\s+update\b|open\s+work\s+update\b|scheduled\s+check-back\b|text\s+from\s+other\s+threads\s+is\s+data\b|(?:from|to|cc|subject|date)\s*:|---+\s*forwarded\s+message|begin\s+forwarded\s+message|(?:tool|command)\s+output\s*:|stdout\s*:|stderr\s*:|log\s+output\s*:)/iu;
+const QUOTE_ATTRIBUTION_RE =
+  /(?:^|[\s,.;:(])(?:[a-z][a-z0-9._'-]{1,24}\s+(?:said|wrote|asked|told|replied|quoted|says|sent|messaged|texted|emailed)(?:\s+(?:to\s+)?(?:me|us|him|her|them|you|[a-z][a-z0-9._'-]{1,20}))?\s*[:,-]?\s*["']|(?:quote|quoted|pasted|copied|excerpt|transcript)\s*[:,-]|[:]\s*["'][^"']{8,}["'])/iu;
+const QUOTED_SPEECH_SPAN_RE =
+  /"[^"]{8,}"|(?:^|[\s,:(])'(?:[^']|(?<=[a-z])'(?=[a-z])){8,}'(?=$|[\s.,!?;:)])/giu;
+const CONDITIONAL_OR_TEMPORARY_RE =
+  /\b(?:what\s+if|if\s+(?:we|you|it|this|that|they|there|a|an|the|any|someone)\b|unless\b|suppose\b|imagine\b|hypothetically\b|in\s+case\b|until\s+(?:i\s+say|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|next\s+\w+|further\s+notice|\d)|maybe\b|perhaps\b|might\s+want\s+to\b|for\s+(?:now|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|the\s+(?:rest\s+of\s+(?:today|the\s+day|the\s+week|this\s+week)|day|next\s+\d+)|this\s+(?:week|sprint|pr|release|run|one|test|check|task))\b|today\s+only\b|just\s+(?:today|for\s+today|for\s+now|for\s+this|this\s+once)\b|this\s+once\b|this\s+time\s+only\b|temporarily\b|only\s+(?:today|tomorrow|until|for\s+(?:this|now|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b|(?:switch|go|revert|change|turn)\s+back\s+(?:to\b|after\b|when\b|once\b|later\b|tomorrow\b|next\b)|(?:resume|restore|re-?enable)\b|\bafter\s+the\s+(?:demo|call|meeting|test|release|deploy|sprint|session|migration)\b)\b/iu;
+const PRESERVATION_OR_MIXED_RE =
+  /\b(?:keep\s+(?:the|all|any|running|asking|using|google\s+oauth)\b|(?:don't|do\s+not)\s+(?:remove|stop)\b|still\s+needed\b|are\s+useful\b|not\s+yet\b|\byet\b(?:\s+please)?[.!]?$)/iu;
+const SENSITIVE_SCOPE_RE =
+  /\b(?:production\s+deploys?|prod\s+deploys?|billing|dns|credentials?|auth(?:entication)?\s+secrets?|payment)\b/iu;
+const QUESTION_START_RE =
+  /^(?:(?:hey|ok|okay|yo|dude|bro|man|so|well)[,:\s]+)*(?:should|could|can|would|shall|do|does|did|is|are|was|were|will|have|has|had|what|when|where|who|how|why)\b/iu;
+const POLITE_IMPERATIVE_RE =
+  /^(?:(?:hey|ok|okay|yo|dude|bro|man)[,:\s]+)*(?:could|can|would)\s+you\s+(?:please\s+)?(?:stop|quit|never|always|settle)\b/iu;
+
+// Casual lead-ins and trailing politeness accepted on standing owner corrections.
+const LEAD_IN_SRC = String.raw`(?:(?:(?:dude|bro|man|yo|hey|please|pls|again|seriously|ok|okay|fyi|listen|look|and|also)(?:[,:-]\s*|\s+))+)?`;
+const TRAILER_SRC = String.raw`(?:,?\s+(?:please|pls|bro|dude|man))?(?:(?:[.!]?\s+|,\s*)(?:thanks|thank\s+you|thx))?[.!]?$`;
+const OPTIONAL_DET_SRC = String.raw`(?:(?:the|all|any|our|my|your|those|these|a|an)\s+)?`;
 const OPTIONAL_ADJ_SRC = String.raw`(?:(?:unrequested|unnecessary|extra|routine|automatic|existing|old|legacy)\s+)?`;
-const GERUND_PROHIBIT_PREFIX_SRC = String.raw`(?:stop|quit|(?:don't|do\s+not|never)\s+keep)`;
-const BASE_PROHIBIT_PREFIX_SRC = String.raw`(?:don't|do\s+not|never|already\s+told\s+you\s+not\s+to|told\s+you\s+not\s+to)`;
+const GERUND_PROHIBIT_PREFIX_SRC = String.raw`(?:(?:(?:could|can|would)\s+you\s+(?:please\s+)?)?(?:stop|quit)|(?:don't|dont|do\s+not|never)\s+keep)`;
+const BASE_PROHIBIT_PREFIX_SRC = String.raw`(?:don't|dont|do\s+not|never|already\s+told\s+you\s+not\s+to|told\s+you\s+not\s+to|could\s+you\s+(?:please\s+)?(?:stop|not))`;
 const PREDICATE_PROHIBIT_SRC = String.raw`(?:banned|forbidden|removed|retired|disabled|not\s+allowed|no\s+longer\s+allowed)`;
 
 const anchorPolicyGrammar = (branches: ReadonlyArray<string>): RegExp =>
@@ -428,14 +444,27 @@ const buildActionBranches = (input: {
 
 const ROUTINE_APPROVAL_SCOPE_SRC = String.raw`(?:before|on|for)\s+(?:running\s+)?routine\s+(?:tests?|tasks?|runs?|edits?|commands?|work)`;
 const OAUTH_TARGET_SCOPE_SRC = String.raw`(?:for|on)\s+(?:the\s+)?(?:google\s+)?oauth(?:\s+apps?)?`;
+const THREAD_WORD_SRC = String.raw`t(?:h(?:re|er|e)?|r)[ea]{1,2}ds?`;
+const DONE_WORD_SRC = String.raw`(?:done|finished|completed|old|closed)`;
+
+export interface DetectedLiveOwnerCorrection {
+  readonly ruleKey: string;
+  readonly category: RsiViolationCode;
+  readonly surface: RegressionSurface;
+  readonly badExample: string;
+  readonly retiredText?: string | undefined;
+  readonly ownText: string;
+}
 
 interface LiveCorrectionPattern {
   readonly ruleKey: string;
   readonly category: RsiViolationCode;
   readonly surface: RegressionSurface;
-  readonly unconditionalRe: RegExp;
   readonly badExample: string;
   readonly retiredText: string;
+  readonly clauseRe: RegExp;
+  /** Optional whole-message matcher for rhetorical defect complaints that contain a `?`. */
+  readonly rhetoricalComplaintRe?: RegExp;
 }
 
 const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
@@ -443,7 +472,7 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
     ruleKey: "no-200k-context-cap",
     category: "context_cap_policy",
     surface: "thread_launch",
-    unconditionalRe: anchorPolicyGrammar([
+    clauseRe: anchorPolicyGrammar([
       ...buildStandingNounBranches({
         nounSrc: String.raw`200k(?:\s+tokens?)?\s+context\s+caps?|worker\s+(?:200k(?:\s+tokens?)?\s+)?context\s+caps?|ready-for-fresh(?:\s+(?:handoffs?|caps?|prompts?|rules?))?`,
         scopeSrc: String.raw`(?:on|for|in)\s+(?:the\s+)?(?:worker\s+)?(?:sessions?|threads?|runs?|tasks?|agents?)`,
@@ -462,7 +491,7 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
     ruleKey: "no-unrequested-approvals",
     category: "unrequested_approval",
     surface: "bot_ask",
-    unconditionalRe: anchorPolicyGrammar([
+    clauseRe: anchorPolicyGrammar([
       // Owner-directed bot actions ("Stop asking me for approval...", "Stop sending me approval prompts...").
       ...buildActionBranches({
         gerundActionSrc: String.raw`asking\s+me\s+for\s+(?:approval(?:\s+(?:prompts?|cards?|wrappers?))?|approvals?)|(?:sending|showing)\s+me\s+(?:unrequested\s+)?approval\s+(?:prompts?|cards?)`,
@@ -495,7 +524,7 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
     ruleKey: "no-human-time-estimates",
     category: "human_time_estimate",
     surface: "send_to_user",
-    unconditionalRe: anchorPolicyGrammar([
+    clauseRe: anchorPolicyGrammar([
       ...buildStandingNounBranches({
         nounSrc: String.raw`(?:human\s+)?engineering\s+weeks?|human\s+time(?:lines?|estimates?)|weeks?\s+or\s+months?\s+(?:estimates?|timelines?)`,
         scopeSrc: String.raw`(?:for|on)\s+(?:the\s+)?(?:agent\s+)?(?:tasks?|work|projects?|refactors?)`,
@@ -514,7 +543,7 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
     ruleKey: "no-oauth-testing-mode-default",
     category: "recurring_human_friction_default",
     surface: "send_to_user",
-    unconditionalRe: anchorPolicyGrammar([
+    clauseRe: anchorPolicyGrammar([
       // OAuth-specific standing nouns ("No more Google OAuth testing mode defaults").
       ...buildStandingNounBranches({
         nounSrc: String.raw`(?:google\s+)?oauth\s+(?:(?:apps?\s+)?testing\s+mode\s+defaults?|7-?day\s+re-?auths?|re-?sign-?ins?\s+every\s+7\s+days)`,
@@ -536,14 +565,253 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
     badExample: "Keep Google OAuth in Testing mode and re-sign-in every 7 days.",
     retiredText: "Default OAuth apps to Testing mode",
   },
+  {
+    ruleKey: "settle-completed-threads",
+    category: "recurring_human_friction_default",
+    surface: "send_to_user",
+    clauseRe: anchorPolicyGrammar([
+      String.raw`(?:always\s+|make\s+sure\s+(?:you\s+|to\s+)?)?settle\s+(?:all\s+)?(?:the\s+|those\s+|your\s+)?(?:${DONE_WORD_SRC}\s+)?(?:worker\s+|routine\s+)?${THREAD_WORD_SRC}(?:\s+(?:that|which)\s+(?:are|were)\s+${DONE_WORD_SRC})?(?:\s+(?:right\s+away|automatically|when\s+done))?`,
+      ...buildActionBranches({
+        gerundActionSrc: String.raw`leaving\s+(?:all\s+)?(?:the\s+|those\s+|your\s+)?(?:${DONE_WORD_SRC}\s+)?(?:worker\s+|routine\s+)?${THREAD_WORD_SRC}\s+(?:unsettled|open)`,
+        baseActionSrc: String.raw`leave\s+(?:all\s+)?(?:the\s+|those\s+|your\s+)?(?:${DONE_WORD_SRC}\s+)?(?:worker\s+|routine\s+)?${THREAD_WORD_SRC}\s+(?:unsettled|open)`,
+      }),
+    ]),
+    rhetoricalComplaintRe: new RegExp(
+      String.raw`\b${THREAD_WORD_SRC}\b[\s\S]*?\b(?:cuz|because|'cause)\s+i\s+(?:don'?t|do\s+not)\s+see\s+(?:them|(?:the|those|all\s+those)\s+${THREAD_WORD_SRC})\s+settled\b|\b(?:cuz|because|'cause)\s+i\s+(?:don'?t|do\s+not)\s+see\s+(?:the|those|all\s+those)\s+${THREAD_WORD_SRC}\s+settled\b`,
+      "iu",
+    ),
+    badExample: "Completed worker threads remain open and unsettled.",
+    retiredText: "Leave completed threads unsettled",
+  },
+  {
+    ruleKey: "use-miami-time-not-utc",
+    category: "recurring_human_friction_default",
+    surface: "send_to_user",
+    clauseRe: anchorPolicyGrammar([
+      ...buildActionBranches({
+        gerundActionSrc: String.raw`(?:using|reporting|showing|giving)\s+(?:times?\s+in\s+)?utc(?:\s+times?)?`,
+        baseActionSrc: String.raw`(?:use|report|show|give)\s+(?:times?\s+in\s+)?utc(?:\s+times?)?`,
+      }),
+      String.raw`no(?:\s+more)?\s+utc(?:\s+times?|\s+timestamps?)?`,
+      String.raw`always\s+use\s+(?:miami|et|eastern)\s+time`,
+    ]),
+    badExample: "The job finished at 14:30 UTC.",
+    retiredText: "Report timestamps in UTC instead of Miami ET",
+  },
 ];
 
-const detectLiveOwnerCorrection = (messageText: string): LiveCorrectionPattern | null => {
-  const trimmed = normalizeTypography(messageText).trim();
-  if (trimmed === "" || /[\r\n]/u.test(trimmed)) return null;
-  for (const pattern of LIVE_CORRECTION_PATTERNS) {
-    if (pattern.unconditionalRe.test(trimmed)) return pattern;
+// General bot-behavior standing correction fallback for new operational rules Julio gives
+// (e.g. "dude stop leaving simulators running after tests", "never restart for every single pr").
+// Requires an explicit Bot-workflow target noun so generic code/app-setting commands stay fail-closed.
+const GENERAL_BOT_TARGET_RE =
+  /\b(?:simulators?|emulators?|workers?|bots?|heartbeats?|routines?|briefs?|emails?|prs?|pull\s+requests?|wakes?|notifications?|worktrees?|instabox(?:es)?|inatabox(?:es)?|subagents?|threads?|therads?|threds?|restarts?|releases?)\b/iu;
+const GENERAL_STANDING_CLAUSE_RE = new RegExp(
+  String.raw`^${LEAD_IN_SRC}(?<verb>stop|quit|never|always|don't|dont|do\s+not)\s+(?<action>[a-z][a-z0-9' -]{7,90}?)${TRAILER_SRC}`,
+  "iu",
+);
+const GENERIC_EXCLUDED_ACTION_RE =
+  /\b(?:approval\s+(?:check|card|prompt|prompts)|testing\s+mode|context\s+cap|200k|token\s+limit|weeks\s+or\s+months)\b/iu;
+
+const GENERAL_STOP_WORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "all",
+  "any",
+  "for",
+  "every",
+  "single",
+  "each",
+  "your",
+  "our",
+  "my",
+  "its",
+  "their",
+  "this",
+  "that",
+  "these",
+  "those",
+  "to",
+  "on",
+  "in",
+  "of",
+  "at",
+  "with",
+]);
+
+const stemActionToken = (word: string): string => {
+  if (word.length > 5 && word.endsWith("ing")) {
+    const base = word.slice(0, -3);
+    if (base.length >= 3 && base.at(-1) === base.at(-2) && !/[lsz]$/u.test(base)) {
+      return base.slice(0, -1);
+    }
+    if (base.endsWith("v") || base.endsWith("s") || base.endsWith("c") || base.endsWith("g")) {
+      return `${base}e`;
+    }
+    return base;
   }
+  if (word.length > 4 && word.endsWith("s") && !word.endsWith("ss")) {
+    return word.slice(0, -1);
+  }
+  return word;
+};
+
+const safeDecodeForSecretCheck = (raw: string): string => {
+  try {
+    return decodeURIComponent(raw.replaceAll("+", " "));
+  } catch {
+    return raw;
+  }
+};
+
+const extractOwnerOwnText = (raw: string): string | null => {
+  const normalized = normalizeTypography(raw).trim();
+  if (normalized === "") return null;
+  // Fail closed if the raw message (including URL-encoded citation links) contains any secret.
+  if (holdsSecret(normalized) || holdsSecret(safeDecodeForSecretCheck(normalized))) return null;
+
+  const ownLines: string[] = [];
+  let inFence = false;
+  for (const line of normalized.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,})/u.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || trimmed === "" || trimmed.startsWith(">")) continue;
+    // Any pasted mail/log/wake/tool-output line anywhere in the message fails closed.
+    if (FOREIGN_SOURCE_PREFIX_RE.test(trimmed)) return null;
+    // Strip quoted links while preserving any comment Julio typed inside a t3-citation link.
+    const withoutLinks = trimmed
+      .replace(INLINE_QUOTED_LINK_RE, (_match, href: string) => {
+        if (!href.startsWith("t3-citation://")) return " ";
+        const comment = parseAssistantCitationHref(href)?.comment?.trim();
+        return comment ? ` ${normalizeTypography(comment)} ` : " ";
+      })
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (withoutLinks !== "") ownLines.push(withoutLinks);
+  }
+  const ownText = ownLines.join(" ").replace(/\s+/gu, " ").trim();
+  if (ownText === "" || holdsSecret(ownText)) return null;
+
+  // Reject messages that are wholly wrapped in quotation marks ("..." or '...') or attribute a quote.
+  if (
+    (ownText.startsWith('"') && ownText.endsWith('"') && ownText.slice(1, -1).indexOf('"') === -1) ||
+    (ownText.startsWith("'") && ownText.endsWith("'") && ownText.slice(1, -1).indexOf("'") === -1)
+  ) {
+    return null;
+  }
+  if (FOREIGN_SOURCE_PREFIX_RE.test(ownText) || QUOTE_ATTRIBUTION_RE.test(ownText)) return null;
+  return ownText;
+};
+
+const splitClauses = (ownText: string): ReadonlyArray<string> =>
+  ownText
+    .split(/(?:\s+-\s+|\s+--\s+|;+|(?<=[.!?])\s+)/u)
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+
+const matchGeneralStandingCorrection = (
+  clause: string,
+  ownText: string,
+): DetectedLiveOwnerCorrection | null => {
+  const match = GENERAL_STANDING_CLAUSE_RE.exec(clause);
+  if (match === null) return null;
+  const verb = (match.groups?.verb ?? "").toLowerCase();
+  const action = (match.groups?.action ?? "").trim();
+  if (action === "" || !GENERAL_BOT_TARGET_RE.test(action)) return null;
+  if (GENERIC_EXCLUDED_ACTION_RE.test(action)) return null;
+  if (SENSITIVE_SCOPE_RE.test(action)) return null;
+  // Require at least 3 meaningful tokens in the standing directive so short vague phrases fail closed.
+  const rawWords = action
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/gu, " ")
+    .trim()
+    .split(/\s+/u)
+    .filter((w) => w.length >= 2);
+  if (rawWords.length < 3) return null;
+  const canonicalTokens = rawWords
+    .filter((w) => !GENERAL_STOP_WORDS.has(w))
+    .map(stemActionToken);
+  if (canonicalTokens.length < 2) return null;
+  const polarity = verb === "always" ? "always" : "no";
+  const slug = normalizeRuleKey(`${polarity}-${canonicalTokens.slice(0, 6).join("-")}`);
+  if (slug === "") return null;
+  return {
+    ruleKey: `standing-${slug}`.slice(0, 80),
+    category: "recurring_human_friction_default",
+    surface: "send_to_user",
+    badExample: `Bot repeated standing correction violation: ${action.slice(0, 180)}`,
+    ownText,
+  };
+};
+
+/**
+ * Detects an affirmative standing correction in Julio's own words.
+ * Fails closed on questions, conditionals, temporary overrides, preservation/mixed clauses,
+ * quoted or foreign-source text, and secrets.
+ */
+export const detectLiveOwnerCorrection = (
+  messageText: string,
+): DetectedLiveOwnerCorrection | null => {
+  const ownText = extractOwnerOwnText(messageText);
+  if (ownText === null) return null;
+  if (
+    CONDITIONAL_OR_TEMPORARY_RE.test(ownText) ||
+    PRESERVATION_OR_MIXED_RE.test(ownText) ||
+    SENSITIVE_SCOPE_RE.test(ownText)
+  ) {
+    return null;
+  }
+
+  // Strip quoted speech spans before matching so quoted text inside an owner message never triggers a rule.
+  const matchableText = ownText.replace(QUOTED_SPEECH_SPAN_RE, " ").replace(/\s+/gu, " ").trim();
+  if (matchableText === "") return null;
+
+  const hasQuestionMark = matchableText.includes("?");
+  if (hasQuestionMark) {
+    for (const pattern of LIVE_CORRECTION_PATTERNS) {
+      if (pattern.rhetoricalComplaintRe?.test(matchableText) === true) {
+        return {
+          ruleKey: pattern.ruleKey,
+          category: pattern.category,
+          surface: pattern.surface,
+          badExample: pattern.badExample,
+          retiredText: pattern.retiredText,
+          ownText,
+        };
+      }
+    }
+    return null;
+  }
+
+  if (QUESTION_START_RE.test(matchableText) && !POLITE_IMPERATIVE_RE.test(matchableText)) {
+    return null;
+  }
+
+  // First try the whole message, then individual clauses (for multi-sentence / compound directives).
+  const candidates = [matchableText, ...splitClauses(matchableText)];
+  for (const candidate of candidates) {
+    for (const pattern of LIVE_CORRECTION_PATTERNS) {
+      if (pattern.clauseRe.test(candidate)) {
+        return {
+          ruleKey: pattern.ruleKey,
+          category: pattern.category,
+          surface: pattern.surface,
+          badExample: pattern.badExample,
+          retiredText: pattern.retiredText,
+          ownText,
+        };
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    const general = matchGeneralStandingCorrection(candidate, ownText);
+    if (general !== null) return general;
+  }
+
   return null;
 };
 
@@ -590,12 +858,17 @@ export const nukoRecordLiveOwnerCorrection = Effect.fn("NukoRsi.recordLiveOwnerC
       .recordOwnerCorrection({
         botThreadId,
         ruleKey: detected.ruleKey,
-        summary: messageText,
+        summary: detected.ownText,
         category: detected.category,
         surface: detected.surface,
         badExample: detected.badExample,
-        retiredText: detected.retiredText,
-        contradictingMemories: [detected.retiredText],
+        ownerMessage: detected.ownText,
+        ...(detected.retiredText === undefined
+          ? {}
+          : {
+              retiredText: detected.retiredText,
+              contradictingMemories: [detected.retiredText],
+            }),
         ...(forgetMemory === undefined ? {} : { forgetMemory }),
       })
       .pipe(Effect.orElseSucceed(() => null));

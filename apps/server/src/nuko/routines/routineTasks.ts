@@ -545,36 +545,10 @@ export const routineLaunches = Layer.effect(
         return yield* routine(recorded.threadId, recorded.checklistParts ?? defaultChecklistParts);
       }
 
-      const problem = yield* ownerProblem(owner, input);
-      if (problem !== null) {
-        yield* PubSub.publish(events.ownersChanged, undefined);
-        return yield* skip(input, owner, startedAt, problem);
-      }
-      const active = yield* activeOccurrences(sql, taskId);
-      for (const occurrence of active) {
-        if (yield* stillRunning(occurrence, nowMs)) {
-          return yield* skip(input, owner, startedAt, "The last run was still working.");
-        }
-      }
-      const everyMs = webhookEveryMs(owner.approvedTrigger);
-      if (isWebhookFire(input.commandId) && everyMs > 0) {
-        const last = yield* lastStartedAt(sql, taskId);
-        if (last !== null && nowMs - Date.parse(last) < everyMs) {
-          return yield* skip(
-            input,
-            owner,
-            startedAt,
-            everyMs >= ROUTINE_UNAPPROVED_MIN_INTERVAL_MS
-              ? "It ran less than an hour ago. A webhook routine runs at most hourly unless the user allows more."
-              : `It ran less than ${Math.round(everyMs / 60_000)} minutes ago, the fastest rate the user allowed.`,
-          );
-        }
-      }
-
       // Persist avoided-work directly via SQLite keyed by occurrence ID so timer-driven skips
       // (which run inside Scheduler's captured context without RsiService) are recorded idempotently.
       const noteAvoidedWork = (
-        kind: "heartbeat_skip" | "voice_skip" | "dream_skip",
+        kind: "heartbeat_skip" | "voice_skip" | "dream_skip" | "routine_dedup",
         estimatedTokensSaved: number,
         estimatedUsdSaved: number,
         detail: string,
@@ -594,6 +568,32 @@ export const routineLaunches = Layer.effect(
           ),
           Effect.ignore,
         );
+
+      const problem = yield* ownerProblem(owner, input);
+      if (problem !== null) {
+        yield* PubSub.publish(events.ownersChanged, undefined);
+        return yield* skip(input, owner, startedAt, problem);
+      }
+      const active = yield* activeOccurrences(sql, taskId);
+      for (const occurrence of active) {
+        if (yield* stillRunning(occurrence, nowMs)) {
+          const reason = "The last run was still working.";
+          yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
+          return yield* skip(input, owner, startedAt, reason);
+        }
+      }
+      const everyMs = webhookEveryMs(owner.approvedTrigger);
+      if (isWebhookFire(input.commandId) && everyMs > 0) {
+        const last = yield* lastStartedAt(sql, taskId);
+        if (last !== null && nowMs - Date.parse(last) < everyMs) {
+          const reason =
+            everyMs >= ROUTINE_UNAPPROVED_MIN_INTERVAL_MS
+              ? "It ran less than an hour ago. A webhook routine runs at most hourly unless the user allows more."
+              : `It ran less than ${Math.round(everyMs / 60_000)} minutes ago, the fastest rate the user allowed.`;
+          yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
+          return yield* skip(input, owner, startedAt, reason);
+        }
+      }
 
       const heartbeatProviders =
         owner.kind === "heartbeat" && Option.isSome(providers)

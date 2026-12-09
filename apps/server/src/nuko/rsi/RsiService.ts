@@ -81,7 +81,7 @@ import {
   activatePolicyVersion,
   encodeRsiJson,
   ensureRsiTables,
-  findNextQueuedAutoSafeImprovement,
+  findNextQueuedEvaluatableImprovement,
   getActiveBehaviorPolicy,
   getActiveDreamPolicy,
   getActiveMemoryPolicy,
@@ -1117,19 +1117,62 @@ const make = Effect.gen(function* () {
       behaviorPolicy: behaviorActive.policy,
     };
     const payload = parsePayload<Record<string, unknown>>(item.changePayloadJson);
+    const behaviorHypothesisText =
+      item.targetArtifact.startsWith("hypothesis:") &&
+      item.domain === "behavior" &&
+      typeof payload["text"] === "string" &&
+      payload["text"].trim() !== "" &&
+      payload["text"].trim().length <= 280 &&
+      item.hypothesis.includes(payload["text"].trim())
+        ? payload["text"].trim()
+        : null;
+    const isBehaviorHypothesis = behaviorHypothesisText !== null;
+    let policySchemaValid = true;
+    let candidateMemoryPolicy = memoryActive.policy;
+    if (item.targetArtifact === "policy:memory") {
+      const decoded = decodeMemoryPolicy({
+        ...memoryActive.policy,
+        ...(payload as Partial<RsiMemoryPolicy>),
+      });
+      if (Option.isSome(decoded)) candidateMemoryPolicy = decoded.value;
+      else policySchemaValid = false;
+    }
+    let candidateDreamPolicy = dreamActive.policy;
+    if (item.targetArtifact === "policy:dream") {
+      const decoded = decodeDreamPolicy({
+        ...dreamActive.policy,
+        ...(payload as Partial<RsiDreamPolicy>),
+      });
+      if (Option.isSome(decoded)) candidateDreamPolicy = decoded.value;
+      else policySchemaValid = false;
+    }
+    let candidateBehaviorPolicy = behaviorActive.policy;
+    if (item.targetArtifact === "policy:behavior") {
+      const decoded = decodeBehaviorPolicy({
+        ...behaviorActive.policy,
+        ...(payload as Partial<RsiBehaviorPolicy>),
+      });
+      if (Option.isSome(decoded)) candidateBehaviorPolicy = decoded.value;
+      else policySchemaValid = false;
+    } else if (behaviorHypothesisText !== null) {
+      candidateBehaviorPolicy = {
+        ...behaviorActive.policy,
+        strategies: [
+          ...behaviorActive.policy.strategies,
+          {
+            id: item.id,
+            area: "planning",
+            rule: behaviorHypothesisText,
+            evidenceCount: 1,
+            verified: false,
+          },
+        ],
+      };
+    }
     const candidateBundle = {
-      memoryPolicy:
-        item.targetArtifact === "policy:memory"
-          ? { ...memoryActive.policy, ...(payload as Partial<RsiMemoryPolicy>) }
-          : memoryActive.policy,
-      dreamPolicy:
-        item.targetArtifact === "policy:dream"
-          ? { ...dreamActive.policy, ...(payload as Partial<RsiDreamPolicy>) }
-          : dreamActive.policy,
-      behaviorPolicy:
-        item.targetArtifact === "policy:behavior"
-          ? { ...behaviorActive.policy, ...(payload as Partial<RsiBehaviorPolicy>) }
-          : behaviorActive.policy,
+      memoryPolicy: candidateMemoryPolicy,
+      dreamPolicy: candidateDreamPolicy,
+      behaviorPolicy: candidateBehaviorPolicy,
     };
 
     const requiredSuite = suiteForArtifactOrDomain(item.targetArtifact, item.domain);
@@ -1151,13 +1194,14 @@ const make = Effect.gen(function* () {
       item.domain !== "software" ||
       (input.failingTestBeforeFix === true && input.passingTestAfterFix === true);
     const behaviorQualityOk =
-      item.targetArtifact !== "policy:behavior" ||
-      evaluateBehaviorPolicyQuality(candidateBundle.behaviorPolicy).valid;
+      (item.targetArtifact !== "policy:behavior" && !isBehaviorHypothesis) ||
+      (policySchemaValid && evaluateBehaviorPolicyQuality(candidateBundle.behaviorPolicy).valid);
 
     const baselineScore = input.externalBaselineScore ?? holdoutEval.baselineScore;
     const candidateScore = input.externalCandidateScore ?? holdoutEval.candidateScore;
     const deltaScore = Math.round((candidateScore - baselineScore) * 1000) / 1000;
-    const holdoutPassed = holdoutEval.passed && softwareProofOk && behaviorQualityOk;
+    const holdoutPassed =
+      policySchemaValid && holdoutEval.passed && softwareProofOk && behaviorQualityOk;
 
     const trainRun: RsiEvaluationRun = {
       id: yield* makeId("eval"),
@@ -1168,7 +1212,7 @@ const make = Effect.gen(function* () {
       baselineScore: trainEval.baselineScore,
       candidateScore: trainEval.candidateScore,
       deltaScore: trainEval.deltaScore,
-      passed: trainEval.passed && softwareProofOk && behaviorQualityOk,
+      passed: policySchemaValid && trainEval.passed && softwareProofOk && behaviorQualityOk,
       casesPassed: trainEval.casesPassed,
       casesTotal: trainEval.casesTotal,
       metrics: trainEval.metrics,
@@ -1192,7 +1236,7 @@ const make = Effect.gen(function* () {
       metrics: { ...holdoutEval.metrics, ...input.externalCandidateMetrics },
       summary: holdoutPassed
         ? holdoutEval.summary
-        : `${holdoutEval.summary}${softwareProofOk ? "" : " Missing failing-then-passing software proof."}${behaviorQualityOk ? "" : " Behavior policy failed quality guard."}`,
+        : `${holdoutEval.summary}${policySchemaValid ? "" : " Policy payload failed schema validation."}${softwareProofOk ? "" : " Missing failing-then-passing software proof."}${behaviorQualityOk ? "" : " Behavior policy failed quality guard."}`,
       tokenCost: 0,
       usdCost: 0,
       createdAt: nowIso,
@@ -1333,7 +1377,18 @@ const make = Effect.gen(function* () {
             return yield* new NukoRsiError({ message: gate.reason });
           }
 
-          if (item.targetArtifact.startsWith("hypothesis:")) {
+          const payload = parsePayload<Record<string, unknown>>(item.changePayloadJson);
+          const behaviorHypothesisText =
+            item.targetArtifact.startsWith("hypothesis:") &&
+            item.domain === "behavior" &&
+            typeof payload["text"] === "string" &&
+            payload["text"].trim() !== "" &&
+            payload["text"].trim().length <= 280 &&
+            item.hypothesis.includes(payload["text"].trim())
+              ? payload["text"].trim()
+              : null;
+
+          if (item.targetArtifact.startsWith("hypothesis:") && behaviorHypothesisText === null) {
             return yield* new NukoRsiError({
               message: `Descriptive hypothesis "${item.id}" cannot be adopted directly; create a concrete policy or code proposal with a validated change payload.`,
             });
@@ -1341,7 +1396,6 @@ const make = Effect.gen(function* () {
           let rollbackSnapshotJson: string | null =
             item.rollbackSnapshotJson ??
             (ownerApprovedFlag ? encodeRsiJson({ kind: "meta", ownerApproved: true }) : null);
-          const payload = parsePayload<Record<string, unknown>>(item.changePayloadJson);
 
           if (item.targetArtifact === "policy:memory") {
             const current = yield* getActiveMemoryPolicy(sql, input.botThreadId);
@@ -1411,12 +1465,28 @@ const make = Effect.gen(function* () {
               reason: item.title,
               nowIso,
             });
-          } else if (item.targetArtifact === "policy:behavior") {
+          } else if (item.targetArtifact === "policy:behavior" || behaviorHypothesisText !== null) {
             const current = yield* getActiveBehaviorPolicy(sql, input.botThreadId);
-            const decodedBehavior = decodeBehaviorPolicy({
-              ...current.policy,
-              ...(payload as Partial<RsiBehaviorPolicy>),
-            });
+            const mergedBehavior =
+              behaviorHypothesisText !== null
+                ? {
+                    ...current.policy,
+                    strategies: [
+                      ...current.policy.strategies.filter((s) => s.id !== item.id),
+                      {
+                        id: item.id,
+                        area: "planning" as const,
+                        rule: behaviorHypothesisText,
+                        evidenceCount: 1,
+                        verified: true,
+                      },
+                    ],
+                  }
+                : {
+                    ...current.policy,
+                    ...(payload as Partial<RsiBehaviorPolicy>),
+                  };
+            const decodedBehavior = decodeBehaviorPolicy(mergedBehavior);
             if (Option.isNone(decodedBehavior)) {
               return yield* new NukoRsiError({
                 message:
@@ -1772,24 +1842,37 @@ const make = Effect.gen(function* () {
         }
       }
 
-      // 3. Bounded autonomous progression: query SQL directly for the oldest eligible
-      // auto_safe concrete policy proposal (unbounded by recent settled history) and advance
-      // at most 1 per cycle through budget-gated startExperiment + train/holdout evaluation.
+      // 3. Advance at most 1 eligible hypothesized improvement per cycle through offline evaluation
+      // (auto_safe first, then guarded hypotheses). Adoption remains verifier + owner gated.
       const budget = yield* getRsiBudget(sql, botId).pipe(Effect.orElseSucceed(() => null));
       if (budget !== null && budget.autonomousEnabled) {
-        const queuedAuto = yield* findNextQueuedAutoSafeImprovement(sql, botId).pipe(
+        const queued = yield* findNextQueuedEvaluatableImprovement(sql, botId).pipe(
           Effect.orElseSucceed(() => null),
         );
-        if (queuedAuto !== null) {
+        if (queued !== null) {
           const started = yield* startExperiment({
             botThreadId: botId,
-            improvementId: queuedAuto.id,
+            improvementId: queued.id,
           }).pipe(Effect.orElseSucceed(() => null));
           if (started !== null) {
             const evaluated = yield* evaluateImprovement({
               botThreadId: botId,
-              improvementId: queuedAuto.id,
-            }).pipe(Effect.orElseSucceed(() => null));
+              improvementId: queued.id,
+            }).pipe(
+              Effect.catchCause(() =>
+                saveImprovement(sql, {
+                  ...started,
+                  stage: "rejected",
+                  decisionReason: "Autonomous evaluation failed unexpectedly.",
+                  updatedAt: nowIso,
+                  decidedAt: nowIso,
+                }).pipe(
+                  Effect.andThen(notify(botId)),
+                  Effect.ignore,
+                  Effect.as(null),
+                ),
+              ),
+            );
             if (evaluated !== null && evaluated.improvement.holdoutPassed !== true) {
               yield* saveImprovement(sql, {
                 ...evaluated.improvement,
@@ -1798,10 +1881,10 @@ const make = Effect.gen(function* () {
                 updatedAt: nowIso,
                 decidedAt: nowIso,
               }).pipe(Effect.ignore);
-              if (queuedAuto.weaknessId !== null) {
+              if (queued.weaknessId !== null) {
                 yield* updateWeaknessStatus(sql, {
                   botThreadId: botId,
-                  weaknessId: queuedAuto.weaknessId,
+                  weaknessId: queued.weaknessId,
                   status: "open",
                   incrementFailure: true,
                   cooldownUntil: computeCooldownIso(nowMs, 1),
@@ -1850,9 +1933,7 @@ const make = Effect.gen(function* () {
       (i) => i.stage === "evaluated" && i.holdoutPassed === true,
     );
     const active = improvements.filter((i) => i.stage === "experimenting");
-    const queued = improvements.filter(
-      (i) => i.stage === "hypothesized" && !i.requiresOwnerApproval,
-    );
+    const queued = improvements.filter((i) => i.stage === "hypothesized");
     if (
       open.length === 0 &&
       awaiting.length === 0 &&

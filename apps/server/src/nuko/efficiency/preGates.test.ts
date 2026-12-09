@@ -688,4 +688,78 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         assert.strictEqual((yield* store.byId("ow-stall-1"))?.stalled_woken, 0);
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+
+  it("excludes volatile 24h spend from heartbeatSnapshotFingerprint while preserving actionable RSI state", () => {
+    const baseSnapshot = {
+      at: "2026-12-09T10:00:00.000Z",
+      today: "2026-12-09",
+      openWork: [],
+      openWorkHidden: 0,
+      goals: [],
+      projects: [],
+      routines: [],
+      lastHeartbeat: null,
+      nuko: null,
+      pullRequests: { open: [], total: 0 },
+      rsiSummary:
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Julio=0, 24h spend=$12.34/$10.00.",
+    };
+    const sameStateDifferentSpend = {
+      ...baseSnapshot,
+      at: "2026-12-09T11:00:00.000Z",
+      rsiSummary:
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Julio=0, 24h spend=$987.65/$10.00.",
+    };
+    const actionableRsiChange = {
+      ...baseSnapshot,
+      at: "2026-12-09T11:00:00.000Z",
+      rsiSummary:
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=4, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Julio=0, 24h spend=$12.34/$10.00.",
+    };
+    assert.strictEqual(
+      heartbeatSnapshotFingerprint(baseSnapshot, NUKO_HEARTBEAT_CHECKLIST),
+      heartbeatSnapshotFingerprint(sameStateDifferentSpend, NUKO_HEARTBEAT_CHECKLIST),
+    );
+    assert.notStrictEqual(
+      heartbeatSnapshotFingerprint(baseSnapshot, NUKO_HEARTBEAT_CHECKLIST),
+      heartbeatSnapshotFingerprint(actionableRsiChange, NUKO_HEARTBEAT_CHECKLIST),
+    );
+  });
+
+  it.effect(
+    "records routine_dedup avoided work when a routine is skipped because the prior run is still working",
+    () => {
+      const world = makeRoutineWorld();
+      return runRoutine(
+        world,
+        Effect.gen(function* () {
+          const routines = yield* RoutineService.RoutineService;
+          const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+          const sql = yield* SqlClient.SqlClient;
+          const saved = yield* routines.save(
+            { botThreadId: botId, title: "Watch CI", prompt: "Check CI" },
+            { kind: "user" },
+          );
+
+          // Run 1 launches and stays running.
+          yield* scheduled.runNow({ id: saved.task.id });
+          // Run 2 skips because Run 1 is still working -> must record routine_dedup in nuko_rsi_avoided_work.
+          yield* TestClock.adjust("1 minute");
+          const skipped = yield* scheduled.runNow({ id: saved.task.id });
+          assert.strictEqual(skipped.task.lastRunStatus, "failed");
+
+          const rows = yield* sql<{
+            readonly kind: string;
+            readonly estimated_tokens_saved: number;
+          }>`
+            SELECT kind, estimated_tokens_saved FROM nuko_rsi_avoided_work
+            WHERE bot_thread_id = ${botId}
+          `;
+          assert.strictEqual(rows.length, 1);
+          assert.strictEqual(rows[0]?.kind, "routine_dedup");
+          assert.isAbove(rows[0]?.estimated_tokens_saved ?? 0, 0);
+        }),
+      );
+    },
+  );
 });

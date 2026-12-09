@@ -20,7 +20,7 @@ import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoContextGenerationKey, nukoReadContextGeneration } from "../sessionContextKey.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "../constitution/store.ts";
 import {
-  hasLiveOwnerCorrection,
+  detectLiveOwnerCorrection,
   nukoRecordLiveOwnerCorrection,
 } from "../constitution/rsiCompiler.ts";
 import { RsiService } from "../rsi/RsiService.ts";
@@ -1309,10 +1309,14 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
     };
   }
   const prepared = yield* prepareStandingIntents(threadId, message.text, sql, { reserve: true });
-  const hasRsiCorrection = !isSlashCommandMessage(message) && hasLiveOwnerCorrection(message.text);
+  const detectedRsiCorrection = !isSlashCommandMessage(message)
+    ? detectLiveOwnerCorrection(message.text)
+    : null;
+  const hasRsiCorrection = detectedRsiCorrection !== null;
   const hasMemoryCorrection =
     !isSlashCommandMessage(message) && parseMemoryCorrection(message.text) !== null;
   const hasOwnerCorrection = hasRsiCorrection || hasMemoryCorrection;
+  const rsiOpt = yield* Effect.serviceOption(RsiService);
   const botConfig = thread.botConfig as OrchestrationV2AppThread["botConfig"];
   const steerCorrection = Effect.all(
     [
@@ -1324,6 +1328,18 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
             undefined,
             botConfig,
           ).pipe(Effect.asVoid)
+        : Effect.void,
+      Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
+        ? rsiOpt.value
+            .observeWeakness({
+              botThreadId: threadId,
+              domain: "behavior",
+              source: "correction",
+              title: "Owner correction captured in live chat",
+              evidence: detectedRsiCorrection.ownText.slice(0, 600),
+              severity: 4,
+            })
+            .pipe(Effect.ignore)
         : Effect.void,
       hasMemoryCorrection
         ? runOwnerMemoryCorrection({ botThreadId: threadId, message, botConfig })
@@ -1472,15 +1488,16 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   }
   const prepared = yield* prepareStandingIntents(thread.id, message.text, sql);
   const rsiOpt = yield* Effect.serviceOption(RsiService);
+  const detectedRsiCorrection = detectLiveOwnerCorrection(message.text);
   const recordCorrectionToRsi =
-    Option.isSome(rsiOpt) && hasLiveOwnerCorrection(message.text) && !holdsSecret(message.text)
+    Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
       ? rsiOpt.value
           .observeWeakness({
             botThreadId: thread.id,
             domain: "behavior",
             source: "correction",
             title: "Owner correction captured in live chat",
-            evidence: message.text.trim().slice(0, 600),
+            evidence: detectedRsiCorrection.ownText.slice(0, 600),
             severity: 4,
           })
           .pipe(Effect.ignore)

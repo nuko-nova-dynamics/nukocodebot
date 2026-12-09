@@ -100,6 +100,10 @@ export interface WakeBatch {
   readonly text: string;
   readonly notification: OrchestrationV2Notification;
   readonly keys: ReadonlyArray<string>;
+  /** Number of supersedable progress/stall wakes dropped by a terminal end wake in this batch. */
+  readonly supersededCount?: number;
+  /** Number of extra wakes folded into this single Bot turn (`shown.length - 1`). */
+  readonly coalescedCount?: number;
 }
 
 const SUMMARY_MAX_CHARS = 300;
@@ -250,10 +254,14 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     if (first.batch_id !== null) {
       const namedRows = rows.filter((row) => row.batch_id === first.batch_id);
       const shown = filterSupersededRows(namedRows);
+      const supersededCount = Math.max(0, namedRows.length - shown.length);
+      const coalescedCount = Math.max(0, shown.length - 1);
       return {
         ...combineWakes(shown.map(queued), first.batch_id),
         id: first.batch_id,
         keys: namedRows.map((row) => row.wake_key),
+        ...(supersededCount > 0 ? { supersededCount } : {}),
+        ...(coalescedCount > 0 ? { coalescedCount } : {}),
       };
     }
     const taken: Array<Row> = [first];
@@ -267,9 +275,16 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
       }
     }
     const shown = filterSupersededRows(taken);
+    const supersededCount = Math.max(0, taken.length - shown.length);
+    const coalescedCount = Math.max(0, shown.length - 1);
     const allKeys = taken.map((row) => row.wake_key);
     const combined = combineWakes(shown.map(queued), `batch:${newId}`);
-    const batch: WakeBatch = { ...combined, keys: allKeys };
+    const batch: WakeBatch = {
+      ...combined,
+      keys: allKeys,
+      ...(supersededCount > 0 ? { supersededCount } : {}),
+      ...(coalescedCount > 0 ? { coalescedCount } : {}),
+    };
     yield* sql`
       UPDATE nuko_bot_wakes SET batch_id = ${batch.id}
       WHERE sent_at IS NULL AND batch_id IS NULL AND ${sql.in("wake_key", allKeys)}

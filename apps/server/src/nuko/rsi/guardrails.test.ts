@@ -273,6 +273,71 @@ describe("checkRsiExperimentBudget", () => {
           });
           expect((yield* checkRsiExperimentBudget(sql, BOT_A, "policy:memory")).allowed).toBe(true);
 
+          // Normal chat/worker/routine spend must NOT exhaust the RSI experiment budget.
+          yield* recordTelemetryRow(sql, {
+            id: "tel-today-normal-chat",
+            botThreadId: BOT_A,
+            threadId: BOT_A,
+            category: "chat",
+            inputTokens: 5_000_000,
+            outputTokens: 100_000,
+            usdCost: 250.0,
+            createdAt: "2026-12-08T11:20:00.000Z",
+          });
+          expect((yield* checkRsiExperimentBudget(sql, BOT_A, "policy:memory")).allowed).toBe(true);
+
+          // Spend from a worker thread linked to an RSI improvement MUST count against the experiment cap.
+          yield* insertImprovement(
+            sql,
+            makeImprovement({
+              id: "exp-linked-worker",
+              stage: "evaluated",
+              targetArtifact: "policy:dream",
+              workerThreadId: "worker-rsi-linked-1",
+            }),
+          );
+          yield* recordTelemetryRow(sql, {
+            id: "tel-linked-worker",
+            botThreadId: BOT_A,
+            threadId: ThreadId.make("worker-rsi-linked-1"),
+            category: "worker",
+            inputTokens: 5_000,
+            outputTokens: 1_000,
+            usdCost: 2.0,
+            createdAt: "2026-12-08T11:25:00.000Z",
+          });
+          expect((yield* checkRsiExperimentBudget(sql, BOT_A, "policy:memory")).allowed).toBe(
+            false,
+          );
+          yield* sql`DELETE FROM nuko_rsi_telemetry WHERE id = 'tel-linked-worker'`;
+
+          // Peer Bot verifier spend attributed to the peer Bot still counts against the proposing Bot's cap.
+          const peerBot = ThreadId.make("bot-peer-verifier");
+          yield* insertImprovement(
+            sql,
+            makeImprovement({
+              id: "exp-peer-verifier",
+              stage: "verified",
+              targetArtifact: "policy:dream",
+              verifierThreadId: peerBot,
+            }),
+          );
+          yield* recordTelemetryRow(sql, {
+            id: "tel-peer-verifier-turn",
+            botThreadId: peerBot,
+            threadId: peerBot,
+            category: "chat",
+            triggerKind: "rsi_verifier",
+            inputTokens: 4_000,
+            outputTokens: 1_000,
+            usdCost: 2.0,
+            createdAt: "2026-12-08T11:26:00.000Z",
+          });
+          expect((yield* checkRsiExperimentBudget(sql, BOT_A, "policy:memory")).allowed).toBe(
+            false,
+          );
+          yield* sql`DELETE FROM nuko_rsi_telemetry WHERE id = 'tel-peer-verifier-turn'`;
+
           yield* recordTelemetryRow(sql, {
             id: "tel-today-tokens",
             botThreadId: BOT_A,

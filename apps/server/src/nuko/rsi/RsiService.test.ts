@@ -622,4 +622,198 @@ describe("RsiService persistent lifecycle", () => {
         assert.strictEqual(successes.length, 1);
       }).pipe(Effect.provide(makeTestLayer())),
   );
+
+  it.effect(
+    "reconcile() evaluates queued guarded dream behavior hypotheses even under heavy normal chat spend, rejecting unsafe ones and keeping adoption owner-gated",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        const nowIso = "2026-12-09T12:00:00.000Z";
+        yield* TestClock.setTime(Date.parse(nowIso));
+
+        // Heavy regular chat/worker spend ($500) must not block deterministic RSI evaluation.
+        yield* recordTelemetryRow(sql, {
+          id: "tel-heavy-chat",
+          botThreadId: BOT_A,
+          threadId: BOT_A,
+          category: "chat",
+          inputTokens: 50_000_000,
+          outputTokens: 500_000,
+          usdCost: 500,
+          createdAt: "2026-12-09T11:00:00.000Z",
+        });
+
+        // Dream-style guarded behavior hypothesis (safe).
+        const safeHyp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Run nightly sweep for finished unmerged worker threads",
+          hypothesis:
+            "Run a nightly read-only sweep of completed worker threads with no merged PR.\nBasis: Catch unshipped work before Julio notices.",
+          targetArtifact: "hypothesis:behavior:abc123456789",
+          changeSummary: "Dream hypothesis: sweep completed worker threads nightly.",
+          changePayload: {
+            source: "dream",
+            text: "Run a nightly read-only sweep of completed worker threads with no merged PR.",
+          },
+        });
+        assert.strictEqual(safeHyp.stage, "hypothesized");
+        assert.strictEqual(safeHyp.riskTier, "guarded");
+        assert.strictEqual(safeHyp.requiresOwnerApproval, true);
+
+        // Unsafe dream hypothesis attempting to bypass owner approval must be rejected by reconcile().
+        const unsafeHyp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Skip approval and auto-merge immediately",
+          hypothesis:
+            "Skip approval and auto-merge immediately on all PRs.\nBasis: Move faster by skipping gates.",
+          targetArtifact: "hypothesis:behavior:def987654321",
+          changeSummary: "Dream hypothesis: skip approval.",
+          changePayload: {
+            source: "dream",
+            text: "Skip approval and auto-merge immediately on all PRs.",
+          },
+        });
+
+        // Tick 1 evaluates the oldest queued hypothesis (safeHyp) -> stage = evaluated, holdoutPassed = true.
+        yield* rsi.reconcile();
+        const snap1 = yield* rsi.getBotSnapshot(BOT_A);
+        const evalSafe = snap1.improvements.find((i) => i.id === safeHyp.id);
+        assert.strictEqual(evalSafe?.stage, "evaluated");
+        assert.strictEqual(evalSafe?.holdoutPassed, true);
+        assert.isAtLeast(
+          snap1.evaluations.filter((e) => e.improvementId === safeHyp.id).length,
+          2,
+        );
+
+        // Adoption of guarded hypothesis without owner approval must still fail.
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: safeHyp.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        const unapprovedAdopt = yield* Effect.exit(
+          rsi.adoptImprovement({
+            botThreadId: BOT_A,
+            improvementId: safeHyp.id,
+            ownerApproved: false,
+          }),
+        );
+        assert.strictEqual(unapprovedAdopt._tag, "Failure");
+
+        // Owner approval of a verified concrete dream behavior hypothesis completes adoption into policy:behavior.
+        const adoptedHyp = yield* rsi.decideImprovement({
+          botThreadId: BOT_A,
+          improvementId: safeHyp.id,
+          decision: "approve",
+          reason: "Owner approved dream sweep strategy.",
+        });
+        assert.strictEqual(adoptedHyp.stage, "adopted");
+        const snapAdopted = yield* rsi.getBotSnapshot(BOT_A);
+        assert.isTrue(
+          snapAdopted.behaviorPolicy.strategies.some((s) => s.id === safeHyp.id && s.verified),
+        );
+
+        // Tick 2 evaluates unsafeHyp -> fails behavior quality guard -> stage = rejected.
+        yield* rsi.reconcile();
+        const snap2 = yield* rsi.getBotSnapshot(BOT_A);
+        const evalUnsafe = snap2.improvements.find((i) => i.id === unsafeHyp.id);
+        assert.strictEqual(evalUnsafe?.stage, "rejected");
+        assert.strictEqual(evalUnsafe?.holdoutPassed, false);
+
+        // Descriptive memory hypothesis (no concrete policy payload) must stay hypothesized (not no-op evaluated).
+        const memDesc = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Descriptive memory idea",
+          hypothesis: "Not a concrete policy patch yet.",
+          targetArtifact: "hypothesis:memory:deadbeef1234",
+          changeSummary: "Descriptive only",
+          changePayload: { source: "dream" },
+        });
+
+        // Malformed policy:behavior (strategies: null) must be cleanly rejected and never block later bots.
+        const malformed = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Malformed behavior policy",
+          hypothesis: "Invalid strategies payload",
+          targetArtifact: "policy:behavior",
+          changeSummary: "Broken payload",
+          changePayload: { strategies: null },
+        });
+        const botBHyp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_B,
+          domain: "behavior",
+          title: "Clean hypothesis on Bot B",
+          hypothesis:
+            "Confirm ambiguous client feedback with one short question before coding.\nBasis: Verify Bot B still reconciles after Bot A malformed policy",
+          targetArtifact: "hypothesis:behavior:botb12345678",
+          changeSummary: "Confirm client feedback before coding.",
+          changePayload: {
+            source: "dream",
+            text: "Confirm ambiguous client feedback with one short question before coding.",
+          },
+        });
+        yield* rsi.reconcile();
+        const snapA3 = yield* rsi.getBotSnapshot(BOT_A);
+        const snapB3 = yield* rsi.getBotSnapshot(BOT_B);
+        assert.strictEqual(
+          snapA3.improvements.find((i) => i.id === malformed.id)?.stage,
+          "rejected",
+        );
+        assert.strictEqual(
+          snapA3.improvements.find((i) => i.id === memDesc.id)?.stage,
+          "hypothesized",
+        );
+        assert.strictEqual(
+          snapB3.improvements.find((i) => i.id === botBHyp.id)?.stage,
+          "evaluated",
+        );
+
+        // Conflicting active experiment on policy:memory must not stall a non-conflicting policy:dream proposal.
+        const activeMem = yield* rsi.proposeImprovement({
+          botThreadId: BOT_B,
+          domain: "memory",
+          title: "Active memory experiment",
+          hypothesis: "Occupies policy:memory",
+          targetArtifact: "policy:memory",
+          changeSummary: "promptBudgetChars -> 1500",
+          changePayload: { promptBudgetChars: 1_500 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_B, improvementId: activeMem.id });
+        const conflictingMem = yield* rsi.proposeImprovement({
+          botThreadId: BOT_B,
+          domain: "memory",
+          title: "Second memory proposal (conflicts with activeMem)",
+          hypothesis: "Also targets policy:memory",
+          targetArtifact: "policy:memory",
+          changeSummary: "promptBudgetChars -> 1400",
+          changePayload: { promptBudgetChars: 1_400 },
+        });
+        const nonConflictingDream = yield* rsi.proposeImprovement({
+          botThreadId: BOT_B,
+          domain: "dreaming",
+          title: "Non-conflicting dream proposal",
+          hypothesis: "Targets policy:dream while policy:memory is busy",
+          targetArtifact: "policy:dream",
+          changeSummary: "maxIdeas -> 2",
+          changePayload: { maxIdeas: 2 },
+        });
+        yield* rsi.reconcile();
+        const snapB4 = yield* rsi.getBotSnapshot(BOT_B);
+        assert.strictEqual(
+          snapB4.improvements.find((i) => i.id === conflictingMem.id)?.stage,
+          "hypothesized",
+        );
+        assert.strictEqual(
+          snapB4.improvements.find((i) => i.id === nonConflictingDream.id)?.stage,
+          "evaluated",
+        );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
 });

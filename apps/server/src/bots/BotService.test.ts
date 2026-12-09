@@ -1,3 +1,4 @@
+import { makeBotWakeBatch } from "../nuko/botWakeBatch.ts";
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts";
 import { SqlClient } from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -1737,6 +1738,107 @@ it.effect(
       assert.include(wakeText, "cannot answer it with t3_pending_request");
       assert.include(wakeText, worker.id);
       assert.notInclude(wakeText, "and answer it, or ask the user first");
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect(
+  "records wake_superseded avoided work when a still-working quiet progress reply skips waking the Bot",
+  () => {
+    const { orchestration, leader, worker, record } = setupWorker();
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const sql = yield* SqlClient;
+      yield* bots.addWatch(leader.id, { threadId: worker.id, reason: "launched" });
+      yield* bots.handleMilestone(yield* record(1, leader.id, "Still running tests, almost done."));
+      assert.lengthOf(orchestration.sent, 0);
+
+      const rows = yield* sql<{ readonly kind: string; readonly estimated_tokens_saved: number }>`
+        SELECT kind, estimated_tokens_saved FROM nuko_rsi_avoided_work
+        WHERE bot_thread_id = ${leader.id}
+      `;
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(rows[0]?.kind, "wake_superseded");
+      assert.isAbove(rows[0]?.estimated_tokens_saved ?? 0, 0);
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect(
+  "records wake_coalesced and wake_superseded avoided work when flushWakes batches and supersedes wakes",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread("bot-avoided-batch", { botConfig: bot });
+    const env = EnvironmentId.make("env:here");
+    const w1 = ThreadId.make("worker-avoided-1");
+    const w2 = ThreadId.make("worker-avoided-2");
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const sql = yield* SqlClient;
+      const batch = makeBotWakeBatch(sql);
+      const now = Date.parse("2026-12-09T12:00:00.000Z");
+      yield* TestClock.setTime(now);
+      // Queue a supersedable stall alert for w1, then terminal ends for w1 and w2, all in one batch window.
+      yield* batch.queue(
+        leader.id,
+        {
+          key: "stall-w1",
+          text: "Worker 1 stalled",
+          notification: {
+            source: { kind: "system" },
+            outcome: "updated",
+            summary: "Worker 1 stalled",
+            detail: "Worker 1 stalled",
+          },
+        },
+        now,
+        undefined,
+        undefined,
+        { environmentId: env, threadId: w1 },
+        true,
+      );
+      yield* batch.queue(
+        leader.id,
+        {
+          key: "end-w1",
+          text: "Worker 1 completed",
+          notification: {
+            source: { kind: "system" },
+            outcome: "completed",
+            summary: "Worker 1 completed",
+            detail: "Worker 1 completed",
+          },
+        },
+        now + 100,
+        undefined,
+        { environmentId: env, threadId: w1 },
+      );
+      // Deliver a terminal end for w2 urgently so flushWakes runs on all 3 queued wakes together.
+      yield* bots.wakeLinkedLaunch({
+        botThreadId: leader.id,
+        key: "end-w2",
+        text: "Worker 2 completed",
+        notification: {
+          source: { kind: "system" },
+          outcome: "completed",
+          summary: "Worker 2 completed",
+          detail: "Worker 2 completed",
+        },
+        ends: [],
+        urgent: true,
+        worker: { environmentId: env, threadId: w2, phase: "end" },
+      });
+      assert.lengthOf(orchestration.sent, 1);
+
+      const rows = yield* sql<{ readonly kind: string; readonly estimated_tokens_saved: number }>`
+        SELECT kind, estimated_tokens_saved FROM nuko_rsi_avoided_work
+        WHERE bot_thread_id = ${leader.id}
+        ORDER BY kind ASC
+      `;
+      assert.deepStrictEqual(
+        rows.map((r) => r.kind),
+        ["wake_coalesced", "wake_superseded"],
+      );
     }).pipe(provideBots(orchestration));
   },
 );
