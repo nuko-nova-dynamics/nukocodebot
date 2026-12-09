@@ -682,6 +682,85 @@ it.effect("catch-up keeps only the newest reply and folds it into a single end w
   }).pipe(provideBots(orchestration));
 });
 
+// Dec 8 2026: "Linked worker replied and is still working. It is waiting on a delegated task."
+// woke the JWC Bot 10 times in two hours; 8 of those turns did nothing.
+it.effect.each([
+  { asks: false, now: 0 },
+  { asks: true, now: 1 },
+])(
+  "a linked worker's still-working reply with asks $asks starts $now Bot turns",
+  ({ asks, now }) => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const watched = { ...target, runId: RunId.make("run-1") };
+      yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
+      // Runs 2 and 3 reply to the Bot; run 3 closes the work.
+      const runs = (latest: number) =>
+        [3, 2, 1]
+          .filter((ordinal) => ordinal <= latest)
+          .map((ordinal) => ({
+            ...run(`run-${ordinal}`, ordinal, "completed", "2026-11-30T05:43:34Z"),
+            runId: RunId.make(`run-${ordinal}`),
+            requestedAt: "2026-11-30T05:42:34Z",
+            startedAt: "2026-11-30T05:42:34Z",
+            ...(ordinal === 1
+              ? {}
+              : { nukoReplyOrigin: "watcher" as const, nukoReplyAsks: ordinal === 2 && asks }),
+          }));
+      const checked: { ordinal: number; pending?: boolean } = { ordinal: 0 };
+      const poll = (latest: number, pendingBackgroundTasks: ReadonlyArray<object>) =>
+        followLinkedWorker(
+          {
+            readThread: () =>
+              Effect.succeed(
+                worker(runs(latest), {
+                  latestRunId: `run-${latest}`,
+                  activeRunId: null,
+                  pendingBackgroundTasks,
+                }),
+              ),
+          },
+          bots,
+          scope,
+          leader.id,
+          watched,
+          0,
+          undefined,
+          undefined,
+          checked,
+        );
+      const review = [{ taskId: "review", kind: "subagent" }];
+      yield* poll(2, review);
+      expect(orchestration.sent).toHaveLength(now);
+      if (asks) expect(orchestration.sent[0]?.text).toContain("Read run 2");
+      // Past the cooldown, the next poll of the still-working worker sends nothing more. The
+      // watch loop passes the Bot's stored reply status, as in production.
+      yield* TestClock.adjust("11 minutes");
+      checked.pending = (yield* bots.workerReplyStatus(
+        leader.id,
+        target.environmentId,
+        target.threadId,
+      )).pending;
+      yield* poll(2, review);
+      expect(orchestration.sent).toHaveLength(now);
+
+      // The worker's end still wakes the Bot and carries the reply it has not read, not the
+      // closing run's own reply.
+      yield* poll(3, []);
+      expect(orchestration.sent).toHaveLength(now + 1);
+      const end = orchestration.sent[now]?.text;
+      expect(end).toContain("Linked worker's turn completed.");
+      if (asks) expect(end).not.toContain("Earlier reply");
+      else expect(end).toContain("Earlier reply in run 2. It replied to your message.");
+      expect(yield* bots.watches(leader.id)).toEqual([]);
+    }).pipe(provideBots(orchestration));
+  },
+);
+
 it.effect(
   "linked stall watch skips streaming output and awaited background work, and alerts once per stall",
   () =>

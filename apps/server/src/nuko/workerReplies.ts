@@ -34,11 +34,10 @@ export interface WorkerReply {
 const replyAsksQuestion = (text: string) => /\?(?=$|[\s"'”’)\]*_`])/mu.test(text);
 
 /**
- * A worker's first reply to the Bot that launched it is its "started, still working" note. The
- * Bot reads it with the end instead of being woken for it, unless it asks something.
+ * A reply from a worker that is still working wakes no Bot turn unless it asks something: the Bot
+ * reads it with the worker's end. A peer that does not say whether it asks still wakes.
  */
-export const isQuietProgressReply = (reply: WorkerReply) =>
-  reply.origin === "watcher" && reply.ordinal === 1 && reply.asks === false;
+export const isQuietProgressReply = (reply: WorkerReply) => reply.asks === false;
 
 function replyFrom(
   trigger: OrchestrationV2ConversationMessage | undefined,

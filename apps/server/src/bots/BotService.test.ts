@@ -590,8 +590,10 @@ it.effect("a monitor's 60 substantive replies in an hour start zero intermediate
   }).pipe(provideBots(orchestration));
 });
 
+// Dec 8 2026: the JWC Bot was woken 10 times in two hours by "replied and is still working"
+// updates and acted on 2.
 it.effect(
-  "coalesces five direct replies in a minute to one Bot turn and sends only the newest when due",
+  "a still-working worker's later replies start no Bot turn; its end wakes once with the newest",
   () => {
     const { orchestration, leader, worker, record } = setupWorker();
     const observer = orchestration.addThread("other-bot", { botConfig: bot });
@@ -600,24 +602,29 @@ it.effect(
       yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
       for (let n = 1; n <= 5; n += 1) {
         yield* TestClock.adjust("10 seconds");
-        // A first reply that asks something wakes at once, as a later reply does.
+        // A reply that asks something wakes at once.
         yield* bots.handleMilestone(
           yield* record(n, leader.id, n === 1 ? "Started. Which branch should I use?" : undefined),
         );
       }
       assert.lengthOf(orchestration.sent, 1);
-      assert.include(orchestration.sent[0]!.text, "It replied to your message.");
-      yield* TestClock.adjust("9 minutes");
+      assert.include(orchestration.sent[0]!.text, "Read run 1");
+      // Past the cooldown, the four "still working" replies still start no turn.
+      yield* TestClock.adjust("11 minutes");
       yield* bots.flushWorkerReplies();
       assert.lengthOf(orchestration.sent, 1);
-      yield* TestClock.adjust("20 seconds");
-      yield* bots.flushWorkerReplies();
-      assert.lengthOf(orchestration.sent, 2);
-      assert.include(orchestration.sent[1]!.text, "Read run 5");
+
+      // The end wakes both watching Bots once; only the one the worker replied to gets the reply.
+      worker.pendingBackgroundTasks = [];
+      yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true));
       assert.deepStrictEqual(
-        orchestration.sent.map(({ threadId }) => threadId),
-        [leader.id, leader.id],
+        orchestration.sent.map(({ threadId }) => threadId).toSorted(),
+        [leader.id, leader.id, observer.id].toSorted(),
       );
+      const ends = orchestration.sent.slice(1);
+      assert.isTrue(ends.every(({ text }) => text.includes("turn completed.")));
+      const leaderEnd = ends.find(({ threadId }) => threadId === leader.id)!;
+      assert.include(leaderEnd.text, "Earlier reply in run 5. It replied to your message.");
     }).pipe(provideBots(orchestration));
   },
 );
@@ -647,16 +654,64 @@ it.effect(
         );
       note(0);
       yield* TestClock.adjust("1 second");
-      yield* bots.handleMilestone(yield* record(1, "julio"));
+      // Only a reply that asks something is sent before the worker's end.
+      yield* bots.handleMilestone(yield* record(1, "julio", "Which base should I use?"));
       assert.lengthOf(orchestration.sent, 0);
       note(2_000);
       leader.activeRunId = null;
       yield* bots.flushWorkerReplies(leader.id);
       assert.lengthOf(orchestration.sent, 0);
       yield* TestClock.adjust("2 seconds");
-      yield* bots.handleMilestone(yield* record(2, "julio"));
+      yield* bots.handleMilestone(yield* record(2, "julio", "Should I rebase first?"));
       assert.lengthOf(orchestration.sent, 1);
       assert.include(orchestration.sent[0]!.text, "It replied to a message Julio typed");
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect.each([
+  { ends: "after", sends: "the question, then the quiet reply with the end" },
+  { ends: "before", sends: "both with the end" },
+] as const)(
+  "a quiet reply held behind a question while the Bot reads, with the end $ends it is sent, wakes $sends",
+  ({ ends }) => {
+    const { orchestration, leader, worker, record } = setupWorker();
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const active = RunId.make("reading-worker");
+      leader.activeRunId = active;
+      nukoBotThreadReadParams(
+        {
+          environmentId: EnvironmentId.make("env:here"),
+          thread: {
+            threadId: leader.id,
+            providerInstanceId: model.instanceId,
+            providerSessionId: "test",
+            bot: true,
+          },
+          nukoCallerRun: { id: active, enteredAt: 0 },
+        },
+        "t3_thread_read",
+        { threadId: worker.id },
+      );
+      yield* TestClock.adjust("1 second");
+      yield* bots.handleMilestone(yield* record(1, leader.id, "Which base should I use?"));
+      yield* TestClock.adjust("1 second");
+      yield* bots.handleMilestone(yield* record(2, leader.id, "Still running the review."));
+      assert.lengthOf(orchestration.sent, 0);
+      leader.activeRunId = null;
+      if (ends === "after") {
+        yield* bots.flushWorkerReplies(leader.id);
+        assert.lengthOf(orchestration.sent, 1);
+        assert.include(orchestration.sent[0]!.text, "Read run 1");
+      }
+      // The still-working reply waited behind the question and reaches the Bot with the end.
+      worker.pendingBackgroundTasks = [];
+      yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true));
+      const end = orchestration.sent.at(-1)!.text;
+      assert.lengthOf(orchestration.sent, ends === "after" ? 2 : 1);
+      assert.include(end, "Earlier reply in run 2. It replied to your message.");
+      if (ends === "before") assert.include(end, "Earlier reply in run 1.");
     }).pipe(provideBots(orchestration));
   },
 );

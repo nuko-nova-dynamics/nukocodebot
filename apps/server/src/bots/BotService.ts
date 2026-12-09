@@ -992,15 +992,19 @@ const make = Effect.gen(function* () {
     if (entry.pending === undefined) return;
     const read = yield* replyReadState(entry);
     if (read === "read") {
-      const { pending: _, ...rest } = entry;
-      yield* saveReply(key, rest, entry.botThreadId);
+      const { pending: _, held, ...rest } = entry;
+      yield* saveReply(
+        key,
+        held === undefined ? rest : { ...rest, pending: held },
+        entry.botThreadId,
+      );
       return;
     }
-    if (entry.pending.quiet === true) return; // nuko:
+    if (isQuietProgressReply(entry.pending)) return; // nuko:
     // nuko: a reply that asks something skips the cooldown; the worker may be waiting on it.
     const asks = entry.pending.asks === true;
     if (read === "reading" || (!asks && now - entry.deliveredAt < WORKER_REPLY_WINDOW_MS)) return;
-    const { pending, ...rest } = entry;
+    const { pending, held, ...rest } = entry;
     const home = yield* environment.getEnvironmentId;
     const target =
       entry.environmentId === home ? "" : ` and environmentId "${entry.environmentId}"`;
@@ -1026,7 +1030,11 @@ const make = Effect.gen(function* () {
       subject: { environmentId: entry.environmentId, threadId: entry.threadId },
       supersedable: !asks,
     });
-    yield* saveReply(key, { ...rest, deliveredAt: now }, entry.botThreadId);
+    yield* saveReply(
+      key,
+      { ...rest, ...(held === undefined ? {} : { pending: held }), deliveredAt: now },
+      entry.botThreadId,
+    );
   });
 
   // Local and linked workers share one durable pending reply and cooldown per watching Bot.
@@ -1052,18 +1060,35 @@ const make = Effect.gen(function* () {
     const candidate = worker.reply;
     const now = yield* Clock.currentTimeMillis;
     if (candidate !== undefined && candidate.ordinal > entry.observedOrdinal) {
-      // nuko: a first "still working" reply waits for the end; a later or asking one wakes now.
-      const pending = isQuietProgressReply(candidate) ? { ...candidate, quiet: true } : candidate;
-      entry = { ...entry, pending, observedOrdinal: candidate.ordinal, ended: false };
+      // nuko: a "still working" reply waits for the end; one that asks something wakes now. A
+      // later quiet reply waits behind an unread one that may ask instead of replacing it.
+      const keep =
+        isQuietProgressReply(candidate) &&
+        entry.pending !== undefined &&
+        !isQuietProgressReply(entry.pending) &&
+        (yield* replyReadState(entry)) !== "read";
+      const { held: _, ...current } = entry;
+      entry = keep
+        ? { ...entry, held: candidate, observedOrdinal: candidate.ordinal, ended: false }
+        : { ...current, pending: candidate, observedOrdinal: candidate.ordinal, ended: false };
       if (worker.phase === "progress") yield* saveReply(key, entry, input.botThreadId);
     }
     if (worker.phase === "progress") {
       yield* sendProgress(key, entry, now);
       return;
     }
-    const { pending, ...rest } = entry;
-    if (pending !== undefined && (yield* replyReadState(entry)) !== "read") {
-      const text = `${input.text}\n${foldedWorkerReply(pending)}`;
+    const { pending: _, held, ...rest } = entry;
+    const unread = (reply: typeof held) =>
+      reply === undefined
+        ? Effect.succeed(false)
+        : replyReadState({ ...rest, pending: reply }).pipe(Effect.map((read) => read !== "read"));
+    // nuko: the end carries every reply the Bot has not read: a held question and the quiet
+    // reply that waited behind it.
+    const folded: Array<WorkerReply> = [];
+    for (const reply of [entry.pending, held])
+      if (reply !== undefined && (yield* unread(reply))) folded.push(reply);
+    if (folded.length > 0) {
+      const text = [input.text, ...folded.map(foldedWorkerReply)].join("\n");
       yield* deliverLinkedWake({
         ...input,
         text,

@@ -330,11 +330,12 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
           ...(candidate.nukoReplyAsks === undefined ? {} : { asks: candidate.nukoReplyAsks }),
           summary: workerReplyUpdate(thread, "Linked worker"),
         };
-  const worker = (phase: "progress" | "end") => ({
+  // nuko: an end wake already points at its closing run, so that run's reply is not folded in.
+  const worker = (phase: "progress" | "end", closing?: RunId) => ({
     threadId: target.threadId,
     environmentId: target.environmentId,
     phase,
-    ...(reply === undefined ? {} : { reply }),
+    ...(reply === undefined || reply.runId === closing ? {} : { reply }),
   });
   const ending =
     run !== undefined &&
@@ -465,7 +466,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       outcome,
       "",
       ends,
-      ends.length === 0 ? undefined : worker("end"),
+      ends.length === 0 ? undefined : worker("end", settled.runId),
       // nuko: a turn that ends on a question is answered now, not after a batch.
       reply?.runId === settled.runId && reply.asks === true,
     );

@@ -23,6 +23,8 @@ const Entry = Schema.Struct({
   deliveredAt: Schema.Number,
   ended: Schema.Boolean,
   pending: Schema.optional(Pending),
+  /** A newer quiet reply seen while `pending` may ask; it becomes pending once that is sent or read. */
+  held: Schema.optional(Pending),
 });
 const File = Schema.fromJsonString(Schema.Record(Schema.String, Entry));
 const decodeFile = Schema.decodeEffect(File);
