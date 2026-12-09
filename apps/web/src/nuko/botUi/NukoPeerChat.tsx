@@ -24,6 +24,7 @@ import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell, useThreadVisibleTurnItems } from "~/state/entities";
 import { formatDayAwareTimestamp } from "~/timestampFormat";
+import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 
 function useResolvedPeer(homeEnvironmentId: EnvironmentId, peer: NukoPeerRef) {
   const peerEnvId = peer.environmentId ?? homeEnvironmentId;
@@ -47,7 +48,8 @@ function GroupMemberAvatar(props: {
   readonly homeEnvironmentId: EnvironmentId;
   readonly member: NukoBotGroupMember;
   readonly size: number;
-  readonly ringed?: boolean;
+  /** In a header stack: the avatar edge the sidebar uses, with no round background. */
+  readonly edged?: boolean;
 }) {
   const resolved = useResolvedMember(props.homeEnvironmentId, props.member);
   const avatar = (
@@ -58,12 +60,8 @@ function GroupMemberAvatar(props: {
       size={props.size}
     />
   );
-  if (!props.ringed) return avatar;
-  return (
-    <span className="inline-flex rounded-full bg-background p-0.5 ring-1 ring-border/70">
-      {avatar}
-    </span>
-  );
+  if (!props.edged) return avatar;
+  return <span className={cn("inline-flex", NUKO_AVATAR_EDGE_CLASS)}>{avatar}</span>;
 }
 
 function GroupAvatarStack(props: {
@@ -71,7 +69,8 @@ function GroupAvatarStack(props: {
   readonly members: ReadonlyArray<NukoBotGroupMember>;
   readonly size: number;
   readonly max: number;
-  readonly ringed?: boolean;
+  /** In a header stack: the avatar edge the sidebar uses, with no round background. */
+  readonly edged?: boolean;
 }) {
   const visible = props.members.slice(0, props.max);
   if (visible.length === 0) {
@@ -85,7 +84,7 @@ function GroupAvatarStack(props: {
           homeEnvironmentId={props.homeEnvironmentId}
           member={member}
           size={props.size}
-          ringed={props.ringed === true}
+          edged={props.edged === true}
         />
       ))}
     </span>
@@ -505,11 +504,11 @@ export function NukoPeerChatOverlay(props: {
                 members={groupMembers}
                 size={20}
                 max={4}
-                ringed
+                edged
               />
             ) : (
               <div className="flex shrink-0 items-center -space-x-1.5">
-                <span className="inline-flex rounded-full bg-background p-0.5 ring-1 ring-border/70">
+                <span className={cn("inline-flex", NUKO_AVATAR_EDGE_CLASS)}>
                   <BotAvatar
                     threadId={props.bot.threadId}
                     choice={props.bot.avatar}
@@ -517,7 +516,7 @@ export function NukoPeerChatOverlay(props: {
                     size={20}
                   />
                 </span>
-                <span className="inline-flex rounded-full bg-background p-0.5 ring-1 ring-border/70">
+                <span className={cn("inline-flex", NUKO_AVATAR_EDGE_CLASS)}>
                   {resolvedPeer.isBot ? (
                     <BotAvatar
                       threadId={activeConversation.peer.threadId}

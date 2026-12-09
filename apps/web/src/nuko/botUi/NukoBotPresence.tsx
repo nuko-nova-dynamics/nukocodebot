@@ -3,11 +3,9 @@ import {
   nukoBotPresenceActivity,
   nukoBotPresencePose,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
-import { nukoAvatarPlateColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";
-import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { useBotFidget } from "~/components/bot/useBotFidget";
@@ -18,6 +16,7 @@ import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { cn } from "~/lib/utils";
 import type { NukoBotStep } from "./botSteps.logic";
 import { nukoOnComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing";
+import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import { NukoBotWorkingLine } from "./NukoBotSteps";
 
 // Down and toward the composer, where the user is typing.
@@ -82,15 +81,9 @@ export function NukoBotPresenceRow(props: {
   const [hovered, setHovered] = useState(false);
   // At rest it does something of its own now and then; busy, it shows its work instead.
   const fidgeting = useBotFidget(props.presence.kind === "idle", 12000, 10000);
-  // Waiting on Julio, the plate gets the amber dot the sidebar uses, as the row has no badge.
+  // Waiting on Julio, the avatar gets the amber dot the sidebar uses, as the row has no badge.
   const needsYou = useBotMarkPresence(props.presence.kind === "waiting");
   const { presence } = props;
-  // A round plate, as in the roster, so a white or black Bot stays visible in either theme.
-  const color = botAvatarFor(props.threadId, props.avatar).color;
-  const plate = {
-    "--nuko-plate": nukoAvatarPlateColor(color, "light"),
-    "--nuko-plate-dark": nukoAvatarPlateColor(color, "dark"),
-  } as CSSProperties;
   const status =
     presence.kind === "thinking"
       ? gt({ context: "a Bot is working out its answer" })`Thinking it through`
@@ -104,11 +97,11 @@ export function NukoBotPresenceRow(props: {
       <NukoBotWorkingLine
         avatar={
           <span
-            style={plate}
             onPointerEnter={() => setHovered(true)}
             onPointerLeave={() => setHovered(false)}
             className={cn(
-              "relative flex size-7 shrink-0 items-center justify-center rounded-full bg-(--nuko-plate) dark:bg-(--nuko-plate-dark) transition-[opacity,scale] duration-200 ease-out hover:scale-x-110 hover:scale-y-90 motion-reduce:transition-none motion-reduce:hover:scale-100",
+              "relative flex size-7 shrink-0 items-center justify-center transition-[opacity,scale] duration-200 ease-out hover:scale-x-110 hover:scale-y-90 motion-reduce:transition-none motion-reduce:hover:scale-100",
+              NUKO_AVATAR_EDGE_CLASS,
               watching && "scale-x-105 scale-y-95 motion-reduce:scale-100",
             )}
           >
@@ -116,7 +109,7 @@ export function NukoBotPresenceRow(props: {
               threadId={props.threadId}
               choice={props.avatar}
               state={pose}
-              size={20}
+              size={26}
               live
               followPointer
               lookAt={watching ? COMPOSER_GAZE : presence.kind === "typing" ? REPLY_GAZE : null}

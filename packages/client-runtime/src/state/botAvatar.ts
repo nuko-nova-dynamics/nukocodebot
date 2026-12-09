@@ -214,7 +214,18 @@ export function botAvatarFor(threadId: string, choice?: BotAvatarChoice | null):
   return { definition: avatar.definition, color: look.color };
 }
 
-export type { AvatarMood, AvatarState };
+export type { AvatarMood, AvatarState, AvatarStateDefinition };
+
+/** The "!" of a stopped white or pale gray Bot: dark enough to read on a light surface, still neutral. */
+export const BOT_AVATAR_BLOCKED_ON_PALE = "#8a8a8a";
+
+/** Whether a body color is pale enough that its "!" would fade into a light surface. */
+export function botAvatarIsPale(color: string): boolean {
+  const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1];
+  if (hex === undefined) return false;
+  const [r, g, b] = [0, 2, 4].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255);
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b! > 0.8;
+}
 
 export type BotAvatarState = Extract<
   AvatarState,
@@ -371,7 +382,7 @@ export const createBotAvatarAnimator = createAnimator;
 export function botAvatarFrameSvg(
   avatar: BotAvatar,
   frame: {
-    readonly state: AvatarState;
+    readonly state: AvatarState | AvatarStateDefinition;
     readonly mood: AvatarMood;
     /** Animation clock, in seconds. */
     readonly time: number;
@@ -379,16 +390,19 @@ export function botAvatarFrameSvg(
     readonly motionBlend?: AvatarMotionBlend | undefined;
     /** Where the eyes look, from the animator's step. */
     readonly gaze?: { readonly x: number; readonly y: number; readonly weight: number } | undefined;
+    /** Extra 3D view rotation in radians (e.g. an act's yaw turn). */
+    readonly view?: { readonly yaw: number; readonly pitch: number } | undefined;
   },
 ): string {
   return renderAvatarSvg(avatar.definition, {
     color: avatar.color,
-    state: botAvatarEngineState(frame.state),
+    state: typeof frame.state === "string" ? botAvatarEngineState(frame.state) : frame.state,
     mood: frame.mood,
     time: frame.time,
     stateAge: frame.stateAge,
     ...(frame.motionBlend === undefined ? {} : { motionBlend: frame.motionBlend }),
     ...(frame.gaze === undefined ? {} : { gaze: frame.gaze }),
+    ...(frame.view === undefined ? {} : { view: frame.view }),
   });
 }
 
