@@ -73,7 +73,7 @@ const SendFields = OrchestratorMcpThreadSendInput.fields;
 
 // t3_thread_send as the other machine runs it. Importing the orchestrator toolkit here would make
 // an import cycle through the Bot toolkit.
-export const ForwardedThreadSend = Tool.make("t3_thread_send", {
+const ForwardedThreadSend = Tool.make("t3_thread_send", {
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

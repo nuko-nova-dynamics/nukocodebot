@@ -88,7 +88,7 @@ const asBot = (
       orchestration.addThread(ThreadId.make(id), {
         botConfig: {} as ThreadBotConfig,
         title,
-        ...(archived.includes(ThreadId.make(id)) ? { archivedAt: new Date(0) as never } : {}),
+        ...(archived.includes(ThreadId.make(id)) ? { archivedAt: "1970-01-01T00:00:00.000Z" } : {}),
       }),
     ]),
   );

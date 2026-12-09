@@ -25,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -153,6 +154,8 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
 
 /** A Bot keeps at most this many question cards open; Julio answers before it asks more. */
 const NUKO_OPEN_QUESTIONS_MAX = 20;
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const isBotChatError = Schema.is(NukoBotChatError);
 
 /**
  * The cards in a Bot's chat that wait on Julio: a change to its instructions it proposed, and
@@ -1055,8 +1058,10 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   });
 
   /** An answered card holds its subject when Julio answered it at or after this time. */
-  const subjectHeldSince = now.pipe(
-    Effect.map((at) => new Date(Date.parse(at) - NUKO_SUBJECT_ANSWER_HOLD_MS).toISOString()),
+  const subjectHeldSince = DateTime.now.pipe(
+    Effect.map((at) =>
+      DateTime.formatIso(DateTime.subtract(at, { milliseconds: NUKO_SUBJECT_ANSWER_HOLD_MS })),
+    ),
   );
   const followUnlocked = Effect.fn("NukoBotChat.follow")(function* (
     botThreadId: ThreadId,
@@ -1093,8 +1098,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const remoteId = (environmentId: EnvironmentId, questionId: string) =>
     `remote:${environmentId}:${questionId}`;
   /** Machines that stop offering a card were unlinked or are gone. */
-  const remoteSince = now.pipe(
-    Effect.map((at) => new Date(Date.parse(at) - 7 * 24 * 60 * 60_000).toISOString()),
+  const remoteSince = DateTime.now.pipe(
+    Effect.map((at) => DateTime.formatIso(DateTime.subtract(at, { days: 7 }))),
   );
   const subjects: NukoBotChat["Service"]["subjects"] = {
     card: (subjectKey) =>
@@ -1129,9 +1134,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
               return true;
             }),
           )
-          .pipe(
-            Effect.mapError((error) => (error instanceof NukoBotChatError ? error : unreadable())),
-          );
+          .pipe(Effect.mapError((error) => (isBotChatError(error) ? error : unreadable())));
         if (closed) yield* notify(botThreadId);
         return closed;
       }).pipe(oneAtATime(botThreadId));
@@ -1183,7 +1186,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         source_key: subjectKey,
         created_at: there.card.createdAt,
         offered_at: at,
-        card_json: JSON.stringify(there),
+        card_json: yield* encodeJson(there).pipe(Effect.mapError(unreadable)),
       }).pipe(Effect.mapError(unreadable));
       yield* pruneRemoteRows(sql, yield* remoteSince).pipe(Effect.mapError(unreadable));
     }),
@@ -1520,7 +1523,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     asked: Stream.fromPubSub(askedHub),
     announce,
     announceStale: Effect.gen(function* () {
-      const before = new Date(Date.parse(yield* now) - 2 * 60_000).toISOString();
+      const before = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 2 }));
       const rows = yield* listUnannouncedRows(sql, before).pipe(Effect.mapError(unreadable));
       for (const row of rows) yield* announce(row.question_id);
     }),

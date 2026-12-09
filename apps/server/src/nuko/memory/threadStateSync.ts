@@ -33,9 +33,9 @@ import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 import { hasDomainSubject } from "./stateTransition.ts";
 
 /** How often silent project/orchestrator thread state sync checks for newly completed runs. */
-export const THREAD_STATE_SYNC_INTERVAL = "60 seconds";
+const THREAD_STATE_SYNC_INTERVAL = "60 seconds";
 /** Only sync runs completed within this window so deploys never backfill ancient history. */
-export const THREAD_STATE_SYNC_LOOKBACK_MS = 6 * 60 * 60_000;
+const THREAD_STATE_SYNC_LOOKBACK_MS = 6 * 60 * 60_000;
 /** Recent OpenWork window for unwatched orchestrator threads whose project is not explicitly mapped. */
 const OPEN_WORK_RECENT_WINDOW_MS = 24 * 60 * 60_000;
 const MAX_LINKED_THREADS_PER_PROJECT = 15;
@@ -136,7 +136,7 @@ interface SyncWatermarkRow {
   readonly last_synced_at: string;
 }
 
-export const ensureThreadStateSyncTable = Effect.fn("ThreadStateSync.ensureTable")(function* (
+const ensureThreadStateSyncTable = Effect.fn("ThreadStateSync.ensureTable")(function* (
   sql: SqlClient.SqlClient,
 ) {
   yield* sql`
@@ -372,7 +372,10 @@ export interface ThreadStateSyncState {
   projectListCursor: number;
   readonly projectPageCursors: Map<string, number>;
   /** Carries partial progress for unusually large truncated replies across passes so no tail is skipped. */
-  readonly pendingTruncatedItems: Map<string, { readonly text: string; readonly nextOffset: number }>;
+  readonly pendingTruncatedItems: Map<
+    string,
+    { readonly text: string; readonly nextOffset: number }
+  >;
   /** Carries backward-paging cursors and unread top gaps across passes when large replies exceed one pass's page budget. */
   readonly pendingBackfillPages: Map<
     string,
@@ -440,7 +443,13 @@ const loadRoutineThreadIds = (sql: SqlClient.SqlClient) =>
     Effect.orElseSucceed(() => new Set<string>()),
   );
 
-const ACTIVE_LINKED_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const ACTIVE_LINKED_RUN_STATUSES = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+]);
 const loadOpenWorkRows = (sql: SqlClient.SqlClient, sinceIso: string) =>
   sql<OpenWorkOwnerRow>`
     SELECT bot_thread_id, environment_id, thread_id, title, machine, changed_at
@@ -616,9 +625,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     ),
   ];
   const localOpenWorkThreadIds = [
-    ...new Set(
-      openWorkRows.filter((row) => row.environment_id === "").map((row) => row.thread_id),
-    ),
+    ...new Set(openWorkRows.filter((row) => row.environment_id === "").map((row) => row.thread_id)),
   ];
   const localOwnershipFilters = [
     ...(localOwnedProjectIds.length > 0
@@ -909,7 +916,8 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     });
   }
   if (linkedOpenWork.length > 0) {
-    state.openWorkCursor = (state.openWorkCursor + MAX_LINKED_READS_PER_PASS) % linkedOpenWork.length;
+    state.openWorkCursor =
+      (state.openWorkCursor + MAX_LINKED_READS_PER_PASS) % linkedOpenWork.length;
   }
 
   const readLinkedPage = (
@@ -1089,9 +1097,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
 
     const topGapClosed = !pagingFailed && pendingGaps.length === 0;
     let earlierPosition: number | null =
-      priorBackfill !== undefined
-        ? priorBackfill.earlierPosition
-        : (read.earlierPosition ?? null);
+      priorBackfill !== undefined ? priorBackfill.earlierPosition : (read.earlierPosition ?? null);
 
     if (topGapClosed) {
       while (
@@ -1172,9 +1178,9 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
         }
         const progressKey = `${candidate.environmentId}\0${candidate.threadId}\0${finalItem.itemId}`;
         const priorProgress = state.pendingTruncatedItems.get(progressKey);
-        let fullText = priorProgress?.text ?? (finalItem.text ?? "");
+        let fullText = priorProgress?.text ?? finalItem.text ?? "";
         let truncated = priorProgress !== undefined ? true : finalItem.textTruncated;
-        let nextOffset = priorProgress?.nextOffset ?? (finalItem.nextTextOffset ?? null);
+        let nextOffset = priorProgress?.nextOffset ?? finalItem.nextTextOffset ?? null;
         let continuationFailed = false;
         for (
           let cont = 0;

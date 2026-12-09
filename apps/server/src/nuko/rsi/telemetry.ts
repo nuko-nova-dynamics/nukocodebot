@@ -692,7 +692,7 @@ const isFailedToolItem = (item: OrchestrationV2TurnItem): boolean => {
 };
 
 /** Estimates the number of primary LLM requests in a turn from tool-call round-trips. */
-export function estimateTurnModelCalls(items: ReadonlyArray<OrchestrationV2TurnItem>): number {
+function estimateTurnModelCalls(items: ReadonlyArray<OrchestrationV2TurnItem>): number {
   let calls = 1;
   let inToolBatch = false;
   let lastToolCompletedMs: number | null = null;
