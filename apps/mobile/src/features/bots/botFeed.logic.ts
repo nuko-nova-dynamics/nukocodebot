@@ -42,6 +42,7 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { m } from "../../i18n/messages";
 import { nukoMarkSentMessage, nukoSentMessageItemId } from "../nuko/chat/sentMessageId";
 
 /**
@@ -231,7 +232,7 @@ function runSteps(
     for (const activity of entry.activities) {
       if (activity.runId !== activeRunId) continue;
       if (!withActions && nukoBotActionOf(activity.projectedItem.item) !== null) continue;
-      const step = nukoBotStepOf(activity.id, activity.workEntry);
+      const step = nukoBotStepOf(activity.id, activity.workEntry, m);
       if (step !== null) steps.push(step);
     }
   }

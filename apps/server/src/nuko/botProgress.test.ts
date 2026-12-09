@@ -244,3 +244,60 @@ it.effect(
       assert.deepStrictEqual(watchReply.dispatched, []);
     }),
 );
+
+it.effect(
+  "records short tool status phrases on running tool turn items without leaking bodies",
+  () =>
+    Effect.gen(function* () {
+      const { dispatched, progress } = world();
+      const toolEvent = (
+        id: string,
+        status: "running" | "completed",
+        toolName: string,
+        input: unknown,
+      ): OrchestrationV2DomainEvent =>
+        ({
+          type: "turn-item.updated",
+          threadId: botId,
+          payload: {
+            id: TurnItemId.make(id),
+            type: "dynamic_tool",
+            threadId: botId,
+            runId,
+            ordinal: 2,
+            status,
+            title: null,
+            toolName,
+            input,
+            updatedAt: DateTime.makeUnsafe(++count),
+          },
+        }) as unknown as OrchestrationV2DomainEvent;
+
+      yield* progress.onEvent(
+        toolEvent("item-1", "running", "mcp__t3-code__pull_request_read", { number: 512 }),
+      );
+      yield* progress.onEvent(
+        toolEvent("item-1", "completed", "mcp__t3-code__pull_request_read", { number: 512 }),
+      );
+      yield* progress.onEvent(
+        toolEvent("item-2", "running", "mcp__behest__postmaster", {
+          args: ["behest", "draft", "create", "--text=Private mail body"],
+        }),
+      );
+      yield* progress.onEvent(
+        toolEvent("item-3", "running", "mcp__t3-code__t3_bot_message", {
+          bot: "Scout",
+          message: "secret",
+        }),
+      );
+
+      assert.deepStrictEqual(
+        dispatched.map((item) => item.nukoBotChain),
+        [
+          { progress: { runId, text: "Reading PR #512" } },
+          { progress: { runId, text: "Drafting a reply" } },
+          { progress: { runId, text: "Messaging Scout" } },
+        ],
+      );
+    }),
+);

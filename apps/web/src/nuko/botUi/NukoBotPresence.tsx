@@ -12,12 +12,13 @@ import { useBotFidget } from "~/components/bot/useBotFidget";
 import { botMarkClass, useBotMarkPresence } from "~/components/bot/useBotMarkPresence";
 import { useBotAvatarReaction } from "~/components/bot/useBotAvatarReaction";
 import { ActivityShimmerOverlay } from "~/components/chat/TimelineRowParts";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { cn } from "~/lib/utils";
 import type { NukoBotStep } from "./botSteps.logic";
 import { nukoOnComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
-import { NukoBotWorkingLine } from "./NukoBotSteps";
+import { NukoBotStatusGlyph, NukoBotWorkingLine } from "./NukoBotSteps";
 
 // Down and toward the composer, where the user is typing.
 const COMPOSER_GAZE = { x: 0.35, y: 0.9 };
@@ -89,9 +90,35 @@ export function NukoBotPresenceRow(props: {
       ? gt({ context: "a Bot is working out its answer" })`Thinking it through`
       : presence.kind === "typing"
         ? gt({ context: "a Bot is writing its reply" })`Typing…`
-        : presence.kind === "working"
-          ? presence.action
-          : null;
+        : presence.kind === "waiting"
+          ? gt({ context: "a Bot is waiting for the user's answer or approval" })`Waiting for you`
+          : presence.kind === "working"
+            ? presence.action
+            : null;
+  const statusIcon =
+    presence.kind === "waiting"
+      ? "waiting"
+      : presence.kind === "working"
+        ? presence.icon
+        : undefined;
+  const rawTool = presence.kind === "working" ? presence.rawTool : undefined;
+  const statusNode =
+    status === null ? null : (
+      <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+        {statusIcon === undefined ? null : (
+          <NukoBotStatusGlyph
+            icon={statusIcon}
+            className={
+              statusIcon === "waiting" ? "text-warning-foreground" : "text-muted-foreground"
+            }
+          />
+        )}
+        <StatusLine
+          text={status}
+          shimmer={presence.kind === "thinking" || presence.kind === "working"}
+        />
+      </span>
+    );
   return (
     <div data-nuko-bot-presence={presence.kind} className="pt-1">
       <NukoBotWorkingLine
@@ -127,11 +154,16 @@ export function NukoBotPresenceRow(props: {
           </span>
         }
         line={
-          status === null ? null : (
-            <StatusLine
-              text={status}
-              shimmer={presence.kind === "thinking" || presence.kind === "working"}
-            />
+          statusNode === null ? null : rawTool === undefined ? (
+            statusNode
+          ) : (
+            <SharedTooltipTrigger
+              render={<span className="inline-flex max-w-full min-w-0" />}
+              label={<span className="font-mono text-2xs">{rawTool}</span>}
+              side="top"
+            >
+              {statusNode}
+            </SharedTooltipTrigger>
           )
         }
         steps={props.steps}

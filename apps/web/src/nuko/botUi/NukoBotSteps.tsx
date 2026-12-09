@@ -1,9 +1,57 @@
+import type { NukoBotStatusIcon } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { part, plural, useGT } from "gt-react";
-import { CheckIcon, ChevronRightIcon, CircleDotIcon, XIcon } from "lucide-react";
+import {
+  BrainIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CircleDotIcon,
+  ClockIcon,
+  FileTextIcon,
+  GitBranchIcon,
+  GlobeIcon,
+  MailIcon,
+  MessageCircleQuestionIcon,
+  MessageSquareIcon,
+  MonitorIcon,
+  PlugIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { cn } from "~/lib/utils";
 import type { NukoBotStep } from "./botSteps.logic";
+
+export function NukoBotStatusGlyph(props: { icon: NukoBotStatusIcon; className?: string }) {
+  const className = cn("size-3.5 shrink-0", props.className);
+  switch (props.icon) {
+    case "mail":
+      return <MailIcon aria-hidden className={className} />;
+    case "pr":
+      return <PullRequestGlyph.pullRequest aria-hidden className={className} />;
+    case "browser":
+      return <GlobeIcon aria-hidden className={className} />;
+    case "computer":
+      return <MonitorIcon aria-hidden className={className} />;
+    case "memory":
+      return <BrainIcon aria-hidden className={className} />;
+    case "routine":
+      return <ClockIcon aria-hidden className={className} />;
+    case "message":
+      return <MessageSquareIcon aria-hidden className={className} />;
+    case "delegate":
+      return <GitBranchIcon aria-hidden className={className} />;
+    case "file":
+      return <FileTextIcon aria-hidden className={className} />;
+    case "search":
+      return <SearchIcon aria-hidden className={className} />;
+    case "tool":
+      return <PlugIcon aria-hidden className={className} />;
+    case "waiting":
+      return <MessageCircleQuestionIcon aria-hidden className={className} />;
+  }
+}
 
 function StepIcon(props: { state: NukoBotStep["state"] }) {
   const className = "size-3 shrink-0";
@@ -68,25 +116,31 @@ export function NukoBotWorkingLine(props: {
           aria-label={gt`Steps so far`}
           className="nuko-steps-enter ms-7 flex max-h-80 max-w-xl flex-col gap-1 overflow-y-auto border-s border-border/70 ps-3 text-xs"
         >
-          {steps.map((step) => (
-            <li key={step.id} className="flex min-w-0 items-center gap-2">
-              <StepIcon state={step.state} />
-              <span
-                className={cn(
-                  "min-w-0 truncate",
-                  step.detail === undefined ? "flex-1" : "max-w-[60%] shrink-0",
-                  step.state === "failed" ? "text-destructive-foreground" : "text-foreground/85",
+          {steps.map((step) => {
+            const secondary = step.rawTool ?? step.detail;
+            return (
+              <li key={step.id} className="flex min-w-0 items-center gap-2">
+                <StepIcon state={step.state} />
+                {step.icon === undefined ? null : (
+                  <NukoBotStatusGlyph icon={step.icon} className="size-3 text-icon-muted" />
                 )}
-              >
-                {step.label}
-              </span>
-              {step.detail === undefined ? null : (
-                <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
-                  {step.detail}
+                <span
+                  className={cn(
+                    "min-w-0 truncate",
+                    secondary === undefined ? "flex-1" : "max-w-[60%] shrink-0",
+                    step.state === "failed" ? "text-destructive-foreground" : "text-foreground/85",
+                  )}
+                >
+                  {step.label}
                 </span>
-              )}
-            </li>
-          ))}
+                {secondary === undefined ? null : (
+                  <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
+                    {secondary}
+                  </span>
+                )}
+              </li>
+            );
+          })}
         </ol>
       ) : null}
     </div>

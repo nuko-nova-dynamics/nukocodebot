@@ -5,6 +5,10 @@ import {
   workEntryDisplayIndicatesToolFailure,
 } from "../work-log/presentation.ts";
 import type { ScheduledTaskId } from "@t3tools/contracts";
+import { nukoBotToolStatus, type NukoBotStatusIcon } from "@t3tools/shared/nuko/botToolStatus";
+import { mFallback, type M } from "gt-i18n";
+
+export type { NukoBotStatusIcon };
 
 /** A nongreeting Bot's setup is a server-written opening turn, never a client message
  * or an explicit steer. Old rows without provenance keep the existing first-row fallback. */
@@ -29,7 +33,34 @@ export interface NukoBotStep {
   readonly id: string;
   readonly label: string;
   readonly detail?: string;
+  readonly icon?: NukoBotStatusIcon;
+  /** Raw tool identifier kept behind hover or expand. */
+  readonly rawTool?: string;
   readonly state: "running" | "done" | "failed";
+}
+
+function asToolRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function stepToolName(work: WorkLogPresentationEntry): string | undefined {
+  const item = work.structuredPayload;
+  if (item?.type === "dynamic_tool" && item.toolName) return item.toolName;
+  const data = asToolRecord(work.toolData);
+  if (typeof data?.server === "string" && typeof data.tool === "string") {
+    return `${data.server}.${data.tool}`;
+  }
+  if (typeof data?.toolName === "string") return data.toolName;
+  return undefined;
+}
+
+function stepToolInput(work: WorkLogPresentationEntry): unknown {
+  const item = work.structuredPayload;
+  if (item?.type === "dynamic_tool") return item.input;
+  const data = asToolRecord(work.toolData);
+  return data?.arguments ?? data?.input ?? data?.rawInput;
 }
 
 /**
@@ -40,6 +71,7 @@ export interface NukoBotStep {
 export function nukoBotStepOf(
   id: string,
   work: WorkLogPresentationEntry & { readonly sourceActivityKind?: string },
+  resolve: M = mFallback,
 ): NukoBotStep | null {
   // A provider failure projects as `info`; the chat shows the same entries as failures.
   const providerFailed =
@@ -52,12 +84,39 @@ export function nukoBotStepOf(
     providerFailed ||
     work.toolLifecycleStatus === "failed" ||
     workEntryDisplayIndicatesToolFailure(work);
+  const state: NukoBotStep["state"] = failed
+    ? "failed"
+    : work.toolLifecycleStatus === "inProgress"
+      ? "running"
+      : "done";
+  const mapped = providerFailed
+    ? null
+    : nukoBotToolStatus(
+        {
+          itemType: work.itemType ?? work.structuredPayload?.type,
+          toolName: stepToolName(work),
+          input: stepToolInput(work),
+          toolSurface: work.toolSurface,
+          toolSourceKind: work.toolSource?.kind,
+          toolTitle: work.toolTitle,
+        },
+        resolve,
+      );
+  if (mapped !== null) {
+    return {
+      id,
+      label: mapped.phrase,
+      icon: mapped.icon,
+      ...(mapped.rawTool ? { rawTool: mapped.rawTool } : {}),
+      state,
+    };
+  }
   const detail = (work.detail ?? work.command)?.trim();
   return {
     id,
     label: work.toolTitle ?? work.label,
     ...(detail ? { detail } : {}),
-    state: failed ? "failed" : work.toolLifecycleStatus === "inProgress" ? "running" : "done",
+    state,
   };
 }
 
@@ -142,7 +201,9 @@ export function nukoSameBotSteps(
       step.id === other.id &&
       step.state === other.state &&
       step.label === other.label &&
-      step.detail === other.detail
+      step.detail === other.detail &&
+      step.icon === other.icon &&
+      step.rawTool === other.rawTool
     );
   });
 }
@@ -157,7 +218,12 @@ export type NukoBotPresence =
   | { readonly kind: "blocked" }
   | { readonly kind: "thinking" }
   | { readonly kind: "typing" }
-  | { readonly kind: "working"; readonly action: string };
+  | {
+      readonly kind: "working";
+      readonly action: string;
+      readonly icon?: NukoBotStatusIcon;
+      readonly rawTool?: string;
+    };
 
 /**
  * Where the Bot's turn stands, for its presence row. After its first tool call a turn stays
@@ -180,7 +246,23 @@ export function nukoBotPresence(input: {
   if (!input.running) return input.failed === true ? { kind: "blocked" } : { kind: "idle" };
   const current = input.tools.findLast((step) => step.state === "running") ?? input.tools.at(-1);
   if (current !== undefined) {
-    return { kind: "working", action: input.progressLine || current.label };
+    if (current.state === "running" && current.icon !== undefined) {
+      return {
+        kind: "working",
+        action: current.label,
+        icon: current.icon,
+        ...(current.rawTool === undefined ? {} : { rawTool: current.rawTool }),
+      };
+    }
+    if (input.progressLine) {
+      return { kind: "working", action: input.progressLine };
+    }
+    return {
+      kind: "working",
+      action: current.label,
+      ...(current.icon === undefined ? {} : { icon: current.icon }),
+      ...(current.rawTool === undefined ? {} : { rawTool: current.rawTool }),
+    };
   }
   if (input.sentToUser === true && input.progressLine) {
     return { kind: "working", action: input.progressLine };
@@ -208,7 +290,9 @@ export function nukoBotPresenceActivity(
 /** Whether two presences draw the same, so a memoized row can be kept. */
 export function nukoSameBotPresence(left: NukoBotPresence, right: NukoBotPresence): boolean {
   if (left.kind !== right.kind) return false;
-  return left.kind !== "working" || left.action === (right as typeof left).action;
+  if (left.kind !== "working") return true;
+  const other = right as typeof left;
+  return left.action === other.action && left.icon === other.icon && left.rawTool === other.rawTool;
 }
 
 /**

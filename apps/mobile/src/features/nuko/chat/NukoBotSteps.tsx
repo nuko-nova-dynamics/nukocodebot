@@ -1,4 +1,4 @@
-import type { NukoBotStep } from "@t3tools/client-runtime/nuko/bot-transcript";
+import type { NukoBotStatusIcon, NukoBotStep } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { part, plural, useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
@@ -7,6 +7,7 @@ import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { type AppSymbolName, SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { cn } from "../../../lib/cn";
+import { PullRequestGlyph } from "../../pull-requests/pullRequestGlyphs";
 
 // As short and calm as web's: the list eases in when opened, and not at all under Reduce Motion.
 const STEPS_ENTERING = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
@@ -14,6 +15,21 @@ const STEPS_ENTERING = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
 // The chat follows its end, so a list taller than the screen would scroll its toggle away: the
 // latest steps show first, and the rest on request.
 const SHOWN_STEPS = 8;
+
+export const NUKO_STATUS_SYMBOL: Record<NukoBotStatusIcon, AppSymbolName> = {
+  mail: "envelope.badge",
+  pr: PullRequestGlyph.pullRequest,
+  browser: "globe",
+  computer: "desktopcomputer",
+  memory: "brain",
+  routine: "clock",
+  message: "bubble.left",
+  delegate: "flowchart",
+  file: "doc.text",
+  search: "magnifyingglass",
+  tool: "cable.connector",
+  waiting: "questionmark.bubble",
+};
 
 const STEP_ICON: Record<NukoBotStep["state"], { name: AppSymbolName; tint: string }> = {
   done: { name: "checkmark.circle", tint: "accent-icon-muted" },
@@ -88,33 +104,44 @@ export function useNukoBotSteps(steps: ReadonlyArray<NukoBotStep> | undefined) {
             </Text>
           </Pressable>
         )}
-        {shown.map((step) => (
-          <View key={step.id} className="min-w-0 flex-row items-center gap-2">
-            <SymbolView
-              name={STEP_ICON[step.state].name}
-              size={12}
-              tintColorClassName={STEP_ICON[step.state].tint}
-              type="monochrome"
-            />
-            <Text
-              className={cn(
-                "min-w-0 shrink text-xs",
-                step.state === "failed" ? "text-danger-foreground" : "text-foreground-secondary",
+        {shown.map((step) => {
+          const secondary = step.rawTool ?? step.detail;
+          return (
+            <View key={step.id} className="min-w-0 flex-row items-center gap-2">
+              <SymbolView
+                name={STEP_ICON[step.state].name}
+                size={12}
+                tintColorClassName={STEP_ICON[step.state].tint}
+                type="monochrome"
+              />
+              {step.icon === undefined ? null : (
+                <SymbolView
+                  name={NUKO_STATUS_SYMBOL[step.icon]}
+                  size={12}
+                  tintColorClassName="accent-icon-muted"
+                  type="monochrome"
+                />
               )}
-              numberOfLines={1}
-            >
-              {step.label}
-            </Text>
-            {step.detail === undefined ? null : (
               <Text
-                className="min-w-0 flex-1 font-mono text-2xs text-foreground-muted"
+                className={cn(
+                  "min-w-0 shrink text-xs",
+                  step.state === "failed" ? "text-danger-foreground" : "text-foreground-secondary",
+                )}
                 numberOfLines={1}
               >
-                {step.detail}
+                {step.label}
               </Text>
-            )}
-          </View>
-        ))}
+              {secondary === undefined ? null : (
+                <Text
+                  className="min-w-0 flex-1 font-mono text-2xs text-foreground-muted"
+                  numberOfLines={1}
+                >
+                  {secondary}
+                </Text>
+              )}
+            </View>
+          );
+        })}
       </Animated.View>
     ) : null,
   };

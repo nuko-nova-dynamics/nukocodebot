@@ -17,6 +17,7 @@ import {
   useAnimatedValue,
 } from "react-native";
 
+import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { useAppActive, useReduceMotionEnabled } from "../../../lib/appState";
 import { BotAvatar } from "../../bots/BotAvatar";
@@ -24,7 +25,7 @@ import type { BotIdentity } from "../../bots/useBotSenders";
 import { useBotAvatarReaction } from "../../bots/useBotAvatarReaction";
 import { useBotFidget, useBotPressGreet } from "../../bots/useBotFidget";
 import { ShimmeringWorkContent } from "../../threads/thread-work-log";
-import { useNukoBotSteps } from "./NukoBotSteps";
+import { NUKO_STATUS_SYMBOL, useNukoBotSteps } from "./NukoBotSteps";
 
 const PLATE_SIZE = 28;
 const AVATAR_SIZE = 24;
@@ -194,6 +195,7 @@ export function NukoBotPresenceRow(props: {
       : presence.kind === "working"
         ? presence.action
         : null;
+  const statusIcon = presence.kind === "working" ? presence.icon : undefined;
   return (
     <View className="mb-2">
       <View className="min-h-8 flex-row items-center gap-2 px-1">
@@ -221,14 +223,38 @@ export function NukoBotPresenceRow(props: {
           </NativeAnimated.View>
         </Pressable>
         {status !== null ? (
-          <ShimmeringWorkContent
-            className="flex-initial"
-            textClassName="text-sm"
-            icon="brain"
-            iconSubtleColor="transparent"
-            label={status}
-            showIcon={false}
-          />
+          <View className="min-w-0 shrink flex-row items-center gap-1.5">
+            {statusIcon === undefined ? null : (
+              <SymbolView
+                name={NUKO_STATUS_SYMBOL[statusIcon]}
+                size={13}
+                tintColorClassName="accent-foreground-muted"
+                type="monochrome"
+              />
+            )}
+            <ShimmeringWorkContent
+              className="flex-initial"
+              textClassName="text-sm"
+              icon="brain"
+              iconSubtleColor="transparent"
+              label={status}
+              showIcon={false}
+            />
+          </View>
+        ) : presence.kind === "waiting" ? (
+          <View className="min-w-0 shrink flex-row items-center gap-1.5">
+            <SymbolView
+              name={NUKO_STATUS_SYMBOL.waiting}
+              size={13}
+              tintColorClassName="accent-warning-foreground"
+              type="monochrome"
+            />
+            <Text numberOfLines={1} className="shrink text-sm text-foreground-muted">
+              {gt({
+                context: "a Bot is waiting for the user's answer or approval",
+              })`Waiting for you`}
+            </Text>
+          </View>
         ) : presence.kind === "typing" ? (
           <Text numberOfLines={1} className="shrink text-sm text-foreground-muted opacity-70">
             {gt({ context: "a Bot is writing its reply" })`Typing…`}

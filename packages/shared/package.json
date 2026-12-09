@@ -750,7 +750,8 @@
     },
     "./nuko/identity": "./src/nuko/identity.ts",
     "./nuko/chatEvent": "./src/nuko/chatEvent.ts",
-    "./nuko/chatCards": "./src/nuko/chatCards.ts"
+    "./nuko/chatCards": "./src/nuko/chatCards.ts",
+    "./nuko/botToolStatus": "./src/nuko/botToolStatus.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit",
