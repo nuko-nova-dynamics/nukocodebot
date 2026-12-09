@@ -144,6 +144,11 @@ import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
 import * as NukoBehestMcpProxy from "./nuko/behest/mcpProxy.ts"; // nuko:
+import { layerOpenWorkTaskBridge } from "./nuko/openWork/taskCallback.ts"; // nuko:
+import {
+  openWorkTaskCallbackRouteLayer,
+  openWorkTaskReturnExecutorLayer,
+} from "./nuko/openWork/tool.ts"; // nuko:
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
@@ -998,6 +1003,7 @@ const layerMakeRoutes = Layer.mergeAll(
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
     NukoBehestMcpProxy.routeLayer, // nuko: a Bot's Behest MCP calls, with Julio's owner instruction
+    openWorkTaskCallbackRouteLayer, // nuko: one-way linked worker open-work task callbacks
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
@@ -1075,7 +1081,12 @@ const layerMakeRoutes = Layer.mergeAll(
         PeerThreadRelay.layer,
         PeerClientPairing.layer,
         nukoBoxesLayer.pipe(Layer.provide(LinkedWorkers.layer)), // nuko: worker threads on their own instabox box
-      ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
+      ).pipe(
+        Layer.provideMerge(PeerMcpClient.layer),
+        Layer.provideMerge(PeerLinks.layer),
+        Layer.provideMerge(layerOpenWorkTaskBridge), // nuko:
+        Layer.provideMerge(openWorkTaskReturnExecutorLayer), // nuko:
+      ),
     ),
     // Grouped because `.pipe` is only typed up to 20 steps.
     Layer.provide(

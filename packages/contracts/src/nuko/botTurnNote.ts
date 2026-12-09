@@ -1,10 +1,11 @@
 import * as Schema from "effect/Schema";
 
-import { RunId, ThreadId } from "../baseSchemas.ts";
+import { EnvironmentId, RunId, ThreadId } from "../baseSchemas.ts";
 import { NukoBotGroupMeta } from "./botGroupChat.ts";
 
 export const nukoBotLaunchOriginFields = {
   nukoBotThreadId: Schema.optional(ThreadId),
+  nukoOriginEnvironmentId: Schema.optional(EnvironmentId),
 };
 
 /**

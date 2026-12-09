@@ -1,6 +1,11 @@
-import type { NukoOpenWorkOutcome } from "@t3tools/contracts";
+import { type NukoOpenWorkOutcome, nukoOpenWorkTitle } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import { ensureReportedPullRequests } from "./reportedPullRequests.ts";
 
@@ -17,6 +22,19 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["ended_run_id", "TEXT"],
   ["merge_grant_json", "TEXT"],
   ["assignment_generation", "INTEGER NOT NULL DEFAULT 1"],
+  ["task_body", "TEXT"],
+  ["task_labels_json", "TEXT"],
+  ["task_needs_json", "TEXT"],
+  ["task_for", "TEXT"],
+  ["task_owner", "TEXT"],
+  ["claim_epoch", "INTEGER NOT NULL DEFAULT 0"],
+  ["claim_token", "TEXT"],
+  ["lease_until", "TEXT"],
+  ["claimed_by", "TEXT"],
+  ["claimed_machine", "TEXT"],
+  ["block_kind", "TEXT"],
+  ["block_reason", "TEXT"],
+  ["task_result", "TEXT"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -56,6 +74,15 @@ export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(functi
   }
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_thread ON nuko_open_work (thread_id)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_state ON nuko_open_work (state, changed_at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_task_queue ON nuko_open_work (state, started_at)`;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_open_work_needs (
+      task_id TEXT NOT NULL REFERENCES nuko_open_work(id) ON DELETE CASCADE,
+      needs_id TEXT NOT NULL REFERENCES nuko_open_work(id) ON DELETE CASCADE,
+      PRIMARY KEY (task_id, needs_id)
+    )
+  `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_needs_by_dep ON nuko_open_work_needs (needs_id)`;
   yield* ensureReportedPullRequests(sql);
 });
 
@@ -73,7 +100,84 @@ export type OpenWorkOrigin =
   | typeof OPEN_WORK_BY_JULIO
   | typeof OPEN_WORK_ORIGIN_UNKNOWN;
 
-export type OpenWorkRowState = "running" | "needsInput" | "ended" | "reported" | "closed";
+export type OpenWorkLegacyRowState = "running" | "needsInput" | "ended" | "reported" | "closed";
+export type OpenWorkTaskState =
+  | "waiting"
+  | "ready"
+  | "claimed"
+  | "blocked"
+  | "completed"
+  | "failed"
+  | "canceled";
+export type OpenWorkRowState = OpenWorkLegacyRowState | OpenWorkTaskState;
+
+export const OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS = 900;
+export const OPEN_WORK_TASK_LEASE_MIN_SECONDS = 30;
+export const OPEN_WORK_TASK_LEASE_MAX_SECONDS = 3600;
+export const OPEN_WORK_TASK_NEEDS_MAX = 64;
+export const OPEN_WORK_TASK_BATCH_MAX = 100;
+export const OPEN_WORK_TASK_FROM_MAX = 32;
+export const OPEN_WORK_TASK_NEEDS_WALK_MAX = 500;
+const TASK_HOLD_KIND_RE = /^[a-z0-9_.-]{1,64}$/u;
+const TASK_PROFILE_RE = /^[a-z][a-z0-9-]{0,31}$/u;
+
+export type OpenWorkTaskErrorCode =
+  | "claim_lost"
+  | "task_waiting"
+  | "task_blocked"
+  | "task_claimed"
+  | "task_finished"
+  | "task_assigned"
+  | "task_not_owned"
+  | "task_not_trusted"
+  | "invalid_needs"
+  | "not_a_task"
+  | "invalid_lease"
+  | "invalid_kind"
+  | "invalid_from";
+
+export type OpenWorkTaskResult<A> =
+  | ({ readonly ok: true } & A)
+  | { readonly ok: false; readonly code: OpenWorkTaskErrorCode; readonly message: string };
+
+export interface OpenWorkTaskView {
+  readonly id: string;
+  readonly botThreadId: string;
+  readonly owner: string;
+  readonly title: string;
+  readonly text: string;
+  readonly state: OpenWorkTaskState;
+  readonly labels: Readonly<Record<string, string>>;
+  readonly needs: ReadonlyArray<string>;
+  readonly for: string | null;
+  readonly epoch: number;
+  readonly claimedBy: string | null;
+  readonly claimedMachine: string | null;
+  readonly leaseUntil: string | null;
+  readonly blockKind: string | null;
+  readonly blockReason: string | null;
+  readonly result: string | null;
+  readonly closeReason: string | null;
+  readonly createdAt: string;
+  readonly changedAt: string;
+  readonly endedAt: string | null;
+}
+
+export interface OpenWorkTaskClaim {
+  readonly epoch: number;
+  readonly token: string;
+  readonly until: string;
+}
+
+export interface OpenWorkTaskCreateSpec {
+  readonly id: string;
+  readonly key?: string | undefined;
+  readonly title?: string | undefined;
+  readonly text: string;
+  readonly labels?: Readonly<Record<string, string>> | undefined;
+  readonly needs?: ReadonlyArray<string> | undefined;
+  readonly for?: string | null | undefined;
+}
 
 export interface OpenWorkRow {
   readonly id: string;
@@ -110,9 +214,215 @@ export interface OpenWorkRow {
   readonly merge_grant_json: string | null;
   /** Incremented only on fresh assignments, so old PR bindings never inherit a later task's grant. */
   readonly assignment_generation: number;
+  /** Root instruction text for ordered tasks; NULL for thread-tracked open work. */
+  readonly task_body: string | null;
+  readonly task_labels_json: string | null;
+  readonly task_needs_json: string | null;
+  readonly task_for: string | null;
+  readonly task_owner: string | null;
+  readonly claim_epoch: number;
+  /** SHA-256 hex digest of the active claim token; never returned to callers. */
+  readonly claim_token: string | null;
+  readonly lease_until: string | null;
+  readonly claimed_by: string | null;
+  readonly claimed_machine: string | null;
+  readonly block_kind: string | null;
+  readonly block_reason: string | null;
+  readonly task_result: string | null;
 }
 
 const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
+const TASK_OPEN_STATES: ReadonlyArray<OpenWorkTaskState> = [
+  "waiting",
+  "ready",
+  "claimed",
+  "blocked",
+];
+const TASK_FINISHED_STATES = new Set<string>(["completed", "failed", "canceled"]);
+
+const isoAt = (epochMs: number) => DateTime.formatIso(DateTime.makeUnsafe(epochMs));
+const newClaimToken = () =>
+  Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(16))).toString("base64url");
+const hashClaimToken = (token: string): Effect.Effect<string> =>
+  Effect.promise(() =>
+    globalThis.crypto.subtle
+      .digest("SHA-256", new TextEncoder().encode(token))
+      .then((buf) => Buffer.from(buf).toString("hex")),
+  );
+const constantTimeEqualHex = (left: string, right: string): boolean => {
+  if (left.length !== 64 || right.length !== 64) return false;
+  let diff = 0;
+  for (let i = 0; i < 64; i += 1) {
+    diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return diff === 0;
+};
+const verifyClaimToken = (token: string, storedHash: string | null): Effect.Effect<boolean> =>
+  storedHash === null || !/^[0-9a-f]{64}$/u.test(storedHash)
+    ? Effect.succeed(false)
+    : Effect.map(hashClaimToken(token), (digest) => constantTimeEqualHex(digest, storedHash));
+
+const failTask = (
+  code: OpenWorkTaskErrorCode,
+  message: string,
+): { readonly ok: false; readonly code: OpenWorkTaskErrorCode; readonly message: string } => ({
+  ok: false,
+  code,
+  message,
+});
+
+const LabelsJsonCodec = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
+const NeedsJsonCodec = Schema.fromJsonString(Schema.Array(Schema.String));
+const encodeLabelsJson = Schema.encodeSync(LabelsJsonCodec);
+const encodeNeedsJson = Schema.encodeSync(NeedsJsonCodec);
+const decodeLabelsJson = Schema.decodeUnknownOption(LabelsJsonCodec);
+const decodeNeedsJson = Schema.decodeUnknownOption(NeedsJsonCodec);
+
+const parseLabels = (raw: string | null): Readonly<Record<string, string>> => {
+  if (raw === null || raw === "") return {};
+  return Option.getOrElse(decodeLabelsJson(raw), () => ({}));
+};
+
+const parseNeeds = (raw: string | null): ReadonlyArray<string> => {
+  if (raw === null || raw === "") return [];
+  return Option.getOrElse(decodeNeedsJson(raw), () => []);
+};
+
+const isTaskRow = (row: OpenWorkRow | undefined): row is OpenWorkRow =>
+  row !== undefined && row.task_body !== null;
+
+const isTaskFinished = (state: string): boolean => TASK_FINISHED_STATES.has(state);
+
+const isLeaseLapsed = (row: OpenWorkRow, nowMs: number): boolean => {
+  if (row.state !== "claimed") return false;
+  if (row.lease_until === null) return true;
+  const untilMs = Date.parse(row.lease_until);
+  return !Number.isFinite(untilMs) || untilMs <= nowMs;
+};
+
+const effectiveTaskState = (row: OpenWorkRow, nowMs: number): OpenWorkTaskState =>
+  isLeaseLapsed(row, nowMs) ? "ready" : (row.state as OpenWorkTaskState);
+
+const taskOwnerOf = (row: OpenWorkRow): string => row.task_owner ?? row.bot_thread_id;
+
+const toTaskView = (row: OpenWorkRow, nowMs: number): OpenWorkTaskView => {
+  const lapsed = isLeaseLapsed(row, nowMs);
+  const state = lapsed ? "ready" : (row.state as OpenWorkTaskState);
+  return {
+    id: row.id,
+    botThreadId: row.bot_thread_id,
+    owner: taskOwnerOf(row),
+    title: row.title,
+    text: row.task_body ?? "",
+    state,
+    labels: parseLabels(row.task_labels_json),
+    needs: parseNeeds(row.task_needs_json),
+    for: row.task_for,
+    epoch: row.claim_epoch,
+    claimedBy: state === "claimed" ? row.claimed_by : null,
+    claimedMachine: state === "claimed" ? row.claimed_machine : null,
+    leaseUntil: state === "claimed" ? row.lease_until : null,
+    blockKind: state === "blocked" ? row.block_kind : null,
+    blockReason: state === "blocked" ? row.block_reason : null,
+    result: state === "completed" ? row.task_result : null,
+    closeReason: state === "failed" || state === "canceled" ? row.close_reason : null,
+    createdAt: row.started_at,
+    changedAt: row.changed_at,
+    endedAt: row.ended_at,
+  };
+};
+
+const validateLeaseSeconds = (
+  seconds: number | undefined,
+): { readonly ok: true; readonly seconds: number } | { readonly ok: false; readonly code: "invalid_lease"; readonly message: string } => {
+  const value = seconds ?? OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS;
+  if (
+    !Number.isFinite(value) ||
+    value < OPEN_WORK_TASK_LEASE_MIN_SECONDS ||
+    value > OPEN_WORK_TASK_LEASE_MAX_SECONDS
+  ) {
+    return {
+      ok: false,
+      code: "invalid_lease",
+      message: `lease must be between ${OPEN_WORK_TASK_LEASE_MIN_SECONDS} and ${OPEN_WORK_TASK_LEASE_MAX_SECONDS} seconds.`,
+    };
+  }
+  return { ok: true, seconds: Math.trunc(value) };
+};
+
+const validateHoldKind = (kind: string): boolean => TASK_HOLD_KIND_RE.test(kind);
+
+const validateTrustedOwners = (
+  callerId: string,
+  from: ReadonlyArray<string> | undefined,
+): { readonly ok: true; readonly owners: ReadonlySet<string> } | { readonly ok: false; readonly code: "invalid_from"; readonly message: string } => {
+  if ((from?.length ?? 0) > OPEN_WORK_TASK_FROM_MAX) {
+    return {
+      ok: false,
+      code: "invalid_from",
+      message: `from accepts at most ${OPEN_WORK_TASK_FROM_MAX} trusted owners.`,
+    };
+  }
+  const owners = new Set<string>([callerId]);
+  for (const raw of from ?? []) {
+    const trimmed = raw.trim();
+    if (trimmed === "" || /\s/u.test(trimmed) || trimmed.startsWith("@")) {
+      return {
+        ok: false,
+        code: "invalid_from",
+        message: `from: "${raw}" is not a valid owner ID (pass an owner thread ID, not a display handle).`,
+      };
+    }
+    owners.add(trimmed);
+  }
+  return { ok: true, owners };
+};
+
+const validateProfile = (
+  profile: string | undefined,
+):
+  | { readonly ok: true; readonly profile: string | undefined }
+  | { readonly ok: false; readonly code: "task_assigned"; readonly message: string } => {
+  if (profile === undefined) return { ok: true, profile: undefined };
+  const trimmed = profile.trim();
+  if (!TASK_PROFILE_RE.test(trimmed)) {
+    return {
+      ok: false,
+      code: "task_assigned",
+      message: `Invalid profile "${profile}": use 1-32 lowercase letters, digits, or '-' starting with a letter.`,
+    };
+  }
+  return { ok: true, profile: trimmed };
+};
+
+const matchesAssignee = (
+  taskFor: string | null,
+  taskOwner: string,
+  callerId: string,
+  profile: string | undefined,
+): boolean => {
+  if (taskFor === null) return true;
+  if (taskFor === callerId) return true;
+  if (profile !== undefined) {
+    if (taskFor === `${callerId}+${profile}`) return true;
+    if (taskFor === `${taskOwner}+${profile}`) return true;
+  }
+  return false;
+};
+
+const matchesLabels = (
+  taskLabels: Readonly<Record<string, string>>,
+  filter: Readonly<Record<string, string>> | undefined,
+): boolean => {
+  if (filter === undefined) return true;
+  for (const [key, value] of Object.entries(filter)) {
+    if (taskLabels[key] !== value) return false;
+  }
+  return true;
+};
+
+const taskTitleFromText = (text: string, explicitTitle?: string | undefined): string =>
+  nukoOpenWorkTitle(explicitTitle ?? text.split("\n")[0] ?? "") || "Task";
 
 /** What a transition expects of the row, so a late or stale caller changes nothing. */
 export interface Expect {
@@ -494,7 +804,993 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         )
       `,
     forgetBot: (botThreadId: string) =>
-      sql`DELETE FROM nuko_open_work WHERE bot_thread_id = ${botThreadId}`,
+      sql`DELETE FROM nuko_open_work WHERE bot_thread_id = ${botThreadId} AND task_body IS NULL`,
+
+    createTasks: Effect.fn("OpenWorkStore.createTasks")(function* (input: {
+      readonly botThreadId: string;
+      readonly owner: string;
+      readonly byJulio: OpenWorkOrigin;
+      readonly tasks: ReadonlyArray<OpenWorkTaskCreateSpec>;
+      readonly claim?:
+        | {
+            readonly callerId: string;
+            readonly profile?: string | undefined;
+            readonly machine: string | null;
+            readonly leaseSeconds?: number | undefined;
+          }
+        | undefined;
+      readonly atMs?: number | undefined;
+    }): Effect.fn.Return<
+      OpenWorkTaskResult<{
+        readonly tasks: ReadonlyArray<OpenWorkTaskView>;
+        readonly claim?: OpenWorkTaskClaim;
+      }>,
+      SqlError.SqlError
+    > {
+      if (input.tasks.length === 0 || input.tasks.length > OPEN_WORK_TASK_BATCH_MAX) {
+        return failTask(
+          "invalid_needs",
+          `A task creation batch must contain 1 to ${OPEN_WORK_TASK_BATCH_MAX} tasks.`,
+        );
+      }
+      if (input.claim !== undefined && input.tasks.length !== 1) {
+        return failTask("invalid_needs", "claim on create is only supported for a single task.");
+      }
+      const leaseCheck =
+        input.claim !== undefined ? validateLeaseSeconds(input.claim.leaseSeconds) : undefined;
+      if (leaseCheck !== undefined && !leaseCheck.ok) return leaseCheck;
+
+      const keyToIndex = new Map<string, number>();
+      for (const [index, spec] of input.tasks.entries()) {
+        if (spec.key !== undefined) {
+          const key = spec.key.trim();
+          if (key === "") {
+            return failTask("invalid_needs", `tasks[${index}].key cannot be empty.`);
+          }
+          if (keyToIndex.has(key)) {
+            return failTask("invalid_needs", `Duplicate task key "${key}" in batch.`);
+          }
+          keyToIndex.set(key, index);
+        }
+      }
+
+      // Resolve intra-batch key refs vs external task IDs and check for intra-batch cycles.
+      const internalNeeds: Array<Array<number>> = [];
+      const externalNeedsPerTask: Array<Array<string>> = [];
+      const allExternalIds = new Set<string>();
+      for (const [index, spec] of input.tasks.entries()) {
+        const internal = new Set<number>();
+        const external = new Set<string>();
+        for (const rawNeed of spec.needs ?? []) {
+          const need = rawNeed.trim();
+          if (need === "") continue;
+          const targetIndex = keyToIndex.get(need);
+          if (targetIndex !== undefined) {
+            if (targetIndex === index) {
+              return failTask("invalid_needs", `Task "${need}" cannot wait for itself.`);
+            }
+            internal.add(targetIndex);
+          } else {
+            if (need === spec.id) {
+              return failTask("invalid_needs", `Task "${spec.id}" cannot wait for itself.`);
+            }
+            external.add(need);
+            allExternalIds.add(need);
+          }
+        }
+        if (internal.size + external.size > OPEN_WORK_TASK_NEEDS_MAX) {
+          return failTask(
+            "invalid_needs",
+            `A task can wait for at most ${OPEN_WORK_TASK_NEEDS_MAX} tasks.`,
+          );
+        }
+        internalNeeds.push([...internal]);
+        externalNeedsPerTask.push([...external]);
+      }
+
+      // DFS cycle check across intra-batch dependencies.
+      const color = new Uint8Array(input.tasks.length); // 0=unvisited, 1=visiting, 2=done
+      const visit = (node: number): boolean => {
+        color[node] = 1;
+        for (const dep of internalNeeds[node]!) {
+          if (color[dep] === 1) return true;
+          if (color[dep] === 0 && visit(dep)) return true;
+        }
+        color[node] = 2;
+        return false;
+      };
+      for (let i = 0; i < input.tasks.length; i += 1) {
+        if (color[i] === 0 && visit(i)) {
+          return failTask("invalid_needs", "Tasks in a batch cannot form a dependency cycle.");
+        }
+      }
+
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const atMs = input.atMs ?? (yield* Clock.currentTimeMillis);
+          const atIso = isoAt(atMs);
+          const externalById = new Map<string, OpenWorkRow>();
+          if (allExternalIds.size > 0) {
+            const ids = [...allExternalIds];
+            const found = yield* sql<OpenWorkRow>`
+              SELECT * FROM nuko_open_work WHERE ${sql.in("id", ids)} AND task_body IS NOT NULL
+            `;
+            for (const row of found) externalById.set(row.id, row);
+            for (const id of ids) {
+              const dep = externalById.get(id);
+              if (dep === undefined) {
+                return failTask("invalid_needs", `Prerequisite "${id}" is not a task.`);
+              }
+              if (dep.state === "canceled") {
+                return failTask(
+                  "invalid_needs",
+                  `Prerequisite "${id}" was canceled and can never complete.`,
+                );
+              }
+            }
+          }
+
+          const createdRows: Array<OpenWorkRow> = [];
+          let initialClaim: OpenWorkTaskClaim | undefined;
+
+          for (const [index, spec] of input.tasks.entries()) {
+            const resolvedNeeds = [
+              ...externalNeedsPerTask[index]!,
+              ...internalNeeds[index]!.map((depIdx) => input.tasks[depIdx]!.id),
+            ];
+            const waits =
+              internalNeeds[index]!.length > 0 ||
+              externalNeedsPerTask[index]!.some((id) => externalById.get(id)!.state !== "completed");
+            const taskFor = spec.for?.trim() || null;
+
+            let initialState: OpenWorkTaskState = waits ? "waiting" : "ready";
+            let claimEpoch = 0;
+            let claimTokenHash: string | null = null;
+            let leaseUntil: string | null = null;
+            let claimedBy: string | null = null;
+            let claimedMachine: string | null = null;
+
+            if (input.claim !== undefined) {
+              if (waits) {
+                return failTask(
+                  "task_waiting",
+                  `Task waits for ${resolvedNeeds.join(", ")}: nothing was created.`,
+                );
+              }
+              const profileCheck = validateProfile(input.claim.profile);
+              if (!profileCheck.ok) return profileCheck;
+              const profile = profileCheck.profile;
+              if (!matchesAssignee(taskFor, input.owner, input.claim.callerId, profile)) {
+                return failTask(
+                  "task_assigned",
+                  `Task is assigned to ${taskFor}: nothing was created.`,
+                );
+              }
+              const token = newClaimToken();
+              claimEpoch = 1;
+              claimTokenHash = yield* hashClaimToken(token);
+              leaseUntil = isoAt(atMs + leaseCheck!.seconds * 1000);
+              claimedBy = profile ? `${input.claim.callerId}+${profile}` : input.claim.callerId;
+              claimedMachine = input.claim.machine;
+              initialState = "claimed";
+              initialClaim = { epoch: claimEpoch, token, until: leaseUntil };
+            }
+
+            const title = taskTitleFromText(spec.text, spec.title);
+            const labelsJson = encodeLabelsJson(spec.labels ?? {});
+            const needsJson = encodeNeedsJson(resolvedNeeds);
+            const syntheticThreadId = `task:${spec.id}`;
+            const inserted = yield* sql<OpenWorkRow>`
+              INSERT INTO nuko_open_work (
+                id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_julio,
+                state, round, started_at, changed_at, last_activity_at,
+                task_body, task_labels_json, task_needs_json, task_for, task_owner,
+                claim_epoch, claim_token, lease_until, claimed_by, claimed_machine
+              ) VALUES (
+                ${spec.id}, ${input.botThreadId}, ${""}, ${syntheticThreadId}, ${null},
+                ${title}, ${claimedMachine}, ${input.byJulio},
+                ${initialState}, 1, ${atIso}, ${atIso}, ${atIso},
+                ${spec.text}, ${labelsJson}, ${needsJson}, ${taskFor}, ${input.owner},
+                ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine}
+              )
+              RETURNING *
+            `;
+            createdRows.push(inserted[0]!);
+          }
+
+          // Insert dependency edges after all rows exist so foreign keys resolve for forward refs.
+          for (const [index, spec] of input.tasks.entries()) {
+            const resolvedNeeds = [
+              ...externalNeedsPerTask[index]!,
+              ...internalNeeds[index]!.map((depIdx) => input.tasks[depIdx]!.id),
+            ];
+            for (const depId of resolvedNeeds) {
+              yield* sql`
+                INSERT INTO nuko_open_work_needs (task_id, needs_id)
+                VALUES (${spec.id}, ${depId})
+              `;
+            }
+          }
+
+          return {
+            ok: true as const,
+            tasks: createdRows.map((row) => toTaskView(row, atMs)),
+            ...(initialClaim === undefined ? {} : { claim: initialClaim }),
+          };
+        }),
+      );
+    }),
+
+    getTask: Effect.fn("OpenWorkStore.getTask")(function* (
+      id: string,
+      atMs?: number | undefined,
+    ) {
+      const nowMs = atMs ?? (yield* Clock.currentTimeMillis);
+      const rows = yield* sql<OpenWorkRow>`
+        SELECT * FROM nuko_open_work WHERE id = ${id} AND task_body IS NOT NULL
+      `;
+      return rows[0] === undefined ? undefined : toTaskView(rows[0], nowMs);
+    }),
+
+    listTasks: Effect.fn("OpenWorkStore.listTasks")(function* (input: {
+      readonly state?: OpenWorkTaskState | "open" | "all" | undefined;
+      readonly owner?: string | undefined;
+      readonly for?: string | undefined;
+      readonly labels?: Readonly<Record<string, string>> | undefined;
+      readonly needs?: string | undefined;
+      readonly limit?: number | undefined;
+      readonly atMs?: number | undefined;
+    }): Effect.fn.Return<ReadonlyArray<OpenWorkTaskView>, SqlError.SqlError> {
+      const atMs = input.atMs ?? (yield* Clock.currentTimeMillis);
+      const wanted = input.state ?? "open";
+      const limit = Math.min(200, Math.max(1, Math.trunc(input.limit ?? 50)));
+      const dbStates: ReadonlyArray<string> | null =
+        wanted === "all"
+          ? null
+          : wanted === "open"
+            ? TASK_OPEN_STATES
+            : wanted === "ready"
+              ? ["ready", "claimed"]
+              : [wanted];
+      const rows =
+        dbStates === null
+          ? yield* sql<OpenWorkRow>`
+              SELECT * FROM nuko_open_work
+              WHERE task_body IS NOT NULL
+              ORDER BY started_at ASC, rowid ASC
+            `
+          : yield* sql<OpenWorkRow>`
+              SELECT * FROM nuko_open_work
+              WHERE task_body IS NOT NULL AND ${sql.in("state", dbStates)}
+              ORDER BY started_at ASC, rowid ASC
+            `;
+      const result: Array<OpenWorkTaskView> = [];
+      for (const row of rows) {
+        const view = toTaskView(row, atMs);
+        if (wanted !== "all" && wanted !== "open" && view.state !== wanted) continue;
+        if (input.owner !== undefined && view.owner !== input.owner) continue;
+        if (input.for !== undefined && view.for !== input.for) continue;
+        if (input.needs !== undefined && !view.needs.includes(input.needs)) continue;
+        if (!matchesLabels(view.labels, input.labels)) continue;
+        result.push(view);
+        if (result.length >= limit) break;
+      }
+      return result;
+    }),
+
+    claimTask: Effect.fn("OpenWorkStore.claimTask")(function* (input: {
+      readonly id?: string | undefined;
+      readonly callerId: string;
+      readonly profile?: string | undefined;
+      readonly machine: string | null;
+      readonly from?: ReadonlyArray<string> | undefined;
+      readonly labels?: Readonly<Record<string, string>> | undefined;
+      readonly leaseSeconds?: number | undefined;
+      readonly atMs?: number | undefined;
+    }): Effect.fn.Return<
+      OpenWorkTaskResult<
+        | { readonly claimed: true; readonly task: OpenWorkTaskView; readonly claim: OpenWorkTaskClaim }
+        | { readonly claimed: false; readonly task: null }
+      >,
+      SqlError.SqlError
+    > {
+      const leaseCheck = validateLeaseSeconds(input.leaseSeconds);
+      if (!leaseCheck.ok) return leaseCheck;
+      const ownersCheck = validateTrustedOwners(input.callerId, input.from);
+      if (!ownersCheck.ok) return ownersCheck;
+      const profileCheck = validateProfile(input.profile);
+      if (!profileCheck.ok) return profileCheck;
+      const profile = profileCheck.profile;
+      const holder = profile ? `${input.callerId}+${profile}` : input.callerId;
+
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const atMs = input.atMs ?? (yield* Clock.currentTimeMillis);
+          const atIso = isoAt(atMs);
+          const leaseUntil = isoAt(atMs + leaseCheck.seconds * 1000);
+          let target: OpenWorkRow | undefined;
+
+          if (input.id !== undefined) {
+            const rows = yield* sql<OpenWorkRow>`
+              SELECT * FROM nuko_open_work WHERE id = ${input.id} AND task_body IS NOT NULL
+            `;
+            const row = rows[0];
+            if (!isTaskRow(row)) return failTask("not_a_task", `Task "${input.id}" was not found.`);
+            const owner = taskOwnerOf(row);
+            if (!ownersCheck.owners.has(owner)) {
+              return failTask(
+                "task_not_trusted",
+                `Task "${row.id}" is owned by "${owner}". Pass from: ["${owner}"] to claim tasks from this owner.`,
+              );
+            }
+            if (row.state === "waiting") {
+              return failTask(
+                "task_waiting",
+                `Task "${row.id}" is waiting on ${parseNeeds(row.task_needs_json).join(", ")}.`,
+              );
+            }
+            if (row.state === "blocked") {
+              return failTask(
+                "task_blocked",
+                `Task "${row.id}" is blocked (${row.block_kind ?? "blocked"}): ${row.block_reason ?? "held for owner"}.`,
+              );
+            }
+            if (isTaskFinished(row.state)) {
+              return failTask("task_finished", `Task "${row.id}" is already ${row.state}.`);
+            }
+            if (!matchesAssignee(row.task_for, owner, input.callerId, profile)) {
+              return failTask("task_assigned", `Task "${row.id}" is assigned to ${row.task_for}.`);
+            }
+            if (row.state === "claimed" && !isLeaseLapsed(row, atMs)) {
+              return failTask(
+                "task_claimed",
+                `Task "${row.id}" is currently claimed until ${row.lease_until}.`,
+              );
+            }
+            target = row;
+          } else {
+            const candidates = yield* sql<OpenWorkRow>`
+              SELECT * FROM nuko_open_work
+              WHERE task_body IS NOT NULL AND state IN ('ready', 'claimed')
+              ORDER BY started_at ASC, rowid ASC
+            `;
+            let mine: OpenWorkRow | undefined;
+            let pool: OpenWorkRow | undefined;
+            for (const row of candidates) {
+              if (effectiveTaskState(row, atMs) !== "ready") continue;
+              const owner = taskOwnerOf(row);
+              if (!ownersCheck.owners.has(owner)) continue;
+              if (!matchesLabels(parseLabels(row.task_labels_json), input.labels)) continue;
+              if (row.task_for !== null) {
+                if (matchesAssignee(row.task_for, owner, input.callerId, profile)) {
+                  mine = row;
+                  break;
+                }
+                continue;
+              }
+              if (pool === undefined) pool = row;
+            }
+            target = mine ?? pool;
+            if (target === undefined) {
+              return { ok: true as const, claimed: false as const, task: null };
+            }
+          }
+
+          const token = newClaimToken();
+          const tokenHash = yield* hashClaimToken(token);
+          const nextEpoch = target.claim_epoch + 1;
+          const updated = yield* sql<OpenWorkRow>`
+            UPDATE nuko_open_work SET
+              state = 'claimed',
+              claim_epoch = ${nextEpoch},
+              claim_token = ${tokenHash},
+              lease_until = ${leaseUntil},
+              claimed_by = ${holder},
+              claimed_machine = ${input.machine},
+              changed_at = ${atIso},
+              round = round + 1
+            WHERE id = ${target.id} AND round = ${target.round} AND claim_epoch = ${target.claim_epoch}
+            RETURNING *
+          `;
+          if (updated.length === 0) {
+            return failTask("task_claimed", `Task "${target.id}" changed concurrently; retry claim.`);
+          }
+          return {
+            ok: true as const,
+            claimed: true as const,
+            task: toTaskView(updated[0]!, atMs),
+            claim: { epoch: nextEpoch, token, until: leaseUntil },
+          };
+        }),
+      );
+    }),
+
+    updateTaskClaim: Effect.fn("OpenWorkStore.updateTaskClaim")(function* (input: {
+      readonly id: string;
+      readonly epoch: number;
+      readonly token: string;
+      readonly atMs?: number | undefined;
+      readonly action:
+        | { readonly kind: "renew"; readonly leaseSeconds?: number | undefined }
+        | { readonly kind: "release" }
+        | { readonly kind: "complete"; readonly result?: string | null | undefined }
+        | { readonly kind: "fail"; readonly reason: string }
+        | { readonly kind: "block"; readonly blockKind: string; readonly reason: string };
+    }): Effect.fn.Return<
+      OpenWorkTaskResult<{
+        readonly task: OpenWorkTaskView;
+        readonly until?: string;
+        readonly unlockedIds?: ReadonlyArray<string>;
+      }>,
+      SqlError.SqlError
+    > {
+      const leaseCheck =
+        input.action.kind === "renew" ? validateLeaseSeconds(input.action.leaseSeconds) : undefined;
+      if (leaseCheck !== undefined && !leaseCheck.ok) return leaseCheck;
+      if (input.action.kind === "block" && !validateHoldKind(input.action.blockKind)) {
+        return failTask(
+          "invalid_kind",
+          `Invalid block kind "${input.action.blockKind}": use 1-64 chars of [a-z0-9_.-] (e.g. awaiting_approval, needs_input).`,
+        );
+      }
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const atMs = input.atMs ?? (yield* Clock.currentTimeMillis);
+          const atIso = isoAt(atMs);
+          const rows = yield* sql<OpenWorkRow>`
+            SELECT * FROM nuko_open_work WHERE id = ${input.id} AND task_body IS NOT NULL
+          `;
+          const row = rows[0];
+          if (!isTaskRow(row)) return failTask("not_a_task", `Task "${input.id}" was not found.`);
+
+          // Expire a lapsed lease immediately so its epoch advances and stale writers get claim_lost.
+          if (row.state === "claimed" && isLeaseLapsed(row, atMs)) {
+            yield* sql`
+              UPDATE nuko_open_work SET
+                state = 'ready',
+                claim_epoch = claim_epoch + 1,
+                claim_token = NULL,
+                lease_until = NULL,
+                claimed_by = NULL,
+                claimed_machine = NULL,
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round} AND state = 'claimed'
+            `;
+            return failTask(
+              "claim_lost",
+              `This claim on "${row.id}" expired (lease ended at ${row.lease_until}); claim it again.`,
+            );
+          }
+
+          if (
+            row.state !== "claimed" ||
+            row.claim_epoch !== input.epoch ||
+            !(yield* verifyClaimToken(input.token, row.claim_token))
+          ) {
+            return failTask(
+              "claim_lost",
+              `This claim on "${row.id}" is over: claim it again.`,
+            );
+          }
+
+          if (input.action.kind === "renew") {
+            const currentUntilMs =
+              row.lease_until === null ? Number.NaN : Date.parse(row.lease_until);
+            const proposedUntilMs = atMs + leaseCheck!.seconds * 1000;
+            const nextUntil = isoAt(
+              Number.isFinite(currentUntilMs)
+                ? Math.max(proposedUntilMs, currentUntilMs)
+                : proposedUntilMs,
+            );
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                lease_until = ${nextUntil},
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round} AND claim_epoch = ${input.epoch}
+              RETURNING *
+            `;
+            if (updated.length === 0) {
+              return failTask("claim_lost", `This claim on "${row.id}" is over: claim it again.`);
+            }
+            return {
+              ok: true as const,
+              task: toTaskView(updated[0]!, atMs),
+              until: nextUntil,
+            };
+          }
+
+          if (input.action.kind === "release") {
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                state = 'ready',
+                claim_token = NULL,
+                lease_until = NULL,
+                claimed_by = NULL,
+                claimed_machine = NULL,
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round} AND claim_epoch = ${input.epoch}
+              RETURNING *
+            `;
+            if (updated.length === 0) {
+              return failTask("claim_lost", `This claim on "${row.id}" is over: claim it again.`);
+            }
+            return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+          }
+
+          if (input.action.kind === "fail") {
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                state = 'failed',
+                outcome = 'failed',
+                close_reason = ${input.action.reason},
+                claim_token = NULL,
+                lease_until = NULL,
+                claimed_by = NULL,
+                claimed_machine = NULL,
+                ended_at = ${atIso},
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round} AND claim_epoch = ${input.epoch}
+              RETURNING *
+            `;
+            if (updated.length === 0) {
+              return failTask("claim_lost", `This claim on "${row.id}" is over: claim it again.`);
+            }
+            return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+          }
+
+          if (input.action.kind === "block") {
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                state = 'blocked',
+                block_kind = ${input.action.blockKind},
+                block_reason = ${input.action.reason},
+                claim_token = NULL,
+                lease_until = NULL,
+                claimed_by = NULL,
+                claimed_machine = NULL,
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round} AND claim_epoch = ${input.epoch}
+              RETURNING *
+            `;
+            if (updated.length === 0) {
+              return failTask("claim_lost", `This claim on "${row.id}" is over: claim it again.`);
+            }
+            return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+          }
+
+          // complete: settle task and atomically unlock waiting dependents whose needs are all completed.
+          const updated = yield* sql<OpenWorkRow>`
+            UPDATE nuko_open_work SET
+              state = 'completed',
+              outcome = 'completed',
+              task_result = ${input.action.result ?? null},
+              claim_token = NULL,
+              lease_until = NULL,
+              claimed_by = NULL,
+              claimed_machine = NULL,
+              ended_at = ${atIso},
+              changed_at = ${atIso},
+              round = round + 1
+            WHERE id = ${row.id} AND round = ${row.round} AND claim_epoch = ${input.epoch}
+            RETURNING *
+          `;
+          if (updated.length === 0) {
+            return failTask("claim_lost", `This claim on "${row.id}" is over: claim it again.`);
+          }
+
+          const waitingDependents = yield* sql<{ readonly id: string }>`
+            SELECT w.id
+            FROM nuko_open_work w
+            JOIN nuko_open_work_needs n ON n.task_id = w.id
+            WHERE n.needs_id = ${row.id} AND w.state = 'waiting'
+          `;
+          const unlockedIds: Array<string> = [];
+          for (const dep of waitingDependents) {
+            const remaining = yield* sql<{ readonly one: number }>`
+              SELECT 1 AS one
+              FROM nuko_open_work_needs n
+              JOIN nuko_open_work prereq ON prereq.id = n.needs_id
+              WHERE n.task_id = ${dep.id} AND prereq.state <> 'completed'
+              LIMIT 1
+            `;
+            if (remaining.length === 0) {
+              const unlocked = yield* sql<{ readonly id: string }>`
+                UPDATE nuko_open_work SET
+                  state = 'ready',
+                  changed_at = ${atIso},
+                  round = round + 1
+                WHERE id = ${dep.id} AND state = 'waiting'
+                RETURNING id
+              `;
+              if (unlocked.length > 0) unlockedIds.push(dep.id);
+            }
+          }
+          return {
+            ok: true as const,
+            task: toTaskView(updated[0]!, atMs),
+            unlockedIds,
+          };
+        }),
+      );
+    }),
+
+    manageTask: Effect.fn("OpenWorkStore.manageTask")(function* (input: {
+      readonly id: string;
+      readonly callerId: string;
+      readonly atMs?: number | undefined;
+      readonly action:
+        | { readonly kind: "block"; readonly blockKind: string; readonly reason: string }
+        | { readonly kind: "unblock" }
+        | { readonly kind: "reopen" }
+        | { readonly kind: "cancel"; readonly reason: string }
+        | { readonly kind: "assign"; readonly for: string | null }
+        | { readonly kind: "needs"; readonly needs: ReadonlyArray<string> }
+        | {
+            readonly kind: "edit";
+            readonly text: string;
+            readonly title?: string | undefined;
+            readonly reason?: string | undefined;
+          };
+    }): Effect.fn.Return<
+      OpenWorkTaskResult<{
+        readonly task: OpenWorkTaskView;
+        readonly autoBlocked?: boolean;
+      }>,
+      SqlError.SqlError
+    > {
+      if (input.action.kind === "block" && !validateHoldKind(input.action.blockKind)) {
+        return failTask(
+          "invalid_kind",
+          `Invalid block kind "${input.action.blockKind}": use 1-64 chars of [a-z0-9_.-] (e.g. awaiting_approval, needs_input).`,
+        );
+      }
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const atMs = input.atMs ?? (yield* Clock.currentTimeMillis);
+          const atIso = isoAt(atMs);
+          const rows = yield* sql<OpenWorkRow>`
+            SELECT * FROM nuko_open_work WHERE id = ${input.id} AND task_body IS NOT NULL
+          `;
+          const row = rows[0];
+          if (!isTaskRow(row)) return failTask("not_a_task", `Task "${input.id}" was not found.`);
+          const owner = taskOwnerOf(row);
+          const isOwner = owner === input.callerId;
+
+          const allNeedsSatisfied = (taskId: string) =>
+            sql<{ readonly one: number }>`
+              SELECT 1 AS one
+              FROM nuko_open_work_needs n
+              JOIN nuko_open_work prereq ON prereq.id = n.needs_id
+              WHERE n.task_id = ${taskId} AND prereq.state <> 'completed'
+              LIMIT 1
+            `.pipe(Effect.map((unfinished) => unfinished.length === 0));
+
+          if (input.action.kind === "edit") {
+            if (isTaskFinished(row.state)) {
+              return failTask("task_finished", `Task "${row.id}" is already ${row.state}.`);
+            }
+            const nextTitle =
+              input.action.title !== undefined
+                ? taskTitleFromText(input.action.text, input.action.title)
+                : row.title;
+            const changedText =
+              input.action.text !== row.task_body ||
+              (input.action.title !== undefined && nextTitle !== row.title);
+            if (!isOwner && changedText) {
+              const bumpEpoch = row.state === "claimed" ? 1 : 0;
+              const blockReason =
+                input.action.reason ?? `Task root text edited by non-owner ${input.callerId}`;
+              const updated = yield* sql<OpenWorkRow>`
+                UPDATE nuko_open_work SET
+                  task_body = ${input.action.text},
+                  title = ${nextTitle},
+                  state = 'blocked',
+                  block_kind = 'edited',
+                  block_reason = ${blockReason},
+                  claim_epoch = claim_epoch + ${bumpEpoch},
+                  claim_token = NULL,
+                  lease_until = NULL,
+                  claimed_by = NULL,
+                  claimed_machine = NULL,
+                  changed_at = ${atIso},
+                  round = round + 1
+                WHERE id = ${row.id} AND round = ${row.round}
+                RETURNING *
+              `;
+              return {
+                ok: true as const,
+                task: toTaskView(updated[0]!, atMs),
+                autoBlocked: true,
+              };
+            }
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                task_body = ${input.action.text},
+                title = ${nextTitle},
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round}
+              RETURNING *
+            `;
+            return {
+              ok: true as const,
+              task: toTaskView(updated[0]!, atMs),
+              autoBlocked: false,
+            };
+          }
+
+          if (!isOwner) {
+            return failTask(
+              "task_not_owned",
+              `Task "${row.id}" belongs to "${owner}"; only its owner can ${input.action.kind} it.`,
+            );
+          }
+
+          if (input.action.kind === "block") {
+            const eff = effectiveTaskState(row, atMs);
+            if (eff === "claimed") {
+              return failTask(
+                "task_claimed",
+                `Task "${row.id}" is claimed until ${row.lease_until}: only its claim holder can block it.`,
+              );
+            }
+            if (eff === "blocked") {
+              return failTask(
+                "task_blocked",
+                `Task "${row.id}" is already blocked (${row.block_kind ?? "blocked"}).`,
+              );
+            }
+            if (isTaskFinished(eff)) {
+              return failTask("task_finished", `Task "${row.id}" is already ${eff}.`);
+            }
+            const bumpEpoch = row.state === "claimed" ? 1 : 0;
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                state = 'blocked',
+                block_kind = ${input.action.blockKind},
+                block_reason = ${input.action.reason},
+                claim_epoch = claim_epoch + ${bumpEpoch},
+                claim_token = NULL,
+                lease_until = NULL,
+                claimed_by = NULL,
+                claimed_machine = NULL,
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round}
+              RETURNING *
+            `;
+            return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+          }
+
+          if (input.action.kind === "unblock") {
+            if (isTaskFinished(row.state)) {
+              return failTask("task_finished", `Task "${row.id}" is already ${row.state}.`);
+            }
+            if (row.state !== "blocked") {
+              return { ok: true as const, task: toTaskView(row, atMs) };
+            }
+            const nextState: OpenWorkTaskState = (yield* allNeedsSatisfied(row.id))
+              ? "ready"
+              : "waiting";
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                state = ${nextState},
+                block_kind = NULL,
+                block_reason = NULL,
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round} AND state = 'blocked'
+              RETURNING *
+            `;
+            return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+          }
+
+          if (input.action.kind === "reopen") {
+            if (row.state === "completed" || row.state === "canceled") {
+              return failTask("task_finished", `Task "${row.id}" is already ${row.state}.`);
+            }
+            if (row.state !== "failed") {
+              return { ok: true as const, task: toTaskView(row, atMs) };
+            }
+            const nextState: OpenWorkTaskState = (yield* allNeedsSatisfied(row.id))
+              ? "ready"
+              : "waiting";
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                state = ${nextState},
+                outcome = NULL,
+                close_reason = NULL,
+                ended_at = NULL,
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round} AND state = 'failed'
+              RETURNING *
+            `;
+            return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+          }
+
+          if (input.action.kind === "cancel") {
+            if (row.state === "completed" || row.state === "canceled") {
+              return failTask("task_finished", `Task "${row.id}" is already ${row.state}.`);
+            }
+            const bumpEpoch = row.state === "claimed" ? 1 : 0;
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                state = 'canceled',
+                outcome = 'cancelled',
+                close_reason = ${input.action.reason},
+                block_kind = NULL,
+                block_reason = NULL,
+                claim_epoch = claim_epoch + ${bumpEpoch},
+                claim_token = NULL,
+                lease_until = NULL,
+                claimed_by = NULL,
+                claimed_machine = NULL,
+                ended_at = ${atIso},
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round}
+              RETURNING *
+            `;
+            return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+          }
+
+          if (input.action.kind === "assign") {
+            if (isTaskFinished(row.state)) {
+              return failTask("task_finished", `Task "${row.id}" is already ${row.state}.`);
+            }
+            const nextFor = input.action.for?.trim() || null;
+            const updated = yield* sql<OpenWorkRow>`
+              UPDATE nuko_open_work SET
+                task_for = ${nextFor},
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round}
+              RETURNING *
+            `;
+            return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+          }
+
+          // action.kind === "needs"
+          if (isTaskFinished(row.state)) {
+            return failTask("task_finished", `Task "${row.id}" is already ${row.state}.`);
+          }
+          const lapsed = isLeaseLapsed(row, atMs);
+          if (row.state === "claimed" && !lapsed) {
+            return failTask(
+              "task_claimed",
+              `Task "${row.id}" is claimed until ${row.lease_until}: needs can only change while unclaimed.`,
+            );
+          }
+          const nextNeeds = [
+            ...new Set(input.action.needs.map((n) => n.trim()).filter((n) => n !== "")),
+          ];
+          if (nextNeeds.length > OPEN_WORK_TASK_NEEDS_MAX) {
+            return failTask(
+              "invalid_needs",
+              `A task can wait for at most ${OPEN_WORK_TASK_NEEDS_MAX} tasks.`,
+            );
+          }
+          if (nextNeeds.includes(row.id)) {
+            return failTask("invalid_needs", `Task "${row.id}" cannot wait for itself.`);
+          }
+          const foundDeps =
+            nextNeeds.length === 0
+              ? []
+              : yield* sql<OpenWorkRow>`
+                  SELECT * FROM nuko_open_work
+                  WHERE ${sql.in("id", nextNeeds)} AND task_body IS NOT NULL
+                `;
+          const depMap = new Map(foundDeps.map((dep) => [dep.id, dep]));
+          for (const depId of nextNeeds) {
+            const dep = depMap.get(depId);
+            if (dep === undefined) {
+              return failTask("invalid_needs", `Prerequisite "${depId}" is not a task.`);
+            }
+            if (dep.state === "canceled") {
+              return failTask(
+                "invalid_needs",
+                `Prerequisite "${depId}" was canceled and can never complete.`,
+              );
+            }
+          }
+          // Cycle check: BFS walk of transitive prerequisites of nextNeeds.
+          const visited = new Set<string>(nextNeeds);
+          let frontier = [...nextNeeds];
+          while (frontier.length > 0) {
+            const edges = yield* sql<{ readonly needs_id: string }>`
+              SELECT needs_id FROM nuko_open_work_needs WHERE ${sql.in("task_id", frontier)}
+            `;
+            const nextLevel: Array<string> = [];
+            for (const edge of edges) {
+              if (edge.needs_id === row.id) {
+                return failTask(
+                  "invalid_needs",
+                  `Adding these needs would create a dependency cycle involving "${row.id}".`,
+                );
+              }
+              if (visited.has(edge.needs_id)) continue;
+              visited.add(edge.needs_id);
+              if (visited.size > OPEN_WORK_TASK_NEEDS_WALK_MAX) {
+                return failTask(
+                  "invalid_needs",
+                  `Prerequisite graph exceeds ${OPEN_WORK_TASK_NEEDS_WALK_MAX} tasks; cannot verify acyclicity.`,
+                );
+              }
+              nextLevel.push(edge.needs_id);
+            }
+            frontier = nextLevel;
+          }
+
+          yield* sql`DELETE FROM nuko_open_work_needs WHERE task_id = ${row.id}`;
+          for (const depId of nextNeeds) {
+            yield* sql`
+              INSERT INTO nuko_open_work_needs (task_id, needs_id)
+              VALUES (${row.id}, ${depId})
+            `;
+          }
+          const allDone = nextNeeds.every((depId) => depMap.get(depId)!.state === "completed");
+          const nextState: OpenWorkTaskState =
+            row.state === "blocked" ? "blocked" : allDone ? "ready" : "waiting";
+          const bumpEpoch = lapsed ? 1 : 0;
+          const updated = yield* sql<OpenWorkRow>`
+            UPDATE nuko_open_work SET
+              task_needs_json = ${encodeNeedsJson(nextNeeds)},
+              state = ${nextState},
+              claim_epoch = claim_epoch + ${bumpEpoch},
+              claim_token = CASE WHEN ${bumpEpoch} = 1 THEN NULL ELSE claim_token END,
+              lease_until = CASE WHEN ${bumpEpoch} = 1 THEN NULL ELSE lease_until END,
+              claimed_by = CASE WHEN ${bumpEpoch} = 1 THEN NULL ELSE claimed_by END,
+              claimed_machine = CASE WHEN ${bumpEpoch} = 1 THEN NULL ELSE claimed_machine END,
+              changed_at = ${atIso},
+              round = round + 1
+            WHERE id = ${row.id} AND round = ${row.round}
+            RETURNING *
+          `;
+          return { ok: true as const, task: toTaskView(updated[0]!, atMs) };
+        }),
+      );
+    }),
+
+    /** Expires any claimed task whose lease has elapsed, advancing claim_epoch and returning it to ready. */
+    expireLapsedTaskClaims: Effect.fn("OpenWorkStore.expireLapsedTaskClaims")(function* (
+      explicitAtMs?: number | undefined,
+    ) {
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const atMs = explicitAtMs ?? (yield* Clock.currentTimeMillis);
+          const atIso = isoAt(atMs);
+          const claimed = yield* sql<OpenWorkRow>`
+            SELECT * FROM nuko_open_work
+            WHERE task_body IS NOT NULL AND state = 'claimed'
+          `;
+          const expiredIds: Array<string> = [];
+          for (const row of claimed) {
+            if (!isLeaseLapsed(row, atMs)) continue;
+            const updated = yield* sql<{ readonly id: string }>`
+              UPDATE nuko_open_work SET
+                state = 'ready',
+                claim_epoch = claim_epoch + 1,
+                claim_token = NULL,
+                lease_until = NULL,
+                claimed_by = NULL,
+                claimed_machine = NULL,
+                changed_at = ${atIso},
+                round = round + 1
+              WHERE id = ${row.id} AND round = ${row.round} AND state = 'claimed'
+              RETURNING id
+            `;
+            if (updated.length > 0) expiredIds.push(row.id);
+          }
+          return expiredIds;
+        }),
+      );
+    }),
   };
 };
 

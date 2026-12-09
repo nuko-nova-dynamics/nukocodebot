@@ -455,6 +455,7 @@ const loadOpenWorkRows = (sql: SqlClient.SqlClient, sinceIso: string) =>
     SELECT bot_thread_id, environment_id, thread_id, title, machine, changed_at
     FROM nuko_open_work
     WHERE changed_at >= ${sinceIso}
+      AND state IN ('running', 'needsInput', 'ended', 'reported', 'closed')
     ORDER BY changed_at DESC
   `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OpenWorkOwnerRow>));
 

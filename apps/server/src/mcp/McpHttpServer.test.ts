@@ -2636,6 +2636,10 @@ it.effect(
           "t3_bot_open_prs", // nuko: Julio's open pull requests
           "t3_bot_open_work_close", // nuko: a Bot's open work
           "t3_bot_open_work_reported", // nuko: a Bot's open work
+          "t3_bot_open_work_task_claim", // nuko: ordered open-work tasks
+          "t3_bot_open_work_task_claim_update", // nuko: ordered open-work tasks
+          "t3_bot_open_work_task_create", // nuko: ordered open-work tasks
+          "t3_bot_open_work_task_manage", // nuko: ordered open-work tasks
           "t3_bot_preferences_append",
           "t3_bot_project_lookup", // nuko: P9 adds a Bot's projects
           "t3_bot_projects_update", // nuko: P9 adds a Bot's projects
@@ -2680,7 +2684,16 @@ it.effect(
         expect(botSearched.tools.map((tool) => tool.name)).toContain("t3_bot_note_delete");
         // nuko: any thread may reach a machine's MCP servers, and any of the user's Bots by name;
         // deferred plain threads discover them via tool_search instead of paying eager schema tokens.
-        const anyThread = ["t3_bot_list", "t3_bot_mcp_call", "t3_bot_mcp_list", "t3_bot_message"];
+        const anyThread = [
+          "t3_bot_list",
+          "t3_bot_mcp_call",
+          "t3_bot_mcp_list",
+          "t3_bot_message",
+          "t3_bot_open_work_task_claim",
+          "t3_bot_open_work_task_claim_update",
+          "t3_bot_open_work_task_create",
+          "t3_bot_open_work_task_manage",
+        ];
         expect(yield* plain.listed).toEqual(anyThread);
         expect(yield* plainDeferred.listed).toEqual(["tool_search"]);
         expect(yield* plainProxy.listed).toEqual(["tool_call", "tool_search"]);

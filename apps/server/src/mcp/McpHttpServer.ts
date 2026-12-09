@@ -1,6 +1,10 @@
 import { layerWorkerMoveRecovery } from "../nuko/workerMove/tool.ts"; // nuko:
 import { nukoCaptureBotTurn, nukoReadPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoReadPeerRuleBundleHeader } from "../nuko/constitution/propagate.ts"; // nuko:
+import {
+  OPEN_WORK_TASK_CALLBACK_HEADER,
+  recordIncomingOpenWorkTaskCallback,
+} from "../nuko/openWork/taskCallback.ts"; // nuko:
 import { nukoCallArrival } from "../nuko/botCallsInFlight.ts"; // nuko:
 // nuko: MCP server display name.
 import * as Cache from "effect/Cache";
@@ -39,6 +43,7 @@ import {
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -383,6 +388,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const secrets = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore),
+  ); // nuko:
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -459,6 +467,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { linkedEnvironments, agentFeedback, workflows, threadGroups } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
+    if (limited.client?.linked === true && limited.client.peerEnvironmentId !== undefined) {
+      yield* recordIncomingOpenWorkTaskCallback({
+        header: request.headers[OPEN_WORK_TASK_CALLBACK_HEADER],
+        originEnvironmentId: limited.client.peerEnvironmentId,
+        sessionId: limited.client.sessionId,
+        secrets,
+      });
+    } // nuko:
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     // A hung forge CLI must not hold the request past the client's connect timeout, and an
     // abandoned wait must not interrupt the lookup, or every retry starts it over.

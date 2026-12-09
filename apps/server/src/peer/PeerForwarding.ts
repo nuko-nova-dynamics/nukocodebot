@@ -1,3 +1,8 @@
+import {
+  OPEN_WORK_TASK_RETURN_TOOLS,
+  OpenWorkTaskBridge,
+  callOpenWorkTaskCallback,
+} from "../nuko/openWork/taskCallback.ts"; // nuko:
 import { nukoForwardBotTurn, nukoLinkedBot } from "../nuko/botTurnNote.ts"; // nuko:
 import {
   nukoEnsureForwardedRequestId,
@@ -25,7 +30,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
+import * as HttpClient from "effect/http/HttpClient";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -122,16 +129,39 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const secrets = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore),
+  ); // nuko:
+  const httpClient = Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient)); // nuko:
+  const openWorkBridge = Option.getOrUndefined(
+    yield* Effect.serviceOption(OpenWorkTaskBridge),
+  ); // nuko:
 
   /**
-   * The caller's own limits and thread, which travel with every forwarded call: the peer sees only the
-   * link's credential, so a caller that may not control threads here is refused here. Work a
-   * link started never uses this environment's links, since the peer would see this
-   * environment's session instead of that link, and its fence could not hold.
+   * Caller limits and thread travel with every forwarded call. Fenced linked work never uses this
+   * environment's links except for open-work task callbacks targeting its exact origin environment.
    */
-  const forwardingCaller = (scope: Scope) =>
+  const forwardingCaller = (
+    scope: Scope,
+    toolName?: string,
+    targetEnvironmentId?: EnvironmentId,
+  ) =>
     readCaller().pipe(
-      Effect.tap((caller) => assertNotLinked(caller, "use this environment's links")),
+      Effect.tap((caller) => {
+        const originEnv =
+          caller.caller?.linkOrigin?.nukoOriginEnvironmentId ??
+          caller.caller?.delegatedFrom?.environmentId;
+        if (
+          toolName !== undefined &&
+          targetEnvironmentId !== undefined &&
+          OPEN_WORK_TASK_RETURN_TOOLS.has(toolName) &&
+          originEnv !== undefined &&
+          originEnv === targetEnvironmentId
+        ) {
+          return Effect.void;
+        }
+        return assertNotLinked(caller, "use this environment's links");
+      }),
       Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       Effect.provideService(ThreadManagement.ThreadManagementService, threads),
     );
@@ -178,11 +208,39 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     params: unknown,
   ) {
-    const { caller, limits } = yield* forwardingCaller(scope);
+    const { caller, limits } = yield* forwardingCaller(scope, toolName, environmentId);
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
+    // nuko: one-way linked workers (e.g. instabox) have no PeerLink back to their origin lead,
+    // so open-work task callbacks use the lead's scoped callback credential when no PeerLink exists.
+    if (
+      OPEN_WORK_TASK_RETURN_TOOLS.has(toolName) &&
+      caller?.linkOrigin !== undefined &&
+      caller.linkOrigin.nukoOriginEnvironmentId === environmentId
+    ) {
+      if (!(yield* links.enabled)) return yield* linkedEnvironmentsOff;
+      const existingLink = yield* links.get(environmentId).pipe(Effect.mapError(linkStorageFailure));
+      if (Option.isNone(existingLink)) {
+        const callbackResult = yield* callOpenWorkTaskCallback<A>({
+          originEnvironmentId: environmentId,
+          sessionId: caller.linkOrigin.sessionId,
+          tool: toolName,
+          arguments: args,
+          sender: {
+            environmentId: scope.environmentId,
+            threadId: caller.id,
+            title: caller.title,
+          },
+          success: success as Schema.Decoder<A>,
+          secrets,
+          httpClient,
+          bridge: openWorkBridge,
+        });
+        if (Option.isSome(callbackResult)) return callbackResult.value;
+      }
+    }
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {
@@ -214,6 +272,7 @@ const make = Effect.gen(function* () {
       limits,
       ...(sender === undefined ? {} : { sender }),
       ...(nukoRuleBundle === undefined ? {} : { nukoRuleBundle }), // nuko:
+      ...(scope.origin === undefined ? {} : { requestOrigin: scope.origin }), // nuko:
       success: success as Schema.Decoder<A>,
     });
   });

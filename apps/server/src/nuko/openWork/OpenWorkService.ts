@@ -53,6 +53,11 @@ import {
   OPEN_WORK_NOT_JULIO,
   OPEN_WORK_ORIGIN_UNKNOWN,
   type OpenWorkRow,
+  type OpenWorkTaskClaim,
+  type OpenWorkTaskCreateSpec,
+  type OpenWorkTaskResult,
+  type OpenWorkTaskState,
+  type OpenWorkTaskView,
 } from "./openWorkStore.ts";
 import { reachedJulioAfter, type SentToJulio } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
@@ -201,6 +206,92 @@ export class OpenWork extends Context.Service<
     readonly reconcile: Effect.Effect<void>;
     /** Fires due wakes, moves long-unreported items to Julio's list and prunes. */
     readonly sweep: Effect.Effect<void>;
+    /** Creates one ordered task or an atomic step chain with `needs` dependencies. */
+    readonly createTasks: (input: {
+      readonly botThreadId: ThreadId;
+      readonly owner: string;
+      readonly tasks: ReadonlyArray<Omit<OpenWorkTaskCreateSpec, "id">>;
+      readonly claim?:
+        | {
+            readonly callerId: string;
+            readonly profile?: string | undefined;
+            readonly machine?: string | null | undefined;
+            readonly leaseSeconds?: number | undefined;
+          }
+        | undefined;
+    }) => Effect.Effect<
+      OpenWorkTaskResult<{
+        readonly tasks: ReadonlyArray<OpenWorkTaskView>;
+        readonly claim?: OpenWorkTaskClaim;
+      }>
+    >;
+    /** Gets one ordered task by id, projecting lease expiry as `ready`. */
+    readonly getTask: (id: string) => Effect.Effect<OpenWorkTaskView | undefined>;
+    /** Lists ordered tasks oldest-first, projecting lease expiry as `ready`. */
+    readonly listTasks: (input?: {
+      readonly state?: OpenWorkTaskState | "open" | "all" | undefined;
+      readonly owner?: string | undefined;
+      readonly for?: string | undefined;
+      readonly labels?: Readonly<Record<string, string>> | undefined;
+      readonly needs?: string | undefined;
+      readonly limit?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<OpenWorkTaskView>>;
+    /** Claims a specific task by id or pull-claims the oldest ready task matching filters. */
+    readonly claimTask: (input: {
+      readonly id?: string | undefined;
+      readonly callerId: string;
+      readonly profile?: string | undefined;
+      readonly machine?: string | null | undefined;
+      readonly from?: ReadonlyArray<string> | undefined;
+      readonly labels?: Readonly<Record<string, string>> | undefined;
+      readonly leaseSeconds?: number | undefined;
+    }) => Effect.Effect<
+      OpenWorkTaskResult<
+        | { readonly claimed: true; readonly task: OpenWorkTaskView; readonly claim: OpenWorkTaskClaim }
+        | { readonly claimed: false; readonly task: null }
+      >
+    >;
+    /** Fenced claim write (`renew`, `release`, `complete`, `fail`, `block`) requiring `(epoch, token)`. */
+    readonly updateTaskClaim: (input: {
+      readonly id: string;
+      readonly epoch: number;
+      readonly token: string;
+      readonly action:
+        | { readonly kind: "renew"; readonly leaseSeconds?: number | undefined }
+        | { readonly kind: "release" }
+        | { readonly kind: "complete"; readonly result?: string | null | undefined }
+        | { readonly kind: "fail"; readonly reason: string }
+        | { readonly kind: "block"; readonly blockKind: string; readonly reason: string };
+    }) => Effect.Effect<
+      OpenWorkTaskResult<{
+        readonly task: OpenWorkTaskView;
+        readonly until?: string;
+        readonly unlockedIds?: ReadonlyArray<string>;
+      }>
+    >;
+    /** Owner lifecycle actions (`block`, `unblock`, `reopen`, `cancel`, `assign`, `needs`) and root-text `edit` (auto-blocks on non-owner edit). */
+    readonly manageTask: (input: {
+      readonly id: string;
+      readonly callerId: string;
+      readonly action:
+        | { readonly kind: "block"; readonly blockKind: string; readonly reason: string }
+        | { readonly kind: "unblock" }
+        | { readonly kind: "reopen" }
+        | { readonly kind: "cancel"; readonly reason: string }
+        | { readonly kind: "assign"; readonly for: string | null }
+        | { readonly kind: "needs"; readonly needs: ReadonlyArray<string> }
+        | {
+            readonly kind: "edit";
+            readonly text: string;
+            readonly title?: string | undefined;
+            readonly reason?: string | undefined;
+          };
+    }) => Effect.Effect<
+      OpenWorkTaskResult<{
+        readonly task: OpenWorkTaskView;
+        readonly autoBlocked?: boolean;
+      }>
+    >;
   }
 >()("t3/nuko/openWork/OpenWorkService/OpenWork") {}
 
@@ -1295,6 +1386,7 @@ const make = Effect.gen(function* () {
     pendingActivity.clear();
     yield* reconcile;
     const now = yield* Clock.currentTimeMillis;
+    yield* store.expireLapsedTaskClaims().pipe(Effect.ignoreCause({ log: true }));
     const touched = new Set<string>();
     const liveness = new Map<string, "live" | "archived" | "gone">();
     for (const row of yield* store.allOpen) {
@@ -1510,6 +1602,72 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => ({ source: "not_found" as const, grant: null })),
   );
 
+  const createTasks: OpenWork["Service"]["createTasks"] = Effect.fn("OpenWork.createTasks")(
+    function* (input) {
+      const specs = yield* Effect.forEach(input.tasks, (task) =>
+        newId.pipe(Effect.map((id) => ({ ...task, id }))),
+      );
+      return yield* store
+        .createTasks({
+          botThreadId: input.botThreadId,
+          owner: input.owner,
+          byJulio: OPEN_WORK_NOT_JULIO,
+          tasks: specs,
+          ...(input.claim === undefined
+            ? {}
+            : {
+                claim: {
+                  callerId: input.claim.callerId,
+                  ...(input.claim.profile === undefined ? {} : { profile: input.claim.profile }),
+                  machine: input.claim.machine ?? null,
+                  ...(input.claim.leaseSeconds === undefined
+                    ? {}
+                    : { leaseSeconds: input.claim.leaseSeconds }),
+                },
+              }),
+        })
+        .pipe(Effect.orDie);
+    },
+  );
+
+  const getTask: OpenWork["Service"]["getTask"] = Effect.fn("OpenWork.getTask")(function* (id) {
+    return yield* store.getTask(id).pipe(Effect.orDie);
+  });
+
+  const listTasks: OpenWork["Service"]["listTasks"] = Effect.fn("OpenWork.listTasks")(
+    function* (input = {}) {
+      return yield* store.listTasks(input).pipe(Effect.orDie);
+    },
+  );
+
+  const claimTask: OpenWork["Service"]["claimTask"] = Effect.fn("OpenWork.claimTask")(
+    function* (input) {
+      return yield* store
+        .claimTask({
+          ...(input.id === undefined ? {} : { id: input.id }),
+          callerId: input.callerId,
+          ...(input.profile === undefined ? {} : { profile: input.profile }),
+          machine: input.machine ?? null,
+          ...(input.from === undefined ? {} : { from: input.from }),
+          ...(input.labels === undefined ? {} : { labels: input.labels }),
+          ...(input.leaseSeconds === undefined ? {} : { leaseSeconds: input.leaseSeconds }),
+        })
+        .pipe(Effect.orDie);
+    },
+  );
+
+  const updateTaskClaim: OpenWork["Service"]["updateTaskClaim"] = Effect.fn(
+    "OpenWork.updateTaskClaim",
+  )(function* (input) {
+    return yield* store.updateTaskClaim(input).pipe(Effect.orDie);
+  });
+
+  const manageTask: OpenWork["Service"]["manageTask"] = Effect.fn("OpenWork.manageTask")(
+    function* (input) {
+      return yield* store.manageTask(input).pipe(Effect.orDie);
+    },
+  );
+
   return OpenWork.of({
     onDomainEvent,
     onMilestone,
@@ -1576,6 +1734,12 @@ const make = Effect.gen(function* () {
     resolveMergeGrant,
     reconcile,
     sweep,
+    createTasks,
+    getTask,
+    listTasks,
+    claimTask,
+    updateTaskClaim,
+    manageTask,
   });
 });
 

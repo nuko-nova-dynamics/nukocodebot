@@ -67,8 +67,16 @@ import { NukoBotVoice, nukoBotVoiceHandler } from "./voice/tool.ts";
 import {
   NukoBotOpenWorkClose,
   NukoBotOpenWorkReported,
+  NukoBotOpenWorkTaskClaim,
+  NukoBotOpenWorkTaskClaimUpdate,
+  NukoBotOpenWorkTaskCreate,
+  NukoBotOpenWorkTaskManage,
   nukoBotOpenWorkCloseHandler,
   nukoBotOpenWorkReportedHandler,
+  nukoBotOpenWorkTaskClaimHandler,
+  nukoBotOpenWorkTaskClaimUpdateHandler,
+  nukoBotOpenWorkTaskCreateHandler,
+  nukoBotOpenWorkTaskManageHandler,
 } from "./openWork/tool.ts";
 
 import {
@@ -95,6 +103,10 @@ export const NukoBotTools = [
   NukoBotInstructions,
   NukoBotOpenWorkClose,
   NukoBotOpenWorkReported,
+  NukoBotOpenWorkTaskCreate,
+  NukoBotOpenWorkTaskClaim,
+  NukoBotOpenWorkTaskClaimUpdate,
+  NukoBotOpenWorkTaskManage,
   NukoBotFileRead,
   NukoBotFileWrite,
   NukoBotMcpList,
@@ -135,6 +147,10 @@ export const nukoBotHandlers = {
   t3_bot_instructions: nukoBotInstructionsHandler,
   t3_bot_open_work_close: nukoBotOpenWorkCloseHandler,
   t3_bot_open_work_reported: nukoBotOpenWorkReportedHandler,
+  t3_bot_open_work_task_create: nukoBotOpenWorkTaskCreateHandler,
+  t3_bot_open_work_task_claim: nukoBotOpenWorkTaskClaimHandler,
+  t3_bot_open_work_task_claim_update: nukoBotOpenWorkTaskClaimUpdateHandler,
+  t3_bot_open_work_task_manage: nukoBotOpenWorkTaskManageHandler,
   t3_bot_file_read: nukoBotFileReadHandler,
   t3_bot_file_write: nukoBotFileWriteHandler,
   t3_bot_mcp_list: nukoBotMcpListHandler,

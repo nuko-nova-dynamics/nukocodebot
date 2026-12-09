@@ -101,11 +101,13 @@ export const nukoLinkedWorkerOrigin = (
   client: McpInvocationContext.McpInvocationScope["client"],
 ) => {
   const sender = client?.senderThread;
-  return client?.linked === true &&
-    sender?.nukoBotTurn !== undefined &&
-    sender.environmentId === client.peerEnvironmentId
-    ? { nukoBotThreadId: sender.threadId }
-    : {};
+  if (client?.linked !== true || client.peerEnvironmentId === undefined) return {};
+  return {
+    nukoOriginEnvironmentId: client.peerEnvironmentId,
+    ...(sender?.nukoBotTurn !== undefined && sender.environmentId === client.peerEnvironmentId
+      ? { nukoBotThreadId: sender.threadId }
+      : {}),
+  };
 };
 
 type WorkerTarget = Pick<

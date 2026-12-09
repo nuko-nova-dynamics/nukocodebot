@@ -87,6 +87,8 @@ export interface ResolvedPeerLink {
   /** The first address that answered as this peer. */
   readonly url: string;
   readonly token: string;
+  /** nuko: opaque pairing generation matching the resolved token's secret_name. */
+  readonly generation?: string;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
@@ -123,6 +125,10 @@ export class PeerLinks extends Context.Service<
     readonly get: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<PeerLink>, PeerLinkError>;
+    /** nuko: opaque pairing generation that rotates on every link/re-pair. */
+    readonly generation?: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<Option.Option<string>, PeerLinkError>;
     /** Forgets the link here, then asks the peer to end the link's session. */
     readonly unlink: (
       environmentId: EnvironmentId,
@@ -855,6 +861,7 @@ const make = Effect.gen(function* () {
         link: yield* withLabel(link, peer.label),
         url,
         token: new TextDecoder().decode(stored.value),
+        generation: row.value.secret_name, // nuko:
         capabilities: peer.capabilities,
       };
     },
@@ -884,6 +891,9 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${environmentId} AND expires_at < ${DateTime.formatIso(expiresAt)}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
 
+  const generation: NonNullable<PeerLinks["Service"]["generation"]> = (environmentId) =>
+    readRow(environmentId).pipe(Effect.map(Option.map((row) => row.secret_name)));
+
   return PeerLinks.of({
     enabled,
     link,
@@ -891,6 +901,7 @@ const make = Effect.gen(function* () {
     list,
     names,
     get,
+    generation,
     unlink,
     resolve,
     recordOutcome,
