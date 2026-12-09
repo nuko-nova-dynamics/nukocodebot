@@ -4529,13 +4529,14 @@ describe("AcpAdapterV2", () => {
   );
 
   it.effect.each([
+    // nuko: HTTP servers an agent can't take run through T3's stdio relay, so none is skipped.
     {
-      name: "warns once per native session for unbridged HTTP servers while keeping gateway-bridged ones",
+      name: "relays unbridged HTTP servers over stdio instead of skipping them",
       environment: {},
       acceptsUnadvertisedHttpMcp: undefined,
       includeUnbridgedHttp: true,
-      sent: ["t3-code", "local", "notes"],
-      noticed: 2,
+      sent: ["t3-code", "linear", "local", "sentry", "notes"],
+      noticed: 0,
     },
     {
       name: "stays quiet when every HTTP server is bridged through the Labs MCP gateway",

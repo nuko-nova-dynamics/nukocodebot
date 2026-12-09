@@ -744,7 +744,12 @@ function botRow(
     case "message": {
       const { message } = entry;
       const reply = message.role === "assistant";
-      if (reply && !botChatShowsReply(message, rules, activeRunId)) return null;
+      // The rules key replies by timeline entry id, as toPeerScanEntries recorded them.
+      if (
+        reply &&
+        !botChatShowsReply({ id: entry.id, runId: message.runId ?? null }, rules, activeRunId)
+      )
+        return null;
       return {
         kind: "message",
         id: entry.id,

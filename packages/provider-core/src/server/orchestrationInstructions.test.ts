@@ -134,8 +134,10 @@ describe("T3 device instructions", () => {
         prompt: "Check the inbox.",
         hasT3Mcp,
         hasDeviceTools: false,
+        hasBrowserTools: false,
         orchestrationDelivered,
         deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
         nukoSessionInstructions: rules,
       });
     assert.include(cursor(false), rules);
@@ -146,6 +148,7 @@ describe("T3 device instructions", () => {
       interactionMode: "default",
       hasT3Mcp: true,
       hasDeviceTools: false,
+      hasBrowserTools: false,
       nukoSessionInstructions: rules,
     } as const;
     assert.include(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), rules);
@@ -179,8 +182,10 @@ describe("T3 device instructions", () => {
         prompt: "Check the inbox.",
         hasT3Mcp: true,
         hasDeviceTools: false,
+        hasBrowserTools: false,
         orchestrationDelivered,
         deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
         nukoSessionInstructions: rules,
         nukoSessionInstructionsDelivered,
       });

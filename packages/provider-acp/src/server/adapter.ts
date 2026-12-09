@@ -6900,17 +6900,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           ) {
             return;
           }
-          const session = yield* mcpSessions.read(context.input.threadId);
-          const names =
-            session === undefined
-              ? []
-              : (session.tools?.servers ?? [])
-                  .filter(
-                    (server) =>
-                      server.transport.type === "http" &&
-                      !isGatewayRoutedHttpMcpServer(server, session.endpoint),
-                  )
-                  .map((server) => server.name);
+          // nuko: acpMcpContext runs every other HTTP server through T3's stdio relay, so this
+          // agent gets them all and none is skipped.
+          const names: ReadonlyArray<string> = [];
           const key = names.join("\n");
           if (key === (noticedSkippedMcpServers.get(context.nativeThreadId) ?? "")) return;
           noticedSkippedMcpServers.set(context.nativeThreadId, key);
