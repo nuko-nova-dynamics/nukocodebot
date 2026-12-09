@@ -30,6 +30,7 @@ Hindsight (`127.0.0.1:8889`), Honcho (`127.0.0.1:8001` + `nuko-honcho-deriver.se
   ```
 - Graphiti: deploy `scripts/nuko/graphiti/{server.py,pyproject.toml,uv.lock}` into `~/.nuko/memory/graphiti` and run `uv sync --frozen --python /usr/bin/python3.12`. FalkorDB is SSPL/AGPL (self-use only; never expose as a service to others).
 - Multi-machine access: publish ports `8889`, `8001`, `8002` over Tailscale with `tailscale serve --bg --https=<port> http://127.0.0.1:<port>` and configure remote hosts with `https://<memory-host>.<tailnet>.ts.net:<port>`, the matching API keys, and identical bank/workspace names.
+- instabox worker boxes get no memory keys: they reach the shared bank (and Neon tokens) through `nuko-box-services` on `127.0.0.1:8890`; see [box-services/README.md](box-services/README.md).
 
 ## macOS signing & nightly publishers
 

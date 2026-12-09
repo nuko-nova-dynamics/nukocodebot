@@ -1,0 +1,15 @@
+[project]
+name = "nuko-box-services"
+version = "0.1.0"
+description = "Neon tokens and a narrow memory relay for Nuko's instabox worker boxes"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.format]
+quote-style = "single"

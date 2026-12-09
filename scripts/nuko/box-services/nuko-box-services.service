@@ -1,0 +1,18 @@
+[Unit]
+Description=Nuko box services: Neon tokens and the shared-memory relay for instabox worker boxes
+After=network-online.target nuko-hindsight.service nuko-graphiti.service
+
+[Service]
+# hermes-home's own memory keys (NUKO_HINDSIGHT_API_KEY, NUKO_GRAPHITI_API_KEY) and PATH come from
+# service.env; box-services.env sets the listen address, bank, loopback memory URLs and grant path.
+EnvironmentFile=%h/.nuko/service.env
+EnvironmentFile=%h/.nuko/box-services/box-services.env
+ExecStart=@PYTHON@ %h/.nuko/box-services/server.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
