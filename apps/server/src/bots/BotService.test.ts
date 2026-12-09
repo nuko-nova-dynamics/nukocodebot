@@ -508,7 +508,7 @@ const setupWorker = () => {
     text = "The build still has work to do.",
     staged = true,
     /** How the turn ended. A restart that cuts a turn ends it as cancelled. */
-    outcome: "completed" | "cancelled" | "interrupted" = "completed",
+    outcome: "completed" | "failed" | "cancelled" | "interrupted" = "completed",
   ) {
     const event = milestone(`worker-${ordinal}`, { threadId: worker.id });
     if (event.type !== "thread.run_settled") return yield* Effect.die("expected a settled run");
@@ -575,6 +575,98 @@ const setupWorker = () => {
     stageCompletion(event, recorded.get(event.runId)!);
   return { orchestration, leader, worker, record, continues, stage };
 };
+
+it.effect.each([
+  ["a successful idle compaction", "agent", "server", "beforeCacheExpires", "completed", false, 0],
+  ["a failed idle compaction run", "agent", "server", "beforeCacheExpires", "failed", false, 1],
+  ["a completed run whose compaction failed", "agent", "server", undefined, "completed", true, 1],
+  ["a /compact someone typed", "user", "web", undefined, "completed", false, 1],
+] as const)(
+  "after a routine's quiet result, only real work wakes its Bot: %s",
+  ([, createdBy, creationSource, idleCompaction, outcome, failedItem, wakes]) => {
+    const { orchestration, leader, worker, record, stage } = setupWorker();
+    worker.pendingBackgroundTasks = [];
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const sql = yield* SqlClient;
+      const routine = yield* record(1, "monitor", "NOTHING TO REPORT");
+      // The routine layer took this end; the compaction after it is a separate turn.
+      yield* bots.forgetWorkerEnd(worker.id, routine.runId);
+      yield* bots.addWatch(leader.id, { threadId: worker.id, reason: "manual" });
+      yield* TestClock.adjust("1 minute");
+      const compact = yield* record(2, "julio", "", false, outcome);
+      const run = orchestration.workerRuns.get(compact.runId)!.run;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${run.userMessageId}, ${worker.id}, ${run.id}, 'user', 0,
+          ${compact.occurredAt}, ${compact.occurredAt},
+          ${JSON.stringify({ createdBy, creationSource, idleCompaction, text: "/compact", attachments: [] })})
+      `;
+      if (failedItem)
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+          VALUES ('compaction-item', ${worker.id}, ${run.id}, 1, 'compaction', 'failed',
+            ${compact.occurredAt}, '{}')
+        `;
+      yield* stage(compact);
+      yield* bots.handleMilestone(compact);
+      assert.lengthOf(orchestration.sent, wakes);
+      // Housekeeping does not end the watch either.
+      assert.lengthOf(yield* bots.watches(leader.id), wakes === 0 ? 1 : 0);
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect.each([
+  ["new comments while the worker runs other work", "#506: new comments", "running", 0],
+  ["new comments on two PRs while it runs", "#506: new comments; #508: new comments", "running", 0],
+  ["new comments whose turn ended before the Bot heard", "#506: new comments", "ended-after", 0],
+  ["new comments that started the worker's turn", "#506: new comments", "started-by-wake", 1],
+  ["new comments while the worker is idle", "#506: new comments", "ended-before", 1],
+  ["failed checks while the worker runs", "#506: checks failed, new comments", "running", 1],
+] as const)(
+  "pull request news wakes the Bot unless the running worker handles it: %s",
+  ([, summary, worker, wakes]) => {
+    const { orchestration, worker: thread, record } = setupWorker();
+    thread.pendingBackgroundTasks = [];
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const wakeMessage = MessageId.make("message:pr-watch:fixture");
+      const base = milestone(`pr.watch_wake:${wakeMessage}`, { threadId: thread.id });
+      const arrived = DateTime.makeUnsafe(base.occurredAt);
+      const other = yield* record(1, "julio", "", false);
+      const entry = orchestration.workerRuns.get(other.runId)!;
+      entry.run = {
+        ...entry.run,
+        status: worker === "running" || worker === "started-by-wake" ? "running" : "completed",
+        startedAt: DateTime.subtract(arrived, { minutes: 1 }),
+        completedAt:
+          worker === "ended-after"
+            ? DateTime.add(arrived, { seconds: 1 })
+            : worker === "ended-before"
+              ? DateTime.subtract(arrived, { seconds: 1 })
+              : null,
+        ...(worker === "started-by-wake" ? { userMessageId: wakeMessage } : {}),
+      };
+      thread.activeRunId =
+        worker === "running" || worker === "started-by-wake" ? other.runId : null;
+      const event = {
+        ...base,
+        actor: { type: "system", label: "pull request watch" },
+        type: "pr.watch_wake",
+        threadId: thread.id,
+        pullRequests: [{ host: "github.com", repository: "nuko-nova-dynamics/nuko", number: 506 }],
+        outcome: "updated",
+        summary,
+        watchEnded: false,
+      } as MilestoneEvent;
+      yield* bots.handleMilestone(event);
+      assert.lengthOf(orchestration.sent, wakes);
+    }).pipe(provideBots(orchestration));
+  },
+);
 
 it.effect("a monitor's 60 substantive replies in an hour start zero intermediate Bot turns", () => {
   const { orchestration, worker, record } = setupWorker();

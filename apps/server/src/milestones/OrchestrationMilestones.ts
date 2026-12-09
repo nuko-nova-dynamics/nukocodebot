@@ -5,6 +5,7 @@ import {
   type MilestoneEvent,
   MilestoneId,
   type MilestoneInputKind,
+  MessageId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
@@ -36,6 +37,16 @@ const inputKind = (kind: OrchestrationV2RuntimeRequest["kind"]): MilestoneInputK
       return null;
   }
 };
+
+const PULL_REQUEST_WAKE_PREFIX = "pr.watch_wake:";
+
+// nuko: the wake message a pull request watch milestone reports.
+export const pullRequestWakeMessageId = (
+  event: Extract<MilestoneEvent, { type: "pr.watch_wake" }>,
+) =>
+  event.id.startsWith(PULL_REQUEST_WAKE_PREFIX)
+    ? MessageId.make(event.id.slice(PULL_REQUEST_WAKE_PREFIX.length))
+    : undefined;
 
 /** Turns orchestration events into thread, guest and pull request watch milestones. */
 export class OrchestrationMilestones extends Context.Service<
@@ -198,7 +209,7 @@ const make = Effect.gen(function* () {
           const stamps = [source.pullRequest, ...(source.otherPullRequests ?? [])];
           const thread = yield* projections.getThread(event.threadId);
           out.push({
-            ...envelope(`pr.watch_wake:${message.id}`, thread, message.createdAt, {
+            ...envelope(`${PULL_REQUEST_WAKE_PREFIX}${message.id}`, thread, message.createdAt, {
               type: "system",
               label: "pull request watch",
             }),

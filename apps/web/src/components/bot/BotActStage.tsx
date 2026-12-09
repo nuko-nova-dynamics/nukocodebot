@@ -1,17 +1,20 @@
 import { useEffect } from "react";
 
 import {
+  BOT_ACT_EASE_S,
+  blendActFrame,
+  botPartFillColor,
+  easeOut,
+  resolvePartPose,
   type ActFrame,
   type ActPart,
   type BotAct,
   type BotRig,
-  easeOut,
-  type PartFill,
   type RigPart,
-} from "./acts/types";
+} from "@t3tools/client-runtime/nuko/bot-acts";
 
 /** How long an act takes to ease in from what was on screen, and back to its resting pose. */
-const EASE_S = 0.28;
+const EASE_S = BOT_ACT_EASE_S;
 
 /**
  * What an act moves: the stage holding the whole avatar, the rig's parts, and the live renderer's
@@ -78,7 +81,7 @@ export class ActTargets {
         return;
       }
       const t = Math.min(1, (now - start) / ms);
-      this.draw(rig, t >= 1 ? to : blend(rig, from, to, t * t * (3 - 2 * t)), unit);
+      this.draw(rig, t >= 1 ? to : blendActFrame(rig, from, to, t * t * (3 - 2 * t)), unit);
       this.tail = t >= 1 ? 0 : requestAnimationFrame(step);
     };
     this.tail = requestAnimationFrame(step);
@@ -132,94 +135,16 @@ function write(element: HTMLElement, property: "transform" | "opacity", value: s
   element.style[property] = value;
 }
 
-const between = (
-  from: number | undefined,
-  to: number | undefined,
-  rest: number,
-  k: number,
-): number | undefined =>
-  from === undefined && to === undefined
-    ? undefined
-    : (from ?? rest) + ((to ?? rest) - (from ?? rest)) * k;
-
-/**
- * The frame part of the way from `from` to `to` (null is rest): k = 0 is `from`, 1 is `to`. Every
- * offset, turn, squash and opacity moves between them; the look and eye shape switch half way.
- */
-function blend(rig: BotRig, from: ActFrame | null, to: ActFrame | null, k: number): ActFrame {
-  const parts: Record<string, ActPart> = {};
-  const ids = new Set([...Object.keys(from?.parts ?? {}), ...Object.keys(to?.parts ?? {})]);
-  for (const id of ids) {
-    const a = from?.parts?.[id];
-    const b = to?.parts?.[id];
-    const restOpacity = rig.parts.find((candidate) => candidate.id === id)?.rest?.opacity ?? 1;
-    parts[id] = {
-      x: between(a?.x, b?.x, 0, k),
-      y: between(a?.y, b?.y, 0, k),
-      rotate: between(a?.rotate, b?.rotate, 0, k),
-      scale: between(a?.scale, b?.scale, 1, k),
-      sx: between(a?.sx, b?.sx, 1, k),
-      sy: between(a?.sy, b?.sy, 1, k),
-      opacity: between(a?.opacity, b?.opacity, restOpacity, k),
-    };
-  }
-  const a = from?.body;
-  const b = to?.body;
-  const near = k < 0.5 ? from : to;
-  return {
-    ...(a === undefined && b === undefined
-      ? {}
-      : {
-          body: {
-            x: between(a?.x, b?.x, 0, k),
-            y: between(a?.y, b?.y, 0, k),
-            rotate: between(a?.rotate, b?.rotate, 0, k),
-            sx: between(a?.sx, b?.sx, 1, k),
-            sy: between(a?.sy, b?.sy, 1, k),
-          },
-        }),
-    ...(near?.look === undefined ? {} : { look: near.look }),
-    ...(from?.yaw === undefined && to?.yaw === undefined
-      ? {}
-      : { yaw: between(from?.yaw, to?.yaw, 0, k) ?? 0 }),
-    ...(near?.happy === true ? { happy: true } : {}),
-    ...(near?.eyes === undefined ? {} : { eyes: near.eyes }),
-    parts,
-  };
-}
-
-const fillOf = (fill: PartFill, color: string): string => {
-  switch (fill) {
-    case "body":
-      return color;
-    case "shade":
-      return `color-mix(in oklab, ${color} 78%, black)`;
-    case "ink":
-      return "#151515";
-    case "light":
-      return "#ffffff";
-    default:
-      return fill;
-  }
-};
-
 /** A part's CSS transform and opacity: its rest, moved by a frame, at `unit` pixels per box unit. */
 function partStyle(
   part: RigPart,
   frame: ActPart | undefined,
   unit: number,
 ): { transform: string; opacity: string } {
-  const rest = part.rest ?? {};
-  const x = (rest.x ?? 0) + (frame?.x ?? 0);
-  const y = (rest.y ?? 0) + (frame?.y ?? 0);
-  const rotate = (rest.rotate ?? 0) + (frame?.rotate ?? 0);
-  const scale = (rest.scale ?? 1) * (frame?.scale ?? 1);
-  const sx = scale * (rest.sx ?? 1) * (frame?.sx ?? 1);
-  const sy = scale * (rest.sy ?? 1) * (frame?.sy ?? 1);
-  const opacity = frame?.opacity ?? rest.opacity ?? 1;
+  const pose = resolvePartPose(part, frame);
   return {
-    transform: `translate(${x * unit}px, ${y * unit}px) rotate(${rotate}deg) scale(${sx}, ${sy})`,
-    opacity: String(opacity),
+    transform: `translate(${pose.x * unit}px, ${pose.y * unit}px) rotate(${pose.rotate}deg) scale(${pose.sx}, ${pose.sy})`,
+    opacity: String(pose.opacity),
   };
 }
 
@@ -255,11 +180,11 @@ export function RigLayer(props: {
           <svg viewBox="0 0 100 100" className="block size-full overflow-visible">
             <path
               d={part.d}
-              fill={fillOf(part.fill, props.color)}
+              fill={botPartFillColor(part.fill, props.color)}
               {...(part.stroke === undefined
                 ? {}
                 : {
-                    stroke: fillOf(part.stroke, props.color),
+                    stroke: botPartFillColor(part.stroke, props.color),
                     strokeWidth: part.strokeWidth ?? 1.5,
                     strokeLinejoin: "round" as const,
                   })}
@@ -328,7 +253,7 @@ export function useBotActPlayer(input: {
       // It eases in from whatever was on screen: rest, a resting pose, or an act it cut off.
       targets.apply(
         rig,
-        seconds < EASE_S ? blend(rig, from, drawn, easeOut(seconds / EASE_S)) : drawn,
+        seconds < EASE_S ? blendActFrame(rig, from, drawn, easeOut(seconds / EASE_S)) : drawn,
         unit,
       );
     };

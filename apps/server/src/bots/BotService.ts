@@ -95,6 +95,7 @@ import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nu
 import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { nukoWorkerJulioNote } from "../nuko/workerJulioNote.ts"; // nuko:
+import { nukoCommentsForRunningWorker } from "../nuko/pullRequestCommentWakes.ts"; // nuko:
 import {
   BATCH_WATCH_HOLD_MS,
   type BatchMember,
@@ -1198,6 +1199,7 @@ const make = Effect.gen(function* () {
     function* (event, recovered = false) {
       const nukoAnswered = yield* nukoWakesOnAnswer(event, projectionStore, threads);
       if (!WAKING.has(event.type) && !nukoAnswered) return;
+      if (yield* nukoCommentsForRunningWorker(event, projectionStore)) return; // nuko:
       const home = yield* environment.getEnvironmentId;
       const ends = new Map<ThreadId, Array<WatchTarget>>();
       const thread =

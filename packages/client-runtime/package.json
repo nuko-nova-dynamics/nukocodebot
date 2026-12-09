@@ -492,6 +492,10 @@
       "types": "./src/nuko/routines.ts",
       "default": "./src/nuko/routines.ts"
     },
+    "./nuko/bot-acts": {
+      "types": "./src/nuko/botActs/index.ts",
+      "default": "./src/nuko/botActs/index.ts"
+    },
     "./nuko/bot-chat": {
       "types": "./src/nuko/botChat.ts",
       "default": "./src/nuko/botChat.ts"
