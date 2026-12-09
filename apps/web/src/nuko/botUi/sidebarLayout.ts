@@ -116,6 +116,11 @@ export function nukoCurrentSidebarLayout(): NukoSidebarLayout | null {
   return appAtomRegistry.get(layoutAtom(layoutEnvironmentsKey()));
 }
 
+/** The layout the roster shows, for code outside React that follows its changes. */
+export const nukoSidebarLayoutAtom = Atom.make((get) =>
+  get(layoutAtom(get(layoutEnvironmentsKeyAtom))),
+);
+
 /** Whether this client may change the layout now: a server it can write has answered. */
 export function nukoCanEditSidebarLayout(): boolean {
   const key = layoutEnvironmentsKey();

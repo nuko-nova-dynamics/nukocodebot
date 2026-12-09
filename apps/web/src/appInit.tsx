@@ -31,6 +31,7 @@ import { startSlowRpcRequestToasts } from "./components/SlowRpcRequestToastCoord
 import { startThreadNotifications } from "./components/ThreadNotificationCoordinator";
 import { startGuideRunNotifications } from "./components/pullRequest/guide/PullRequestGuideRunCoordinator";
 import { startNukoNeedsYouNotifications } from "./nuko/notifications/needsYouNotifications"; // nuko:
+import { startNukoMenuBar } from "./nuko/menuBar/menuBar"; // nuko: menu-bar icon
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "./branding";
 import { resolveServerBackedAppDisplayName, resolveWindowTitle } from "./branding.logic";
 import { isElectron } from "./env";
@@ -338,6 +339,7 @@ export function startAppServices(): AppRouter {
   startPermissionUpdateNotices(router);
   startThreadNotifications(appAtomRegistry, router);
   startNukoNeedsYouNotifications(appAtomRegistry, router); // nuko: what waits for Julio
+  startNukoMenuBar(appAtomRegistry, router); // nuko: menu-bar icon
   startGuideRunNotifications(appAtomRegistry, router);
   if (isElectron) startDesktopUpdateLaunchNotice();
 

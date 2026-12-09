@@ -55,6 +55,7 @@ export * from "./nuko/backupModel.ts";
 export * from "./nuko/botGoals.ts";
 export * from "./nuko/botProjects.ts";
 export * from "./nuko/botTools.ts";
+export * from "./nuko/menuBar.ts";
 export * from "./nuko/notifications.ts";
 export * from "./nuko/openWork.ts";
 
