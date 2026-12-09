@@ -136,12 +136,30 @@ def tailnet_host_for_box(name: str) -> str:
 
 Runner = Callable[[list[str]], str]
 
+# Known local failures, logged as fixed labels so stderr text never reaches the log.
+CLI_FAILURE_LABELS = (
+    ('Bad owner or permissions', 'ssh refused a config file (owner or mode)'),
+    ('Permission denied', 'ssh authentication refused'),
+    ('Could not resolve hostname', 'host name not resolved'),
+    ('not signed in', 'instabox CLI not signed in'),
+)
+
+
+def cli_failure_label(stderr: str) -> str:
+    for needle, label in CLI_FAILURE_LABELS:
+        if needle in stderr:
+            return f' ({label})'
+    return ''
+
 
 def run_cli(argv: list[str]) -> str:
     env = {**os.environ, 'INSTABOX_NO_UPDATE_CHECK': '1'}
     done = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=env, check=False)
     if done.returncode != 0:
-        raise RuntimeError(f'{argv[0]} {argv[1]} exited {done.returncode}')
+        # Never log stderr itself: over `instabox ssh` it can carry the box's own output.
+        raise RuntimeError(
+            f'{argv[0]} {argv[1]} exited {done.returncode}{cli_failure_label(done.stderr)}'
+        )
     return done.stdout
 
 

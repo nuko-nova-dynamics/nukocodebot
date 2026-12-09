@@ -12,7 +12,9 @@ Restart=on-failure
 RestartSec=5
 UMask=0077
 NoNewPrivileges=yes
-PrivateTmp=yes
+# No PrivateTmp: in a user unit it turns on a user namespace, where root-owned files such as
+# /etc/ssh/ssh_config.d/*.conf appear owned by nobody and ssh refuses them, so `instabox ssh`
+# (the caller check's address step) exits 255.
 
 [Install]
 WantedBy=default.target

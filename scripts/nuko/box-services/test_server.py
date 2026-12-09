@@ -710,5 +710,24 @@ class HealthTest(unittest.TestCase):
         )
 
 
+class RunCliTest(unittest.TestCase):
+    def test_failure_logs_a_fixed_label_never_stderr(self):
+        code = (
+            'import sys; sys.stderr.write("Bad owner or permissions on 50-rex.conf\\n'
+            'TOKEN=abc123secret\\n"); sys.exit(255)'
+        )
+        with self.assertRaises(RuntimeError) as caught:
+            server.run_cli([sys.executable, '-c', code])
+        message = str(caught.exception)
+        self.assertTrue(message.endswith('exited 255 (ssh refused a config file (owner or mode))'))
+        self.assertNotIn('abc123secret', message)
+        self.assertNotIn('50-rex', message)
+
+    def test_unknown_failure_has_no_label(self):
+        code = 'import sys; sys.stderr.write("something else\\n"); sys.exit(3)'
+        with self.assertRaisesRegex(RuntimeError, r'exited 3$'):
+            server.run_cli([sys.executable, '-c', code])
+
+
 if __name__ == '__main__':
     unittest.main()
