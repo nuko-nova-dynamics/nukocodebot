@@ -1,8 +1,4 @@
 import {
-  nukoAvatarNeedsPlate,
-  nukoAvatarPlateColor,
-} from "@t3tools/client-runtime/nuko/bot-chat-tint"; // nuko:
-import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_GALLERY,
   botAvatarColorName,
@@ -10,11 +6,13 @@ import {
 } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice, BotAvatarShape } from "@t3tools/contracts";
 import { useMessages } from "gt-react-native";
+import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { cn } from "../../lib/cn";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider"; // nuko:
 import { BotAvatar } from "./BotAvatar";
+import { useBotPressGreet } from "./useBotFidget";
 
 const SWATCH_RING_LIGHT = "#86868b"; // nuko:
 
@@ -43,10 +41,9 @@ export function BotAvatarChooser(props: {
   const current = botAvatarFor(props.threadId, props.value);
   const currentShape = current.definition.id as BotAvatarShape;
   const { themeAppearance } = useAppearancePreferences(); // nuko:
-  const plate = nukoAvatarNeedsPlate(current.color)
-    ? nukoAvatarPlateColor(current.color, themeAppearance)
-    : null; // nuko:
   const m = useMessages();
+  const [greetShape, setGreetShape] = useState<BotAvatarShape | null>(null);
+  const { greeting, greet } = useBotPressGreet();
   const grid = {
     width: "100%",
     maxWidth: COLUMNS * CELL_MAX,
@@ -65,26 +62,23 @@ export function BotAvatarChooser(props: {
                 accessibilityLabel={avatar.definition.name}
                 accessibilityState={{ selected, disabled: props.disabled }}
                 disabled={props.disabled}
-                onPress={() => props.onChange({ shape, color: current.color })}
+                onPress={() => {
+                  setGreetShape(shape);
+                  greet();
+                  props.onChange({ shape, color: current.color });
+                }}
                 className={cn(
                   "size-[44px] items-center justify-center rounded-xl active:opacity-70",
                   selected && "bg-subtle-strong",
                 )}
               >
-                {
-                  // nuko: a white or black Bot sits on its plate, as in the chat, so it shows.
-                  <View
-                    className="size-9 items-center justify-center rounded-full"
-                    style={plate === null ? undefined : { backgroundColor: plate }}
-                  >
-                    <BotAvatar
-                      threadId={props.threadId}
-                      choice={{ shape, color: current.color }}
-                      state="idle"
-                      size={plate === null ? 30 : 26}
-                    />
-                  </View>
-                }
+                <BotAvatar
+                  threadId={`${props.threadId}:${shape}`}
+                  choice={{ shape, color: current.color }}
+                  state="idle"
+                  size={30}
+                  act={greeting && greetShape === shape ? "greet" : null}
+                />
               </Pressable>
             </View>
           );

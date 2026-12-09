@@ -11,9 +11,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { BotAvatar } from "./BotAvatar";
 import { resolveBotStatus, useBotBoard } from "./useBotBoard";
 import { useBotAvatarReaction } from "./useBotAvatarReaction";
-import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { nukoAvatarPlateColor } from "../nuko/home/botHomeView";
+import { useBotPressGreet } from "./useBotFidget";
 
 /**
  * A Bot's avatar in a thread's bar, showing what the Bot and its workers are doing, and playing
@@ -22,6 +20,7 @@ import { nukoAvatarPlateColor } from "../nuko/home/botHomeView";
 export function BotHeaderAvatar(props: {
   readonly botRef: ScopedThreadRef;
   readonly size?: number;
+  readonly act?: "idle" | "greet" | null;
 }) {
   const bot = useQuietThreadShell(props.botRef);
   const board = useBotBoard(props.botRef);
@@ -36,6 +35,7 @@ export function BotHeaderAvatar(props: {
       mood={status.mood}
       size={props.size ?? 28}
       live={reaction.reacting}
+      act={props.act ?? null}
     />
   );
 }
@@ -52,27 +52,21 @@ export function BotHeaderTitle(props: {
   // Read here, not passed in: iOS keeps the first title element it was given.
   const bot = useQuietThreadShell(props.botRef);
   const name = bot?.title ?? "";
-  const { themeAppearance } = useAppearancePreferences();
-  const plate = nukoAvatarPlateColor(
-    botAvatarFor(props.botRef.threadId, bot?.botConfig?.avatar).color,
-    themeAppearance,
-  );
+  const { greeting, greet } = useBotPressGreet();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       hitSlop={4}
-      onPress={props.onPress}
+      onPress={() => {
+        greet();
+        props.onPress();
+      }}
       className="max-w-60 active:opacity-70"
     >
       <GlassSurface chrome="none" style={{ borderRadius: 999 }}>
-        <View className="flex-row items-center gap-1.5 py-1 ps-1 pe-2.5">
-          <View
-            className="size-7 items-center justify-center rounded-full"
-            style={{ backgroundColor: plate }}
-          >
-            <BotHeaderAvatar botRef={props.botRef} size={20} />
-          </View>
+        <View className="flex-row items-center gap-1.5 py-1 ps-2 pe-2.5">
+          <BotHeaderAvatar botRef={props.botRef} size={24} act={greeting ? "greet" : null} />
           <Text className="shrink text-sm font-semibold text-header-foreground" numberOfLines={1}>
             {name}
           </Text>

@@ -26,6 +26,7 @@ const reactTests = [
   "src/features/diffs/nativeReviewDiffSurface.test.tsx",
   "src/features/pull-requests/usePullRequestDiff.test.tsx",
   "src/components/ui/Dialog.android.test.tsx",
+  "src/features/bots/BotAvatar.test.tsx", // nuko: mobile Bot avatar rigs and acts
   "src/features/bots/BotInspectorPane.test.tsx", // nuko: Bot open work on mobile
   "src/features/nuko/botChat/NukoQuestionCard.test.tsx", // nuko: question card draft targeting
   "src/features/voice-input/useVoiceInputController.test.tsx", // nuko: dictation draft writer update

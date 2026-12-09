@@ -10,6 +10,7 @@ import Animated, { ReduceMotion, ZoomIn } from "react-native-reanimated";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { useEnvironmentQuery } from "../../../state/query";
 import { resolveBotStatus } from "../../bots/useBotBoard";
+import { useBotPressGreet, useBotScreenActive } from "../../bots/useBotFidget";
 import { NukoAvatarPlate } from "../home/NukoBotHome";
 import { routineEnvironment } from "../routines/routinesState";
 
@@ -54,10 +55,23 @@ export function NukoBotProfile(props: {
 }) {
   const gt = useGT();
   const title = props.bot.botConfig?.title;
+  const screenActive = useBotScreenActive();
+  const { greeting, greet } = useBotPressGreet();
+  const loopBusy =
+    screenActive && (props.status.state === "working" || props.status.state === "waiting");
   return (
     <View className="items-center gap-1.5 pt-2 pb-5">
       <Animated.View entering={AVATAR_ENTER}>
-        <NukoAvatarPlate bot={props.bot} status={props.status} size={112} />
+        <Pressable accessibilityRole="button" accessibilityLabel={props.bot.title} onPress={greet}>
+          <NukoAvatarPlate
+            bot={props.bot}
+            status={props.status}
+            size={112}
+            fidget
+            greet={greeting}
+            live={loopBusy}
+          />
+        </Pressable>
       </Animated.View>
       <Text
         role="heading"

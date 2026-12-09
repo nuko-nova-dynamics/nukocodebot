@@ -1,13 +1,25 @@
 import {
+  BOT_ACT_EXPRESSIONS,
+  BOT_BIG_ACT_MIN_PX,
+  botActFor,
+  botRestingPose,
+  botRigDefinition,
+  botRigFor,
+  type BotAct,
+  type BotRig,
+} from "@t3tools/client-runtime/nuko/bot-acts";
+import {
+  BOT_AVATAR_BLOCKED_ON_PALE,
   type BotAvatar as BotAvatarDefinition,
   botAvatarEngineState,
   botAvatarFor,
+  botAvatarIsPale,
   botAvatarShownState,
   botAvatarStillSvg,
   botAvatarThinkingBadge,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice } from "@t3tools/contracts";
-import type { AvatarMood, AvatarState, AvatarStateDefinition } from "open-bot-avatar";
+import type { AvatarMood, AvatarState } from "open-bot-avatar";
 import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
@@ -15,14 +27,6 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
-import {
-  BOT_BIG_ACT_MIN_PX,
-  botActFor,
-  botRestingPose,
-  botRigDefinition,
-  botRigFor,
-} from "./acts/rigs";
-import type { ActFrame, BotAct, BotRig } from "./acts/types";
 import { ActTargets, RigLayer, useBotActPlayer } from "./BotActStage";
 import { botMarkClass, useBotMarkPresence } from "./useBotMarkPresence";
 
@@ -39,36 +43,6 @@ function stillFrame(avatar: BotAvatarDefinition, state: AvatarState, mood: Avata
 }
 
 type AvatarGaze = { x: number; y: number } | null;
-
-const PLAIN_EYES = { arc: 0, slit: 0 };
-
-/** The "!" of a stopped white or pale gray Bot: dark enough to read on a light page, still neutral. */
-const BLOCKED_ON_PALE = "#8a8a8a";
-
-/** Whether a body color is pale enough that its "!" would fade into a light page. */
-function botAvatarIsPale(color: string): boolean {
-  const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1];
-  if (hex === undefined) return false;
-  const [r, g, b] = [0, 2, 4].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255);
-  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b! > 0.8;
-}
-
-/**
- * The eye expressions an act can hold: the calm idle pose with the eyes shaped. Each sets the eye
- * shape itself, so a happy Bot's ^^ arcs give way to it while it lasts.
- */
-const EXPRESSIONS: Record<NonNullable<ActFrame["eyes"]>, AvatarStateDefinition> = {
-  closed: {
-    id: "nuko-eyes-closed",
-    pose: (ctx) => ({ ...ctx.rest(), eyes: PLAIN_EYES, blink: 1 }),
-  },
-  sleepy: {
-    id: "nuko-eyes-sleepy",
-    pose: (ctx) => ({ ...ctx.rest(), eyes: PLAIN_EYES, blink: 0.6 }),
-  },
-  wink: { id: "nuko-eyes-wink", pose: (ctx) => ({ ...ctx.rest(), eyes: PLAIN_EYES, squintR: 1 }) },
-  bored: { id: "nuko-eyes-bored", pose: (ctx) => ({ ...ctx.rest(), eyes: { arc: 0, slit: 1 } }) },
-};
 
 function LiveAvatar(props: {
   avatar: BotAvatarDefinition;
@@ -141,7 +115,7 @@ function LiveAvatar(props: {
         lookAt,
         view: { yaw, pitch: 0 },
         mood: moodNow,
-        state: eyes === undefined ? look.state : EXPRESSIONS[eyes],
+        state: eyes === undefined ? look.state : BOT_ACT_EXPRESSIONS[eyes],
       });
     });
     let frame = enters
@@ -272,7 +246,9 @@ function BotAvatarFor(props: BotAvatarProps) {
   const rig = botRigFor(chosen.definition.id);
   // A pale body's "!" would vanish on a light page, so a stopped pale Bot draws it a shade darker.
   const color =
-    shown === "blocked" && botAvatarIsPale(chosen.color) ? BLOCKED_ON_PALE : chosen.color;
+    shown === "blocked" && botAvatarIsPale(chosen.color)
+      ? BOT_AVATAR_BLOCKED_ON_PALE
+      : chosen.color;
   const avatar = { definition: botRigDefinition(chosen.definition, rig), color };
   const [targets] = useState(() => new ActTargets());
   const acting = reducedMotion ? undefined : rig;

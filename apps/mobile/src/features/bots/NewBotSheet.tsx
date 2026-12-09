@@ -17,11 +17,10 @@ import {
   nukoIsBot,
 } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { nukoAvatarPlateColor } from "@t3tools/client-runtime/nuko/bot-chat-tint"; // nuko:
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 import Animated, { ReduceMotion, ZoomIn } from "react-native-reanimated";
 
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -47,12 +46,12 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { botChatEnvironment } from "../nuko/botChat/botChatState";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTaskDraft";
 import { ThreadSettingsPickerScreen } from "../threads/ThreadSettingsSheet";
 import { BotAvatar } from "./BotAvatar";
 import { BotAvatarChooser, randomBotAvatarChoice } from "./BotAvatarChooser";
 import { updateNewBotDraft, useBotMachines, useNewBotDraft } from "./new-bot";
+import { useBotFidget, useBotPressGreet } from "./useBotFidget";
 
 const PREVIEW_PLATE = 104;
 // Each pick pops the preview in again, so the new look lands with a little bounce.
@@ -135,8 +134,9 @@ export function NewBotRouteScreen() {
   // The random first look is not Julio's pick; any tap in the chooser is, even on the shown look.
   const [avatarPicked, setAvatarPicked] = useState(false);
   const [name, setName] = useState("");
-  const { themeAppearance } = useAppearancePreferences();
   const look = botAvatarFor("new-bot", avatar);
+  const previewFidget = useBotFidget(true);
+  const { greeting: previewGreeting, greet: greetPreview } = useBotPressGreet();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ready = canCreate && !pending && selection !== null;
@@ -206,24 +206,27 @@ export function NewBotRouteScreen() {
     >
       <View className="gap-6">
         <View className="items-center pt-2">
-          <Animated.View
-            key={`${avatar.shape}:${avatar.color}`}
-            entering={PREVIEW_ENTER}
-            className="items-center justify-center rounded-full"
-            style={{
-              width: PREVIEW_PLATE,
-              height: PREVIEW_PLATE,
-              backgroundColor: nukoAvatarPlateColor(look.color, themeAppearance),
-            }}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={look.definition.name}
+            onPress={greetPreview}
           >
-            <BotAvatar
-              threadId="new-bot"
-              choice={avatar}
-              state="idle"
-              mood="happy"
-              size={Math.round(PREVIEW_PLATE * 0.72)}
-            />
-          </Animated.View>
+            <Animated.View
+              key={`${avatar.shape}:${avatar.color}`}
+              entering={PREVIEW_ENTER}
+              className="items-center justify-center"
+              style={{ width: PREVIEW_PLATE, height: PREVIEW_PLATE }}
+            >
+              <BotAvatar
+                threadId="new-bot"
+                choice={avatar}
+                state="idle"
+                mood="happy"
+                size={92}
+                act={previewGreeting ? "greet" : previewFidget ? "idle" : null}
+              />
+            </Animated.View>
+          </Pressable>
         </View>
         <ListSection
           title={gt({ context: "a Bot's name" })`Name`}
@@ -249,6 +252,7 @@ export function NewBotRouteScreen() {
             onChange={(choice) => {
               setAvatarChoice(choice);
               setAvatarPicked(true);
+              greetPreview();
             }}
             centered
           />

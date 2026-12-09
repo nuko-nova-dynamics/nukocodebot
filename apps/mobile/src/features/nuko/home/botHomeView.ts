@@ -48,5 +48,3 @@ export function nukoBotRowView(row: HomeBotRow, progress: string | null = null):
     at: config?.messagedAt ?? row.bot.latestRun?.startedAt ?? null,
   };
 }
-
-export { nukoAvatarPlateColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";

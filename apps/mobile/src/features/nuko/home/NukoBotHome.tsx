@@ -1,15 +1,8 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { part as gtPart, plural, useGT } from "gt-react-native";
-import { memo, type ReactElement, useEffect } from "react";
-import {
-  Animated as NativeAnimated,
-  Easing,
-  Pressable,
-  useAnimatedValue,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { memo, type ReactElement } from "react";
+import { Pressable, useWindowDimensions, View } from "react-native";
 import Animated, {
   LayoutAnimationConfig,
   LinearTransition,
@@ -24,7 +17,6 @@ import * as Dialog from "../../../components/ui/Dialog";
 import type { MenuAction } from "@react-native-menu/menu";
 import { Menu } from "../../../components/ui/Menu";
 import { RowPressable } from "../../../components/ui/RowPressable";
-import { useAppActive, useReduceMotionEnabled } from "../../../lib/appState";
 import { copyTextWithHaptic } from "../../../lib/copyTextWithHaptic";
 import { cn } from "../../../lib/cn";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -36,130 +28,53 @@ import { BotAvatar } from "../../bots/BotAvatar";
 import { botRowAppearance } from "../../bots/bot-row-appearance";
 import type { HomeBotRow } from "../../bots/homeBots";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
-import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
-import {
-  type BotAvatarStatus,
-  type AvatarState,
-  botAvatarFor,
-  botProgressLine,
-} from "@t3tools/client-runtime/state/bot-avatar";
-import { nukoAvatarNeedsPlate } from "@t3tools/client-runtime/nuko/bot-chat-tint";
+import { type BotAvatarStatus, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import { useBotAvatarReaction } from "../../bots/useBotAvatarReaction";
+import { useBotFidget, useBotPressGreet } from "../../bots/useBotFidget";
 import { NukoBotRowTime } from "../chat/NukoChatTime";
-import { type NukoBotRowMark, nukoAvatarPlateColor, nukoBotRowView } from "./botHomeView";
+import { type NukoBotRowMark, nukoBotRowView } from "./botHomeView";
 import type { NukoRosterMenu, NukoSectionMenu } from "./useNukoBotRoster";
 
 type Pane = "screen" | "sidebar";
 
 const LARGE_TEXT_SCALE = 1.6;
 
-// A ring that leaves the plate and fades: quicker while working than thinking.
-const HALO_MS: Partial<Record<AvatarState, number>> = { thinking: 1800, working: 1100 };
-// Pulses played when a Bot turns busy; then the still ring alone marks it, so nothing repaints.
-const HALO_PULSES = 3;
-
 /**
- * The ring around a thinking or working Bot, centered on its plate: a still ring for as long as it
- * is busy, and a few native-driver pulses when it turns busy (skipped under Reduce Motion or in the
- * background).
- */
-function BusyHalo(props: { readonly size: number; readonly color: string; readonly ms: number }) {
-  const reducedMotion = useReduceMotionEnabled();
-  const appActive = useAppActive();
-  const moving = !reducedMotion && appActive;
-  const beat = useAnimatedValue(1, { useNativeDriver: true });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays a few native ring pulses when the Bot turns busy, and stops them on cleanup
-  useEffect(() => {
-    if (!moving) return;
-    beat.setValue(0);
-    const pulses = NativeAnimated.loop(
-      NativeAnimated.timing(beat, {
-        toValue: 1,
-        duration: props.ms,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }),
-      { iterations: HALO_PULSES },
-    );
-    pulses.start();
-    return () => {
-      pulses.stop();
-      beat.setValue(1);
-    };
-  }, [moving, beat, props.ms]);
-  const ring = {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    width: props.size,
-    height: props.size,
-    borderRadius: props.size / 2,
-    borderWidth: Math.max(1.5, props.size * 0.035),
-    borderColor: props.color,
-  } as const;
-  return (
-    <>
-      <View pointerEvents="none" style={[ring, { opacity: 0.45, transform: [{ scale: 1.1 }] }]} />
-      <NativeAnimated.View
-        pointerEvents="none"
-        style={[
-          ring,
-          {
-            opacity: beat.interpolate({ inputRange: [0, 1], outputRange: [0.6, 0] }),
-            transform: [
-              { scale: beat.interpolate({ inputRange: [0, 1], outputRange: [1, 1.32] }) },
-            ],
-          },
-        ]}
-      />
-    </>
-  );
-}
-
-/**
- * A Bot's avatar on a round plate, like a contact photo: a white or black Bot stays visible on
- * either theme, and every avatar shape lines up. When the Bot's state changes the avatar plays
- * the change once; a Bot that finished thinking or working celebrates.
+ * A Bot's avatar centered in a fixed slot so every shape lines up. When the Bot's state changes
+ * the avatar plays the change once; a Bot that finished thinking or working celebrates.
  */
 export function NukoAvatarPlate(props: {
   readonly bot: EnvironmentThreadShell;
   readonly status: Pick<BotAvatarStatus, "state" | "mood">;
   readonly size: number;
+  /** Play occasional idle acts (small acts only below 48 px, capped app-wide). */
+  readonly fidget?: boolean;
+  /** Play the shape's greeting act when true. */
+  readonly greet?: boolean;
+  /** Keep the avatar live (e.g. looping its working or waiting act on the Bot's profile). */
+  readonly live?: boolean;
 }) {
-  const { themeAppearance } = useAppearancePreferences();
-  const avatarSize = Math.round(props.size * 0.72);
-  const color = botAvatarFor(props.bot.id, props.bot.botConfig?.avatar).color;
+  // Keep roster/tile avatars under 48 px (small acts only); profile avatars use full big acts.
+  const avatarSize =
+    props.size >= 80 ? Math.round(props.size * 0.88) : Math.min(46, Math.round(props.size * 0.84));
   const reaction = useBotAvatarReaction(
     scopedThreadKey(scopeThreadRef(props.bot.environmentId, props.bot.id)),
     props.status.state,
   );
-  const haloMs = HALO_MS[props.status.state];
-  // A white or black Bot's own color can vanish into the page, so its ring takes the text color.
-  const haloColor = nukoAvatarNeedsPlate(color)
-    ? themeAppearance === "dark"
-      ? "#f5f5f5"
-      : "#262626"
-    : color;
+  const fidgeting = useBotFidget(
+    props.fidget === true && props.status.state !== "thinking" && props.status.state !== "blocked",
+  );
   return (
-    <View style={{ width: props.size, height: props.size }}>
-      {haloMs === undefined ? null : <BusyHalo size={props.size} color={haloColor} ms={haloMs} />}
-      <View
-        className="items-center justify-center rounded-full"
-        style={{
-          width: props.size,
-          height: props.size,
-          backgroundColor: nukoAvatarPlateColor(color, themeAppearance),
-        }}
-      >
-        <BotAvatar
-          threadId={props.bot.id}
-          choice={props.bot.botConfig?.avatar}
-          state={reaction.pose}
-          mood={props.status.mood}
-          size={avatarSize}
-          live={reaction.reacting}
-        />
-      </View>
+    <View className="items-center justify-center" style={{ width: props.size, height: props.size }}>
+      <BotAvatar
+        threadId={props.bot.id}
+        choice={props.bot.botConfig?.avatar}
+        state={reaction.pose}
+        mood={props.status.mood}
+        size={avatarSize}
+        live={props.live === true || reaction.reacting}
+        act={props.greet === true ? "greet" : fidgeting ? "idle" : null}
+      />
     </View>
   );
 }
@@ -388,6 +303,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
 }) {
   const gt = useGT();
   const { bot } = props.row;
+  const { greeting, greet } = useBotPressGreet();
   const sidebar = props.pane === "sidebar";
   const appearance = botRowAppearance(props.pane, props.selected);
   const view = nukoBotRowView(props.row, botProgressLine(bot));
@@ -413,7 +329,10 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
         accessibilityLabel={label}
         accessibilityHint={gt`Opens the chat. Touch and hold for more.`}
         accessibilityState={{ selected: props.selected }}
-        onPress={() => props.onSelect(bot)}
+        onPress={() => {
+          greet();
+          props.onSelect(bot);
+        }}
       >
         <View
           className={cn(
@@ -422,7 +341,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
             sidebar && "px-3",
           )}
         >
-          <NukoAvatarPlate bot={bot} status={props.row.status} size={48} />
+          <NukoAvatarPlate bot={bot} status={props.row.status} size={48} fidget greet={greeting} />
           <View className="min-w-0 flex-1 gap-0.5">
             <View className="flex-row items-baseline gap-2">
               <Text
@@ -526,6 +445,7 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
 }) {
   const gt = useGT();
   const { bot } = props.row;
+  const { greeting, greet } = useBotPressGreet();
   const appearance = botRowAppearance(props.pane, props.selected);
   const view = nukoBotRowView(props.row, botProgressLine(bot));
   const markText = useMarkText(view.mark);
@@ -550,12 +470,23 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
         accessibilityLabel={label}
         accessibilityHint={gt`Opens the chat. Touch and hold for more.`}
         accessibilityState={{ selected: props.selected }}
-        onPress={() => props.onSelect(bot)}
+        onPress={() => {
+          greet();
+          props.onSelect(bot);
+        }}
       >
         <View className="items-center gap-1.5 px-1 pb-2 pt-2.5" style={{ width: TILE_WIDTH }}>
           <View>
-            <NukoAvatarPlate bot={bot} status={props.row.status} size={TILE_PLATE} />
-            {view.unread ? (
+            <NukoAvatarPlate
+              bot={bot}
+              status={props.row.status}
+              size={TILE_PLATE}
+              fidget
+              greet={greeting}
+            />
+            {view.mark?.kind === "needs-you" ? (
+              <View className="absolute right-0 top-0 size-3 rounded-full bg-warning-foreground" />
+            ) : view.unread ? (
               <View className="absolute right-0 top-0 size-3 rounded-full bg-primary" />
             ) : null}
           </View>
