@@ -305,7 +305,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
 
   if (checkHandoffs !== undefined) yield* checkHandoffs(thread.pendingRequestCount);
 
-  const candidate = first.recentRuns
+  const replyCandidates = first.recentRuns
     .filter(
       (entry) =>
         entry.ordinal > checked.ordinal &&
@@ -318,42 +318,57 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
             target.addedAt === undefined ||
             Date.parse(entry.completedAt) >= Date.parse(target.addedAt)),
     )
-    .reduce<(typeof first.recentRuns)[number] | undefined>(
-      (latest, entry) => (latest === undefined || entry.ordinal > latest.ordinal ? entry : latest),
-      undefined,
-    );
-  const reply: (WorkerReply & { summary: string }) | undefined =
-    candidate?.nukoReplyOrigin === undefined || candidate.completedAt === null
+    .toSorted((left, right) => left.ordinal - right.ordinal);
+  const toReply = (
+    entry: (typeof first.recentRuns)[number],
+  ): (WorkerReply & { summary: string }) | undefined =>
+    entry.nukoReplyOrigin === undefined || entry.completedAt === null
       ? undefined
       : {
-          runId: candidate.runId,
-          ordinal: candidate.ordinal,
-          completedAt: candidate.completedAt,
-          origin: candidate.nukoReplyOrigin,
-          ...(candidate.nukoReplyAsks === undefined ? {} : { asks: candidate.nukoReplyAsks }),
+          runId: entry.runId,
+          ordinal: entry.ordinal,
+          completedAt: entry.completedAt,
+          origin: entry.nukoReplyOrigin,
+          ...(entry.nukoReplyAsks === undefined ? {} : { asks: entry.nukoReplyAsks }),
           summary: workerReplyUpdate(thread, "Linked worker"),
         };
-  // nuko: an end wake already points at its closing run, so that run's reply is not folded in.
-  const worker = (phase: "progress" | "end", closing?: RunId) => ({
-    threadId: target.threadId,
-    environmentId: target.environmentId,
-    phase,
-    ...(reply === undefined || reply.runId === closing ? {} : { reply }),
+  const progressReplies = replyCandidates.flatMap((entry) => {
+    const built = toReply(entry);
+    return built === undefined ? [] : [built];
   });
+  const latestCandidate = replyCandidates.at(-1);
+  const reply = latestCandidate === undefined ? undefined : toReply(latestCandidate);
+  // nuko: an end wake already points at its closing run, so fold the latest non-closing reply.
+  const worker = (phase: "progress" | "end", closing?: RunId) => {
+    const folded =
+      closing === undefined
+        ? reply
+        : progressReplies.filter((entry) => entry.runId !== closing).at(-1);
+    return {
+      threadId: target.threadId,
+      environmentId: target.environmentId,
+      phase,
+      ...(folded === undefined ? {} : { reply: folded }),
+    };
+  };
   const ending =
     run !== undefined &&
     terminal.includes(run) &&
     run.status !== "interrupted" &&
     (run.status !== "completed" || working !== true);
-  if (working === true && !ending && (reply !== undefined || checked.pending === true)) {
-    yield* wake(
-      reply === undefined ? "progress" : `reply:${reply.runId}`,
-      reply?.summary ?? "",
-      "updated",
-      "",
-      [],
-      worker("progress"),
-    );
+  if (working === true && !ending) {
+    if (progressReplies.length > 0) {
+      for (const item of progressReplies) {
+        yield* wake(`reply:${item.runId}`, item.summary, "updated", "", [], {
+          threadId: target.threadId,
+          environmentId: target.environmentId,
+          phase: "progress",
+          reply: item,
+        });
+      }
+    } else if (checked.pending === true) {
+      yield* wake("progress", "", "updated", "", [], worker("progress"));
+    }
   }
 
   const stallKey = workerStallKey(botThreadId, target.environmentId, target.threadId);

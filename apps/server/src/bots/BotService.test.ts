@@ -494,10 +494,13 @@ it.effect("creates a Bot with a home project on its own machine, and refuses one
 });
 
 let fixtureId = 0;
-const setupWorker = () => {
+const setupWorker = (leaderTitle?: string) => {
   const key = fixtureId++;
   const orchestration = makeOrchestration();
-  const leader = orchestration.addThread(`bot-local-progress-${key}`, { botConfig: bot });
+  const leader = orchestration.addThread(`bot-local-progress-${key}`, {
+    botConfig: bot,
+    ...(leaderTitle === undefined ? {} : { title: leaderTitle }),
+  });
   const worker = orchestration.addThread(`worker-local-progress-${key}`, {
     groupedUnderThreadId: leader.id,
     pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
@@ -505,7 +508,7 @@ const setupWorker = () => {
   const recorded = new Map<RunId, OrchestrationV2Run>();
   const record = Effect.fn("test.recordWorkerRun")(function* (
     ordinal: number,
-    origin: "julio" | "monitor" | ThreadId,
+    origin: "julio" | "monitor" | "delegated" | ThreadId,
     text = "The build still has work to do.",
     staged = true,
     /** How the turn ended. A restart that cuts a turn ends it as cancelled. */
@@ -551,9 +554,17 @@ const setupWorker = () => {
                   summary: "CI still running",
                 },
               }
-            : origin !== "julio"
-              ? { senderThreadId: origin }
-              : {}),
+            : origin === "delegated"
+              ? {
+                  delegatedCompletion: {
+                    parentRunId: RunId.make("worker-1"),
+                    generation: ordinal,
+                    taskIds: [NodeId.make(`task-${ordinal}`)],
+                  },
+                }
+              : origin !== "julio"
+                ? { senderThreadId: origin }
+                : {}),
         },
         { role: "assistant", streaming: false, text },
       ],
@@ -682,6 +693,62 @@ it.effect("a monitor's 60 substantive replies in an hour start zero intermediate
     assert.lengthOf(orchestration.sent, 0);
   }).pipe(provideBots(orchestration));
 });
+
+it.effect(
+  "a still-working lead's delegated-completion turn wakes only its owning Bot when it needs action and holds pure progress",
+  () => {
+    const { orchestration, leader, worker, record } = setupWorker("Nico");
+    const observer = orchestration.addThread("other-bot-delegated", {
+      title: "Observer",
+      botConfig: bot,
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
+      yield* TestClock.adjust("10 seconds");
+      // Pure progress on a subagent completion stays silent.
+      yield* bots.handleMilestone(
+        yield* record(
+          1,
+          "delegated",
+          "PR 4 is merged. Still waiting on PR 2, PR 3 and PR 7. This isn't the final report.",
+        ),
+      );
+      assert.lengthOf(orchestration.sent, 0);
+
+      // A time-limited sign-in relay addressed to Nico wakes Nico at once (without a '?')
+      // and does not wake an unrelated manual observer.
+      yield* TestClock.adjust("10 seconds");
+      yield* bots.handleMilestone(
+        yield* record(
+          2,
+          "delegated",
+          "Nico, the Neon sign-in for boxes is ready. Please pass this to Julio:\nhttps://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fexample.test",
+        ),
+      );
+      assert.lengthOf(orchestration.sent, 1);
+      assert.strictEqual(orchestration.sent[0]!.threadId, leader.id);
+      assert.include(orchestration.sent[0]!.text, "Read run 2");
+
+      // Explicit NEEDS BOT: structural marker wakes Nico at once even past no cooldown.
+      yield* TestClock.adjust("10 seconds");
+      yield* bots.handleMilestone(
+        yield* record(3, "delegated", "NEEDS BOT: Ready for Tailscale grant verification."),
+      );
+      assert.lengthOf(orchestration.sent, 2);
+      assert.strictEqual(orchestration.sent[1]!.threadId, leader.id);
+      assert.include(orchestration.sent[1]!.text, "Read run 3");
+
+      // Julio-started reply addressed to the owning Bot wakes only the named Bot, keeping an
+      // unrelated manual observer quiet (S5 + S9).
+      yield* TestClock.adjust("10 seconds");
+      yield* bots.handleMilestone(yield* record(4, "julio", "Nico, the report is ready."));
+      assert.lengthOf(orchestration.sent, 3);
+      assert.strictEqual(orchestration.sent[2]!.threadId, leader.id);
+      assert.include(orchestration.sent[2]!.text, "Read run 4");
+    }).pipe(provideBots(orchestration));
+  },
+);
 
 // Dec 8 2026: the JWC Bot was woken 10 times in two hours by "replied and is still working"
 // updates and acted on 2.

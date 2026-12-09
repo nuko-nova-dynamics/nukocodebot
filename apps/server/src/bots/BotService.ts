@@ -1297,6 +1297,7 @@ const make = Effect.gen(function* () {
       // turn's arriving late, or one a scan already told.
       if (event.type === "thread.run_settled" && staged?.runId !== event.runId) return;
       if (leaderId != null) ends.set(leaderId, []);
+      let launchedOwnerId: ThreadId | undefined;
       for (const [botThreadId, list] of yield* Ref.get(watchesRef)) {
         for (const watch of list) {
           if (!watchMatches(watch, event, home)) continue;
@@ -1307,6 +1308,9 @@ const make = Effect.gen(function* () {
             Date.parse(event.occurredAt) < Date.parse(watch.addedAt)
           )
             continue;
+          if (launchedOwnerId === undefined && watch.reason === "launched") {
+            launchedOwnerId = botThreadId;
+          }
           const ended = ends.get(botThreadId) ?? [];
           if (endsWatch(watch, event)) ended.push(watch);
           ends.set(botThreadId, ended);
@@ -1371,6 +1375,16 @@ const make = Effect.gen(function* () {
         told === undefined || event.type !== "thread.run_settled"
           ? event
           : { ...event, outcome: told };
+      const watcherNames = new Map<ThreadId, string>();
+      if (completed !== undefined && ends.size > 0) {
+        for (const botThreadId of ends.keys()) {
+          const botShell = yield* threads
+            .getThreadShell(botThreadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (botShell?.title) watcherNames.set(botThreadId, botShell.title);
+        }
+      }
+      const ownerId = leaderId ?? launchedOwnerId;
       const reply =
         completed !== undefined && working
           ? yield* localWorkerReply(
@@ -1378,6 +1392,7 @@ const make = Effect.gen(function* () {
               completed.threadId,
               completed.runId,
               new Set(ends.keys()),
+              { ownerId, watcherNames },
             ).pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
       const humanOnlyPrompt =
@@ -1395,10 +1410,17 @@ const make = Effect.gen(function* () {
           if (
             shell === null ||
             reply === undefined ||
-            (reply.origin === "watcher" && reply.sender !== botThreadId)
+            (reply.origin === "watcher" &&
+              reply.sender !== undefined &&
+              reply.sender !== botThreadId)
           )
             continue;
           const summary = workerReplyUpdate(shell, thread?.title ?? "Worker");
+          const { asksFor, ...baseReply } = reply;
+          // nuko: apply name-based urgency per recipient on Julio-started replies so a message
+          // addressed to the owning Bot does not wake unrelated manual observers.
+          const recipientAsks =
+            baseReply.origin === "julio" ? asksFor(watcherNames.get(botThreadId)) : baseReply.asks;
           yield* wake({
             botThreadId,
             key: "",
@@ -1409,7 +1431,7 @@ const make = Effect.gen(function* () {
               environmentId: home,
               threadId: completed.threadId,
               phase: "progress",
-              reply: { ...reply, summary },
+              reply: { ...baseReply, asks: recipientAsks, summary },
             },
           });
           continue;
@@ -1903,15 +1925,19 @@ const make = Effect.gen(function* () {
           const thread = yield* projectionStore
             .findThread(threadId)
             .pipe(Effect.orElseSucceed(() => null));
-          const leaderId =
-            thread?.groupedUnderThreadId ?? thread?.lineage.parentThreadId ?? null;
+          const leaderId = thread?.groupedUnderThreadId ?? thread?.lineage.parentThreadId ?? null;
           if (leaderId === null) return;
           const now = yield* Clock.currentTimeMillis;
           const released = yield* sql.withTransaction(
             Effect.gen(function* () {
               const group = yield* wakeBatch.groupOf(leaderId, member);
               if (group === undefined) return false;
-              const remaining = yield* wakeBatch.markDone(group.groupId, group.members, member, now);
+              const remaining = yield* wakeBatch.markDone(
+                group.groupId,
+                group.members,
+                member,
+                now,
+              );
               if (remaining > 0) return false;
               return (yield* wakeBatch.release(group.groupId)) > 0;
             }),

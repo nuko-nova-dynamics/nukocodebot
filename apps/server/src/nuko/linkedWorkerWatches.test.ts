@@ -702,6 +702,7 @@ it.effect("catch-up keeps only the newest reply and folds it into a single end w
 it.effect.each([
   { asks: false, now: 0 },
   { asks: true, now: 1 },
+  { asks: undefined, now: 1 },
 ])(
   "a linked worker's still-working reply with asks $asks starts $now Bot turns",
   ({ asks, now }) => {
@@ -724,7 +725,9 @@ it.effect.each([
             startedAt: "2026-11-30T05:42:34Z",
             ...(ordinal === 1
               ? {}
-              : { nukoReplyOrigin: "watcher" as const, nukoReplyAsks: ordinal === 2 && asks }),
+              : asks === undefined
+                ? { nukoReplyOrigin: "watcher" as const }
+                : { nukoReplyOrigin: "watcher" as const, nukoReplyAsks: ordinal === 2 && asks }),
           }));
       const checked: { ordinal: number; pending?: boolean } = { ordinal: 0 };
       const poll = (latest: number, pendingBackgroundTasks: ReadonlyArray<object>) =>
@@ -751,7 +754,7 @@ it.effect.each([
       const review = [{ taskId: "review", kind: "subagent" }];
       yield* poll(2, review);
       expect(orchestration.sent).toHaveLength(now);
-      if (asks) expect(orchestration.sent[0]?.text).toContain("Read run 2");
+      if (now === 1) expect(orchestration.sent[0]?.text).toContain("Read run 2");
       // Past the cooldown, the next poll of the still-working worker sends nothing more. The
       // watch loop passes the Bot's stored reply status, as in production.
       yield* TestClock.adjust("11 minutes");
@@ -769,9 +772,158 @@ it.effect.each([
       expect(orchestration.sent).toHaveLength(now + 1);
       const end = orchestration.sent[now]?.text;
       expect(end).toContain("Linked worker's turn completed.");
-      if (asks) expect(end).not.toContain("Earlier reply");
+      if (now === 1) expect(end).not.toContain("Earlier reply");
       else expect(end).toContain("Earlier reply in run 2. It replied to your message.");
       expect(yield* bots.watches(leader.id)).toEqual([]);
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect(
+  "delivers every actionable reply that lands in one linked poll before advancing the cursor (S3)",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread(botThreadId, {
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      const watched = { ...target, runId: RunId.make("run-1") };
+      yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
+      const checked: { ordinal: number; pending?: boolean } = { ordinal: 1 };
+      const recentRuns = [3, 2, 1].map((ordinal) => ({
+        ...run(`run-${ordinal}`, ordinal, "completed", "2026-11-30T05:44:00Z"),
+        runId: RunId.make(`run-${ordinal}`),
+        startedAt: "2026-11-30T05:43:00Z",
+        ...(ordinal === 1 ? {} : { nukoReplyOrigin: "watcher" as const, nukoReplyAsks: true }),
+      }));
+      const snapshot = worker(recentRuns, {
+        latestRunId: "run-3",
+        activeRunId: null,
+        pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
+      });
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(snapshot) },
+        bots,
+        scope,
+        leader.id,
+        watched,
+        0,
+        undefined,
+        undefined,
+        checked,
+      );
+      expect(orchestration.sent).toHaveLength(2);
+      expect(orchestration.sent[0]?.text).toContain("Read run 2");
+      expect(orchestration.sent[1]?.text).toContain("Read run 3");
+      expect(checked.ordinal).toBe(3);
+
+      // A later poll carrying both an actionable reply (run 4) and a quiet direct reply (run 5)
+      // wakes immediately for run 4 and preserves run 5 for the end wake (S8).
+      const mixedRuns = [5, 4, 3, 2, 1].map((ordinal) => ({
+        ...run(`run-${ordinal}`, ordinal, "completed", "2026-11-30T05:45:00Z"),
+        runId: RunId.make(`run-${ordinal}`),
+        startedAt: "2026-11-30T05:44:30Z",
+        ...(ordinal === 4
+          ? { nukoReplyOrigin: "watcher" as const, nukoReplyAsks: true }
+          : ordinal === 5
+            ? { nukoReplyOrigin: "watcher" as const, nukoReplyAsks: false }
+            : {}),
+      }));
+      yield* followLinkedWorker(
+        {
+          readThread: () =>
+            Effect.succeed(
+              worker(mixedRuns, {
+                latestRunId: "run-5",
+                activeRunId: null,
+                pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
+              }),
+            ),
+        },
+        bots,
+        scope,
+        leader.id,
+        watched,
+        0,
+        undefined,
+        undefined,
+        checked,
+      );
+      expect(orchestration.sent).toHaveLength(3);
+      expect(orchestration.sent[2]?.text).toContain("Read run 4");
+      expect(checked.ordinal).toBe(5);
+
+      const endRuns = [6, 5, 4, 3, 2, 1].map((ordinal) => ({
+        ...run(`run-${ordinal}`, ordinal, "completed", "2026-11-30T05:46:00Z"),
+        runId: RunId.make(`run-${ordinal}`),
+        startedAt: "2026-11-30T05:45:30Z",
+      }));
+      yield* followLinkedWorker(
+        {
+          readThread: () =>
+            Effect.succeed(
+              worker(endRuns, {
+                latestRunId: "run-6",
+                activeRunId: null,
+                pendingBackgroundTasks: [],
+              }),
+            ),
+        },
+        bots,
+        scope,
+        leader.id,
+        watched,
+        0,
+        undefined,
+        undefined,
+        checked,
+      );
+      expect(orchestration.sent).toHaveLength(4);
+      expect(orchestration.sent[3]?.text).toContain("Earlier reply in run 5.");
+
+      // If an actionable reply (run 7) and a quiet closing reply (run 8) both land before the
+      // next poll, the end wake folds run 7 instead of letting the closing run drop it.
+      const watched2 = {
+        ...target,
+        threadId: ThreadId.make("linked-worker-s10"),
+        runId: RunId.make("run-1"),
+      };
+      yield* bots.addWatch(leader.id, { ...watched2, reason: "launched" });
+      const checked2: { ordinal: number; pending?: boolean } = { ordinal: 1 };
+      const closingRuns = [8, 7, 1].map((ordinal) => ({
+        ...run(`run-${ordinal}`, ordinal, "completed", "2026-11-30T05:47:00Z"),
+        runId: RunId.make(`run-${ordinal}`),
+        startedAt: "2026-11-30T05:46:30Z",
+        ...(ordinal === 7
+          ? { nukoReplyOrigin: "watcher" as const, nukoReplyAsks: true }
+          : ordinal === 8
+            ? { nukoReplyOrigin: "watcher" as const, nukoReplyAsks: false }
+            : {}),
+      }));
+      yield* followLinkedWorker(
+        {
+          readThread: () =>
+            Effect.succeed(
+              worker(closingRuns, {
+                latestRunId: "run-8",
+                activeRunId: null,
+                pendingBackgroundTasks: [],
+              }),
+            ),
+        },
+        bots,
+        scope,
+        leader.id,
+        watched2,
+        0,
+        undefined,
+        undefined,
+        checked2,
+      );
+      expect(orchestration.sent).toHaveLength(5);
+      expect(orchestration.sent[4]?.text).toContain("Linked worker's turn completed.");
+      expect(orchestration.sent[4]?.text).toContain("Earlier reply in run 7.");
     }).pipe(provideBots(orchestration));
   },
 );
