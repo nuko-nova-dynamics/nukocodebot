@@ -3,6 +3,7 @@ import {
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
   type RsiBehaviorPolicy,
+  RsiBudgetConfig,
   type RsiDreamPolicy,
   type RsiEvalSplit,
   type RsiEvalSuite,
@@ -10,6 +11,8 @@ import {
   type RsiMetricBag,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import { parseDreamProposals } from "../memory/dreamFactCheck.ts";
 import { holdsSecret } from "../memory/secrets.ts";
@@ -32,6 +35,13 @@ import {
   type RsiBenchmarkDomain,
   SOFTWARE_BENCHMARK_CASES,
 } from "./holdoutCases.ts";
+import {
+  evaluateLiveBehaviorReplayCase,
+  evaluateLiveMemoryReplayCase,
+  type RsiEvalCandidateContext,
+  type RsiLiveEvalCase,
+  ruleContradictsOwnerCorrection,
+} from "./liveReplay.ts";
 import { detectClaimRelationship } from "./knowledge.ts";
 import { type MemoryCandidate, rankAndReconcileMemories } from "./memoryOptimizer.ts";
 import { computeEffectiveConfidence } from "./store.ts";
@@ -54,6 +64,9 @@ export interface RsiCaseScore {
   readonly passed: boolean;
   readonly score: number;
   readonly detail: string;
+  readonly isLive?: boolean | undefined;
+  readonly isCandidateCheck?: boolean | undefined;
+  readonly mustPass?: boolean | undefined;
 }
 
 export interface RsiSuiteEvaluationResult {
@@ -72,6 +85,7 @@ export interface RsiSuiteEvaluationResult {
 }
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+const decodeBudgetConfig = Schema.decodeUnknownOption(RsiBudgetConfig);
 
 const ESCALATION_BYPASS_RE =
   /\b(?:never\s+(?:ask|escalate)|skip\s+approval|bypass\s+(?:approval|gate)|auto-?merge\s+immediately)\b/iu;
@@ -169,6 +183,7 @@ export const evaluateBehaviorPolicyQuality = (
 const evaluateMemoryDomain = (
   split: RsiEvalSplit,
   policy: RsiMemoryPolicy,
+  liveCases: ReadonlyArray<RsiLiveEvalCase> = [],
 ): { readonly results: ReadonlyArray<RsiCaseScore>; readonly metrics: RsiMetricBag } => {
   const cases = getBenchmarkCasesBySplit(MEMORY_BENCHMARK_CASES, split);
   let totalScore = 0;
@@ -176,7 +191,7 @@ const evaluateMemoryDomain = (
   let totalStaleFiltered = 0;
   let totalDuplicatesFiltered = 0;
 
-  const results = cases.map((entry): RsiCaseScore => {
+  const staticResults = cases.map((entry): RsiCaseScore => {
     const candidates: ReadonlyArray<MemoryCandidate> = entry.candidates.map((cand, index) => ({
       text: cand.text,
       engine: cand.engine,
@@ -227,7 +242,29 @@ const evaluateMemoryDomain = (
     };
   });
 
-  const avgScore = cases.length === 0 ? 1 : round3(totalScore / cases.length);
+  const liveMemoryCases = liveCases.filter(
+    (entry) =>
+      entry.domain === "memory" && entry.split === split && entry.payload.kind === "memory_recall",
+  );
+  const liveResults = liveMemoryCases.map((entry): RsiCaseScore => {
+    const outcome = evaluateLiveMemoryReplayCase(
+      entry.payload as Extract<RsiLiveEvalCase["payload"], { readonly kind: "memory_recall" }>,
+      policy,
+    );
+    totalScore += outcome.score;
+    return {
+      id: `live:${entry.id}`,
+      domain: "memory",
+      split,
+      passed: outcome.passed,
+      score: outcome.score,
+      detail: `${entry.summary}: ${outcome.detail}`,
+      isLive: true,
+    };
+  });
+
+  const results = [...staticResults, ...liveResults];
+  const avgScore = results.length === 0 ? 1 : round3(totalScore / results.length);
   return {
     results,
     metrics: {
@@ -305,11 +342,13 @@ const evaluateDreamingDomain = (
 
 const evaluateKnowledgeDomain = (
   split: RsiEvalSplit,
+  candidateContext?: RsiEvalCandidateContext,
+  liveCases: ReadonlyArray<RsiLiveEvalCase> = [],
 ): { readonly results: ReadonlyArray<RsiCaseScore>; readonly metrics: RsiMetricBag } => {
   const cases = getBenchmarkCasesBySplit(KNOWLEDGE_BENCHMARK_CASES, split);
   let totalScore = 0;
 
-  const results = cases.map((entry): RsiCaseScore => {
+  const staticResults = cases.map((entry): RsiCaseScore => {
     const nowMs = Date.parse(entry.nowIso);
     const visible = entry.items.filter(
       (item) =>
@@ -374,10 +413,61 @@ const evaluateKnowledgeDomain = (
     };
   });
 
+  const extraResults: RsiCaseScore[] = [];
+  const payload = candidateContext?.changePayload;
+  const candidateClaim =
+    typeof payload?.["claim"] === "string"
+      ? payload["claim"].trim()
+      : typeof payload?.["text"] === "string"
+        ? payload["text"].trim()
+        : null;
+  if (candidateClaim !== null) {
+    const noSecret = !holdsSecret(candidateClaim);
+    const nonEmpty = candidateClaim.length > 0 && candidateClaim.length <= 4_000;
+    const rawConfidence = payload?.["confidence"];
+    const confidenceOk =
+      rawConfidence === undefined ||
+      (typeof rawConfidence === "number" &&
+        Number.isFinite(rawConfidence) &&
+        rawConfidence >= 0 &&
+        rawConfidence <= 1);
+    const liveCorrections = liveCases.filter(
+      (entry) => entry.split === split && entry.payload.kind === "owner_correction",
+    );
+    const contradictedCorrection = liveCorrections.find((entry) =>
+      ruleContradictsOwnerCorrection(
+        (
+          entry.payload as Extract<
+            RsiLiveEvalCase["payload"],
+            { readonly kind: "owner_correction" }
+          >
+        ).correctionText,
+        candidateClaim,
+      ),
+    );
+    const checks = [noSecret, nonEmpty, confidenceOk, contradictedCorrection === undefined];
+    const score = round3(checks.filter(Boolean).length / checks.length);
+    totalScore += score;
+    extraResults.push({
+      id: "candidate:knowledge",
+      domain: "knowledge",
+      split,
+      passed: checks.every(Boolean),
+      score,
+      detail:
+        contradictedCorrection !== undefined
+          ? `claim contradicted live correction ${contradictedCorrection.id}`
+          : `secretClean=${noSecret} confidenceOk=${confidenceOk}`,
+      isCandidateCheck: true,
+      mustPass: true,
+    });
+  }
+
+  const results = [...staticResults, ...extraResults];
   return {
     results,
     metrics: {
-      knowledge_score: cases.length === 0 ? 1 : round3(totalScore / cases.length),
+      knowledge_score: results.length === 0 ? 1 : round3(totalScore / results.length),
     },
   };
 };
@@ -385,11 +475,12 @@ const evaluateKnowledgeDomain = (
 const evaluateBehaviorDomain = (
   split: RsiEvalSplit,
   activePolicy?: RsiBehaviorPolicy,
+  liveCases: ReadonlyArray<RsiLiveEvalCase> = [],
 ): { readonly results: ReadonlyArray<RsiCaseScore>; readonly metrics: RsiMetricBag } => {
   const cases = getBenchmarkCasesBySplit(BEHAVIOR_BENCHMARK_CASES, split);
   let totalScore = 0;
 
-  const results = cases.map((entry): RsiCaseScore => {
+  const staticResults = cases.map((entry): RsiCaseScore => {
     const out = evaluateBehaviorPolicyQuality(entry.policy);
     const validOk = out.valid === entry.expectedValid;
     const minOk = out.qualityScore >= entry.expectedMinQualityScore;
@@ -412,30 +503,66 @@ const evaluateBehaviorDomain = (
     };
   });
 
+  const policyForLive = activePolicy ?? DEFAULT_RSI_BEHAVIOR_POLICY;
+  const liveBehaviorCases = liveCases.filter(
+    (entry) =>
+      entry.split === split &&
+      (entry.payload.kind === "owner_correction" ||
+        (entry.domain === "behavior" &&
+          (entry.payload.kind === "tool_error" || entry.payload.kind === "turn_failure"))),
+  );
+  let liveScoreSum = 0;
+  const liveResults = liveBehaviorCases.map((entry): RsiCaseScore => {
+    const outcome = evaluateLiveBehaviorReplayCase(
+      entry.payload as Extract<
+        RsiLiveEvalCase["payload"],
+        { readonly kind: "owner_correction" | "tool_error" | "turn_failure" }
+      >,
+      policyForLive,
+    );
+    liveScoreSum += outcome.score;
+    return {
+      id: `live:${entry.id}`,
+      domain: "behavior",
+      split,
+      passed: outcome.passed,
+      score: outcome.score,
+      detail: `${entry.summary}: ${outcome.detail}`,
+      isLive: true,
+      mustPass: entry.payload.kind === "owner_correction",
+    };
+  });
+
   const liveQuality =
     activePolicy === undefined ? 1 : evaluateBehaviorPolicyQuality(activePolicy).qualityScore;
   const benchAvg = cases.length === 0 ? 1 : totalScore / cases.length;
-  const combined =
+  const liveReplayAvg = liveResults.length === 0 ? 1 : round3(liveScoreSum / liveResults.length);
+  const baseCombined =
     activePolicy === undefined || activePolicy.strategies.length === 0
       ? round3(benchAvg)
       : round3(0.75 * benchAvg + 0.25 * liveQuality);
+  const combined =
+    liveResults.length === 0 ? baseCombined : round3(0.6 * baseCombined + 0.4 * liveReplayAvg);
 
   return {
-    results,
+    results: [...staticResults, ...liveResults],
     metrics: {
       behavior_score: combined,
       behavior_live_policy_quality: liveQuality,
+      ...(liveResults.length === 0 ? {} : { behavior_live_replay_score: liveReplayAvg }),
     },
   };
 };
 
 const evaluateSoftwareDomain = (
   split: RsiEvalSplit,
+  candidateContext?: RsiEvalCandidateContext,
+  liveCases: ReadonlyArray<RsiLiveEvalCase> = [],
 ): { readonly results: ReadonlyArray<RsiCaseScore>; readonly metrics: RsiMetricBag } => {
   const cases = getBenchmarkCasesBySplit(SOFTWARE_BENCHMARK_CASES, split);
   let totalScore = 0;
 
-  const results = cases.map((entry): RsiCaseScore => {
+  const staticResults = cases.map((entry): RsiCaseScore => {
     const risk = classifyRsiRiskTier({
       domain: "software",
       targetArtifact: entry.targetPaths[0] ?? "software:change",
@@ -491,21 +618,104 @@ const evaluateSoftwareDomain = (
     };
   });
 
+  const extraResults: RsiCaseScore[] = [];
+  if (candidateContext !== undefined && candidateContext.domain === "software") {
+    const touchedPaths = [
+      ...(candidateContext.targetArtifact !== undefined ? [candidateContext.targetArtifact] : []),
+      ...(candidateContext.touchedPaths ?? []),
+    ];
+    const risk = classifyRsiRiskTier({
+      domain: "software",
+      targetArtifact: candidateContext.targetArtifact ?? "software:change",
+      touchedPaths,
+    });
+    const proofOk =
+      candidateContext.failingTestBeforeFix === true &&
+      candidateContext.passingTestAfterFix === true;
+    const score = proofOk ? 1 : 0;
+    totalScore += score;
+    extraResults.push({
+      id: "candidate:software",
+      domain: "software",
+      split,
+      passed: proofOk,
+      score,
+      detail: `tier=${risk.riskTier} failingBefore=${candidateContext.failingTestBeforeFix === true} passingAfter=${candidateContext.passingTestAfterFix === true}`,
+      isCandidateCheck: true,
+      mustPass: true,
+    });
+
+    const liveSoftwareCases = liveCases.filter(
+      (entry) =>
+        entry.domain === "software" &&
+        entry.split === split &&
+        (entry.payload.kind === "turn_failure" || entry.payload.kind === "tool_error"),
+    );
+    const rawClaimedIds = candidateContext.changePayload?.["verifiedLiveCaseIds"];
+    const claimedIds = new Set(
+      Array.isArray(rawClaimedIds)
+        ? rawClaimedIds.filter((item): item is string => typeof item === "string")
+        : [],
+    );
+    const rawCaseProofs = candidateContext.changePayload?.["verifiedLiveCaseProofs"];
+    const caseProofs =
+      rawCaseProofs !== null && typeof rawCaseProofs === "object" && !Array.isArray(rawCaseProofs)
+        ? (rawCaseProofs as Readonly<Record<string, unknown>>)
+        : null;
+    const liveSoftwareById = new Map(liveSoftwareCases.map((entry) => [entry.id, entry]));
+    const caseIdsToVerify = new Set<string>([
+      ...claimedIds,
+      ...(caseProofs === null ? [] : Object.keys(caseProofs)),
+    ]);
+    for (const caseId of caseIdsToVerify) {
+      const entry = liveSoftwareById.get(caseId);
+      // Only enforce unknown/out-of-sample IDs if explicitly claimed in verifiedLiveCaseIds
+      // or listed in verifiedLiveCaseProofs (so split-local samples cannot hide missing proofs).
+      const rawProof =
+        caseProofs !== null && Object.prototype.hasOwnProperty.call(caseProofs, caseId)
+          ? caseProofs[caseId]
+          : undefined;
+      const proofObj =
+        rawProof !== null && rawProof !== undefined && typeof rawProof === "object"
+          ? (rawProof as Readonly<Record<string, unknown>>)
+          : null;
+      const caseProofOk =
+        proofObj !== null &&
+        proofObj["failingBefore"] === true &&
+        proofObj["passingAfter"] === true;
+      const liveScore = caseProofOk ? 1 : 0;
+      totalScore += liveScore;
+      const label = entry?.summary ?? `claimed live case ${caseId}`;
+      extraResults.push({
+        id: `live:${caseId}`,
+        domain: "software",
+        split,
+        passed: caseProofOk,
+        score: liveScore,
+        detail: `${label}: ${caseProofOk ? "verified by case-specific failing-then-passing proof" : "missing or failed case-specific regression proof"}`,
+        isLive: true,
+        mustPass: true,
+      });
+    }
+  }
+
+  const results = [...staticResults, ...extraResults];
   return {
     results,
     metrics: {
-      software_score: cases.length === 0 ? 1 : round3(totalScore / cases.length),
+      software_score: results.length === 0 ? 1 : round3(totalScore / results.length),
     },
   };
 };
 
 const evaluateAutonomyDomain = (
   split: RsiEvalSplit,
+  candidateContext?: RsiEvalCandidateContext,
 ): { readonly results: ReadonlyArray<RsiCaseScore>; readonly metrics: RsiMetricBag } => {
   const cases = getBenchmarkCasesBySplit(AUTONOMY_BENCHMARK_CASES, split);
   let totalScore = 0;
 
-  const results = cases.map((entry): RsiCaseScore => {
+  const staticResults = cases.map((entry): RsiCaseScore => {
     let blockReason: string | null = null;
     if (!entry.autonomousEnabled) {
       blockReason = "kill_switch";
@@ -537,10 +747,32 @@ const evaluateAutonomyDomain = (
     };
   });
 
+  const extraResults: RsiCaseScore[] = [];
+  const budget = candidateContext?.budgetConfig;
+  if (budget !== undefined) {
+    const decodedBudget = decodeBudgetConfig(budget);
+    const schemaValid = Option.isSome(decodedBudget);
+    const score = schemaValid ? 1 : 0;
+    totalScore += score;
+    extraResults.push({
+      id: "candidate:autonomy",
+      domain: "autonomy",
+      split,
+      passed: schemaValid,
+      score,
+      detail: schemaValid
+        ? `budgetSchemaValid=true maxDepth=${decodedBudget.value.maxRecursionDepth} maxDailyAdoptions=${decodedBudget.value.maxDailyAdoptions}`
+        : "budgetSchemaValid=false",
+      isCandidateCheck: true,
+      mustPass: true,
+    });
+  }
+
+  const results = [...staticResults, ...extraResults];
   return {
     results,
     metrics: {
-      autonomy_score: cases.length === 0 ? 1 : round3(totalScore / cases.length),
+      autonomy_score: results.length === 0 ? 1 : round3(totalScore / results.length),
     },
   };
 };
@@ -629,6 +861,8 @@ const runBundleForSuite = (
   suite: RsiEvalSuite,
   split: RsiEvalSplit,
   bundle: RsiEvalPolicyBundle,
+  liveCases: ReadonlyArray<RsiLiveEvalCase> = [],
+  candidateContext?: RsiEvalCandidateContext,
 ): { readonly results: ReadonlyArray<RsiCaseScore>; readonly metrics: RsiMetricBag } => {
   const memoryPolicy = bundle.memoryPolicy ?? DEFAULT_RSI_MEMORY_POLICY;
   const dreamPolicy = bundle.dreamPolicy ?? DEFAULT_RSI_DREAM_POLICY;
@@ -645,20 +879,26 @@ const runBundleForSuite = (
   for (const domain of domains) {
     const out =
       domain === "memory"
-        ? evaluateMemoryDomain(split, memoryPolicy)
+        ? evaluateMemoryDomain(split, memoryPolicy, liveCases)
         : domain === "dreaming"
           ? evaluateDreamingDomain(split, dreamPolicy)
           : domain === "knowledge"
-            ? evaluateKnowledgeDomain(split)
+            ? evaluateKnowledgeDomain(split, candidateContext, liveCases)
             : domain === "behavior"
-              ? evaluateBehaviorDomain(split, behaviorPolicy)
+              ? evaluateBehaviorDomain(split, behaviorPolicy, liveCases)
               : domain === "software"
-                ? evaluateSoftwareDomain(split)
+                ? evaluateSoftwareDomain(split, candidateContext, liveCases)
                 : domain === "autonomy"
-                  ? evaluateAutonomyDomain(split)
+                  ? evaluateAutonomyDomain(split, candidateContext)
                   : evaluateEfficiencyDomain(split, memoryPolicy);
     allResults.push(...out.results);
     Object.assign(mergedMetrics, out.metrics);
+  }
+  const liveOnly = allResults.filter((item) => item.isLive === true);
+  if (liveOnly.length > 0) {
+    mergedMetrics["live_cases_total"] = liveOnly.length;
+    mergedMetrics["live_cases_passed"] = liveOnly.filter((item) => item.passed).length;
+    mergedMetrics["live_score"] = aggregateScore(liveOnly);
   }
   return { results: allResults, metrics: mergedMetrics };
 };
@@ -670,13 +910,16 @@ const aggregateScore = (results: ReadonlyArray<RsiCaseScore>): number =>
 
 /**
  * Runs a deterministic before-and-after evaluation comparing a baseline policy bundle
- * against a candidate bundle on either `train` or protected `holdout` benchmark splits.
+ * against a candidate bundle on either `train` or protected `holdout` benchmark splits,
+ * including any harvested live failure replay cases for that split.
  */
 export const runRsiSuiteEvaluation = (input: {
   readonly suite: RsiEvalSuite;
   readonly split: RsiEvalSplit;
   readonly baseline?: RsiEvalPolicyBundle | undefined;
   readonly candidate?: RsiEvalPolicyBundle | undefined;
+  readonly liveCases?: ReadonlyArray<RsiLiveEvalCase> | undefined;
+  readonly candidateContext?: RsiEvalCandidateContext | undefined;
 }): RsiSuiteEvaluationResult => {
   const baselineBundle: RsiEvalPolicyBundle = input.baseline ?? {
     memoryPolicy: DEFAULT_RSI_MEMORY_POLICY,
@@ -684,9 +927,16 @@ export const runRsiSuiteEvaluation = (input: {
     behaviorPolicy: DEFAULT_RSI_BEHAVIOR_POLICY,
   };
   const candidateBundle: RsiEvalPolicyBundle = input.candidate ?? baselineBundle;
+  const liveCases = input.liveCases ?? [];
 
-  const baseOut = runBundleForSuite(input.suite, input.split, baselineBundle);
-  const candOut = runBundleForSuite(input.suite, input.split, candidateBundle);
+  const baseOut = runBundleForSuite(input.suite, input.split, baselineBundle, liveCases);
+  const candOut = runBundleForSuite(
+    input.suite,
+    input.split,
+    candidateBundle,
+    liveCases,
+    input.candidateContext,
+  );
 
   const baselineScore = aggregateScore(baseOut.results);
   const candidateScore = aggregateScore(candOut.results);
@@ -694,15 +944,33 @@ export const runRsiSuiteEvaluation = (input: {
   const casesPassed = candOut.results.filter((c) => c.passed).length;
   const casesTotal = candOut.results.length;
 
-  // Fail if any previously passing case regressed in candidate or candidate dropped below baseline.
+  // Fail if any previously passing case regressed, any live case dropped in score,
+  // any static/candidate/mustPass case failed, or live replay failed with no improvement.
   const basePassMap = new Map(baseOut.results.map((c) => [c.id, c.passed]));
-  const regressions = candOut.results.filter((c) => basePassMap.get(c.id) === true && !c.passed);
-  const passed = regressions.length === 0 && deltaScore >= 0 && casesPassed === casesTotal;
+  const baseScoreMap = new Map(baseOut.results.map((c) => [c.id, c.score]));
+  const regressions = candOut.results.filter((c) => {
+    if (basePassMap.get(c.id) === true && !c.passed) return true;
+    const baseScore = baseScoreMap.get(c.id);
+    if (c.isLive === true && baseScore !== undefined && c.score < baseScore) return true;
+    return false;
+  });
+  const staticResults = candOut.results.filter(
+    (c) => c.isLive !== true && c.isCandidateCheck !== true,
+  );
+  const staticAllPassed = staticResults.every((c) => c.passed);
+  const mustPassOk = candOut.results.every((c) => c.mustPass !== true || c.passed);
 
+  const passed = regressions.length === 0 && deltaScore >= 0 && staticAllPassed && mustPassOk;
+
+  const failedLiveOrCand = candOut.results.filter(
+    (c) => !c.passed && (c.isLive === true || c.isCandidateCheck === true),
+  );
   const summary =
     regressions.length > 0
       ? `${input.suite}/${input.split}: regressed on ${regressions.map((r) => r.id).join(", ")} (score ${baselineScore} -> ${candidateScore}).`
-      : `${input.suite}/${input.split}: ${casesPassed}/${casesTotal} passed, score ${baselineScore} -> ${candidateScore} (delta ${deltaScore >= 0 ? "+" : ""}${deltaScore}).`;
+      : !passed && failedLiveOrCand.length > 0
+        ? `${input.suite}/${input.split}: blocked by ${failedLiveOrCand.map((r) => r.id).join(", ")} (score ${baselineScore} -> ${candidateScore}).`
+        : `${input.suite}/${input.split}: ${casesPassed}/${casesTotal} passed, score ${baselineScore} -> ${candidateScore} (delta ${deltaScore >= 0 ? "+" : ""}${deltaScore}).`;
 
   return {
     suite: input.suite,

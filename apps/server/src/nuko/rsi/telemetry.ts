@@ -28,7 +28,13 @@ import {
   type RateTable,
 } from "../../usage/usagePricing.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
-import { ensureRsiTables, recordTelemetryRow, upsertWeakness } from "./store.ts";
+import { normalizeLiveEvalFingerprint, sanitizeLiveEvalText } from "./liveReplay.ts";
+import {
+  ensureRsiTables,
+  recordTelemetryRow,
+  upsertLiveEvalCase,
+  upsertWeakness,
+} from "./store.ts";
 
 export type ModelRateTable = RateTable;
 
@@ -398,12 +404,16 @@ export interface RecordTurnTelemetryInput {
   readonly priceOverrides?: Readonly<Record<string, UsageModelPriceOverride>> | undefined;
   readonly durationMs?: number | undefined;
   readonly toolErrors?: number | undefined;
+  readonly failedTools?: ReadonlyArray<string> | undefined;
+  readonly failureSummary?: string | undefined;
   readonly compactionOccurred?: boolean | undefined;
   readonly stallOccurred?: boolean | undefined;
+  readonly correctionOccurred?: boolean | undefined;
   readonly recallInjectedChars?: number | undefined;
   readonly recallStaleFiltered?: number | undefined;
   readonly recallDuplicatesFiltered?: number | undefined;
   readonly outcome?: string | undefined;
+  readonly startedAt?: string | null | undefined;
   readonly createdAt: string;
 }
 
@@ -443,6 +453,7 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
   const toolErrors = safeTokenCount(input.toolErrors);
   const compactionOccurred = input.compactionOccurred === true;
   const stallOccurred = input.stallOccurred === true;
+  const correctionOccurred = input.correctionOccurred === true;
   const recallInjectedChars = safeTokenCount(input.recallInjectedChars);
   const recallStaleFiltered = safeTokenCount(input.recallStaleFiltered);
   const recallDuplicatesFiltered = safeTokenCount(input.recallDuplicatesFiltered);
@@ -489,14 +500,17 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     toolErrors,
     compactionOccurred,
     stallOccurred,
+    correctionOccurred,
     recallInjectedChars,
     recallStaleFiltered,
     recallDuplicatesFiltered,
     outcome,
+    startedAt: input.startedAt ?? null,
     createdAt: input.createdAt,
   });
 
-  const isSyntheticRow = input.id.startsWith("rec-") || input.id.startsWith("stall-");
+  const isSyntheticRow =
+    input.id.startsWith("rec-") || input.id.startsWith("stall-") || input.id.startsWith("corr-");
   const recentRows = isSyntheticRow
     ? ([] as ReadonlyArray<RecentTelemetryRow>)
     : yield* sql<RecentTelemetryRow>`
@@ -515,6 +529,7 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
         WHERE bot_thread_id = ${input.botThreadId}
           AND id NOT LIKE 'rec-%'
           AND id NOT LIKE 'stall-%'
+          AND id NOT LIKE 'corr-%'
         ORDER BY created_at DESC, rowid DESC
         LIMIT ${ROLLING_WINDOW_SIZE}
       `;
@@ -543,6 +558,36 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
       nowIso: input.createdAt,
     });
     weaknessesUpdated += 1;
+
+    if (toolErrors >= SINGLE_TURN_TOOL_ERROR_THRESHOLD) {
+      const failedTools = (input.failedTools ?? [])
+        .map((t) => sanitizeLiveEvalText(t, 80))
+        .filter((t): t is string => t !== null)
+        .slice(0, 6);
+      const summaryText =
+        sanitizeLiveEvalText(
+          input.failureSummary ??
+            `Tool error burst (${toolErrors} errors${failedTools.length > 0 ? `: ${failedTools.join(", ")}` : ""})`,
+          300,
+        ) ?? `Tool error burst (${toolErrors} errors)`;
+      const fpKey = failedTools.length > 0 ? failedTools.join(",") : `${input.category}:${outcome}`;
+      yield* upsertLiveEvalCase(sql, {
+        id: `lec-${yield* nextWeaknessId()}`,
+        botThreadId: input.botThreadId,
+        domain: "behavior",
+        source: "tool_error",
+        fingerprint: normalizeLiveEvalFingerprint("tool_error", fpKey),
+        summary: summaryText,
+        payload: {
+          kind: "tool_error",
+          failedTools,
+          errorSummary: summaryText,
+          toolErrors,
+          outcome,
+        },
+        nowIso: input.createdAt,
+      }).pipe(Effect.ignore);
+    }
   }
 
   if (stallOccurred) {
@@ -560,19 +605,50 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     weaknessesUpdated += 1;
   }
 
-  if (outcome === "failed" || outcome === "interrupted") {
-    yield* upsertWeakness(sql, {
-      id: yield* nextWeaknessId(),
+  if (outcome === "failed" || outcome === "interrupted" || stallOccurred) {
+    if (outcome === "failed" || outcome === "interrupted") {
+      yield* upsertWeakness(sql, {
+        id: yield* nextWeaknessId(),
+        botThreadId: input.botThreadId,
+        domain: "software",
+        source: "telemetry",
+        title: "Turn ended with failure or interruption",
+        evidence: `Turn ${input.id} on thread ${input.threadId} ended with outcome "${outcome}" (model: ${input.model ?? "unknown"}).`,
+        fingerprint: "telemetry:turn-failures",
+        severity: 3,
+        nowIso: input.createdAt,
+      });
+      weaknessesUpdated += 1;
+    }
+
+    const failedTools = (input.failedTools ?? [])
+      .map((t) => sanitizeLiveEvalText(t, 80))
+      .filter((t): t is string => t !== null)
+      .slice(0, 6);
+    const summaryText =
+      sanitizeLiveEvalText(
+        input.failureSummary ??
+          `Turn ${stallOccurred ? "stalled" : outcome} (${input.category}${failedTools.length > 0 ? `, tools: ${failedTools.join(", ")}` : ""})`,
+        300,
+      ) ?? `Turn ${stallOccurred ? "stalled" : outcome}`;
+    const fpKey = `${stallOccurred ? "stalled" : outcome}:${input.category}:${failedTools.join(",") || "none"}`;
+    yield* upsertLiveEvalCase(sql, {
+      id: `lec-${yield* nextWeaknessId()}`,
       botThreadId: input.botThreadId,
       domain: "software",
-      source: "telemetry",
-      title: "Turn ended with failure or interruption",
-      evidence: `Turn ${input.id} on thread ${input.threadId} ended with outcome "${outcome}" (model: ${input.model ?? "unknown"}).`,
-      fingerprint: "telemetry:turn-failures",
-      severity: 3,
+      source: "turn_failure",
+      fingerprint: normalizeLiveEvalFingerprint("turn_failure", fpKey),
+      summary: summaryText,
+      payload: {
+        kind: "turn_failure",
+        outcome: stallOccurred ? "stalled" : outcome,
+        errorSummary: summaryText,
+        failedTools,
+        compactionOccurred,
+        usdCost,
+      },
       nowIso: input.createdAt,
-    });
-    weaknessesUpdated += 1;
+    }).pipe(Effect.ignore);
   }
 
   if (
@@ -942,12 +1018,22 @@ export function handleOrchestrationDomainEventForRsi(
 
       const sortedMatchingItems = matchingItems.toSorted((a, b) => a.ordinal - b.ordinal);
       let toolErrors = 0;
+      const failedTools: string[] = [];
       let compactionOccurred = false;
       let scheduledTaskId: string | null = null;
       let initiatingTrigger: "wake" | "user" | "scheduled" | "compaction" | null = null;
 
       for (const item of sortedMatchingItems) {
-        if (isFailedToolItem(item)) toolErrors += 1;
+        if (isFailedToolItem(item)) {
+          toolErrors += 1;
+          if (failedTools.length < 6) {
+            const label =
+              item.type === "dynamic_tool" && typeof item.toolName === "string"
+                ? item.toolName
+                : item.type;
+            if (!failedTools.includes(label)) failedTools.push(label);
+          }
+        }
         if (item.type === "compaction") compactionOccurred = true;
         if (initiatingTrigger !== null) continue;
         if (item.type === "notification") {
@@ -1029,6 +1115,7 @@ export function handleOrchestrationDomainEventForRsi(
         deps.resolvePriceOverrides === undefined
           ? undefined
           : yield* deps.resolvePriceOverrides().pipe(Effect.orElseSucceed(() => undefined));
+      const startedAt = turn.startedAt !== null ? DateTime.formatIso(turn.startedAt) : null;
       const createdAt = DateTime.formatIso(turn.completedAt ?? event.occurredAt);
 
       yield* recordTurnTelemetryAndDetectWeaknesses(deps.sql, {
@@ -1062,8 +1149,10 @@ export function handleOrchestrationDomainEventForRsi(
         priceOverrides,
         durationMs,
         toolErrors,
+        ...(failedTools.length > 0 ? { failedTools } : {}),
         compactionOccurred,
         outcome: turn.status,
+        startedAt,
         createdAt,
       });
 

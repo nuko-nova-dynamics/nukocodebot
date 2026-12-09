@@ -356,6 +356,9 @@ export function appendRecall(
     readonly onAccepted?: ((accepted: ReadonlyArray<MemoryMatch>) => void) | undefined;
     readonly onRecallStats?: ((stats: TurnRecallStats) => void) | undefined;
     readonly onRecallMetrics?: ((stats: TurnRecallStats) => void) | undefined;
+    readonly onEligibleMemoryCandidates?:
+      | ((candidates: ReadonlyArray<MemoryCandidate>, regularSelectedCount: number) => void)
+      | undefined;
   },
 ) {
   const statsCallback = options?.onRecallStats ?? options?.onRecallMetrics;
@@ -470,6 +473,8 @@ export function appendRecall(
   }
 
   options?.onAccepted?.(sections.accepted);
+  const regularAcceptedCount = sections.accepted.filter((m) => m.engine !== "honcho").length;
+  options?.onEligibleMemoryCandidates?.(memoryCandidates, regularAcceptedCount);
   const result = sections.append(prompt);
   if (statsCallback !== undefined) {
     const {
@@ -949,6 +954,8 @@ export function makeTurnMemory(
         }
       }
       let recordedStats: TurnRecallStats | null = null;
+      let eligibleMemoryCandidates: ReadonlyArray<MemoryCandidate> = [];
+      let regularMemorySelectedCount = 0;
       const result = appendRecall(prompt, interleaved, unavailable, {
         constitution: options.constitution,
         botThreadId: threadId,
@@ -958,6 +965,10 @@ export function makeTurnMemory(
         correction: currentCorrection,
         alreadyInjected,
         onAccepted: recordAccepted,
+        onEligibleMemoryCandidates: (candidates, regularSelected) => {
+          eligibleMemoryCandidates = candidates;
+          regularMemorySelectedCount = regularSelected;
+        },
         onRecallStats: (stats) => {
           recordedStats = stats;
           callerStatsCallback?.(stats);
@@ -980,6 +991,22 @@ export function makeTurnMemory(
       });
       if (recordedStats !== null && Option.isSome(rsiOpt)) {
         const captured: TurnRecallStats = recordedStats;
+        const shouldCaptureReplay =
+          (regularMemorySelectedCount === 0 &&
+            eligibleMemoryCandidates.some((m) => m.stale !== true)) ||
+          captured.staleFiltered + captured.duplicatesFiltered >= 3 ||
+          captured.injectedChars >= 1_400;
+        const replayCandidates = shouldCaptureReplay
+          ? eligibleMemoryCandidates.slice(0, 12).map((m, idx) => ({
+              id: `m-${idx}`,
+              text: m.text,
+              engine: m.engine,
+              memory: m.memory,
+              stale: m.stale === true,
+              ...(m.confidence === undefined ? {} : { confidence: m.confidence }),
+              ...(m.ageHours === undefined ? {} : { ageHours: m.ageHours }),
+            }))
+          : undefined;
         yield* background(
           rsiOpt.value
             .recordRecallStats({
@@ -988,6 +1015,16 @@ export function makeTurnMemory(
               injectedChars: captured.injectedChars,
               staleFiltered: captured.staleFiltered,
               duplicatesFiltered: captured.duplicatesFiltered,
+              ...(replayCandidates !== undefined
+                ? {
+                    replay: {
+                      query: searched,
+                      candidates: replayCandidates,
+                      selectedCount: regularMemorySelectedCount,
+                      maxAllowedChars: activePolicy.promptBudgetChars,
+                    },
+                  }
+                : {}),
             })
             .pipe(Effect.ignore),
         );
@@ -1327,13 +1364,10 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
         : Effect.void,
       Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
         ? rsiOpt.value
-            .observeWeakness({
+            .recordOwnerCorrection({
               botThreadId: threadId,
-              domain: "behavior",
-              source: "correction",
-              title: "Owner correction captured in live chat",
+              messageId: message.id,
               evidence: detectedRsiCorrection.ownText.slice(0, 600),
-              severity: 4,
             })
             .pipe(Effect.ignore)
         : Effect.void,
@@ -1488,13 +1522,10 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   const recordCorrectionToRsi =
     Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
       ? rsiOpt.value
-          .observeWeakness({
+          .recordOwnerCorrection({
             botThreadId: thread.id,
-            domain: "behavior",
-            source: "correction",
-            title: "Owner correction captured in live chat",
+            messageId: message.id,
             evidence: detectedRsiCorrection.ownText.slice(0, 600),
-            severity: 4,
           })
           .pipe(Effect.ignore)
       : Effect.void;

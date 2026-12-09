@@ -179,7 +179,7 @@ const hasConflictingScopeQualifier = (
 const NEGATIVE_PHRASES = [
   /\b(?:do|does|did|must|should|can|will|would|could|is|are|was|were|has|have|had)\s+not\b/iu,
   /\bno\s+longer\b/iu,
-  /\b(?:don't|doesn't|didn't|mustn't|shouldn't|can't|cant|won't|wouldn't|isn't|aren't|wasn't|weren't|hasn't|haven't|cannot)\b/iu,
+  /\b(?:don['\u2019]t|doesn['\u2019]t|didn['\u2019]t|mustn['\u2019]t|shouldn['\u2019]t|can['\u2019]t|cant|won['\u2019]t|wouldn['\u2019]t|isn['\u2019]t|aren['\u2019]t|wasn['\u2019]t|weren['\u2019]t|hasn['\u2019]t|haven['\u2019]t|cannot)\b/iu,
 ];
 
 const NEGATIVE_TOKENS = new Set([

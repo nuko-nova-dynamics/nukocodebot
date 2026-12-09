@@ -46,6 +46,15 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
+import {
+  assignLiveEvalSplit,
+  type RsiLiveEvalCase,
+  type RsiLiveEvalPayload,
+  type RsiLiveEvalSource,
+  type RsiTelemetryWindowMetrics,
+} from "./liveReplay.ts";
+
 const parseJson = <T>(raw: string | null, fallback: T): T => {
   if (raw === null || raw === "") return fallback;
   try {
@@ -232,6 +241,14 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
         AND routine_title IS NULL
         AND thread_id <> bot_thread_id
     `.pipe(Effect.ignore);
+  }
+  if (!telemetryCols.has("correction_occurred")) {
+    yield* sql.unsafe(
+      "ALTER TABLE nuko_rsi_telemetry ADD COLUMN correction_occurred INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+  if (!telemetryCols.has("started_at")) {
+    yield* sql.unsafe("ALTER TABLE nuko_rsi_telemetry ADD COLUMN started_at TEXT");
   }
 
   yield* sql`
@@ -529,6 +546,30 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_rsi_ping_pong_pair_time_idx
     ON nuko_rsi_ping_pong_events (pair_key, created_at)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_live_eval_cases (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      domain TEXT NOT NULL,
+      source TEXT NOT NULL,
+      split TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      occurrences INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS nuko_rsi_live_eval_cases_bot_fp_idx
+    ON nuko_rsi_live_eval_cases (bot_thread_id, fingerprint)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_live_eval_cases_bot_domain_split_idx
+    ON nuko_rsi_live_eval_cases (bot_thread_id, domain, split, updated_at DESC)
   `;
 });
 
@@ -1525,13 +1566,56 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
     readonly toolErrors?: number;
     readonly compactionOccurred?: boolean;
     readonly stallOccurred?: boolean;
+    readonly correctionOccurred?: boolean;
     readonly recallInjectedChars?: number;
     readonly recallStaleFiltered?: number;
     readonly recallDuplicatesFiltered?: number;
     readonly outcome?: string;
+    readonly startedAt?: string | null;
+    readonly ignoreOnConflict?: boolean;
     readonly createdAt: string;
   },
 ) {
+  if (entry.ignoreOnConflict === true) {
+    yield* sql`
+      INSERT OR IGNORE INTO nuko_rsi_telemetry (
+        id, bot_thread_id, thread_id, run_id, provider_turn_id, category, trigger_kind, provider,
+        model, input_tokens, cache_eligible_input_tokens, output_tokens, cached_tokens,
+        cache_creation_tokens, reasoning_tokens,
+        usd_cost, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
+        correction_occurred, recall_injected_chars, recall_stale_filtered, recall_duplicates_filtered,
+        outcome, started_at, created_at
+      ) VALUES (
+        ${entry.id}, ${entry.botThreadId}, ${entry.threadId}, ${entry.runId ?? null},
+        ${entry.providerTurnId ?? null}, ${entry.category}, ${entry.triggerKind ?? "other"},
+        ${entry.provider ?? null}, ${entry.model ?? null},
+        ${Math.max(0, Math.round(entry.inputTokens))},
+        ${
+          entry.cacheEligibleInputTokens === undefined
+            ? null
+            : Math.max(0, Math.round(entry.cacheEligibleInputTokens))
+        },
+        ${Math.max(0, Math.round(entry.outputTokens))},
+        ${Math.max(0, Math.round(entry.cachedTokens ?? 0))},
+        ${Math.max(0, Math.round(entry.cacheCreationTokens ?? 0))},
+        ${Math.max(0, Math.round(entry.reasoningTokens ?? 0))},
+        ${Math.max(0, entry.usdCost)},
+        ${Math.max(0, entry.cacheSavingsUsd ?? 0)},
+        ${Math.max(0, Math.round(entry.durationMs ?? 0))},
+        ${Math.max(0, Math.round(entry.toolErrors ?? 0))},
+        ${entry.compactionOccurred ? 1 : 0},
+        ${entry.stallOccurred ? 1 : 0},
+        ${entry.correctionOccurred ? 1 : 0},
+        ${Math.max(0, Math.round(entry.recallInjectedChars ?? 0))},
+        ${Math.max(0, Math.round(entry.recallStaleFiltered ?? 0))},
+        ${Math.max(0, Math.round(entry.recallDuplicatesFiltered ?? 0))},
+        ${entry.outcome ?? "completed"},
+        ${entry.startedAt ?? null},
+        ${entry.createdAt}
+      )
+    `;
+    return;
+  }
   yield* sql`
     INSERT OR REPLACE INTO nuko_rsi_telemetry (
       id, bot_thread_id, thread_id, run_id, provider_turn_id, category, trigger_kind,
@@ -1539,7 +1623,8 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
       model, input_tokens, cache_eligible_input_tokens, output_tokens, cached_tokens,
       cache_creation_tokens, reasoning_tokens,
       usd_cost, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
-      recall_injected_chars, recall_stale_filtered, recall_duplicates_filtered, outcome, created_at
+      correction_occurred, recall_injected_chars, recall_stale_filtered, recall_duplicates_filtered,
+      outcome, started_at, created_at
     ) VALUES (
       ${entry.id}, ${entry.botThreadId}, ${entry.threadId}, ${entry.runId ?? null},
       ${entry.providerTurnId ?? null}, ${entry.category}, ${entry.triggerKind ?? "other"},
@@ -1561,10 +1646,12 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
       ${Math.max(0, Math.round(entry.toolErrors ?? 0))},
       ${entry.compactionOccurred ? 1 : 0},
       ${entry.stallOccurred ? 1 : 0},
+      ${entry.correctionOccurred ? 1 : 0},
       ${Math.max(0, Math.round(entry.recallInjectedChars ?? 0))},
       ${Math.max(0, Math.round(entry.recallStaleFiltered ?? 0))},
       ${Math.max(0, Math.round(entry.recallDuplicatesFiltered ?? 0))},
       ${entry.outcome ?? "completed"},
+      ${entry.startedAt ?? null},
       ${entry.createdAt}
     )
   `;
@@ -1697,7 +1784,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
       sql<TelemetryAggRow>`
         SELECT
           category,
-          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' THEN 0 ELSE 1 END), 0) AS turns,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
           COALESCE(SUM(CASE
             WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
@@ -1710,8 +1797,8 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
           COALESCE(SUM(usd_cost), 0) AS usd_cost,
           COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd,
-          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' THEN 0 ELSE duration_ms END), 0) AS duration_ms_sum,
-          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE duration_ms END), 0) AS duration_ms_sum,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
           COALESCE(SUM(compaction_occurred), 0) AS compactions,
           COALESCE(SUM(stall_occurred), 0) AS stalls,
           COALESCE(SUM(CASE WHEN recall_injected_chars > 0 THEN 1 ELSE 0 END), 0) AS recall_count,
@@ -1762,6 +1849,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           AND created_at >= ${windowSince}
           AND id NOT LIKE 'rec-%'
           AND id NOT LIKE 'stall-%'
+          AND id NOT LIKE 'corr-%'
         GROUP BY COALESCE(NULLIF(trigger_kind, ''), 'other')
         ORDER BY usd_cost DESC, turns DESC
       `,
@@ -1793,6 +1881,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           AND created_at >= ${windowSince}
           AND id NOT LIKE 'rec-%'
           AND id NOT LIKE 'stall-%'
+          AND id NOT LIKE 'corr-%'
         GROUP BY COALESCE(NULLIF(TRIM(model), ''), 'unknown')
         ORDER BY usd_cost DESC, turns DESC
         LIMIT 12
@@ -1825,6 +1914,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           AND created_at >= ${windowSince}
           AND id NOT LIKE 'rec-%'
           AND id NOT LIKE 'stall-%'
+          AND id NOT LIKE 'corr-%'
         GROUP BY substr(created_at, 1, 10)
         ORDER BY day ASC
         LIMIT 14
@@ -2171,6 +2261,306 @@ export const listKnownRsiBotIds = Effect.fn("NukoRsi.listKnownBotIds")(function*
     SELECT DISTINCT bot_thread_id FROM nuko_rsi_avoided_work
     UNION
     SELECT DISTINCT bot_thread_id FROM nuko_rsi_recipes
+    UNION
+    SELECT DISTINCT bot_thread_id FROM nuko_rsi_live_eval_cases
   `;
   return rows.map((row) => ThreadId.make(row.bot_thread_id));
+});
+
+const roundRate3 = (value: number): number => Math.round(Math.max(0, value) * 1000) / 1000;
+
+export const readTelemetryWindowMetrics = Effect.fn("NukoRsi.readTelemetryWindowMetrics")(
+  function* (
+    sql: SqlClient.SqlClient,
+    botThreadId: ThreadId,
+    window: {
+      readonly sinceIso: string;
+      readonly untilIso?: string | undefined;
+      readonly exclusiveStart?: boolean | undefined;
+    },
+  ) {
+    const rows =
+      window.untilIso !== undefined
+        ? window.exclusiveStart === true
+          ? yield* sql<{
+              readonly turns: number;
+              readonly tool_errors: number;
+              readonly compactions: number;
+              readonly usd_cost: number;
+              readonly corrections: number;
+            }>`
+              SELECT
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+                COALESCE(SUM(compaction_occurred), 0) AS compactions,
+                COALESCE(SUM(usd_cost), 0) AS usd_cost,
+                COALESCE(SUM(correction_occurred), 0) AS corrections
+              FROM nuko_rsi_telemetry
+              WHERE bot_thread_id = ${botThreadId}
+                AND COALESCE(started_at, created_at) > ${window.sinceIso}
+                AND created_at <= ${window.untilIso}
+            `
+          : yield* sql<{
+              readonly turns: number;
+              readonly tool_errors: number;
+              readonly compactions: number;
+              readonly usd_cost: number;
+              readonly corrections: number;
+            }>`
+              SELECT
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+                COALESCE(SUM(compaction_occurred), 0) AS compactions,
+                COALESCE(SUM(usd_cost), 0) AS usd_cost,
+                COALESCE(SUM(correction_occurred), 0) AS corrections
+              FROM nuko_rsi_telemetry
+              WHERE bot_thread_id = ${botThreadId}
+                AND COALESCE(started_at, created_at) >= ${window.sinceIso}
+                AND created_at <= ${window.untilIso}
+            `
+        : window.exclusiveStart === true
+          ? yield* sql<{
+              readonly turns: number;
+              readonly tool_errors: number;
+              readonly compactions: number;
+              readonly usd_cost: number;
+              readonly corrections: number;
+            }>`
+              SELECT
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+                COALESCE(SUM(compaction_occurred), 0) AS compactions,
+                COALESCE(SUM(usd_cost), 0) AS usd_cost,
+                COALESCE(SUM(correction_occurred), 0) AS corrections
+              FROM nuko_rsi_telemetry
+              WHERE bot_thread_id = ${botThreadId}
+                AND COALESCE(started_at, created_at) > ${window.sinceIso}
+            `
+          : yield* sql<{
+              readonly turns: number;
+              readonly tool_errors: number;
+              readonly compactions: number;
+              readonly usd_cost: number;
+              readonly corrections: number;
+            }>`
+              SELECT
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+                COALESCE(SUM(compaction_occurred), 0) AS compactions,
+                COALESCE(SUM(usd_cost), 0) AS usd_cost,
+                COALESCE(SUM(correction_occurred), 0) AS corrections
+              FROM nuko_rsi_telemetry
+              WHERE bot_thread_id = ${botThreadId}
+                AND COALESCE(started_at, created_at) >= ${window.sinceIso}
+            `;
+
+    const row = rows[0];
+    const totalTurns = row?.turns ?? 0;
+    const toolErrors = row?.tool_errors ?? 0;
+    const compactions = row?.compactions ?? 0;
+    const totalUsdCost = roundUsd4(row?.usd_cost ?? 0);
+    const corrections = row?.corrections ?? 0;
+
+    return {
+      totalTurns,
+      toolErrors,
+      toolErrorRate: totalTurns === 0 ? 0 : roundRate3(toolErrors / totalTurns),
+      compactions,
+      compactionRate: totalTurns === 0 ? 0 : roundRate3(compactions / totalTurns),
+      totalUsdCost,
+      usdPerTurn: totalTurns === 0 ? 0 : roundUsd4(totalUsdCost / totalTurns),
+      corrections,
+      correctionRate: totalTurns === 0 ? 0 : roundRate3(corrections / totalTurns),
+    } satisfies RsiTelemetryWindowMetrics;
+  },
+);
+
+interface LiveEvalCaseRow {
+  readonly id: string;
+  readonly bot_thread_id: string;
+  readonly domain: string;
+  readonly source: string;
+  readonly split: string;
+  readonly fingerprint: string;
+  readonly summary: string;
+  readonly payload_json: string;
+  readonly occurrences: number;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+const liveEvalCaseFromRow = (row: LiveEvalCaseRow): RsiLiveEvalCase | null => {
+  const payload = parseJson<RsiLiveEvalPayload | null>(row.payload_json, null);
+  if (payload === null || typeof payload !== "object" || typeof payload.kind !== "string") {
+    return null;
+  }
+  return {
+    id: row.id,
+    botThreadId: ThreadId.make(row.bot_thread_id),
+    domain: row.domain as RsiBenchmarkDomain,
+    source: row.source as RsiLiveEvalSource,
+    split: row.split === "train" ? "train" : "holdout",
+    fingerprint: row.fingerprint,
+    summary: row.summary,
+    payload,
+    occurrences: row.occurrences,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
+
+const MAX_LIVE_EVAL_CASES_PER_BOT_DOMAIN = 100;
+
+export const upsertLiveEvalCase = Effect.fn("NukoRsi.upsertLiveEvalCase")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly id: string;
+    readonly botThreadId: ThreadId;
+    readonly domain: RsiBenchmarkDomain;
+    readonly source: RsiLiveEvalSource;
+    readonly fingerprint: string;
+    readonly summary: string;
+    readonly payload: RsiLiveEvalPayload;
+    readonly nowIso: string;
+  },
+) {
+  const fingerprint = input.fingerprint.slice(0, 240);
+  const summary = input.summary.slice(0, 320);
+  const payloadJson = encodeRsiJson(input.payload);
+  const split = assignLiveEvalSplit(input.botThreadId, input.domain, fingerprint);
+
+  const upserted = yield* sql<LiveEvalCaseRow>`
+    INSERT INTO nuko_rsi_live_eval_cases (
+      id, bot_thread_id, domain, source, split, fingerprint, summary,
+      payload_json, occurrences, created_at, updated_at
+    ) VALUES (
+      ${input.id}, ${input.botThreadId}, ${input.domain}, ${input.source}, ${split},
+      ${fingerprint}, ${summary}, ${payloadJson}, 1, ${input.nowIso}, ${input.nowIso}
+    )
+    ON CONFLICT (bot_thread_id, fingerprint) DO UPDATE SET
+      summary = excluded.summary,
+      payload_json = excluded.payload_json,
+      occurrences = nuko_rsi_live_eval_cases.occurrences + 1,
+      updated_at = excluded.updated_at
+    RETURNING *
+  `;
+
+  // Keep the live replay pool bounded per bot + domain, retaining high-occurrence & recent cases.
+  yield* sql`
+    DELETE FROM nuko_rsi_live_eval_cases
+    WHERE bot_thread_id = ${input.botThreadId}
+      AND domain = ${input.domain}
+      AND id NOT IN (
+        SELECT id FROM nuko_rsi_live_eval_cases
+        WHERE bot_thread_id = ${input.botThreadId} AND domain = ${input.domain}
+        ORDER BY occurrences DESC, updated_at DESC
+        LIMIT ${MAX_LIVE_EVAL_CASES_PER_BOT_DOMAIN}
+      )
+  `;
+
+  const row = upserted[0];
+  if (row !== undefined) {
+    const parsed = liveEvalCaseFromRow(row);
+    if (parsed !== null) return parsed;
+  }
+
+  return {
+    id: input.id,
+    botThreadId: input.botThreadId,
+    domain: input.domain,
+    source: input.source,
+    split,
+    fingerprint,
+    summary,
+    payload: input.payload,
+    occurrences: 1,
+    createdAt: input.nowIso,
+    updatedAt: input.nowIso,
+  } satisfies RsiLiveEvalCase;
+});
+
+export const listLiveEvalCases = Effect.fn("NukoRsi.listLiveEvalCases")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly botThreadId: ThreadId;
+    readonly domain?: RsiBenchmarkDomain | undefined;
+    readonly split?: RsiEvalSplit | undefined;
+    readonly limit?: number | undefined;
+  },
+) {
+  const limit = input.limit ?? 50;
+  const rows =
+    input.domain !== undefined && input.split !== undefined
+      ? yield* sql<LiveEvalCaseRow>`
+          SELECT * FROM nuko_rsi_live_eval_cases
+          WHERE bot_thread_id = ${input.botThreadId}
+            AND domain = ${input.domain}
+            AND split = ${input.split}
+          ORDER BY occurrences DESC, updated_at DESC
+          LIMIT ${limit}
+        `
+      : input.domain !== undefined
+        ? yield* sql<LiveEvalCaseRow>`
+            SELECT * FROM nuko_rsi_live_eval_cases
+            WHERE bot_thread_id = ${input.botThreadId}
+              AND domain = ${input.domain}
+            ORDER BY occurrences DESC, updated_at DESC
+            LIMIT ${limit}
+          `
+        : input.split !== undefined
+          ? yield* sql<LiveEvalCaseRow>`
+              SELECT * FROM nuko_rsi_live_eval_cases
+              WHERE bot_thread_id = ${input.botThreadId}
+                AND split = ${input.split}
+              ORDER BY occurrences DESC, updated_at DESC
+              LIMIT ${limit}
+            `
+          : yield* sql<LiveEvalCaseRow>`
+              SELECT * FROM nuko_rsi_live_eval_cases
+              WHERE bot_thread_id = ${input.botThreadId}
+              ORDER BY occurrences DESC, updated_at DESC
+              LIMIT ${limit}
+            `;
+  const parsed: RsiLiveEvalCase[] = [];
+  for (const row of rows) {
+    const item = liveEvalCaseFromRow(row);
+    if (item !== null) parsed.push(item);
+  }
+  return parsed;
+});
+
+export const readLiveEvalPoolWatermark = Effect.fn("NukoRsi.readLiveEvalPoolWatermark")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  split: RsiEvalSplit,
+  domain?: RsiBenchmarkDomain | undefined,
+) {
+  const rows =
+    domain !== undefined
+      ? yield* sql<{
+          readonly count: number;
+          readonly occ_sum: number;
+          readonly max_updated_at: string | null;
+        }>`
+          SELECT
+            COUNT(*) AS count,
+            COALESCE(SUM(occurrences), 0) AS occ_sum,
+            MAX(updated_at) AS max_updated_at
+          FROM nuko_rsi_live_eval_cases
+          WHERE bot_thread_id = ${botThreadId} AND split = ${split} AND domain = ${domain}
+        `
+      : yield* sql<{
+          readonly count: number;
+          readonly occ_sum: number;
+          readonly max_updated_at: string | null;
+        }>`
+          SELECT
+            COUNT(*) AS count,
+            COALESCE(SUM(occurrences), 0) AS occ_sum,
+            MAX(updated_at) AS max_updated_at
+          FROM nuko_rsi_live_eval_cases
+          WHERE bot_thread_id = ${botThreadId} AND split = ${split}
+        `;
+  const row = rows[0];
+  return `${row?.count ?? 0}:${row?.occ_sum ?? 0}:${row?.max_updated_at ?? ""}`;
 });

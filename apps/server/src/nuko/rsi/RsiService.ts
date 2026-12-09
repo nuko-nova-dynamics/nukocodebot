@@ -65,9 +65,26 @@ import {
   rollbackKnowledgeVersion,
   searchKnowledge,
   shareKnowledge,
+  tokenizeForMatching,
   verifyKnowledge,
 } from "./knowledge.ts";
-import { proposeAdaptiveMemoryPolicy } from "./memoryOptimizer.ts";
+import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
+import {
+  evaluatePostAdoptionTelemetryDegradation,
+  type LiveMemoryReplayCandidate,
+  normalizeLiveEvalFingerprint,
+  type RsiAdoptionTelemetrySnapshot,
+  type RsiLiveEvalCase,
+  type RsiLiveEvalPayload,
+  type RsiLiveEvalSource,
+  ruleContradictsOwnerCorrection,
+  sanitizeLiveEvalText,
+} from "./liveReplay.ts";
+import {
+  type MemoryCandidate,
+  proposeAdaptiveMemoryPolicy,
+  rankAndReconcileMemories,
+} from "./memoryOptimizer.ts";
 import {
   adoptRecipe,
   invalidateRecipe,
@@ -96,16 +113,21 @@ import {
   listEvaluations,
   listImprovements,
   listKnownRsiBotIds,
+  listLiveEvalCases,
   listPolicyCheckpoints,
   listRecipeSummaries,
   readRecipeTotals,
   listWeaknesses,
+  readLiveEvalPoolWatermark,
   readTelemetrySummary,
+  readTelemetryWindowMetrics,
   recordAvoidedWorkRow,
+  recordTelemetryRow,
   saveImprovement,
   savePolicyCheckpoint,
   subscribeAvoidedWorkRecorded,
   updateWeaknessStatus,
+  upsertLiveEvalCase,
   upsertRsiBudget,
   upsertWeakness,
 } from "./store.ts";
@@ -245,6 +267,12 @@ export interface RsiServiceShape {
     readonly fingerprint?: string;
     readonly severity?: number;
   }) => Effect.Effect<import("@t3tools/contracts").RsiWeakness, NukoRsiError>;
+  /** Server-internal path for authenticated owner corrections only (never exposed to bot tools). */
+  readonly recordOwnerCorrection: (input: {
+    readonly botThreadId: ThreadId;
+    readonly messageId: string;
+    readonly evidence: string;
+  }) => Effect.Effect<void>;
   readonly reflect: (botThreadId: ThreadId) => Effect.Effect<
     {
       readonly weaknessesFound: number;
@@ -315,7 +343,27 @@ export interface RsiServiceShape {
     readonly injectedChars: number;
     readonly staleFiltered: number;
     readonly duplicatesFiltered: number;
+    readonly replay?: {
+      readonly query: string;
+      readonly candidates: ReadonlyArray<LiveMemoryReplayCandidate>;
+      readonly selectedCount: number;
+      readonly maxAllowedChars?: number | undefined;
+    };
   }) => Effect.Effect<void>;
+  readonly recordLiveEvalCase: (input: {
+    readonly botThreadId: ThreadId;
+    readonly domain: RsiBenchmarkDomain;
+    readonly source: RsiLiveEvalSource;
+    readonly summary: string;
+    readonly fingerprint?: string | undefined;
+    readonly payload: RsiLiveEvalPayload;
+  }) => Effect.Effect<RsiLiveEvalCase, NukoRsiError>;
+  readonly listLiveEvalCases: (input: {
+    readonly botThreadId: ThreadId;
+    readonly domain?: RsiBenchmarkDomain | undefined;
+    readonly split?: import("@t3tools/contracts").RsiEvalSplit | undefined;
+    readonly limit?: number | undefined;
+  }) => Effect.Effect<ReadonlyArray<RsiLiveEvalCase>, NukoRsiError>;
   readonly recordAvoidedWork: (input: {
     readonly botThreadId: ThreadId;
     readonly kind: RsiAvoidedWorkKind;
@@ -808,6 +856,64 @@ const make = Effect.gen(function* () {
     return weakness;
   });
 
+  const recordOwnerCorrection = Effect.fn("NukoRsi.recordOwnerCorrection")(function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly messageId: string;
+    readonly evidence: string;
+  }) {
+    const cleanEvidence = sanitizeLiveEvalText(input.evidence, 600);
+    if (cleanEvidence === null) return;
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+    yield* upsertWeakness(sql, {
+      id: yield* makeId("wk"),
+      botThreadId: input.botThreadId,
+      domain: "behavior",
+      source: "correction",
+      title: "Owner correction captured in live chat",
+      evidence: cleanEvidence,
+      fingerprint: normalizeFingerprint("behavior", "Owner correction captured in live chat"),
+      severity: 4,
+      nowIso,
+    }).pipe(Effect.ignore);
+
+    // Deduplicate correction telemetry by authenticated owner message ID without overwriting
+    // the original event timestamp on retry.
+    const dedupId = `corr-${input.messageId.replace(/[^a-zA-Z0-9:_-]/gu, "").slice(0, 80) || (yield* makeId("msg"))}`;
+    yield* recordTelemetryRow(sql, {
+      id: dedupId,
+      botThreadId: input.botThreadId,
+      threadId: input.botThreadId,
+      category: "chat",
+      inputTokens: 0,
+      outputTokens: 0,
+      usdCost: 0,
+      correctionOccurred: true,
+      outcome: "completed",
+      startedAt: nowIso,
+      ignoreOnConflict: true,
+      createdAt: nowIso,
+    }).pipe(Effect.ignore);
+
+    const topicTokens = [...new Set(tokenizeForMatching(cleanEvidence))].slice(0, 12);
+    yield* upsertLiveEvalCase(sql, {
+      id: yield* makeId("lec"),
+      botThreadId: input.botThreadId,
+      domain: "behavior",
+      source: "owner_correction",
+      fingerprint: normalizeLiveEvalFingerprint("owner_correction", cleanEvidence),
+      summary: `Owner correction: ${cleanEvidence.slice(0, 240)}`,
+      payload: {
+        kind: "owner_correction",
+        correctionText: cleanEvidence,
+        topicTokens,
+      },
+      nowIso,
+    }).pipe(Effect.ignore);
+
+    yield* notify(input.botThreadId);
+  });
+
   const dismissWeakness = Effect.fn("NukoRsi.dismissWeakness")(function* (
     botThreadId: ThreadId,
     weaknessId: string,
@@ -1065,16 +1171,41 @@ const make = Effect.gen(function* () {
     return updated;
   });
 
+  const loadLiveEvalCasesForSuite = Effect.fn("NukoRsi.loadLiveEvalCasesForSuite")(function* (
+    botThreadId: ThreadId,
+    suite: RsiEvalSuite,
+    split: import("@t3tools/contracts").RsiEvalSplit,
+  ) {
+    // Query each applicable domain independently with its own quota so a noisy domain
+    // (e.g. frequent behavior/software failures) can never starve another suite's cases.
+    const domains: ReadonlyArray<RsiBenchmarkDomain> =
+      suite === "all"
+        ? ["memory", "dreaming", "knowledge", "behavior", "software", "autonomy", "efficiency"]
+        : suite === "knowledge"
+          ? ["knowledge", "behavior"]
+          : [suite];
+    const perDomain = yield* Effect.forEach(domains, (domain) =>
+      listLiveEvalCases(sql, {
+        botThreadId,
+        domain,
+        split,
+        limit: 25,
+      }),
+    );
+    return perDomain.flat();
+  });
+
   const runEval = Effect.fn("NukoRsi.runEval")(function* (input: {
     readonly botThreadId: ThreadId;
     readonly suite: RsiEvalSuite;
     readonly improvementId?: string;
   }) {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const [memoryActive, dreamActive, behaviorActive] = yield* Effect.all([
+    const [memoryActive, dreamActive, behaviorActive, liveHoldoutCases] = yield* Effect.all([
       getActiveMemoryPolicy(sql, input.botThreadId),
       getActiveDreamPolicy(sql, input.botThreadId),
       getActiveBehaviorPolicy(sql, input.botThreadId),
+      loadLiveEvalCasesForSuite(input.botThreadId, input.suite, "holdout"),
     ]).pipe(Effect.mapError(sqlErr));
 
     const result = runRsiSuiteEvaluation({
@@ -1090,6 +1221,7 @@ const make = Effect.gen(function* () {
         dreamPolicy: dreamActive.policy,
         behaviorPolicy: behaviorActive.policy,
       },
+      liveCases: liveHoldoutCases,
     });
     const run: RsiEvaluationRun = {
       id: yield* makeId("eval"),
@@ -1131,10 +1263,22 @@ const make = Effect.gen(function* () {
       });
     }
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const [memoryActive, dreamActive, behaviorActive] = yield* Effect.all([
+    const requiredSuite = suiteForArtifactOrDomain(item.targetArtifact, item.domain);
+    const suite = input.suite === "all" ? "all" : requiredSuite;
+    const [
+      memoryActive,
+      dreamActive,
+      behaviorActive,
+      budgetConfig,
+      liveTrainCases,
+      liveHoldoutCases,
+    ] = yield* Effect.all([
       getActiveMemoryPolicy(sql, input.botThreadId),
       getActiveDreamPolicy(sql, input.botThreadId),
       getActiveBehaviorPolicy(sql, input.botThreadId),
+      getRsiBudget(sql, input.botThreadId),
+      loadLiveEvalCasesForSuite(input.botThreadId, suite, "train"),
+      loadLiveEvalCasesForSuite(input.botThreadId, suite, "holdout"),
     ]).pipe(Effect.mapError(sqlErr));
 
     const baselineBundle = {
@@ -1201,24 +1345,46 @@ const make = Effect.gen(function* () {
       behaviorPolicy: candidateBehaviorPolicy,
     };
 
-    const requiredSuite = suiteForArtifactOrDomain(item.targetArtifact, item.domain);
-    const suite = input.suite === "all" ? "all" : requiredSuite;
+    const candidateBudgetConfig: RsiBudgetConfig | Readonly<Record<string, unknown>> =
+      item.targetArtifact.startsWith("budget:") || item.domain === "meta_rsi"
+        ? {
+            ...budgetConfig,
+            ...payload,
+            botThreadId: budgetConfig.botThreadId,
+            updatedAt: budgetConfig.updatedAt,
+          }
+        : budgetConfig;
+    const candidateContext = {
+      domain: item.domain,
+      targetArtifact: item.targetArtifact,
+      changeSummary: item.changeSummary,
+      changePayload: payload,
+      failingTestBeforeFix: input.failingTestBeforeFix,
+      passingTestAfterFix: input.passingTestAfterFix,
+      budgetConfig: candidateBudgetConfig,
+    };
     const trainEval = runRsiSuiteEvaluation({
       suite,
       split: "train",
       baseline: baselineBundle,
       candidate: candidateBundle,
+      liveCases: liveTrainCases,
+      candidateContext,
     });
     const holdoutEval = runRsiSuiteEvaluation({
       suite,
       split: "holdout",
       baseline: baselineBundle,
       candidate: candidateBundle,
+      liveCases: liveHoldoutCases,
+      candidateContext,
     });
 
     const softwareProofOk =
       item.domain !== "software" ||
-      (input.failingTestBeforeFix === true && input.passingTestAfterFix === true);
+      (input.failingTestBeforeFix === true &&
+        input.passingTestAfterFix === true &&
+        trainEval.passed);
     const behaviorQualityOk =
       (item.targetArtifact !== "policy:behavior" && !isBehaviorHypothesis) ||
       (policySchemaValid && evaluateBehaviorPolicyQuality(candidateBundle.behaviorPolicy).valid);
@@ -1375,7 +1541,12 @@ const make = Effect.gen(function* () {
   const adoptImprovement = Effect.fn("NukoRsi.adoptImprovement")(function* (
     input: RsiAdoptImprovementInput,
   ) {
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
+    const baselineWindowHours = 168;
+    const baselineSinceIso = DateTime.formatIso(
+      DateTime.makeUnsafe(DateTime.toEpochMillis(now) - baselineWindowHours * 3_600_000),
+    );
     const explicitOverride = input.ownerApproved === true && input.ownerOverride === true;
     const ownerApprovedFlag = input.ownerApproved === true;
 
@@ -1419,9 +1590,25 @@ const make = Effect.gen(function* () {
               message: `Descriptive hypothesis "${item.id}" cannot be adopted directly; create a concrete policy or code proposal with a validated change payload.`,
             });
           }
+          const preWindowMetrics = yield* readTelemetryWindowMetrics(sql, input.botThreadId, {
+            sinceIso: baselineSinceIso,
+            untilIso: nowIso,
+          });
+          const telemetryBaseline: RsiAdoptionTelemetrySnapshot = {
+            ...preWindowMetrics,
+            capturedAt: nowIso,
+            windowHours: baselineWindowHours,
+          };
           let rollbackSnapshotJson: string | null =
             item.rollbackSnapshotJson ??
-            (ownerApprovedFlag ? encodeRsiJson({ kind: "meta", ownerApproved: true }) : null);
+            (ownerApprovedFlag
+              ? encodeRsiJson({
+                  kind: "meta",
+                  ownerApproved: true,
+                  adoptedAt: nowIso,
+                  telemetryBaseline,
+                })
+              : null);
 
           if (item.targetArtifact === "policy:memory") {
             const current = yield* getActiveMemoryPolicy(sql, input.botThreadId);
@@ -1431,6 +1618,8 @@ const make = Effect.gen(function* () {
               previousVersion: current.version,
               previousPolicy: current.policy,
               ownerApproved: ownerApprovedFlag,
+              adoptedAt: nowIso,
+              telemetryBaseline,
             });
             const decodedMemory = decodeMemoryPolicy({
               ...current.policy,
@@ -1465,6 +1654,8 @@ const make = Effect.gen(function* () {
               previousVersion: current.version,
               previousPolicy: current.policy,
               ownerApproved: ownerApprovedFlag,
+              adoptedAt: nowIso,
+              telemetryBaseline,
             });
             const decodedDream = decodeDreamPolicy({
               ...current.policy,
@@ -1531,12 +1722,43 @@ const make = Effect.gen(function* () {
                 message: `Behavior policy rejected by quality guard: ${quality.violations.join(", ")}.`,
               });
             }
+            if (!explicitOverride) {
+              // Enforce every authenticated owner correction (both train and holdout, including
+              // corrections received after evaluation) before adopting a behavior policy.
+              const allBehaviorLive = yield* listLiveEvalCases(sql, {
+                botThreadId: input.botThreadId,
+                domain: "behavior",
+                limit: 100,
+              });
+              const contradicted = allBehaviorLive.find(
+                (entry) =>
+                  entry.payload.kind === "owner_correction" &&
+                  nextPolicy.strategies.some((strategy) =>
+                    ruleContradictsOwnerCorrection(
+                      (
+                        entry.payload as Extract<
+                          RsiLiveEvalCase["payload"],
+                          { readonly kind: "owner_correction" }
+                        >
+                      ).correctionText,
+                      strategy.rule,
+                    ),
+                  ),
+              );
+              if (contradicted !== undefined) {
+                return yield* new NukoRsiError({
+                  message: `Behavior policy rejected: contradicts live owner correction (${contradicted.id}).`,
+                });
+              }
+            }
             rollbackSnapshotJson = encodeRsiJson({
               kind: "policy",
               policyKind: "behavior",
               previousVersion: current.version,
               previousPolicy: current.policy,
               ownerApproved: ownerApprovedFlag,
+              adoptedAt: nowIso,
+              telemetryBaseline,
             });
             yield* savePolicyCheckpoint(sql, {
               id: yield* makeId("pol"),
@@ -1820,50 +2042,200 @@ const make = Effect.gen(function* () {
       }
     }
 
-    // 2. Post-adoption regression sentinel: auto-rollback auto_safe policy adoptions if holdout now fails.
+    // 2. Post-adoption regression sentinel: inspect the active checkpoint for EACH auto_safe
+    // policy kind (memory, dream), ordered most-recently-adopted first so a bot-wide telemetry
+    // regression rolls back at most one policy per cycle and never cascades into a restored checkpoint.
     const botIds = yield* listKnownRsiBotIds(sql).pipe(Effect.orElseSucceed(() => []));
     for (const botId of botIds) {
-      const improvements = yield* listImprovements(sql, botId, 10).pipe(
-        Effect.orElseSucceed(() => []),
-      );
-      const latestAdoptedAuto = improvements.find(
-        (item) =>
-          item.stage === "adopted" &&
-          item.riskTier === "auto_safe" &&
-          (item.targetArtifact === "policy:memory" || item.targetArtifact === "policy:dream") &&
-          item.rollbackSnapshotJson !== null,
-      );
-      if (latestAdoptedAuto !== undefined) {
-        const [mem, drm] = yield* Effect.all([
-          getActiveMemoryPolicy(sql, botId),
-          getActiveDreamPolicy(sql, botId),
-        ]).pipe(
-          Effect.orElseSucceed(
-            () =>
-              [
-                { version: 0, policy: DEFAULT_RSI_MEMORY_POLICY },
-                { version: 0, policy: DEFAULT_RSI_DREAM_POLICY },
-              ] as const,
-          ),
+      const latestRollbackRows = yield* sql<{ readonly last_rollback_at: string | null }>`
+        SELECT MAX(decided_at) AS last_rollback_at
+        FROM nuko_rsi_improvements
+        WHERE bot_thread_id = ${botId} AND stage = 'rolled_back'
+      `.pipe(Effect.orElseSucceed(() => [{ last_rollback_at: null }]));
+      const lastRollbackAt = latestRollbackRows[0]?.last_rollback_at ?? null;
+
+      const activeCandidates: Array<{
+        readonly policyKind: "memory" | "dream";
+        readonly activeCheckpoint: import("@t3tools/contracts").RsiPolicyCheckpoint;
+        readonly activeAdopted: RsiImprovement;
+        readonly snap: Partial<{
+          ownerApproved?: boolean;
+          adoptedAt?: string;
+          previousPolicy?: Record<string, unknown>;
+          telemetryBaseline?: RsiAdoptionTelemetrySnapshot;
+        }>;
+      }> = [];
+      for (const policyKind of ["memory", "dream"] as const) {
+        const activeCheckpoint = yield* getActivePolicyCheckpoint(sql, botId, policyKind).pipe(
+          Effect.orElseSucceed(() => null),
         );
-        const versionWatermark = `${latestAdoptedAuto.id}:m${mem.version}:d${drm.version}`;
-        if (lastVerifiedPolicyVersion.get(botId) !== versionWatermark) {
-          const holdout = runRsiSuiteEvaluation({
-            suite: latestAdoptedAuto.targetArtifact === "policy:memory" ? "memory" : "dreaming",
-            split: "holdout",
-            candidate: { memoryPolicy: mem.policy, dreamPolicy: drm.policy },
-          });
-          if (!holdout.passed) {
-            yield* rollbackImprovement(
-              botId,
-              latestAdoptedAuto.id,
-              `Automatic regression rollback: ${holdout.summary}`,
-              false,
-            ).pipe(Effect.ignore);
-            lastVerifiedPolicyVersion.delete(botId);
-            rolledBack += 1;
-          } else {
-            lastVerifiedPolicyVersion.set(botId, versionWatermark);
+        if (activeCheckpoint === null || activeCheckpoint.improvementId === null) continue;
+        const activeAdopted = yield* getImprovement(
+          sql,
+          botId,
+          activeCheckpoint.improvementId,
+        ).pipe(Effect.orElseSucceed(() => null));
+        if (
+          activeAdopted === null ||
+          activeAdopted.stage !== "adopted" ||
+          activeAdopted.riskTier !== "auto_safe" ||
+          activeAdopted.rollbackSnapshotJson === null
+        ) {
+          continue;
+        }
+        const snap = parsePayload<{
+          ownerApproved?: boolean;
+          adoptedAt?: string;
+          previousPolicy?: Record<string, unknown>;
+          telemetryBaseline?: RsiAdoptionTelemetrySnapshot;
+        }>(activeAdopted.rollbackSnapshotJson);
+        if (snap.ownerApproved === true) continue;
+        activeCandidates.push({ policyKind, activeCheckpoint, activeAdopted, snap });
+      }
+      // Evaluate the most recently adopted policy first so a shared telemetry regression rolls back
+      // only the newest change and requires fresh post-rollback evidence before touching older ones.
+      activeCandidates.sort((a, b) =>
+        (b.snap.adoptedAt ?? b.activeAdopted.decidedAt ?? "").localeCompare(
+          a.snap.adoptedAt ?? a.activeAdopted.decidedAt ?? "",
+        ),
+      );
+
+      // Query checkpoint history (not just currently active checkpoints) so replacing an
+      // owner-approved policy (e.g. Behavior A -> Behavior B) preserves A's original adoption
+      // cutoff and never re-exposes A's failures to an older memory/dream policy's window.
+      const earliestCandidateAdoptedAt = activeCandidates
+        .map((c) => c.snap.adoptedAt)
+        .filter((ts): ts is string => typeof ts === "string" && ts !== "")
+        .sort()[0];
+      const newerPolicyHistoryRows =
+        earliestCandidateAdoptedAt === undefined
+          ? []
+          : yield* sql<{
+              readonly policy_kind: string;
+              readonly created_at: string;
+            }>`
+              SELECT p.policy_kind, p.created_at
+              FROM nuko_rsi_policy_versions p
+              LEFT JOIN nuko_rsi_improvements i
+                ON i.id = p.improvement_id AND i.bot_thread_id = p.bot_thread_id
+              WHERE p.bot_thread_id = ${botId}
+                AND p.created_at > ${earliestCandidateAdoptedAt}
+                AND (i.stage IS NULL OR i.stage != 'rolled_back')
+              ORDER BY p.created_at ASC
+            `.pipe(Effect.orElseSucceed(() => []));
+
+      let telemetryRolledBackThisBot = false;
+      for (const { policyKind, activeCheckpoint, activeAdopted, snap } of activeCandidates) {
+        const watermarkKey = `${botId}:${policyKind}`;
+        let rolledBackThisPolicy = false;
+
+        // 2a. Live post-adoption telemetry regression check (tool errors, compactions, USD/turn, corrections).
+        if (
+          !telemetryRolledBackThisBot &&
+          snap.telemetryBaseline !== undefined &&
+          typeof snap.adoptedAt === "string" &&
+          snap.adoptedAt !== ""
+        ) {
+          // Never blame turns that ran under a newer rolled-back checkpoint onto a restored policy,
+          // and cap an older policy's telemetry window at the earliest newer non-rolled-back
+          // policy checkpoint in history (including replaced owner-approved or behavior policies).
+          const effectiveSince =
+            lastRollbackAt !== null && lastRollbackAt > snap.adoptedAt
+              ? lastRollbackAt
+              : snap.adoptedAt;
+          const newerAdoptedAt = newerPolicyHistoryRows.find(
+            (row) => row.policy_kind !== policyKind && row.created_at > snap.adoptedAt!,
+          )?.created_at;
+          const windowStillValid = newerAdoptedAt === undefined || newerAdoptedAt > effectiveSince;
+          const postMetrics = windowStillValid
+            ? yield* readTelemetryWindowMetrics(sql, botId, {
+                sinceIso: effectiveSince,
+                ...(newerAdoptedAt === undefined ? {} : { untilIso: newerAdoptedAt }),
+                exclusiveStart: true,
+              }).pipe(Effect.orElseSucceed(() => null))
+            : null;
+          if (postMetrics !== null) {
+            const degradation = evaluatePostAdoptionTelemetryDegradation(
+              snap.telemetryBaseline,
+              postMetrics,
+            );
+            if (degradation.degraded) {
+              const rb = yield* rollbackImprovement(
+                botId,
+                activeAdopted.id,
+                `Automatic telemetry regression rollback: ${degradation.reasons.join("; ")}`,
+                false,
+              ).pipe(Effect.orElseSucceed(() => null));
+              if (rb !== null) {
+                lastVerifiedPolicyVersion.delete(watermarkKey);
+                rolledBack += 1;
+                rolledBackThisPolicy = true;
+                telemetryRolledBackThisBot = true;
+              }
+            }
+          }
+        }
+
+        // 2b. Re-evaluate against static + domain-scoped live holdout cases whenever policy or live pool changes.
+        if (!rolledBackThisPolicy) {
+          const suiteName: RsiBenchmarkDomain = policyKind === "memory" ? "memory" : "dreaming";
+          const [mem, drm, liveWatermark] = yield* Effect.all([
+            getActiveMemoryPolicy(sql, botId),
+            getActiveDreamPolicy(sql, botId),
+            readLiveEvalPoolWatermark(sql, botId, "holdout", suiteName),
+          ]).pipe(
+            Effect.orElseSucceed(
+              () =>
+                [
+                  { version: 0, policy: DEFAULT_RSI_MEMORY_POLICY },
+                  { version: 0, policy: DEFAULT_RSI_DREAM_POLICY },
+                  "0:0:",
+                ] as const,
+            ),
+          );
+          const versionWatermark = `${activeAdopted.id}:v${activeCheckpoint.version}:live=${liveWatermark}`;
+          if (lastVerifiedPolicyVersion.get(watermarkKey) !== versionWatermark) {
+            const liveHoldoutCases = yield* listLiveEvalCases(sql, {
+              botThreadId: botId,
+              domain: suiteName,
+              split: "holdout",
+              limit: 25,
+            }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<RsiLiveEvalCase>));
+            const prevMem =
+              policyKind === "memory" && snap.previousPolicy !== undefined
+                ? Option.getOrElse(
+                    decodeMemoryPolicy(snap.previousPolicy),
+                    () => DEFAULT_RSI_MEMORY_POLICY,
+                  )
+                : DEFAULT_RSI_MEMORY_POLICY;
+            const prevDream =
+              policyKind === "dream" && snap.previousPolicy !== undefined
+                ? Option.getOrElse(
+                    decodeDreamPolicy(snap.previousPolicy),
+                    () => DEFAULT_RSI_DREAM_POLICY,
+                  )
+                : DEFAULT_RSI_DREAM_POLICY;
+            const holdout = runRsiSuiteEvaluation({
+              suite: suiteName,
+              split: "holdout",
+              baseline: { memoryPolicy: prevMem, dreamPolicy: prevDream },
+              candidate: { memoryPolicy: mem.policy, dreamPolicy: drm.policy },
+              liveCases: liveHoldoutCases,
+            });
+            if (!holdout.passed) {
+              const rb = yield* rollbackImprovement(
+                botId,
+                activeAdopted.id,
+                `Automatic regression rollback: ${holdout.summary}`,
+                false,
+              ).pipe(Effect.orElseSucceed(() => null));
+              if (rb !== null) {
+                lastVerifiedPolicyVersion.delete(watermarkKey);
+                rolledBack += 1;
+              }
+            } else {
+              lastVerifiedPolicyVersion.set(watermarkKey, versionWatermark);
+            }
           }
         }
       }
@@ -1892,11 +2264,7 @@ const make = Effect.gen(function* () {
                   decisionReason: "Autonomous evaluation failed unexpectedly.",
                   updatedAt: nowIso,
                   decidedAt: nowIso,
-                }).pipe(
-                  Effect.andThen(notify(botId)),
-                  Effect.ignore,
-                  Effect.as(null),
-                ),
+                }).pipe(Effect.andThen(notify(botId)), Effect.ignore, Effect.as(null)),
               ),
             );
             if (evaluated !== null && evaluated.improvement.holdoutPassed !== true) {
@@ -2066,6 +2434,12 @@ const make = Effect.gen(function* () {
     readonly injectedChars: number;
     readonly staleFiltered: number;
     readonly duplicatesFiltered: number;
+    readonly replay?: {
+      readonly query: string;
+      readonly candidates: ReadonlyArray<LiveMemoryReplayCandidate>;
+      readonly selectedCount: number;
+      readonly maxAllowedChars?: number | undefined;
+    };
   }) {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const id = yield* makeId("rec");
@@ -2082,7 +2456,101 @@ const make = Effect.gen(function* () {
       recallDuplicatesFiltered: input.duplicatesFiltered,
       createdAt: nowIso,
     }).pipe(Effect.ignore);
+
+    if (input.replay !== undefined) {
+      const cleanQuery = sanitizeLiveEvalText(input.replay.query, 280);
+      const cleanCandidates = input.replay.candidates
+        .slice(0, 12)
+        .map((cand) => {
+          const cleanText = sanitizeLiveEvalText(cand.text, 380);
+          return cleanText === null ? null : { ...cand, text: cleanText };
+        })
+        .filter((cand): cand is LiveMemoryReplayCandidate => cand !== null);
+      const nonStale = cleanCandidates.filter((cand) => cand.stale !== true);
+      const stale = cleanCandidates.filter((cand) => cand.stale === true);
+      const isRecallMiss = input.replay.selectedCount === 0 && nonStale.length > 0;
+      const isNoisyRecall =
+        input.staleFiltered + input.duplicatesFiltered >= 3 || input.injectedChars >= 1_400;
+      if (cleanQuery !== null && (isRecallMiss || isNoisyRecall) && cleanCandidates.length > 0) {
+        // Ground expected inclusions using production's rankAndReconcileMemories under the
+        // reference default policy so irrelevant engine results are never marked required.
+        const refMatches: ReadonlyArray<MemoryCandidate> = cleanCandidates.map((cand, index) => ({
+          text: cand.text,
+          engine: cand.engine,
+          memory: cand.memory,
+          stale: cand.stale === true,
+          confidence: cand.confidence,
+          ageHours: cand.ageHours,
+          baseRank: index,
+        }));
+        const idByRefMatch = new Map<MemoryCandidate, string>(
+          refMatches.map((match, index) => [match, cleanCandidates[index]!.id]),
+        );
+        const referenceSelected = rankAndReconcileMemories({
+          query: cleanQuery,
+          matches: refMatches,
+          policy: DEFAULT_RSI_MEMORY_POLICY,
+        });
+        const expectedIncludedIds = referenceSelected.selected
+          .map((item) => idByRefMatch.get(item))
+          .filter((candId): candId is string => candId !== undefined)
+          .slice(0, 4);
+        const expectedExcludedIds = stale.slice(0, 4).map((cand) => cand.id);
+        if (expectedIncludedIds.length > 0 || expectedExcludedIds.length > 0) {
+          yield* upsertLiveEvalCase(sql, {
+            id: yield* makeId("lec"),
+            botThreadId: input.botThreadId,
+            domain: "memory",
+            source: "recall_miss",
+            fingerprint: normalizeLiveEvalFingerprint("recall_miss", cleanQuery),
+            summary: `${isRecallMiss ? "Recall miss" : "Noisy recall"}: ${cleanQuery.slice(0, 220)}`,
+            payload: {
+              kind: "memory_recall",
+              query: cleanQuery,
+              candidates: cleanCandidates,
+              expectedIncludedIds,
+              expectedExcludedIds,
+              maxAllowedChars: input.replay.maxAllowedChars ?? 1_600,
+            },
+            nowIso,
+          }).pipe(Effect.ignore);
+        }
+      }
+    }
     yield* notify(input.botThreadId);
+  });
+
+  const recordLiveEvalCase = Effect.fn("NukoRsi.recordLiveEvalCase")(function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly domain: RsiBenchmarkDomain;
+    readonly source: RsiLiveEvalSource;
+    readonly summary: string;
+    readonly fingerprint?: string | undefined;
+    readonly payload: RsiLiveEvalPayload;
+  }) {
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const id = yield* makeId("lec");
+    const recorded = yield* upsertLiveEvalCase(sql, {
+      id,
+      botThreadId: input.botThreadId,
+      domain: input.domain,
+      source: input.source,
+      fingerprint: input.fingerprint ?? normalizeLiveEvalFingerprint(input.source, input.summary),
+      summary: input.summary,
+      payload: input.payload,
+      nowIso,
+    }).pipe(Effect.mapError(sqlErr));
+    yield* notify(input.botThreadId);
+    return recorded;
+  });
+
+  const listLiveEvalCasesForBot = Effect.fn("NukoRsi.listLiveEvalCases")(function* (input: {
+    readonly botThreadId: ThreadId;
+    readonly domain?: RsiBenchmarkDomain | undefined;
+    readonly split?: import("@t3tools/contracts").RsiEvalSplit | undefined;
+    readonly limit?: number | undefined;
+  }) {
+    return yield* listLiveEvalCases(sql, input).pipe(Effect.mapError(sqlErr));
   });
 
   return RsiService.of({
@@ -2093,6 +2561,7 @@ const make = Effect.gen(function* () {
     updateBudget,
     dismissWeakness,
     observeWeakness,
+    recordOwnerCorrection,
     reflect,
     prioritize,
     proposeImprovement,
@@ -2125,6 +2594,8 @@ const make = Effect.gen(function* () {
       );
     }),
     recordRecallStats,
+    recordLiveEvalCase,
+    listLiveEvalCases: listLiveEvalCasesForBot,
     recordAvoidedWork,
     recordStallEvent,
     handleDomainEvent,

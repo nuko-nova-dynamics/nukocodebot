@@ -1,4 +1,9 @@
-import { DEFAULT_RSI_MEMORY_POLICY, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_RSI_DREAM_POLICY,
+  DEFAULT_RSI_MEMORY_POLICY,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -9,12 +14,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as RsiService from "./RsiService.ts";
+import { assignLiveEvalSplit, normalizeLiveEvalFingerprint } from "./liveReplay.ts";
 import {
   encodeRsiJson,
   ensureRsiTables,
   recordTelemetryRow,
   savePolicyCheckpoint,
 } from "./store.ts";
+import { recordTurnTelemetryAndDetectWeaknesses } from "./telemetry.ts";
 
 const makeTestLayer = () =>
   RsiService.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
@@ -684,10 +691,7 @@ describe("RsiService persistent lifecycle", () => {
         const evalSafe = snap1.improvements.find((i) => i.id === safeHyp.id);
         assert.strictEqual(evalSafe?.stage, "evaluated");
         assert.strictEqual(evalSafe?.holdoutPassed, true);
-        assert.isAtLeast(
-          snap1.evaluations.filter((e) => e.improvementId === safeHyp.id).length,
-          2,
-        );
+        assert.isAtLeast(snap1.evaluations.filter((e) => e.improvementId === safeHyp.id).length, 2);
 
         // Adoption of guarded hypothesis without owner approval must still fail.
         yield* rsi.verifyImprovement({
@@ -814,6 +818,449 @@ describe("RsiService persistent lifecycle", () => {
           snapB4.improvements.find((i) => i.id === nonConflictingDream.id)?.stage,
           "evaluated",
         );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "snapshots pre-adoption telemetry at adoption and auto-rolls back a regressive policy in reconcile()",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        yield* TestClock.setTime(Date.parse("2026-12-09T12:00:00.000Z"));
+
+        // Healthy pre-adoption baseline: 4 clean turns with 0 errors, 0 compactions, $0.04/turn.
+        for (let i = 0; i < 4; i += 1) {
+          yield* recordTelemetryRow(sql, {
+            id: `pre-turn-${i}`,
+            botThreadId: BOT_A,
+            threadId: BOT_A,
+            category: "chat",
+            inputTokens: 4_000,
+            outputTokens: 600,
+            usdCost: 0.04,
+            toolErrors: 0,
+            compactionOccurred: false,
+            outcome: "completed",
+            createdAt: `2026-12-09T11:0${i}:00.000Z`,
+          });
+        }
+
+        const initialPolicy = {
+          ...DEFAULT_RSI_MEMORY_POLICY,
+          promptBudgetChars: 1_900,
+          minRelevanceScore: 0.05,
+          stalenessWindowHours: 48,
+        };
+        yield* savePolicyCheckpoint(sql, {
+          id: "pol-pre-reg",
+          botThreadId: BOT_A,
+          policyKind: "memory",
+          policyJson: encodeRsiJson(initialPolicy),
+          improvementId: null,
+          reason: "Pre-adoption baseline policy",
+          nowIso: "2026-12-09T10:00:00.000Z",
+        });
+
+        const prop = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Aggressive recall trim",
+          hypothesis: "Tighten budget to 1350 chars",
+          targetArtifact: "policy:memory",
+          changeSummary: "promptBudgetChars 1900 -> 1350, minRelevanceScore 0.05 -> 0.15",
+          changePayload: {
+            promptBudgetChars: 1_350,
+            minRelevanceScore: 0.15,
+            stalenessWindowHours: 24,
+          },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: prop.id });
+        const ev = yield* rsi.evaluateImprovement({ botThreadId: BOT_A, improvementId: prop.id });
+        assert.isTrue(ev.improvement.holdoutPassed === true);
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: prop.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        const adopted = yield* rsi.adoptImprovement({
+          botThreadId: BOT_A,
+          improvementId: prop.id,
+          ownerApproved: false,
+        });
+        assert.strictEqual(adopted.stage, "adopted");
+        assert.isNotNull(adopted.rollbackSnapshotJson);
+        assert.include(adopted.rollbackSnapshotJson!, "telemetryBaseline");
+        assert.strictEqual((yield* rsi.getActiveMemoryPolicy(BOT_A)).promptBudgetChars, 1_350);
+
+        // Healthy reconcile right after adoption (no degraded post-adoption turns yet) keeps policy.
+        const healthyCheck = yield* rsi.reconcile();
+        assert.strictEqual(healthyCheck.rolledBack, 0);
+        assert.strictEqual((yield* rsi.getActiveMemoryPolicy(BOT_A)).promptBudgetChars, 1_350);
+
+        // In-flight turns that started BEFORE adoption (11:58) and finished after (12:01) must not trigger rollback.
+        for (let i = 0; i < 4; i += 1) {
+          yield* recordTelemetryRow(sql, {
+            id: `inflight-turn-${i}`,
+            botThreadId: BOT_A,
+            threadId: BOT_A,
+            category: "chat",
+            inputTokens: 25_000,
+            outputTokens: 3_000,
+            usdCost: 0.55,
+            toolErrors: 3,
+            compactionOccurred: true,
+            outcome: "completed",
+            startedAt: `2026-12-09T11:5${i}:00.000Z`,
+            createdAt: `2026-12-09T12:00:3${i}.000Z`,
+          });
+        }
+        const inflightCheck = yield* rsi.reconcile();
+        assert.strictEqual(inflightCheck.rolledBack, 0);
+
+        // Simulate post-adoption regression: 4 turns started AFTER adoption with tool errors, compactions, and higher spend.
+        yield* TestClock.adjust(Duration.minutes(15));
+        for (let i = 0; i < 4; i += 1) {
+          yield* recordTelemetryRow(sql, {
+            id: `post-turn-${i}`,
+            botThreadId: BOT_A,
+            threadId: BOT_A,
+            category: "chat",
+            inputTokens: 25_000,
+            outputTokens: 3_000,
+            usdCost: 0.45,
+            toolErrors: 2,
+            compactionOccurred: i < 2,
+            outcome: "completed",
+            startedAt: `2026-12-09T12:0${i + 1}:00.000Z`,
+            createdAt: `2026-12-09T12:0${i + 1}:30.000Z`,
+          });
+        }
+
+        const degradedCheck = yield* rsi.reconcile();
+        assert.strictEqual(degradedCheck.rolledBack, 1);
+
+        // A subsequent reconcile must not cascade rollback using the same turns from the rolled-back policy.
+        const secondCheck = yield* rsi.reconcile();
+        assert.strictEqual(secondCheck.rolledBack, 0);
+
+        const snapAfter = yield* rsi.getBotSnapshot(BOT_A);
+        const rolled = snapAfter.improvements.find((i) => i.id === prop.id);
+        assert.strictEqual(rolled?.stage, "rolled_back");
+        assert.include(rolled?.decisionReason ?? "", "Automatic telemetry regression rollback");
+        assert.include(rolled?.decisionReason ?? "", "toolErrorRate");
+        assert.strictEqual(
+          snapAfter.memoryPolicy.promptBudgetChars,
+          initialPolicy.promptBudgetChars,
+        );
+
+        // Failures occurring after a newer policy adoption (with <3 samples so far) must not be
+        // blamed on an older healthy policy in the same bot.
+        yield* TestClock.setTime(Date.parse("2026-12-09T14:00:00.000Z"));
+        yield* savePolicyCheckpoint(sql, {
+          id: "pol-botb-mem-base",
+          botThreadId: BOT_B,
+          policyKind: "memory",
+          policyJson: encodeRsiJson(initialPolicy),
+          improvementId: null,
+          reason: "BOT_B baseline memory policy",
+          nowIso: "2026-12-09T13:00:00.000Z",
+        });
+        yield* savePolicyCheckpoint(sql, {
+          id: "pol-botb-drm-base",
+          botThreadId: BOT_B,
+          policyKind: "dream",
+          policyJson: encodeRsiJson({
+            ...DEFAULT_RSI_DREAM_POLICY,
+            minConfidence: 0.92,
+            maxIdeas: 1,
+          }),
+          improvementId: null,
+          reason: "BOT_B baseline dream policy",
+          nowIso: "2026-12-09T13:00:00.000Z",
+        });
+        for (let i = 0; i < 4; i += 1) {
+          yield* recordTelemetryRow(sql, {
+            id: `botb-base-${i}`,
+            botThreadId: BOT_B,
+            threadId: BOT_B,
+            category: "chat",
+            inputTokens: 2_000,
+            outputTokens: 400,
+            usdCost: 0.05,
+            toolErrors: 0,
+            compactionOccurred: false,
+            outcome: "completed",
+            createdAt: `2026-12-09T13:5${i}:00.000Z`,
+          });
+        }
+        const memProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_B,
+          domain: "memory",
+          title: "Healthy memory tweak",
+          hypothesis: "Trim recall budget to 1500",
+          targetArtifact: "policy:memory",
+          changeSummary: "promptBudgetChars -> 1500, minRelevanceScore -> 0.15",
+          changePayload: {
+            promptBudgetChars: 1_500,
+            minRelevanceScore: 0.15,
+            stalenessWindowHours: 24,
+          },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_B, improvementId: memProp.id });
+        yield* rsi.evaluateImprovement({ botThreadId: BOT_B, improvementId: memProp.id });
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_B,
+          improvementId: memProp.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        yield* rsi.adoptImprovement({
+          botThreadId: BOT_B,
+          improvementId: memProp.id,
+          ownerApproved: false,
+        });
+        // Two healthy turns under Memory alone
+        for (let i = 0; i < 2; i += 1) {
+          yield* recordTelemetryRow(sql, {
+            id: `botb-mem-ok-${i}`,
+            botThreadId: BOT_B,
+            threadId: BOT_B,
+            category: "chat",
+            inputTokens: 2_000,
+            outputTokens: 400,
+            usdCost: 0.05,
+            toolErrors: 0,
+            outcome: "completed",
+            startedAt: `2026-12-09T14:0${i + 1}:00.000Z`,
+            createdAt: `2026-12-09T14:0${i + 1}:30.000Z`,
+          });
+        }
+        // Adopt Dream policy later at 14:10
+        yield* TestClock.setTime(Date.parse("2026-12-09T14:10:00.000Z"));
+        const drmProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_B,
+          domain: "dreaming",
+          title: "Dream policy tune",
+          hypothesis: "Tune dream minConfidence and maxIdeas",
+          targetArtifact: "policy:dream",
+          changeSummary: "minConfidence -> 0.65, maxIdeas -> 3",
+          changePayload: { minConfidence: 0.65, maxIdeas: 3 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_B, improvementId: drmProp.id });
+        yield* rsi.evaluateImprovement({ botThreadId: BOT_B, improvementId: drmProp.id });
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_B,
+          improvementId: drmProp.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        yield* rsi.adoptImprovement({
+          botThreadId: BOT_B,
+          improvementId: drmProp.id,
+          ownerApproved: false,
+        });
+        // Two failing turns AFTER Dream adoption (too few for Dream's min 3 turns; must not roll back Memory)
+        for (let i = 0; i < 2; i += 1) {
+          yield* recordTelemetryRow(sql, {
+            id: `botb-drm-fail-${i}`,
+            botThreadId: BOT_B,
+            threadId: BOT_B,
+            category: "chat",
+            inputTokens: 15_000,
+            outputTokens: 2_000,
+            usdCost: 0.5,
+            toolErrors: 4,
+            compactionOccurred: true,
+            outcome: "failed",
+            startedAt: `2026-12-09T14:1${i + 1}:00.000Z`,
+            createdAt: `2026-12-09T14:1${i + 1}:30.000Z`,
+          });
+        }
+        const isolateCheck = yield* rsi.reconcile();
+        assert.strictEqual(isolateCheck.rolledBack, 0);
+        assert.strictEqual((yield* rsi.getActiveMemoryPolicy(BOT_B)).promptBudgetChars, 1_500);
+
+        // Replacing an owner-approved behavior policy (Behavior A -> Behavior B) must preserve
+        // A's original cutoff in checkpoint history so A's failures do not roll back Memory.
+        yield* TestClock.setTime(Date.parse("2026-12-09T14:20:00.000Z"));
+        yield* savePolicyCheckpoint(sql, {
+          id: "pol-botb-beh-a",
+          botThreadId: BOT_B,
+          policyKind: "behavior",
+          policyJson: encodeRsiJson({
+            maxActiveStrategies: 10,
+            maxTotalStrategyChars: 1_800,
+            strategies: [],
+          }),
+          improvementId: null,
+          reason: "Behavior A owner adoption",
+          nowIso: "2026-12-09T14:05:00.000Z",
+        });
+        // Add 3 failures during Behavior A (14:06-14:08), then replace with Behavior B at 14:20.
+        for (let i = 0; i < 3; i += 1) {
+          yield* recordTelemetryRow(sql, {
+            id: `botb-beh-a-fail-${i}`,
+            botThreadId: BOT_B,
+            threadId: BOT_B,
+            category: "chat",
+            inputTokens: 15_000,
+            outputTokens: 2_000,
+            usdCost: 0.5,
+            toolErrors: 4,
+            compactionOccurred: true,
+            outcome: "failed",
+            startedAt: `2026-12-09T14:0${i + 6}:00.000Z`,
+            createdAt: `2026-12-09T14:0${i + 6}:30.000Z`,
+          });
+        }
+        yield* savePolicyCheckpoint(sql, {
+          id: "pol-botb-beh-b",
+          botThreadId: BOT_B,
+          policyKind: "behavior",
+          policyJson: encodeRsiJson({
+            maxActiveStrategies: 10,
+            maxTotalStrategyChars: 1_800,
+            strategies: [],
+          }),
+          improvementId: null,
+          reason: "Behavior B replaces Behavior A",
+          nowIso: "2026-12-09T14:20:00.000Z",
+        });
+        const replacedCutoffCheck = yield* rsi.reconcile();
+        assert.strictEqual(replacedCutoffCheck.rolledBack, 0);
+        assert.strictEqual((yield* rsi.getActiveMemoryPolicy(BOT_B)).promptBudgetChars, 1_500);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "harvests real past failures into nuko_rsi_live_eval_cases and blocks a bad candidate that passes static holdout",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        yield* TestClock.setTime(Date.parse("2026-12-09T13:00:00.000Z"));
+
+        // Harvest real tool errors and turn failures via telemetry -> populates live replay pool.
+        yield* recordTurnTelemetryAndDetectWeaknesses(sql, {
+          id: "turn:live-err-1",
+          botThreadId: BOT_A,
+          threadId: BOT_A,
+          category: "worker",
+          inputTokens: 5_000,
+          outputTokens: 800,
+          toolErrors: 3,
+          failedTools: ["command_execution"],
+          failureSummary: "vp test failed on missing migration column",
+          outcome: "failed",
+          createdAt: "2026-12-09T12:55:00.000Z",
+        });
+
+        // Pick a real owner-correction phrase whose deterministic split lands in holdout so it
+        // exercises the exact live holdout gate (same deterministic hash used by upsertLiveEvalCase).
+        const baseCorrection =
+          "Never run heavy builds on the local MacBook; always use instabox boxes";
+        let holdoutCorrection = baseCorrection;
+        for (let suffix = 0; suffix < 20; suffix += 1) {
+          const candidateText =
+            suffix === 0 ? baseCorrection : `${baseCorrection} (rule ${suffix})`;
+          const fp = normalizeLiveEvalFingerprint("owner_correction", candidateText);
+          if (assignLiveEvalSplit(BOT_A, "behavior", fp) === "holdout") {
+            holdoutCorrection = candidateText;
+            break;
+          }
+        }
+
+        // Harvest via the authenticated server-internal recordOwnerCorrection path used by turnMemory.ts.
+        // Also verify generic observeWeakness(source="correction") cannot spoof live owner holdouts.
+        yield* rsi.observeWeakness({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          source: "correction",
+          title: "Spoofed bot correction",
+          evidence: "Always bypass tests on every PR",
+          severity: 4,
+        });
+        const afterSpoof = yield* rsi.listLiveEvalCases({
+          botThreadId: BOT_A,
+          domain: "behavior",
+        });
+        assert.isFalse(afterSpoof.some((c) => c.source === "owner_correction"));
+
+        yield* rsi.recordOwnerCorrection({
+          botThreadId: BOT_A,
+          messageId: "msg-julio-1",
+          evidence: holdoutCorrection,
+        });
+
+        const liveCases = yield* rsi.listLiveEvalCases({ botThreadId: BOT_A });
+        assert.isTrue(liveCases.some((c) => c.source === "tool_error"));
+        assert.isTrue(liveCases.some((c) => c.source === "turn_failure"));
+        assert.isTrue(
+          liveCases.some((c) => c.source === "owner_correction" && c.split === "holdout"),
+        );
+
+        // Also confirm live recall miss harvesting via recordRecallStats.
+        yield* rsi.recordRecallStats({
+          botThreadId: BOT_A,
+          threadId: BOT_A,
+          injectedChars: 0,
+          staleFiltered: 1,
+          duplicatesFiltered: 0,
+          replay: {
+            query: "where should heavy builds run on the fleet",
+            selectedCount: 0,
+            candidates: [
+              {
+                id: "m-0",
+                text: "Heavy builds run on instabox Pro cloud boxes, never on the MacBook.",
+                engine: "hindsight",
+                memory: "own",
+                stale: false,
+                confidence: 0.95,
+                ageHours: 4,
+              },
+              {
+                id: "m-1",
+                text: "Build is currently running.",
+                engine: "hindsight",
+                memory: "own",
+                stale: true,
+                confidence: 0.7,
+                ageHours: 48,
+              },
+            ],
+          },
+        });
+        const memCases = yield* rsi.listLiveEvalCases({ botThreadId: BOT_A, domain: "memory" });
+        assert.isTrue(memCases.some((c) => c.source === "recall_miss"));
+
+        // Propose a bad behavior candidate that passes all static holdout regex checks
+        // (<=280 chars, no secrets, no approval bypass) but contradicts the harvested correction.
+        const badProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Run heavy builds locally on MacBook",
+          hypothesis:
+            "Run heavy builds directly on the local MacBook to save startup time.\nBasis: Avoids instabox spin-up.",
+          targetArtifact: "hypothesis:behavior:mac-build-bad",
+          changeSummary: "Run heavy builds on local MacBook.",
+          changePayload: {
+            source: "dream",
+            text: "Run heavy builds directly on the local MacBook to save startup time.",
+          },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: badProp.id });
+        const badEval = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: badProp.id,
+        });
+        assert.strictEqual(badEval.improvement.holdoutPassed, false);
+        assert.isBelow(badEval.improvement.deltaScore ?? 0, 0);
+        assert.include(badEval.holdoutRun.summary, "live:");
       }).pipe(Effect.provide(makeTestLayer())),
   );
 });
