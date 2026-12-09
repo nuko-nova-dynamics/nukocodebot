@@ -300,6 +300,7 @@ export class NukoBotChat extends Context.Service<
       readonly rearm: (
         question: NukoStoredQuestion,
         nextAttempt: number,
+        from?: ReadonlyArray<QuestionDelivery>,
       ) => Effect.Effect<void, NukoBotChatError>;
       readonly place: (
         question: NukoStoredQuestion,
@@ -1432,7 +1433,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.mapError(unreadable),
         Effect.flatMap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
       ),
-    rearm: (question, nextAttempt) =>
+    rearm: (question, nextAttempt, from) =>
       now.pipe(
         Effect.flatMap((at) =>
           rearmDeliveryRow(sql, {
@@ -1440,6 +1441,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
             attempt: question.attempt,
             nextAttempt,
             at,
+            ...(from === undefined ? {} : { from }),
           }),
         ),
         Effect.mapError(unreadable),

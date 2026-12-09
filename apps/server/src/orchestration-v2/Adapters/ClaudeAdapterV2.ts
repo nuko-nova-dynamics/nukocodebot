@@ -1,6 +1,7 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { nukoClaudeCompactionText } from "../../nuko/botCompaction.ts"; // nuko:
-import { nukoSessionRulesDigest } from "../../nuko/sessionRules.ts"; // nuko:
+import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../../nuko/backgroundWorkRefusal.ts"; // nuko:
+import { nukoSessionRulesDigest, nukoSessionRulesUpdateText } from "../../nuko/sessionRules.ts"; // nuko:
 import {
   nukoProviderOwnTurn,
   nukoProviderStartedRun,
@@ -1042,7 +1043,8 @@ export class ClaudeBackgroundWorkBlocksQueryReplacementError extends Schema.Tagg
   {},
 ) {
   override get message(): string {
-    return "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
+    // nuko: shared with question delivery, which holds a card answer refused with it.
+    return NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE;
   }
 }
 
@@ -3882,6 +3884,32 @@ const withClaudeAppContext = (
   };
 };
 
+// nuko: a process kept for its background work has the rules it opened with in its system
+// prompt, so the first prompt after a change carries the current rules. A slash command keeps
+// its prompt as is (Claude runs it only when it opens the prompt), and a later turn carries them.
+const nukoWithClaudeRulesUpdate = (
+  message: SDKUserMessage,
+  rules: string | undefined,
+  reservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>,
+): SDKUserMessage => {
+  const content = message.message.content;
+  if (typeof content === "string" && content.startsWith("/")) return message;
+  const block = { type: "text" as const, text: nukoSessionRulesUpdateText(rules) };
+  const bytes = Buffer.byteLength(encodeClaudeJson([block]));
+  reservation.budget.pending.bytes += bytes;
+  reservation.bytes += bytes;
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: [
+        block,
+        ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+      ],
+    },
+  };
+};
+
 const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input: {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -6215,6 +6243,10 @@ interface ClaudeLiveQueryContext {
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
   readonly queryPolicyKeyWithoutWorkspace: string;
+  // nuko: digest of the Bot rules this process's model has: its system prompt, or the last
+  // rules update a kept process received in a user message.
+  nukoRulesDigest: string;
+  readonly nukoOpenedRulesDigest: string; // nuko: the rules in its system prompt
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
   pendingSelection: CompiledClaudeModelSelection | undefined;
@@ -7058,6 +7090,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const interruptedTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const steeredTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
+        // nuko: compaction or a reset drops the message that carried a rules update, so the
+        // next prompt carries the rules again.
+        const nukoForgetRulesUpdate = (nativeThreadId: string) =>
+          Ref.get(queryContext).pipe(
+            Effect.map((live) => {
+              if (live !== null && live.nativeThreadId === nativeThreadId)
+                live.nukoRulesDigest = live.nukoOpenedRulesDigest;
+            }),
+          );
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
@@ -11946,6 +11987,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               },
             );
           }
+          // nuko: with no turn attached, a compaction still drops a rules update.
+          if (
+            message.type === "conversation_reset" ||
+            (message.type === "system" && message.subtype === "compact_boundary")
+          ) {
+            yield* nukoForgetRulesUpdate(wakeInput.nativeThreadId);
+          }
           const isWakeTurnStart = isClaudeTurnStartMessage(message);
           const isWakeEvidence =
             isPendingTaskNotification ||
@@ -13164,6 +13212,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (message.type === "conversation_reset") {
             deliveredAppContext.set(context.nativeThreadId, new Map());
             context.appContextOffered = undefined;
+            yield* nukoForgetRulesUpdate(context.nativeThreadId); // nuko:
             if (context.streamUsage !== null) context.streamUsage.usage = null;
             context.compactionTokens = 0;
             yield* emitContextUsage(context, 0);
@@ -13235,6 +13284,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             deliveredAppContext.set(context.nativeThreadId, new Map());
             context.appContextOffered = undefined;
+            yield* nukoForgetRulesUpdate(context.nativeThreadId); // nuko:
             if (context.streamUsage !== null) context.streamUsage.usage = null;
             const postTokens = message.compact_metadata.post_tokens;
             const afterTokenCount =
@@ -15317,10 +15367,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverridesWith(),
             turnInput.runtimePolicy.workspace,
           )}\0${nukoRulesKey}`;
-          const queryPolicyKeyWithoutWorkspace = `${claudeEffectiveQueryPolicyKey(
+          // nuko: also without the Bot's rules. A new attested rule, preference or RSI strategy
+          // must not end background work; the turn carries the changed rules instead.
+          const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverridesWith(),
-          )}\0${nukoRulesKey}`;
+          );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
           // Continuations keep the live process regardless of selection; one the process can
@@ -15675,6 +15727,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             query: querySession,
             queryPolicyKey: openedQueryPolicyKey,
             queryPolicyKeyWithoutWorkspace,
+            // nuko: the model has the rules its system prompt opened with.
+            nukoRulesDigest: nukoRulesKey,
+            nukoOpenedRulesDigest: nukoRulesKey,
             selection: compiledSelection,
             pendingSelection: undefined,
             program,
@@ -16249,6 +16304,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }),
               });
             });
+            // nuko: a process kept for background work still has older Bot rules.
+            const nukoRulesDigestNow = nukoSessionRulesDigest(turnInput.nukoSessionInstructions);
+            const offeredUserMessage =
+              userMessage !== null &&
+              !turnInput.resume &&
+              querySession.nukoRulesDigest !== nukoRulesDigestNow
+                ? nukoWithClaudeRulesUpdate(
+                    userMessage,
+                    turnInput.nukoSessionInstructions,
+                    pdfReservation,
+                  )
+                : userMessage;
             // `offer` may call this twice; a second call must not restore notes compaction cleared.
             let offerCommitted = false;
             const commitOffer = () => {
@@ -16258,16 +16325,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (appContextSent) {
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
+              if (offeredUserMessage !== userMessage) {
+                querySession.nukoRulesDigest = nukoRulesDigestNow; // nuko:
+              }
             };
             const offerUserMessage =
-              userMessage === null
+              offeredUserMessage === null
                 ? Effect.void
                 : Effect.suspend(() => startUserTurnForWakeReports(context.nativeThreadId)).pipe(
                     Effect.andThen(
                       Effect.uninterruptibleMask((restore) =>
                         Effect.sync(() => nukoOfferedAttempts.add(turnInput.attemptId)).pipe(
                           Effect.andThen(
-                            restore(querySession.query.offer(userMessage, commitOffer)),
+                            restore(querySession.query.offer(offeredUserMessage, commitOffer)),
                           ),
                           Effect.tap(() => Effect.sync(commitOffer)),
                         ),

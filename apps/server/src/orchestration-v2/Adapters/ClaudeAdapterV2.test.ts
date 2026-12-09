@@ -7459,6 +7459,107 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  // nuko: regression: a Bot's preferences.md gained a line while a background shell ran, and the
+  // changed rules digest refused Julio's next messages as a model or setting change.
+  it.effect("keeps background shell work when a Bot's rules change, and sends the new rules", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        close: Queue.shutdown,
+        freshQueueOnReopen: true,
+      });
+      const now = yield* DateTime.now;
+      const oldRules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const newRules = `${oldRules}\n- Put handout questions in the handout itself.`;
+      const turn = (ordinal: number, rules: string, modelSelection?: ModelSelection) => ({
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make(`attempt-rules-background:${ordinal}`),
+          text: `Request ${ordinal}`,
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+          ...(modelSelection === undefined ? {} : { modelSelection }),
+        }),
+        nukoSessionInstructions: rules,
+      });
+      const finish = (ordinal: number) =>
+        harness
+          .offerAndWait(
+            makeResultFrame({
+              uuid: `00000000-0000-4000-8000-00000000240${ordinal}`,
+              result: "Done.",
+            }),
+          )
+          .pipe(Effect.andThen(harness.awaitTerminal(ordinal)));
+      yield* harness.runtime.startTurn(turn(1, oldRules));
+      const originalOptions = harness.getOpenedOptions();
+      yield* harness.offerAndWait(wakeTaskStarted);
+      yield* harness.offerAndWait(turnOneResult);
+      yield* Queue.take(harness.terminalReceipts);
+      assert.isTrue(yield* harness.hasPendingBackgroundWork);
+
+      const sent = yield* harness.runtime.startTurn(turn(2, newRules)).pipe(Effect.result);
+      assert.equal(
+        sent._tag,
+        "Success",
+        sent._tag === "Failure" ? String(sent.failure.cause) : undefined,
+      );
+      yield* finish(2);
+      yield* harness.runtime.startTurn(turn(3, newRules));
+      // Compaction drops the message that carried the update, so the next prompt carries it again.
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "compact_boundary",
+          compact_metadata: { trigger: "auto", pre_tokens: 90_000, post_tokens: 4_000 },
+          uuid: "00000000-0000-4000-8000-000000002410",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* finish(3);
+      yield* harness.runtime.startTurn(turn(4, newRules));
+      yield* finish(4);
+
+      assert.strictEqual(harness.getOpenedOptions(), originalOptions, "the process was kept");
+      assert.equal(harness.processQueues.length, 1);
+      assert.isTrue(yield* harness.hasPendingBackgroundWork);
+      const contents = harness.offeredMessages.map((offered) =>
+        JSON.stringify(offered.message.content),
+      );
+      assert.lengthOf(contents, 4);
+      assert.notInclude(contents[0], "nuko_session_rules_update");
+      assert.include(contents[1], "nuko_session_rules_update");
+      assert.include(contents[1], "Put handout questions in the handout itself.");
+      assert.include(contents[1], "Request 2");
+      assert.notInclude(contents[2], "nuko_session_rules_update", "sent once per change");
+      assert.include(contents[3], "Put handout questions in the handout itself.");
+
+      // A model change the process cannot apply live still refuses with the clear error.
+      const refused = yield* harness.runtime
+        .startTurn(turn(5, newRules, CLAUDE_TEST_RESTART_MODEL_SELECTION))
+        .pipe(Effect.result);
+      assert.equal(refused._tag, "Failure");
+      if (refused._tag === "Failure") {
+        assert.instanceOf(
+          refused.failure.cause,
+          ClaudeAdapterV2.ClaudeBackgroundWorkBlocksQueryReplacementError,
+        );
+      }
+      assert.strictEqual(harness.getOpenedOptions(), originalOptions);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #34549 a model change sent with a steer was shown but never applied to the turn.
   it.effect("applies a model change sent with a steer to the running turn", () =>
     Effect.gen(function* () {

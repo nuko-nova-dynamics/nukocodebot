@@ -15,7 +15,14 @@ import {
 } from "@t3tools/contracts";
 import { nukoOptionLetter } from "@t3tools/shared/nuko/chatCards";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent";
-import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  isPullRequestWatchTask,
+  pendingBackgroundTurnItems,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  latestExecutedRun,
+  latestRootProviderFailure,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -32,6 +39,7 @@ import * as Stream from "effect/Stream";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import {
   NukoAskSourceHolder,
@@ -207,7 +215,7 @@ type Seen =
   | { readonly kind: "queued"; readonly run: OrchestrationV2Run }
   | { readonly kind: "starting" }
   | { readonly kind: "delivered" }
-  | { readonly kind: "dead" };
+  | { readonly kind: "dead"; readonly run?: OrchestrationV2Run };
 
 const gone = (thread: OrchestrationV2AppThread | null): thread is null =>
   thread === null || thread.deletedAt !== null || thread.archivedAt !== null;
@@ -258,9 +266,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   /** Whether a started run, or a run continuing it, carried the answer to the Bot. */
   const seeRun = Effect.fnUntraced(function* (threadId: ThreadId, run: OrchestrationV2Run) {
     const fate = yield* nukoRunPromptFate(projections, threadId, run);
-    return {
-      kind: fate === "taken" ? "delivered" : fate === "waiting" ? "starting" : "dead",
-    } satisfies Seen;
+    if (fate === "taken") return { kind: "delivered" } satisfies Seen;
+    if (fate === "waiting") return { kind: "starting" } satisfies Seen;
+    return { kind: "dead", run } satisfies Seen;
   });
 
   const send = (question: NukoStoredQuestion, answer: NukoBotQuestionAnswer) => {
@@ -313,6 +321,49 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     if (latest.status === "failed") return false;
     return !(yield* projections.hasRunInterruptRequest(threadId, latest.id));
   });
+
+  /**
+   * Claude refused the answer because starting it would end background work the Bot runs. It
+   * waits while that work runs; null: it was refused for another reason.
+   */
+  const refusedForBackgroundWork = Effect.fn("Nuko.questionDelivery.refusedForBackgroundWork")(
+    function* (threadId: ThreadId, run: OrchestrationV2Run) {
+      if (run.status !== "failed") return null;
+      const failed = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemRunIds: [run.id],
+        turnItemTypes: ["error"],
+      });
+      const failure = latestRootProviderFailure(run, failed.turnItems ?? []);
+      if (failure?.message !== NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE) return null;
+      // Claude's roster, and the commands and native subagents still running after their turn.
+      const work = yield* projections.getThreadRecords(
+        threadId,
+        ["turnItems", "providerThreads", "runs"],
+        {
+          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+          turnItemStatuses: ["pending", "running", "waiting"],
+          // A rewind leaves its runs' items behind; they are not running.
+          runStatuses: ["rolled_back"],
+          // Only the process that refused it: a delegated child's work never blocks it.
+          ...(run.providerThreadId === null ? {} : { providerThreadIds: [run.providerThreadId] }),
+        },
+      );
+      return {
+        working:
+          // A PR watch stays listed after Claude's own work ends, and never blocks a new process.
+          (work.providerThreads ?? []).some((providerThread) =>
+            (providerThread.pendingBackgroundTasks ?? []).some(
+              (task) => !isPullRequestWatchTask(task),
+            ),
+          ) ||
+          // A delegated task runs in its own thread, so it never blocks this one's process.
+          pendingBackgroundTurnItems({
+            turnItems: work.turnItems ?? [],
+            runs: work.runs ?? [],
+          }).some((item) => item.type !== "subagent" || item.origin !== "app_owned"),
+      };
+    },
+  );
 
   /** Julio pressed Stop after he answered or pressed Send again: Stop held this answer too. */
   const stoppedSince = (question: NukoStoredQuestion) =>
@@ -404,8 +455,21 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         return yield* fail;
       case "delivered":
         return yield* chat.delivery.move(question, ["pending", "sent", "failed"], "delivered");
-      case "dead":
-        return yield* fail;
+      case "dead": {
+        const refused =
+          live && seen.run !== undefined
+            ? yield* refusedForBackgroundWork(question.botThreadId, seen.run)
+            : null;
+        if (refused === null) return yield* fail;
+        // Held, not failed, so the card shows no Send again while the work runs.
+        if (refused.working || (yield* turns(question.botThreadId)).busy) return;
+        // Once: an attempt Send again or this retry started ends at Send again, as other failures do.
+        // A Stop since the answer holds it for Send again too.
+        if (question.startRequested || (yield* stoppedSince(question))) return yield* fail;
+        // The work ended: the answer goes again as its next attempt, as Send again sends it.
+        yield* chat.delivery.rearm(question, question.attempt + 1, ["pending", "sent"]);
+        return yield* lookSoon;
+      }
       case "starting":
         // A failed card's message runs after all, for example once Julio resumed the queue.
         return yield* chat.delivery.move(question, ["pending", "failed"], "sent");

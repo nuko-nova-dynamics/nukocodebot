@@ -722,7 +722,11 @@ export const setDeliveryRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-/** Send again: a failed attempt waits anew, as itself or as the next attempt. */
+/**
+ * Send again: a failed attempt waits anew, as itself or as the next attempt. `from` (default
+ * failed) also lets an answer Claude refused for background work move on in one write; that
+ * retry keeps its wait's start, so a Stop since then still holds it.
+ */
 export const rearmDeliveryRow = (
   sql: SqlClient.SqlClient,
   input: {
@@ -730,14 +734,16 @@ export const rearmDeliveryRow = (
     readonly attempt: number;
     readonly nextAttempt: number;
     readonly at: string;
+    readonly from?: ReadonlyArray<QuestionDelivery>;
   },
 ) =>
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions
-    SET delivery = 'pending', delivery_attempt = ${input.nextAttempt}, delivery_since = ${input.at},
+    SET delivery = 'pending', delivery_attempt = ${input.nextAttempt},
+      delivery_since = CASE WHEN delivery = 'failed' THEN ${input.at} ELSE delivery_since END,
       start_requested = 1
     WHERE question_id = ${input.questionId} AND delivery_attempt = ${input.attempt}
-      AND delivery = 'failed'
+      AND ${sql.in("delivery", input.from ?? ["failed"])}
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 

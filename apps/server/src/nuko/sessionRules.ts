@@ -193,6 +193,15 @@ export const nukoSessionRulesDigest = (rules: string | undefined): string =>
     ? ""
     : NodeCrypto.createHash("sha256").update(rules).digest("hex").slice(0, 16);
 
+/**
+ * The rules a kept Claude process gets in a user message when they changed after it opened.
+ * They replace the copy in its system prompt until a new process starts with them there.
+ */
+export const nukoSessionRulesUpdateText = (rules: string | undefined): string =>
+  rules === undefined || rules === ""
+    ? "<nuko_session_rules_update>\nThe Nuko session rules in your system prompt no longer apply to this conversation.\n</nuko_session_rules_update>"
+    : `<nuko_session_rules_update>\nYour Nuko session rules changed. These rules replace the Nuko session rules in your system prompt:\n\n${rules}\n</nuko_session_rules_update>`;
+
 const NUKO_CODEX_RULE_KEY_PREFIX = "nuko_bot_rules_";
 
 /**

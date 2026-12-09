@@ -41,6 +41,7 @@ import {
   nukoQuestionAnswerText,
 } from "./questions.ts";
 import { nukoAnswersHeldByStop } from "./stopHeld.ts";
+import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
 
 const botId = ThreadId.make("bot-nico");
 const isChatEvent = Schema.is(NukoBotChatEvent);
@@ -264,6 +265,153 @@ it.effect("an answer held behind a failed turn waits for Julio, then says it did
       world.dispatched.map((command) => command.type),
       ["message.dispatch", "queued-run.start"],
     );
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// nuko: a Bot thread whose answers Claude refuses because its background command still runs.
+const refusedWorld = (chat: NukoBotChat.NukoBotChat["Service"]) => {
+  const world = { working: true, subagent: false, child: false, stopped: false, answers: 0 };
+  const dispatched: Array<{ readonly type: string; readonly messageId?: string }> = [];
+  const runs = new Map<string, OrchestrationV2Run>();
+  const messages = new Map<string, { readonly runId: RunId }>();
+  const refused = (id: string) =>
+    ({
+      id: RunId.make(id),
+      status: "failed",
+      rootNodeId: `node-${id}`,
+      providerThreadId: "pt-bot",
+      activeAttemptId: null,
+    }) as never;
+  const delivery = makeNukoQuestionDelivery({
+    chat,
+    projections: {
+      findThread: () => Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
+      getMessagesById: (_threadId, ids) =>
+        Effect.succeed(
+          new Map(ids.flatMap((id) => (messages.has(id) ? [[id, messages.get(id)]] : []))) as never,
+        ),
+      getRun: (_threadId, runId) => Effect.succeed(runs.get(runId)),
+      findFirstManualContinuation: () => Effect.undefined,
+      getThreadRecords: (_threadId, _keys, filter) =>
+        Effect.succeed({
+          runs: [...runs.values()],
+          turnItems:
+            filter?.turnItemRunIds === undefined
+              ? world.subagent
+                ? [{ id: "agent-1", type: "subagent", status: "running", origin: "native" }]
+                : []
+              : [...runs.values()]
+                  .filter((run) => filter.turnItemRunIds?.includes(run.id) === true)
+                  .map((run) => ({
+                    id: `error-${run.id}`,
+                    type: "error",
+                    status: "failed",
+                    runId: run.id,
+                    nodeId: run.rootNodeId,
+                    ordinal: 1,
+                    updatedAt: DateTime.makeUnsafe("2026-12-09T18:12:51.536Z"),
+                    failure: {
+                      class: "provider_error",
+                      message: NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE,
+                    },
+                  })),
+          providerThreads: [
+            {
+              id: "pt-bot",
+              pendingBackgroundTasks: world.working
+                ? [{ taskId: "b2d1mcpw1", kind: "background_task" }]
+                : [{ taskId: "pull-request-watch:acme/app#1", kind: "monitor" }],
+            },
+            // A delegated child's provider thread, which records list beside the Bot's own.
+            {
+              id: "pt-child",
+              pendingBackgroundTasks: world.child
+                ? [{ taskId: "child-cmd", kind: "background_task" }]
+                : [],
+            },
+          ].filter(
+            (providerThread) =>
+              filter?.providerThreadIds === undefined ||
+              filter.providerThreadIds.includes(providerThread.id as never),
+          ),
+          providerTurns: [],
+          attempts: [],
+        } as never),
+      hasRunInterruptRequest: () => Effect.succeed(false),
+    },
+    dispatch: (command) =>
+      Effect.sync(() => {
+        dispatched.push(command as never);
+        if (command.type === "message.dispatch") {
+          world.answers += 1;
+          const id = `run-answer-${world.answers}`;
+          messages.set(command.messageId, { runId: RunId.make(id) });
+          runs.set(id, refused(id));
+        }
+        return { sequence: 1 } as never;
+      }),
+    continuationPending: () => Effect.succeed(false),
+    stopRequestedSince: () => Effect.sync(() => world.stopped),
+  });
+  const sent = () =>
+    dispatched
+      .filter((command) => command.type === "message.dispatch")
+      .map((command) => command.messageId);
+  return { world, delivery, sent };
+};
+
+// nuko: regression: Julio's card answer "A" reached a Claude Bot while its background command ran,
+// was refused as a setting change, and the card never sent it again.
+it.effect("an answer Claude refused for background work waits for the work, then goes again", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const { world, delivery: make, sent } = refusedWorld(chat);
+    const delivery = yield* make;
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS);
+    yield* delivery.reconcile;
+    // Held while the background command runs: no Send again, and nothing sent twice.
+    assert.notStrictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    // A native subagent still running holds it too.
+    world.working = false;
+    world.subagent = true;
+    yield* delivery.reconcile;
+    assert.lengthOf(sent(), 1);
+
+    const held = yield* chat.delivery.find(questionId);
+    world.subagent = false;
+    yield* delivery.reconcile;
+    // The retry keeps its wait's start, so a Stop pressed during the wait still holds it.
+    const rearmed = yield* chat.delivery.find(questionId);
+    assert.strictEqual(rearmed?.attempt, 1);
+    assert.strictEqual(rearmed?.deliverySince, held?.deliverySince);
+    yield* delivery.reconcile;
+    assert.deepStrictEqual(sent(), [
+      nukoQuestionAnswerMessageId(questionId, 0),
+      nukoQuestionAnswerMessageId(questionId, 1),
+    ]);
+    // Refused again with no work left: one automatic try, then Send again is Julio's.
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    assert.lengthOf(sent(), 2);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("a Stop while a refused answer waits leaves it for Send again", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const { world, delivery: make, sent } = refusedWorld(chat);
+    const delivery = yield* make;
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    world.stopped = true;
+    world.working = false;
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    assert.lengthOf(sent(), 1);
   }).pipe(Effect.provide(chatLayer())),
 );
 
@@ -1128,4 +1276,20 @@ it.effect(
       if (waiting._tag !== "Some") throw new Error("Expected waiting snapshot");
       assert.deepStrictEqual(waiting.value, []);
     }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("a delegated child's background work does not hold a refused answer", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const { world, delivery: make, sent } = refusedWorld(chat);
+    const delivery = yield* make;
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    world.working = false;
+    world.child = true;
+    yield* delivery.reconcile;
+    yield* delivery.reconcile;
+    assert.lengthOf(sent(), 2);
+  }).pipe(Effect.provide(chatLayer())),
 );
