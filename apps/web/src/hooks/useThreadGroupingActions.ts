@@ -107,7 +107,9 @@ function reportFailure(title: string, result: Parameters<typeof isAtomCommandInt
 }
 
 export function useThreadGroupingActions() {
-  const setGroup = useOrchestrationCommand(threadEnvironment.setGroup, { reportFailure: false });
+  const setGroup = useOrchestrationCommand(threadEnvironment.setGroupedUnder, {
+    reportFailure: false,
+  });
   const setBotMuteChildren = useOrchestrationCommand(threadEnvironment.setBotMuteChildren, {
     reportFailure: false,
   });

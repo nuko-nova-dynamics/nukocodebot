@@ -107,28 +107,38 @@ function headline(
     case "offline":
       return resolve(msg("This device is offline"));
     case "session_pending":
-      return resolve(msg("This device is still loading its Nuko Connect sign-in"));
+      return resolve(msg("This device is still loading its T3 Connect sign-in"));
     case "approval_pending":
       return resolve(msg`${{ host }} is waiting for someone to approve this device`);
     case "outdated":
-      return resolve(msg`${{ host }} runs an older Nuko`);
+      return resolve(msg`${{ host }} runs an older T3 Code`);
     case "clock_skew":
       return resolve(msg("This device's clock is off"));
+    case "session_expired":
+      return resolve(msg`This device's session on ${{ host }} expired`);
+    case "session_revoked":
+      return resolve(msg`This device's access to ${{ host }} was revoked`);
+    case "missing_credential":
+      return resolve(msg`T3 Code on ${{ host }} did not receive this device's sign-in`);
+    case "dpop_proof_rejected":
+      return located.hop === "relay"
+        ? resolve(msg("T3 Connect rejected this device's sign-in proof"))
+        : resolve(msg`T3 Code on ${{ host }} rejected this device's sign-in proof`);
     case "not_linked":
-      return resolve(msg`${{ host }} is not linked to your Nuko Connect account`);
+      return resolve(msg`${{ host }} is not linked to your T3 Connect account`);
     case "relay_error":
-      return resolve(msg("Nuko Connect returned an error"));
+      return resolve(msg("T3 Connect returned an error"));
     case "tunnel_pending":
       return resolve(msg`${{ host }}'s tunnel is still being set up`);
     case "tunnel_not_enabled":
-      return resolve(msg`Nuko Connect is not turned on for ${{ host }}`);
+      return resolve(msg`T3 Connect is not turned on for ${{ host }}`);
     case "released":
     case "tunnel_down":
       return resolve(msg`${{ host }}'s tunnel is offline`);
     case "origin_unreachable":
-      return resolve(msg`Tunnel works, but Nuko on ${{ host }} did not answer`);
+      return resolve(msg`Tunnel works, but T3 Code on ${{ host }} did not answer`);
     case "invalid_response":
-      return resolve(msg`Nuko on ${{ host }} sent an unexpected answer`);
+      return resolve(msg`T3 Code on ${{ host }} sent an unexpected answer`);
     case "dns":
       return resolve(msg`${{ host }}'s tunnel address did not resolve`);
     case "tls":
@@ -146,19 +156,22 @@ function headline(
       return resolve(msg("This device could not prepare the connection"));
     case "relay":
       return failure?.reason === "authentication"
-        ? resolve(msg("Nuko Connect did not accept this device's sign-in"))
-        : resolve(msg("This device can't reach Nuko Connect"));
+        ? resolve(msg("T3 Connect did not accept this device's sign-in"))
+        : resolve(msg("This device can't reach T3 Connect"));
     case "tunnel":
       // The relay already reached the host when this device fails on its own.
       return failure?.reason === "network" ||
         failure?.reason === "transport" ||
         failure?.reason === "timeout"
         ? resolve(msg`This device can't reach ${{ host }}'s tunnel`)
-        : resolve(msg`Nuko Connect could not reach ${{ host }}'s tunnel`);
+        : resolve(msg`T3 Connect could not reach ${{ host }}'s tunnel`);
     case "server":
-      return failure?.reason === "authentication" || failure?.reason === "permission"
-        ? resolve(msg`Nuko on ${{ host }} did not accept this device`)
-        : resolve(msg`Nuko on ${{ host }} did not answer`);
+      if (failure?.reason === "permission") {
+        return resolve(msg`This device does not have permission to access ${{ host }}`);
+      }
+      return failure?.reason === "authentication"
+        ? resolve(msg`T3 Code on ${{ host }} did not accept this device`)
+        : resolve(msg`T3 Code on ${{ host }} did not answer`);
   }
 }
 
@@ -166,6 +179,7 @@ function steps(
   host: string,
   located: Located,
   failure: ConnectionAttemptError | null,
+  relayPath: boolean,
   resolve: M,
 ): string[] {
   const checkHost = resolve(
@@ -173,11 +187,11 @@ function steps(
   );
   switch (located.cause) {
     case "offline":
-      return [resolve(msg("Connect this device to the internet. Nuko reconnects on its own."))];
+      return [resolve(msg("Connect this device to the internet. T3 Code reconnects on its own."))];
     case "session_pending":
       return [
-        resolve(msg("Wait a moment. Nuko retries on its own.")),
-        resolve(msg("If it keeps waiting, reload or restart Nuko on this device.")),
+        resolve(msg("Wait a moment. T3 Code retries on its own.")),
+        resolve(msg("If it keeps waiting, reload or restart T3 Code on this device.")),
       ];
     case "approval_pending": {
       const code =
@@ -196,35 +210,71 @@ function steps(
       ];
     }
     case "outdated":
-      return [resolve(msg`Update Nuko on ${{ host }}.`)];
+      return [resolve(msg`Update T3 Code on ${{ host }}.`)];
     case "clock_skew":
       return [
         resolve(
           msg`Turn on automatic date and time on this device and on ${{ host }}, then retry.`,
         ),
       ];
+    case "session_expired":
+      return [
+        relayPath
+          ? resolve(
+              msg`This device's session on ${{ host }} expired. Retry, or sign out of T3 Connect and sign in again.`,
+            )
+          : resolve(
+              msg`This device's session on ${{ host }} expired. Pair it again with a new pairing link from ${{ host }}.`,
+            ),
+      ];
+    case "session_revoked":
+      return [
+        relayPath
+          ? resolve(
+              msg`This device's access to ${{ host }} was revoked. Retry, or approve this device again on ${{ host }}.`,
+            )
+          : resolve(
+              msg`This device's access to ${{ host }} was revoked. Pair it again with a new pairing link from ${{ host }}.`,
+            ),
+      ];
+    case "missing_credential":
+      return [
+        relayPath
+          ? resolve(msg("Retry. If it keeps failing, sign out of T3 Connect and sign in again."))
+          : resolve(
+              msg`Check whether a reverse proxy in front of ${{ host }} is stripping the Authorization header, or pair this device again with a new pairing link from ${{ host }}.`,
+            ),
+      ];
+    case "dpop_proof_rejected":
+      return [
+        relayPath
+          ? resolve(msg("Retry. If it keeps failing, sign out of T3 Connect and sign in again."))
+          : resolve(
+              msg`Retry. If it keeps failing, check any proxy between this device and ${{ host }}, or pair this device again.`,
+            ),
+      ];
     case "not_linked":
       return [
         resolve(
-          msg("Check that this device is signed in to the same Nuko Connect account as the host."),
+          msg("Check that this device is signed in to the same T3 Connect account as the host."),
         ),
-        resolve(msg`On ${{ host }}, open Settings > Sharing & access and turn Nuko Connect on.`),
+        resolve(msg`On ${{ host }}, open Settings > Sharing & access and turn T3 Connect on.`),
       ];
     case "tunnel_pending":
-      return [resolve(msg("Wait a minute. Nuko retries on its own.")), checkHost];
+      return [resolve(msg("Wait a minute. T3 Code retries on its own.")), checkHost];
     case "relay_error":
       return [
-        resolve(msg("Wait a few minutes. Nuko retries on its own.")),
+        resolve(msg("Wait a few minutes. T3 Code retries on its own.")),
         resolve(msg("If it keeps failing, copy the diagnostics and report it.")),
       ];
     case "tunnel_not_enabled":
       return [
-        resolve(msg`On ${{ host }}, open Settings > Sharing & access and turn Nuko Connect on.`),
+        resolve(msg`On ${{ host }}, open Settings > Sharing & access and turn T3 Connect on.`),
       ];
     case "released":
     case "tunnel_down":
       return [
-        resolve(msg`Make sure ${{ host }} is awake and Nuko is running on it.`),
+        resolve(msg`Make sure ${{ host }} is awake and T3 Code is running on it.`),
         checkHost,
         resolve(
           msg`A VPN or Tailscale exit node on ${{ host }} can block the tunnel (port 7844). Turn it off or allow the tunnel.`,
@@ -232,7 +282,7 @@ function steps(
       ];
     case "origin_unreachable":
     case "invalid_response":
-      return [resolve(msg`Open or restart Nuko on ${{ host }}.`), checkHost];
+      return [resolve(msg`Open or restart T3 Code on ${{ host }}.`), checkHost];
     // The relay saw these on its way to the host, so the fix is on the host.
     case "dns":
     case "tls":
@@ -246,15 +296,15 @@ function steps(
   switch (located.hop) {
     case "device":
       return [
-        resolve(msg("Restart Nuko on this device.")),
+        resolve(msg("Restart T3 Code on this device.")),
         resolve(msg`If it keeps failing, remove ${{ host }} from this device and add it again.`),
       ];
     case "relay":
       return failure?.reason === "authentication"
-        ? [resolve(msg("Sign out of Nuko Connect and sign in again."))]
+        ? [resolve(msg("Sign out of T3 Connect and sign in again."))]
         : [
             resolve(msg("Check this device's internet connection.")),
-            resolve(msg("A VPN, firewall, or ad blocker on this device can block Nuko Connect.")),
+            resolve(msg("A VPN, firewall, or ad blocker on this device can block T3 Connect.")),
           ];
     case "tunnel":
       return failure?.reason === "network" ||
@@ -266,14 +316,29 @@ function steps(
           ]
         : [resolve(msg`Make sure ${{ host }} is awake and online.`), checkHost];
     case "server":
+      if (failure?.reason === "permission") {
+        return [
+          relayPath
+            ? resolve(
+                msg`This device's sign-in to ${{ host }} does not grant the required access. Retry, or sign out of T3 Connect and sign in again.`,
+              )
+            : resolve(
+                msg`This device's sign-in to ${{ host }} does not grant the required access. Pair it again with a pairing link from ${{ host }} that grants the needed permissions.`,
+              ),
+        ];
+      }
       return failure?.reason === "authentication"
         ? [
-            resolve(
-              msg`This device's sign-in to ${{ host }} expired or was revoked. Pair it again with a new pairing link from ${{ host }}.`,
-            ),
+            relayPath
+              ? resolve(
+                  msg`T3 Code on ${{ host }} did not accept this device's sign-in. Retry, or sign out of T3 Connect and sign in again.`,
+                )
+              : resolve(
+                  msg`This device's sign-in to ${{ host }} expired or was revoked. Pair it again with a new pairing link from ${{ host }}.`,
+                ),
           ]
         : [
-            resolve(msg`Make sure Nuko is running on ${{ host }}.`),
+            resolve(msg`Make sure T3 Code is running on ${{ host }}.`),
             resolve(msg("Retry. If it keeps failing, copy the diagnostics.")),
           ];
   }
@@ -292,6 +357,10 @@ function helpSection(
       return "the-clock-is-off";
     case "session_pending":
     case "approval_pending":
+    case "session_expired":
+    case "session_revoked":
+    case "missing_credential":
+    case "dpop_proof_rejected":
     case "not_linked":
     case "tunnel_not_enabled":
       return "sign-in-account-or-link-problems";
@@ -333,7 +402,7 @@ function helpSection(
   }
 }
 
-const T3_CONNECT_NAME = "Nuko Connect";
+const T3_CONNECT_NAME = "T3 Connect";
 
 const HOP_ORDER = {
   relay: ["device", "relay", "tunnel", "server"],
@@ -349,7 +418,7 @@ function hopLabel(hop: ConnectionHop, host: string, resolve: M): string {
     case "tunnel":
       return resolve(msg`${{ host }} tunnel`);
     case "server":
-      return resolve(msg`Nuko on ${{ host }}`);
+      return resolve(msg`T3 Code on ${{ host }}`);
   }
 }
 
@@ -406,7 +475,7 @@ export function presentConnectionDiagnosis(
   );
   add(
     resolve(msg({ context: "diagnostics field label" })`Route`),
-    relayPath ? "Nuko Connect" : resolve(msg({ context: "connection route" })`Direct`),
+    relayPath ? "T3 Connect" : resolve(msg({ context: "connection route" })`Direct`),
   );
   add(resolve(msg("App version")), input.clientVersion);
   add(resolve(msg("Host version")), input.serverVersion);
@@ -416,7 +485,7 @@ export function presentConnectionDiagnosis(
   return {
     headline: headline(host, located, failure, resolve),
     hops,
-    steps: steps(host, located, failure, resolve),
+    steps: steps(host, located, failure, relayPath, resolve),
     facts,
     moreInfoUrl:
       relayPath || located.cause === "session_pending"
@@ -430,7 +499,7 @@ const HOP_MARK = { ok: "ok", failed: "FAILED", unchecked: "not checked" } as con
 /** One plain-text block for bug reports. */
 export function connectionDiagnosisText(hostLabel: string, diagnosis: ConnectionDiagnosis): string {
   return [
-    `Nuko connection to ${hostLabel}: ${diagnosis.headline}`,
+    `T3 Code connection to ${hostLabel}: ${diagnosis.headline}`,
     "",
     ...diagnosis.hops.map((hop) => `${hop.label}: ${HOP_MARK[hop.result]}`),
     "",

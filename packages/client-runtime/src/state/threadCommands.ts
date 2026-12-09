@@ -60,6 +60,7 @@ import {
   revertThreadCheckpoint,
   setThreadInteractionMode,
   setThreadRuntimeMode,
+  setThreadGroup,
   setThreadToolOverrides,
   pinThread,
   reorderPinnedThread,
@@ -403,8 +404,9 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
-    setGroup: createEnvironmentCommand(runtime, {
-      label: "environment-data:commands:thread:set-group",
+    // nuko: a worker's place under its Bot; upstream's `setGroup` is the experimental Thread groups.
+    setGroupedUnder: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-grouped-under",
       execute: withShellReceipt(
         (input: UpdateThreadMetadataInput & { readonly groupedUnderThreadId: ThreadId | null }) =>
           updateThreadMetadata(input),
@@ -460,6 +462,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     setInteractionMode: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-interaction-mode",
       execute: setThreadInteractionMode,
+      scheduler,
+      concurrency,
+    }),
+    setGroup: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-group",
+      execute: setThreadGroup,
       scheduler,
       concurrency,
     }),
@@ -757,7 +765,7 @@ export function createThreadEnvironmentAtoms<R, E>(
       activeOrderKey: input.orderKey,
       activeOrderAt: now,
     })),
-    setGroup: optimistic.wrap(commands.setGroup, (thread, input) => ({
+    setGroupedUnder: optimistic.wrap(commands.setGroupedUnder, (thread, input) => ({
       ...thread,
       groupedUnderThreadId: input.groupedUnderThreadId,
     })),

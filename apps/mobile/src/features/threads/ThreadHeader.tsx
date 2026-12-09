@@ -30,6 +30,7 @@ import {
 export function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
+  readonly subtitleAccent?: boolean;
   readonly gitControls: ThreadGitControlsProps;
   readonly onReturnToThread?: () => void;
   readonly draft?: boolean;
@@ -37,6 +38,8 @@ export function ThreadHeader(props: {
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  readonly hasSubagents?: boolean;
+  readonly onOpenAgentsInspector?: () => void;
   /** The thread's Bot: the thread itself, or the Bot it works for. */
   readonly bot?: {
     readonly ref: ScopedThreadRef;
@@ -48,7 +51,7 @@ export function ThreadHeader(props: {
   const gt = useGT();
   const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
-  const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
+  const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
@@ -57,6 +60,7 @@ export function ThreadHeader(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
+  const agentsVisible = props.inspectorMode === "agents" && panes.auxiliaryPaneVisible;
   const openBotThread = useOpenBotThread();
   const { bot, onOpenBotInspector } = props;
   const botPanelVisible = props.inspectorMode === "bot" && panes.auxiliaryPaneVisible;
@@ -82,19 +86,26 @@ export function ThreadHeader(props: {
           accessibilityLabel: gt`Open ${{ name: bot.name }}`,
           onPress: () => openBotThread(bot.ref),
         };
-  const actions: AppBarAction[] =
-    props.hasThreadCwd && botChat === null
-      ? [
-          {
-            accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,
-            icon: "folder",
-            selected: filesVisible,
-            disabled: !props.gitControls.canOpenFiles,
-            separateBackground: false,
-            onPress: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
-          },
-        ]
-      : [];
+  const actions: AppBarAction[] = [];
+  if (botChat === null && props.hasSubagents && props.onOpenAgentsInspector) {
+    actions.push({
+      accessibilityLabel: gt`Agents`,
+      icon: "person.2",
+      selected: agentsVisible,
+      separateBackground: false,
+      onPress: agentsVisible ? toggleAuxiliaryPane : props.onOpenAgentsInspector,
+    });
+  }
+  if (botChat === null && props.hasThreadCwd) {
+    actions.push({
+      accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,
+      icon: "folder",
+      selected: filesVisible,
+      disabled: !props.gitControls.canOpenFiles,
+      separateBackground: false,
+      onPress: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
+    });
+  }
   if (botChat === null && props.cwd && serverConfig?.availableEditors.includes("devin")) {
     actions.push({
       accessibilityLabel: gt`Open in ${{ editor: "Devin" }}`,
@@ -124,10 +135,10 @@ export function ThreadHeader(props: {
     <AppBar
       title={props.title}
       subtitle={botChat === null ? props.subtitle : undefined}
+      subtitleAccent={props.subtitleAccent}
       titleContent={titleContent}
       titleAvatar={titleAvatar}
       onBackToList={goBack}
-      onCompose={props.draft ? undefined : startNewTask}
       backInSplitView={
         props.onReturnToThread
           ? {
