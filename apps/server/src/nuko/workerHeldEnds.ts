@@ -1,14 +1,17 @@
-import type {
-  OrchestrationV2Run,
-  OrchestrationV2StoredEvent,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
+import {
+  isCompactionCommandMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
+  type ProviderInstanceId,
+  type RunId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 export const ensureWorkerHeldEnds = (sql: SqlClient) => sql`
@@ -106,7 +109,99 @@ export const openWorkerDeliveryOwners = (sql: SqlClient, threadId: ThreadId, run
       AND json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
   `;
 
-const stageableEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>) =>
+const CompactionPrompt = Schema.Struct({
+  text: Schema.String,
+  attachments: Schema.optional(Schema.Array(Schema.Unknown)),
+  createdBy: Schema.optional(Schema.String),
+  creationSource: Schema.optional(Schema.String),
+  scheduledTaskId: Schema.optional(Schema.String),
+});
+type CompactionPrompt = typeof CompactionPrompt.Type & { readonly role: string };
+const decodeStoredPrompt = Schema.decodeUnknownOption(Schema.fromJsonString(CompactionPrompt));
+
+/** What this batch says about idle compactions, before the projection applies it. */
+type CompactionBatch = {
+  readonly prompts: ReadonlyMap<string, CompactionPrompt>;
+  readonly failed: ReadonlySet<RunId>;
+};
+
+const promptKey = (threadId: string, messageId: string) => `${threadId}\u0000${messageId}`;
+
+/** T3 Code's own idle `/compact`, not one a person typed or a scheduled task sent. */
+const isServerIdleCompaction = (prompt: CompactionPrompt) =>
+  prompt.createdBy === "agent" &&
+  prompt.creationSource === "server" &&
+  prompt.scheduledTaskId === undefined &&
+  isCompactionCommandMessage({
+    role: prompt.role,
+    text: prompt.text,
+    attachments: prompt.attachments,
+  });
+
+const compactionBatch = (events: ReadonlyArray<OrchestrationV2StoredEvent>): CompactionBatch => {
+  const prompts = new Map<string, CompactionPrompt>();
+  const failed = new Set<RunId>();
+  for (const { event } of events) {
+    if (event.type === "message.updated")
+      prompts.set(promptKey(event.threadId, event.payload.id), event.payload);
+    else if (
+      event.type === "turn-item.updated" &&
+      event.payload.type === "compaction" &&
+      event.payload.status === "failed" &&
+      event.payload.runId !== null
+    )
+      failed.add(event.payload.runId);
+  }
+  return { prompts, failed };
+};
+
+/**
+ * Completed runs that were only a successful idle compaction. Such a run is server housekeeping,
+ * not news of the worker, so it stages no end and wakes no Bot. A provider can complete the run
+ * while the compaction itself failed; a failed compaction item in the batch or the projection
+ * keeps the end, so a failure still wakes.
+ */
+const quietCompactions = Effect.fnUntraced(function* (
+  sql: SqlClient,
+  ends: ReadonlyArray<CompletedEnd>,
+  batch: CompactionBatch,
+) {
+  const candidates = ends.filter(
+    ({ run }) => run.status === "completed" && !batch.failed.has(run.id),
+  );
+  if (candidates.length === 0) return new Set<RunId>();
+  const stored = yield* sql<{ threadId: string; messageId: string; role: string; payload: string }>`
+    SELECT thread_id AS threadId, message_id AS messageId, role, payload_json AS payload
+    FROM orchestration_v2_projection_messages
+    WHERE ${sql.in(
+      "message_id",
+      candidates.map(({ run }) => run.userMessageId),
+    )}
+  `;
+  const prompts = new Map<string, CompactionPrompt>();
+  for (const row of stored) {
+    // An unreadable prompt is not known housekeeping, so its end stays.
+    const prompt = decodeStoredPrompt(row.payload);
+    if (Option.isSome(prompt))
+      prompts.set(promptKey(row.threadId, row.messageId), { ...prompt.value, role: row.role });
+  }
+  const quiet = new Set(
+    candidates.flatMap(({ run }) => {
+      const key = promptKey(run.threadId, run.userMessageId);
+      const prompt = batch.prompts.get(key) ?? prompts.get(key);
+      return prompt !== undefined && isServerIdleCompaction(prompt) ? [run.id] : [];
+    }),
+  );
+  if (quiet.size === 0) return quiet;
+  const failed = yield* sql<{ runId: RunId }>`
+    SELECT run_id AS runId FROM orchestration_v2_projection_turn_items
+    WHERE type = 'compaction' AND status = 'failed' AND ${sql.in("run_id", [...quiet])}
+  `;
+  for (const { runId } of failed) quiet.delete(runId);
+  return quiet;
+});
+
+const stageableEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>, batch: CompactionBatch) =>
   sql<{ kind: "run" | "thread"; id: string }>`
     SELECT 'run' AS kind, run_id AS id FROM orchestration_v2_projection_runs
     WHERE ${sql.in("status", ENDED)} AND ${sql.in(
@@ -121,20 +216,27 @@ const stageableEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>) =>
         ends.map(({ run }) => run.threadId),
       )}
   `.pipe(
-    Effect.map((rows) => {
+    Effect.flatMap((rows) => {
       const skipped = new Set(rows.map(({ kind, id }) => `${kind}:${id}`));
-      return ends.filter(
+      const ended = ends.filter(
         ({ run }) => !skipped.has(`run:${run.id}`) && !skipped.has(`thread:${run.threadId}`),
+      );
+      return quietCompactions(sql, ended, batch).pipe(
+        Effect.map((quiet) => ended.filter(({ run }) => !quiet.has(run.id))),
       );
     }),
   );
 
 // The guards read inside the savepoint so a transaction SQLite ends there surfaces as a failed
 // rollback. They run before the projection applies this batch, so an earlier completion is not new.
-const stageEnds = (sql: SqlClient, eligible: { ends: ReadonlyArray<CompletedEnd> }) =>
+const stageEnds = (
+  sql: SqlClient,
+  eligible: { ends: ReadonlyArray<CompletedEnd> },
+  batch: CompactionBatch,
+) =>
   sql.withTransaction(
     Effect.gen(function* () {
-      eligible.ends = yield* stageableEnds(sql, eligible.ends);
+      eligible.ends = yield* stageableEnds(sql, eligible.ends, batch);
       yield* ensureWorkerHeldEnds(sql);
       const written = [];
       for (const { run, completedAt } of eligible.ends) {
@@ -176,7 +278,7 @@ export const nukoStageWorkerEnds = Effect.fnUntraced(function* (
   );
   if (completed.length === 0) return;
   const eligible = { ends: completed };
-  const staged = yield* Effect.exit(stageEnds(sql, eligible));
+  const staged = yield* Effect.exit(stageEnds(sql, eligible, compactionBatch(events)));
   const live = liveFallbacks.get(sql);
   if (Exit.isSuccess(staged)) {
     for (const run of staged.value) {
