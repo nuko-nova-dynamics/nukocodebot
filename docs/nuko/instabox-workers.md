@@ -107,7 +107,7 @@ hermes-home serves Hindsight (`:8889`), Honcho (`:8001`) and Graphiti (`:8002`) 
 
 - Nuko code adds no secret. The controller uses the device's own signed-in instabox CLI (fleet-win: its existing key file).
 - Pairing codes stay in server memory and travel over `instabox ssh`.
-- New items that need Julio before they exist: the Antigravity grant for boxes (after the spike), the Tailscale grant for the memory relay port, and (only for leases) an instabox API key.
+- Julio's items, done 2026-12-09: the Tailscale grant for the relay port (3:50 PM ET) and the Antigravity grant for boxes (6:02 PM ET, held only on hermes-home). Still needed only for leases: an instabox API key.
 
 ### Executor app
 
@@ -145,6 +145,21 @@ Code lives in `apps/server/src/nuko/boxes/`, `apps/web/src/nuko/boxes/` and `pac
 4. **Visibility:** spend watcher, badge, brief line, spend stop. Proof: badge screenshot; brief line.
 5. **Executor app.** Proof: an Executor tool call that starts, lists and deletes a box.
 6. **Neon spike and memory relay** (Julio's items gate the last steps).
+
+## As built (2026-12-09)
+
+| Piece                                                          | Where                                         | Notes                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Box launch (`box` on `t3_thread_launch`)                       | nuko#529                                      | Clone runs over `instabox ssh` (a clone through the public URL dies at the proxy's ~21 s limit); a box thread runs on the box's default model.                                                                                                                                                      |
+| Delete on settle or merge                                      | nuko#542                                      | Before `instabox rm` the delete stops nginx on the box (cuts off the owner's link and directly paired clients, such as "Connect to interact"), lists every thread including side chats from the box's own database, and checks git.                                                                 |
+| Badge, spend watcher, brief line                               | nuko#541                                      | Watcher on with `NUKO_BOX_SPEND_WATCHER=1` (hermes-home).                                                                                                                                                                                                                                           |
+| `delegate_task` boxes, switch, nested boxes                    | nuko#548                                      | `target.box` on `delegate_task`; `t3_box_switch` and an Instabox submenu on threads and projects; a box's own child box is made by its owner and attached with `t3_peer_box_attach`, at most two levels deep.                                                                                       |
+| Executor app `nuko-boxes`                                      | fleet#120                                     | REST API on the org's existing InstaBox account; boxes get no instabox Secrets.                                                                                                                                                                                                                     |
+| `nuko-box-services` on hermes-home (memory relay, Neon tokens) | nuko#532, fleet#123                           | Port 8890, Tailscale grant `tag:agentbox` → `100.105.15.37` `tcp:8890` only. Fixes found in testing: no `PrivateTmp` in the user unit (nuko#539), boot waits up to 60 s for the service (fleet#126).                                                                                                |
+| Google traffic through hermes-home                             | nuko#544, fleet#127, fleet#128                | Julio's condition (2026-12-09): Google only ever sees hermes-home's IP. agy runs in a loopback-only systemd scope; a split proxy on the box sends Google hosts (by name; Google address ranges blocked in the kernel) to hermes-home's allow-listed CONNECT proxy and everything else out directly. |
+| Snapshot                                                       | `nuko-worker` `sn_agrf2fpr6xmwaq4l2eb7bcyllu` | Saved 6:14 PM ET; agy 1.5.25 copied in from hopper (a box never downloads from Google itself).                                                                                                                                                                                                      |
+
+Proof on real boxes (2026-12-09, ET): thread launch answered from the box in 82 s; settle at 5:29:33 PM, automatic delete at 5:30:03 PM; a Neon (`gemini-4-neon`) turn on a fresh box at 6:16 PM with every Google connection logged on hermes-home's proxy and none refused; a private `git ls-remote` from the same Neon thread going out directly.
 
 ## Review by Gemini 4 Neon (2026-12-09) and decisions
 
