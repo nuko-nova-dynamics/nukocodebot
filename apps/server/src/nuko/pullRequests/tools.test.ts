@@ -1,6 +1,15 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import { deriveTaskGrantFromOwnerTurn } from "../constitution/lineage.ts";
+import {
+  createConstitutionStore,
+  resetConstitutionStoreForTest,
+  setConstitutionStoreForTest,
+} from "../constitution/store.ts";
+import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoGh, NukoGhError } from "./github.ts";
 import { NukoMergeLagRetryDelaysMs } from "./recheck.ts";
 import { nukoBotMergeCheckAction, nukoBotMergeRecheckAction } from "./tools.ts";
@@ -423,5 +432,225 @@ it.effect(
         ]).provide,
       );
       assert.isTrue(normalDeletion.autoMerge);
+    }),
+);
+
+it.effect(
+  "resolves server-attested task merge grants from lineage bundles and OpenWork across machines",
+  () =>
+    Effect.gen(function* () {
+      const botId = ThreadId.make("bot-jwc");
+      const workerId = ThreadId.make("worker-release-ota");
+      const subagentId = ThreadId.make("subagent-release-ota");
+      const remoteEnv = EnvironmentId.make("env-buypower");
+      const store = createConstitutionStore();
+      setConstitutionStoreForTest(store);
+      try {
+        const releaseGrant = deriveTaskGrantFromOwnerTurn({
+          byJulio: true,
+          originBotThreadId: botId,
+          originRunId: "run-julio-1",
+          grantedAtMs: 1_000,
+          ownerMessage: "Yes, port the fix into release/16.0.0-ota-2 and ship it.",
+        })!;
+        yield* store.issueChildBundle({
+          childThreadId: workerId,
+          parentThreadId: botId,
+          parentIsBot: true,
+          parentName: "JWC",
+          taskGrant: releaseGrant,
+        });
+        yield* store.issueChildBundle({
+          childThreadId: subagentId,
+          parentThreadId: workerId,
+          parentIsBot: false,
+        });
+
+        const releaseFacts = JSON.stringify({
+          data: {
+            repository: {
+              defaultBranchRef: { name: "main" },
+              pullRequest: {
+                url: "https://github.com/acme/web/pull/685",
+                title: "Bump 16.0.0 build number",
+                state: "OPEN",
+                isDraft: false,
+                mergeable: "MERGEABLE",
+                headRefOid: HEAD,
+                baseRefName: "release/16.0.0-ota-2",
+                changedFiles: 1,
+                isMergeQueueEnabled: false,
+                baseRef: { target: { oid: BASE, checkSuites: { nodes: [] }, status: null } },
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          contexts: {
+                            pageInfo: { hasNextPage: false },
+                            nodes: [
+                              {
+                                __typename: "CheckRun",
+                                name: "Test",
+                                status: "COMPLETED",
+                                conclusion: "SUCCESS",
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        });
+        const releaseGh = withGh((args) => {
+          if (args[1] === "graphql") {
+            return args.some((arg) => arg.startsWith("expression="))
+              ? JSON.stringify({ data: { repository: { object: null } } })
+              : releaseFacts;
+          }
+          const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
+          if (endpoint.includes("/files")) {
+            return JSON.stringify([[{ filename: "src/version.ts", additions: 1, deletions: 1 }]]);
+          }
+          if (endpoint.endsWith("/permissions")) return "true\n";
+          if (endpoint.includes("/workflows")) return "2\n";
+          throw new Error(`unexpected gh ${args.join(" ")}`);
+        });
+
+        const botScope = {
+          environmentId: EnvironmentId.make("env-home"),
+          requestNamespace: "mcp",
+          thread: { threadId: botId, bot: true, subagent: false },
+        } as unknown as McpInvocationContext.McpInvocationScope;
+
+        // Subagent inherits Julio's release branch grant -> autoMerge = true!
+        const allowed = yield* nukoBotMergeCheckAction({
+          ...input,
+          pullRequestUrl: "https://github.com/acme/web/pull/685",
+          reviewedBase: "release/16.0.0-ota-2",
+          workerThreadId: subagentId,
+        }).pipe(
+          releaseGh.provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+        );
+        assert.isTrue(allowed.autoMerge);
+        assert.strictEqual(allowed.grantStatus, "julio_task");
+
+        // Unrequested routine worker from OpenWork -> refused fail-closed!
+        const routineRefused = yield* nukoBotMergeCheckAction({
+          ...input,
+          workerThreadId: ThreadId.make("worker-routine-1"),
+          environmentId: remoteEnv,
+        }).pipe(
+          withGh(answers("apps/web/src/components/Footer.tsx")).provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({ source: "worker" as const, grant: { kind: "unrequested" as const } }),
+          } as unknown as OpenWork["Service"]),
+        );
+        assert.isFalse(routineRefused.autoMerge);
+        assert.strictEqual(routineRefused.grantStatus, "unrequested");
+        assert.match(routineRefused.reasons.join(" "), /Julio did not ask/);
+
+        // Canonical PR binding mismatch (unrelated worker supplied) -> refused fail-closed!
+        const mismatchRefused = yield* nukoBotMergeCheckAction({
+          ...input,
+          pullRequestUrl: "https://github.com/acme/web/pull/685",
+          reviewedBase: "release/16.0.0-ota-2",
+          workerThreadId: workerId,
+        }).pipe(
+          releaseGh.provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({
+                source: "mismatch" as const,
+                grant: { kind: "unrequested" as const },
+              }),
+          } as unknown as OpenWork["Service"]),
+        );
+        assert.isFalse(mismatchRefused.autoMerge);
+        assert.strictEqual(mismatchRefused.grantStatus, "unrequested");
+
+        // Unknown supplied workerThreadId -> fails closed instead of falling back to standing_only!
+        const unknownWorkerRefused = yield* nukoBotMergeCheckAction({
+          ...input,
+          workerThreadId: ThreadId.make("worker-unknown"),
+          environmentId: remoteEnv,
+        }).pipe(
+          withGh(answers("apps/web/src/components/Footer.tsx")).provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () => Effect.succeed({ source: "not_found" as const, grant: null }),
+          } as unknown as OpenWork["Service"]),
+        );
+        assert.isFalse(unknownWorkerRefused.autoMerge);
+        assert.strictEqual(unknownWorkerRefused.grantStatus, "unrequested");
+
+        // Canonical pr_binding verdict (e.g. stale generation -> unrequested, or hold) is
+        // authoritative and cannot be overridden by an affirmative worker bundle.
+        const staleBindingRefused = yield* nukoBotMergeCheckAction({
+          ...input,
+          pullRequestUrl: "https://github.com/acme/web/pull/685",
+          reviewedBase: "release/16.0.0-ota-2",
+          workerThreadId: workerId,
+        }).pipe(
+          releaseGh.provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({
+                source: "pr_binding" as const,
+                grant: { kind: "unrequested" as const },
+              }),
+          } as unknown as OpenWork["Service"]),
+        );
+        assert.isFalse(staleBindingRefused.autoMerge);
+        assert.strictEqual(staleBindingRefused.grantStatus, "unrequested");
+
+        // Canonical pr_binding with unknown provenance (grant: null) fails closed instead of
+        // falling back to standing approval.
+        const unknownProvenanceRefused = yield* nukoBotMergeCheckAction({
+          ...input,
+          workerThreadId: workerId,
+        }).pipe(
+          withGh(answers("apps/web/src/components/Footer.tsx")).provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({ source: "pr_binding" as const, grant: null }),
+          } as unknown as OpenWork["Service"]),
+        );
+        assert.isFalse(unknownProvenanceRefused.autoMerge);
+        assert.strictEqual(unknownProvenanceRefused.grantStatus, "unrequested");
+
+        // Newer withheld follow-up in OpenWork overrides initial bundle grant!
+        const withheldRefused = yield* nukoBotMergeCheckAction({
+          ...input,
+          pullRequestUrl: "https://github.com/acme/web/pull/685",
+          reviewedBase: "release/16.0.0-ota-2",
+          workerThreadId: workerId,
+        }).pipe(
+          releaseGh.provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({
+                source: "worker" as const,
+                grant: { kind: "withheld" as const, grantedAtMs: 5_000 },
+              }),
+          } as unknown as OpenWork["Service"]),
+        );
+        assert.isFalse(withheldRefused.autoMerge);
+        assert.strictEqual(withheldRefused.grantStatus, "withheld");
+        assert.match(withheldRefused.reasons.join(" "), /asked not to merge/);
+      } finally {
+        resetConstitutionStoreForTest();
+      }
     }),
 );

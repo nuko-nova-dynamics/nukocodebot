@@ -25,6 +25,16 @@ export interface VerifiedFlakeEvidence {
   readonly suiteFileCount: number;
 }
 
+/** Server-attested task-lineage merge grant resolved from Julio's originating turn / worker bundle. */
+export type MergeTaskGrant =
+  | {
+      readonly kind: "julio";
+      readonly allowedBaseBranches?: ReadonlyArray<string> | undefined;
+      readonly grantedAtMs?: number | undefined;
+    }
+  | { readonly kind: "unrequested" }
+  | { readonly kind: "withheld"; readonly grantedAtMs?: number | undefined };
+
 export interface MergeGateInput {
   readonly state: string;
   readonly isDraft: boolean;
@@ -67,6 +77,8 @@ export interface MergeGateInput {
   readonly proof: MergeProof;
   /** Fail-closed clearance for a single verified CI flake in a >=500-file suite (>=3/3 reruns). */
   readonly verifiedFlake?: VerifiedFlakeEvidence | undefined;
+  /** Server-attested merge grant from the originating Julio task lineage, when known. */
+  readonly taskGrant?: MergeTaskGrant | undefined;
 }
 
 /** What the worker's report attaches, item by item, so a sentence cannot pass for a result. */
@@ -304,10 +316,24 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
         : "GitHub has not confirmed it merges cleanly yet.",
     );
   }
+  if (input.taskGrant?.kind === "unrequested") {
+    reasons.push("Julio did not ask for this work, so merging waits for his Yes / No.");
+  }
+  if (input.taskGrant?.kind === "withheld") {
+    reasons.push("Julio asked not to merge this automatically, so it waits for his Yes / No.");
+  }
   if (!input.codexApproved) reasons.push("The Codex review has not approved it.");
   // A base moved since the review (a stacked pull request retargeted) brings changes nobody reviewed.
-  // GitHub's merge pins the head commit but not the base, so only the default branch qualifies.
-  if (input.defaultBranch === "" || input.baseRef !== input.defaultBranch) {
+  // GitHub's merge pins the head commit but not the base, so only the default branch—or a release/hotfix
+  // branch explicitly targeted in Julio's granted task lineage—qualifies.
+  const grantedBaseBranch =
+    input.taskGrant?.kind === "julio" &&
+    input.baseRef !== "" &&
+    (input.taskGrant.allowedBaseBranches ?? []).includes(input.baseRef);
+  if (
+    !grantedBaseBranch &&
+    (input.defaultBranch === "" || input.baseRef !== input.defaultBranch)
+  ) {
     reasons.push(
       `It merges into ${input.baseRef || "an unknown branch"}, not the default branch${input.defaultBranch === "" ? "" : ` ${input.defaultBranch}`}.`,
     );

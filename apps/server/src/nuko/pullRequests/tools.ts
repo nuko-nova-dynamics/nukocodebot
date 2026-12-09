@@ -1,14 +1,23 @@
-import { OrchestratorMcpFailure, PullRequestMergeMethod } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  OrchestratorMcpFailure,
+  PullRequestMergeMethod,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
+import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
+import { type MergeTaskGrant, nukoMergeGate } from "./mergeGate.ts";
 import { mergeRecheck } from "./recheck.ts";
-import { nukoMergeGate } from "./mergeGate.ts";
 
 const dependencies = [McpInvocationContext.McpInvocationContext, BotService.BotService];
 
@@ -63,6 +72,13 @@ const MergeCheckParameters = Schema.Struct({
     description:
       "Evidence for a single verified terminal CI flake at headSha in a >=500-file suite passing >=3/3 isolated reruns.",
   }),
+  workerThreadId: Schema.optional(ThreadId).annotate({
+    description:
+      "The Bot's launched worker thread that owns this task, so the server can verify Julio's task merge grant across its lineage.",
+  }),
+  environmentId: Schema.optional(EnvironmentId).annotate({
+    description: "That worker's linked machine environmentId, when it ran on another machine.",
+  }),
 });
 
 export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
@@ -80,6 +96,9 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
       baseSha: Schema.String,
     }),
     autoMerge: Schema.Boolean,
+    grantStatus: Schema.optional(
+      Schema.Literals(["julio_task", "standing_only", "unrequested", "withheld"]),
+    ),
     reasons: Schema.Array(Schema.String),
     proof: Proof,
     next: Schema.String,
@@ -183,15 +202,184 @@ const WAITS_FOR_JULIO =
 const ghFailure = (error: { readonly message: string }) =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
 
+const PR_NUMBER_FROM_URL_RE = /\/pull\/(\d+)\/?$/u;
+const EXPLICIT_TURN_MERGE_ALL_RE = /\b(?:merge\s+(?:all|them|both)|yes,?\s*merge)\b/iu;
+
+const ownerTurnMatchesPullRequest = (ownerText: string, pullRequestUrl: string): boolean => {
+  const normalizedUrl = pullRequestUrl.trim().replace(/\/+$/u, "").toLowerCase();
+  const lowerOwner = ownerText.toLowerCase();
+  if (normalizedUrl !== "" && lowerOwner.includes(normalizedUrl)) return true;
+  const numMatch = PR_NUMBER_FROM_URL_RE.exec(normalizedUrl);
+  if (numMatch?.[1] !== undefined) {
+    const numRe = new RegExp(`(?:#|\\bpr\\s*#?)${numMatch[1]}\\b`, "iu");
+    if (numRe.test(ownerText)) return true;
+  }
+  return EXPLICIT_TURN_MERGE_ALL_RE.test(ownerText);
+};
+
+const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (input: {
+  readonly pullRequestUrl: string;
+  readonly workerThreadId?: ThreadId | undefined;
+  readonly environmentId?: EnvironmentId | undefined;
+}): Effect.fn.Return<MergeTaskGrant | undefined> {
+  const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  const callerId =
+    Option.isSome(scope) && scope.value.thread?.subagent !== true
+      ? scope.value.thread?.threadId
+      : undefined;
+  if (callerId === undefined) return undefined;
+
+  // 1. Active Bot turn started by Julio: an explicit hold always wins immediately.
+  const activeDerived = yield* nukoDeriveBotTurnTaskGrant(callerId);
+  const activeTurnGrant = activeDerived?.grant;
+  if (activeTurnGrant?.mergeWithheld === true) {
+    return { kind: "withheld", grantedAtMs: activeTurnGrant.grantedAtMs };
+  }
+
+  // 2. Canonical PR binding (and OpenWork lookup) checked FIRST so an unrelated workerThreadId
+  //    cannot lend its grant to a PR bound to another task, and stale rows cannot lend approval.
+  const openWorkOpt = yield* Effect.serviceOption(OpenWork);
+  const openWorkLookup =
+    Option.isSome(openWorkOpt) && openWorkOpt.value.resolveMergeGrant !== undefined
+      ? yield* openWorkOpt.value.resolveMergeGrant({
+          botThreadId: callerId,
+          workerThreadId: input.workerThreadId,
+          environmentId: input.environmentId,
+          pullRequestUrl: input.pullRequestUrl,
+        })
+      : null;
+
+  if (openWorkLookup?.source === "mismatch") {
+    return { kind: "unrequested" };
+  }
+  // When a canonical PR binding exists in OpenWork, its recorded generation and decision are
+  // authoritative for this PR — never let a worker bundle override a stale or withheld binding,
+  // and never fall back to standing approval when the binding's provenance is unknown.
+  if (openWorkLookup?.source === "pr_binding") {
+    if (openWorkLookup.grant === null) return { kind: "unrequested" };
+    if (openWorkLookup.grant.kind === "julio" && activeDerived !== undefined) {
+      const turnMatchesPr = ownerTurnMatchesPullRequest(
+        activeDerived.ownerText,
+        input.pullRequestUrl,
+      );
+      if (turnMatchesPr && activeDerived.grant.allowedBaseBranches.length > 0) {
+        return {
+          ...openWorkLookup.grant,
+          allowedBaseBranches: [
+            ...new Set([
+              ...(openWorkLookup.grant.allowedBaseBranches ?? []),
+              ...activeDerived.grant.allowedBaseBranches,
+            ]),
+          ].toSorted(),
+        };
+      }
+    }
+    return openWorkLookup.grant;
+  }
+
+  // 3. Local lineage bundle (covers local workers and nested local subagents when no PR binding
+  //    contradicts them).
+  let bundleGrant: MergeTaskGrant | undefined;
+  if (input.workerThreadId !== undefined && input.environmentId === undefined) {
+    const bundle = activeConstitutionStore().getVerifiedThreadBundle(input.workerThreadId);
+    if (bundle !== null && bundle.payload.rootBotThreadId === callerId) {
+      const tg = bundle.payload.taskGrant;
+      if (tg !== undefined) {
+        bundleGrant = tg.mergeWithheld
+          ? { kind: "withheld", grantedAtMs: tg.grantedAtMs }
+          : {
+              kind: "julio",
+              allowedBaseBranches: tg.allowedBaseBranches,
+              grantedAtMs: tg.grantedAtMs,
+            };
+      }
+    }
+  }
+
+  // If the caller explicitly named a workerThreadId but NEITHER OpenWork NOR a verified lineage
+  // bundle under this Bot recognizes it, fail closed instead of falling back to standing approval.
+  const openWorkGrant = openWorkLookup?.grant ?? null;
+  if (
+    input.workerThreadId !== undefined &&
+    bundleGrant === undefined &&
+    openWorkLookup !== null &&
+    openWorkLookup.source === "not_found"
+  ) {
+    return { kind: "unrequested" };
+  }
+
+  // Compare timestamps when both bundle and OpenWork carry a Julio-derived grant so a newer
+  // follow-up ("go ahead and merge" or "don't merge") wins; ties fail closed to withheld.
+  const grantTs = (grant: MergeTaskGrant | null | undefined): number =>
+    grant !== undefined && grant !== null && "grantedAtMs" in grant ? (grant.grantedAtMs ?? 0) : 0;
+  if (bundleGrant?.kind === "withheld" || openWorkGrant?.kind === "withheld") {
+    const withheldTs = Math.max(
+      bundleGrant?.kind === "withheld" ? grantTs(bundleGrant) : -1,
+      openWorkGrant?.kind === "withheld" ? grantTs(openWorkGrant) : -1,
+    );
+    const newerJulio = [bundleGrant, openWorkGrant].find(
+      (grant): grant is Extract<MergeTaskGrant, { readonly kind: "julio" }> =>
+        grant !== undefined &&
+        grant !== null &&
+        grant.kind === "julio" &&
+        grantTs(grant) > withheldTs,
+    );
+    return newerJulio ?? { kind: "withheld", grantedAtMs: withheldTs };
+  }
+  if (bundleGrant?.kind === "julio" || openWorkGrant?.kind === "julio") {
+    const turnMatchesPr =
+      activeDerived !== undefined &&
+      ownerTurnMatchesPullRequest(activeDerived.ownerText, input.pullRequestUrl);
+    const branches = [
+      ...new Set([
+        ...(bundleGrant?.kind === "julio" ? (bundleGrant.allowedBaseBranches ?? []) : []),
+        ...(openWorkGrant?.kind === "julio" ? (openWorkGrant.allowedBaseBranches ?? []) : []),
+        ...(turnMatchesPr ? activeDerived.grant.allowedBaseBranches : []),
+      ]),
+    ].toSorted();
+    return { kind: "julio", allowedBaseBranches: branches };
+  }
+  if (openWorkGrant?.kind === "unrequested") {
+    return { kind: "unrequested" };
+  }
+  if (
+    activeDerived !== undefined &&
+    ownerTurnMatchesPullRequest(activeDerived.ownerText, input.pullRequestUrl)
+  ) {
+    return {
+      kind: "julio",
+      allowedBaseBranches: activeDerived.grant.allowedBaseBranches,
+      grantedAtMs: activeDerived.grant.grantedAtMs,
+    };
+  }
+  return undefined;
+});
+
+const grantStatusOf = (
+  grant: MergeTaskGrant | undefined,
+): "julio_task" | "standing_only" | "unrequested" | "withheld" =>
+  grant === undefined
+    ? "standing_only"
+    : grant.kind === "julio"
+      ? "julio_task"
+      : grant.kind;
+
 export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function* (
   input: typeof MergeCheckParameters.Type,
 ) {
+  const taskGrant = yield* resolveTaskGrant({
+    pullRequestUrl: input.pullRequestUrl,
+    workerThreadId: input.workerThreadId,
+    environmentId: input.environmentId,
+  });
+  const grantStatus = grantStatusOf(taskGrant);
   const read = yield* pullRequestFacts(input.pullRequestUrl).pipe(Effect.result);
   // A pull request Nuko cannot read cannot pass the gate: it goes to Julio with the proof.
   if (read._tag === "Failure") {
     return {
       pullRequest: { url: input.pullRequestUrl, title: "", headSha: "", baseRef: "", baseSha: "" },
       autoMerge: false,
+      grantStatus,
       reasons: [`It could not be read from GitHub: ${read.failure.message}`],
       proof: input.proof,
       next: WAITS_FOR_JULIO,
@@ -208,6 +396,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     openShould: input.openShould,
     proof: input.proof,
     ...(input.verifiedFlake === undefined ? {} : { verifiedFlake: input.verifiedFlake }),
+    ...(taskGrant === undefined ? {} : { taskGrant }),
   });
   return {
     pullRequest: {
@@ -218,10 +407,11 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       baseSha: facts.baseSha,
     },
     autoMerge: gate.autoMerge,
+    grantStatus,
     reasons: gate.reasons,
     proof: input.proof,
     next: gate.autoMerge
-      ? "Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states, with the proof."
+      ? "Julio's approval covers it. Merge automatically without asking Julio (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR."
       : WAITS_FOR_JULIO,
   };
 });

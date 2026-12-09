@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -26,16 +27,20 @@ import {
 } from "../sessionRules.ts";
 import {
   BOT_AUTHORITY_HEADER,
+  deriveTaskGrantFromOwnerTurn,
   type LineageBundlePayload,
   MAX_PEER_BUNDLE_HEADER_CHARS,
+  mergeTaskGrants,
   PEER_BUNDLE_MAX_AGE_MS,
   PEER_RULE_BUNDLE_HEADER,
+  PEER_TASK_GRANT_HEADER,
   signPeerLineageBundleHeader,
   verifyLineageBundle,
   verifyPeerLineageBundleHeader,
   WORKER_LINEAGE_HEADER_PREFIX,
 } from "./lineage.ts";
 import {
+  nukoDeriveBotTurnTaskGrant,
   nukoEnsureForwardedRequestId,
   nukoForwardRuleBundlePayload,
   nukoPeerRuleBundleHeader,
@@ -858,5 +863,376 @@ describe("Nuko constitution authority and lineage", () => {
         resetConstitutionStoreForTest();
       }
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it("derives fail-closed task merge grants from Julio turns, card answers, and target branches", () => {
+    const base = {
+      originBotThreadId: botId,
+      originRunId: "run-1",
+      grantedAtMs: 1_700_000_000_000,
+    };
+
+    // Unrequested / routine / heartbeat turn never gets a grant.
+    expect(
+      deriveTaskGrantFromOwnerTurn({ ...base, byJulio: false, ownerMessage: "Yes, merge it" }),
+    ).toBeUndefined();
+
+    // Direct Julio approval grants autonomous merge.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage: "Yes, do this and get it done.",
+      }),
+    ).toEqual({
+      grantedBy: "julio",
+      originBotThreadId: botId,
+      originRunId: "run-1",
+      grantedAtMs: 1_700_000_000_000,
+      mergeWithheld: false,
+      allowedBaseBranches: [],
+    });
+
+    // Explicit withholding in Julio's message marks mergeWithheld = true.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage: "Build it, but don't merge until I look.",
+      })?.mergeWithheld,
+    ).toBe(true);
+
+    // Card answer with bare letter "B" selecting "No, hold it" MUST mark mergeWithheld = true.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage: "> Merge PR #500?\n>\n> B. No, hold it\n\nB",
+      })?.mergeWithheld,
+    ).toBe(true);
+
+    // Card answer whose question promised manual merge marks mergeWithheld = true.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage:
+          "> Build a separate permission for Esther (worker, Codex review, you approve the merge)?\n>\n> A. Yes, including the donors list\n\nA",
+      })?.mergeWithheld,
+    ).toBe(true);
+
+    // Declined/deferred card answer explicitly withholds merge approval (fail-closed).
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage: "> Build items 1–4?\n>\n> C. Not now\n\nC",
+      })?.mergeWithheld,
+    ).toBe(true);
+
+    // Routine steer in the same turn preserves an earlier hold; explicit lift clears it.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessages: ["Build this, but don't merge yet.", "Also run the linter before finishing."],
+      })?.mergeWithheld,
+    ).toBe(true);
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessages: ["Build this, but don't merge yet.", "Actually yes, merge when green."],
+      })?.mergeWithheld,
+    ).toBe(false);
+
+    // Multi-paragraph card whose 2nd paragraph promises manual merge still withholds when Julio picks Yes.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage:
+          "> Build the refactor?\n>\n> Nothing merges without your approval.\n>\n> A. Yes, build it\n\nA",
+      })?.mergeWithheld,
+    ).toBe(true);
+
+    // Free-text card reply starting with a letter in A-F ("Don't merge it") must NOT lose its first letter.
+    const freeTextRefusal = deriveTaskGrantFromOwnerTurn({
+      ...base,
+      byJulio: true,
+      ownerMessage: "> Build the refactor?\n\nDon't merge it",
+    });
+    expect(freeTextRefusal?.mergeWithheld).toBe(true);
+    expect(freeTextRefusal?.explicitMergeLift).toBeUndefined();
+
+    // "Don't auto-merge" / "Why did it auto-merge?" never lift an existing hold; prohibitions withhold.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessages: ["Build it, don't merge yet.", "Don't auto-merge."],
+      })?.mergeWithheld,
+    ).toBe(true);
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessages: ["Build it, don't merge yet.", "Don't auto-merge it."],
+      })?.mergeWithheld,
+    ).toBe(true);
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessages: ["Build it, don't merge yet.", "Why did it auto-merge last time?"],
+      })?.mergeWithheld,
+    ).toBe(true);
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessages: ["Build it, don't merge yet.", "Go ahead and auto-merge when green."],
+      })?.mergeWithheld,
+    ).toBe(false);
+
+    // Refusal phrasing that contains "merge" or "after I review" still withholds.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage: "> Merge PR #500?\n>\n> B. No, merge after I review\n\nB",
+      })?.mergeWithheld,
+    ).toBe(true);
+
+    // Casual branch comparisons ("Compare main to release/16.0") do NOT authorize a release branch.
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage: "Compare main to release/16.0 and report the diff.",
+      })?.allowedBaseBranches,
+    ).toEqual([]);
+    expect(
+      deriveTaskGrantFromOwnerTurn({
+        ...base,
+        byJulio: true,
+        ownerMessage: "Compare this diff against release/16.0.0-ota-2 and fix the bug on main.",
+      })?.allowedBaseBranches,
+    ).toEqual([]);
+    const releaseGrant = deriveTaskGrantFromOwnerTurn({
+      ...base,
+      byJulio: true,
+      ownerMessage: "Port the prayer fix into release/16.0.0-ota-2 and ship it.",
+    });
+    expect(releaseGrant?.mergeWithheld).toBe(false);
+    expect(releaseGrant?.allowedBaseBranches).toEqual(["release/16.0.0-ota-2"]);
+
+    // Cross-turn reconciliation: routine follow-up cannot clear a hold, stale hold cannot overwrite
+    // newer approval, and strictly newer explicit lift clears a hold.
+    const initialHold = deriveTaskGrantFromOwnerTurn({
+      ...base,
+      grantedAtMs: 2_000,
+      byJulio: true,
+      ownerMessage: "Build it, don't merge yet.",
+    })!;
+    const routineFollowUp = deriveTaskGrantFromOwnerTurn({
+      ...base,
+      grantedAtMs: 3_000,
+      byJulio: true,
+      ownerMessage: "Also run the tests.",
+    })!;
+    expect(mergeTaskGrants(initialHold, routineFollowUp)?.mergeWithheld).toBe(true);
+    const explicitLift = deriveTaskGrantFromOwnerTurn({
+      ...base,
+      grantedAtMs: 4_000,
+      byJulio: true,
+      ownerMessage: "Yes, merge when green.",
+    })!;
+    expect(mergeTaskGrants(initialHold, explicitLift)?.mergeWithheld).toBe(false);
+    // Delayed older hold (t=2000) cannot overwrite newer explicit lift (t=4000).
+    expect(mergeTaskGrants(explicitLift, initialHold)?.mergeWithheld).toBe(false);
+  });
+
+  it.effect("propagates task merge grants across hops, empty-rule Bots, and backwards-compatible peer headers", () =>
+    Effect.gen(function* () {
+      const store = createConstitutionStore({ signingKey: NodeCrypto.randomBytes(32) });
+      const taskGrant = deriveTaskGrantFromOwnerTurn({
+        byJulio: true,
+        originBotThreadId: botId,
+        originRunId: "run-grant-1",
+        grantedAtMs: 1_000,
+        ownerMessage: "Ship the 16.0.0 hotfix into release/16.0.0-ota-2.",
+      })!;
+
+      // Even a Bot with zero attested rules/tombstones persists a bundle carrying taskGrant.
+      const hop1 = yield* store.issueChildBundle({
+        childThreadId: hop1Id,
+        parentThreadId: botId,
+        parentIsBot: true,
+        parentName: "JWC",
+        taskGrant,
+      });
+      expect(hop1?.payload.taskGrant).toEqual(taskGrant);
+
+      // Hop 2 nested subagent inherits taskGrant intact.
+      const hop2 = yield* store.issueChildBundle({
+        childThreadId: hop2Id,
+        parentThreadId: hop1Id,
+        parentIsBot: false,
+      });
+      expect(hop2?.payload.taskGrant).toEqual(taskGrant);
+
+      // Local follow-up hold synchronously reconciles both hop 1 and hop 2 descendants.
+      const localHold = deriveTaskGrantFromOwnerTurn({
+        byJulio: true,
+        originBotThreadId: botId,
+        originRunId: "run-grant-1",
+        grantedAtMs: 1_500,
+        ownerMessage: "Hold on, don't merge this yet.",
+      })!;
+      yield* store.reconcileLocalTaskGrant(hop1Id, botId, localHold);
+      expect(store.getVerifiedThreadBundle(hop1Id)?.payload.taskGrant?.mergeWithheld).toBe(true);
+      expect(store.getVerifiedThreadBundle(hop2Id)?.payload.taskGrant?.mergeWithheld).toBe(true);
+
+      // Peer headers keep legacy x-nuko-rule-bundle clean (no taskGrant inside its payload) and
+      // carry taskGrant in sibling x-nuko-task-grant so older peers still verify rules cleanly.
+      const bigRules = Array.from({ length: 60 }, (_, idx) => ({
+        id: `r-${idx}`,
+        scope: "bot" as const,
+        origin: "julio" as const,
+        text: `Rule ${idx}: ${"x".repeat(160)}`,
+      }));
+      const headers = yield* nukoPeerRuleBundleHeader(
+        {
+          payload: { ...hop1!.payload, rules: bigRules },
+          capturedAtMs: 2_000,
+        },
+        "full-access",
+        {
+          bearerToken: "bearer-secret-token",
+          senderEnvironmentId: EnvironmentId.make("env-home"),
+          senderThreadId: botId,
+          tool: "t3_thread_launch",
+          clientRequestId: "req-grant-peer",
+        },
+      );
+      expect(headers[PEER_RULE_BUNDLE_HEADER]).toBeDefined();
+      expect(headers[PEER_TASK_GRANT_HEADER]).toBeDefined();
+
+      // Legacy peer reading ONLY x-nuko-rule-bundle verifies rules without taskGrant.
+      const legacyRead = verifyPeerLineageBundleHeader(headers[PEER_RULE_BUNDLE_HEADER], {
+        bearerToken: "bearer-secret-token",
+        senderEnvironmentId: EnvironmentId.make("env-home"),
+        senderThreadId: botId,
+        nowMs: 2_050,
+      });
+      expect(legacyRead).toBeDefined();
+      expect(legacyRead?.payload.taskGrant).toBeUndefined();
+
+      // Upgraded peer reading both headers recovers rules AND taskGrant.
+      const verified = nukoReadPeerRuleBundleHeader(
+        headers,
+        "full-access",
+        EnvironmentId.make("env-home"),
+        botId,
+        "bearer-secret-token",
+        2_050,
+      );
+      expect(verified?.payload.taskGrant).toEqual(taskGrant);
+
+      // Remote peer stores the bundle and reconciles a newer follow-up that withholds merge.
+      const remoteStore = createConstitutionStore({ signingKey: NodeCrypto.randomBytes(32) });
+      yield* remoteStore.issueChildBundle({
+        childThreadId: hop1Id,
+        parentIsBot: false,
+        incomingPeerBundle: verified!.payload,
+        incomingPeerIssuedAtMs: 2_000,
+      });
+      expect(remoteStore.getVerifiedThreadBundle(hop1Id)?.payload.taskGrant).toEqual(taskGrant);
+      const withheldGrant = deriveTaskGrantFromOwnerTurn({
+        byJulio: true,
+        originBotThreadId: botId,
+        originRunId: "run-grant-2",
+        grantedAtMs: 3_000,
+        ownerMessage: "Actually hold on, don't merge this yet.",
+      })!;
+      const reconciled = yield* remoteStore.reconcilePeerThreadBundle(
+        hop1Id,
+        { ...verified!.payload, taskGrant: withheldGrant },
+        3_000,
+      );
+      expect(reconciled?.payload.taskGrant?.mergeWithheld).toBe(true);
+    }),
+  );
+
+  it.effect("honors Julio's veto steer in a watch-triggered turn without minting new approval", () =>
+    Effect.gen(function* () {
+      const watchRunId = RunId.make("run-watch-1");
+      const mkThreads = (steerText: string) => ({
+        getThreadShell: () => Effect.succeed({ activeRunId: watchRunId } as never),
+        getThreadRecords: () =>
+          Effect.succeed({
+            runs: [
+              {
+                id: watchRunId,
+                ordinal: 1,
+                startedAt: DateTime.makeUnsafe(1_000),
+                completedAt: null,
+              },
+            ],
+            messages: [
+              {
+                id: "m-watch",
+                threadId: botId,
+                runId: watchRunId,
+                role: "user",
+                text: "PR #500 CI passed.",
+                createdAt: DateTime.makeUnsafe(1_000),
+                createdBy: "agent",
+                creationSource: "system",
+              },
+              {
+                id: "m-steer",
+                threadId: botId,
+                runId: watchRunId,
+                role: "user",
+                text: steerText,
+                createdAt: DateTime.makeUnsafe(1_500),
+                createdBy: "user",
+                creationSource: "web",
+              },
+            ],
+            turnItems: [
+              {
+                type: "user_message",
+                ordinal: 1,
+                inputIntent: "turn_start",
+                messageId: "m-watch",
+                startedAt: DateTime.makeUnsafe(1_000),
+              },
+              {
+                type: "user_message",
+                ordinal: 2,
+                inputIntent: "steer",
+                messageId: "m-steer",
+                startedAt: DateTime.makeUnsafe(1_500),
+              },
+            ],
+          } as never),
+      });
+
+      const veto = yield* nukoDeriveBotTurnTaskGrant(botId, {
+        callerRun: { id: watchRunId, enteredAt: 2_000 },
+        threads: mkThreads("Don't merge this yet"),
+      });
+      expect(veto?.grant.mergeWithheld).toBe(true);
+      expect(veto?.grant.grantedAtMs).toBe(1_500);
+
+      const nonVeto = yield* nukoDeriveBotTurnTaskGrant(botId, {
+        callerRun: { id: watchRunId, enteredAt: 2_000 },
+        threads: mkThreads("Also check mobile"),
+      });
+      expect(nonVeto).toBeUndefined();
+    }),
   );
 });

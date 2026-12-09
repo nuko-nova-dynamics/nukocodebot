@@ -37,7 +37,11 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnByPerson, nukoBotTurnOrigin } from "../botTurnNote.ts";
+import { isValidTaskGrant, type LineageTaskGrant, mergeTaskGrants } from "../constitution/lineage.ts";
+import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
+import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
 import { nukoActiveRunActivity } from "../workerStallWatch.ts";
@@ -179,6 +183,20 @@ export class OpenWork extends Context.Service<
       readonly threadId: ThreadId;
       readonly lastActivityAtMs: number;
     }) => Effect.Effect<boolean>;
+    /**
+     * Resolves a PR's canonical binding (if recorded) and/or a Bot worker's server-attested Julio
+     * task merge grant from open work. Fails closed if a supplied worker disagrees with a recorded
+     * PR binding or if the PR's open-work row has moved on to a newer assignment generation.
+     */
+    readonly resolveMergeGrant?: (input: {
+      readonly botThreadId: ThreadId;
+      readonly workerThreadId?: ThreadId | undefined;
+      readonly environmentId?: EnvironmentId | undefined;
+      readonly pullRequestUrl?: string | undefined;
+    }) => Effect.Effect<{
+      readonly source: "pr_binding" | "worker" | "mismatch" | "not_found";
+      readonly grant: MergeTaskGrant | null;
+    }>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
     /** Fires due wakes, moves long-unreported items to Julio's list and prunes. */
@@ -542,6 +560,34 @@ const make = Effect.gen(function* () {
     if (touched.size > 0) yield* changed(touched);
   }).pipe(Effect.withSpan("OpenWork.reconcile"), Effect.ignoreCause({ log: true }));
 
+  const serializeStoredGrant = (grant: LineageTaskGrant): string => JSON.stringify(grant);
+
+  const parseStoredGrant = (raw: string | null): LineageTaskGrant | undefined => {
+    if (raw === null || raw.trim() === "") return undefined;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isValidTaskGrant(parsed) ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const grantFromRow = (row: OpenWorkRow): MergeTaskGrant | null => {
+    const stored = parseStoredGrant(row.merge_grant_json);
+    if (stored !== undefined) {
+      return stored.mergeWithheld
+        ? { kind: "withheld", grantedAtMs: stored.grantedAtMs }
+        : {
+            kind: "julio",
+            allowedBaseBranches: stored.allowedBaseBranches,
+            grantedAtMs: stored.grantedAtMs,
+          };
+    }
+    if (row.by_julio === OPEN_WORK_BY_JULIO) return { kind: "julio", allowedBaseBranches: [] };
+    if (row.by_julio === OPEN_WORK_NOT_JULIO) return { kind: "unrequested" };
+    return null;
+  };
+
   const openItem = Effect.fn("OpenWork.openItem")(function* (
     input: {
       readonly botThreadId: ThreadId;
@@ -552,6 +598,14 @@ const make = Effect.gen(function* () {
       readonly machine: string | undefined;
       /** Absent: the Bot's active run now. Null: unknown, so it may be Julio's. */
       readonly callerRun?: CallerRun;
+      /**
+       * Dispatch-time Bot turn provenance stamped synchronously on a local worker message, so
+       * async domain-event handling never attributes the task to a later Bot run.
+       */
+      readonly dispatchedBotTurn?: {
+        readonly personRunId?: RunId | undefined;
+        readonly unattested?: true | undefined;
+      } | undefined;
     },
     kind: "assignment" | "followUp",
   ) {
@@ -566,15 +620,63 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => null),
           );
     const origin =
-      callerRun === null
-        ? "unknown"
-        : yield* nukoBotTurnOrigin(threads, input.botThreadId, callerRun.id, callerRun.enteredAt);
+      input.dispatchedBotTurn !== undefined
+        ? input.dispatchedBotTurn.unattested === true
+          ? "unknown"
+          : input.dispatchedBotTurn.personRunId !== undefined
+            ? "julio"
+            : "other"
+        : callerRun === null
+          ? "unknown"
+          : yield* nukoBotTurnOrigin(threads, input.botThreadId, callerRun.id, callerRun.enteredAt);
+    // For local messages stamped at dispatch time: if the Bot is still on that exact run, derive
+    // fresh so steers (like a new hold) are captured; otherwise read the synchronously signed
+    // bundle grant pinned to that personRunId (never racing a later Bot run).
+    let derivedGrant: LineageTaskGrant | undefined;
+    if (input.dispatchedBotTurn !== undefined) {
+      if (
+        input.dispatchedBotTurn.unattested !== true &&
+        input.dispatchedBotTurn.personRunId !== undefined
+      ) {
+        if (callerRun !== null && callerRun.id === input.dispatchedBotTurn.personRunId) {
+          derivedGrant = (yield* nukoDeriveBotTurnTaskGrant(input.botThreadId, {
+            callerRun,
+            threads,
+          }))?.grant;
+        }
+        if (derivedGrant === undefined) {
+          const syncedBundle = activeConstitutionStore().getVerifiedThreadBundle(input.threadId);
+          if (
+            syncedBundle !== null &&
+            syncedBundle.payload.rootBotThreadId === input.botThreadId &&
+            syncedBundle.payload.taskGrant !== undefined &&
+            syncedBundle.payload.taskGrant.originRunId === input.dispatchedBotTurn.personRunId
+          ) {
+            derivedGrant = syncedBundle.payload.taskGrant;
+          }
+        }
+      }
+    } else {
+      derivedGrant = (yield* nukoDeriveBotTurnTaskGrant(input.botThreadId, {
+        callerRun,
+        threads,
+      }))?.grant;
+    }
     const byJulio =
-      origin === "julio"
+      origin === "julio" || derivedGrant !== undefined
         ? OPEN_WORK_BY_JULIO
         : origin === "other"
           ? OPEN_WORK_NOT_JULIO
           : OPEN_WORK_ORIGIN_UNKNOWN;
+    const assignmentGrantJson =
+      derivedGrant === undefined ? null : serializeStoredGrant(derivedGrant);
+    const reconcileGrant =
+      derivedGrant !== undefined
+        ? (existingJson: string | null) => {
+            const merged = mergeTaskGrants(parseStoredGrant(existingJson), derivedGrant);
+            return merged === undefined ? undefined : serializeStoredGrant(merged);
+          }
+        : undefined;
     const opened = yield* store.open(
       {
         id: yield* newId,
@@ -585,6 +687,8 @@ const make = Effect.gen(function* () {
         title: nukoOpenWorkTitle(input.title) || "Thread",
         machine: input.machine ?? null,
         byJulio,
+        mergeGrantJson: kind === "assignment" ? assignmentGrantJson : undefined,
+        ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
         at: iso(now),
       },
       kind,
@@ -666,6 +770,7 @@ const make = Effect.gen(function* () {
           runId: message.runId,
           title: target?.title ?? message.text.split("\n")[0] ?? "",
           machine: undefined,
+          ...(message.nukoBotTurn === undefined ? {} : { dispatchedBotTurn: message.nukoBotTurn }),
         },
         kind,
       );
@@ -1304,6 +1409,107 @@ const make = Effect.gen(function* () {
     Effect.andThen(Effect.sleep(OPEN_WORK_THRESHOLDS.sweepEveryMs), sweep),
   ).pipe(Effect.forkScoped);
 
+  const resolveMergeGrant: NonNullable<OpenWork["Service"]["resolveMergeGrant"]> = Effect.fn(
+    "OpenWork.resolveMergeGrant",
+  )(
+    function* (input) {
+      const normalizedEnv =
+        input.environmentId === undefined
+          ? undefined
+          : input.environmentId === homeEnvironmentId
+            ? HOME
+            : input.environmentId;
+
+      // 1. Canonical PR binding takes precedence over any caller-supplied workerThreadId.
+      if (input.pullRequestUrl !== undefined) {
+        const url = input.pullRequestUrl.trim().replace(/\/+$/u, "");
+        const boundRows = yield* store.byBotAndPullRequestUrl(input.botThreadId, url);
+        if (boundRows.length > 0) {
+          // If the caller supplied a workerThreadId or environmentId, it MUST agree with the
+          // recorded PR binding so an unrelated worker cannot lend its grant to this PR.
+          if (input.workerThreadId !== undefined) {
+            const agreed = boundRows.some(
+              (row) =>
+                row.thread_id === input.workerThreadId &&
+                (normalizedEnv === undefined || row.environment_id === normalizedEnv),
+            );
+            if (!agreed) {
+              const mismatch: MergeTaskGrant = { kind: "unrequested" };
+              return { source: "mismatch" as const, grant: mismatch };
+            }
+          }
+          // Only bindings whose assignment_generation still matches the open-work row may supply
+          // an approval; stale rows reused for a later assignment fail closed.
+          const currentRows = boundRows.filter((row) => row.pr_generation_matches === 1);
+          if (currentRows.length === 0) {
+            const stale: MergeTaskGrant = { kind: "unrequested" };
+            return { source: "pr_binding" as const, grant: stale };
+          }
+          const grants = currentRows
+            .map(grantFromRow)
+            .filter((grant): grant is MergeTaskGrant => grant !== null);
+          const withheldGrants = grants.filter(
+            (grant): grant is Extract<MergeTaskGrant, { readonly kind: "withheld" }> =>
+              grant.kind === "withheld",
+          );
+          if (withheldGrants.length > 0) {
+            const latestHoldMs = Math.max(
+              ...withheldGrants.map((grant) => grant.grantedAtMs ?? 0),
+            );
+            const withheld: MergeTaskGrant =
+              latestHoldMs > 0
+                ? { kind: "withheld", grantedAtMs: latestHoldMs }
+                : { kind: "withheld" };
+            return { source: "pr_binding" as const, grant: withheld };
+          }
+          const julio = grants.filter(
+            (grant): grant is Extract<MergeTaskGrant, { readonly kind: "julio" }> =>
+              grant.kind === "julio",
+          );
+          if (julio.length > 0) {
+            const latestJulioMs = Math.max(...julio.map((grant) => grant.grantedAtMs ?? 0));
+            const allowed: MergeTaskGrant = {
+              kind: "julio",
+              allowedBaseBranches: [
+                ...new Set(julio.flatMap((grant) => grant.allowedBaseBranches ?? [])),
+              ].toSorted(),
+              ...(latestJulioMs > 0 ? { grantedAtMs: latestJulioMs } : {}),
+            };
+            return { source: "pr_binding" as const, grant: allowed };
+          }
+          if (grants.some((grant) => grant.kind === "unrequested")) {
+            const unrequested: MergeTaskGrant = { kind: "unrequested" };
+            return { source: "pr_binding" as const, grant: unrequested };
+          }
+          return { source: "pr_binding" as const, grant: null };
+        }
+      }
+
+      // 2. Fallback to explicit workerThreadId lookup when no local PR binding exists (e.g. linked
+      //    worker on buypower/instabox that opened the PR via gh CLI).
+      if (input.workerThreadId !== undefined) {
+        if (normalizedEnv !== undefined) {
+          const row = yield* store.byKey(input.botThreadId, normalizedEnv, input.workerThreadId);
+          return row === undefined
+            ? { source: "not_found" as const, grant: null }
+            : { source: "worker" as const, grant: grantFromRow(row) };
+        }
+        const rows = yield* store.byBotAndThread(input.botThreadId, input.workerThreadId);
+        if (rows.length === 1) {
+          return { source: "worker" as const, grant: grantFromRow(rows[0]!) };
+        }
+        const local = rows.find((row) => row.environment_id === HOME);
+        if (local !== undefined) {
+          return { source: "worker" as const, grant: grantFromRow(local) };
+        }
+        return { source: "not_found" as const, grant: null };
+      }
+
+      return { source: "not_found" as const, grant: null };
+    },
+    Effect.orElseSucceed(() => ({ source: "not_found" as const, grant: null })),
+  );
+
   return OpenWork.of({
     onDomainEvent,
     onMilestone,
@@ -1367,6 +1573,7 @@ const make = Effect.gen(function* () {
       },
       Effect.orElseSucceed(() => false),
     ),
+    resolveMergeGrant,
     reconcile,
     sweep,
   });

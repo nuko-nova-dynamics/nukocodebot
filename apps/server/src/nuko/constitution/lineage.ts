@@ -32,6 +32,19 @@ export interface LineageTombstoneEntry {
   readonly reason: string;
 }
 
+export interface LineageTaskGrant {
+  readonly grantedBy: "julio";
+  readonly originBotThreadId: ThreadId;
+  readonly originRunId: string;
+  readonly grantedAtMs: number;
+  /** True when Julio's prompt or answered card explicitly withheld automatic merging. */
+  readonly mergeWithheld: boolean;
+  /** True only when Julio explicitly authorized lifting an earlier merge hold ("yes, merge it"). */
+  readonly explicitMergeLift?: boolean | undefined;
+  /** Non-default release/hotfix base branches explicitly targeted by Julio's task. */
+  readonly allowedBaseBranches: ReadonlyArray<string>;
+}
+
 export interface LineageBundlePayload {
   readonly version: 1;
   readonly rootBotThreadId: ThreadId;
@@ -40,6 +53,7 @@ export interface LineageBundlePayload {
   readonly hop: number;
   readonly rules: ReadonlyArray<LineageRuleEntry>;
   readonly tombstones: ReadonlyArray<LineageTombstoneEntry>;
+  readonly taskGrant?: LineageTaskGrant | undefined;
 }
 
 export interface SignedLineageBundle {
@@ -68,10 +82,221 @@ const BOT_AUTHORITY_FOOTER = "[End of Julio's Attested Rules]";
 export const WORKER_LINEAGE_HEADER_PREFIX = "[Nuko Inherited Owner Rules: Signed Lineage Bundle";
 const WORKER_LINEAGE_FOOTER = "[End of Inherited Owner Rules]";
 export const PEER_RULE_BUNDLE_HEADER = "x-nuko-rule-bundle";
+export const PEER_TASK_GRANT_HEADER = "x-nuko-task-grant";
 
 export const MAX_BUNDLE_RULES = 80;
 export const MAX_BUNDLE_TOMBSTONES = 25;
 export const MAX_LINEAGE_HOP = 32;
+export const MAX_GRANT_BASE_BRANCHES = 8;
+const MAX_GRANT_BRANCH_CHARS = 120;
+const SAFE_BRANCH_RE = /^(?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*$/iu;
+/** Only explicit merge/port/target directives authorize a non-default release/hotfix base branch. */
+const TARGET_BRANCH_DIRECTIVE_RE =
+  /\b(?:merge(?:d|s|ing)?\s+(?:(?:this|it|the\s+pr|pr\s+#?\d+)\s+)?into|port(?:ing)?\s+(?:(?:this|it|the\s+fix|the\s+change|the\s+prayer\s+fix)\s+)?(?:into|to)|backport(?:ing)?\s+(?:(?:this|it)\s+)?(?:into|to)|ship(?:ping)?\s+(?:(?:this|it|the\s+\S+\s+hotfix)\s+)?into|target(?:ing)?\s+(?:branch\s+)?|open\s+(?:(?:a|the)\s+)?pr\s+(?:into|against|targeting))\s+[`"']?((?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*)[`"']?/giu;
+const MERGE_WITHHELD_RE =
+  /\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:after|until)\s+(?:i|julio)\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b/iu;
+const CARD_PROMISED_MANUAL_MERGE_RE =
+  /\b(?:nothing\s+merges?\s+without\s+(?:you|your\s+(?:ok|yes|approval))|you(?:'d|\s+would)?\s+(?:still\s+)?approve\s+the\s+merge|open\s+the\s+pr\s*\(not\s+merged\)|merges?\s+without\s+your\s+(?:ok|yes|approval))\b/iu;
+const EXPLICIT_MERGE_OVERRIDE_RE =
+  /\b(?:yes,?\s*(?:auto[- ]?)?merge|merge\s+(?:it|all|them|this|when\s+green)|go\s+ahead\s+and\s+(?:auto[- ]?)?merge|(?:please|ok\s+to|you\s+can|allow|enable)\s+auto[- ]?merge|auto[- ]?merge\s+(?:it|all|them|this|when\s+green))\b/iu;
+const NEGATIVE_CHOICE_RE =
+  /^\s*(?:no\b|not\s+(?:now|yet)\b|wait\b|hold\b|cancel\b|stop\b|drop\s+it\b|leave\s+(?:it|them)\b|remind\s+me\b|skip\b|close\s+it\b)/iu;
+const AFFIRMATIVE_CHOICE_RE =
+  /\b(?:yes|merge|build|go\s+ahead|do\s+it|get\s+it\s+done|ship\s+it|proceed|all\s+\d+)\b/iu;
+
+const normalizeQuotes = (text: string): string => text.replace(/[\u2018\u2019\u201B\u2032\u02BC]/gu, "'");
+
+const normalizeGrantBranch = (raw: string): string | null => {
+  const cleaned = raw.trim().replace(/[.,;:?!)\]]+$/gu, "");
+  if (
+    cleaned === "" ||
+    cleaned.length > MAX_GRANT_BRANCH_CHARS ||
+    cleaned.includes("..") ||
+    !SAFE_BRANCH_RE.test(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned;
+};
+
+const extractTargetGrantBranches = (text: string): ReadonlyArray<string> => {
+  const found = new Set<string>();
+  for (const match of text.matchAll(TARGET_BRANCH_DIRECTIVE_RE)) {
+    const branch = normalizeGrantBranch(match[1] ?? "");
+    if (branch !== null) found.add(branch);
+  }
+  return [...found].toSorted();
+};
+
+/**
+ * Splits a `nukoQuestionAnswerText` message (`> question\n>\n> A. label\n\nA`) into its quoted
+ * question, the picked option labels/details, and Julio's own reply text.
+ */
+const splitCardAnswer = (
+  text: string,
+): {
+  readonly isCardAnswer: boolean;
+  readonly quotedQuestion: string;
+  readonly pickedOptions: ReadonlyArray<string>;
+  readonly replyText: string;
+} => {
+  const normalized = normalizeQuotes(text);
+  const rawLines = normalized.split(/\r?\n/u);
+  let i = 0;
+  const quotedLines: Array<string> = [];
+  while (i < rawLines.length && /^\s*>/u.test(rawLines[i] ?? "")) {
+    quotedLines.push((rawLines[i] ?? "").replace(/^\s*>\s?/u, ""));
+    i += 1;
+  }
+  if (quotedLines.length === 0) {
+    return { isCardAnswer: false, quotedQuestion: "", pickedOptions: [], replyText: normalized };
+  }
+  while (i < rawLines.length && (rawLines[i] ?? "").trim() === "") i += 1;
+  // Drop trailing server-quoted Nuko notes (`> Nuko: ...`) from replyText.
+  const replyLines: Array<string> = [];
+  for (; i < rawLines.length; i += 1) {
+    if (/^\s*>/u.test(rawLines[i] ?? "")) break;
+    replyLines.push(rawLines[i] ?? "");
+  }
+  const replyText = replyLines.join("\n").trim();
+  // Find the blank `>` separator immediately preceding the picked option block (`A. ...`), so
+  // multi-paragraph questions keep all their paragraphs inside `quotedQuestion`.
+  let sepIdx = -1;
+  for (let j = quotedLines.length - 1; j >= 1; j -= 1) {
+    if (
+      (quotedLines[j - 1] ?? "").trim() === "" &&
+      /^[A-F]\.\s+/u.test((quotedLines[j] ?? "").trim())
+    ) {
+      sepIdx = j - 1;
+      break;
+    }
+  }
+  if (sepIdx === -1) {
+    return {
+      isCardAnswer: true,
+      quotedQuestion: quotedLines.join("\n"),
+      pickedOptions: [],
+      replyText,
+    };
+  }
+  const quotedQuestion = quotedLines.slice(0, sepIdx).join("\n");
+  const optionLines = quotedLines.slice(sepIdx + 1).filter((line) => line.trim() !== "");
+  const pickedOptions = optionLines.map((line) => line.replace(/^[A-F]\.\s+/u, "").trim());
+  return { isCardAnswer: true, quotedQuestion, pickedOptions, replyText };
+};
+
+const evaluateSingleOwnerMessage = (
+  rawOwner: string,
+): {
+  readonly mergeWithheld: boolean;
+  readonly explicitLift: boolean;
+  readonly allowedBaseBranches: ReadonlyArray<string>;
+} => {
+  const { isCardAnswer, quotedQuestion, pickedOptions, replyText } = splitCardAnswer(rawOwner);
+  // Strip only the standalone option-letter line ("A" or "B, C") emitted when options were picked;
+  // never strip leading letters from free-text replies like "Don't merge it".
+  const typedReply =
+    isCardAnswer && pickedOptions.length > 0
+      ? replyText.replace(/^[A-F](?:\s*,\s*[A-F])*(?:\r?\n|$)/u, "").trim()
+      : replyText;
+  const pickedJoined = pickedOptions.join("\n");
+  const declinedPicked = pickedOptions.some((opt) => NEGATIVE_CHOICE_RE.test(opt));
+  const declinedTyped = isCardAnswer && typedReply !== "" && NEGATIVE_CHOICE_RE.test(typedReply);
+  const explicitLift =
+    !declinedPicked &&
+    !declinedTyped &&
+    (EXPLICIT_MERGE_OVERRIDE_RE.test(typedReply) ||
+      (pickedOptions.length > 0 && EXPLICIT_MERGE_OVERRIDE_RE.test(pickedJoined)));
+  const cardWithheld =
+    isCardAnswer &&
+    CARD_PROMISED_MANUAL_MERGE_RE.test(quotedQuestion) &&
+    !explicitLift;
+  const optionWithheld = pickedJoined !== "" && MERGE_WITHHELD_RE.test(pickedJoined);
+  const replyWithheld = MERGE_WITHHELD_RE.test(typedReply);
+  const mergeWithheld =
+    declinedPicked || declinedTyped || cardWithheld || optionWithheld || replyWithheld;
+
+  if (mergeWithheld) {
+    return { mergeWithheld: true, explicitLift: false, allowedBaseBranches: [] };
+  }
+
+  // Only accept exact release/hotfix target directives from Julio's own typed text, or from a
+  // card whose picked option / question explicitly directed merging/porting into that branch.
+  const branches = new Set<string>(extractTargetGrantBranches(typedReply));
+  if (isCardAnswer) {
+    const pickedExplicitlyApproves =
+      pickedOptions.some((opt) => AFFIRMATIVE_CHOICE_RE.test(opt)) ||
+      AFFIRMATIVE_CHOICE_RE.test(typedReply);
+    if (pickedExplicitlyApproves) {
+      for (const b of extractTargetGrantBranches(pickedJoined)) branches.add(b);
+      // If the question itself asked "Merge PR #... into release/..." and Julio picked Yes, honor it.
+      if (branches.size === 0 && /\b(?:merge|port|backport)\b/iu.test(quotedQuestion)) {
+        for (const b of extractTargetGrantBranches(quotedQuestion)) branches.add(b);
+      }
+    }
+  }
+  return {
+    mergeWithheld: false,
+    explicitLift,
+    allowedBaseBranches: [...branches].toSorted().slice(0, MAX_GRANT_BASE_BRANCHES),
+  };
+};
+
+/**
+ * Derives a server-attested task merge grant from a Bot turn that Julio started (typed messages
+ * including steers, or a picked card option). Preserves any hold across later steers in the same
+ * turn unless Julio explicitly lifts it.
+ */
+export const deriveTaskGrantFromOwnerTurn = (input: {
+  readonly byJulio: boolean;
+  readonly originBotThreadId: ThreadId;
+  readonly originRunId: string;
+  readonly grantedAtMs: number;
+  readonly ownerMessage?: string | undefined;
+  readonly ownerMessages?: ReadonlyArray<string> | undefined;
+}): LineageTaskGrant | undefined => {
+  if (!input.byJulio) return undefined;
+  const originRunId = input.originRunId.trim();
+  if (originRunId === "" || !Number.isFinite(input.grantedAtMs)) return undefined;
+  const sequence =
+    input.ownerMessages !== undefined && input.ownerMessages.length > 0
+      ? input.ownerMessages
+      : [input.ownerMessage ?? ""];
+
+  let mergeWithheld = false;
+  let explicitMergeLift = false;
+  const branches = new Set<string>();
+  for (const raw of sequence) {
+    const step = evaluateSingleOwnerMessage(raw.trim());
+    if (step.mergeWithheld) {
+      mergeWithheld = true;
+      explicitMergeLift = false;
+      branches.clear();
+    } else if (mergeWithheld) {
+      // A later steer only lifts an earlier hold if it explicitly authorizes merging.
+      if (step.explicitLift) {
+        mergeWithheld = false;
+        explicitMergeLift = true;
+        for (const b of step.allowedBaseBranches) branches.add(b);
+      }
+    } else {
+      if (step.explicitLift) explicitMergeLift = true;
+      for (const b of step.allowedBaseBranches) branches.add(b);
+    }
+  }
+
+  return {
+    grantedBy: "julio",
+    originBotThreadId: input.originBotThreadId,
+    originRunId: originRunId.slice(0, 200),
+    grantedAtMs: Math.trunc(input.grantedAtMs),
+    mergeWithheld,
+    ...(explicitMergeLift ? { explicitMergeLift: true } : {}),
+    allowedBaseBranches: mergeWithheld
+      ? []
+      : [...branches].toSorted().slice(0, MAX_GRANT_BASE_BRANCHES),
+  };
+};
 const MAX_ENTRY_CHARS = 600;
 /** Well under Node's 16 KiB total header limit, so the other headers still fit. */
 export const MAX_PEER_BUNDLE_HEADER_CHARS = 8_192;
@@ -131,6 +356,66 @@ export const extractPreferenceRules = (
 const byId = <T extends { readonly id: string }>(entries: ReadonlyArray<T>): ReadonlyArray<T> =>
   entries.toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 
+const normalizeTaskGrant = (grant: LineageTaskGrant): LineageTaskGrant => ({
+  grantedBy: "julio",
+  originBotThreadId: grant.originBotThreadId,
+  originRunId: grant.originRunId.trim().slice(0, 200),
+  grantedAtMs: Math.trunc(grant.grantedAtMs),
+  mergeWithheld: grant.mergeWithheld === true,
+  ...(grant.explicitMergeLift === true && grant.mergeWithheld !== true
+    ? { explicitMergeLift: true }
+    : {}),
+  allowedBaseBranches: [
+    ...new Set(
+      grant.allowedBaseBranches
+        .map(normalizeGrantBranch)
+        .filter((branch): branch is string => branch !== null),
+    ),
+  ]
+    .toSorted()
+    .slice(0, MAX_GRANT_BASE_BRANCHES),
+});
+
+export const isValidTaskGrant = (value: unknown): value is LineageTaskGrant =>
+  isObject(value) &&
+  value.grantedBy === "julio" &&
+  isNonEmpty(value.originBotThreadId) &&
+  isNonEmpty(value.originRunId) &&
+  typeof value.grantedAtMs === "number" &&
+  Number.isFinite(value.grantedAtMs) &&
+  typeof value.mergeWithheld === "boolean" &&
+  (value.explicitMergeLift === undefined || typeof value.explicitMergeLift === "boolean") &&
+  Array.isArray(value.allowedBaseBranches) &&
+  value.allowedBaseBranches.length <= MAX_GRANT_BASE_BRANCHES &&
+  value.allowedBaseBranches.every(
+    (branch) => typeof branch === "string" && normalizeGrantBranch(branch) !== null,
+  );
+
+/**
+ * Combines an existing task grant with a follow-up grant using recorded owner timestamps:
+ * - Older/stale incoming grants are ignored (cannot overwrite newer decisions).
+ * - A newer hold always applies.
+ * - An existing hold is ONLY lifted by a strictly newer grant with `explicitMergeLift === true`.
+ */
+export const mergeTaskGrants = (
+  current: LineageTaskGrant | undefined,
+  incoming: LineageTaskGrant | undefined,
+): LineageTaskGrant | undefined => {
+  if (incoming === undefined) return current;
+  if (current === undefined) return normalizeTaskGrant(incoming);
+  if (incoming.grantedAtMs < current.grantedAtMs) return normalizeTaskGrant(current);
+  if (incoming.mergeWithheld) return normalizeTaskGrant(incoming);
+  if (current.mergeWithheld) {
+    return incoming.grantedAtMs > current.grantedAtMs && incoming.explicitMergeLift === true
+      ? normalizeTaskGrant(incoming)
+      : normalizeTaskGrant(current);
+  }
+  return normalizeTaskGrant({
+    ...incoming,
+    allowedBaseBranches: [...current.allowedBaseBranches, ...incoming.allowedBaseBranches],
+  });
+};
+
 const normalizePayload = (payload: LineageBundlePayload): LineageBundlePayload => ({
   version: 1,
   rootBotThreadId: payload.rootBotThreadId,
@@ -146,6 +431,7 @@ const normalizePayload = (payload: LineageBundlePayload): LineageBundlePayload =
   tombstones: byId(payload.tombstones.slice(0, MAX_BUNDLE_TOMBSTONES)).map(
     ({ id, text, reason }) => ({ id, text, reason }),
   ),
+  ...(payload.taskGrant === undefined ? {} : { taskGrant: normalizeTaskGrant(payload.taskGrant) }),
 });
 
 const hmacHex = (key: Buffer | string, body: string): string =>
@@ -197,7 +483,8 @@ const isValidPayload = (value: unknown): value is LineageBundlePayload =>
       isNonEmpty(tomb.id) &&
       isNonEmpty(tomb.text) &&
       typeof tomb.reason === "string",
-  );
+  ) &&
+  (value.taskGrant === undefined || isValidTaskGrant(value.taskGrant));
 
 /** Fail-closed HMAC-SHA256 verification of a stored bundle. */
 export const verifyLineageBundle = (
@@ -303,7 +590,8 @@ const peerBody = (payload: LineageBundlePayload, binding: PeerLineageBinding): s
 
 /**
  * Signs a peer bundle with a key derived from the link's bearer token, bound to the sender, tool,
- * and request id. Drops lowest-priority rules, then tombstones, until it fits the header budget.
+ * and request id. Strips `taskGrant` from the legacy `x-nuko-rule-bundle` envelope so older peers
+ * still verify rules and tombstones during staggered upgrades; task grants travel in `x-nuko-task-grant`.
  */
 export const signPeerLineageBundleHeader = (
   payload: LineageBundlePayload,
@@ -312,10 +600,11 @@ export const signPeerLineageBundleHeader = (
 ): string | undefined => {
   if (bearerToken.trim() === "") return undefined;
   const key = peerKey(bearerToken);
-  let rules = payload.rules.slice(0, MAX_BUNDLE_RULES);
-  let tombstones = payload.tombstones.slice(0, MAX_BUNDLE_TOMBSTONES);
+  const { taskGrant: _omitGrant, ...legacyBase } = payload;
+  let rules = legacyBase.rules.slice(0, MAX_BUNDLE_RULES);
+  let tombstones = legacyBase.tombstones.slice(0, MAX_BUNDLE_TOMBSTONES);
   for (;;) {
-    const normalized = normalizePayload({ ...payload, rules, tombstones });
+    const normalized = normalizePayload({ ...legacyBase, rules, tombstones });
     const signature = hmacHex(key, peerBody(normalized, binding));
     const encoded = Buffer.from(
       JSON.stringify({ payload: normalized, binding, signature }),
@@ -326,6 +615,78 @@ export const signPeerLineageBundleHeader = (
     else if (tombstones.length > 0) tombstones = tombstones.slice(0, -1);
     else return undefined;
   }
+};
+
+const peerGrantBody = (taskGrant: LineageTaskGrant, binding: PeerLineageBinding): string =>
+  JSON.stringify({
+    taskGrant,
+    binding: {
+      senderEnvironmentId: binding.senderEnvironmentId,
+      senderThreadId: binding.senderThreadId,
+      tool: binding.tool,
+      clientRequestId: binding.clientRequestId,
+      issuedAtMs: binding.issuedAtMs,
+    },
+  });
+
+/** Signs a companion `x-nuko-task-grant` peer header bound to the same sender and request. */
+export const signPeerTaskGrantHeader = (
+  taskGrant: LineageTaskGrant,
+  binding: PeerLineageBinding,
+  bearerToken: string,
+): string | undefined => {
+  if (bearerToken.trim() === "" || !isValidTaskGrant(taskGrant)) return undefined;
+  const normalized = normalizeTaskGrant(taskGrant);
+  const signature = hmacHex(peerKey(bearerToken), peerGrantBody(normalized, binding));
+  const encoded = Buffer.from(
+    JSON.stringify({ taskGrant: normalized, binding, signature }),
+    "utf8",
+  ).toString("base64url");
+  return encoded.length <= MAX_PEER_BUNDLE_HEADER_CHARS ? encoded : undefined;
+};
+
+/** Verifies a companion `x-nuko-task-grant` header against the link's bearer token and binding. */
+export const verifyPeerTaskGrantHeader = (
+  encoded: string | undefined,
+  expected: {
+    readonly bearerToken: string;
+    readonly binding: PeerLineageBinding;
+  },
+): LineageTaskGrant | undefined => {
+  if (
+    encoded === undefined ||
+    encoded.length === 0 ||
+    encoded.length > MAX_PEER_BUNDLE_HEADER_CHARS ||
+    expected.bearerToken.trim() === ""
+  ) {
+    return undefined;
+  }
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  } catch {
+    return undefined;
+  }
+  if (!isObject(envelope) || typeof envelope.signature !== "string") return undefined;
+  const { taskGrant, binding, signature } = envelope;
+  if (
+    !isValidTaskGrant(taskGrant) ||
+    !isObject(binding) ||
+    binding.senderEnvironmentId !== expected.binding.senderEnvironmentId ||
+    binding.senderThreadId !== expected.binding.senderThreadId ||
+    binding.tool !== expected.binding.tool ||
+    binding.clientRequestId !== expected.binding.clientRequestId ||
+    binding.issuedAtMs !== expected.binding.issuedAtMs
+  ) {
+    return undefined;
+  }
+  const normalized = normalizeTaskGrant(taskGrant);
+  return hexEqual(
+    hmacHex(peerKey(expected.bearerToken), peerGrantBody(normalized, expected.binding)),
+    signature,
+  )
+    ? normalized
+    : undefined;
 };
 
 /** Verifies a peer header against the link's bearer token, sender, and freshness; fails closed. */

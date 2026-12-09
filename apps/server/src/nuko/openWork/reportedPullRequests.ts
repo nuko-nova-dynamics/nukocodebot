@@ -57,9 +57,34 @@ export const ensureReportedPullRequests = (sql: SqlClient.SqlClient) =>
     host_open INTEGER NOT NULL DEFAULT 0,
     pending_terminal TEXT,
     next_check_at INTEGER NOT NULL DEFAULT 0,
+    assignment_generation INTEGER,
     PRIMARY KEY (thread_id, pr_key, linked_at)
   )
 `.pipe(
+    Effect.andThen(
+      sql<{ name: string }>`PRAGMA table_info(nuko_open_work_pull_requests)`.pipe(
+        Effect.flatMap((columns) =>
+          columns.some((col) => col.name === "assignment_generation")
+            ? Effect.void
+            : sql
+                .unsafe(
+                  `ALTER TABLE nuko_open_work_pull_requests ADD COLUMN assignment_generation INTEGER`,
+                )
+                .pipe(
+                  Effect.andThen(
+                    sql`
+                      UPDATE nuko_open_work_pull_requests
+                      SET assignment_generation = (
+                        SELECT w.assignment_generation FROM nuko_open_work w
+                        WHERE w.id = nuko_open_work_pull_requests.item_id
+                      )
+                      WHERE assignment_generation IS NULL
+                    `,
+                  ),
+                ),
+        ),
+      ),
+    ),
     Effect.andThen(sql`
   CREATE INDEX IF NOT EXISTS nuko_open_work_pull_requests_item
     ON nuko_open_work_pull_requests (item_id)
@@ -207,14 +232,11 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
       SELECT rowid, project_id, linked_at, link_identity FROM nuko_open_work_pull_requests WHERE thread_id = ${event.threadId}
     `;
     if (priorBindings.length > 0) {
+      // Preserve created-PR bindings across watch state changes so merge-grant provenance stays
+      // intact; claimReportedPullRequests and pull-request-link-updated already skip watched links.
       const retained = new Set(
         (event.payload.pullRequests ?? [])
-          .filter(
-            (link) =>
-              link.source === "created" &&
-              link.watch === undefined &&
-              link.endedWatch === undefined,
-          )
+          .filter((link) => link.source === "created")
           .map((link) => JSON.stringify([link.linkedAt, reportedPullRequestLinkIdentity(link)])),
       );
       const removed = priorBindings
@@ -241,8 +263,12 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
     if (link === undefined || link.snapshot !== null) return;
     const prior = yield* threads.findThread(event.threadId);
     if (prior?.pullRequests?.some((item) => threadPullRequestKeyOf(item) === origin.prKey)) return;
-    const items = yield* sql<{ readonly id: string; readonly round: number }>`
-      SELECT id, round FROM nuko_open_work WHERE environment_id = ''
+    const items = yield* sql<{
+      readonly id: string;
+      readonly round: number;
+      readonly assignment_generation: number;
+    }>`
+      SELECT id, round, assignment_generation FROM nuko_open_work WHERE environment_id = ''
         AND thread_id = ${event.threadId} AND run_id = ${origin.runId}
         AND state IN ('running', 'needsInput', 'ended', 'reported')
       LIMIT 2
@@ -252,9 +278,9 @@ export const stageReportedPullRequest = Effect.fnUntraced(function* (
     const item = items[0]!;
     yield* sql`
       INSERT OR IGNORE INTO nuko_open_work_pull_requests
-        (thread_id, pr_key, linked_at, item_id, round, run_id, project_id, link_identity, origin_event_id)
+        (thread_id, pr_key, linked_at, item_id, round, run_id, project_id, link_identity, origin_event_id, assignment_generation)
       VALUES (${event.threadId}, ${origin.prKey}, ${link.linkedAt}, ${item.id}, ${item.round},
-        ${origin.runId}, ${event.payload.projectId}, ${reportedPullRequestLinkIdentity(link)}, ${event.id})
+        ${origin.runId}, ${event.payload.projectId}, ${reportedPullRequestLinkIdentity(link)}, ${event.id}, ${item.assignment_generation})
     `;
     return;
   }

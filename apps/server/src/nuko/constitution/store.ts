@@ -24,10 +24,12 @@ import {
   isRuleLine,
   type LineageBundlePayload,
   type LineageRuleEntry,
+  type LineageTaskGrant,
   type LineageTombstoneEntry,
   MAX_BUNDLE_RULES,
   MAX_BUNDLE_TOMBSTONES,
   MAX_LINEAGE_HOP,
+  mergeTaskGrants,
   ruleIdFor,
   ruleKey,
   type SignedLineageBundle,
@@ -106,12 +108,14 @@ export interface ConstitutionStore {
     readonly callerThreadId: ThreadId;
     readonly callerIsBot: boolean;
     readonly callerName: string;
+    readonly taskGrant?: LineageTaskGrant | undefined;
   }) => LineageBundlePayload | null;
   readonly issueChildBundle: (input: {
     readonly childThreadId: ThreadId;
     readonly parentThreadId?: ThreadId | undefined;
     readonly parentIsBot: boolean;
     readonly parentName?: string | undefined;
+    readonly taskGrant?: LineageTaskGrant | undefined;
     readonly incomingPeerBundle?: LineageBundlePayload | undefined;
     readonly incomingPeerIssuedAtMs?: number | undefined;
   }) => Effect.Effect<SignedLineageBundle | null, SqlError.SqlError>;
@@ -120,6 +124,12 @@ export interface ConstitutionStore {
     threadId: ThreadId,
     incomingPeerBundle: LineageBundlePayload,
     incomingPeerIssuedAtMs: number,
+  ) => Effect.Effect<SignedLineageBundle | null, SqlError.SqlError>;
+  /** Synchronously reconciles a local worker's (and its descendants') task grant when its Bot sends a follow-up. */
+  readonly reconcileLocalTaskGrant: (
+    threadId: ThreadId,
+    originBotThreadId: ThreadId,
+    incomingGrant: LineageTaskGrant,
   ) => Effect.Effect<SignedLineageBundle | null, SqlError.SqlError>;
   /** Claims a peer bundle signature for one worker, durably, so a replay cannot reuse it. */
   readonly claimPeerBundleSignature: (
@@ -600,7 +610,14 @@ function makeInternalConstitutionStore(
     const keptTombstones = (
       fromPeer && !includeLocalTombstones ? peerTombstones : tombstones
     ).slice(0, MAX_BUNDLE_TOMBSTONES);
-    if (!fromPeer && active.length === 0 && keptTombstones.length === 0) return null;
+    if (
+      !fromPeer &&
+      active.length === 0 &&
+      keptTombstones.length === 0 &&
+      payload.taskGrant === undefined
+    ) {
+      return null;
+    }
     return { ...payload, rules: active, tombstones: keptTombstones };
   };
 
@@ -618,7 +635,11 @@ function makeInternalConstitutionStore(
     return current === null ? null : signLineageBundle(current, key);
   };
 
-  const botPayload = (botThreadId: ThreadId, botName: string) =>
+  const botPayload = (
+    botThreadId: ThreadId,
+    botName: string,
+    taskGrant?: LineageTaskGrant | undefined,
+  ) =>
     reconcile({
       version: 1,
       rootBotThreadId: botThreadId,
@@ -627,6 +648,7 @@ function makeInternalConstitutionStore(
       hop: 1,
       rules: extractPreferenceRules(botThreadId, readAttestedPreferences(botThreadId)),
       tombstones: [],
+      ...(taskGrant === undefined ? {} : { taskGrant }),
     });
 
   const childPayload = (parentThreadId: ThreadId, includeLocalTombstones = false) => {
@@ -651,7 +673,11 @@ function makeInternalConstitutionStore(
     const payload =
       input.parentThreadId !== undefined
         ? input.parentIsBot
-          ? botPayload(input.parentThreadId, input.parentName ?? input.parentThreadId)
+          ? botPayload(
+              input.parentThreadId,
+              input.parentName ?? input.parentThreadId,
+              input.taskGrant,
+            )
           : childPayload(input.parentThreadId)
         : input.incomingPeerBundle !== undefined
           ? reconcile(input.incomingPeerBundle, true, false)
@@ -698,11 +724,13 @@ function makeInternalConstitutionStore(
       const stored = bundles.get(id);
       if (current === null || stored === undefined) continue;
       if (stored.peerIssuedAtMs !== null && issuedAtMs <= stored.peerIssuedAtMs) continue;
+      const mergedGrant = mergeTaskGrants(current.taskGrant, incoming.taskGrant);
       const next = reconcile(
         {
           ...current,
           rules: incoming.rules,
           tombstones: incoming.tombstones,
+          ...(mergedGrant === undefined ? {} : { taskGrant: mergedGrant }),
         },
         true,
         false,
@@ -718,6 +746,43 @@ function makeInternalConstitutionStore(
       ]);
     }
     yield* saveBundles(updates);
+    return getVerifiedThreadBundle(threadId);
+  }, bundleLock.withPermits(1));
+
+  const reconcileLocalTaskGrant: ConstitutionStore["reconcileLocalTaskGrant"] = Effect.fn(
+    "NukoConstitution.reconcileLocalTaskGrant",
+  )(function* (threadId, originBotThreadId, incomingGrant) {
+    const target = verifiedPayload(threadId);
+    if (target === null || target.rootBotThreadId !== originBotThreadId) return null;
+    const ids = [threadId];
+    for (let idx = 0; idx < ids.length; idx += 1) {
+      for (const [id, stored] of bundles) {
+        if (stored.parentThreadId === ids[idx] && !ids.includes(id)) ids.push(id);
+      }
+    }
+    const updates: Array<readonly [ThreadId, StoredThreadBundle]> = [];
+    for (const id of ids) {
+      const current = verifiedPayload(id);
+      const stored = bundles.get(id);
+      if (current === null || stored === undefined) continue;
+      const mergedGrant = mergeTaskGrants(current.taskGrant, incomingGrant);
+      if (mergedGrant === undefined) continue;
+      const next = reconcile(
+        { ...current, taskGrant: mergedGrant },
+        stored.peerIssuedAtMs != null,
+        false,
+      );
+      if (next === null) continue;
+      updates.push([
+        id,
+        {
+          parentThreadId: stored.parentThreadId,
+          bundle: signLineageBundle(next, key),
+          peerIssuedAtMs: stored.peerIssuedAtMs,
+        },
+      ]);
+    }
+    if (updates.length > 0) yield* saveBundles(updates);
     return getVerifiedThreadBundle(threadId);
   }, bundleLock.withPermits(1));
 
@@ -827,10 +892,13 @@ function makeInternalConstitutionStore(
       lastSnapshotIssuedAtMs = Math.max(nowMs, lastSnapshotIssuedAtMs + 1);
       return lastSnapshotIssuedAtMs;
     },
-    buildForwardedBundlePayload: ({ callerThreadId, callerIsBot, callerName }) =>
-      callerIsBot ? botPayload(callerThreadId, callerName) : childPayload(callerThreadId, true),
+    buildForwardedBundlePayload: ({ callerThreadId, callerIsBot, callerName, taskGrant }) =>
+      callerIsBot
+        ? botPayload(callerThreadId, callerName, taskGrant)
+        : childPayload(callerThreadId, true),
     issueChildBundle,
     reconcilePeerThreadBundle,
+    reconcileLocalTaskGrant,
     claimPeerBundleSignature,
     getVerifiedThreadBundle,
     deleteThreadBundle,

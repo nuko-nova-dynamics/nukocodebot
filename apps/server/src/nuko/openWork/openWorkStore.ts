@@ -15,6 +15,8 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["report_run_id", "TEXT"],
   ["closed_by", "TEXT"],
   ["ended_run_id", "TEXT"],
+  ["merge_grant_json", "TEXT"],
+  ["assignment_generation", "INTEGER NOT NULL DEFAULT 1"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -104,6 +106,10 @@ export interface OpenWorkRow {
    * is what puts an ended item back to running. Null on rows from before it existed.
    */
   readonly ended_run_id: string | null;
+  /** Server-attested LineageTaskGrant JSON captured when Julio initiated or followed up the task. */
+  readonly merge_grant_json: string | null;
+  /** Incremented only on fresh assignments, so old PR bindings never inherit a later task's grant. */
+  readonly assignment_generation: number;
 }
 
 const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
@@ -142,24 +148,51 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
    * something changed it meanwhile.
    */
   const reopen = Effect.fn("OpenWorkStore.reopen")(function* (
-    existing: Pick<OpenWorkRow, "id" | "state" | "round">,
+    existing: Pick<OpenWorkRow, "id" | "state" | "round" | "merge_grant_json">,
     input: {
       readonly runId: string | null;
       readonly machine: string | null;
       /** Null keeps the item's origin, as a follow-up does. */
       readonly byJulio: OpenWorkOrigin | null;
+      /** Undefined keeps existing grant; null clears; string replaces. */
+      readonly mergeGrantJson?: string | null | undefined;
+      /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
+      readonly nextGeneration?: boolean | undefined;
       readonly at: string;
     },
   ) {
+    const updateGrant = input.mergeGrantJson !== undefined ? 1 : 0;
+    const grantValue = input.mergeGrantJson ?? null;
+    const bumpGeneration = input.nextGeneration === true ? 1 : 0;
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
-        by_julio = COALESCE(${input.byJulio}, by_julio), state = 'running', outcome = NULL,
+        by_julio = COALESCE(${input.byJulio}, by_julio),
+        merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
+        assignment_generation = assignment_generation + ${bumpGeneration},
+        state = 'running', outcome = NULL,
         close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
         changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
         last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL,
         ended_run_id = NULL
       WHERE id = ${existing.id} AND round = ${existing.round} AND state = ${existing.state}
+        AND merge_grant_json IS ${existing.merge_grant_json}
+      RETURNING id
+    `;
+    return rows.length > 0;
+  });
+
+  const updateSameRunGrant = Effect.fn("OpenWorkStore.updateSameRunGrant")(function* (
+    existing: Pick<OpenWorkRow, "id" | "round" | "merge_grant_json">,
+    nextGrantJson: string | null,
+    byJulio: OpenWorkOrigin | null,
+  ) {
+    const rows = yield* sql<{ id: string }>`
+      UPDATE nuko_open_work SET
+        merge_grant_json = ${nextGrantJson},
+        by_julio = COALESCE(${byJulio}, by_julio)
+      WHERE id = ${existing.id} AND round = ${existing.round}
+        AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
     `;
     return rows.length > 0;
@@ -179,6 +212,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly title: string;
       readonly machine: string | null;
       readonly byJulio: OpenWorkOrigin;
+      readonly mergeGrantJson?: string | null | undefined;
+      /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
+      readonly reconcileGrant?: ((existingJson: string | null) => string | null | undefined) | undefined;
       readonly at: string;
     },
     kind: "assignment" | "followUp",
@@ -191,11 +227,11 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         const rows = yield* sql<{ id: string }>`
           INSERT INTO nuko_open_work (
             id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_julio,
-            state, round, started_at, changed_at, last_activity_at
+            merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
             ${input.runId}, ${input.title}, ${input.machine}, ${input.byJulio},
-            'running', 1, ${input.at}, ${input.at}, ${input.at}
+            ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
           RETURNING id
@@ -203,14 +239,52 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (rows.length > 0) return true;
         continue;
       }
-      // The same run again (a repeated event, a steer into the running turn, or a replayed
-      // launch of work that already ended, was reported or was dismissed) changes nothing.
-      if (input.runId !== null && existing.run_id === input.runId) return false;
-      if (kind === "followUp" && !OPEN.includes(existing.state)) return false;
+      // Same run again (e.g. a follow-up steering the running worker, including during its first
+      // run): keep the round as-is, but still reconcile any newer Julio merge grant or hold.
+      if (input.runId !== null && existing.run_id === input.runId) {
+        if (input.reconcileGrant !== undefined) {
+          const nextGrant = input.reconcileGrant(existing.merge_grant_json);
+          if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
+            const byJulio = input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
+            if (yield* updateSameRunGrant(existing, nextGrant, byJulio)) return false;
+            continue;
+          }
+        }
+        return false;
+      }
+      if (kind === "followUp" && !OPEN.includes(existing.state)) {
+        // Even after an item settled (reported/closed), reconcile any newer Julio hold/grant on
+        // the same assignment generation so canonical PR bindings see post-report holds.
+        if (input.reconcileGrant !== undefined) {
+          const nextGrant = input.reconcileGrant(existing.merge_grant_json);
+          if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
+            const byJulio = input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
+            if (yield* updateSameRunGrant(existing, nextGrant, byJulio)) return false;
+            continue;
+          }
+        }
+        return false;
+      }
       // A follow-up keeps who asked for the work; Julio's own follow-up makes it his.
       const byJulio =
         kind === "assignment" || input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
-      if (yield* reopen(existing, { ...input, byJulio })) return true;
+      const mergeGrantJson =
+        kind === "assignment"
+          ? (input.mergeGrantJson ?? null)
+          : input.reconcileGrant !== undefined
+            ? input.reconcileGrant(existing.merge_grant_json)
+            : input.mergeGrantJson !== undefined && input.mergeGrantJson !== null
+              ? input.mergeGrantJson
+              : undefined;
+      if (
+        yield* reopen(existing, {
+          ...input,
+          byJulio,
+          mergeGrantJson,
+          nextGeneration: kind === "assignment",
+        })
+      )
+        return true;
     }
     return false;
   });
@@ -284,6 +358,24 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     reopen,
     followRun,
     byKey,
+    byBotAndThread: (botThreadId: string, threadId: string) =>
+      sql<OpenWorkRow>`
+        SELECT * FROM nuko_open_work
+        WHERE bot_thread_id = ${botThreadId} AND thread_id = ${threadId}
+        ORDER BY changed_at DESC
+      `,
+    byBotAndPullRequestUrl: (botThreadId: string, pullRequestUrl: string) =>
+      sql<OpenWorkRow & { readonly pr_generation_matches: number }>`
+        SELECT w.*,
+          CASE WHEN pr.assignment_generation IS NOT NULL
+                AND pr.assignment_generation = w.assignment_generation THEN 1 ELSE 0 END AS pr_generation_matches
+        FROM nuko_open_work w
+        JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id
+        WHERE w.bot_thread_id = ${botThreadId}
+          AND json_extract(pr.link_identity, '$[3]') = ${pullRequestUrl}
+        ORDER BY pr.linked_at DESC
+        LIMIT 5
+      `,
     transition,
     forThread: (environmentId: string, threadId: string) =>
       sql<OpenWorkRow>`
