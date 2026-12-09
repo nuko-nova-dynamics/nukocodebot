@@ -24256,6 +24256,66 @@
   "b6235e42480fefd9": ["Checking this Bot's tools on ", ["provider"], "…"],
   "ded7f81226573348": ["Couldn't check this Bot's tools on ", ["provider"], ": ", ["error"]],
   "81cb5798e7bc992f": "Switch",
+  "1ce11ab43d609fdd": "dormindo",
+  "7618f7937752e90b": "excluindo",
+  "1d1c1cacd7b22913": "excluída",
+  "9508b49f05edde6a": [
+    "Roda na caixa do instabox ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " vCPU,",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " GiB), ",
+    {
+      "i": 4,
+      "v": "v"
+    },
+    ". Custo até agora",
+    " ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    "; agora ",
+    {
+      "i": 6,
+      "v": "v"
+    },
+    " por hora."
+  ],
+  "81873fd27f14fb9a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " vCPU ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
   "6df44c1bce52342a": "Notify",
   "68c8eac3210c3f0b": "List only",
   "aea4fd5b37d76d8d": "Off",

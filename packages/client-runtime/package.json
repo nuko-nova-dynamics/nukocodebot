@@ -875,6 +875,10 @@
     "./nuko/standby-chat": {
       "types": "./src/nuko/standbyChat.ts",
       "default": "./src/nuko/standbyChat.ts"
+    },
+    "./nuko/boxes": {
+      "types": "./src/nuko/boxes.ts",
+      "default": "./src/nuko/boxes.ts"
     }
   },
   "scripts": {

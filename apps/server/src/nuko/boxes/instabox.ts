@@ -26,6 +26,14 @@ export interface InstaboxBox {
   readonly vcpus: number | null;
   readonly metadata: Readonly<Record<string, string>>;
   readonly createdAt: string | null;
+  /** Memory in MiB; absent when the answer has none. */
+  readonly memMib?: number | null;
+  /** The persistent disk in GiB; absent when the answer has none. */
+  readonly diskGib?: number | null;
+  /** When the box's current run started; null while it is not running. */
+  readonly runStartedAt?: string | null;
+  /** instabox's last change to the box, such as its pause. */
+  readonly updatedAt?: string | null;
 }
 
 export interface InstaboxCreateInput {
@@ -83,14 +91,19 @@ const parseBox = (value: unknown): InstaboxBox | null => {
   const metadata: Record<string, string> = {};
   for (const [key, entry] of Object.entries(record(box.metadata)))
     if (typeof entry === "string") metadata[key] = entry;
-  const vcpus = box.vcpus ?? record(box.spec).vcpus;
+  const spec = record(box.spec);
+  const number = (value: unknown) => (typeof value === "number" ? value : null);
   return {
     id,
     name: text(box.name),
     state: text(box.state) || "unknown",
-    vcpus: typeof vcpus === "number" ? vcpus : null,
+    vcpus: number(box.vcpus ?? spec.vcpus),
     metadata,
     createdAt: text(box.createdAt) || null,
+    memMib: number(box.memMiB ?? spec.memMiB),
+    diskGib: number(spec.persistentDiskGiB ?? record(box.storage).sizeGiB),
+    runStartedAt: text(box.runStartedAt) || null,
+    updatedAt: text(box.updatedAt) || null,
   };
 };
 

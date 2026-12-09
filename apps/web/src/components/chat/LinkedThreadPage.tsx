@@ -3,6 +3,8 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Navigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 
+import { BoxBadge } from "~/nuko/boxes/BoxBadge"; // nuko:
+
 import { isElectron } from "~/env";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { useEnvironment } from "../../state/environments";
@@ -62,6 +64,8 @@ export function LinkedThreadPage(props: {
                 <h1 className="truncate">{title}</h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
+            <BoxBadge ownerEnvironmentId={viaEnvironmentId} environmentId={environmentId} />{" "}
+            {/* nuko: */}
           </WorkspacePageHeader>
         )}
       />

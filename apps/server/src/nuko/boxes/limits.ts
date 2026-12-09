@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 
+import { diskHourlyUsd, runningHourlyUsd } from "./cost.ts";
 import type { InstaboxBox } from "./instabox.ts";
 import type { BoxRow } from "./store.ts";
 
@@ -16,18 +17,14 @@ export const dailySpendStopUsd = (env: Readonly<Record<string, string | undefine
   return Number.isFinite(value) && value > 0 ? value : DEFAULT_DAILY_SPEND_STOP_USD;
 };
 
-// Pro prices (instabox.sh/docs/account/pricing): per vCPU-hour and GiB-hour while running, and
-// the box's 40 GB disk while it exists, since the workspace is past its included disk.
-const VCPU_HOUR_USD = 0.004;
-const GIB_HOUR_USD = 0.00225;
-const DISK_HOUR_USD = 0.0044;
-
 /** A box's memory follows its vCPUs: 2 GiB each. */
 export const boxSpec = (size: number) => ({ vcpus: size, memMib: size * 2048 });
 
-/** Dollars an hour for a box of `size` vCPUs while it runs. */
-export const hourlyCostUsd = (size: number) =>
-  size * VCPU_HOUR_USD + size * 2 * GIB_HOUR_USD + DISK_HOUR_USD;
+/** Dollars an hour for a running Nuko box of `size` vCPUs, its disk included. */
+export const hourlyCostUsd = (size: number) => {
+  const shape = { vcpus: size, memMib: boxSpec(size).memMib };
+  return runningHourlyUsd(shape) + diskHourlyUsd(shape);
+};
 
 /** Local midnight before `nowMs`, where the day's spend starts. */
 export const dayStartMs = (nowMs: number) =>
@@ -39,9 +36,9 @@ export const dayStartMs = (nowMs: number) =>
   );
 
 /**
- * The day's box spend from the ledger: every hour a box existed since local midnight, priced as
- * running. That is an upper bound (a paused box costs only its disk), which is the safe side for a
- * stop; the spend watcher's running intervals replace it later.
+ * Spend of ledger boxes no observation has recorded yet: every hour a box existed since local
+ * midnight, priced as running. That is an upper bound (a paused box costs only its disk), the safe
+ * side for a stop; observed running intervals (`usage.ts`) replace it once the box is seen.
  */
 export const daySpendUsd = (
   rows: ReadonlyArray<Pick<BoxRow, "size" | "created_at" | "ended_at" | "box_id">>,

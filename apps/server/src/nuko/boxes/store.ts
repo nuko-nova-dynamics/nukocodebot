@@ -87,13 +87,6 @@ export const readBox = (sql: SqlClient.SqlClient, id: string) =>
 export const boxesIn = (sql: SqlClient.SqlClient, state: BoxState) =>
   sql<BoxRow>`SELECT * FROM nuko_boxes WHERE state = ${state} ORDER BY created_at`;
 
-/** Rows that ran at some point since `sinceIso`, for the day's spend. */
-export const boxesRunningSince = (sql: SqlClient.SqlClient, sinceIso: string) =>
-  sql<BoxRow>`
-    SELECT * FROM nuko_boxes
-    WHERE box_id IS NOT NULL AND (ended_at IS NULL OR ended_at > ${sinceIso})
-  `;
-
 export const updateBox = (
   sql: SqlClient.SqlClient,
   id: string,

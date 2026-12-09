@@ -1,5 +1,8 @@
+import * as Rpc from "effect/rpc/Rpc";
 import * as Schema from "effect/Schema";
 
+import { AuthOrchestrationReadScope, EnvironmentAuthorizationError } from "../auth.ts";
+import { EnvironmentId } from "../baseSchemas.ts";
 import { OrchestratorMcpFailure } from "../orchestratorMcp.ts";
 
 /** vCPUs of a worker box: 2 for light work, 4 by default, 8 for builds. */
@@ -60,3 +63,56 @@ export const nukoUnexpectedBoxLaunch = () =>
     code: "orchestration_error",
     message: "The linked environment answered with a box still being made instead of a thread.",
   });
+
+export const NUKO_BOX_WS_METHODS = {
+  forEnvironment: "nuko.boxes.forEnvironment",
+} as const;
+
+/** A linked environment; every thread on a box's environment runs on that box. */
+export const NukoBoxForEnvironmentInput = Schema.Struct({ environmentId: EnvironmentId });
+export type NukoBoxForEnvironmentInput = typeof NukoBoxForEnvironmentInput.Type;
+
+/** What a badge says about a box: starting, running, asleep (paused), deleting or deleted. */
+export const NukoBoxBadgeState = Schema.Literals([
+  "starting",
+  "running",
+  "asleep",
+  "deleting",
+  "deleted",
+]);
+export type NukoBoxBadgeState = typeof NukoBoxBadgeState.Type;
+
+/** The box an environment is, from its owner's ledger and the box's recorded running time. */
+export const NukoBoxSummary = Schema.Struct({
+  box: Schema.String,
+  vcpus: Schema.Number,
+  memMib: Schema.Number,
+  state: NukoBoxBadgeState,
+  /** Dollars so far: running time plus disk while it existed. */
+  costUsd: Schema.Number,
+  /** Dollars an hour now: vCPUs, memory and disk while running, disk alone while asleep. */
+  hourlyUsd: Schema.Number,
+  /** When instabox was last asked about the box (epoch ms); null before the first look. */
+  observedAt: Schema.NullOr(Schema.Number),
+});
+export type NukoBoxSummary = typeof NukoBoxSummary.Type;
+
+export class NukoBoxError extends Schema.TaggedError<NukoBoxError>()("NukoBoxError", {
+  message: Schema.String,
+}) {}
+
+export const NUKO_BOX_RPCS = [
+  Rpc.make(NUKO_BOX_WS_METHODS.forEnvironment, {
+    payload: NukoBoxForEnvironmentInput,
+    success: Schema.NullOr(NukoBoxSummary),
+    error: Schema.Union([NukoBoxError, EnvironmentAuthorizationError]),
+  }),
+] as const;
+
+export const NUKO_BOX_RPC_SCOPES = {
+  [NUKO_BOX_WS_METHODS.forEnvironment]: AuthOrchestrationReadScope,
+} as const;
+
+export const NUKO_BOX_RPC_AGGREGATES = {
+  [NUKO_BOX_WS_METHODS.forEnvironment]: "nukoBoxes",
+} as const;

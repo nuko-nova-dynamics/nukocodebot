@@ -21,9 +21,10 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import { type InstaboxClientShape, type InstaboxError, redact } from "./instabox.ts";
-import { boxSpec, daySpendUsd, dayStartMs, limitRefusal, liveBoxCount } from "./limits.ts";
+import { boxSpec, limitRefusal, liveBoxCount } from "./limits.ts";
 import { managedBoxes } from "./registry.ts";
-import { boxesIn, boxesRunningSince, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
+import { boxesIn, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
+import { todaySpendUsd } from "./usage.ts";
 
 const BOX_SNAPSHOT = "nuko-worker";
 /** nginx on the box puts the public host name back for Nuko on 4773 (see the fleet runbook). */
@@ -105,6 +106,8 @@ export interface BoxControllerDeps {
   /** Runs provisioning past the call that started it. */
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<void>;
   readonly spendStopUsd: number;
+  /** The daily stop counts every worker box in the org: the spend watcher runs here. */
+  readonly orgWideSpend?: boolean;
 }
 
 /** A provisioning step that failed, named for the caller's error. */
@@ -561,7 +564,7 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
         !listedRequests.has(row.id) &&
         (row.box_id === null || !listed.has(row.box_id)),
     ).length;
-    const spend = daySpendUsd(yield* boxesRunningSince(sql, iso(dayStartMs(nowMs))), nowMs);
+    const spend = yield* todaySpendUsd(sql, nowMs, deps.orgWideSpend === true);
     // A box launch from here is a first level; nested boxes come with delegation on boxes.
     const depth = 1;
     const refused = limitRefusal({

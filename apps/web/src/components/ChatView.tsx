@@ -395,6 +395,7 @@ import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko
 import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
 import { useNukoAwayPauseBanner } from "../nuko/routines/useNukoAwayPauseBanner"; // nuko:
 import { NukoPeerChatHeaderButton, NukoPeerChatOverlay } from "../nuko/botUi/NukoPeerChat"; // nuko:
+import { ThreadBoxBadge } from "../nuko/boxes/BoxBadge"; // nuko:
 import { deriveBotPeerConversationsFromItems } from "./bot/botTimelineRows.logic"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
@@ -4189,7 +4190,9 @@ export default function ChatView(props: ChatViewProps) {
                     active={activePeerChat !== null}
                     onClick={onTogglePeerChatStable}
                   />
-                ) : null
+                ) : (
+                  <ThreadBoxBadge environmentId={activeThread.environmentId} /> // nuko: instabox box
+                )
               }
             />
           </header>

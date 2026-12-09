@@ -36,6 +36,8 @@ import { InstaboxClient } from "./instabox.ts";
 import { dailySpendStopUsd } from "./limits.ts";
 import { readCheckout } from "./repository.ts";
 import { boxStore } from "./store.ts";
+import { ensureUsageTables, OBSERVE_EVERY_MS } from "./usage.ts";
+import { boxSpendWatcherEnabled, observeLedger, observeOrg } from "./watcher.ts";
 
 type LaunchParams = Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>;
 const ProjectCreate = ProjectToolkit.tools.t3_project_create;
@@ -217,6 +219,8 @@ export const nukoBoxesLayer = Layer.effectDiscard(
     const bots = yield* Effect.serviceOption(BotService.BotService);
     const ownerEnvironmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
     const layerScope = yield* Effect.scope;
+    const orgWideSpend = boxSpendWatcherEnabled(process.env);
+    yield* ensureUsageTables(sql);
 
     /**
      * A Bot hears it through its linked-launch wake (the Bot watch mechanism, batched and kept
@@ -309,6 +313,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       wake,
       fork: (effect) => effect.pipe(Effect.forkIn(layerScope), Effect.asVoid),
       spendStopUsd: dailySpendStopUsd(process.env),
+      orgWideSpend,
     });
     active = {
       controller,
@@ -342,6 +347,14 @@ export const nukoBoxesLayer = Layer.effectDiscard(
     // In the background: instabox calls must not hold up the server's start.
     yield* controller.sweep().pipe(
       Effect.catchCause((cause) => Effect.logWarning("The Nuko box sweep failed.", { cause })),
+      Effect.forkIn(layerScope),
+    );
+    // Running time for the badge, the brief and the daily stop: every 5 minutes, every worker box
+    // in the org where the spend watcher runs, else this server's own boxes. Reads wake no box.
+    yield* (orgWideSpend ? observeOrg(sql, instabox) : observeLedger(sql, instabox)).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("A Nuko box spend look failed.", { cause })),
+      Effect.andThen(Effect.sleep(Duration.millis(OBSERVE_EVERY_MS))),
+      Effect.forever,
       Effect.forkIn(layerScope),
     );
     // A delete that failed is tried again while the server runs, not only at its next start.
