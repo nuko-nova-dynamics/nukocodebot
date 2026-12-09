@@ -11,10 +11,10 @@ import hmac
 import json
 import os
 import re
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from falkordb.asyncio import FalkorDB
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -24,6 +24,7 @@ from graphiti_core.driver.falkordb_driver import FalkorDriver
 from graphiti_core.edges import EntityEdge
 from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
 from graphiti_core.errors import EdgeNotFoundError
+from graphiti_core.graph_queries import get_fulltext_indices, get_range_indices
 from graphiti_core.llm_client.config import LLMConfig
 from graphiti_core.llm_client.openai_client import OpenAIClient
 from graphiti_core.nodes import EpisodeType
@@ -31,6 +32,191 @@ from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_RRF
 from pydantic import AwareDatetime, BaseModel, Field
 
 GROUP = r'^[A-Za-z0-9_-]{1,100}$'
+MAX_CACHED_DRIVERS = 512
+EMBED_CACHE_SIZE = 64
+
+# Every group lives in its own FalkorDB graph, so RELATES_TO(group_id) has cardinality 1.
+# Keeping a range index on it makes FalkorDB plan edge similarity and invalidation queries
+# as an O(|Entity| * |RELATES_TO|) nested-loop Edge By Index Scan instead of a traversal.
+RELATES_TO_RANGE_INDEX_WITHOUT_GROUP_ID = (
+    'CREATE INDEX FOR ()-[e:RELATES_TO]-() '
+    'ON (e.uuid, e.name, e.created_at, e.expired_at, e.valid_at, e.invalid_at)'
+)
+DROP_RELATES_TO_GROUP_ID_RANGE_INDEX = 'DROP INDEX FOR ()-[e:RELATES_TO]-() ON (e.group_id)'
+RELATES_TO_FULLTEXT_FIELDS = ('name', 'fact', 'group_id')
+EXPECTED_INDEX_LABELS = frozenset(
+    {
+        'Community',
+        'Entity',
+        'Episodic',
+        'Saga',
+        'HAS_EPISODE',
+        'HAS_MEMBER',
+        'MENTIONS',
+        'NEXT_EPISODE',
+        'RELATES_TO',
+    }
+)
+
+
+def _strip_nul_bytes(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.replace('\x00', '')
+    if isinstance(value, dict):
+        return {key: _strip_nul_bytes(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_strip_nul_bytes(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_strip_nul_bytes(item) for item in value)
+    return value
+
+
+class NukoFalkorDriver(FalkorDriver):
+    """FalkorDriver tuned for per-group graphs: cached clones, read-only queries, and no
+    pathological RELATES_TO(group_id) range index.
+    """
+
+    def __init__(
+        self,
+        falkor_db: FalkorDB,
+        database: str = 'default_db',
+        *,
+        _clones: OrderedDict[str, 'NukoFalkorDriver'] | None = None,
+        _index_locks: defaultdict[str, asyncio.Lock] | None = None,
+    ):
+        super().__init__(falkor_db=falkor_db, database=database)
+        # Cancel FalkorDriver.__init__'s fire-and-forget index build; we verify and build
+        # indexes via ensure_indices() instead of running ~15 write queries on every clone().
+        if self._init_task is not None:
+            self._init_task.cancel()
+            self._init_task = None
+        self._clones: OrderedDict[str, NukoFalkorDriver] = (
+            _clones if _clones is not None else OrderedDict()
+        )
+        self._clones[database] = self
+        self._index_locks: defaultdict[str, asyncio.Lock] = (
+            _index_locks if _index_locks is not None else defaultdict(asyncio.Lock)
+        )
+
+    def clone(self, database: str) -> 'NukoFalkorDriver':
+        target = 'default_db' if database == self.default_group_id else database
+        if target == self._database:
+            return self
+        cached = self._clones.get(target)
+        if cached is not None:
+            self._clones.move_to_end(target)
+            return cached
+        cloned = NukoFalkorDriver(
+            falkor_db=self.client,
+            database=target,
+            _clones=self._clones,
+            _index_locks=self._index_locks,
+        )
+        while len(self._clones) > MAX_CACHED_DRIVERS:
+            oldest_key = next((key for key in self._clones if key != 'default_db'), None)
+            if oldest_key is None:
+                break
+            self._clones.pop(oldest_key, None)
+        return cloned
+
+    async def execute_query(self, cypher_query_, **kwargs: Any):
+        read_only = kwargs.pop('routing_', None) == 'r'
+        if not read_only:
+            return await super().execute_query(cypher_query_, **kwargs)
+        graph = self._get_graph(self._database)
+        params = _strip_nul_bytes(self.convert_datetimes_to_strings(dict(kwargs)))
+        try:
+            result = await graph.ro_query(cypher_query_, params)
+        except Exception as e:
+            msg = str(e)
+            if 'Invalid graph operation on empty key' in msg or 'Graph does not exist' in msg:
+                return [], [], None
+            raise
+        header = [h[1] for h in result.header]
+        records = [
+            {field_name: row[i] if i < len(row) else None for i, field_name in enumerate(header)}
+            for row in result.result_set
+        ]
+        return records, header, None
+
+    async def _drop_edge_group_id_range_index(self) -> None:
+        graph = self._get_graph(self._database)
+        try:
+            await graph.query(DROP_RELATES_TO_GROUP_ID_RANGE_INDEX)
+        except Exception as e:
+            if 'no such index' not in str(e).lower():
+                raise
+
+    @staticmethod
+    def _inspect_indexes(records: list[dict[str, Any]]) -> tuple[bool, bool, list[str]]:
+        labels = {record.get('label') for record in records}
+        rel_types: dict[str, Any] = {}
+        for record in records:
+            if record.get('label') == 'RELATES_TO' and isinstance(record.get('types'), dict):
+                rel_types = record['types']
+                break
+        has_bad_group_range = 'RANGE' in (rel_types.get('group_id') or ())
+        missing_labels = not EXPECTED_INDEX_LABELS.issubset(labels)
+        missing_rel_fulltext = [
+            field
+            for field in RELATES_TO_FULLTEXT_FIELDS
+            if 'FULLTEXT' not in (rel_types.get(field) or ())
+        ]
+        return has_bad_group_range, missing_labels, missing_rel_fulltext
+
+    async def build_indices_and_constraints(self, delete_existing: bool = False):
+        if delete_existing:
+            await self.delete_all_indexes()
+        range_indices = [
+            RELATES_TO_RANGE_INDEX_WITHOUT_GROUP_ID
+            if 'RELATES_TO' in query and 'e.group_id' in query
+            else query
+            for query in get_range_indices(self.provider)
+        ]
+        fulltext_indices = get_fulltext_indices(self.provider)
+        # Keep range indexes first; FalkorDB 6.x range lookups fail if fulltext indexes cover a property first.
+        for query in range_indices + fulltext_indices:
+            await self.execute_query(query)
+        await self._drop_edge_group_id_range_index()
+
+    async def ensure_indices(self, *, create_if_missing: bool) -> None:
+        # Read-only check (~1 ms) avoids stale readiness if a graph is deleted or restored live.
+        records, header, _ = await self.execute_query('CALL db.indexes()', routing_='r')
+        if not header and not records:
+            if not create_if_missing:
+                return
+        else:
+            has_bad_group_range, missing_labels, missing_rel_fulltext = self._inspect_indexes(
+                records
+            )
+            if not has_bad_group_range and not missing_labels and not missing_rel_fulltext:
+                return
+
+        async with self._index_locks[self._database]:
+            records, header, _ = await self.execute_query('CALL db.indexes()', routing_='r')
+            if not header and not records:
+                if not create_if_missing:
+                    return
+                await self.build_indices_and_constraints()
+                return
+            has_bad_group_range, missing_labels, missing_rel_fulltext = self._inspect_indexes(
+                records
+            )
+            if has_bad_group_range:
+                await self._drop_edge_group_id_range_index()
+            if missing_labels:
+                await self.build_indices_and_constraints()
+            if missing_rel_fulltext:
+                # Re-check after build_indices_and_constraints(), and repair any missing
+                # RELATES_TO fulltext fields individually (FalkorDB rejects a bulk CREATE
+                # FULLTEXT INDEX when any field in the list is already indexed).
+                if missing_labels:
+                    records, _, _ = await self.execute_query('CALL db.indexes()', routing_='r')
+                    _, _, missing_rel_fulltext = self._inspect_indexes(records)
+                for field in missing_rel_fulltext:
+                    await self.execute_query(
+                        f'CREATE FULLTEXT INDEX FOR ()-[e:RELATES_TO]-() ON (e.{field})'
+                    )
 
 
 def env(name: str) -> str:
@@ -56,7 +242,7 @@ def build_graphiti() -> Graphiti:
     )
     falkor = FalkorDB(unix_socket_path=env('GRAPHITI_FALKORDB_SOCKET'))
     return Graphiti(
-        graph_driver=FalkorDriver(falkor_db=falkor),
+        graph_driver=NukoFalkorDriver(falkor_db=falkor),
         llm_client=OpenAIClient(llm),
         embedder=embedder,
         # Search uses reciprocal rank fusion, so the reranker is never called.
@@ -70,6 +256,41 @@ graphiti: Graphiti | None = None
 group_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 # Each extraction makes several model calls; the rest wait their turn instead of piling up.
 extractions = asyncio.Semaphore(int(os.environ.get('GRAPHITI_MAX_EXTRACTIONS') or 2))
+# Share query embeddings across parallel own+shared searches for the same turn query.
+query_embed_cache: OrderedDict[str, list[float]] = OrderedDict()
+query_embed_inflight: dict[str, asyncio.Task[list[float]]] = {}
+
+
+def _consume_task_exception(task: asyncio.Task[list[float]]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+async def embed_query(client: Graphiti, text: str) -> list[float]:
+    normalized = text.replace('\n', ' ')
+    cached = query_embed_cache.get(normalized)
+    if cached is not None:
+        query_embed_cache.move_to_end(normalized)
+        return cached
+    task = query_embed_inflight.get(normalized)
+    if task is None:
+
+        async def _fetch() -> list[float]:
+            try:
+                vector = await client.embedder.create(input_data=[normalized])
+                query_embed_cache[normalized] = vector
+                query_embed_cache.move_to_end(normalized)
+                while len(query_embed_cache) > EMBED_CACHE_SIZE:
+                    query_embed_cache.popitem(last=False)
+                return vector
+            finally:
+                if query_embed_inflight.get(normalized) is task:
+                    query_embed_inflight.pop(normalized, None)
+
+        task = asyncio.create_task(_fetch())
+        task.add_done_callback(_consume_task_exception)
+        query_embed_inflight[normalized] = task
+    return await asyncio.shield(task)
 
 
 @asynccontextmanager
@@ -78,6 +299,13 @@ async def lifespan(_: FastAPI):
     graphiti = build_graphiti()
     await graphiti.build_indices_and_constraints()
     yield
+    query_embed_cache.clear()
+    pending = list(query_embed_inflight.values())
+    query_embed_inflight.clear()
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
     await graphiti.close()
 
 
@@ -126,14 +354,18 @@ async def healthcheck():
 @app.post('/v1/episodes')
 async def add_episode(episode: Episode, client: Client):
     name = episode_name(episode.id)
+    driver = client.driver.clone(database=episode.group)
     async with group_locks[episode.group]:
-        records, _, _ = await client.driver.clone(database=episode.group).execute_query(
+        records, _, _ = await driver.execute_query(
             'MATCH (e:Episodic {group_id: $group_id, name: $name}) RETURN e.uuid AS uuid LIMIT 1',
             group_id=episode.group,
             name=name,
+            routing_='r',
         )
         if records:
             return {'added': False}
+        if isinstance(driver, NukoFalkorDriver):
+            await driver.ensure_indices(create_if_missing=True)
         async with extractions:
             added = await client.add_episode(
                 name=name,
@@ -158,7 +390,7 @@ async def add_episode(episode: Episode, client: Client):
                 if episode.scope
                 else None
             )
-            await client.driver.clone(database=episode.group).execute_query(
+            await driver.execute_query(
                 'MATCH (e:Episodic {uuid: $uuid}) '
                 'SET e.nuko_author = COALESCE($author, e.nuko_author), '
                 'e.nuko_scope = COALESCE($scope_json, e.nuko_scope), '
@@ -184,12 +416,16 @@ async def delete_episode(ref: EpisodeRef, client: Client):
     episode ended.
     """
     name = episode_name(ref.id)
+    driver = client.driver.clone(database=ref.group)
     async with group_locks[ref.group]:
-        records, _, _ = await client.driver.clone(database=ref.group).execute_query(
+        records, _, _ = await driver.execute_query(
             'MATCH (e:Episodic {group_id: $group_id, name: $name}) RETURN e.uuid AS uuid',
             group_id=ref.group,
             name=name,
+            routing_='r',
         )
+        if records and isinstance(driver, NukoFalkorDriver):
+            await driver.ensure_indices(create_if_missing=False)
         for record in records or []:
             await client.remove_episode(record['uuid'], group_id=ref.group)
     return {'deleted': True}
@@ -231,19 +467,31 @@ def iso(value: datetime | None) -> str | None:
 
 @app.post('/v1/search')
 async def search(query: Query, client: Client):
+    if not query.query.strip():
+        return {'facts': []}
+    driver = client.driver.clone(database=query.group)
+    if isinstance(driver, NukoFalkorDriver):
+        await driver.ensure_indices(create_if_missing=False)
+    query_vector = await embed_query(client, query.query)
     config = EDGE_HYBRID_SEARCH_RRF.model_copy(update={'limit': query.limit})
-    results = await client.search_(query.query, config=config, group_ids=[query.group])
+    results = await client.search_(
+        query.query,
+        config=config,
+        group_ids=[query.group],
+        query_vector=query_vector,
+    )
     episodes = sorted({uuid for edge in results.edges for uuid in edge.episodes or []})
     authors: dict[str, str] = {}
     episode_ids: dict[str, str] = {}
     episode_scopes: dict[str, dict[str, str]] = {}
     episode_sources: dict[str, str] = {}
     if episodes:
-        records, _, _ = await client.driver.clone(database=query.group).execute_query(
+        records, _, _ = await driver.execute_query(
             'MATCH (e:Episodic) WHERE e.uuid IN $uuids '
             'RETURN e.uuid AS uuid, e.nuko_author AS author, e.name AS name, '
             'e.nuko_scope AS scope_json, e.nuko_source AS source_label',
             uuids=episodes,
+            routing_='r',
         )
         for record in records or []:
             if record.get('author') is not None:
