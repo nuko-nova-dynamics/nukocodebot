@@ -503,6 +503,94 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
+  it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+    "links the user's config rules folder and config rule files and keeps the profile's own",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const userConfig = path.join(userHome, ".gemini", "config");
+        const profileConfig = path.join(profileDirectory, "config");
+        yield* fs.makeDirectory(path.join(userConfig, "rules"), { recursive: true });
+        yield* fs.writeFileString(path.join(userConfig, "rules", "scope.md"), "scope rule");
+        yield* fs.writeFileString(path.join(userConfig, "AGENTS.md"), "config agents rule");
+        yield* fs.writeFileString(path.join(userConfig, "GEMINI.md"), "config gemini rule");
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(path.join(profileConfig, "rules"))).toBe(
+          path.join(userConfig, "rules"),
+        );
+        expect(yield* fs.readFileString(path.join(profileConfig, "rules", "scope.md"))).toBe(
+          "scope rule",
+        );
+        expect(yield* fs.readLink(path.join(profileConfig, "AGENTS.md"))).toBe(
+          path.join(userConfig, "AGENTS.md"),
+        );
+        expect(yield* fs.readLink(path.join(profileConfig, "GEMINI.md"))).toBe(
+          path.join(userConfig, "GEMINI.md"),
+        );
+
+        yield* fs.remove(path.join(profileConfig, "rules"));
+        yield* fs.makeDirectory(path.join(profileConfig, "rules"));
+        yield* fs.writeFileString(path.join(profileConfig, "rules", "own.md"), "profile rule");
+        yield* fs.remove(path.join(profileConfig, "GEMINI.md"));
+        yield* fs.writeFileString(path.join(profileConfig, "GEMINI.md"), "profile's own rule");
+        yield* fs.remove(path.join(userConfig, "AGENTS.md"));
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect((yield* fs.stat(path.join(profileConfig, "rules"))).type).toBe("Directory");
+        expect(yield* fs.exists(path.join(profileConfig, "rules", "scope.md"))).toBe(false);
+        expect(yield* fs.readFileString(path.join(profileConfig, "GEMINI.md"))).toBe(
+          "profile's own rule",
+        );
+        expect(
+          yield* fs.readLink(path.join(profileConfig, "AGENTS.md")).pipe(
+            Effect.as(true),
+            Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+          ),
+        ).toBe(false);
+      }),
+  );
+
+  it.effect("copies the user's config rule files on Windows and keeps the profile's own", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
+      const profileDirectory = path.join(temporaryDirectory, "profile");
+      const userConfig = path.join(userHome, ".gemini", "config");
+      const profileConfig = path.join(profileDirectory, "config");
+      const prepare = prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
+      yield* fs.makeDirectory(path.join(userConfig, "rules"), { recursive: true });
+      yield* fs.writeFileString(path.join(userConfig, "AGENTS.md"), "config agents rule");
+      yield* fs.writeFileString(path.join(userConfig, "GEMINI.md"), "config gemini rule");
+
+      yield* prepare;
+      expect(yield* fs.readLink(path.join(profileConfig, "rules"))).toBe(
+        path.join(userConfig, "rules"),
+      );
+      expect(yield* fs.readFileString(path.join(profileConfig, "AGENTS.md"))).toBe(
+        "config agents rule",
+      );
+      expect(yield* fs.readFileString(path.join(profileConfig, "GEMINI.md"))).toBe(
+        "config gemini rule",
+      );
+
+      yield* fs.writeFileString(path.join(profileConfig, "GEMINI.md"), "profile's own rule");
+      yield* fs.writeFileString(path.join(userConfig, "AGENTS.md"), "edited agents rule");
+      yield* prepare;
+      expect(yield* fs.readFileString(path.join(profileConfig, "AGENTS.md"))).toBe(
+        "edited agents rule",
+      );
+      expect(yield* fs.readFileString(path.join(profileConfig, "GEMINI.md"))).toBe(
+        "profile's own rule",
+      );
+    }),
+  );
+
   it.effect("copies the user's global rule files on Windows and keeps the profile's own", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
