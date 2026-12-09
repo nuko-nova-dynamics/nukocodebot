@@ -1,8 +1,9 @@
 # nuko-box-services
 
-A small service on hermes-home that gives Nuko's instabox worker boxes two things without giving them any of hermes-home's keys:
+A small service on hermes-home that gives Nuko's instabox worker boxes three things without giving them any of hermes-home's keys:
 
 - **Neon (Antigravity) tokens.** It holds one Google grant made for boxes, refreshes it, and hands a box an access token with at least 25 minutes left. It never returns the refresh token or the client secret.
+- **Egress for Antigravity.** An HTTP CONNECT proxy on the same port that lets a box reach only Antigravity's Google hosts, from hermes-home's address. Google sees hermes-home, never a box.
 - **Shared memory.** A relay that speaks the part of Hindsight's and Graphiti's APIs a box's Nuko uses, limited to the shared bank (`nuko-shared`), append-only and rate-limited. hermes-home's memory keys stay on hermes-home.
 
 Design: [docs/nuko/instabox-workers.md](../../../docs/nuko/instabox-workers.md) ("Neon (Antigravity) on boxes", "Memory on boxes"). The box side (socket, boot step, token timer) is in the fleet repo, `scripts/nuko-worker/` (`box-services.sh`, `neon-token.py`, `units.sh`).
@@ -40,13 +41,26 @@ No API keys, no bank prefix, no bot banks, no Honcho (Honcho is the model of Jul
 | `GET /hindsight/v1/default/banks/<bank>/memories/list?limit=1` | Nuko's readability check | 30/min |
 | `POST /graphiti/v1/search` | Shared group: forwarded. Any other group: `{"facts": []}` | 60/min |
 | `POST /graphiti/v1/episodes` | Shared group: forwarded. Any other group: `{"added": false}`, dropped | 10/min |
+| `CONNECT <host>:443` | Box callers; `<host>` one of the Antigravity hosts below, port 443 only | 240 new tunnels/min, 48 open |
 
-Everything else answers 403: other banks, `PATCH` (retire), `DELETE` (forget), memory detail reads, Graphiti deletes and fact ends, query strings on recall and retain. All boxes together are also held to 300 requests a minute.
+Everything else answers 403: other hosts or ports through CONNECT, other banks, `PATCH` (retire), `DELETE` (forget), memory detail reads, Graphiti deletes and fact ends, query strings on recall and retain. All boxes together are also held to 300 requests a minute.
 
 - **Append-only.** The relay prefixes every Hindsight `document_id` and Graphiti episode `id` with `box-<tailnet node>-`, so a box cannot touch a document or episode id that anyone else uses. Hindsight replaces a document retained again under the same id, so the relay also records each box document id with a hash of its content (`~/.nuko/box-services/documents-<bank>.sqlite`): an identical retry is answered as saved without reaching Hindsight, and different content under a used id gets 409. Graphiti skips an episode id it already holds. Graphiti search results give the calling box its own episode ids back without the prefix, so its Nuko's deduplication and `until` dates work.
 - **Tagged with the box and thread.** Hindsight memories get metadata `nuko_box` (box name) and `nuko_box_node` (tailnet name). Graphiti episodes get `description: "nuko box <name>"` and keep `author`, which Nuko sets to the box Bot's thread id. Hindsight's retain call carries no thread id, so Hindsight memories are tagged with the box only.
 - **What a box Bot cannot do.** Forget or correct a shared memory (`t3_bot_forget` reports that Hindsight did not retire it); use its own bank (Nuko gives it none, since no prefix is set); see other Bots' banks. Graphiti conversation lines for its own group are dropped, so Graphiti learns only what a box Bot saves to the shared memory.
 - **Upstream errors.** A non-2xx answer from Hindsight or Graphiti is passed on as its status code with a generic body (`404` and `503` keep their meaning for Nuko); the upstream body is never forwarded.
+
+## Egress for Antigravity
+
+A box's agy runs through the fleet wrapper `scripts/nuko-worker/neon-agy` (Antigravity's `binaryPath` on boxes): agy and everything it starts sit in a systemd scope that the kernel lets reach only loopback, with `HTTPS_PROXY=http://127.0.0.1:8890`, the box's socket to this service. Here, `CONNECT` opens the connection to Google from hermes-home. So Google sees hermes-home's public address (`97.221.4.196`, or `2600:1006:a024:2c5:1e3d:bde8:288:b01c` over IPv6, measured 2026-12-09) and one sign-in, whichever box made the request.
+
+- **Allowed hosts** (`EGRESS_HOSTS` in `server.py`, exact names, port 443): `daily-cloudcode-pa.googleapis.com` (turns, model list, usage), `aicode.googleapis.com` (agent configuration), `www.googleapis.com` (account info), `play.googleapis.com` (agy's telemetry), `lh3.googleusercontent.com` (profile picture). These are every host agy 1.5.25 and Nuko's Antigravity code contacted in a full Neon turn with a tool call, plus provider status, model list and usage, captured on hopper on 2026-12-09 through a logging proxy while the kernel blocked every other address (no direct attempt was seen). The updater's host is not on the list. Nuko's server itself makes no Google call for an instance with a `binaryPath`: its runtime manifest check and download apply only to the managed runtime.
+- **Same caller check** as every other route. IP literals, other hosts and other ports get 403; DNS answers that are not public addresses are refused.
+- **Log:** one line per tunnel, `CONNECT <host>:443 200 from <box> (<tailnet address>): up N, down M bytes in S s`, and one per refusal. Never what goes through. A host agy starts needing after an update shows up as `CONNECT <host> 403`; add it to `EGRESS_HOSTS`.
+- **Limits:** tunnels close after 15 minutes without a byte either way (the box's socket unit also ends connections after an hour). New tunnels have their own shared quota (1,200 a minute for all boxes), apart from the memory relay's.
+- **What a box Bot on Neon cannot do:** agy runs shell commands itself (Nuko does not offer it a terminal), so those commands are in the scope too. They inherit the proxy, which refuses non-Google hosts: `git push`, `gh`, `npm install` and similar fail from a Neon thread on a box (curl reports `CONNECT tunnel failed, response 403`). Claude and Codex threads on the same box are unaffected.
+
+Test mode can add hosts for a check, never the installed service: `NUKO_BOX_SERVICES_TEST_EGRESS_HOSTS=api.ipify.org` with `NUKO_BOX_SERVICES_TEST_MODE=1` lets `curl -x http://127.0.0.1:18890 --proxy-header 'X-Nuko-Box-Test-Caller: test' https://api.ipify.org` show the address tunnels leave from.
 
 ## The caller check, and what it misses
 

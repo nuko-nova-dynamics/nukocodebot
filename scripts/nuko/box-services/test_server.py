@@ -7,10 +7,12 @@ import importlib.util
 import json
 import os
 import socket
+import ssl
 import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -126,7 +128,7 @@ def make_config(**overrides) -> object:
 
 
 class Harness:
-    def __init__(self, config=None, neon=None, limits=None):
+    def __init__(self, config=None, neon=None, limits=None, connect=None, slots=None):
         self.config = config or make_config()
         self.cli = FakeCli()
         self.clock = Clock()
@@ -139,6 +141,8 @@ class Harness:
             self.neon,
             limits or server.RateLimiter(dict(server.DEFAULT_LIMITS), clock=self.clock),
             upstream=self.upstream,
+            connect=connect or server.connect_public,
+            slots=slots,
         )
         self.httpd = server.Server(('127.0.0.1', 0), server.make_handler(self.app))
         self.port = self.httpd.server_address[1]
@@ -688,6 +692,307 @@ class NeonTest(unittest.TestCase):
         self.assertEqual(self.refreshes, [])
 
 
+class EchoUpstream:
+    """Stands in for a Google host: echoes what it gets, prefixed with b'echo:'."""
+
+    def __init__(self) -> None:
+        self.sock = socket.create_server(('127.0.0.1', 0))
+        self.connects: list[tuple[str, int]] = []
+        self.refuse = False
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._echo, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _echo(conn: socket.socket) -> None:
+        with conn:
+            while data := conn.recv(65536):
+                conn.sendall(b'echo:' + data)
+
+    def connect(self, host: str, port: int) -> socket.socket:
+        self.connects.append((host, port))
+        if self.refuse:
+            raise OSError('connection refused')
+        return socket.create_connection(self.sock.getsockname(), timeout=5)
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+GOOGLE = 'daily-cloudcode-pa.googleapis.com'
+
+
+def client_hello(name: str | None) -> bytes:
+    """The first bytes a real TLS client sends, asking for `name`."""
+    context = ssl.create_default_context()
+    if name is None:
+        context.check_hostname = False
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = context.wrap_bio(incoming, outgoing, server_hostname=name)
+    try:
+        tls.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    return outgoing.read()
+
+
+HELLO = client_hello(GOOGLE)
+
+
+def open_connect(
+    h: Harness,
+    target: str,
+    caller_ip: str | None = BOX_IP,
+    early: bytes = b'',
+    headers: dict[str, str] | None = None,
+) -> tuple[int, socket.socket, bytes]:
+    """Sends a CONNECT; returns the status, the open socket and bytes after the answer's head."""
+    conn = socket.create_connection(('127.0.0.1', h.port), timeout=5)
+    prefix = b''
+    if caller_ip is not None:
+        prefix = f'PROXY TCP4 {caller_ip} 100.105.15.37 51234 8890\r\n'.encode()
+    lines = [f'CONNECT {target} HTTP/1.1', f'Host: {target}']
+    lines += [f'{k}: {v}' for k, v in (headers or {}).items()]
+    conn.sendall(prefix + ('\r\n'.join(lines) + '\r\n\r\n').encode() + early)
+    data = b''
+    while b'\r\n\r\n' not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    head, _, rest = data.partition(b'\r\n\r\n')
+    return int(head.split(b' ')[1]), conn, rest
+
+
+def read_until(conn: socket.socket, want: bytes, have: bytes = b'') -> bytes:
+    while want not in have:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        have += chunk
+    return have
+
+
+class EgressTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.google = EchoUpstream()
+        self.addCleanup(self.google.close)
+        self.h = Harness(connect=self.google.connect)
+        self.addCleanup(self.h.close)
+
+    def connect_log(self, **kwargs) -> tuple[int, bytes, str]:
+        """Opens a tunnel, sends `send` after the answer, closes; returns the status, what came
+        back, and the tunnel's log line."""
+        send = kwargs.pop('send', b'')
+        with self.assertLogs('nuko-box-services', 'INFO') as logs:
+            status, conn, rest = open_connect(self.h, f'{GOOGLE}:443', **kwargs)
+            with conn:
+                conn.sendall(send)
+                conn.shutdown(socket.SHUT_WR)
+                back = read_until(conn, b'never', rest)
+            for _ in range(100):
+                if any('CONNECT' in line for line in logs.output):
+                    break
+                threading.Event().wait(0.05)
+        return status, back, next(line for line in logs.output if 'CONNECT' in line)
+
+    def test_box_tunnels_to_an_antigravity_host(self) -> None:
+        status, back, line = self.connect_log(send=HELLO + b'more')
+        self.assertEqual(status, 200)
+        self.assertEqual(back.replace(b'echo:', b''), HELLO + b'more')
+        self.assertEqual(self.google.connects, [(GOOGLE, 443)])
+        self.assertIn(
+            f'CONNECT {GOOGLE}:443 200 from {BOX} ({BOX_IP}): closed, up {len(HELLO) + 4}', line
+        )
+        self.assertNotIn('more', line)
+
+    def test_bytes_sent_before_the_answer_are_forwarded(self) -> None:
+        status, back, _ = self.connect_log(early=HELLO)
+        self.assertEqual(status, 200)
+        self.assertEqual(back, b'echo:' + HELLO)
+
+    def test_tls_for_another_name_is_closed_unsent(self) -> None:
+        # Google's front ends answer for every Google host on the same addresses.
+        for hello in (
+            client_hello('generativelanguage.googleapis.com'),
+            client_hello(None),
+            b'GET /',
+        ):
+            status, back, line = self.connect_log(send=hello)
+            self.assertEqual((status, back), (200, b''))
+            self.assertIn('refused', line)
+            self.assertIn('up 0, down 0', line)
+
+    def test_a_truncated_record_with_the_right_name_is_refused(self) -> None:
+        # The declared record is longer than what arrives before the client closes.
+        cut = HELLO[:3] + (int.from_bytes(HELLO[3:5]) + 40).to_bytes(2) + HELLO[5:]
+        status, back, line = self.connect_log(send=cut)
+        self.assertEqual((status, back), (200, b''))
+        self.assertIn('refused: incomplete TLS record', line)
+
+    def test_everything_sent_with_the_connect_arrives_in_order(self) -> None:
+        tail = bytes(range(256)) * 128  # 32 KiB after the hello, in the same write as CONNECT
+        status, back, line = self.connect_log(early=HELLO + tail)
+        self.assertEqual(status, 200)
+        self.assertEqual(back.replace(b'echo:', b''), HELLO + tail)
+        self.assertIn(f'closed, up {len(HELLO) + len(tail)}', line)
+
+    def test_too_much_before_the_answer_is_refused(self) -> None:
+        status, back, line = self.connect_log(early=HELLO + b'x' * (server.SPLICE_BUFFER + 1))
+        self.assertEqual((status, back), (200, b''))
+        self.assertIn('refused: too many bytes before the answer', line)
+
+    def test_client_hello_name(self) -> None:
+        self.assertEqual(server.client_hello_name(HELLO), GOOGLE)
+        self.assertIsNone(server.client_hello_name(client_hello(None)))
+        for bad in (b'', b'\x16\x03\x01\x00', HELLO[:40], b'GET / HTTP/1.1\r\n'):
+            with self.assertRaises(ValueError):
+                server.client_hello_name(bad)
+
+    def test_other_hosts_ports_and_addresses_are_refused(self) -> None:
+        for target in (
+            'github.com:443',
+            'oauth2.googleapis.com:443',
+            f'{GOOGLE}:80',
+            f'{GOOGLE}',
+            '142.250.80.10:443',
+            '[2607:f8b0:4004::200a]:443',
+            f'{GOOGLE}.evil.example:443',
+            f'x.{GOOGLE}:443',
+        ):
+            status, conn, _ = open_connect(self.h, target)
+            conn.close()
+            self.assertEqual(status, 403, target)
+        self.assertEqual(self.google.connects, [])
+
+    def test_host_names_are_matched_without_case_or_a_final_dot(self) -> None:
+        status, conn, _ = open_connect(self.h, 'Daily-CloudCode-PA.googleapis.com.:443')
+        conn.close()
+        self.assertEqual(status, 200)
+        self.assertEqual(self.google.connects, [(GOOGLE, 443)])
+
+    def test_callers_other_than_a_running_box_are_refused(self) -> None:
+        for caller in (LAPTOP_IP, IMPOSTOR_IP, SUSPENDED_IP, None):
+            status, conn, _ = open_connect(self.h, f'{GOOGLE}:443', caller_ip=caller)
+            conn.close()
+            self.assertEqual(status, 403, caller)
+        status, conn, _ = open_connect(
+            self.h, f'{GOOGLE}:443', caller_ip=None, headers={'X-Nuko-Box-Test-Caller': 'box'}
+        )
+        conn.close()
+        self.assertEqual(status, 403)
+        self.assertEqual(self.google.connects, [])
+
+    def test_unreachable_host_answers_502_and_frees_its_slot(self) -> None:
+        self.google.refuse = True
+        status, conn, _ = open_connect(self.h, f'{GOOGLE}:443')
+        conn.close()
+        self.assertEqual(status, 502)
+        self.assertEqual(self.h.app.slots._open, {})
+
+    def test_open_tunnels_per_box_are_limited(self) -> None:
+        h = Harness(connect=self.google.connect, slots=server.TunnelSlots(per_box=2, total=10))
+        self.addCleanup(h.close)
+        first = open_connect(h, f'{GOOGLE}:443')
+        second = open_connect(h, f'{GOOGLE}:443')
+        third = open_connect(h, f'{GOOGLE}:443')
+        self.assertEqual([first[0], second[0], third[0]], [200, 200, 429])
+        for _, conn, _ in (first, second, third):
+            conn.close()
+        for _ in range(50):
+            if not h.app.slots._open:
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(h.app.slots._open, {})
+        status, conn, _ = open_connect(h, f'{GOOGLE}:443')
+        conn.close()
+        self.assertEqual(status, 200)
+
+    def test_new_tunnels_are_rate_limited_apart_from_the_relay(self) -> None:
+        limits = server.RateLimiter(
+            {**server.DEFAULT_LIMITS, 'egress': 2}, global_per_minute=2, clock=self.h.clock
+        )
+        h = Harness(connect=self.google.connect, limits=limits)
+        self.addCleanup(h.close)
+        statuses = []
+        for _ in range(3):
+            status, conn, _ = open_connect(h, f'{GOOGLE}:443')
+            conn.close()
+            statuses.append(status)
+        self.assertEqual(statuses, [200, 200, 429])
+        # Tunnels did not use the relay's shared quota.
+        self.assertEqual(h.request('GET', '/whoami')[0], 200)
+
+    def test_test_mode_can_add_hosts_and_only_test_mode(self) -> None:
+        env = {'NUKO_BOX_SERVICES_TEST_EGRESS_HOSTS': 'api.ipify.org'}
+        with self.assertRaises(ValueError):
+            server.config_from_env(env)
+        config = server.config_from_env(
+            {**env, 'NUKO_BOX_SERVICES_TEST_MODE': '1', 'NUKO_BOX_SERVICES_BANK': 'nuko-test'}
+        )
+        self.assertIn('api.ipify.org', config.egress_hosts)
+        self.assertTrue(server.EGRESS_HOSTS <= config.egress_hosts)
+        self.assertEqual(server.config_from_env({}).egress_hosts, server.EGRESS_HOSTS)
+
+    def test_connect_public_refuses_private_answers(self) -> None:
+        with self.assertRaises(OSError):
+            server.connect_public('localhost', 443, timeout=1)
+
+
+class SpliceTest(unittest.TestCase):
+    def test_a_slow_reader_holds_up_only_its_own_direction(self) -> None:
+        client, client_far = socket.socketpair()
+        upstream, upstream_far = socket.socketpair()
+        for sock in (client, client_far, upstream, upstream_far):
+            self.addCleanup(sock.close)
+        done = threading.Thread(target=server.splice, args=(client, b'', upstream, 5), daemon=True)
+        done.start()
+        # The upstream side never reads while the client uploads far more than any buffer holds.
+        client_far.setblocking(False)
+        sent = 0
+        try:
+            while sent < 8 * server.SPLICE_BUFFER:
+                sent += client_far.send(b'u' * 65536)
+        except BlockingIOError:
+            pass
+        upstream_far.sendall(b'reply')
+        client_far.settimeout(3)
+        self.assertEqual(client_far.recv(16), b'reply')
+        upstream_far.close()
+        client_far.close()
+        done.join(5)
+        self.assertFalse(done.is_alive())
+
+    def test_first_record_read_has_one_deadline(self) -> None:
+        near, far = socket.socketpair()
+        self.addCleanup(near.close)
+        self.addCleanup(far.close)
+
+        stop = threading.Event()
+
+        def trickle() -> None:
+            for byte in HELLO[:20]:
+                if stop.wait(0.05):
+                    return
+                far.send(bytes([byte]))
+
+        sender = threading.Thread(target=trickle, daemon=True)
+        sender.start()
+        try:
+            started = time.monotonic()
+            server.read_first_record(near, b'', timeout=0.3)
+            self.assertLess(time.monotonic() - started, 0.6)
+        finally:
+            stop.set()
+            sender.join(2)
+
+
 class HealthTest(unittest.TestCase):
     def test_health_needs_no_caller_and_says_nothing_secret(self) -> None:
         h = Harness()
@@ -705,6 +1010,7 @@ class HealthTest(unittest.TestCase):
                 'neon': False,
                 'hindsight': True,
                 'graphiti': True,
+                'egress': True,
                 'test_mode': False,
             },
         )

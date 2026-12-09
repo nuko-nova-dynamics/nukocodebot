@@ -15,6 +15,9 @@ Routes (see README.md):
   GET  /hindsight/v1/default/banks/<bank>/memories/list     `?limit=1` only (a readability check)
   POST /graphiti/v1/search                                  search the shared group
   POST /graphiti/v1/episodes                                add one episode to the shared group
+  CONNECT <host>:443                                        a tunnel to one of Antigravity's
+                                                            Google hosts (EGRESS_HOSTS), so Google
+                                                            sees hermes-home's address, not a box's
 Everything else answers 403. Standard library only, Python 3.12.
 """
 
@@ -28,6 +31,8 @@ import json
 import logging
 import os
 import re
+import select
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -52,12 +57,32 @@ SHARED_BANK = 'nuko-shared'
 AGENTBOX_TAG = 'tag:agentbox'
 WORKER_ROLE = 'nuko-worker'
 
+# Every host Antigravity (agy 1.5.25) and Nuko's Antigravity code contacted in a full Neon turn
+# with a tool call, provider status, model list and usage, captured on 2026-12-09 through a
+# logging proxy with all other egress blocked (README, "Egress for Antigravity"). Exact names only.
+# A host missing here shows up in the log as `CONNECT <host> 403`.
+EGRESS_HOSTS = frozenset(
+    {
+        'daily-cloudcode-pa.googleapis.com',  # turns, model list, usage
+        'aicode.googleapis.com',  # agent configuration (JetskiRemoteAgentProxyService)
+        'www.googleapis.com',  # account info for the signed-in user
+        'play.googleapis.com',  # agy's own telemetry
+        'lh3.googleusercontent.com',  # the account's profile picture
+    }
+)
+EGRESS_PORT = 443
+EGRESS_IDLE = 15 * 60.0  # seconds without a byte either way before a tunnel is closed
+EGRESS_PER_BOX = 48  # open tunnels per box
+EGRESS_TOTAL = 256  # open tunnels for all boxes
+_HOSTNAME = re.compile(r'(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}')
+
 
 class Denied(Exception):
     def __init__(self, status: int, reason: str):
         super().__init__(reason)
         self.status = status
         self.reason = reason
+        self.box: str | None = None  # the verified caller, when the refusal came after the check
 
 
 # ----------------------------------------------------------------------------- configuration
@@ -77,6 +102,19 @@ class Config:
     test_mode: bool = False
     instabox: str = 'instabox'
     tailscale: str = 'tailscale'
+    egress_hosts: frozenset[str] = EGRESS_HOSTS
+
+
+def _test_egress_hosts(value: str, test_mode: bool) -> frozenset[str]:
+    """Extra CONNECT hosts for a test-mode instance only (for example an address echo service,
+    to show which public address the tunnels leave from)."""
+    hosts = frozenset(h.strip().lower() for h in value.split(',') if h.strip())
+    if hosts and not test_mode:
+        raise ValueError('NUKO_BOX_SERVICES_TEST_EGRESS_HOSTS needs test mode')
+    for host in hosts:
+        if not _HOSTNAME.fullmatch(host):
+            raise ValueError(f'not a host name: {host!r}')
+    return hosts
 
 
 def _base_url(value: str | None) -> str | None:
@@ -113,6 +151,8 @@ def config_from_env(env: dict[str, str]) -> Config:
         test_mode=test_mode,
         instabox=env.get('NUKO_BOX_SERVICES_INSTABOX', 'instabox'),
         tailscale=env.get('NUKO_BOX_SERVICES_TAILSCALE', 'tailscale'),
+        egress_hosts=EGRESS_HOSTS
+        | _test_egress_hosts(env.get('NUKO_BOX_SERVICES_TEST_EGRESS_HOSTS', ''), test_mode),
     )
 
 
@@ -305,11 +345,13 @@ class Bucket:
 
 @dataclass
 class RateLimiter:
-    """Token buckets per (box, route) plus one shared bucket for all boxes."""
+    """Token buckets per (box, route) plus one shared bucket for all boxes. A route listed in
+    `separate_globals` has its own shared bucket, so it never uses up the others' quota."""
 
     per_minute: dict[str, int]
     global_per_minute: int = 300
     clock: Callable[[], float] = time.monotonic
+    separate_globals: dict[str, int] = field(default_factory=lambda: {'egress': 1200})
     _buckets: dict[tuple[str, str], Bucket] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -329,7 +371,10 @@ class RateLimiter:
         with self._lock:
             if len(self._buckets) > 4096:
                 self._buckets.clear()
-            shared = self._refill(('*', '*'), self.global_per_minute)
+            if route in self.separate_globals:
+                shared = self._refill(('*', route), self.separate_globals[route])
+            else:
+                shared = self._refill(('*', '*'), self.global_per_minute)
             own = self._refill((box, route), self.per_minute[route])
             if shared.tokens < 1 or own.tokens < 1:
                 return False
@@ -346,7 +391,236 @@ DEFAULT_LIMITS = {
     'retain': 20,
     'search': 60,
     'episode': 10,
+    # New tunnels. One Neon turn opened about 75 in two minutes, 10 of them in the same second.
+    'egress': 240,
 }
+
+
+# ----------------------------------------------------------------------------- egress tunnels
+
+
+def parse_connect_target(target: str, allowed: frozenset[str]) -> str:
+    """`host:443` with host in `allowed` -> host. Anything else is refused."""
+    host, sep, port = target.rpartition(':')
+    host = host.lower().rstrip('.')
+    if not sep or port != str(EGRESS_PORT) or not _HOSTNAME.fullmatch(host):
+        raise Denied(403, f'only Antigravity hosts on port {EGRESS_PORT}')
+    if host not in allowed:
+        raise Denied(403, 'host not allowed: only Antigravity hosts')
+    return host
+
+
+def connect_public(host: str, port: int, timeout: float = 10.0) -> socket.socket:
+    """Connects from hermes-home to a public address of `host`; never a private, loopback or
+    tailnet one, whatever DNS answers."""
+    last: OSError | None = None
+    for family, kind, proto, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        if not ipaddress.ip_address(address[0]).is_global:
+            last = OSError(f'{host} resolved to a non-public address')
+            continue
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(timeout)
+            sock.connect(address)
+            return sock
+        except OSError as error:
+            sock.close()
+            last = error
+    raise last or OSError(f'{host} has no address')
+
+
+Connector = Callable[[str, int], socket.socket]
+
+TLS_RECORD_MAX = 5 + 16384 + 256  # one TLS record with its header
+
+
+def client_hello_name(data: bytes) -> str | None:
+    """The server name (SNI) in a TLS ClientHello that fits in the first record; None when the
+    hello has none. ValueError when `data` does not start with a whole ClientHello.
+
+    Google's front ends serve every Google host, and Google-hosted apps, on the same addresses,
+    so the name a client asks for inside TLS is the real destination, not the CONNECT line's."""
+    try:
+        if data[0] != 0x16 or data[1] != 3:
+            raise ValueError('not a TLS handshake')
+        size = int.from_bytes(data[3:5])
+        if len(data) < 5 + size:
+            raise ValueError('incomplete TLS record')
+        record = data[5 : 5 + size]
+        if record[0] != 1:
+            raise ValueError('not a ClientHello')
+        body = record[4 : 4 + int.from_bytes(record[1:4])]
+        if len(body) != int.from_bytes(record[1:4]):
+            raise ValueError('ClientHello longer than its first record')
+        at = 2 + 32  # version, random
+        at += 1 + body[at]  # session id
+        at += 2 + int.from_bytes(body[at : at + 2])  # cipher suites
+        at += 1 + body[at]  # compression methods
+        if at == len(body):
+            return None
+        end = at + 2 + int.from_bytes(body[at : at + 2])
+        at += 2
+        while at < end:
+            kind = int.from_bytes(body[at : at + 2])
+            size = int.from_bytes(body[at + 2 : at + 4])
+            ext = body[at + 4 : at + 4 + size]
+            if len(ext) != size:
+                raise ValueError('truncated extension')
+            if kind == 0:  # server_name: list length, name type 0, name length, name
+                if ext[2] != 0:
+                    raise ValueError('unknown server name type')
+                return ext[5 : 5 + int.from_bytes(ext[3:5])].decode('ascii').lower().rstrip('.')
+            at += 4 + size
+        return None
+    except (IndexError, UnicodeDecodeError) as error:
+        raise ValueError('malformed ClientHello') from error
+
+
+def read_first_record(client: socket.socket, early: bytes, timeout: float = 10.0) -> bytes:
+    """`early` plus whatever else the client sends until its first TLS record is complete (or
+    TLS_RECORD_MAX bytes, or `timeout` in all)."""
+    data = early
+    deadline = time.monotonic() + timeout
+    while len(data) < TLS_RECORD_MAX:
+        if len(data) >= 5 and len(data) >= 5 + int.from_bytes(data[3:5]):
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        client.settimeout(left)
+        try:
+            chunk = client.recv(TLS_RECORD_MAX - len(data))
+        except TimeoutError:
+            break
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+class TunnelSlots:
+    """Counts open tunnels per box and in total."""
+
+    def __init__(self, per_box: int = EGRESS_PER_BOX, total: int = EGRESS_TOTAL):
+        self.per_box = per_box
+        self.total = total
+        self._lock = threading.Lock()
+        self._open: dict[str, int] = {}
+
+    def take(self, box: str) -> bool:
+        with self._lock:
+            if self._open.get(box, 0) >= self.per_box or sum(self._open.values()) >= self.total:
+                return False
+            self._open[box] = self._open.get(box, 0) + 1
+            return True
+
+    def give_back(self, box: str) -> None:
+        with self._lock:
+            left = self._open.get(box, 1) - 1
+            if left > 0:
+                self._open[box] = left
+            else:
+                self._open.pop(box, None)
+
+
+@dataclass
+class Tunnel:
+    caller: Caller
+    host: str
+    upstream: socket.socket
+    slots: TunnelSlots
+    closed: bool = False
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.upstream.close()
+        finally:
+            self.slots.give_back(self.caller.box)
+
+
+SPLICE_BUFFER = 256 * 1024  # bytes held per direction before reading from that side pauses
+
+
+@dataclass
+class _Way:
+    """One direction of a tunnel: bytes read from `source` that wait to be written to `sink`."""
+
+    source: socket.socket
+    sink: socket.socket
+    pending: bytearray
+    moved: int = 0  # bytes written to the sink
+    sending: bool = True  # the source has not closed its side yet
+    shut: bool = False  # the half-close was passed on to the sink
+
+    @property
+    def done(self) -> bool:
+        return not self.sending and not self.pending
+
+
+def splice(
+    client: socket.socket, early: bytes, upstream: socket.socket, idle: float = EGRESS_IDLE
+) -> tuple[int, int]:
+    """Copies bytes both ways, each direction with its own buffer, so a side that reads slowly
+    holds up only its own direction. A side that stops sending is passed on as a half-close. Ends
+    when both directions are done, on an error, or after `idle` seconds without a byte moving.
+    `early` is what the client sent after its CONNECT headers. Returns (up, down) bytes."""
+    up = _Way(client, upstream, bytearray(early))
+    down = _Way(upstream, client, bytearray())
+    for sock in (client, upstream):
+        sock.setblocking(False)
+    poller = select.poll()  # not select(): descriptors above 1024 are normal with many tunnels
+    registered: set[int] = set()
+    last = time.monotonic()
+    try:
+        while not (up.done and down.done):
+            for sock, reading, writing in ((client, up, down), (upstream, down, up)):
+                events = (
+                    select.POLLIN if reading.sending and len(reading.pending) < SPLICE_BUFFER else 0
+                ) | (select.POLLOUT if writing.pending else 0)
+                fd = sock.fileno()
+                if events and fd in registered:
+                    poller.modify(fd, events)
+                elif events:
+                    poller.register(fd, events)
+                    registered.add(fd)
+                elif fd in registered:
+                    poller.unregister(fd)
+                    registered.discard(fd)
+            left = idle - (time.monotonic() - last)
+            if left <= 0:
+                break
+            for fd, event in poller.poll(int(min(left, 30.0) * 1000) + 1):
+                reading, writing = (up, down) if fd == client.fileno() else (down, up)
+                if event & (select.POLLIN | select.POLLHUP | select.POLLERR) and reading.sending:
+                    room = SPLICE_BUFFER - len(reading.pending)
+                    try:
+                        data = reading.source.recv(min(65536, room)) if room > 0 else None
+                    except BlockingIOError:
+                        data = None
+                    if data == b'':
+                        reading.sending = False
+                    elif data:
+                        reading.pending += data
+                        last = time.monotonic()
+                if event & select.POLLOUT and writing.pending:
+                    try:
+                        sent = writing.sink.send(writing.pending)
+                    except BlockingIOError:
+                        sent = 0
+                    del writing.pending[:sent]
+                    writing.moved += sent
+                    if sent:
+                        last = time.monotonic()
+            for way in (up, down):
+                if way.done and not way.shut:
+                    way.sink.shutdown(socket.SHUT_WR)
+                    way.shut = True
+    except OSError:
+        pass
+    return up.moved, down.moved
 
 
 # ----------------------------------------------------------------------------- upstream HTTP
@@ -808,6 +1082,8 @@ class App:
         limits: RateLimiter,
         upstream: Upstream = http_json,
         documents: DocumentLedger | None = None,
+        connect: Connector = connect_public,
+        slots: TunnelSlots | None = None,
     ):
         self.config = config
         self.documents = documents or DocumentLedger(':memory:')
@@ -815,6 +1091,29 @@ class App:
         self.neon = neon
         self.limits = limits
         self.upstream = upstream
+        self.connect = connect
+        self.slots = slots or TunnelSlots()
+
+    def open_tunnel(self, target: str, tailnet_ip: str | None, test_caller: str | None) -> Tunnel:
+        """The caller check, the host list, the rate limit and the open-tunnel limits, then a
+        connection from hermes-home to the host."""
+        caller = self.caller(tailnet_ip, test_caller)
+        try:
+            host = parse_connect_target(target, self.config.egress_hosts)
+            if not self.limits.allow(caller.box, 'egress'):
+                raise Denied(429, 'rate limit')
+            if not self.slots.take(caller.box):
+                raise Denied(429, 'too many open connections')
+            try:
+                upstream = self.connect(host, EGRESS_PORT)
+            except OSError as error:
+                self.slots.give_back(caller.box)
+                log.warning('egress to %s failed: %s', host, error)
+                raise Denied(502, f'could not reach {host}') from None
+        except Denied as denied:
+            denied.box = caller.box
+            raise
+        return Tunnel(caller, host, upstream, self.slots)
 
     def handle(
         self,
@@ -833,6 +1132,7 @@ class App:
                 'neon': self.neon.configured(),
                 'hindsight': self.config.hindsight_url is not None,
                 'graphiti': self.config.graphiti_url is not None,
+                'egress': True,
                 'test_mode': self.config.test_mode,
             }
         caller = self.caller(tailnet_ip, test_caller)
@@ -1065,6 +1365,91 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def do_PUT(self) -> None:
             self._serve('PUT')
+
+        def _early_bytes(self) -> bytes | None:
+            """Bytes the client sent after its CONNECT headers without waiting for the answer,
+            all of them, in order: rfile may have read ahead of the headers. Taken without
+            blocking. None when there are more than SPLICE_BUFFER of them."""
+            chunks: list[bytes] = []
+            total = 0
+            self.connection.setblocking(False)
+            try:
+                while total <= SPLICE_BUFFER:
+                    try:
+                        data = self.rfile.read1(65536)
+                    except BlockingIOError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                    total += len(data)
+            finally:
+                self.connection.setblocking(True)
+            return b''.join(chunks) if total <= SPLICE_BUFFER else None
+
+        def do_CONNECT(self) -> None:
+            """A tunnel to one Antigravity host. Logged once per connection: host, box, caller
+            address, bytes each way and duration; never what goes through."""
+            started = time.monotonic()
+            self.close_connection = True
+            name, _, port = self.path.rpartition(':')
+            target = f'{name}:{port}' if _HOSTNAME.fullmatch(name) and port.isdigit() else '<bad>'
+            try:
+                if self.proxy_error is not None:
+                    raise Denied(403, 'bad PROXY header')
+                tunnel = app.open_tunnel(
+                    self.path, self.tailnet_ip, self.headers.get('X-Nuko-Box-Test-Caller')
+                )
+            except (Denied, BadRequest) as refused:
+                status = refused.status if isinstance(refused, Denied) else 400
+                reason = refused.reason if isinstance(refused, Denied) else str(refused)
+                box = refused.box if isinstance(refused, Denied) else None
+                self._reply(status, {'error': reason})
+                log.info(
+                    'CONNECT %s %s from %s (%s): %s',
+                    target,
+                    status,
+                    box or '-',
+                    self.tailnet_ip or '-',
+                    reason,
+                )
+                return
+            except Exception:
+                log.exception('CONNECT failed')
+                self._reply(500, {'error': 'internal error'})
+                return
+            up = down = 0
+            outcome = 'closed'
+            try:
+                self.send_response(200, 'Connection established')
+                self.end_headers()
+                early = self._early_bytes()
+                if early is None:
+                    outcome = 'refused: too many bytes before the answer'
+                else:
+                    hello = read_first_record(self.connection, early)
+                    try:
+                        if client_hello_name(hello) != tunnel.host:
+                            outcome = 'refused: TLS server name is not the CONNECT host'
+                    except ValueError as error:
+                        outcome = f'refused: {error}'
+                if not outcome.startswith('refused'):
+                    up, down = splice(self.connection, hello, tunnel.upstream)
+            except OSError:
+                pass
+            finally:
+                tunnel.close()
+                log.info(
+                    'CONNECT %s:%d 200 from %s (%s): %s, up %d, down %d bytes in %.1f s',
+                    tunnel.host,
+                    EGRESS_PORT,
+                    tunnel.caller.box,
+                    tunnel.caller.ip,
+                    outcome,
+                    up,
+                    down,
+                    time.monotonic() - started,
+                )
 
     return Handler
 
