@@ -68,16 +68,24 @@ export function nukoPresentsWith(
 }
 
 /**
- * A Bot's message notification names the Bot and shows the start of what it said; null leaves any
- * other notification as it was. `body` is null when the server kept no preview (empty, or it
- * opened with a secret).
+ * A Bot's notification names the Bot: its message shows the start of what it said, and its own
+ * approval or question says which it waits on. Null leaves any other notification as it was.
+ * `body` is null when the server kept no preview of a message (empty, or it opened with a secret).
  */
 export function nukoBotMessageWords(
   thread: NukoBotCandidate<{ readonly messagePreview?: string | undefined }> & {
     readonly title: string;
   },
   notification: "input" | "completion",
-): { readonly title: string; readonly body: string | null } | null {
-  if (notification !== "completion" || !nukoIsBot(thread)) return null;
-  return { title: thread.title, body: thread.botConfig.messagePreview ?? null };
+  status?: string,
+):
+  | { readonly kind: "message"; readonly title: string; readonly body: string | null }
+  | { readonly kind: "approval" | "question"; readonly bot: string }
+  | null {
+  if (!nukoIsBot(thread)) return null;
+  if (notification === "completion")
+    return { kind: "message", title: thread.title, body: thread.botConfig.messagePreview ?? null };
+  if (status === "approval") return { kind: "approval", bot: thread.title };
+  if (status === "input") return { kind: "question", bot: thread.title };
+  return null;
 }

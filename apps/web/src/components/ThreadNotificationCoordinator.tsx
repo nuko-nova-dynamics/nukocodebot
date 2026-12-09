@@ -47,8 +47,7 @@ import {
 import { isThreadPoppedOut, isThreadPopoutFocused, revealThreadPopout } from "../threadPopoutStore";
 import { toastManager } from "./ui/toast";
 import { isQuietRoutineRun } from "../nuko/routines/routineNotifications"; // nuko:
-import { nukoPresents } from "../nuko/notifications/threadNotifications"; // nuko:
-import { nukoBotMessageWords } from "../nuko/notifications/threadNotifications.logic"; // nuko:
+import { nukoBotNotificationWords, nukoPresents } from "../nuko/notifications/threadNotifications"; // nuko:
 import { BotAvatar } from "./bot/BotAvatar"; // nuko:
 import { nukoBotNotificationIcon } from "../nuko/notifications/botNotificationIcon"; // nuko:
 
@@ -177,7 +176,7 @@ export function startThreadNotifications(
     if (!nukoPresents(registry, environmentId, state.raw, kind, status)) return; // nuko:
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
-    const botWords = nukoBotMessageWords(state.raw, kind); // nuko:
+    const botWords = nukoBotNotificationWords(state.raw, kind, status); // nuko:
     const title =
       botWords?.title ?? // nuko:
       (kind === "completion"
