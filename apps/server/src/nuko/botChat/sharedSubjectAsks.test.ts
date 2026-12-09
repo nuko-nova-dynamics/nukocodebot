@@ -332,6 +332,41 @@ it.effect(
     }).pipe(Effect.scoped),
 );
 
+// Sol round 1 on U5: Julio's answer about a mail held the draft reply to it for a day.
+it.effect("a draft about a mail gets its own card, which Bots sending the same draft share", () =>
+  Effect.gen(function* () {
+    const chat = yield* chatOnServer;
+    const asked = cardOf(
+      yield* asBot(home, jwc, chat)(nukoBotAskAction({ question, options, subject: mailThread })),
+    );
+    yield* chat.recordAnswer({
+      threadId: jwc,
+      questionId: asked,
+      answer: { option: 0 },
+      source: "web",
+    });
+    const draft = {
+      kind: "email" as const,
+      to: "dana@acme.example",
+      body: "Yes, the booth works.",
+    };
+    const drafted = cardOf(
+      yield* asBot(
+        home,
+        jwc,
+        chat,
+      )(nukoBotAskAction({ question: "Send this reply?", options, subject: mailThread, draft })),
+    );
+    assert.notStrictEqual(drafted, asked);
+    const same = yield* asBot(
+      home,
+      mwai,
+      chat,
+    )(nukoBotAskAction({ question: "Send it?", options, subject: mailThread, draft }));
+    assert.strictEqual("sharedCard" in same ? same.sharedCard?.questionId : undefined, drafted);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("a Bot on a linked machine is refused for the card there and gets its answer", () =>
   Effect.gen(function* () {
     const onHome = yield* chatOnServer;

@@ -46,6 +46,7 @@ import {
   setNukoAnswerChoice,
   subscribeNukoAnswerChoice,
 } from "@t3tools/client-runtime/nuko/composer-typing";
+import { NukoDraftCard } from "./NukoDraftCard";
 import { botChatEnvironment } from "./state";
 
 const CLIENT = isElectron ? "desktop" : "web";
@@ -155,6 +156,17 @@ export function NukoQuestionCard(props: {
   botThreadId: ThreadId;
   event: Extract<NukoBotChatEvent, { kind: "question" }>;
 }) {
+  if (props.event.draft !== undefined) {
+    return (
+      <NukoDraftCard
+        environmentId={props.environmentId}
+        botThreadId={props.botThreadId}
+        questionId={props.event.questionId}
+        question={props.event.question}
+        draft={props.event.draft}
+      />
+    );
+  }
   return (
     <QuestionCard
       environmentId={props.environmentId}
@@ -428,17 +440,28 @@ export function NukoComposerQuestionCards(props: {
   if (cards.length === 0) return null;
   return (
     <div className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto border-t border-border bg-background p-4">
-      {cards.map((card) => (
-        <QuestionCard
-          key={card.questionId}
-          environmentId={props.environmentId}
-          botThreadId={props.botThreadId}
-          questionId={card.questionId}
-          question={card.question}
-          options={nukoQuestionOptions(card)}
-          multiSelect={card.multiSelect === true}
-        />
-      ))}
+      {cards.map((card) =>
+        card.draft !== undefined ? (
+          <NukoDraftCard
+            key={card.questionId}
+            environmentId={props.environmentId}
+            botThreadId={props.botThreadId}
+            questionId={card.questionId}
+            question={card.question}
+            draft={card.draft}
+          />
+        ) : (
+          <QuestionCard
+            key={card.questionId}
+            environmentId={props.environmentId}
+            botThreadId={props.botThreadId}
+            questionId={card.questionId}
+            question={card.question}
+            options={nukoQuestionOptions(card)}
+            multiSelect={card.multiSelect === true}
+          />
+        ),
+      )}
     </div>
   );
 }

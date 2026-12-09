@@ -1,4 +1,5 @@
 import type {
+  NukoBotDraft,
   NukoBotQuestionAnswer,
   NukoBotQuestionOption,
   NukoInstructionsProposal,
@@ -254,6 +255,7 @@ const QUESTION_COLUMNS = [
   ["source_state", "TEXT"],
   ["shared_json", "TEXT"],
   ["announce_pending", "INTEGER NOT NULL DEFAULT 0"],
+  ["draft_json", "TEXT"],
 ] as const;
 
 /**
@@ -332,6 +334,8 @@ export interface QuestionRow {
    * of it, and Needs you leaves it out, until it stands.
    */
   readonly announce_pending: number;
+  /** The email or message the card asks to send, as `NukoBotDraft` JSON; null for none. */
+  readonly draft_json: string | null;
 }
 
 export const insertQuestion = (
@@ -349,6 +353,7 @@ export const insertQuestion = (
   > & {
     readonly options: ReadonlyArray<NukoBotQuestionOption>;
     readonly source: NukoStoredAskSource | null;
+    readonly draft?: NukoBotDraft;
     /** An answered card holds its key only when answered at or after this ISO time; always by default. */
     readonly answeredSince?: string;
     readonly announcePending?: boolean;
@@ -359,11 +364,12 @@ export const insertQuestion = (
   sql<{ question_id: string }>`
     INSERT INTO nuko_bot_questions
       (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only,
-        multi_select, source_key, source_json, source_state, announce_pending)
+        multi_select, source_key, source_json, source_state, announce_pending, draft_json)
     SELECT ${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
       ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only}, ${row.multi_select},
       ${row.source_key}, ${row.source === null ? null : JSON.stringify(row.source)},
-      ${row.source === null ? null : "open"}, ${row.announcePending === true ? 1 : 0}
+      ${row.source === null ? null : "open"}, ${row.announcePending === true ? 1 : 0},
+      ${row.draft === undefined ? null : JSON.stringify(row.draft)}
     WHERE ${row.source_key} IS NULL OR NOT EXISTS (
       SELECT 1 FROM nuko_bot_questions
       WHERE source_key = ${row.source_key}
@@ -625,18 +631,20 @@ export const deliveredAnswerMessageIds = (sql: SqlClient.SqlClient, bot: ThreadI
     ),
   );
 
-/** The Bot's open card with this exact question and options, if it already asked it. */
+/** The Bot's open card with this exact question, options and draft, if it already asked it. */
 export const findOpenQuestionLike = (
   sql: SqlClient.SqlClient,
   bot: ThreadId,
   question: string,
   options: ReadonlyArray<NukoBotQuestionOption>,
   multiSelect: boolean,
+  draft: NukoBotDraft | undefined,
 ) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE bot_thread_id = ${bot} AND status = 'open' AND question = ${question}
       AND options_json = ${JSON.stringify(options)} AND multi_select = ${multiSelect ? 1 : 0}
+      AND draft_json IS ${draft === undefined ? null : JSON.stringify(draft)}
     ORDER BY created_at DESC LIMIT 1
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 

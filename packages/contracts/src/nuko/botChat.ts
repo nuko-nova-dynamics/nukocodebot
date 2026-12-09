@@ -71,6 +71,35 @@ export const NukoBotQuestionOption = Schema.Struct({
 });
 export type NukoBotQuestionOption = typeof NukoBotQuestionOption.Type;
 
+const NUKO_BOT_DRAFT_TO_MAX_CHARS = 500;
+export const NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS = 300;
+export const NUKO_BOT_DRAFT_BODY_MAX_CHARS = 4_000;
+/** The answer options of a card that carries a draft: Send, then Discard. */
+export const NUKO_DRAFT_SEND_OPTION = 0;
+export const NUKO_DRAFT_DISCARD_OPTION = 1;
+
+/**
+ * An email or message a Bot wants to send, shown on its question card for Julio to edit. Send on
+ * the card is his approval: it answers the card with the text as he left it.
+ */
+export const NukoBotDraft = Schema.Struct({
+  kind: Schema.Literals(["email", "message"]),
+  /** Who gets it. Julio cannot change it on the card. */
+  to: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(NUKO_BOT_DRAFT_TO_MAX_CHARS),
+    OneLine,
+  ),
+  subject: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS), OneLine),
+  ),
+  body: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(NUKO_BOT_DRAFT_BODY_MAX_CHARS),
+  ),
+});
+export type NukoBotDraft = typeof NukoBotDraft.Type;
+
 export const NukoBotChatEvent = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("routine"),
@@ -136,6 +165,8 @@ export const NukoBotChatEvent = Schema.Union([
       Schema.isMaxLength(NUKO_BOT_QUESTION_OPTIONS_MAX),
     ),
     multiSelect: Schema.optional(Schema.Boolean),
+    /** An email or message to send: the card shows it to edit, with Send and Discard. */
+    draft: Schema.optional(NukoBotDraft),
   }),
   /** Workers' actions that one of Julio's saved approval rules approved, with the rule each used. */
   Schema.Struct({
@@ -207,7 +238,11 @@ export const NukoBotQuestionAnswer = Schema.Union([
     ),
     text: Schema.optional(AnswerText),
   }),
-  Schema.Struct({ option: OptionIndex }),
+  /**
+   * One option. On a draft card, Send carries the draft as Julio left it, which the Bot sends as
+   * written; one field, so an invalid draft is refused rather than read as plain Send.
+   */
+  Schema.Struct({ option: OptionIndex, draft: Schema.optional(NukoBotDraft) }),
   Schema.Struct({ text: AnswerText }),
 ]);
 export type NukoBotQuestionAnswer = typeof NukoBotQuestionAnswer.Type;
@@ -241,6 +276,10 @@ export const NukoBotQuestion = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Union([Schema.Struct({ option: OptionIndex }), Schema.Struct({ text: AnswerText })]),
   ),
+  /** The email or message the card asks to send, as the Bot wrote it. */
+  draft: Schema.optional(NukoBotDraft),
+  /** After Send: the draft as Julio sent it, edited or not. */
+  sentDraft: Schema.optional(NukoBotDraft),
   /** Every option Julio picked, in card order. Absent from older servers: read `answer.option`. */
   picked: Schema.optional(Schema.Array(OptionIndex)),
   answeredAt: Schema.NullOr(IsoDateTime),

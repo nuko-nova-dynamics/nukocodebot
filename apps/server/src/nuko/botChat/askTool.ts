@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   NUKO_BOT_QUESTION_MAX_CHARS,
   NUKO_BOT_QUESTION_OPTIONS_MAX,
+  NukoBotDraft,
   NukoBotQuestionId,
   NukoBotQuestionOption,
   NukoChatOutputFields,
@@ -26,6 +27,7 @@ import {
   NukoAskSourceHolder,
   nukoSharedSeenFrom,
   nukoSubjectCardFirst,
+  nukoDraftSubjectKey,
   nukoSubjectKey,
   type NukoSharedCard,
   type NukoStoredAskSource,
@@ -62,7 +64,17 @@ const Parameters = Schema.Struct({
     description:
       "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. If another Bot, here or on a linked machine, already asks Julio about it, your card is refused and his answer on that card comes to you too.",
   }),
+  draft: Schema.optional(NukoBotDraft).annotate({
+    description:
+      "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for Julio to edit, with the options Send and Discard. Send reaches you with the text to send exactly as written.",
+  }),
 });
+
+/** A card with a draft answers Send or Discard, in this order. */
+const DRAFT_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
+  { label: "Send" },
+  { label: "Discard" },
+];
 
 const SharedCard = Schema.Struct({
   questionId: Schema.String,
@@ -103,7 +115,10 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   const { suppressUrgent: listOnly } = yield* nukoGuardSendToUser;
   const chat = yield* Effect.serviceOption(NukoBotChat);
   if (Option.isNone(chat)) return yield* failure("This server cannot show question cards.");
-  const options = input.options.map((option) => ({
+  if (input.draft !== undefined && (input.multiSelect === true || input.source !== undefined)) {
+    return yield* failure("A draft card takes one choice and no source.");
+  }
+  const options = (input.draft === undefined ? input.options : DRAFT_OPTIONS).map((option) => ({
     label: option.label.trim(),
     ...(option.detail === undefined || option.detail.trim() === ""
       ? {}
@@ -119,8 +134,13 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       "Pass source for a worker's question or subject for an outside item, not both.",
     );
   }
-  const subject = input.subject === undefined ? undefined : nukoSubjectKey(input.subject);
-  if (subject === null) return yield* failure("Give subject the item's id.");
+  const subjectKey = input.subject === undefined ? undefined : nukoSubjectKey(input.subject);
+  if (subjectKey === null) return yield* failure("Give subject the item's id.");
+  // A draft is its own approval: an earlier answer about the mail must not stand in for it.
+  const subject =
+    subjectKey === undefined || input.draft === undefined
+      ? subjectKey
+      : nukoDraftSubjectKey(subjectKey, input.draft);
   yield* nukoGuardBotAsk({ botThreadId: callerId, question: input.question, options });
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const port = (yield* NukoAskSourceHolder).port;
@@ -249,6 +269,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       question: input.question,
       options,
       ...(input.multiSelect === true ? { multiSelect: true } : {}),
+      ...(input.draft === undefined ? {} : { draft: input.draft }),
       runId: shell?.activeRunId ?? null,
       listOnly,
       ...(source === undefined ? {} : { source }),
@@ -327,7 +348,12 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     };
   }
   // A card asked before draws as it was stored: Julio's tap is read against those options.
-  const shown = card ?? { question: input.question, options, multiSelect: input.multiSelect };
+  const shown = card ?? {
+    question: input.question,
+    options,
+    multiSelect: input.multiSelect,
+    draft: input.draft,
+  };
   return {
     nukoChat: {
       kind: "question" as const,
@@ -335,6 +361,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       question: shown.question,
       options: shown.options,
       ...(shown.multiSelect === true ? { multiSelect: true } : {}),
+      ...(shown.draft === undefined ? {} : { draft: shown.draft }),
     },
     next: "Julio sees the card in your chat; his answer arrives as his message. Do not repeat the question.",
   };

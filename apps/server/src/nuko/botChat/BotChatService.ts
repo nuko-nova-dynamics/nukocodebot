@@ -3,6 +3,8 @@ import {
   type EnvironmentId,
   NukoBotChatError,
   type NukoBotChatState,
+  NukoBotDraft,
+  NUKO_DRAFT_SEND_OPTION,
   type NukoBotQuestion,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
@@ -122,6 +124,8 @@ export interface NukoAskedQuestion {
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
   readonly multiSelect: boolean;
+  /** The email or message the card asks to send; Send answers it with the text Julio left. */
+  readonly draft: NukoBotDraft | null;
   readonly status: NukoBotQuestion["status"];
   /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
   readonly listOnly: boolean;
@@ -193,6 +197,8 @@ export class NukoBotChat extends Context.Service<
       readonly options: ReadonlyArray<NukoBotQuestionOption>;
       /** Julio may pick several options. */
       readonly multiSelect?: boolean;
+      /** An email or message to send; the options must then be Send and Discard. */
+      readonly draft?: NukoBotDraft;
       /** The Bot's turn that asks; the card draws at that turn's tool result. */
       readonly runId: string | null;
       /** The asking turn is list-only, as a nightly dream's wake is. */
@@ -217,6 +223,7 @@ export class NukoBotChat extends Context.Service<
           readonly question: string;
           readonly options: ReadonlyArray<NukoBotQuestionOption>;
           readonly multiSelect: boolean;
+          readonly draft?: NukoBotDraft;
         };
       },
       NukoBotChatError
@@ -496,6 +503,16 @@ const parseList = <T>(json: string | null): T[] => {
   }
 };
 
+const decodeDraft = Schema.decodeUnknownOption(Schema.fromJsonString(NukoBotDraft));
+const parseDraft = (json: string | null): NukoBotDraft | null =>
+  json === null ? null : Option.getOrNull(decodeDraft(json));
+
+const sameDraft = (left: NukoBotDraft, right: NukoBotDraft) =>
+  left.kind === right.kind &&
+  left.to === right.to &&
+  left.subject === right.subject &&
+  left.body === right.body;
+
 const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
   questionId: row.question_id,
   botThreadId: ThreadId.make(row.bot_thread_id),
@@ -503,6 +520,7 @@ const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
   question: row.question,
   options: parseList<NukoBotQuestionOption>(row.options_json),
   multiSelect: row.multi_select === 1,
+  draft: parseDraft(row.draft_json),
   status: row.status === "open" ? "open" : "answered",
   listOnly: row.list_only === 1,
 });
@@ -510,8 +528,16 @@ const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
 const parseAnswer = (json: string | null): NukoBotQuestionAnswer | null => {
   if (json === null) return null;
   try {
-    const value = JSON.parse(json) as { option?: unknown; options?: unknown; text?: unknown };
-    if (typeof value.option === "number") return { option: value.option };
+    const value = JSON.parse(json) as {
+      option?: unknown;
+      options?: unknown;
+      text?: unknown;
+      draft?: unknown;
+    };
+    if (typeof value.option === "number") {
+      const draft = value.draft === undefined ? null : parseDraft(JSON.stringify(value.draft));
+      return draft === null ? { option: value.option } : { option: value.option, draft };
+    }
     if (Array.isArray(value.options) && value.options.every((o) => typeof o === "number")) {
       const options = value.options as number[];
       return typeof value.text === "string" ? { options, text: value.text } : { options };
@@ -524,7 +550,12 @@ const parseAnswer = (json: string | null): NukoBotQuestionAnswer | null => {
 };
 
 const sameAnswer = (left: NukoBotQuestionAnswer, right: NukoBotQuestionAnswer) => {
-  if ("option" in left) return "option" in right && left.option === right.option;
+  if ("option" in left) {
+    if (!("option" in right) || left.option !== right.option) return false;
+    return left.draft === undefined || right.draft === undefined
+      ? left.draft === right.draft
+      : sameDraft(left.draft, right.draft);
+  }
   if ("options" in left) {
     return (
       "options" in right &&
@@ -536,12 +567,43 @@ const sameAnswer = (left: NukoBotQuestionAnswer, right: NukoBotQuestionAnswer) =
   return !("option" in right) && !("options" in right) && left.text === right.text;
 };
 
+/**
+ * Julio's answer to a card, checked against the draft it asks to send. Send carries the draft as
+ * he left it; Send from an app that cannot edit drafts carries the Bot's draft unchanged. Only
+ * the subject and body change: the recipient stays. Returns why an answer is refused.
+ */
+const draftAnswer = (
+  draft: NukoBotDraft | null,
+  answer: NukoBotQuestionAnswer,
+): NukoBotQuestionAnswer | string => {
+  const sent = "option" in answer ? (answer.draft ?? null) : null;
+  if (draft === null) return sent === null ? answer : "That question has no draft to send.";
+  // Only Send approves it: typed words on the card could read as a go-ahead without the click.
+  if (!("option" in answer)) return "Answer a draft card with Send or Discard.";
+  if (answer.option !== NUKO_DRAFT_SEND_OPTION) {
+    return sent === null ? answer : "Only Send carries the draft.";
+  }
+  if (sent === null) return { option: answer.option, draft };
+  if (sent.kind !== draft.kind || sent.to !== draft.to) {
+    return "The draft's recipient cannot change.";
+  }
+  if ((sent.subject === undefined) !== (draft.subject === undefined)) {
+    return "The draft's subject line cannot be added or removed.";
+  }
+  if (sent.body.trim() === "") return "The draft is empty.";
+  return { option: answer.option, draft: sent };
+};
+
 /** Ticked options in card order, each once, so the same picks always store the same answer. */
 const normalAnswer = (answer: NukoBotQuestionAnswer): NukoBotQuestionAnswer => {
   if (!("options" in answer)) return answer;
   const options = [...new Set(answer.options)].sort((left, right) => left - right);
   return answer.text === undefined ? { options } : { options, text: answer.text };
 };
+
+/** The draft Julio sent with Send, or null. */
+const sentDraftOf = (answer: NukoBotQuestionAnswer | null): NukoBotDraft | null =>
+  answer !== null && "option" in answer ? (answer.draft ?? null) : null;
 
 /** Older apps read options A to D only, and decode no list of options. */
 const LEGACY_OPTION_MAX = 3;
@@ -567,6 +629,8 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
         ? { text }
         : null;
   const aboveComposer = row.anchor === "composer";
+  const draft = parseDraft(row.draft_json);
+  const sentDraft = sentDraftOf(answer);
   return {
     questionId: row.question_id,
     createdAt: row.created_at,
@@ -576,6 +640,8 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
       ? { moreOptions: options.slice(LEGACY_OPTION_MAX + 1) }
       : {}),
     ...(row.multi_select === 1 ? { multiSelect: true } : {}),
+    ...(draft === null ? {} : { draft }),
+    ...(sentDraft === null ? {} : { sentDraft }),
     // Closed cards stay `answered` + `delivered` on the wire so older apps decode and settle them.
     status: row.status === "open" ? "open" : "answered",
     answer: shown,
@@ -975,6 +1041,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       input.question,
       input.options,
       input.multiSelect === true,
+      input.draft,
     ).pipe(Effect.mapError(unreadable));
     if (asked !== null && asked.source_key === sourceKey) return yield* reask(asked, input);
     const open = yield* sql<{ count: number }>`
@@ -999,6 +1066,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       multi_select: input.multiSelect === true ? 1 : 0,
       source_key: sourceKey,
       source: input.source ?? null,
+      ...(input.draft === undefined ? {} : { draft: input.draft }),
       answeredSince,
       announcePending: input.holdAnnounce === true,
     }).pipe(Effect.mapError(() => failure("The question could not be saved.")));
@@ -1018,6 +1086,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       question: input.question,
       options: input.options,
       multiSelect: input.multiSelect === true,
+      draft: input.draft ?? null,
       status: "open",
       listOnly: input.listOnly === true,
     });
@@ -1028,6 +1097,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     asked: QuestionRow,
     input: Parameters<NukoBotChat["Service"]["ask"]>[0],
   ) {
+    const draft = parseDraft(asked.draft_json);
     // Shown above the composer for want of a tool result: this ask's result draws it instead.
     const redraw = asked.anchor === "composer" && input.runId !== null;
     if (redraw) {
@@ -1044,6 +1114,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         question: asked.question,
         options: parseList<NukoBotQuestionOption>(asked.options_json),
         multiSelect: asked.multi_select === 1,
+        ...(draft === null ? {} : { draft }),
       },
     };
   });
@@ -1223,7 +1294,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if (row === null || row.bot_thread_id !== input.threadId) {
       return yield* failure("That question is not this Bot's.");
     }
-    const answer = normalAnswer(input.answer);
+    let answer = normalAnswer(input.answer);
     const optionCount = parseList<NukoBotQuestionOption>(row.options_json).length;
     const picked = "option" in answer ? [answer.option] : "options" in answer ? answer.options : [];
     if (picked.some((option) => option >= optionCount)) {
@@ -1232,6 +1303,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if ("options" in answer && row.multi_select !== 1) {
       return yield* failure("That question takes one choice.");
     }
+    const drafted = draftAnswer(parseDraft(row.draft_json), answer);
+    if (typeof drafted === "string") return yield* failure(drafted);
+    answer = drafted;
     // The statement itself decides who answered first; no lock, and nothing to undo.
     const won = yield* recordAnswerRow(sql, row.question_id, answer, input.source, yield* now).pipe(
       Effect.mapError(() => failure("Your answer could not be saved. Try again.")),

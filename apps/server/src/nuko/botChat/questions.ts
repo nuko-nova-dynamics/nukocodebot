@@ -1,6 +1,7 @@
 import {
   CommandId,
   NukoBotChatError,
+  type NukoBotDraft,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type NukoQuestionAnswerInput,
@@ -77,6 +78,42 @@ const quote = (text: string) =>
     .join("\n");
 
 /**
+ * The draft Julio sent from a card, quoted after his answer: the Bot wrote most of it, so none of
+ * it may read as his words, and the Bot sends it as written.
+ */
+function nukoSentDraftText(sent: NukoBotDraft, asked: NukoBotDraft | null): string {
+  const what = sent.kind === "email" ? "email" : "message";
+  // Only the Bot whose card drew the draft sends it; a Bot that followed that card does not.
+  const act =
+    asked === null
+      ? `The Bot whose card showed it sends it; do not send it yourself.`
+      : asked.subject !== sent.subject || asked.body !== sent.body
+        ? "Julio edited it. Send it exactly as written below, once."
+        : "Julio did not change it. Send it exactly as written below, once.";
+  const subject = sent.subject === undefined ? "" : `\nSubject: ${sent.subject}`;
+  // Nuko's line picks the form before any of the draft, so nothing in the draft can change it. A
+  // body with only "\n" breaks is quoted line by line, trailing spaces too; quoting would turn
+  // other breaks into "\n", so such a body goes once, as a JSON string that keeps them.
+  const asJson = /\r|[\u0085\u2028\u2029]/u.test(sent.body);
+  const how = !asJson
+    ? ""
+    : asked === null
+      ? " Its body is the JSON string below."
+      : " Its body is the JSON string below: decode it and send exactly that text.";
+  const body = asJson
+    ? `Body (JSON): ${JSON.stringify(sent.body).replace(
+        /[\u0085\u2028\u2029]/gu,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      )}`
+    : sent.body;
+  const exact = `To: ${sent.to}${subject}\n\n${body}`
+    .split(/\r\n|[\r\n\u0085\u2028\u2029]/u)
+    .map((line) => (line === "" ? ">" : `> ${line}`))
+    .join("\n");
+  return `${quote(`Nuko: Julio pressed Send on this ${what}. ${act}${how}`)}\n${exact}`;
+}
+
+/**
  * Julio's message to the Bot. Everything the Bot wrote (the question and the options he picked) is
  * quoted, so none of it reads as his words; only the options' letters or what he typed are his.
  */
@@ -86,6 +123,8 @@ export function nukoQuestionAnswerText(
   answer: NukoBotQuestionAnswer,
   /** Nuko's own line, quoted after his answer: what became of a relayed worker question. */
   note?: string,
+  /** The draft the card asked to send, as the Bot wrote it. */
+  draft: NukoBotDraft | null = null,
 ): string {
   const noted = note === undefined ? "" : `\n\n${quote(`Nuko: ${note}`)}`;
   if (!("option" in answer) && !("options" in answer)) {
@@ -103,7 +142,11 @@ export function nukoQuestionAnswerText(
   const letters = indexes.map(nukoOptionLetter).join(", ");
   const typed = "options" in answer && answer.text !== undefined ? answer.text.trim() : "";
   const own = typed === "" ? letters : `${letters}\n\n${typed}`;
-  return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}${noted}`;
+  const sent =
+    "option" in answer && answer.draft !== undefined
+      ? `\n\n${nukoSentDraftText(answer.draft, draft)}`
+      : "";
+  return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}${sent}${noted}`;
 }
 
 /** What became of the worker question a card relays, for the Bot that hears Julio's answer. */
@@ -232,6 +275,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         question.options,
         answer,
         nukoSourceNote(question),
+        question.draft,
       ),
       attachments: [],
       // Behind a running turn; an idle Bot starts it at once.

@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  NukoBotDraft,
   NukoBotQuestionAnswer,
   NukoBotQuestionOption,
   ProviderUserInputAnswers,
@@ -97,7 +98,22 @@ export const nukoSubjectKey = (subject: string): string | null => {
 };
 
 /** The subject a key names, as a Bot gave it. */
-export const nukoSubjectOfKey = (key: string) => key.slice("subject:".length);
+export const nukoSubjectOfKey = (key: string) =>
+  key.slice("subject:".length).replace(/#draft-[0-9a-f]{16}$/u, "");
+
+/**
+ * The key of a card that asks to send a draft about a subject. Bots asking to send the same draft
+ * share one card; Julio's answer about the mail itself, or about another draft of it, does not
+ * hold it. FNV-1a over the draft, so every machine makes the same key.
+ */
+export const nukoDraftSubjectKey = (subjectKey: string, draft: NukoBotDraft): string => {
+  const text = JSON.stringify([draft.kind, draft.to, draft.subject ?? null, draft.body]);
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(text)) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return `${subjectKey}#draft-${hash.toString(16).padStart(16, "0")}`;
+};
 
 /**
  * Which of two cards about one subject stands when Bots on two machines asked at the same moment:
