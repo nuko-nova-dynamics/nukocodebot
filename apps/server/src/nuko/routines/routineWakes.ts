@@ -1,7 +1,9 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as BotService from "../../bots/BotService.ts";
+import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as BotChatCas from "../botChatCas.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
 import * as NukoQuestions from "../botChat/questions.ts";
@@ -28,11 +30,12 @@ export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, 
     Effect.gen(function* () {
       const bots = yield* BotService.BotService;
       const routines = yield* RoutineService.RoutineService;
+      const projectionsOpt = yield* Effect.serviceOption(ProjectionStoreV2);
       return BotService.BotService.of({
         ...bots,
         // Untraced like upstream's: it runs for every milestone.
         handleMilestone: Effect.fnUntraced(function* (event, recovered) {
-          const handled =
+          let handled =
             event.type === "thread.run_settled" && event.threadId !== null
               ? yield* routines.handleRunSettled({
                   threadId: event.threadId,
@@ -40,6 +43,20 @@ export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, 
                   outcome: event.outcome,
                 })
               : false;
+          // Silent (`noSync: true`) thread reminders finish quietly without waking the owning Bot.
+          if (
+            !handled &&
+            event.type === "thread.run_settled" &&
+            event.threadId !== null &&
+            event.outcome === "completed" &&
+            Option.isSome(projectionsOpt)
+          ) {
+            handled = yield* CheckBacks.isSilentThreadReminderRun(
+              projectionsOpt.value,
+              event.threadId,
+              event.runId,
+            );
+          }
           if (handled && event.type === "thread.run_settled" && event.threadId !== null)
             yield* bots.forgetWorkerEnd(event.threadId, event.runId);
           if (!handled) yield* bots.handleMilestone(event, recovered);

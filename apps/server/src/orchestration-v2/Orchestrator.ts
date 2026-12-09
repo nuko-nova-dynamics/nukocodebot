@@ -1,5 +1,5 @@
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
-import type { NukoBotGroupMeta, NukoBotTurn } from "@t3tools/contracts"; // nuko:
+import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
@@ -2883,6 +2883,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return true;
   });
 
+  const isReminderOwnerValid = Effect.fn("Orchestrator.isReminderOwnerValid")(function* (
+    target: OrchestrationV2AppThread,
+    ownerBotId: ThreadId,
+  ) {
+    if (target.deletedAt !== null || target.archivedAt !== null) return false;
+    const owner =
+      target.id === ownerBotId
+        ? target
+        : yield* projectionStore.findThread(ownerBotId).pipe(Effect.orElseSucceed(() => null));
+    const ownerLive =
+      owner !== null &&
+      nukoIsBot(owner) &&
+      owner.deletedAt === null &&
+      owner.archivedAt === null;
+    if (!ownerLive) return false;
+    return (
+      target.id === ownerBotId ||
+      (!nukoIsBot(target) &&
+        target.lineage.relationshipToParent !== "subagent" &&
+        (target.groupedUnderThreadId === ownerBotId ||
+          target.lineage.parentThreadId === ownerBotId))
+    );
+  });
+
+  const isStaleQueuedReminder = (
+    projection: OrchestrationV2ThreadProjection,
+    run: OrchestrationV2Run,
+  ) => {
+    const queuedMessage = projection.messages.find((message) => message.id === run.userMessageId);
+    const ownerBotId = queuedMessage?.nukoReminderOwnerBotId;
+    if (ownerBotId === undefined) return Effect.succeed(false);
+    return isReminderOwnerValid(projection.thread, ownerBotId).pipe(Effect.map((valid) => !valid));
+  };
+
   const startNextQueuedRunOnce = Effect.fn("Orchestrator.startNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -2925,7 +2959,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
       while (
         storedQueuedRun !== undefined &&
-        isStalePullRequestWatchWake(projection, storedQueuedRun)
+        (isStalePullRequestWatchWake(projection, storedQueuedRun) ||
+          (yield* isStaleQueuedReminder(projection, storedQueuedRun)))
       ) {
         yield* writeSystemEvents(
           queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
@@ -8268,6 +8303,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
       });
     }
+    // nuko: Atomic ownership & owner-liveness guard under the target thread's dispatch lock.
+    if (command.requireOwnerBotThreadId !== undefined) {
+      if (!(yield* isReminderOwnerValid(projection.thread, command.requireOwnerBotThreadId))) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+        });
+      }
+    }
     // nuko: Compare-and-swap precondition checked atomically under the thread's dispatch lock
     // in durable message arrival order (including assistant messages and steers).
     if (command.ifLatestMessageId !== undefined) {
@@ -9405,6 +9449,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...nukoCopyBotTurn(command), // nuko:
+        ...(command.requireOwnerBotThreadId === undefined
+          ? {}
+          : { nukoReminderOwnerBotId: command.requireOwnerBotThreadId }), // nuko:
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -9837,6 +9884,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...nukoCopyBotTurn(command), // nuko:
+        ...(command.requireOwnerBotThreadId === undefined
+          ? {}
+          : { nukoReminderOwnerBotId: command.requireOwnerBotThreadId }), // nuko:
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
@@ -10692,6 +10742,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
       ...nukoCopyBotTurn(command), // nuko:
+      ...(command.requireOwnerBotThreadId === undefined
+        ? {}
+        : { nukoReminderOwnerBotId: command.requireOwnerBotThreadId }), // nuko:
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
       id: command.messageId,
       threadId: command.threadId,

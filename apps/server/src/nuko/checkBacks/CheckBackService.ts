@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { nukoIsBot, type RunId, type ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -15,7 +15,7 @@ import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
-import { deliverNukoBotWake } from "../wakeDelivery.ts";
+import { deliverNukoBotWake, deliverNukoThreadReminder } from "../wakeDelivery.ts";
 import {
   cancelCheckBack,
   CHECK_BACK_LATE_THRESHOLD_MS,
@@ -32,7 +32,107 @@ import {
 } from "./store.ts";
 
 const CHECK_BACK_POLL_INTERVAL = "30 seconds";
-const EXPLICIT_OFFSET = /(?:Z|[+-]\d{2}:\d{2})$/iu;
+const STRICT_ISO_TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|([+-])(\d{2}):(\d{2}))$/u;
+const DURATION_WHOLE = /^(?:\s*\d+\s*[smhd])+$/iu;
+const DURATION_PART = /(\d+)\s*([smhd])/giu;
+const DURATION_UNIT_MS: Readonly<Record<string, number>> = {
+  s: 1_000,
+  m: 60_000,
+  h: 60 * 60_000,
+  d: 24 * 60 * 60_000,
+};
+
+export const SILENT_THREAD_REMINDER_WAKE_PREFIX = "nuko:thread-reminder:silent:";
+
+const isLeapYear = (year: number): boolean =>
+  (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+
+const daysInMonth = (year: number, month: number): number => {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+};
+
+/** Validates an ISO-8601 timestamp with an explicit offset and real calendar date (rejects Feb 30, date-only, etc.). */
+export const parseStrictIsoTimestampMs = (raw: string): number | null => {
+  const match = STRICT_ISO_TIMESTAMP.exec(raw.trim());
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const ms = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, "0"));
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  let offsetMinutes = 0;
+  if (match[8] !== "Z") {
+    const sign = match[9] === "-" ? -1 : 1;
+    const offH = Number(match[10]);
+    const offM = Number(match[11]);
+    if (offH > 23 || offM > 59) return null;
+    offsetMinutes = sign * (offH * 60 + offM);
+  }
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  return utcMs - offsetMinutes * 60_000;
+};
+
+/**
+ * Returns true when `runId` on a non-Bot worker `threadId` was started by a silent (`noSync: true`)
+ * thread reminder with no human steer. Bot main-thread runs always return false so `noteMessaged`
+ * still stamps `messagedAt` if the Bot explicitly alerts Julio via `send_to_user`.
+ */
+export const isSilentThreadReminderRun = Effect.fn("CheckBackService.isSilentThreadReminderRun")(
+  function* (
+    projections: ProjectionStoreV2["Service"],
+    threadId: ThreadId,
+    runId: RunId,
+  ): Effect.fn.Return<boolean> {
+    const thread = yield* projections
+      .findThread(threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (thread === null || nukoIsBot(thread)) return false;
+    const records = yield* projections
+      .getThreadRecords(threadId, ["runs", "messages"], { runIds: [runId] })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (records === null) return false;
+    const run = records.runs.find((candidate) => candidate.id === runId);
+    if (run === undefined) return false;
+    const prompt = records.messages.find((message) => message.id === run.userMessageId);
+    if (
+      prompt === undefined ||
+      !String(prompt.id).startsWith(SILENT_THREAD_REMINDER_WAKE_PREFIX) ||
+      prompt.createdBy !== "agent" ||
+      prompt.creationSource !== "server"
+    ) {
+      return false;
+    }
+    return !records.messages.some(
+      (message) => message.runId === runId && message.createdBy === "user",
+    );
+  },
+);
+
+/** Parses a human-friendly relative duration like "5m", "1h30m", "2d" into milliseconds, or null. */
+export const parseCheckBackDelayMs = (raw: string): number | null => {
+  const trimmed = raw.trim();
+  if (trimmed === "" || !DURATION_WHOLE.test(trimmed)) return null;
+  const seenUnits = new Set<string>();
+  let totalMs = 0;
+  for (const match of trimmed.matchAll(DURATION_PART)) {
+    const amount = Number(match[1]);
+    const unit = match[2]!.toLowerCase();
+    if (!Number.isSafeInteger(amount) || amount <= 0 || seenUnits.has(unit)) return null;
+    seenUnits.add(unit);
+    const factor = DURATION_UNIT_MS[unit];
+    if (factor === undefined) return null;
+    const next = totalMs + amount * factor;
+    if (!Number.isSafeInteger(next)) return null;
+    totalMs = next;
+  }
+  return totalMs > 0 ? totalMs : null;
+};
 
 export class CheckBackError extends Schema.TaggedError<CheckBackError>()("NukoCheckBackError", {
   message: Schema.String,
@@ -40,9 +140,15 @@ export class CheckBackError extends Schema.TaggedError<CheckBackError>()("NukoCh
 
 export interface ScheduleCheckBackInput {
   readonly botThreadId: ThreadId;
+  /** Optional target thread (the Bot's own thread or a live thread it leads) for a thread-scoped reminder. */
+  readonly targetThreadId?: ThreadId | undefined;
   readonly note: string;
+  readonly inDuration?: string | undefined;
   readonly delayMinutes?: number | undefined;
+  readonly at?: string | undefined;
   readonly runAt?: string | undefined;
+  /** Keep the wake silent to Julio (default true). */
+  readonly noSync?: boolean | undefined;
   readonly setBy: "julio" | "bot";
 }
 
@@ -52,6 +158,7 @@ export class CheckBackService extends Context.Service<
     readonly list: (
       botThreadId: ThreadId,
       includeSettled?: boolean,
+      targetThreadId?: ThreadId,
     ) => Effect.Effect<ReadonlyArray<CheckBackRecord>, CheckBackError>;
     readonly schedule: (input: ScheduleCheckBackInput) => Effect.Effect<
       {
@@ -63,6 +170,7 @@ export class CheckBackService extends Context.Service<
     readonly cancel: (
       botThreadId: ThreadId,
       checkBackId: string,
+      targetThreadId?: ThreadId,
     ) => Effect.Effect<
       {
         readonly checkBacks: ReadonlyArray<CheckBackRecord>;
@@ -79,12 +187,20 @@ const formatCheckBackWakeText = (row: CheckBackRecord, nowMs: number): string =>
   const lateMs = Number.isNaN(scheduledMs) ? 0 : nowMs - scheduledMs;
   const lateLine =
     lateMs > CHECK_BACK_LATE_THRESHOLD_MS
-      ? `Late wake: this check-back was scheduled for ${row.runAt} (about ${Math.round(lateMs / 60_000)} minutes ago, likely while the server was offline or paused).`
+      ? `Late wake: this reminder was scheduled for ${row.runAt} (about ${Math.round(lateMs / 60_000)} minutes ago, likely while the server was offline or paused).`
       : null;
+  const header =
+    row.targetThreadId !== null
+      ? `Thread reminder (${row.checkBackId}, thread ${row.targetThreadId}, set by ${row.setBy} at ${row.createdAt}).`
+      : `Scheduled check-back (${row.checkBackId}, set by ${row.setBy} at ${row.createdAt}).`;
+  const silentLine = row.noSync
+    ? "Silent reminder (noSync): stay on this thread and do not message Julio unless something needs him."
+    : null;
   const safeNote = maskSecretsIn(nukoClip(row.note, 500)).text;
   return [
-    `Scheduled check-back (${row.checkBackId}, set by ${row.setBy} at ${row.createdAt}).`,
+    header,
     ...(lateLine === null ? [] : [lateLine]),
+    ...(silentLine === null ? [] : [silentLine]),
     `Note: ${safeNote}`,
   ].join("\n");
 };
@@ -103,18 +219,30 @@ const make = Effect.gen(function* () {
     nowMs: number,
   ) {
     const text = formatCheckBackWakeText(row, nowMs);
-    const outcome = yield* deliverNukoBotWake({
-      projections,
-      threads,
-      botThreadId: row.botThreadId,
-      wakeId: row.wakeId,
-      text,
-      summary: `Check-back: ${row.note}`,
-      outcome: "completed",
-      checkExistingFirst: true,
-    });
+    const outcome =
+      row.targetThreadId !== null && row.targetThreadId !== row.botThreadId
+        ? yield* deliverNukoThreadReminder({
+            projections,
+            threads,
+            botThreadId: row.botThreadId,
+            targetThreadId: row.targetThreadId,
+            wakeId: row.wakeId,
+            text,
+            summary: `Thread reminder: ${row.note}`,
+            checkExistingFirst: true,
+          })
+        : yield* deliverNukoBotWake({
+            projections,
+            threads,
+            botThreadId: row.botThreadId,
+            wakeId: row.wakeId,
+            text,
+            summary: row.targetThreadId !== null ? `Thread reminder: ${row.note}` : `Check-back: ${row.note}`,
+            outcome: "completed",
+            checkExistingFirst: true,
+          });
     if (outcome === "sent" || outcome === "dropped") {
-      yield* finishCheckBack(sql, row.checkBackId, outcome, nowIso).pipe(Effect.ignore);
+      yield* finishCheckBack(sql, row, outcome, nowIso).pipe(Effect.ignore);
     }
   });
 
@@ -127,7 +255,7 @@ const make = Effect.gen(function* () {
       const rows = yield* listDueOrStartingCheckBacks(sql, nowIso);
       for (const row of rows) {
         if (row.state === "scheduled") {
-          const claimed = yield* claimCheckBack(sql, row.checkBackId, nowIso);
+          const claimed = yield* claimCheckBack(sql, row, nowIso);
           if (!claimed) continue;
         }
         yield* deliverOne(row, nowIso, nowMs);
@@ -146,23 +274,51 @@ const make = Effect.gen(function* () {
   const fail = (message: string) => new CheckBackError({ message });
   const storageFail = () => fail("Check-backs could not be read or saved.");
 
+  const verifyOwnedTargetThread = Effect.fn("CheckBackService.verifyOwnedTargetThread")(function* (
+    botThreadId: ThreadId,
+    targetThreadId: ThreadId,
+  ) {
+    if (targetThreadId === botThreadId) return;
+    const target = yield* projections
+      .findThread(targetThreadId)
+      .pipe(Effect.mapError(storageFail));
+    if (target === null || target.deletedAt !== null || target.archivedAt !== null) {
+      return yield* fail(`Thread ${targetThreadId} was not found or is archived.`);
+    }
+    if (nukoIsBot(target)) {
+      return yield* fail("Cannot schedule a thread reminder on another Bot's thread.");
+    }
+    if (target.lineage.relationshipToParent === "subagent") {
+      return yield* fail("Cannot schedule a thread reminder on a read-only subagent thread.");
+    }
+    if (
+      target.groupedUnderThreadId !== botThreadId &&
+      target.lineage.parentThreadId !== botThreadId
+    ) {
+      return yield* fail(
+        `Thread ${targetThreadId} is not led by this Bot. You can only remind yourself on your own thread or a thread you lead.`,
+      );
+    }
+  });
+
   const list: CheckBackService["Service"]["list"] = Effect.fn("CheckBackService.list")(function* (
     botThreadId: ThreadId,
     includeSettled = false,
+    targetThreadId?: ThreadId,
   ) {
-    return yield* listBotCheckBacks(sql, botThreadId, includeSettled).pipe(
+    return yield* listBotCheckBacks(sql, botThreadId, includeSettled, targetThreadId).pipe(
       Effect.mapError(storageFail),
     );
   });
 
   const cancel: CheckBackService["Service"]["cancel"] = Effect.fn("CheckBackService.cancel")(
-    function* (botThreadId: ThreadId, checkBackId: string) {
+    function* (botThreadId: ThreadId, checkBackId: string, targetThreadId?: ThreadId) {
       if (checkBackId.trim() === "") return yield* fail("cancel requires checkBackId.");
-      const cancelled = yield* cancelCheckBack(sql, botThreadId, checkBackId).pipe(
+      const cancelled = yield* cancelCheckBack(sql, botThreadId, checkBackId, targetThreadId).pipe(
         Effect.mapError(storageFail),
       );
       if (!cancelled) return yield* fail(`No scheduled check-back ${checkBackId} found.`);
-      const checkBacks = yield* list(botThreadId);
+      const checkBacks = yield* list(botThreadId, false, targetThreadId);
       return { checkBacks, checkBackId };
     },
     (effect) => lock.withPermits(1)(effect),
@@ -173,27 +329,47 @@ const make = Effect.gen(function* () {
       if (holdsSecret(input.note)) {
         return yield* fail("Check-back notes must not contain secrets or credentials.");
       }
-      if (
-        (input.delayMinutes === undefined && input.runAt === undefined) ||
-        (input.delayMinutes !== undefined && input.runAt !== undefined)
-      ) {
-        return yield* fail("schedule requires exactly one of delayMinutes or runAt.");
+      if (input.noSync !== undefined && input.targetThreadId === undefined) {
+        return yield* fail(
+          "noSync requires threadId (pass threadId to configure silence on a thread-scoped reminder).",
+        );
+      }
+      if (input.targetThreadId !== undefined) {
+        yield* verifyOwnedTargetThread(input.botThreadId, input.targetThreadId);
+      }
+      const timingCount = [
+        input.inDuration,
+        input.delayMinutes,
+        input.at,
+        input.runAt,
+      ].filter((value) => value !== undefined).length;
+      if (timingCount !== 1) {
+        return yield* fail("schedule requires exactly one of in, delayMinutes, at, or runAt.");
       }
       const now = yield* DateTime.now;
       const nowMs = DateTime.toEpochMillis(now);
       const nowIso = DateTime.formatIso(now);
 
       let targetMs: number;
-      if (input.delayMinutes !== undefined) {
+      if (input.inDuration !== undefined) {
+        const delayMs = parseCheckBackDelayMs(input.inDuration);
+        if (delayMs === null) {
+          return yield* fail(
+            'in must be a relative duration such as "5m", "30m", "2h", "1h30m", or "1d".',
+          );
+        }
+        targetMs = nowMs + delayMs;
+      } else if (input.delayMinutes !== undefined) {
         targetMs = nowMs + input.delayMinutes * 60_000;
       } else {
-        if (!EXPLICIT_OFFSET.test(input.runAt!)) {
-          return yield* fail("runAt must include an explicit timezone offset (e.g. Z or -05:00).");
+        const absoluteTs = input.at ?? input.runAt!;
+        const parsed = parseStrictIsoTimestampMs(absoluteTs);
+        if (parsed === null) {
+          return yield* fail(
+            "runAt/at must be a valid ISO-8601 timestamp with an explicit timezone offset (e.g. 2026-12-09T16:30:00-05:00 or Z).",
+          );
         }
-        targetMs = Date.parse(input.runAt!);
-        if (Number.isNaN(targetMs)) {
-          return yield* fail("runAt must be a valid ISO-8601 timestamp.");
-        }
+        targetMs = parsed;
       }
       const deltaMs = targetMs - nowMs;
       if (deltaMs < CHECK_BACK_MIN_DELAY_MS || deltaMs > CHECK_BACK_MAX_DELAY_MS) {
@@ -204,14 +380,22 @@ const make = Effect.gen(function* () {
         Effect.provide(SecureRandom.layerWebCrypto),
       );
       const checkBackId = `cb_${uuid.slice(0, 8)}`;
-      const wakeId = `nuko:checkback:${checkBackId}`;
+      const noSync = input.noSync ?? true;
+      const wakeId =
+        input.targetThreadId !== undefined
+          ? noSync
+            ? `${SILENT_THREAD_REMINDER_WAKE_PREFIX}${checkBackId}`
+            : `nuko:thread-reminder:${checkBackId}`
+          : `nuko:checkback:${checkBackId}`;
       const runAt = DateTime.formatIso(DateTime.makeUnsafe(targetMs));
 
       const inserted = yield* insertCheckBackIfUnderCap(sql, {
         checkBackId,
         botThreadId: input.botThreadId,
+        targetThreadId: input.targetThreadId ?? null,
         runAt,
         note: nukoClip(input.note, 500),
+        noSync,
         setBy: input.setBy,
         createdAt: nowIso,
         wakeId,
@@ -222,7 +406,7 @@ const make = Effect.gen(function* () {
         );
       }
 
-      const checkBacks = yield* list(input.botThreadId);
+      const checkBacks = yield* list(input.botThreadId, false, input.targetThreadId);
       return { checkBacks, checkBackId };
     },
   );

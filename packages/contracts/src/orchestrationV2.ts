@@ -1667,6 +1667,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   ...nukoBotTurnFields, // nuko:
+  /** nuko: owning Bot re-verified before starting a queued thread reminder run. */
+  nukoReminderOwnerBotId: Schema.optional(ThreadId),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
@@ -4056,6 +4058,8 @@ export const OrchestrationV2Command = Schema.Union([
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     /** nuko: compare-and-swap precondition; rejects when the thread's latest message does not match. */
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString),
+    /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */
+    requireOwnerBotThreadId: Schema.optional(ThreadId),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,

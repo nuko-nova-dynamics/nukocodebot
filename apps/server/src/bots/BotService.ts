@@ -1892,8 +1892,34 @@ const make = Effect.gen(function* () {
     removeWatch,
     moveWorkers,
     handleMilestone,
-    forgetWorkerEnd: Effect.fn("BotService.forgetWorkerEnd")((threadId, runId) =>
-      heldEnds.remove(threadId, runId).pipe(Effect.ignoreCause({ log: true })),
+    forgetWorkerEnd: Effect.fn("BotService.forgetWorkerEnd")(
+      (threadId, runId) =>
+        Effect.gen(function* () {
+          yield* heldEnds.remove(threadId, runId);
+          // Mark the worker done in any open batch watch so sibling completions are not held
+          // waiting for a silent reminder or quiet routine run that skips waking the Bot.
+          const home = yield* environment.getEnvironmentId;
+          const member: BatchMember = { environmentId: home, threadId };
+          const thread = yield* projectionStore
+            .findThread(threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          const leaderId =
+            thread?.groupedUnderThreadId ?? thread?.lineage.parentThreadId ?? null;
+          if (leaderId === null) return;
+          const now = yield* Clock.currentTimeMillis;
+          const released = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              const group = yield* wakeBatch.groupOf(leaderId, member);
+              if (group === undefined) return false;
+              const remaining = yield* wakeBatch.markDone(group.groupId, group.members, member, now);
+              if (remaining > 0) return false;
+              return (yield* wakeBatch.release(group.groupId)) > 0;
+            }),
+          );
+          if (released) yield* flushWakes(leaderId);
+        }),
+      locked,
+      Effect.ignoreCause({ log: true }),
     ),
     workerReplyStatus: Effect.fn("BotService.workerReplyStatus")(
       (botThreadId, environmentId, threadId) =>

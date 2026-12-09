@@ -92,6 +92,7 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { WorkerMoveControl } from "../nuko/workerMove/store.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -14146,6 +14147,272 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
             .pipe(Effect.flip);
           assert.equal(afterSteerErr._tag, "OrchestratorNewerMessageError");
           assert.include(afterSteerErr.message, String(steerMsgId));
+        }),
+    );
+
+    it.effect(
+      "enforces requireOwnerBotThreadId under the dispatch lock and keeps silent thread reminder runs hidden from shell completion",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const ownerBotId = ThreadId.make("b4-owner-bot");
+          const otherBotId = ThreadId.make("b4-other-bot");
+          const workerThreadId = ThreadId.make("b4-worker-thread");
+          const projectId = queueResumeDisabledInstanceProjectId;
+
+          for (const [id, title] of [
+            [ownerBotId, "Owner Bot"],
+            [otherBotId, "Other Bot"],
+          ] as const) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`b4-create-${id}`),
+              threadId: id,
+              projectId,
+              title,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              botConfig: { enabled: true, muteChildren: false },
+              createdBy: "user",
+              creationSource: "web",
+            });
+          }
+
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("b4-create-worker"),
+            threadId: workerThreadId,
+            projectId,
+            title: "Worker Thread",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            groupedUnderThreadId: ownerBotId,
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+
+          // 1) Wrong owner rejected atomically under the target thread's dispatch lock.
+          const rejected = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("b4-wrong-owner"),
+              threadId: workerThreadId,
+              messageId: MessageId.make("nuko:thread-reminder:silent:cb_wrong"),
+              text: "Stale Bot reminder",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              requireOwnerBotThreadId: otherBotId,
+              createdBy: "agent",
+              creationSource: "server",
+            })
+            .pipe(Effect.flip);
+          assert.equal(rejected._tag, "OrchestratorCommandRejectedError");
+
+          // 2) Correct owner succeeds with a silent thread reminder. While active/running, the
+          // shell preserves live activity (watchBatch still sees the thread working); once
+          // completed, ProjectionStore hides the completed silent run so ThreadNotificationCoordinator
+          // never emits "Thread completed" to Julio.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("b4-silent-ok"),
+            threadId: workerThreadId,
+            messageId: MessageId.make("nuko:thread-reminder:silent:cb_ok"),
+            text: "Silent thread reminder",
+            attachments: [],
+            dispatchMode: { type: "defer_start" },
+            requireOwnerBotThreadId: ownerBotId,
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          const projBeforeComplete = yield* orchestrator.getThreadProjection(workerThreadId);
+          const silentRun = projBeforeComplete.runs[0]!;
+          const now = yield* DateTime.now;
+          const events = yield* EventSink.EventSinkV2;
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make("b4-silent-running"),
+                type: "run.updated",
+                threadId: workerThreadId,
+                runId: silentRun.id,
+                occurredAt: now,
+                payload: { ...silentRun, status: "running", startedAt: now },
+              },
+            ],
+          });
+          const runningShell = yield* projections.getThreadShell(workerThreadId);
+          assert.isNotNull(runningShell);
+          assert.equal(runningShell!.activeRunId, silentRun.id);
+          assert.equal(runningShell!.activityRunStatus, "running");
+
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make("b4-silent-completed"),
+                type: "run.updated",
+                threadId: workerThreadId,
+                runId: silentRun.id,
+                occurredAt: now,
+                payload: { ...silentRun, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+          const completedShell = yield* projections.getThreadShell(workerThreadId);
+          assert.isNotNull(completedShell);
+          assert.isNull(completedShell!.activeRunId);
+          assert.isNull(completedShell!.latestRunId);
+          assert.isNull(completedShell!.latestRunCompletedAt);
+
+          // 2b) On a Bot's OWN thread (`botConfig != null`), a completed silent reminder stays
+          // visible as latestRunId so desktop notifications still fire when `send_to_user` stamps
+          // a fresh `messagedAt` even if a prior turn was interrupted.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("b4-bot-own-silent"),
+            threadId: ownerBotId,
+            messageId: MessageId.make("nuko:thread-reminder:silent:cb_bot_own"),
+            text: "Bot own silent reminder",
+            attachments: [],
+            dispatchMode: { type: "defer_start" },
+            requireOwnerBotThreadId: ownerBotId,
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          const botProj = yield* orchestrator.getThreadProjection(ownerBotId);
+          const botSilentRun = botProj.runs[0]!;
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make("b4-bot-own-completed"),
+                type: "run.updated",
+                threadId: ownerBotId,
+                runId: botSilentRun.id,
+                occurredAt: now,
+                payload: { ...botSilentRun, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+          const botShell = yield* projections.getThreadShell(ownerBotId);
+          assert.isNotNull(botShell);
+          assert.equal(botShell!.latestRunId, botSilentRun.id);
+
+          // 3) Queue a reminder behind a busy run, then archive the owning Bot: new reminders are
+          // rejected under the dispatch lock and queued ones cancel before starting.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("b4-busy-blocker"),
+            threadId: workerThreadId,
+            messageId: MessageId.make("b4-msg-blocker"),
+            text: "Busy work",
+            attachments: [],
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const blockerRun = (yield* orchestrator.getThreadProjection(workerThreadId)).runs.find(
+            (r) => String(r.userMessageId) === "b4-msg-blocker",
+          )!;
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("b4-queued-before-archive"),
+            threadId: workerThreadId,
+            messageId: MessageId.make("nuko:thread-reminder:silent:cb_queued"),
+            text: "Queued before owner archive",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            requireOwnerBotThreadId: ownerBotId,
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          const projQueued = yield* orchestrator.getThreadProjection(workerThreadId);
+          const queuedMsg = projQueued.messages.find(
+            (m) => String(m.id) === "nuko:thread-reminder:silent:cb_queued",
+          );
+          const queuedRunBefore = projQueued.runs.find(
+            (r) => String(r.userMessageId) === "nuko:thread-reminder:silent:cb_queued",
+          );
+          assert.equal(queuedMsg?.nukoReminderOwnerBotId, ownerBotId);
+          assert.equal(queuedRunBefore?.status, "queued");
+
+          yield* orchestrator
+            .dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make("b4-archive-owner"),
+              threadId: ownerBotId,
+            })
+            .pipe(Effect.provideService(WorkerMoveControl, true));
+          const afterOwnerArchived = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("b4-after-owner-archive"),
+              threadId: workerThreadId,
+              messageId: MessageId.make("nuko:thread-reminder:silent:cb_owner_archived"),
+              text: "Archived owner reminder",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              requireOwnerBotThreadId: ownerBotId,
+              createdBy: "agent",
+              creationSource: "server",
+            })
+            .pipe(Effect.flip);
+          assert.equal(afterOwnerArchived._tag, "OrchestratorCommandRejectedError");
+
+          // Complete the active blocker run and resume queue: the queued reminder for the
+          // archived owner MUST be cancelled by startNextQueuedRunOnce instead of starting.
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make("b4-blocker-completed"),
+                type: "run.updated",
+                threadId: workerThreadId,
+                runId: blockerRun.id,
+                occurredAt: now,
+                payload: { ...blockerRun, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("b4-resume-stale-queued"),
+            threadId: workerThreadId,
+          });
+          const projAfterResume = yield* orchestrator.getThreadProjection(workerThreadId);
+          const queuedRunAfterResume = projAfterResume.runs.find(
+            (r) => String(r.userMessageId) === "nuko:thread-reminder:silent:cb_queued",
+          );
+          assert.equal(queuedRunAfterResume?.status, "cancelled");
+
+          // 4) Reassigning workerThreadId to otherBotId rejects ownerBotId under the dispatch lock.
+          yield* orchestrator
+            .dispatch({
+              type: "thread.metadata.update",
+              commandId: CommandId.make("b4-reassign-worker"),
+              threadId: workerThreadId,
+              groupedUnderThreadId: otherBotId,
+            })
+            .pipe(Effect.provideService(WorkerMoveControl, true));
+          const afterReassign = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("b4-after-reassign"),
+              threadId: workerThreadId,
+              messageId: MessageId.make("nuko:thread-reminder:silent:cb_stale"),
+              text: "Stale owner reminder after reassignment",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              requireOwnerBotThreadId: ownerBotId,
+              createdBy: "agent",
+              creationSource: "server",
+            })
+            .pipe(Effect.flip);
+          assert.equal(afterReassign._tag, "OrchestratorCommandRejectedError");
         }),
     );
   },

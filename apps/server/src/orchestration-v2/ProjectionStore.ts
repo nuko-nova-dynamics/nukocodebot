@@ -2325,17 +2325,33 @@ function activeProviderGoalForShell(
   return providerThreads.find((thread) => thread.id === activeProviderThreadId)?.goal ?? null;
 }
 
+const SILENT_THREAD_REMINDER_PREFIX = "nuko:thread-reminder:silent:";
+
 function isSilentRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
-  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages" | "turnItems">,
 ): boolean {
-  return (
+  const prompt = projection.messages.find((message) => message.id === run.userMessageId);
+  if (prompt === undefined) return false;
+  if (
     run.status !== "failed" &&
-    projection.messages.some(
-      (message) => message.id === run.userMessageId && idleCompactionOf(message) !== undefined,
-    ) &&
+    idleCompactionOf(prompt) !== undefined &&
     !projection.turnItems.some(
       (item) => item.runId === run.id && item.type === "compaction" && item.status === "failed",
+    )
+  ) {
+    return true;
+  }
+  // Hide completed silent reminders only on non-Bot worker threads; Bot threads gate desktop
+  // notifications on `botConfig.messagedAt` and need completed runs visible after interrupted turns.
+  return (
+    projection.thread.botConfig == null &&
+    run.status === "completed" &&
+    String(prompt.id).startsWith(SILENT_THREAD_REMINDER_PREFIX) &&
+    prompt.createdBy === "agent" &&
+    prompt.creationSource === "server" &&
+    !projection.messages.some(
+      (candidate) => candidate.runId === run.id && candidate.createdBy === "user",
     )
   );
 }
@@ -10630,16 +10646,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const isSilentShellRun = (alias: string) => {
       const run = sql.literal(alias);
       return sql`(
-        ${run}.status <> 'failed'
-        AND EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_messages prompt
-          WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
-            AND ${isIdleCompactionMessage("prompt")}
-        ) AND NOT EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_turn_items compaction
-          WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
-            AND compaction.type = 'compaction'
-            AND compaction.status = 'failed'
+        (
+          ${run}.status <> 'failed'
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages prompt
+            WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
+              AND ${isIdleCompactionMessage("prompt")}
+          ) AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items compaction
+            WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
+              AND compaction.type = 'compaction'
+              AND compaction.status = 'failed'
+          )
+        ) OR (
+          ${run}.status = 'completed'
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads th
+            WHERE th.thread_id = ${run}.thread_id
+              AND json_extract(th.payload_json, '$.botConfig') IS NULL
+          )
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages prompt
+            WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
+              AND prompt.message_id LIKE ${`${SILENT_THREAD_REMINDER_PREFIX}%`}
+              AND json_extract(prompt.payload_json, '$.createdBy') = 'agent'
+              AND json_extract(prompt.payload_json, '$.creationSource') = 'server'
+          ) AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages steer
+            WHERE steer.run_id = ${run}.run_id
+              AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+          )
         )
       )`;
     };

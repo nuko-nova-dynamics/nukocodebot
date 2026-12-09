@@ -185,6 +185,8 @@ export interface ThreadManagementSendInput {
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
   /** nuko: compare-and-swap precondition; rejects when the thread's latest message does not match. */
   readonly ifLatestMessageId?: string;
+  /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */
+  readonly requireOwnerBotThreadId?: ThreadId;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -1009,6 +1011,9 @@ const make = Effect.gen(function* () {
       ...(input.ifLatestMessageId === undefined
         ? {}
         : { ifLatestMessageId: input.ifLatestMessageId }),
+      ...(input.requireOwnerBotThreadId === undefined
+        ? {}
+        : { requireOwnerBotThreadId: input.requireOwnerBotThreadId }),
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
