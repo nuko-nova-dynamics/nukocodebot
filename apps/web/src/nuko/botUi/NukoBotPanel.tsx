@@ -24,6 +24,7 @@ import { NukoBotGoals } from "./NukoBotGoals";
 import { NukoBotLibrary } from "./NukoBotLibrary";
 import { NukoBotOpenWork } from "./NukoBotOpenWork";
 import { useNukoRoutineFocus } from "./botPanelFocus";
+import "./botMotion.css";
 
 type Tab = "activity" | "library" | "growth" | "settings";
 
@@ -69,6 +70,8 @@ export function NukoBotPanel(props: {
   ];
   return (
     <>
+      {/* botMotion.css slides the panel holding this in on the drawer ease. */}
+      <span hidden data-nuko-bot-panel="" />
       <div className="flex flex-col items-center gap-1.5 px-4 pt-4 pb-1.5">
         <NukoBotAvatarPicker
           threadRef={props.threadRef}

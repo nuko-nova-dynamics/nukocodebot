@@ -94,7 +94,7 @@ export function NukoBotAvatarPicker(props: {
           />
         </span>
       </PopoverTrigger>
-      <PopoverPopup side="bottom" align="center" className="w-72">
+      <PopoverPopup side="bottom" align="center" className="w-72" data-nuko-popover="">
         <div className="flex items-center justify-between pb-2">
           <span className="text-xs font-medium text-muted-foreground">
             <T>Avatar</T>

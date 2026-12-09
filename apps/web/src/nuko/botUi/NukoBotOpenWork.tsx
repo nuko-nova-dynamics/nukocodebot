@@ -117,6 +117,7 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
           sideOffset={20}
           width="md"
           padding="none"
+          data-nuko-popover=""
         >
           <div className="flex flex-col">
             <div className="flex items-start justify-between gap-2 px-4 pt-3.5 pb-2.5">
@@ -295,6 +296,7 @@ function ClosedRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef }
           sideOffset={20}
           width="md"
           padding="none"
+          data-nuko-popover=""
         >
           <div className="flex flex-col">
             <div className="flex items-start justify-between gap-2 px-4 pt-3.5 pb-2.5">

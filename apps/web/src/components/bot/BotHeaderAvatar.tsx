@@ -4,6 +4,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useState } from "react";
 
 import { NukoBotChatStyles } from "~/nuko/botUi/NukoBotChat";
+import { NukoAvatarFeedback } from "~/nuko/botUi/NukoAvatarFeedback"; // nuko:
 import { NukoDesktopPresence } from "~/nuko/botUi/NukoDesktopPresence"; // nuko:
 import { useQuietThreadShell } from "~/state/entities";
 import { BotAvatar } from "./BotAvatar";
@@ -28,16 +29,19 @@ export function BotHeaderAvatar(props: { threadRef: ScopedThreadRef }) {
       {bot.botConfig?.standbyOf === undefined ? (
         <NukoDesktopPresence threadRef={props.threadRef} />
       ) : null}
-      <BotAvatar
-        threadId={bot.id}
-        choice={bot.botConfig?.avatar}
-        state={pose}
-        mood={status.mood}
-        size={22}
-        live
-        followPointer
-        act={hovered ? "greet" : null}
-      />
+      {/* nuko: perks up, shakes and dozes */}
+      <NukoAvatarFeedback threadId={bot.id} idle={status.state === "idle" && status.needsYou === 0}>
+        <BotAvatar
+          threadId={bot.id}
+          choice={bot.botConfig?.avatar}
+          state={pose}
+          mood={status.mood}
+          size={22}
+          live
+          followPointer
+          act={hovered ? "greet" : null}
+        />
+      </NukoAvatarFeedback>
     </span>
   );
 }

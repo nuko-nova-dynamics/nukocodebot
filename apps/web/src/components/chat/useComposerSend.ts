@@ -112,6 +112,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { threadEnvironment } from "../../state/threads";
 import { readThreadShell } from "../../state/entities";
 import { nukoBotMentionSends } from "@t3tools/client-runtime/nuko/bot-mentions";
+import { nukoReportSendFailed } from "~/nuko/botUi/sendFailures"; // nuko:
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
@@ -1955,6 +1956,7 @@ export function useComposerSend(input: ComposerSendInput) {
           threadIdForSend,
           thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
         );
+        nukoReportSendFailed(threadIdForSend); // nuko: a Bot's avatar shakes
         if (
           draftId &&
           (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)

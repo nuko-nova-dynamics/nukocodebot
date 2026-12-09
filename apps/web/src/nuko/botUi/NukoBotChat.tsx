@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { TimelineRow } from "~/components/chat/timelineRowContext";
 import { nukoBotTint, parseCssColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { nukoChatDayKey, nukoOpensTimeGroup } from "./botChatTimes.logic";
+import { nukoMotion } from "../motion/motion";
 import "./botChat.css";
 
 function TimeAbove(props: { createdAt: string }) {
@@ -72,9 +73,10 @@ function subscribeToTheme(onChange: () => void): () => void {
 
 type ChatBot = NukoBotCandidate & { readonly title: string };
 
-const SWITCH_FADE_MS = 180;
-
-/** Fades the chat in when it mounts, which its key makes happen each time Julio switches Bots. */
+/**
+ * Fades the chat in on the gentle spring when it mounts, which its key makes happen each time
+ * Julio switches Bots. Under Reduce Motion it is a short plain fade.
+ */
 function SwitchFade() {
   const markRef = useRef<HTMLSpanElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the chat lane in the DOM once per Bot switch and cancels it when the next switch starts
@@ -83,11 +85,9 @@ function SwitchFade() {
     const lane = markRef.current
       ?.closest("[data-chat-column]")
       ?.querySelector<HTMLElement>('[data-workspace-area="conversation"]');
-    if (lane == null || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const fade = lane.animate([{ opacity: 0.35 }, { opacity: 1 }], {
-      duration: SWITCH_FADE_MS,
-      easing: "ease-out",
-    });
+    const timing = nukoMotion("spring-gentle");
+    if (lane == null || timing.duration === 0) return;
+    const fade = lane.animate([{ opacity: 0.35 }, { opacity: 1 }], timing);
     return () => fade.cancel();
   }, []);
   return <span hidden ref={markRef} />;
