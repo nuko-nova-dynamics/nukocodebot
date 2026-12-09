@@ -177,7 +177,12 @@ const sameRoutineModel = (left: ModelSelection, right: ModelSelection) =>
  */
 export type RoutineActor =
   | { readonly kind: "user"; readonly by?: "page" | "card" | undefined }
-  | { readonly kind: "bot"; readonly julioMessageId?: string | undefined };
+  | {
+      readonly kind: "bot";
+      readonly julioMessageId?: string | undefined;
+      /** Turn started by a live manager Bot's message attested from a turn Julio started. */
+      readonly managerJulioTurn?: true | undefined;
+    };
 
 const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
   type: "interval",
@@ -503,8 +508,13 @@ const make = Effect.gen(function* () {
           "A heartbeat runs on the heartbeat model in Settings, not a model of its own.",
           request.id,
         );
-      // A model is a cost, so a Bot sets one only when the user's own message asked for it.
-      if (actor.kind === "bot" && actor.julioMessageId === undefined)
+      // A model is a cost, so a Bot sets one only when the user's own message asked for it
+      // (directly or through an attested message from its manager Bot).
+      if (
+        actor.kind === "bot" &&
+        actor.julioMessageId === undefined &&
+        actor.managerJulioTurn !== true
+      )
         return yield* fail(
           "Set a routine's model only in a turn the user's own message started. Ask the user first.",
           request.id,
@@ -750,6 +760,26 @@ const make = Effect.gen(function* () {
       // as it was.
       if (existing === null) {
         yield* upsert({ enabled: false, schedule: DEFAULT_ROUTINE_SCHEDULE });
+      } else if (request.modelSelection !== undefined) {
+        // An attested model change (and any pause) applies now; only the faster clock waits.
+        yield* scheduledTasks
+          .upsert({
+            id,
+            requireExisting: true,
+            title: existing.title,
+            prompt: existing.prompt,
+            enabled: !liveEnabled && existing.enabled ? false : existing.enabled,
+            schedule: existing.schedule,
+            projectId: existing.projectId,
+            threadMode: "new_thread",
+            workspaceStrategy: existing.workspaceStrategy,
+            modelSelection,
+            runtimeMode: existing.runtimeMode,
+            interactionMode: existing.interactionMode,
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(asRoutineSave, Effect.mapError(fromTaskError));
       } else if (!liveEnabled && existing.enabled) {
         // A pause in the same request takes effect now; only the faster clock waits.
         yield* scheduledTasks
@@ -757,6 +787,9 @@ const make = Effect.gen(function* () {
           .pipe(asRoutineSave, Effect.mapError(fromTaskError));
       }
       yield* updateRoutineOwner(sql, id, { pending }).pipe(Effect.mapError(saveFailed));
+      if (modelChanged) {
+        yield* resetRoutineFailures(sql, id, internal).pipe(Effect.ignoreCause({ log: true }));
+      }
       createdRequestId = requestId;
     } else if (asksUser && rateFaster && requestedWebhookMs !== undefined) {
       // Everything but the rate applies now; the pending change holds only the rate, so it

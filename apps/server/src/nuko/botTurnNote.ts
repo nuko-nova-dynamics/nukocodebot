@@ -8,6 +8,7 @@ import {
   nukoIsBot,
   NukoLinkedBot,
   type EnvironmentId,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadShell,
   type RunId,
@@ -81,6 +82,7 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
         ? { actsForMe: true as const }
         : {}),
       ...(attested && turn.starter !== undefined ? { personRunId: turn.runId } : {}),
+      ...(attested && turn.byJulio ? { personOnly: true as const } : {}),
       ...(attested ? {} : { unattested: true as const }),
     },
   };
@@ -326,6 +328,39 @@ const before = (message: { readonly createdAt: DateTime.Utc }, time: number) =>
   DateTime.toEpochMillis(message.createdAt) < time;
 
 /**
+ * A direct local MCP message from another Bot whose server-attested turn was started by Julio's
+ * own message. Excludes linked relays, Bot group chats, wakes, and unattested sends.
+ */
+const nukoIsAttestedJulioBotMessage = (
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "notification"
+    | "delegatedCompletion"
+    | "senderThreadId"
+    | "linkedSender"
+    | "nukoBotGroup"
+    | "nukoBotTurn"
+    | "context"
+  >,
+): message is typeof message & { readonly senderThreadId: ThreadId } =>
+  message.createdBy === "agent" &&
+  message.creationSource === "mcp" &&
+  message.scheduledTaskId === undefined &&
+  message.notification === undefined &&
+  message.delegatedCompletion === undefined &&
+  message.context?.guest === undefined &&
+  message.linkedSender === undefined &&
+  message.nukoBotGroup === undefined &&
+  message.senderThreadId !== undefined &&
+  message.nukoBotTurn !== undefined &&
+  message.nukoBotTurn.unattested !== true &&
+  message.nukoBotTurn.personRunId !== undefined &&
+  message.nukoBotTurn.personOnly === true;
+
+/**
  * The one attestation for a Bot's call. The call carries the run its provider had taken when it
  * arrived (nukoCaptureWithThreads); this reads that run only while it is still the active one, so a call
  * that straddles a turn change gets nothing. Provider MCP clients live for the whole session, so
@@ -383,6 +418,21 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
   // Julio's turn: his own message started the run, and no one else's message joined it. A steer
   // of his into a run something else started, such as a notification, does not make it his.
   const byJulio = starter !== undefined && julio.length === userMessages.length;
+  // A single-source attested Bot turn: one Bot's server-attested Julio-turn message started the
+  // run before the call, and every message in the run came from that same Bot with the same
+  // attestation (no mixed-source steers). Callers still verify the sender is a live manager Bot.
+  const attestedBotSender: ThreadId | null =
+    !byJulio &&
+    original !== undefined &&
+    before(original, enteredAt) &&
+    nukoIsAttestedJulioBotMessage(original) &&
+    userMessages.every(
+      (message) =>
+        nukoIsAttestedJulioBotMessage(message) &&
+        message.senderThreadId === original.senderThreadId,
+    )
+      ? original.senderThreadId
+      : null;
   if ((yield* activeRun(threads, threadId)) !== runId) return undefined;
   return {
     runId,
@@ -396,6 +446,8 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     someByJulio: julio.length > 0,
     /** When he typed them all: his latest. */
     julioMessageId: byJulio ? (julio.at(-1)?.id ?? null) : null,
+    /** Sender of an attested Julio-turn Bot message that started and solely drove this run. */
+    attestedBotSender,
   };
 });
 

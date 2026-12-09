@@ -25,6 +25,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   OrchestrationV2ThreadProjectionJson,
+  RunId,
   ScheduledTaskId,
   type ServerProvider,
   ThreadId,
@@ -3340,4 +3341,62 @@ it.effect.each([{ requested: "werkstatt/baseline", blocking: "werkstatt" }])(
         yield* check(testCase.requested);
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect("strips nukoBotTurn attestation when editing a queued Bot message", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const threadId = ThreadId.make("thread:queued-edit-bot-turn");
+      yield* launches.launch(
+        launchInput({
+          command: CommandId.make("launch:queued-edit-bot-turn"),
+          thread: threadId,
+          message: "Initial active turn.",
+        }),
+      );
+      const messageId = MessageId.make("msg:queued-manager");
+      const sent = yield* threads.sendToThread({
+        projectId,
+        commandId: CommandId.make("send:queued-manager"),
+        threadId,
+        messageId,
+        senderThreadId: ThreadId.make("thread:nico"),
+        nukoBotTurn: {
+          bot: "Nico",
+          personRunId: RunId.make("run:nico-julio"),
+          personOnly: true,
+        },
+        text: "Original manager instruction.",
+        attachments: [],
+        mode: "queue",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const beforeEdit = (yield* threads.getThreadProjection(threadId)).messages.find(
+        (message) => message.id === messageId,
+      );
+      assert.isDefined(beforeEdit?.nukoBotTurn?.personRunId);
+      yield* threads.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make("edit:queued-manager"),
+        threadId,
+        runId: sent.run.id,
+        text: "Replaced instruction.",
+      });
+      const projection = yield* threads.getThreadProjection(threadId);
+      const editedMessage = projection.messages.find((message) => message.id === messageId);
+      assert.isDefined(editedMessage);
+      assert.equal(editedMessage.text, "Replaced instruction.");
+      assert.isUndefined(editedMessage.nukoBotTurn);
+      const editedTurnItem = projection.turnItems.find(
+        (item) => item.type === "user_message" && item.messageId === messageId,
+      );
+      if (editedTurnItem !== undefined && editedTurnItem.type === "user_message") {
+        assert.isUndefined(editedTurnItem.nukoBotTurn);
+      }
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );

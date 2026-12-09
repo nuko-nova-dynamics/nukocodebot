@@ -18,6 +18,8 @@ export const NukoBotTurn = Schema.Struct({
   actsForMe: Schema.optional(Schema.Literal(true)),
   /** The Bot's run that Julio's own message started, when the call came from it. */
   personRunId: Schema.optional(RunId),
+  /** Every user message in `personRunId` was Julio's own (no other-sender steers). */
+  personOnly: Schema.optional(Schema.Literal(true)),
   /** The server could not tie the call to a run of the Bot. */
   unattested: Schema.optional(Schema.Literal(true)),
 });

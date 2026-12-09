@@ -105,7 +105,7 @@ const render = (metadata: { readonly nukoBotTurn?: NukoBotTurn }, text = "Use th
     text,
   );
 const actsForMe = { ...caller, botConfig: { actsForMe: true as const } };
-const personTurn = { bot: "Nico", personRunId: typed.runId! };
+const personTurn = { bot: "Nico", personRunId: typed.runId!, personOnly: true as const };
 const unattested = { bot: "Nico", unattested: true };
 
 it.effect("sends a worker one verified line, not the slash command that started the turn", () =>

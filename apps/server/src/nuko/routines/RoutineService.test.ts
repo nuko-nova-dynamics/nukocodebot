@@ -990,6 +990,39 @@ it.effect(
         yield* scheduled.runNow({ id: routine.task.id });
         assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, model);
 
+        // Manager-Bot attested Julio turn can set the routine's model without widening rate or dream gates.
+        const fromManager = yield* routines.save(
+          { id: routine.task.id, botThreadId: botId, modelSelection: cheaper },
+          { kind: "bot", managerJulioTurn: true },
+        );
+        assert.isTrue(fromManager.ownModel);
+        assert.deepStrictEqual(fromManager.task.modelSelection, cheaper);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE nuko_routines SET consecutive_failures = 4 WHERE task_id = ${routine.task.id}`;
+        const managerFast = yield* routines.save(
+          {
+            id: routine.task.id,
+            botThreadId: botId,
+            schedule: fifteenMinutes,
+            modelSelection: model,
+          },
+          { kind: "bot", managerJulioTurn: true },
+        );
+        assert.isNotNull(managerFast.pendingChange);
+        assert.deepStrictEqual(managerFast.task.modelSelection, model);
+        assert.isTrue(managerFast.ownModel);
+        const [failuresAfterModelChange] = yield* sql<{ readonly consecutive_failures: number }>`
+          SELECT consecutive_failures FROM nuko_routines WHERE task_id = ${routine.task.id}
+        `;
+        assert.strictEqual(failuresAfterModelChange?.consecutive_failures, 0);
+        const managerDream = yield* routines
+          .save(
+            { botThreadId: botId, kind: "dream", enabled: true },
+            { kind: "bot", managerJulioTurn: true },
+          )
+          .pipe(Effect.flip);
+        assert.include(managerDream.message, "Only the user can turn on");
+
         // Saving a model preserves a pending fast schedule; resetting returns to Bot's model.
         yield* routines.save(
           { id: routine.task.id, botThreadId: botId, schedule: fifteenMinutes },

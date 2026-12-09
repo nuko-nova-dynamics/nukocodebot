@@ -1,4 +1,6 @@
 import {
+  nukoIsBot,
+  nukoReportsUpTo,
   type NukoBotChatEvent,
   OrchestratorMcpFailure,
   type Routine,
@@ -14,7 +16,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import { nukoClip } from "../botChat/clip.ts";
-import { nukoCallerTurn } from "../callerTurn.ts";
+import { nukoAttestedTurn, nukoCallerRunFor } from "../botTurnNote.ts";
 import { nukoBotCheckBackHandler } from "../checkBacks/tool.ts";
 import { nukoBotIntentHandler } from "../intents/tool.ts";
 import { heartbeatMaintenanceView } from "../maintenanceStatus.ts";
@@ -55,13 +57,56 @@ const readerBot = Effect.gen(function* () {
   return botThreadId;
 });
 
-/** A Bot's save, which applies a faster rate at once only in a turn Julio's own message started. */
-const botActor = Effect.fn("RoutineTools.botActor")(function* (botThreadId: ThreadId) {
+/** Whether `botId` reports to live Bot `managerId`, directly or through other Bots. */
+const reportsUpTo = Effect.fn("RoutineTools.reportsUpTo")(function* (
+  botId: ThreadId,
+  managerId: ThreadId,
+  bots: BotService.BotService["Service"],
+  threads: ThreadManagementService.ThreadManagementService["Service"],
+) {
+  if (managerId === botId) return false;
+  const others = yield* bots.otherBots(botId);
+  if (!others.some((other) => other.threadId === managerId)) return false;
+  const shells = yield* Effect.forEach(
+    [botId, ...others.map((other) => other.threadId)],
+    (id) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+    { concurrency: 8 },
+  );
+  const roster = shells.filter(
+    (shell): shell is NonNullable<typeof shell> =>
+      shell !== null && shell.deletedAt === null && shell.archivedAt === null && nukoIsBot(shell),
+  );
+  return nukoReportsUpTo(botId, managerId, roster);
+});
+
+/**
+ * A Bot's save: applies a faster rate at once only in a turn Julio's own message started, and lets
+ * a Bot set its routine's model when a live manager Bot started the turn from a turn Julio started.
+ */
+const botActor = Effect.fn("RoutineTools.botActor")(function* (
+  botThreadId: ThreadId,
+  options?: { readonly checkManagerJulioTurn?: boolean | undefined },
+) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const { julioMessageId } = yield* nukoCallerTurn(threads, botThreadId);
+  const run = yield* nukoCallerRunFor(threads, botThreadId);
+  const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
+  const julioMessageId = turn?.julioMessageId ?? null;
+  if (julioMessageId !== null) {
+    return { kind: "bot" as const, julioMessageId };
+  }
+  const managerJulioTurn =
+    options?.checkManagerJulioTurn === true &&
+    turn !== undefined &&
+    turn.attestedBotSender !== null &&
+    (yield* reportsUpTo(
+      botThreadId,
+      turn.attestedBotSender,
+      yield* BotService.BotService,
+      threads,
+    ));
   return {
     kind: "bot" as const,
-    ...(julioMessageId === null ? {} : { julioMessageId }),
+    ...(managerJulioTurn ? { managerJulioTurn: true as const } : {}),
   };
 });
 
@@ -193,7 +238,9 @@ export const layer = McpToolAccess.toLayer(
                   ? {}
                   : { webhookEveryMs: minIntervalMinutes * 60_000 }),
               },
-              yield* botActor(botThreadId),
+              yield* botActor(botThreadId, {
+                checkManagerJulioTurn: fields.modelSelection !== undefined,
+              }),
             )
             .pipe(Effect.mapError(routineFailure));
           return { ...(yield* summarize(routine)), nukoChat: routineChatEvent(before, routine) };

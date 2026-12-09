@@ -2893,10 +2893,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? target
         : yield* projectionStore.findThread(ownerBotId).pipe(Effect.orElseSucceed(() => null));
     const ownerLive =
-      owner !== null &&
-      nukoIsBot(owner) &&
-      owner.deletedAt === null &&
-      owner.archivedAt === null;
+      owner !== null && nukoIsBot(owner) && owner.deletedAt === null && owner.archivedAt === null;
     if (!ownerLive) return false;
     return (
       target.id === ownerBotId ||
@@ -14369,6 +14366,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const editedAttachments =
       command.attachments === undefined ? {} : { attachments: command.attachments };
     const { followsThreadSelection: _followsThreadSelection, ...pinnedMessage } = queuedMessage;
+    // Replacing a queued message's text invalidates any prior Bot turn attestation.
+    const { nukoBotTurn: _editedBotTurn, ...editedMessageBase } =
+      command.modelSelection === undefined ? queuedMessage : pinnedMessage;
     yield* emitEvent({
       type: "message.updated",
       threadId: command.threadId,
@@ -14377,7 +14377,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       providerInstanceId: queuedRun.providerInstanceId,
       occurredAt: now,
       payload: withoutGuestAttribution({
-        ...(command.modelSelection === undefined ? queuedMessage : pinnedMessage),
+        ...editedMessageBase,
         text: command.text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),
@@ -14385,6 +14385,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     });
     if (queuedTurnItem !== undefined && queuedTurnItem.type === "user_message") {
+      const { nukoBotTurn: _editedTurnItemBotTurn, ...editedTurnItemBase } = queuedTurnItem;
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -14393,7 +14394,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
         payload: withoutGuestAttribution({
-          ...queuedTurnItem,
+          ...editedTurnItemBase,
           text: command.text,
           ...editedAttachments,
           ...(command.context ? { context: command.context } : {}),
