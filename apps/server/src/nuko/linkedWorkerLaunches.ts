@@ -85,6 +85,7 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
   bots: BotService["Service"],
   links: Pick<PeerLinks["Service"], "get">,
   openWork?: Pick<OpenWork["Service"], "linkedOpened">,
+  onWorkerWatched?: (environmentId: EnvironmentId, threadId: ThreadId) => Effect.Effect<void>,
 ) {
   /** The launch or follow-up is open work of the Bot until it reports the outcome. */
   const recordOpenWork = (input: {
@@ -226,6 +227,9 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
         reason: "launched",
       })
       .pipe(Effect.mapError(() => mayHaveStarted(pending.environmentId)));
+    if (onWorkerWatched !== undefined) {
+      yield* onWorkerWatched(pending.environmentId, result.threadId).pipe(Effect.ignore);
+    }
     if (recovered) {
       const summary = "Linked launch confirmed";
       const text = `Watch update. ${summary}. Read thread "${result.threadId}" with environmentId "${pending.environmentId}".`;
@@ -330,13 +334,30 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
       yield* bots
         .addWatch(botThreadId, { environmentId, threadId, runId, reason: "launched" })
         .pipe(Effect.mapError(storageError));
+      if (onWorkerWatched !== undefined) {
+        yield* onWorkerWatched(environmentId, threadId).pipe(Effect.ignore);
+      }
       return result;
     }
 
     const launch = params as typeof Launch.parametersSchema.Type;
     const link = yield* links.get(environmentId).pipe(Effect.mapError(storageError));
     if (Option.isNone(link) || (launch.attachments?.length ?? 0) > 0) {
-      return yield* forwarding.call(scope, tool, environmentId, params);
+      const result = yield* forwarding.call(scope, tool, environmentId, params);
+      if (
+        Option.isSome(link) &&
+        onWorkerWatched !== undefined &&
+        !nukoIsBoxLaunchPending(result) &&
+        typeof result === "object" &&
+        result !== null &&
+        "threadId" in result
+      ) {
+        yield* onWorkerWatched(
+          environmentId,
+          (result as { readonly threadId: ThreadId }).threadId,
+        ).pipe(Effect.ignore);
+      }
+      return result;
     }
     const linkedAt = DateTime.formatIso(link.value.linkedAt);
     const key =

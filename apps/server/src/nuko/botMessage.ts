@@ -1,12 +1,17 @@
 import {
   EnvironmentId,
+  MessageId,
   type NukoBotGroupMeta,
+  type OrchestrationV2ThreadShell,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
+  nukoIsBot,
 } from "@t3tools/contracts";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -20,7 +25,12 @@ import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import { interactionModeRank, runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import { assertSameLink } from "../mcp/linkOrigin.ts";
-import { assertTargetWithinLimits, loadCaller, unavailable } from "../mcp/threadAccess.ts";
+import {
+  assertLiveCaller,
+  assertTargetWithinLimits,
+  loadCaller,
+  unavailable,
+} from "../mcp/threadAccess.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -29,6 +39,13 @@ import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { enabledForThreadOrLinked, mcpFailure } from "./mcpHelpers.ts";
 import { nukoMarkHandoff, nukoMarkLinkedHandoff } from "./botChat/handoff.ts";
+import {
+  enqueueBotRelayMessage,
+  type InboundPeerBotEntry,
+  isAuthorizedRelayWorker,
+  listInboundPeerBots,
+} from "./botRelay.ts";
+import { nukoLinkedBot } from "./botTurnNote.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 
@@ -156,9 +173,18 @@ const linkedBots = Effect.fn("Nuko.linkedBots")(function* (
     scope.client?.linked === true ||
     scope.linkedEnvironments === false
   )
-    return { bots: [], unreachable: [] };
+    return {
+      bots: [] as Array<BotEntry>,
+      unreachable: [] as Array<Unreachable>,
+      reachableEnvironments: new Set<EnvironmentId>(),
+    };
   const listed = yield* forwarding.value.links(scope).pipe(Effect.option);
-  if (Option.isNone(listed)) return { bots: [], unreachable: [] };
+  if (Option.isNone(listed))
+    return {
+      bots: [] as Array<BotEntry>,
+      unreachable: [] as Array<Unreachable>,
+      reachableEnvironments: new Set<EnvironmentId>(),
+    };
   const results = yield* Effect.forEach(
     listed.value.links,
     (link) =>
@@ -170,6 +196,7 @@ const linkedBots = Effect.fn("Nuko.linkedBots")(function* (
         Effect.map((result: typeof ListResult.Type) => ({
           bots: result.bots.map((bot) => ({ ...bot, machine: link.label })),
           unreachable: [] as Array<Unreachable>,
+          reachableEnvironmentId: link.environmentId as EnvironmentId | undefined,
         })),
         Effect.catch((error: OrchestratorMcpFailure) =>
           Effect.succeed({
@@ -177,6 +204,7 @@ const linkedBots = Effect.fn("Nuko.linkedBots")(function* (
             unreachable: [
               { environmentId: link.environmentId, machine: link.label, reason: error.message },
             ],
+            reachableEnvironmentId: undefined as EnvironmentId | undefined,
           }),
         ),
       ),
@@ -185,20 +213,73 @@ const linkedBots = Effect.fn("Nuko.linkedBots")(function* (
   return {
     bots: results.flatMap((result) => result.bots),
     unreachable: results.flatMap((result) => result.unreachable),
+    reachableEnvironments: new Set(
+      results.flatMap((result) =>
+        result.reachableEnvironmentId === undefined ? [] : [result.reachableEnvironmentId],
+      ),
+    ),
   };
 });
 
-export const nukoBotListHandler = McpToolAccess.reads(() =>
-  Effect.gen(function* () {
-    const scope = yield* McpInvocationContext.McpInvocationContext;
-    const here = yield* localBots();
-    const there = yield* linkedBots(scope);
-    return {
-      bots: [...here, ...there.bots],
-      ...(there.unreachable.length === 0 ? {} : { unreachable: there.unreachable }),
-    };
-  }),
-);
+const canUseInboundRelay = Effect.fn("Nuko.canUseInboundRelay")(function* (
+  caller: OrchestrationV2ThreadShell,
+) {
+  if (caller.linkOrigin === undefined || nukoIsBot(caller, true)) return false;
+  return yield* isAuthorizedRelayWorker(caller.linkOrigin.sessionId, caller.id).pipe(
+    Effect.orElseSucceed(() => false),
+  );
+});
+
+/**
+ * Bots on the inbound linked machine that launched this worker, when no reachable outbound link
+ * points back to it. Scoped strictly to the caller's own `linkOrigin.sessionId` so unrelated
+ * threads or Bots on this machine cannot use another machine's one-way link.
+ */
+const inboundPeerBots = Effect.fn("Nuko.inboundPeerBots")(function* (
+  scope: McpInvocationContext.McpInvocationScope,
+  reachableOutbound: ReadonlySet<EnvironmentId>,
+) {
+  if (
+    scope.thread === undefined ||
+    scope.client?.linked === true ||
+    scope.linkedEnvironments === false
+  ) {
+    return [] as ReadonlyArray<InboundPeerBotEntry>;
+  }
+  const threadsOpt = yield* Effect.serviceOption(Threads.ThreadManagementService);
+  if (Option.isNone(threadsOpt)) return [] as ReadonlyArray<InboundPeerBotEntry>;
+  const caller = yield* threadsOpt.value
+    .getThreadShell(scope.thread.threadId)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (caller === null || caller.linkOrigin === undefined || !(yield* canUseInboundRelay(caller))) {
+    return [] as ReadonlyArray<InboundPeerBotEntry>;
+  }
+  const excludeEnvironments = new Set<EnvironmentId>([scope.environmentId, ...reachableOutbound]);
+  return yield* listInboundPeerBots({
+    sessionId: caller.linkOrigin.sessionId,
+    excludeEnvironments,
+  }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<InboundPeerBotEntry>));
+});
+
+const toBotEntry = (entry: InboundPeerBotEntry): BotEntry => ({
+  name: entry.name,
+  threadId: entry.threadId,
+  environmentId: entry.environmentId,
+  machine: entry.machine,
+});
+
+export const nukoListBots = Effect.fn("Nuko.listBots")(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const here = yield* localBots();
+  const there = yield* linkedBots(scope);
+  const inbound = yield* inboundPeerBots(scope, there.reachableEnvironments);
+  return {
+    bots: [...here, ...there.bots, ...inbound.map(toBotEntry)],
+    ...(there.unreachable.length === 0 ? {} : { unreachable: there.unreachable }),
+  };
+});
+
+export const nukoBotListHandler = McpToolAccess.reads(() => nukoListBots());
 
 const normalName = (name: string) => name.trim().replace(/^@/u, "").trim().toLowerCase();
 
@@ -217,6 +298,50 @@ const describe = (roster: ReadonlyArray<BotEntry>) =>
         .map((bot) => `${bot.name} (on ${bot.machine}, environmentId ${bot.environmentId})`)
         .join("; ");
 
+type ResolvedBot =
+  | { readonly bot: BotEntry; readonly via: "local" | "linked" }
+  | { readonly bot: BotEntry; readonly via: "relay"; readonly relay: InboundPeerBotEntry };
+
+const findBotWithRoute = Effect.fn("Nuko.findBotWithRoute")(function* (
+  scope: McpInvocationContext.McpInvocationScope,
+  name: string,
+  machine: string | undefined,
+  includeRelay: boolean,
+) {
+  const here = yield* localBots();
+  const local = named(here, name, machine);
+  if (local.length === 1) return { bot: local[0]!, via: "local" as const };
+  if (local.length > 1) {
+    return yield* failure(
+      "invalid_request",
+      `Several Bots are named "${name}": ${describe(local)}. Call again with machine set to the one you mean.`,
+    );
+  }
+  const there = yield* linkedBots(scope);
+  const inbound = includeRelay ? yield* inboundPeerBots(scope, there.reachableEnvironments) : [];
+  const remote: ReadonlyArray<ResolvedBot> = [
+    ...there.bots.map((bot): ResolvedBot => ({ bot, via: "linked" })),
+    ...inbound.map((relay): ResolvedBot => ({ bot: toBotEntry(relay), via: "relay", relay })),
+  ];
+  const matches = remote.filter(
+    ({ bot }) => normalName(bot.name) === normalName(name) && onMachine(machine)(bot),
+  );
+  if (matches.length === 1) return matches[0]!;
+  const unreachable =
+    there.unreachable.length === 0
+      ? ""
+      : ` Could not ask: ${there.unreachable.map((entry) => `${entry.machine} (${entry.reason})`).join("; ")}.`;
+  if (matches.length > 1)
+    return yield* failure(
+      "invalid_request",
+      `Several Bots are named "${name}": ${describe(matches.map((entry) => entry.bot))}. Call again with machine set to the one you mean.`,
+    );
+  return yield* failure(
+    "thread_not_found",
+    `No Bot named "${name}"${machine === undefined ? "" : ` on ${machine}`}. The user's Bots: ${describe([...here, ...there.bots, ...inbound.map(toBotEntry)])}.${unreachable}`,
+  );
+});
+
 /**
  * The Bot a name means: this machine's first, then the linked machines'. The other machines are
  * asked only when this one has no such Bot, or the caller named another machine.
@@ -226,25 +351,7 @@ export const findBot = Effect.fn("Nuko.findBot")(function* (
   name: string,
   machine: string | undefined,
 ) {
-  const here = yield* localBots();
-  const local = named(here, name, machine);
-  if (local.length === 1) return local[0]!;
-  const there = local.length > 1 ? { bots: [], unreachable: [] } : yield* linkedBots(scope);
-  const matches = local.length > 1 ? local : named(there.bots, name, machine);
-  if (matches.length === 1) return matches[0]!;
-  const unreachable =
-    there.unreachable.length === 0
-      ? ""
-      : ` Could not ask: ${there.unreachable.map((entry) => `${entry.machine} (${entry.reason})`).join("; ")}.`;
-  if (matches.length > 1)
-    return yield* failure(
-      "invalid_request",
-      `Several Bots are named "${name}": ${describe(matches)}. Call again with machine set to the one you mean.`,
-    );
-  return yield* failure(
-    "thread_not_found",
-    `No Bot named "${name}"${machine === undefined ? "" : ` on ${machine}`}. The user's Bots: ${describe([...here, ...there.bots])}.${unreachable}`,
-  );
+  return (yield* findBotWithRoute(scope, name, machine, false)).bot;
 });
 
 type SendInput = typeof NukoBotMessage.parametersSchema.Type;
@@ -309,7 +416,8 @@ export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
 /** t3_bot_message after its caller checks: finds the Bot, then sends as t3_thread_send would. */
 export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendInput) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
-  const bot = yield* findBot(scope, input.bot, input.machine);
+  const found = yield* findBotWithRoute(scope, input.bot, input.machine, true);
+  const { bot } = found;
   const rsiOpt = yield* Effect.serviceOption(RsiService);
   const callerThreadId = scope.thread?.threadId;
   if (Option.isSome(rsiOpt) && callerThreadId !== undefined && callerThreadId !== bot.threadId) {
@@ -324,7 +432,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
   const message = yield* nukoPrepareBotMessage(input.message);
   const target = PeerForwarding.remoteTarget(scope, bot.environmentId);
   const read = `read ${bot.name}'s answer with t3_thread_read, threadId ${bot.threadId}`;
-  if (target === undefined) {
+  if (found.via === "local" || target === undefined) {
     const { sent, broader } = yield* sendHere(scope, bot.threadId, { ...input, message });
     return {
       ...sent,
@@ -334,6 +442,64 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
       ...(broader
         ? { note: `${bot.name} runs in narrower modes than this thread, so ${read}.` }
         : {}),
+    };
+  }
+  if (found.via === "relay") {
+    const caller = yield* loadCaller();
+    yield* assertLiveCaller(caller);
+    if (
+      caller.caller === undefined ||
+      caller.caller.linkOrigin?.sessionId !== found.relay.sessionId ||
+      !(yield* canUseInboundRelay(caller.caller))
+    ) {
+      return yield* failure(
+        "capability_denied",
+        `Only threads started from ${bot.machine}'s active link can reach ${bot.name} without a link back.`,
+      );
+    }
+    // Fail fast on mode escalation instead of queueing a message that home will reject.
+    yield* assertTargetWithinLimits(caller.limits, {
+      id: bot.threadId,
+      runtimeMode: found.relay.runtimeMode,
+      interactionMode: found.relay.interactionMode,
+    });
+    const botMeta = nukoLinkedBot(caller.caller);
+    const queued = yield* enqueueBotRelayMessage({
+      peerEnvironmentId: bot.environmentId,
+      sessionId: found.relay.sessionId,
+      machine: bot.machine,
+      botThreadId: bot.threadId,
+      botName: bot.name,
+      senderThreadId: caller.caller.id,
+      senderTitle: caller.caller.title,
+      senderRuntimeMode: caller.limits.runtimeMode,
+      senderInteractionMode: caller.limits.interactionMode,
+      ...(botMeta.nukoBot === undefined ? {} : { senderBot: botMeta.nukoBot }),
+      message,
+      mode: input.mode ?? "auto",
+      requestNamespace: scope.requestNamespace,
+      ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
+    });
+    const sent = {
+      threadId: bot.threadId,
+      link: formatThreadLink(
+        { environmentId: bot.environmentId, threadId: bot.threadId },
+        bot.name,
+      ),
+      messageId: MessageId.make(`relay:${queued.id}`),
+      runId: RunId.make(`relay:${queued.id}`),
+      status: "queued" as const,
+      delivery: "queued" as const,
+    };
+    const marked = yield* nukoMarkLinkedHandoff(
+      { message, name: bot.name, environmentId: bot.environmentId },
+      sent,
+    );
+    return {
+      ...marked,
+      bot: bot.name,
+      environmentId: bot.environmentId,
+      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link.`,
     };
   }
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);

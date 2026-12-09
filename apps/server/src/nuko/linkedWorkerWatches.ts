@@ -7,6 +7,7 @@ import { LINKED_RETRY_LIMIT_MS, nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
   type EnvironmentId,
   type BotWatch,
+  nukoIsBoxLaunchPending,
   OrchestratorMcpFailure,
   type RunId,
   type RuntimeRequestId,
@@ -43,6 +44,7 @@ import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
 import { isManagedBox } from "./boxes/registry.ts";
+import { makeBotRelaySyncer, type RelayBotEntry } from "./botRelay.ts";
 import {
   ACTIVE_RUN_STATUSES,
   formatWorkerStallDetail,
@@ -661,11 +663,42 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const openWork = Option.getOrUndefined(yield* Effect.serviceOption(OpenWork.OpenWork));
       const random = yield* SecureRandom.SecureRandom;
       const moveSql = yield* workerMoveStore.pipe(Effect.orDie);
-      const launches = yield* linkedWorkerLaunches(forwarding, bots, links, openWork);
-      // A Bot's answer to a thread on a linked machine that asked it. The plain forwarding, not the
-      // launches' wrapper: an answer is not a task, so it opens no watch and no open work.
       const linkedReply = yield* NukoLinkedBotReplyHolder;
       linkedReply.environmentId = yield* environment.getEnvironmentId;
+      const botRelay = makeBotRelaySyncer({
+        homeEnvironmentId: linkedReply.environmentId,
+        sql: moveSql,
+        forwarding,
+        bots,
+        threads,
+      });
+      const authorizeRelayWorker = Effect.fn("Nuko.authorizeRelayWorker")(
+        function* (peerEnvironmentId: EnvironmentId, workerThreadId: ThreadId) {
+          if (!(yield* links.enabled)) return;
+          const link = yield* links.get(peerEnvironmentId).pipe(Effect.orElseSucceed(Option.none));
+          if (Option.isNone(link)) return;
+          const currentTime = yield* DateTime.now;
+          if (DateTime.isLessThanOrEqualTo(link.value.expiresAt, currentTime)) return;
+          yield* botRelay.authorizeWorker(
+            {
+              environmentId: link.value.environmentId,
+              label: link.value.label,
+              access: link.value.access,
+            },
+            workerThreadId,
+          );
+        },
+        (effect) => Effect.ignore(effect),
+      );
+      const launches = yield* linkedWorkerLaunches(
+        forwarding,
+        bots,
+        links,
+        openWork,
+        authorizeRelayWorker,
+      );
+      // A Bot's answer to a thread on a linked machine that asked it. The plain forwarding, not the
+      // launches' wrapper: an answer is not a task, so it opens no watch and no open work.
       const replyScope = yield* Effect.scope;
       const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
       const path = yield* Path.Path;
@@ -733,6 +766,29 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           delete linkedReply.ownsLinkedWorker;
           delete askSources.port;
         }),
+      );
+      const syncRelayPeer = Effect.fn("Nuko.syncRelayPeer")(
+        function* (
+          peerEnvironmentId: EnvironmentId,
+          authorizedSenders: ReadonlySet<ThreadId>,
+          roster?: ReadonlyArray<RelayBotEntry>,
+        ) {
+          if (authorizedSenders.size === 0 || !(yield* links.enabled)) return;
+          const link = yield* links.get(peerEnvironmentId).pipe(Effect.orElseSucceed(Option.none));
+          if (Option.isNone(link)) return;
+          const currentTime = yield* DateTime.now;
+          if (DateTime.isLessThanOrEqualTo(link.value.expiresAt, currentTime)) return;
+          yield* botRelay.syncPeer(
+            {
+              environmentId: link.value.environmentId,
+              label: link.value.label,
+              access: link.value.access,
+            },
+            authorizedSenders,
+            roster,
+          );
+        },
+        (effect) => Effect.ignore(effect),
       );
       const retries = new Map<string, { since: number; delay: number; next: number }>();
       const readWithCursor = makeWorkerReplyCursor();
@@ -967,6 +1023,33 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       yield* Effect.forever(
         Effect.andThen(Effect.sleep(LINKED_WORKER_WATCH_INTERVAL), refresh),
       ).pipe(Effect.forkScoped);
+      // Relay sync runs on its own schedule so a stalled peer never delays worker watches.
+      const relayRefresh = Effect.gen(function* () {
+        const watches = yield* bots.linkedWatches;
+        const active: Array<readonly [EnvironmentId, ThreadId]> = [];
+        for (const [, targets] of watches) {
+          for (const target of targets) {
+            if (
+              target.reason === "launched" &&
+              target.environmentId !== undefined &&
+              "threadId" in target
+            ) {
+              active.push([target.environmentId, target.threadId]);
+            }
+          }
+        }
+        const byEnv = yield* botRelay.recordWatched(active);
+        if (byEnv.size === 0) return;
+        const roster = yield* botRelay.loadRoster().pipe(Effect.orElseSucceed(() => []));
+        yield* Effect.forEach(
+          [...byEnv.entries()],
+          ([peerId, authorizedSenders]) => syncRelayPeer(peerId, authorizedSenders, roster),
+          { concurrency: 4, discard: true },
+        );
+      }).pipe(Effect.ignore);
+      yield* Effect.forever(
+        Effect.andThen(Effect.sleep(LINKED_WORKER_WATCH_INTERVAL), relayRefresh),
+      ).pipe(Effect.forkScoped);
       // Its own loop, so reads of ended items never delay the watches above.
       if (openWork !== undefined) {
         const repairState = makeLinkedRepairState();
@@ -993,7 +1076,29 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         ).pipe(Effect.forkScoped);
       }
 
-      return { ...forwarding, call: launches.call };
+      const callWithRelay: typeof launches.call = (scope, tool, environmentId, params) =>
+        launches.call(scope, tool, environmentId, params).pipe(
+          Effect.tap((result) =>
+            tool.name === "t3_thread_launch" &&
+            scope.thread !== undefined &&
+            !nukoIsBoxLaunchPending(result) &&
+            typeof (result as { readonly threadId?: unknown })?.threadId === "string"
+              ? bots.isBot(scope.thread.threadId).pipe(
+                  Effect.flatMap((fromBot) =>
+                    fromBot
+                      ? botRelay.recordWatched([
+                          [environmentId, (result as { readonly threadId: ThreadId }).threadId],
+                        ])
+                      : Effect.void,
+                  ),
+                  Effect.asVoid,
+                  Effect.ignore,
+                )
+              : Effect.void,
+          ),
+        );
+
+      return { ...forwarding, call: callWithRelay };
     }),
   ).pipe(Layer.provide(layer));
 

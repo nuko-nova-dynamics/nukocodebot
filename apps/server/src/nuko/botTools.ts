@@ -26,6 +26,7 @@ import {
   nukoBotListHandler,
   nukoBotMessageHandler,
 } from "./botMessage.ts";
+import { NukoPeerBotRelay, nukoPeerBotRelayHandler } from "./botRelay.ts";
 import {
   NukoBotGroupMessage,
   NukoPeerGroupCasCommit,
@@ -123,6 +124,7 @@ export const NukoBotTools = [
   NukoBotQuestionClose,
   NukoBotList,
   NukoBotMessage,
+  NukoPeerBotRelay,
   NukoBotGroupMessage,
   NukoPeerGroupDeliver,
   NukoPeerGroupCasCommit,
@@ -166,6 +168,7 @@ export const nukoBotHandlers = {
   t3_bot_question_close: nukoBotQuestionCloseHandler,
   t3_bot_list: nukoBotListHandler,
   t3_bot_message: nukoBotMessageHandler,
+  t3_peer_bot_relay: nukoPeerBotRelayHandler,
   t3_bot_group_message: nukoBotGroupMessageHandler,
   t3_peer_group_deliver: nukoPeerGroupDeliverHandler,
   t3_peer_group_cas_commit: nukoPeerGroupCasCommitHandler,
