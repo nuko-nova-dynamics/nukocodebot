@@ -43,6 +43,17 @@ import {
 import { startCatchUpAgent } from "./install-routine.ts";
 import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
 import { verifyOnMac } from "./mac-verify.ts";
+import {
+  classifyResolutions,
+  collectHandEdits,
+  type HandResolved,
+  type HandState,
+  handResolvedAt,
+  parseReview,
+  recordResolution,
+  type ResolutionReview,
+  reviewRefusal,
+} from "./resolution-review.ts";
 import { verifyOnBoxes } from "./remote-verify.ts";
 import { verifyBaseline } from "./test-baseline.ts";
 
@@ -55,9 +66,10 @@ if (
   action !== "verify" &&
   action !== "publish" &&
   action !== "fallback" &&
-  action !== "accept"
+  action !== "accept" &&
+  action !== "review"
 )
-  throw new Error("Use prepare, verify, publish, fallback, or accept.");
+  throw new Error("Use prepare, verify, review, publish, fallback, or accept.");
 if (dryRun && !sandbox && action !== "fallback" && action !== "accept")
   throw new Error(
     "Use --dry-run --sandbox for separate phases, or --dry-run to run them together.",
@@ -89,7 +101,7 @@ const rebrandTest = "scripts/lib/nuko/rebrand.test.ts";
 const testFile = /\.test\.[cm]?[jt]sx?$/;
 const splitFiles = (output: string) => output.split("\0").filter(Boolean);
 
-type Prepared = {
+type Prepared = HandState & {
   cycle: string;
   /** Read by catch-up scripts from before cycles, which discard a merge from another night. */
   night: string;
@@ -102,8 +114,19 @@ type Prepared = {
   cwd: string;
   botPaths?: string[];
   acceptance?: string | undefined;
-  /** `rollbackChecked` is absent on a verdict from a script that did not check rollback. */
-  verdict?: { tree: string; commit: string; passed: boolean; rollbackChecked?: boolean } | null;
+  /**
+   * `rollbackChecked` is absent on a verdict from a script that did not check rollback. `hand`
+   * names the paths the agent resolved by hand, which `publish` needs a Codex review of.
+   */
+  verdict?: {
+    tree: string;
+    commit: string;
+    passed: boolean;
+    rollbackChecked?: boolean;
+    hand?: HandResolved | undefined;
+  } | null;
+  /** The last recorded round of the Codex review of the hand-resolved paths. */
+  review?: ResolutionReview;
   /** How many times Nuko main moved after `base` and was merged in. */
   mainMoves?: number;
 };
@@ -115,6 +138,8 @@ let terminal = false;
 let handoff = false;
 /** Set while a verification runs, so the fallback hands only its failures to the agent. */
 let verifying = false;
+/** Set when `publish` refuses hand-resolved paths without a passing review. */
+let unreviewed = false;
 await job(
   root,
   "catch-up",
@@ -336,6 +361,9 @@ await job(
      */
     async function merge(prepared: Prepared) {
       const { cwd, tips } = prepared;
+      // The agent's commits and edits since the last merge or commit the script made.
+      collectHandEdits(prepared);
+      save(prepared);
       for (;;) {
         const pending = pendingMerge(cwd);
         const tip = pending
@@ -367,6 +395,8 @@ await job(
         }
         const conflicts = unstaged(cwd);
         if (conflicts.length > 0) {
+          recordResolution(prepared, tip, prepared.scratch);
+          save(prepared);
           note(`Unresolved paths: ${JSON.stringify(conflicts)}`);
           return conflicts;
         }
@@ -375,10 +405,15 @@ await job(
           verifyMigrations(cwd, [prepared.base, "HEAD", tip]);
         } catch (error) {
           if (!(error instanceof Error) || error.constructor !== Error) throw error;
+          recordResolution(prepared, tip, prepared.scratch);
+          save(prepared);
           note(error.message);
           return [migrationFile];
         }
         git(cwd, "commit", "--no-edit");
+        classifyResolutions(prepared);
+        prepared.known = git(cwd, "rev-parse", "HEAD");
+        save(prepared);
       }
     }
 
@@ -431,6 +466,7 @@ await job(
           scratch,
           cwd: worktree(repo, scratch, base),
           acceptance: ref,
+          known: base,
         };
         save(state);
       }
@@ -479,12 +515,22 @@ await job(
       }
 
       step("Regenerate branding, catalogs and lockfile");
-      regenerate();
+      try {
+        regenerate();
+      } catch (error) {
+        // What the failed attempt wrote is the script's, not the agent's, on the next verify.
+        git(cwd, "add", "-A");
+        prepared.known = git(cwd, "write-tree");
+        save(prepared);
+        throw error;
+      }
       if (git(cwd, "status", "--porcelain") !== "")
         git(cwd, "commit", "-m", "Regenerate and resolve the Nuko catch-up");
       const commit = git(cwd, "rev-parse", "HEAD");
       const tree = git(cwd, "rev-parse", "HEAD^{tree}");
-      prepared.verdict = { commit, tree, passed: false };
+      prepared.known = commit;
+      const hand = handResolvedAt(prepared, commit);
+      prepared.verdict = { commit, tree, passed: false, hand };
       save(prepared);
       await verifyChecks({
         cwd,
@@ -497,10 +543,11 @@ await job(
       });
       if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
         throw new Error("The worktree changed during verification.");
-      prepared.verdict = { commit, tree, passed: true, rollbackChecked: true };
+      prepared.verdict = { commit, tree, passed: true, rollbackChecked: true, hand };
       save(prepared);
       verifying = false;
       note(`Verified tree ${tree}.`);
+      if (hand) note(`Hand-resolved paths that need a Codex review: ${JSON.stringify(hand.paths)}`);
       console.log(`Verified tree ${tree}.`);
     }
 
@@ -524,6 +571,86 @@ await job(
       return { commit: prepared.verdict!.commit };
     }
 
+    /**
+     * Refuses a verified commit whose hand-resolved paths have no recorded Codex review of their
+     * current contents, or one that left blockers open. The agent can review and publish again.
+     */
+    function checkReview(prepared: Prepared) {
+      const hand = prepared.verdict?.hand;
+      const refusal = reviewRefusal(hand, prepared.review);
+      if (refusal) {
+        terminal = false;
+        unreviewed = true;
+        throw new Error(refusal);
+      }
+      result.handResolved = hand?.paths;
+      result.review = hand ? prepared.review : undefined;
+      if (hand && prepared.review) {
+        const { verdict, round, blockers, shoulds, provider, model, effort } = prepared.review;
+        note(
+          `Codex review of ${hand.paths.length} hand-resolved paths: ${verdict} in round ${round}, ${blockers} blockers and ${shoulds} shoulds open (${provider} ${model}, ${effort} effort).`,
+        );
+      }
+    }
+
+    /** Shows the hand-resolved paths of the verified merge, or records the agent's review of them. */
+    function review(prepared: Prepared) {
+      const { cwd, verdict } = prepared;
+      if (!verdict?.passed) throw new Error("Run verify first: Codex reviews the verified merge.");
+      if (
+        git(cwd, "rev-parse", "HEAD") !== verdict.commit ||
+        git(cwd, "status", "--porcelain") !== ""
+      )
+        throw new Error("The worktree changed after verification. Run verify again.");
+      const { hand } = verdict;
+      if (values.verdict === undefined) {
+        console.log(
+          JSON.stringify(
+            {
+              worktree: cwd,
+              commit: verdict.commit,
+              needsReview: reviewRefusal(hand, prepared.review) !== undefined,
+              // Pass both to `review --verdict`, so the record names the listing Codex saw.
+              fingerprint: hand?.fingerprint ?? null,
+              // Diff each path at `commit` against each commit in `against`.
+              paths: (prepared.handResolved ?? []).map(({ path, against }) => ({ path, against })),
+              review: prepared.review ?? null,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      if (!hand) throw new Error("No path was resolved by hand, so nothing needs a review.");
+      // The round must be the one Codex ran on this listing: same paths, same contents.
+      if (values.fingerprint !== hand.fingerprint)
+        throw new Error(
+          `The hand-resolved paths changed after the listing Codex reviewed. Have Codex review the current listing (fingerprint ${hand.fingerprint}), then record that round.`,
+        );
+      const reviewed = run(cwd, "git", [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `${String(values.commit)}^{commit}`,
+      ]);
+      if (
+        reviewed.status !== 0 ||
+        handResolvedAt(prepared, reviewed.stdout.trim())?.fingerprint !== hand.fingerprint
+      )
+        throw new Error(`Give --commit, the verified commit Codex reviewed (${verdict.commit}).`);
+      prepared.review = parseReview(
+        { ...values, commit: reviewed.stdout.trim() },
+        hand.fingerprint,
+        new Date().toISOString(),
+      );
+      save(prepared);
+      const { round, blockers, shoulds, provider, model, effort, task } = prepared.review;
+      const message = `Recorded the Codex review of ${hand.paths.length} hand-resolved paths: ${prepared.review.verdict} in round ${round}, ${blockers} blockers and ${shoulds} shoulds open (${provider} ${model}, ${effort} effort${task ? `, task ${task}` : ""}).`;
+      note(message);
+      console.log(message);
+    }
+
     /** Publishes the verified merge; returns paths a newer Nuko main left unresolved. */
     async function publish(prepared: Prepared) {
       const { cwd, base, tips, verdict } = prepared;
@@ -540,6 +667,7 @@ await job(
       if (![base, tips.main].every((parent) => ancestor(cwd, parent, commit)))
         throw new Error("The verified commit does not contain Nuko main and upstream main.");
       result.commit = commit;
+      checkReview(prepared);
       if (dryRun) {
         note(`Dry run verified ${tree} without publishing it.`);
         return [];
@@ -560,6 +688,8 @@ await job(
           terminal = true;
           step("Publish accepted merge to Nuko main");
           idle();
+          // A newer Nuko main merged into the verified commit can change the reviewed paths.
+          checkReview(prepared);
         },
         absorb: (main, moves) => absorb(prepared, main, moves),
       });
@@ -643,12 +773,17 @@ await job(
       await verify(state);
       return;
     }
+    if (action === "review") {
+      review(state);
+      return;
+    }
     let conflicts: readonly string[];
     try {
       conflicts = await publish(state);
     } catch (error) {
-      // Nuko main moved during verification, and verifying the newer merge failed.
-      if (action === "fallback" && verifying && handOffFailedCheck(error)) return;
+      // Nuko main moved during verification and verifying the newer merge failed, or the agent's
+      // hand resolutions from earlier in the cycle still need their Codex review.
+      if (action === "fallback" && (verifying || unreviewed) && handOffFailedCheck(error)) return;
       throw error;
     }
     if (conflicts.length > 0) {

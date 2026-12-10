@@ -47,6 +47,13 @@ import {
   waitForIdle,
 } from "./maintenance.ts";
 import { mergeCatalog, unstaged, verifyMigrations } from "./merge.ts";
+import {
+  collectHandEdits,
+  handResolvedAt,
+  parseReview,
+  recordResolution,
+  reviewRefusal,
+} from "./resolution-review.ts";
 import { comparisonError } from "./test-baseline.ts";
 import { runExit } from "./acceptance/runExit.ts";
 
@@ -1537,6 +1544,223 @@ NodeTest.test(
         commit: mainWithU3,
         upstream: { main: u3 },
       });
+    });
+  },
+);
+
+const passingReview = {
+  commit: "HEAD",
+  verdict: "APPROVE",
+  round: "2",
+  blockers: "0",
+  shoulds: "0",
+  provider: "codex_px",
+  model: "sol",
+  effort: "high",
+};
+
+NodeTest.test(
+  "a hand resolution needs a review, unlike a side taken whole, a regenerated catalog, or a clean merge",
+  () => {
+    withTempDir("nuko-hand-resolution-", (dir) => {
+      const cwd = initGitRepo(NodePath.join(dir, "repo"));
+      const catalog = "apps/web/src/i18n/translations/de.json";
+      const files = ["hand.txt", "theirs.txt", "ours.txt", "deleted.txt", catalog];
+      for (const file of files)
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(cwd, file)), { recursive: true });
+      for (const file of [...files, "clean.txt"])
+        NodeFS.writeFileSync(NodePath.join(cwd, file), "base\n");
+      git(cwd, "add", "-A");
+      git(cwd, "commit", "-m", "base");
+      const base = git(cwd, "rev-parse", "HEAD");
+      for (const file of files) NodeFS.writeFileSync(NodePath.join(cwd, file), "upstream\n");
+      NodeFS.writeFileSync(NodePath.join(cwd, "clean.txt"), "upstream\n");
+      git(cwd, "commit", "-am", "upstream");
+      const tip = git(cwd, "rev-parse", "HEAD");
+      git(cwd, "reset", "--hard", base);
+      for (const file of files) NodeFS.writeFileSync(NodePath.join(cwd, file), "nuko\n");
+      git(cwd, "commit", "-am", "nuko");
+      const ours = git(cwd, "rev-parse", "HEAD");
+
+      const state = { cwd, known: ours };
+      run(cwd, "git", ["merge", "--no-ff", "--no-commit", tip]);
+      NodeAssert.deepStrictEqual(unstaged(cwd).toSorted(), files.toSorted());
+      recordResolution(state, tip, dir);
+      // The agent is still resolving, so nothing is classified yet.
+      collectHandEdits(state);
+      NodeAssert.strict.equal(state.handResolved, undefined);
+      NodeFS.writeFileSync(NodePath.join(cwd, "hand.txt"), "nuko and upstream\n");
+      git(cwd, "checkout", "--theirs", "--", "theirs.txt");
+      git(cwd, "checkout", "--ours", "--", "ours.txt");
+      // Both sides changed it, so deleting it keeps neither side.
+      git(cwd, "rm", "-q", "--", "deleted.txt");
+      NodeFS.writeFileSync(NodePath.join(cwd, catalog), "{}\n");
+      git(cwd, "add", "-A");
+      git(cwd, "commit", "--no-edit");
+      collectHandEdits(state);
+      NodeAssert.deepStrictEqual(state.handResolved, [
+        { path: "deleted.txt", against: [ours, tip] },
+        { path: "hand.txt", against: [ours, tip] },
+      ]);
+
+      // A fix the agent makes after the merge is hand work too.
+      const merged = git(cwd, "rev-parse", "HEAD");
+      NodeFS.writeFileSync(NodePath.join(cwd, "clean.txt"), "fixed\n");
+      collectHandEdits(state);
+      NodeAssert.deepStrictEqual(
+        state.handResolved.map(({ path }) => path),
+        ["clean.txt", "deleted.txt", "hand.txt"],
+      );
+      git(cwd, "commit", "-am", "fix");
+      const hand = handResolvedAt(state, git(cwd, "rev-parse", "HEAD"));
+      NodeAssert.deepStrictEqual(hand.paths, ["clean.txt", "deleted.txt", "hand.txt"]);
+
+      NodeAssert.match(reviewRefusal(hand, undefined), /no Codex review covers/);
+      const at = "2026-12-10T09:00:00.000Z";
+      const blocked = parseReview(
+        { ...passingReview, verdict: "CHANGES", blockers: "1" },
+        hand.fingerprint,
+        at,
+      );
+      NodeAssert.match(reviewRefusal(hand, blocked), /1 blockers open/);
+      // Shoulds are recorded but do not hold the publish back.
+      const shoulds = parseReview(
+        { ...passingReview, verdict: "CHANGES", shoulds: "1" },
+        hand.fingerprint,
+        at,
+      );
+      NodeAssert.strict.equal(reviewRefusal(hand, shoulds), undefined);
+      NodeAssert.strict.equal(
+        reviewRefusal(hand, parseReview(passingReview, hand.fingerprint, at)),
+        undefined,
+      );
+      NodeAssert.throws(
+        () => parseReview({ ...passingReview, round: "0" }, hand.fingerprint, at),
+        /--round/,
+      );
+      // A review covers the contents it saw, not a later change to a reviewed path.
+      NodeAssert.notStrictEqual(handResolvedAt(state, merged).fingerprint, hand.fingerprint);
+      NodeAssert.strict.equal(reviewRefusal(undefined, undefined), undefined);
+    });
+  },
+);
+
+NodeTest.test(
+  "publish refuses an unreviewed hand resolution and publishes it after a passing Codex review",
+  { skip: NodePath.sep === "\\" },
+  () => {
+    const conflicted = (dir, resolve) => {
+      const { sandbox, work, baseUpstream, binDir } = verifiableCatchUpSandbox(dir);
+      const upstreamTip = commitFile(work, "shared.txt", "upstream\n");
+      git(work, "reset", "--hard", baseUpstream);
+      const mainTip = commitFile(work, "shared.txt", "nuko\n");
+      const origin = initGitRepo(NodePath.join(sandbox, "origin.git"), true);
+      const upstream = initGitRepo(NodePath.join(sandbox, "upstream.git"), true);
+      git(work, "push", origin, `${mainTip}:refs/heads/main`);
+      git(work, "push", upstream, `${upstreamTip}:refs/heads/main`);
+      const repo = cloneOrigin(sandbox, origin, upstream, {
+        commit: baseUpstream,
+        upstream: { main: baseUpstream },
+      });
+      const runTool = (phaseName, extraArgs = []) =>
+        spawnCatchUp(sandbox, repo, phaseName, extraArgs, {
+          VITE_PLUS_BIN_DIR: binDir,
+          NUKO_NODE: process.execPath,
+        });
+      const prepared = runTool("prepare");
+      NodeAssert.strict.equal(prepared.status, 0, prepared.stderr);
+      const { worktree, unresolved } = JSON.parse(
+        prepared.stdout.split("\n").find((line) => line.startsWith("{")),
+      );
+      NodeAssert.deepStrictEqual(unresolved, ["shared.txt"]);
+      resolve(worktree);
+      git(worktree, "add", "-A");
+      const verified = runTool("verify");
+      NodeAssert.strict.equal(verified.status, 0, verified.stderr);
+      return { sandbox, origin, mainTip, worktree, runTool };
+    };
+
+    withTempDir("nuko-review-gate-", (dir) => {
+      const { sandbox, origin, mainTip, worktree, runTool } = conflicted(dir, (cwd) =>
+        NodeFS.writeFileSync(NodePath.join(cwd, "shared.txt"), "nuko and upstream\n"),
+      );
+      const shown = runTool("review");
+      NodeAssert.strict.equal(shown.status, 0, shown.stderr);
+      const listing = JSON.parse(shown.stdout.slice(0, shown.stdout.lastIndexOf("}") + 1));
+      NodeAssert.strict.equal(listing.needsReview, true);
+      NodeAssert.deepStrictEqual(
+        listing.paths.map(({ path }) => path),
+        ["shared.txt"],
+      );
+
+      const refused = runTool("publish");
+      NodeAssert.strict.equal(refused.status, 1);
+      NodeAssert.match(
+        refused.stderr,
+        /no Codex review covers their current contents: \["shared\.txt"\]/,
+      );
+      NodeAssert.strict.equal(git(origin, "rev-parse", "refs/heads/main"), mainTip);
+      // The refusal leaves the cycle open for the agent.
+      const last = NodePath.join(sandbox, "catch-up", "last.json");
+      NodeAssert.strict.equal(NodeFS.existsSync(last), false);
+
+      const flags = (review) =>
+        Object.entries({ fingerprint: listing.fingerprint, ...review }).flatMap(([key, value]) => [
+          `--${key}`,
+          value,
+        ]);
+      const blocked = runTool(
+        "review",
+        flags({ ...passingReview, verdict: "CHANGES", round: "1", blockers: "1" }),
+      );
+      NodeAssert.strict.equal(blocked.status, 0, blocked.stderr);
+      NodeAssert.match(runTool("publish").stderr, /1 blockers open/);
+      NodeAssert.strict.equal(git(origin, "rev-parse", "refs/heads/main"), mainTip);
+
+      // A round Codex ran on another listing cannot be recorded for this one.
+      const stale = runTool("review", flags({ ...passingReview, fingerprint: "0".repeat(64) }));
+      NodeAssert.strict.equal(stale.status, 1);
+      NodeAssert.match(stale.stderr, /changed after the listing Codex reviewed/);
+      const elsewhere = runTool("review", flags({ ...passingReview, commit: mainTip }));
+      NodeAssert.strict.equal(elsewhere.status, 1);
+      NodeAssert.match(elsewhere.stderr, /Give --commit/);
+      const recorded = runTool("review", flags({ ...passingReview, task: "task-1" }));
+      NodeAssert.strict.equal(recorded.status, 0, recorded.stderr);
+      NodeAssert.match(recorded.stdout, /APPROVE in round 2, 0 blockers and 0 shoulds open/);
+      const published = runTool("publish");
+      NodeAssert.strict.equal(published.status, 0, published.stderr);
+      const pushed = git(origin, "rev-parse", "refs/heads/main");
+      NodeAssert.notStrictEqual(pushed, mainTip);
+      NodeAssert.strict.equal(git(origin, "show", `${pushed}:shared.txt`), "nuko and upstream");
+      const result = json(last);
+      NodeAssert.strict.equal(result.status, "ok");
+      NodeAssert.deepStrictEqual(result.handResolved, ["shared.txt"]);
+      NodeAssert.strict.equal(result.review.verdict, "APPROVE");
+      NodeAssert.strict.equal(result.review.commit, listing.commit);
+      NodeAssert.strict.equal(result.review.round, 2);
+      NodeAssert.strict.equal(result.review.blockers, 0);
+      NodeAssert.strict.equal(result.review.task, "task-1");
+      NodeAssert.match(
+        NodeFS.readFileSync(result.logPath, "utf8"),
+        /Codex review of 1 hand-resolved paths: APPROVE/,
+      );
+      NodeAssert.strict.equal(NodeFS.existsSync(worktree), false);
+    });
+
+    withTempDir("nuko-review-gate-whole-", (dir) => {
+      const { sandbox, origin, mainTip, runTool } = conflicted(dir, (cwd) =>
+        git(cwd, "checkout", "--theirs", "--", "shared.txt"),
+      );
+      const shown = runTool("review").stdout;
+      NodeAssert.match(shown, /"needsReview": false/);
+      const published = runTool("publish");
+      NodeAssert.strict.equal(published.status, 0, published.stderr);
+      const pushed = git(origin, "rev-parse", "refs/heads/main");
+      NodeAssert.notStrictEqual(pushed, mainTip);
+      NodeAssert.strict.equal(git(origin, "show", `${pushed}:shared.txt`), "upstream");
+      const result = json(NodePath.join(sandbox, "catch-up", "last.json"));
+      NodeAssert.strict.equal(result.handResolved, undefined);
+      NodeAssert.strict.equal(result.review, undefined);
     });
   },
 );

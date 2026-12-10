@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
+import type { ResolutionReview } from "./resolution-review.ts";
 
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Maintenance runs before Effect dependencies are installed.
 const windows = process.platform === "win32";
@@ -59,6 +60,7 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
     "catch-up.ts",
     "catch-up-prompt.md",
     "merge.ts",
+    "resolution-review.ts",
     "acceptance.ts",
     "install-routine.ts",
     "test-baseline.ts",
@@ -336,6 +338,16 @@ export function args() {
       commit: { type: "string" },
       repo: { type: "string" },
       "catch-up": { type: "boolean" },
+      // catch-up.ts review: the last round of the Codex review of hand-resolved paths.
+      verdict: { type: "string" },
+      round: { type: "string" },
+      blockers: { type: "string" },
+      shoulds: { type: "string" },
+      provider: { type: "string" },
+      model: { type: "string" },
+      effort: { type: "string" },
+      task: { type: "string" },
+      fingerprint: { type: "string" },
     },
   });
   const config = NodePath.join(import.meta.dirname, "config.json");
@@ -419,6 +431,10 @@ export type Result = {
   threadId?: string | undefined;
   /** The catch-up cycle the run belongs to, from `catchUpCycle`. */
   cycle?: string | undefined;
+  /** Paths the catch-up agent resolved by hand in the published merge. */
+  handResolved?: string[] | undefined;
+  /** The Codex review `publish` accepted for those paths. */
+  review?: ResolutionReview | undefined;
 };
 
 export class Skip extends Error {}

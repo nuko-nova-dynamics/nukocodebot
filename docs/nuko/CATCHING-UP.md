@@ -12,7 +12,10 @@ The nightly run starts the catch-up routine's agent when the merge has unresolve
 4. Do not hand-edit translation catalogs (`apps/{web,mobile,desktop}/src/i18n/translations/*.json`); `verify` regenerates them. If a catalog conflict blocks staging, take `--theirs` and let `verify` regenerate.
 5. For manifest conflicts, keep dependencies from both sides, start from upstream's lockfile, and preserve every SQLite migration ID and name from both parents. Stage all resolutions.
 6. Run `node scripts/nuko/catch-up.ts verify` from the original checkout (`CHECK_CHANGED_TIMEOUT` in `service.env` overrides the 2-hour per-step ceiling). Retry up to 3 times if checks fail.
-7. Run `node scripts/nuko/catch-up.ts publish` from the original checkout after verification passes. Never push or update `nuko-catch-up-accepted` by hand.
+7. Run `node scripts/nuko/catch-up.ts review`. It lists every path resolved or edited by hand since `prepare`, with the commits to diff it against. A conflicted path whose result equals one parent's version (taken whole from one side) and files `verify` regenerates (translation catalogs, `pnpm-lock.yaml`) are not listed. If it lists any, have Codex Sol review that resolution diff, fix its blockers, verify again, and record the last round with `review --commit <reviewed commit> --fingerprint <listing fingerprint> --verdict <APPROVE|CHANGES> --round <n> --blockers <open> --shoulds <open> --provider <id> --model <id> --effort <level> [--task <id>]`.
+8. Run `node scripts/nuko/catch-up.ts publish` from the original checkout after verification passes. Never push or update `nuko-catch-up-accepted` by hand.
+
+`publish` refuses a merge with hand-resolved paths unless a recorded review covers their current contents (a hash of the paths' modes and contents at the verified commit) and left no blocker open. `review` refuses to record a round whose `--fingerprint` is not the current listing's, or whose `--commit` held other contents at those paths. A merge with no hand-resolved paths publishes as before. The published run's `last.json` carries `handResolved` and the accepted `review` (verdict, round, open blockers and shoulds, provider, model, effort), and its log names them.
 
 ## When an update cannot roll back
 
