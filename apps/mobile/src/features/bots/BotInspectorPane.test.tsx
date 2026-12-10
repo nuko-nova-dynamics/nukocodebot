@@ -186,3 +186,48 @@ it("scopes dismissal to authorized live home Bots and enforces versioned rounds"
     vi.unstubAllGlobals();
   }
 });
+
+it("says how an unreported run ended, as web does", () => {
+  fixture.shells.clear();
+  fixture.permitDismiss = false;
+  const container = document.createElement("div");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(container);
+  const ended = (outcome?: NukoOpenWorkItem["outcome"]): NukoOpenWorkItem => {
+    const { outcome: _unreadable, ...item } = listedItem();
+    return { ...item, ...(outcome === undefined ? {} : { outcome }), id: outcome ?? "none" };
+  };
+  try {
+    const items = [
+      ended("completed"),
+      ended("failed"),
+      ended("interrupted"),
+      ended("cancelled"),
+      ended("unreadable"),
+      ended(),
+    ];
+    act(() =>
+      root.render(
+        <NukoBotOpenWorkSection
+          bot={makeShell(home, items)}
+          target={home}
+          items={items}
+          hidden={0}
+        />,
+      ),
+    );
+    for (const label of [
+      "Run completed, not reported",
+      "Run failed, not reported",
+      "Run interrupted, not reported",
+      "Run cancelled, not reported",
+      "Can't be read, not reported",
+      "Ended, not reported",
+    ]) {
+      expect(container.textContent).toContain(label);
+    }
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

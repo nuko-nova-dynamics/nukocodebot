@@ -32,7 +32,7 @@ import { type BotAvatarStatus, botProgressLine } from "@t3tools/client-runtime/s
 import { useBotAvatarReaction } from "../../bots/useBotAvatarReaction";
 import { useBotFidget, useBotPressGreet } from "../../bots/useBotFidget";
 import { NukoBotRowTime } from "../chat/NukoChatTime";
-import { type NukoBotRowMark, nukoBotRowView } from "./botHomeView";
+import { type NukoBotRowMark, type NukoBotRowView, nukoBotRowView } from "./botHomeView";
 import type { NukoRosterMenu, NukoSectionMenu } from "./useNukoBotRoster";
 
 type Pane = "screen" | "sidebar";
@@ -85,6 +85,16 @@ function useMarkText(mark: NukoBotRowMark | null): string | null {
   return mark.kind === "needs-you"
     ? gt`${plural({ count: mark.count }, { one: gtPart`Needs you`, other: gtPart`${{ count: mark.count }} need you` })}`
     : gt({ context: "a Bot's status: it failed and stopped" })`Stopped`;
+}
+
+/** The start of the chat's newest line, after "You:" when the user wrote it. */
+function usePreviewText(view: NukoBotRowView): string | null {
+  const gt = useGT();
+  const text = view.preview;
+  if (text === null || !view.previewByUser) return text;
+  return gt({
+    context: "a Bot list row showing the start of the user's own last message",
+  })`You: ${{ text }}`;
 }
 
 /**
@@ -195,15 +205,17 @@ function runRosterAction(
 }
 
 /**
- * Long-press on a Bot: what it is doing, else its last message, as the menu's title, and what
- * Nuko can do with a Bot.
+ * Long-press on a Bot: its chat's newest line and what it is doing, as the menu's title (web's
+ * hover shows both), and what Nuko can do with a Bot.
  */
 function BotRowMenu(props: {
   readonly row: HomeBotRow;
   readonly menu: NukoRosterMenu;
   readonly unread: boolean;
-  /** What the Bot is doing, which the menu's title says before its last message. */
+  /** What the Bot is doing, which the menu's title says after its chat's newest line. */
   readonly doing: string | null;
+  /** The start of the chat's newest line, as the row shows it. */
+  readonly preview: string | null;
   readonly children: ReactElement;
 }) {
   const gt = useGT();
@@ -213,7 +225,6 @@ function BotRowMenu(props: {
   });
   const rosterActions = useRosterActions(props.row, props.menu);
   const { bot } = props.row;
-  const preview = bot.botConfig?.messagePreview?.trim() ?? "";
   const newSection = () =>
     Dialog.prompt({
       title: gt`New section`,
@@ -242,7 +253,7 @@ function BotRowMenu(props: {
     });
   return (
     <Menu
-      title={props.doing ?? (preview === "" ? bot.title : preview)}
+      title={[props.preview, props.doing].filter((part) => part !== null).join("\n") || bot.title}
       actions={[
         // A Bot that never wrote has nothing to mark.
         ...(!props.unread && bot.botConfig?.messagedAt !== undefined
@@ -291,8 +302,8 @@ function BotRowMenu(props: {
 
 /**
  * A Bot in the Bot list, the chief included, as a row in a messaging app: its avatar, name, title
- * and when it last wrote, then what needs the user or that it stopped, and the start of its last
- * message. A long press says what a busy Bot is doing.
+ * and the time of its chat's newest line, then what needs the user or that it stopped, and the
+ * start of that line, whoever wrote it. A long press says what a busy Bot is doing.
  */
 export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   readonly row: HomeBotRow;
@@ -306,21 +317,33 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const { greeting, greet } = useBotPressGreet();
   const sidebar = props.pane === "sidebar";
   const appearance = botRowAppearance(props.pane, props.selected);
-  const view = nukoBotRowView(props.row, botProgressLine(bot));
+  const view = nukoBotRowView(props.row);
   const markText = useMarkText(view.mark);
-  const previewText = view.working
-    ? (view.preview ?? gt({ context: "a Bot's status" })`Working…`)
-    : view.preview;
+  const previewText = usePreviewText(view);
   const doing = useDoingText(props.row);
   const title = bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
   const showsTitle = useWindowDimensions().fontScale < LARGE_TEXT_SCALE;
-  const hasDetailLine = markText !== null || (previewText ?? "") !== "" || view.unread;
-  const label = [bot.title, title, view.unread ? gt`Unread` : null, markText, previewText]
+  const hasDetailLine = markText !== null || previewText !== null || view.unread;
+  // The row shows the chat's newest line; what a working Bot does is read after it.
+  const label = [
+    bot.title,
+    title,
+    view.unread ? gt`Unread` : null,
+    markText,
+    previewText,
+    view.working ? doing : null,
+  ]
     .filter((part): part is string => part != null && part !== "")
     .join(", ");
   return (
-    <BotRowMenu row={props.row} menu={props.menu} unread={view.unread} doing={doing}>
+    <BotRowMenu
+      row={props.row}
+      menu={props.menu}
+      unread={view.unread}
+      doing={doing}
+      preview={previewText}
+    >
       <RowPressable
         interactionClassName={appearance.interactionClassName}
         interactionOpacity={appearance.interactionOpacity}
@@ -401,7 +424,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                 <Text
                   className={cn(
                     "min-w-0 flex-1 text-sm",
-                    view.unread && !view.working
+                    view.unread
                       ? appearance.foregroundClassName
                       : appearance.mutedForegroundClassName,
                   )}
@@ -447,8 +470,9 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
   const { bot } = props.row;
   const { greeting, greet } = useBotPressGreet();
   const appearance = botRowAppearance(props.pane, props.selected);
-  const view = nukoBotRowView(props.row, botProgressLine(bot));
+  const view = nukoBotRowView(props.row);
   const markText = useMarkText(view.mark);
+  const previewText = usePreviewText(view);
   const doing = useDoingText(props.row);
   const label = [
     bot.title,
@@ -456,12 +480,19 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
     gt({ context: "a Bot pinned to the top of the list" })`Pinned`,
     view.unread ? gt`Unread` : null,
     markText,
-    view.working ? doing : view.preview,
+    previewText,
+    view.working ? doing : null,
   ]
     .filter((part): part is string => part != null && part !== "")
     .join(", ");
   return (
-    <BotRowMenu row={props.row} menu={props.menu} unread={view.unread} doing={doing}>
+    <BotRowMenu
+      row={props.row}
+      menu={props.menu}
+      unread={view.unread}
+      doing={doing}
+      preview={previewText}
+    >
       <RowPressable
         interactionClassName={appearance.interactionClassName}
         interactionOpacity={appearance.interactionOpacity}

@@ -147,9 +147,21 @@ export function NukoBotOpenWorkSection(props: {
       case "needsInput":
         return gt({ context: "open work state" })`Needs input`;
       case "ended":
-        return item.outcome === "unreadable"
-          ? gt({ context: "open work state" })`Can't be read, not reported`
-          : gt({ context: "open work state" })`Ended, not reported`;
+        switch (item.outcome) {
+          case "completed":
+            return gt({ context: "open work state" })`Run completed, not reported`;
+          case "failed":
+            return gt({ context: "open work state" })`Run failed, not reported`;
+          case "interrupted":
+            return gt({ context: "open work state" })`Run interrupted, not reported`;
+          case "cancelled":
+            return gt({ context: "open work state" })`Run cancelled, not reported`;
+          case "unreadable":
+            return gt({ context: "open work state" })`Can't be read, not reported`;
+          default:
+            // An older server sends no outcome.
+            return gt({ context: "open work state" })`Ended, not reported`;
+        }
       case "closed":
         return item.closedBy === "julio"
           ? gt({ context: "open work closed by the user" })`Dismissed by you`

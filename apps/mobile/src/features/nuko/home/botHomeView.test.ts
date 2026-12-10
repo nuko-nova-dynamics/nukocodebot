@@ -18,33 +18,32 @@ const bot = (id: string, botConfig: Record<string, unknown>, extra: Record<strin
 const rows = (threads: ReturnType<typeof bot>[]) =>
   buildHomeBots({ threads, environmentId: null, searching: false }).rows;
 
+const messaged = { messagedAt: "2026-12-06T03:58:00.000Z", messagePreview: "v7 is up" };
+
 describe("nukoBotRowView", () => {
   it("prioritizes needs-you over unread while keeping the message preview", () => {
-    const [waiting] = rows([
-      bot(
-        "waiting",
-        { messagedAt: "2026-11-29T08:00:00.000Z", messagePreview: "Old news." },
-        { hasPendingUserInput: true },
-      ),
-    ]);
+    const [waiting] = rows([bot("waiting", messaged, { hasPendingUserInput: true })]);
     expect(nukoBotRowView(waiting!)).toMatchObject({
       mark: { kind: "needs-you", count: 1 },
-      preview: "Old news.",
+      preview: "v7 is up",
+      previewByUser: false,
+      at: messaged.messagedAt,
       unread: false,
     });
   });
 
-  it("shows a working Bot's active task and run start time, omitting stale preview when idle", () => {
+  it("shows the chat's newest line mid-turn, marked when the user wrote it", () => {
+    const steer = { at: "2026-12-06T03:54:00.000Z", text: "ehhh sooo", byUser: true };
     const [idle] = rows([
       bot(
         "captain",
-        { messagePreview: "Old news." },
+        { ...messaged, chatLine: steer },
         {
           latestRun: {
             runId: "run-1",
             status: "running",
             requestedAt: null,
-            startedAt: "2026-11-29T08:00:00.000Z",
+            startedAt: "2026-12-06T03:50:00.000Z",
             completedAt: null,
             assistantMessageId: null,
           },
@@ -52,11 +51,22 @@ describe("nukoBotRowView", () => {
       ),
     ]);
     const working = { ...idle!, status: { ...idle!.status, state: "working" as const } };
-    expect(nukoBotRowView(working, "Running vp test")).toMatchObject({
+    // The run's end stamp never outranks the line's own time.
+    expect(nukoBotRowView(working)).toMatchObject({
       working: true,
-      preview: "Running vp test",
-      at: "2026-11-29T08:00:00.000Z",
+      preview: "ehhh sooo",
+      previewByUser: true,
+      at: steer.at,
     });
-    expect(nukoBotRowView(working).preview).toBeNull();
+  });
+
+  it("keeps the time but no words when the server withheld the line", () => {
+    const [quiet] = rows([bot("quiet", { chatLine: { at: "2026-12-06T04:00:00.000Z" } })]);
+    expect(nukoBotRowView(quiet!)).toMatchObject({
+      preview: null,
+      at: "2026-12-06T04:00:00.000Z",
+    });
+    const [fresh] = rows([bot("fresh", {})]);
+    expect(nukoBotRowView(fresh!)).toMatchObject({ preview: null, at: null });
   });
 });
