@@ -231,6 +231,21 @@ export function statedInOwnerMessage(ownerMessage: string, quote: string): boole
 }
 
 /**
+ * One closing "(Julio, message [n])" at the very end of a claim cites its own `from` index, so
+ * that note alone skips number grounding; numbers anywhere else are still grounded.
+ */
+const SOURCE_NOTE =
+  /(?<=\s)\(\s*Julio,\s*(?:messages?|msgs?)\s*((?:\[\s*\d+\s*\]|\d+)(?:\s*(?:,|and|&)\s*(?:\[\s*\d+\s*\]|\d+))*)\s*\)(?=[\s.!]*$)/iu;
+const withoutCitedIndices = (text: string, from: ReadonlyArray<number> | undefined): string =>
+  // A claim at the length cap may have been clipped, so its end is not known to close it. The
+  // clip can leave one trailing space that is trimmed later, hence the one-character margin.
+  from === undefined || from.length === 0 || text.length >= MAX_CLAIM_CHARS - 1
+    ? text
+    : text.replace(SOURCE_NOTE, (note, indices: string) =>
+        (indices.match(/\d+/gu) ?? []).every((index) => from.includes(Number(index))) ? " " : note,
+      );
+
+/**
  * Verifies a single dream claim against attested owner messages, secret guards, anti-hoarding
  * rules, and grounded numbers/paths/URLs (preserving sign and path case).
  */
@@ -302,7 +317,8 @@ export function verifyDreamClaim(input: {
     const allowed = new Set(
       extractTokens(combinedEvidence, pattern, preserveCase).map(comparisonKey),
     );
-    for (const token of extractTokens(text, pattern, preserveCase)) {
+    const checked = pattern === NUMBER_PATTERN ? withoutCitedIndices(text, input.from) : text;
+    for (const token of extractTokens(checked, pattern, preserveCase)) {
       if (!allowed.has(comparisonKey(token))) {
         return {
           ok: false,

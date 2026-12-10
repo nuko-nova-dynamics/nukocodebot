@@ -91,6 +91,43 @@ describe("dreamFactCheck", () => {
     ).toBe(false);
   });
 
+  it("ignores a claim's own cited message index but still grounds every other number", () => {
+    const quote = "I always want PR summaries under 100 words.";
+    const check = (text: string) =>
+      verifyDreamClaim({ text, evidence: [quote], from: [2], ownerMessages }).ok;
+    expect(check("PR summaries stay under 100 words (Julio, message [2]).")).toBe(true);
+    expect(check("PR summaries stay under 100 words (message 2).")).toBe(false);
+    expect(check("PR summaries stay under 100 words (Julio, message [ 2 ]).")).toBe(true);
+    expect(check("PR summaries stay under 100 words (Julio, message [3]).")).toBe(false);
+    expect(check("PR summaries stay under 2 paragraphs [2].")).toBe(false);
+    // Outside a source note, a number equal to a cited index is still a detail to ground.
+    expect(check("PR summaries stay under 100 words, retry each message 2 times.")).toBe(false);
+    expect(check("PR summaries stay under 100 words; set retryDelays to [2].")).toBe(false);
+    expect(check("PR summaries stay under 100 words in /work/report[2].md.")).toBe(false);
+    // Only Julio's own standalone note counts, never one glued to a URL or naming someone else.
+    expect(check("PR summaries stay under 100 words, see Thread(message2).")).toBe(false);
+    expect(check("PR summaries stay under 100 words (Nico, message [2]).")).toBe(false);
+    // A note that ends exactly where the 300-character clip falls may not close the claim.
+    const note = " (Julio, message [2])";
+    const head = "PR summaries stay under 100 words ";
+    const clipped = `${head}${"x".repeat(300 - head.length - note.length)}${note}`;
+    expect(clipped.length).toBe(300);
+    expect(check(clipped)).toBe(false);
+    // Through the parser: the clip at 300 leaves a trailing space after a note ending at 299.
+    const shortHead = head.slice(0, -1);
+    const longClaim = `${shortHead}${"x".repeat(299 - shortHead.length - note.length)}${note} only after a request.`;
+    const parsed = parseDreamProposals(
+      JSON.stringify({
+        learned: [{ text: longClaim, from: [2], evidence: [quote], confidence: 0.9 }],
+      }),
+      ownerMessages,
+    );
+    expect(parsed?.learned ?? []).toHaveLength(0);
+    expect(
+      check("PR summaries stay under 100 words, posted as (Julio, message [2]) in the thread."),
+    ).toBe(false);
+  });
+
   it("enforces the 25% shrink guard on consolidated note/preference rewrites", () => {
     const before = "a".repeat(100);
     expect(checkDreamShrinkGuard(before, "a".repeat(75)).ok).toBe(true);
