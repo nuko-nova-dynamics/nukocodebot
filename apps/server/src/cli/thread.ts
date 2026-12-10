@@ -1118,7 +1118,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   if (requestId === undefined) return null;
   if (others.length > 0) {
     return yield* new ThreadUsageError({
-      detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in T3 Code.`,
+      detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in Nuko.`,
     });
   }
   const { questions } = yield* tools.call(
