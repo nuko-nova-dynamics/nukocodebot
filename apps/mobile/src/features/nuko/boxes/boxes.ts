@@ -57,7 +57,7 @@ export function nukoBoxMenuSelection(event: string): boolean | null {
   return null;
 }
 
-function boxStateLabel(state: NukoBoxBadgeState, resolve: MessageResolver): string {
+export function nukoBoxStateLabel(state: NukoBoxBadgeState, resolve: MessageResolver): string {
   switch (state) {
     case "starting":
       return resolve(msg({ context: "instabox box state" })`starting`);
@@ -77,7 +77,7 @@ export function nukoBoxBadgeText(
   summary: NukoBoxSummary,
   resolve: MessageResolver = m,
 ): { readonly line: string; readonly details: string } {
-  const state = boxStateLabel(summary.state, resolve);
+  const state = nukoBoxStateLabel(summary.state, resolve);
   const cost = nukoBoxUsd(summary.costUsd);
   return {
     line: resolve(

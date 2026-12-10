@@ -1452,6 +1452,18 @@ export const CloudSpeechCredentials = Schema.Struct({
   elevenlabs: CloudSpeechCredential,
 });
 
+// nuko: who a Nuko install's Bots work for. An empty name is unset: Bots say "the user".
+export const NUKO_OWNER_NAME_MAX_LENGTH = 64;
+export const NukoOwnerPronouns = Schema.Literals(["he", "she", "they"]);
+export type NukoOwnerPronouns = typeof NukoOwnerPronouns.Type;
+export const NukoOwnerName = TrimmedString.check(Schema.isMaxLength(NUKO_OWNER_NAME_MAX_LENGTH));
+export const NukoOwner = Schema.Struct({
+  name: NukoOwnerName.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
+  pronouns: NukoOwnerPronouns.pipe(Schema.withDecodingDefaultKey(Effect.succeed("they" as const))),
+});
+export type NukoOwner = typeof NukoOwner.Type;
+export const DEFAULT_NUKO_OWNER: NukoOwner = { name: "", pronouns: "they" };
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1541,6 +1553,9 @@ export const ServerSettings = Schema.Struct({
   providerDisplayNamesMigrated: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  // nuko: the Bots' owner, and whether an install that had Bots before this setting got Julio once.
+  nukoOwner: NukoOwner.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_OWNER))),
+  nukoOwnerMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
@@ -2218,6 +2233,12 @@ export const ServerSettingsPatch = Schema.Struct({
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   agentFeedback: Schema.optionalKey(Schema.Struct({ mode: AgentFeedbackMode })),
+  nukoOwner: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.optionalKey(NukoOwnerName),
+      pronouns: Schema.optionalKey(NukoOwnerPronouns),
+    }),
+  ), // nuko:
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),

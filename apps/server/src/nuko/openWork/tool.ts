@@ -56,7 +56,7 @@ export const NukoBotOpenWorkClose = Tool.make("t3_bot_open_work_close", {
     BotService.BotService,
   ],
   description:
-    "Close one item of your open work (listed by t3_bot_memory_read) that needs no report to Julio, with the reason. Julio sees what you closed and why.",
+    "Close one item of your open work (listed by t3_bot_memory_read) that needs no report to {{owner}}, with the reason. {{Owner}} sees what you closed and why.",
   parameters: CloseParameters,
   success: Schema.Struct({ closed: Schema.Boolean }),
 })
@@ -108,7 +108,7 @@ export const NukoBotOpenWorkReported = Tool.make("t3_bot_open_work_reported", {
     BotService.BotService,
   ],
   description:
-    "Mark one ended item of your open work as reported once Julio has its outcome from you (with send_to_user, or in your reply when he wrote to you), in this turn or an earlier one. Refused when nothing from you reached him since it ended.",
+    "Mark one ended item of your open work as reported once {{owner}} has its outcome from you (with send_to_user, or in your reply when {{they}} wrote to you), in this turn or an earlier one. Refused when nothing from you reached {{them}} since it ended.",
   parameters: ReportedParameters,
   success: Schema.Struct({ status: Schema.Literals(["reported", "pending"]) }),
 })

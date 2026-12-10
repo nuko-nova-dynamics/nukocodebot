@@ -27,6 +27,7 @@ import { nukoRsiLayer } from "./nuko/constitution/rsiCompiler.ts"; // nuko:
 import { nukoBoxDelegationLayer, nukoBoxesLayer } from "./nuko/boxes/service.ts"; // nuko:
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
 import { withBotToolsElsewhere } from "./nuko/botTools/runtime.ts"; // nuko:
+import { withNukoOwner } from "./nuko/owner.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -339,6 +340,7 @@ const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(SqlitePersistence.layerConfig),
+  withNukoOwner, // nuko: Bot text names the owner from these settings
 );
 
 const layerNativeTelemetry = NativeTelemetryClient.layer.pipe(

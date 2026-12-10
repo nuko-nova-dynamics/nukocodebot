@@ -564,6 +564,7 @@ export function NukoComposerQuestionCards(props: {
               questionId={card.questionId}
               question={card.question}
               draft={card.draft}
+              composerMaxHeight={maxHeight}
             />
           ) : (
             <QuestionCard

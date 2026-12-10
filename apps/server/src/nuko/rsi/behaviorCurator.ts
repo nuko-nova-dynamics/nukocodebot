@@ -6,6 +6,11 @@ import type {
 
 import { tokenizeForMatching } from "./knowledge.ts";
 import { ruleContradictsOwnerCorrection } from "./liveReplay.ts";
+import { renderOwnerText } from "../owner.ts";
+
+// {{...}} names the owner (owner.ts); only the header is rendered, never strategy text.
+const ACTIVE_STRATEGIES_HEADER =
+  "[Bot Verified Self-Improvement Strategies (subordinate to {{owner's}} attested rules)]";
 
 /** Minimum harmful observations (with harmfulCount > helpfulCount) before auto-retiring a rule. */
 const HARMFUL_RETIRE_MIN_COUNT = 3;
@@ -144,7 +149,7 @@ export const renderActiveBehaviorRulesText = (policy: RsiBehaviorPolicy): string
     usedChars = nextChars;
   }
   if (lines.length === 0) return null;
-  return `[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n${lines.join("\n")}`;
+  return `${renderOwnerText(ACTIVE_STRATEGIES_HEADER)}\n${lines.join("\n")}`;
 };
 
 const trimRetiredHistory = (

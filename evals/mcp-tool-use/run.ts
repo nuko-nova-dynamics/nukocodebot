@@ -80,6 +80,7 @@ import {
   nukoRenderBotTurnNote,
 } from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
 import { botSessionInstructions } from "../../apps/server/src/bots/botInstructions.ts";
+import { renderOwnerJson, setNukoOwner } from "../../apps/server/src/nuko/owner.ts"; // nuko:
 import { nukoCodexRuleEntries } from "../../apps/server/src/nuko/sessionRules.ts"; // nuko:
 import {
   nukoCarriedSkillsNote,
@@ -761,17 +762,19 @@ const visibleT3Tools = (options: {
   readonly agentFeedback?: Contracts.AgentFeedbackMode;
   readonly arm?: Arm;
 }) =>
-  t3Tools.filter(
-    (tool) =>
-      !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
-      (options.bot === true ||
-        !botOnly.has(tool.name) ||
-        (options.heartbeat === true && heartbeatReads.has(tool.name))) && // nuko:
-      (options.links === true || !hiddenWhileLinksOff.has(tool.name)) &&
-      ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
-      (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
-      !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
-  );
+  t3Tools
+    .filter(
+      (tool) =>
+        !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
+        (options.bot === true ||
+          !botOnly.has(tool.name) ||
+          (options.heartbeat === true && heartbeatReads.has(tool.name))) && // nuko:
+        (options.links === true || !hiddenWhileLinksOff.has(tool.name)) &&
+        ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
+        (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
+        !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
+    )
+    .map((tool) => renderOwnerJson(tool)); // nuko: owner tokens, as McpHttpServer renders them
 
 /**
  * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
@@ -855,12 +858,13 @@ export const t3SubagentContext = async (model: Model, device = true, browser = t
  */
 const t3ContextReport = (model: Model) => {
   const size = (chars: number) => `${chars} chars (~${Math.round(chars / 4)} tokens)`;
-  const descriptions = t3Tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
-  const schemas = JSON.stringify(t3Tools).length;
+  const tools = t3Tools.map((tool) => renderOwnerJson(tool)); // nuko: owner tokens rendered
+  const descriptions = tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
+  const schemas = JSON.stringify(tools).length;
   return [
     `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model }, { browser: true, device: true })) : t3SystemAppend(model)).length)}`,
     `tool descriptions ${size(descriptions)}`,
-    `full tool schemas ${size(schemas)} across ${t3Tools.length} tools.`,
+    `full tool schemas ${size(schemas)} across ${tools.length} tools.`,
   ].join(", ");
 };
 
@@ -3576,6 +3580,8 @@ const Flags = Schema.Struct({
   "stop-on-regression": Schema.Boolean,
   "regression-budget": Schema.optional(PositiveIntOrZero),
   context: Schema.Boolean,
+  "owner-name": Contracts.NukoOwnerName, // nuko:
+  "owner-pronouns": Contracts.NukoOwnerPronouns, // nuko:
 });
 const decodeFlags = Schema.decodeUnknownEffect(Flags);
 const decodeCapture = Schema.decodeUnknownEffect(Schema.fromJsonString(Capture));
@@ -3619,6 +3625,10 @@ const main = Effect.gen(function* () {
       "regression-budget": string,
       // Prints the size of T3's text and tool schemas, then exits. Needs no template or key.
       context: { type: "boolean", default: false },
+      // nuko: who the Bots work for, as Settings sets it. The defaults send main's text from before
+      // the owner setting. An empty name is unset: the text says "the user", with they pronouns.
+      "owner-name": { ...string, default: "Julio" },
+      "owner-pronouns": { ...string, default: "he" },
       // nuko: Prints the agent and proxy shell models this harness runs, as JSON, then exits.
       models: { type: "boolean", default: false },
     },
@@ -3629,6 +3639,7 @@ const main = Effect.gen(function* () {
     return;
   }
   const flags = yield* decodeFlags({ template: "", ...values });
+  setNukoOwner({ name: flags["owner-name"], pronouns: flags["owner-pronouns"] }); // nuko:
   if (flags.context) {
     process.stdout.write(`${t3ContextReport(flags.model)}\n`);
     return;
@@ -3957,7 +3968,7 @@ const main = Effect.gen(function* () {
     ),
   );
   const samples = flags.samples === undefined ? "2-3 (adaptive)" : flags.samples;
-  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
+  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\`, owner ${flags["owner-name"] === "" ? "unset" : `${flags["owner-name"]} (${flags["owner-pronouns"]})`}`; // nuko: owner
   const finished = new Set(rows.map((row) => row.id)).size;
   const stopped =
     regressions.length === 0

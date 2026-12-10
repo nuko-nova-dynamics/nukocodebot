@@ -8,6 +8,7 @@ import {
   type RsiUsageReviewTriggerRow,
   ThreadId,
 } from "@t3tools/contracts";
+import { nukoUnnamedBotLabel } from "@t3tools/shared/nuko/usageReview";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -433,8 +434,28 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
     cacheSavingsUsd += row.cache_savings_usd;
   }
 
+  // nuko: an archived Bot is not among the live Bots' names; its thread keeps its title.
+  const unnamedBotIds = [
+    ...new Set([...botRows, ...routineRows].map((row) => row.bot_thread_id)),
+  ].filter((id) => !input.botNames.has(ThreadId.make(id)));
+  const storedBotNames = new Map<string, string>();
+  if (hasProjectionThreads && unnamedBotIds.length > 0) {
+    const titleRows = yield* sql.unsafe<{ readonly thread_id: string; readonly title: string }>(
+      `SELECT thread_id, title FROM orchestration_v2_projection_threads WHERE thread_id IN (${unnamedBotIds.map(() => "?").join(", ")})`,
+      unnamedBotIds,
+    );
+    for (const row of titleRows) {
+      const title = row.title.trim();
+      if (title !== "") storedBotNames.set(row.thread_id, title);
+    }
+  }
   const labelForBot = (botThreadId: ThreadId): string =>
-    clipText(input.botNames.get(botThreadId) ?? String(botThreadId).slice(0, 12), SHORT_TEXT_MAX);
+    clipText(
+      input.botNames.get(botThreadId) ??
+        storedBotNames.get(botThreadId) ??
+        nukoUnnamedBotLabel(botThreadId),
+      SHORT_TEXT_MAX,
+    );
 
   const byBot: RsiUsageReviewBotRow[] = botRows.map((row) => {
     const botThreadId = ThreadId.make(row.bot_thread_id);

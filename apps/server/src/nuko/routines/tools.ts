@@ -168,7 +168,7 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
     dream: Schema.optional(
       Schema.Literal(true).annotate({
         description:
-          "Create your nightly dream reflection routine (off by default, runs at 02:30 when Julio sent at least 3 messages). Title, prompt and schedule have defaults; you have at most one.",
+          "Create your nightly dream reflection routine (off by default, runs at 02:30 when {{owner}} sent at least 3 messages). Title, prompt and schedule have defaults; you have at most one.",
       }),
     ),
     projectId: Schema.optional(

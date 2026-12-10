@@ -160,10 +160,12 @@ export function NukoApprovalLapses(props: { readonly threadRef: ScopedThreadRef 
   );
   if (!editor.isBot || editor.lapses.length === 0) return null;
   return (
-    // Capped at about three rows, so many lapses never push the composer off a short screen.
+    // Capped at about three rows, so many lapses never push the composer off a short screen. On
+    // its own card, so the chat scrolling under it never shows through.
     <ScrollView
       accessibilityLabel={gt`Lapsed approvals`}
-      className="mx-3.5 my-1"
+      className="mx-3.5 my-1 rounded-[20px] border border-border bg-card-alt"
+      contentContainerClassName="ps-3 pe-1"
       style={{ maxHeight: 140 }}
       nestedScrollEnabled
       keyboardShouldPersistTaps="handled"

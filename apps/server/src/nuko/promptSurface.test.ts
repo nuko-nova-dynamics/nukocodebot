@@ -1,5 +1,5 @@
 import type { Tool } from "effect/ai";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
@@ -8,6 +8,7 @@ import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDevel
 import { NUKO_BOT_RULES } from "./botRules.ts";
 import { NukoMaintenanceToolkit } from "./maintenanceStatus.ts";
 import { BotMemoryToolkit } from "./memory/tools.ts";
+import { setNukoOwner } from "./owner.ts";
 import { RoutineToolkit } from "./routines/tools.ts";
 import { nukoCodexRuleEntries } from "./sessionRules.ts";
 
@@ -40,6 +41,9 @@ const collectRegisteredBotTools = (): ReadonlyArray<Tool.Any> => [
 ];
 
 describe("Nuko prompt and tool surface guard", () => {
+  // Budgets are measured on Julio's render; owner names vary in length.
+  beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+
   it("keeps all registered Bot MCP tools unique, named consistently, and within description and schema budgets", () => {
     const tools = collectRegisteredBotTools();
     expect(tools.length).toBeGreaterThan(30);

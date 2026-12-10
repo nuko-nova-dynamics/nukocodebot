@@ -48,6 +48,13 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("react-native-reanimated", () => ({
+  default: {
+    ScrollView: (p: { children?: ReactNode }) => <div data-composer-preview>{p.children}</div>,
+  },
+  useAnimatedStyle: () => ({}),
+  useSharedValue: <T,>(initial: T) => ({ value: initial, set: () => {} }),
+}));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: (p: { children?: ReactNode }) => <div>{p.children}</div>,
 }));
@@ -133,7 +140,7 @@ const card = (over: Partial<NukoBotQuestion> = {}): NukoBotQuestion => ({
   ...over,
 });
 
-function mount(question: NukoBotQuestion) {
+function mount(question: NukoBotQuestion, options: { readonly composer?: boolean } = {}) {
   mocks.setLiveState({ questions: [question] } as unknown as NukoBotChatState);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
@@ -148,6 +155,7 @@ function mount(question: NukoBotQuestion) {
           questionId={question.questionId}
           question={question.question}
           draft={draft}
+          {...(options.composer ? { composerMaxHeight: { value: 300 } as never } : {})}
         />,
       ),
     );
@@ -260,6 +268,21 @@ describe("NukoDraftCard (mobile)", () => {
     expect(ui.container.textContent).toContain("Edited body.");
     expect(ui.container.textContent).toContain("Approved with your edits");
     expect(ui.button("Send")).toBeUndefined();
+    ui.unmount();
+  });
+
+  it("above the message box, shows the whole body in its preview, with every action outside it", () => {
+    const body = Array.from({ length: 30 }, (_, i) => `Line ${i + 1}`).join("\n");
+    const long = { ...draft, body };
+    const ui = mount(card({ draft: long }), { composer: true });
+    ui.update(card({ draft: long }));
+    const preview = ui.container.querySelector("[data-composer-preview]");
+    expect(preview?.textContent).toContain("Line 30");
+    expect(ui.button("Show all")).toBeUndefined();
+    for (const label of ["Edit", "Discard", "Send"]) {
+      expect(ui.button(label)).toBeDefined();
+      expect(preview?.contains(ui.button(label)!)).toBe(false);
+    }
     ui.unmount();
   });
 });

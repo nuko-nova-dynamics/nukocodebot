@@ -214,6 +214,10 @@ export function BotAvatarFeedback(props: {
   }, [animating, doze, breath, drift]);
 
   const zSize = Math.max(9, Math.round(size * 0.5));
+  // The "z" drifts over the avatar's top-right corner and ends at its right edge, so it never
+  // reaches the name beside it, and stays inside the title pill, which clips what leaves it.
+  const zDriftX = 0.4 * 0.6 * zSize;
+  const zInset = Math.max(0, zDriftX - 0.04 * size);
   return (
     <NativeAnimated.View
       style={{
@@ -249,37 +253,40 @@ export function BotAvatarFeedback(props: {
           pointerEvents="none"
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
-          style={{ position: "absolute", top: 0, right: -0.35 * size }}
+          style={{ position: "absolute", top: 0, right: zInset }}
         >
           <NativeAnimated.View
             testID="bot-doze-z"
             style={{
-              opacity: drift.interpolate({ inputRange: [0, 0.3, 1], outputRange: [0, 0.9, 0] }),
+              opacity: drift.interpolate({ inputRange: [0, 0.3, 1], outputRange: [0, 1, 0] }),
               transform: [
                 {
                   translateX: drift.interpolate({
                     inputRange: [0, 1],
                     // Web moves it by 40% of its own width; a "z" is about 0.6 em wide.
-                    outputRange: [0, 0.4 * 0.6 * zSize],
+                    outputRange: [0, zDriftX],
                   }),
                 },
                 {
                   translateY: drift.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [0, -0.45 * zSize],
+                    outputRange: [0, -0.25 * zSize],
                   }),
                 },
                 { scale: drift.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1] }) },
               ],
             }}
           >
-            <Text
-              allowFontScaling={false}
-              className="font-semibold text-foreground-muted"
-              style={{ fontSize: zSize, lineHeight: zSize }}
-            >
-              z
-            </Text>
+            {/* On its own chip of the screen's color, so it reads over the avatar in either theme. */}
+            <View className="rounded-full bg-screen px-0.5">
+              <Text
+                allowFontScaling={false}
+                className="font-t3-bold text-header-foreground"
+                style={{ fontSize: zSize, lineHeight: zSize }}
+              >
+                z
+              </Text>
+            </View>
           </NativeAnimated.View>
         </View>
       ) : null}

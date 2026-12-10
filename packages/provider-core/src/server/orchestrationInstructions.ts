@@ -1,4 +1,5 @@
 import { nukoWorkerTurnInstructions } from "../nuko/workerInstructions.ts"; // nuko:
+export { type NukoOwnerWords, setNukoOwnerWords } from "../nuko/workerInstructions.ts"; // nuko:
 import { parseGoalCommand, type ProviderInteractionMode } from "@t3tools/contracts"; // nuko: parseGoalCommand
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
@@ -32,7 +33,8 @@ Ordinary coding tasks need no T3 tools.
   ...nukoWorkerTurnInstructions(), // nuko:
 ];
 
-export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
+// nuko: a function, not a constant, so the Bot messages section names the owner at each use.
+export const t3CodeOrchestrationInstructions = (): string => `
 
 ${t3CodeOrchestrationSections().join("\n\n")}
 `;
@@ -121,7 +123,7 @@ export function t3AcpPromptWithInstructions(input: {
       ? [
           ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          t3CodeOrchestrationInstructions().trim(), // nuko:
           ...(input.state.toolExposure === "deferred-proxy"
             ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
             : []),
@@ -138,7 +140,7 @@ export function t3AcpPromptWithInstructions(input: {
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+  t3CodeOrchestrationInstructions() + // nuko:
   (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
   (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
 

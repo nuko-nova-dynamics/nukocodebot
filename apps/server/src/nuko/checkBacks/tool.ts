@@ -58,7 +58,7 @@ const Parameters = Schema.Struct({
   noSync: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "schedule (requires threadId): keep the wake silent to Julio and the owning Bot (default true).",
+        "schedule (requires threadId): keep the wake silent to {{owner}} and the owning Bot (default true).",
     }),
   ),
   checkBackId: Schema.optional(
@@ -91,7 +91,7 @@ export const NukoBotCheckBack = Tool.make("t3_bot_check_back", {
     CheckBackService.CheckBackService,
   ],
   description:
-    "Schedule a one-shot delayed reminder (Bot-level or thread-scoped via `threadId`) between 1 minute and 90 days from now, without creating a recurring routine and without notifying Julio (`noSync`, default true). Use this instead of background polling loops when you just need to check back later. Accepts `in` (e.g. \"5m\", \"2h\"), `delayMinutes`, `at`, or `runAt`. Fires at most once and discloses wakes >2 minutes late. Up to 20 scheduled reminders per Bot. Use t3_bot_wait for URL/file/process/Bot-idle conditions.",
+    'Schedule a one-shot delayed reminder (Bot-level or thread-scoped via `threadId`) between 1 minute and 90 days from now, without creating a recurring routine and without notifying {{owner}} (`noSync`, default true). Use this instead of background polling loops when you just need to check back later. Accepts `in` (e.g. "5m", "2h"), `delayMinutes`, `at`, or `runAt`. Fires at most once and discloses wakes >2 minutes late. Up to 20 scheduled reminders per Bot. Use t3_bot_wait for URL/file/process/Bot-idle conditions.',
   parameters: Parameters,
   success: Schema.Struct({
     checkBacks: Schema.Array(CheckBackView),

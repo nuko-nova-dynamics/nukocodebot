@@ -67,7 +67,7 @@ export const NukoBotPropose = Tool.make("t3_bot_propose", {
     BotService.BotService,
     ProposalService.ProposalService,
   ],
-  description: `Queue a consent-first proactive proposal for Julio (max ${MAX_PENDING_PROPOSALS_PER_BOT} pending per Bot) for actions you can run on an autonomous wake turn (routines, watches, waits, intents, follow-ups); ask Julio in chat instead for owner-only changes (creating Bots or changing Bot projects/tools/notifications). Stable ASCII dedupKey; dismissed keys stay suppressed. Only Julio decides proposals; use withdraw to cancel a pending one.`,
+  description: `Queue a consent-first proactive proposal for {{owner}} (max ${MAX_PENDING_PROPOSALS_PER_BOT} pending per Bot) for actions you can run on an autonomous wake turn (routines, watches, waits, intents, follow-ups); ask {{owner}} in chat instead for owner-only changes (creating Bots or changing Bot projects/tools/notifications). Stable ASCII dedupKey; dismissed keys stay suppressed. Only {{owner}} decides proposals; use withdraw to cancel a pending one.`,
   parameters: Parameters,
   success: Schema.Struct({
     proposals: Schema.Array(ProposalView),

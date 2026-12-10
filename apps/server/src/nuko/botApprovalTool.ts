@@ -142,7 +142,7 @@ export const NukoBotApproval = Tool.make("t3_bot_approval", {
     FileSystem.FileSystem,
   ],
   description:
-    "Permission approvals your workers wait on. list: each with its worker, task, action, folder, reason and the decisions you may give. respond: accept or decline one; feedback only with decline where offered. ask: hand one to Julio with your Yes / No question; his list shows it with Yes and No, and you can no longer accept it.",
+    "Permission approvals your workers wait on. list: each with its worker, task, action, folder, reason and the decisions you may give. respond: accept or decline one; feedback only with decline where offered. ask: hand one to {{owner}} with your Yes / No question; {{their}} list shows it with Yes and No, and you can no longer accept it.",
   parameters: Parameters,
   success: Schema.Union([
     Schema.Struct({

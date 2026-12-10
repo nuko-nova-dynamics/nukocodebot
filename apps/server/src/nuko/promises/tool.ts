@@ -30,13 +30,13 @@ const Parameters = Schema.Struct({
   text: Schema.optional(
     Line.annotate({
       description:
-        "add: what Julio promised, in his words, short. done: what is done, when it is a promise from his sent mail (the brief's line).",
+        "add: what {{owner}} promised, in {{their}} words, short. done: what is done, when it is a promise from {{their}} sent mail (the brief's line).",
     }),
   ),
-  who: Schema.optional(Line.annotate({ description: "add: the person he promised it to." })),
+  who: Schema.optional(Line.annotate({ description: "add: the person {{they}} promised it to." })),
   due: Schema.optional(
     Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)).annotate({
-      description: "add: YYYY-MM-DD, when he gave a day.",
+      description: "add: YYYY-MM-DD, when {{they}} gave a day.",
     }),
   ),
   promiseId: Schema.optional(Schema.String.annotate({ description: "done: an id from list." })),
@@ -46,7 +46,7 @@ const Parameters = Schema.Struct({
     }),
   ),
   note: Schema.optional(
-    Line.annotate({ description: "done: how it was done, or that Julio said it is." }),
+    Line.annotate({ description: "done: how it was done, or that {{owner}} said it is." }),
   ),
 });
 
@@ -69,14 +69,14 @@ export const NukoBotPromises = Tool.make("t3_bot_promises", {
     SqlClient.SqlClient,
   ],
   description:
-    "What Julio promised other people, for his morning brief. add records a promise he made in a message to you (to whom, what, and the day if he gave one). done settles one when he says it is done: a promiseId from list, or for a promise from his sent mail, its text. Both work only in a turn his own message started: when his morning brief lists a promise under Done, he confirms it first. Never send or draft anything for a promise unless he asks.",
+    "What {{owner}} promised other people, for {{their}} morning brief. add records a promise {{they}} made in a message to you (to whom, what, and the day if {{they}} gave one). done settles one when {{they}} {{verb:says|say}} it is done: a promiseId from list, or for a promise from {{their}} sent mail, its text. Both work only in a turn {{their}} own message started: when {{their}} morning brief lists a promise under Done, {{they}} {{verb:confirms|confirm}} it first. Never send or draft anything for a promise unless {{they}} {{verb:asks|ask}}.",
   parameters: Parameters,
   success: Schema.Struct({
     promises: Schema.Array(PromiseView),
     next: Schema.optional(Schema.String),
   }),
 })
-  .annotate(Tool.Title, "Julio's promises")
+  .annotate(Tool.Title, "{{Owner's}} promises")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)

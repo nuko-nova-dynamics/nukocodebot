@@ -1,6 +1,7 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { BotWorkerRequests } from "../bots/BotWorkerRequests";
 import { NukoApprovalLapses } from "../nuko/approvalRules/NukoApprovalRuleActions"; // nuko:
+import { NukoThreadBoxStrip } from "../nuko/boxes/NukoBoxBadge"; // nuko:
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
@@ -2065,6 +2066,8 @@ function ThreadDetailBody(
                       }
                       maxHeight={pendingUserInputMaxHeight}
                     />
+                    {/* nuko: the instabox box the thread runs on, opening its details. */}
+                    <NukoThreadBoxStrip environmentId={props.environmentId} />
                     {/* nuko: approvals that lapsed unanswered, until dismissed. */}
                     <NukoApprovalLapses
                       threadRef={

@@ -40,8 +40,22 @@ export class EnvironmentRpcUnavailableError extends Schema.TaggedError<Environme
     environmentId: Schema.String,
     message: Schema.String,
     i18nMessage: Schema.optionalKey(MarkedText),
+    /** Set when a live session sent the request but the host never answered it in time. */
+    reason: Schema.optionalKey(Schema.Literal("timeout")),
   },
 ) {}
+
+/** True for a request that went out on a live session and got no answer before its timeout. */
+export function isEnvironmentRpcTimeout(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    error._tag === "EnvironmentRpcUnavailableError" &&
+    "reason" in error &&
+    error.reason === "timeout"
+  );
+}
 
 export interface EnvironmentRpcRequestObservation {
   readonly environmentId: string;

@@ -55,7 +55,7 @@ export const NukoBotProjectsUpdate = Tool.make("t3_bot_projects_update", {
   failureMode: "return",
   dependencies,
   description:
-    "Add or remove a project on the list of projects you look after, only when Julio asks, in a turn his own message started.",
+    "Add or remove a project on the list of projects you look after, only when {{owner}} asks, in a turn {{their}} own message started.",
   parameters: ProjectsUpdateParameters,
   success: Schema.Struct({ projects: Schema.Array(NukoListedProject) }),
 })
@@ -77,7 +77,8 @@ export const NukoBotProjectLookup = Tool.make("t3_bot_project_lookup", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: "Which of Julio's Bots here look after a project. An empty list means nobody does.",
+  description:
+    "Which of {{owner's}} Bots here look after a project. An empty list means nobody does.",
   parameters: Schema.Struct(ProjectLocation),
   success: Schema.Struct({ bots: Schema.Array(LookupBot) }),
 })

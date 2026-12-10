@@ -74,7 +74,7 @@ const MergeCheckParameters = Schema.Struct({
   }),
   workerThreadId: Schema.optional(ThreadId).annotate({
     description:
-      "The Bot's launched worker thread that owns this task, so the server can verify Julio's task merge grant across its lineage.",
+      "The Bot's launched worker thread that owns this task, so the server can verify {{owner's}} task merge grant across its lineage.",
   }),
   environmentId: Schema.optional(EnvironmentId).annotate({
     description: "That worker's linked machine environmentId, when it ran on another machine.",
@@ -85,7 +85,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether Julio's standing approval covers it. It may merge without him only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for Julio's Yes / No.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for {{owner's}} Yes / No.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -137,7 +137,7 @@ export const NukoBotMergeRecheck = Tool.make("t3_bot_merge_recheck", {
   failureMode: "return",
   dependencies,
   description:
-    "Right after merging a pull request t3_bot_merge_check allowed: whether the head it approved merged into the branch that check allowed, as the check saw it. GitHub pins the head commit, not the base, so a commit that landed in between merged without anyone reviewing the two together. Merge with the merge or squash method; a rebase of several commits cannot be checked and goes to Julio.",
+    "Right after merging a pull request t3_bot_merge_check allowed: whether the head it approved merged into the branch that check allowed, as the check saw it. GitHub pins the head commit, not the base, so a commit that landed in between merged without anyone reviewing the two together. Merge with the merge or squash method; a rebase of several commits cannot be checked and goes to {{owner}}.",
   parameters: MergeRecheckParameters,
   success: Schema.Struct({
     pullRequestUrl: Schema.optional(Schema.String),
@@ -173,12 +173,12 @@ export const NukoBotOpenPullRequests = Tool.make("t3_bot_open_prs", {
   failureMode: "return",
   dependencies,
   description:
-    "Julio's open pull requests across his repositories, newest change first, each marked working (draft or checks running), ready (waits only for review or merge) or blocked (conflicts, failing checks or changes requested).",
+    "{{Owner's}} open pull requests across {{their}} repositories, newest change first, each marked working (draft or checks running), ready (waits only for review or merge) or blocked (conflicts, failing checks or changes requested).",
   // No `parameters`: Schema.Struct({}) advertises an input schema with no top-level
   // `type: "object"`, which MCP rejects when the server registers its tools, so it would not start.
   success: Schema.Struct({ pullRequests: Schema.Array(OpenPullRequest), total: Schema.Number }),
 })
-  .annotate(Tool.Title, "Julio's open pull requests")
+  .annotate(Tool.Title, "{{Owner's}} open pull requests")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
@@ -359,11 +359,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
 const grantStatusOf = (
   grant: MergeTaskGrant | undefined,
 ): "julio_task" | "standing_only" | "unrequested" | "withheld" =>
-  grant === undefined
-    ? "standing_only"
-    : grant.kind === "julio"
-      ? "julio_task"
-      : grant.kind;
+  grant === undefined ? "standing_only" : grant.kind === "julio" ? "julio_task" : grant.kind;
 
 export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function* (
   input: typeof MergeCheckParameters.Type,

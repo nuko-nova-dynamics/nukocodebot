@@ -30,7 +30,7 @@ const Parameters = Schema.Struct({
       .check(Schema.isMinLength(1), Schema.isMaxLength(INTENT_MAX_TRIGGERS))
       .annotate({
         description:
-          'add: 1-6 keywords or phrases that surface this intent on future Julio turns (e.g. ["stripe", "billing"]).',
+          'add: 1-6 keywords or phrases that surface this intent on future {{owner-modifier}} turns (e.g. ["stripe", "billing"]).',
       }),
   ),
   actionNote: Schema.optional(
@@ -92,7 +92,7 @@ export const NukoBotIntent = Tool.make("t3_bot_intent", {
     IntentService.IntentService,
   ],
   description:
-    'Save a context-triggered standing intent ("next time we touch X, remember to Y") that surfaces automatically when Julio mentions any of its trigger phrases. Bounded by cooldown (default 24h), max fires (default 3), 90-day expiry, and 20 armed intents per Bot. Intents Julio set can only be cancelled in a turn his own message started.',
+    'Save a context-triggered standing intent ("next time we touch X, remember to Y") that surfaces automatically when {{owner}} mentions any of its trigger phrases. Bounded by cooldown (default 24h), max fires (default 3), 90-day expiry, and 20 armed intents per Bot. Intents {{owner}} set can only be cancelled in a turn {{their}} own message started.',
   parameters: Parameters,
   success: Schema.Struct({
     intents: Schema.Array(IntentView),

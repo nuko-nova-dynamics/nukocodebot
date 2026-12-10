@@ -61,7 +61,7 @@ const Parameters = Schema.Struct({
   text: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(BOT_FILE_MAX_CHARS)).annotate({
       description:
-        "rewrite, propose: the whole new instructions in Julio's terms, every line you keep included. To change some lines, send edits instead.",
+        "rewrite, propose: the whole new instructions in {{owner's}} terms, every line you keep included. To change some lines, send edits instead.",
     }),
   ),
   replaceAll: Schema.optional(
@@ -72,7 +72,7 @@ const Parameters = Schema.Struct({
   ),
   reason: Schema.optional(
     Schema.String.check(Schema.isMaxLength(300)).annotate({
-      description: "propose: one line on why, for Julio.",
+      description: "propose: one line on why, for {{owner}}.",
     }),
   ),
   corrections: Schema.optional(
@@ -80,7 +80,7 @@ const Parameters = Schema.Struct({
       .check(Schema.isMinLength(2), Schema.isMaxLength(3))
       .annotate({
         description:
-          "propose: when Julio corrected you on the same point more than once, his words each time, quoted exactly, oldest first. The card shows them.",
+          "propose: when {{owner}} corrected you on the same point more than once, {{their}} words each time, quoted exactly, oldest first. The card shows them.",
       }),
   ),
   forAllBots: Schema.optional(
@@ -123,7 +123,7 @@ export const NukoBotInstructions = Tool.make("t3_bot_instructions", {
     Path.Path,
   ],
   description:
-    "Your instructions (preferences.md). rewrite saves a change now and keeps the replaced text as a version. propose shows Julio the change as a card with Update and Not now and changes nothing until he picks Update. Both take edits or text. To change some lines, send edits: each oldText copied exactly from your instructions, with its newText. text replaces them whole, so send it only to merge or reword most of them, with every line you keep; a change that drops more than half the lines also needs replaceAll. When Julio corrected you on the same point more than once, propose the lasting rule with his words in corrections. versions lists the saved versions, newest first; restore puts one back.",
+    "Your instructions (preferences.md). rewrite saves a change now and keeps the replaced text as a version. propose shows {{owner}} the change as a card with Update and Not now and changes nothing until {{they}} {{verb:picks|pick}} Update. Both take edits or text. To change some lines, send edits: each oldText copied exactly from your instructions, with its newText. text replaces them whole, so send it only to merge or reword most of them, with every line you keep; a change that drops more than half the lines also needs replaceAll. When {{owner}} corrected you on the same point more than once, propose the lasting rule with {{their}} words in corrections. versions lists the saved versions, newest first; restore puts one back.",
   parameters: Parameters,
   success: Success,
 })

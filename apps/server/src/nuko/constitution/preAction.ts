@@ -11,6 +11,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOwnerMessage, nukoCallerRunFor } from "../botTurnNote.ts";
 import { holdsSecret } from "../memory/secrets.ts";
+import { renderOwnerText } from "../owner.ts";
 import { ownerMessageWithholdsMerge } from "./lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "./propagate.ts";
 import {
@@ -566,8 +567,9 @@ const checkRuleAttribution = (
       return {
         ok: false,
         code: "false_julio_rule_attribution",
-        message:
-          "Do not attribute an unattested restriction to Julio ('your standing rule'). Only rules in [Julio's Attested Rules] are Julio-set; state Bot-chosen precautions as your own recommendation.",
+        message: renderOwnerText(
+          "Do not attribute an unattested restriction to {{owner}} ('your standing rule'). Only rules in [{{Owner's}} Attested Rules] are {{owner-modifier}}-set; state Bot-chosen precautions as your own recommendation.",
+        ),
       };
     }
   }
