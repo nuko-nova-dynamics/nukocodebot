@@ -159,9 +159,27 @@ export interface MemoryEngine {
         memory: "own" | "shared",
         text: string,
         reason: string,
+        options?: RetireOptions,
       ) => Effect.Effect<RetireResult>)
     | undefined;
 }
+
+export interface RetireOptions {
+  /**
+   * Set when `text` is a quote a Bot took from recall without its `[Scope: …]` header. The engine
+   * passes it what its own retire search found that says the same, under any scope (or
+   * "unavailable" when the search failed), before it retires anything, and retires what it answers.
+   */
+  readonly resolveQuote?: ((found: QuoteCandidates) => Effect.Effect<QuoteResolution>) | undefined;
+}
+
+export type QuoteCandidates =
+  | ReadonlyArray<{ readonly scope: MemoryScope | undefined; readonly sameWords: boolean }>
+  | "unavailable";
+
+export type QuoteResolution =
+  | { readonly kind: "quote"; readonly text: string }
+  | { readonly kind: "stop"; readonly failure: string };
 
 export interface RetireResult {
   /** The lines this engine stopped recalling. */
@@ -208,10 +226,10 @@ export function guardSecrets(engine: MemoryEngine): MemoryEngine {
           : save(bot, memory, text, botName, saveId, until, options)),
     retire:
       retire &&
-      ((bot, memory, text, reason) =>
+      ((bot, memory, text, reason, options) =>
         holdsSecret(text) || holdsSecret(reason)
           ? Effect.succeed({ retired: [] })
-          : retire(bot, memory, text, reason)),
+          : retire(bot, memory, text, reason, options)),
   };
 }
 

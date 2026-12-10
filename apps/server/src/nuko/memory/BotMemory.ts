@@ -3,6 +3,7 @@ import { nukoIsBot } from "@t3tools/contracts";
 import { type ThreadBotConfig, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -16,12 +17,14 @@ import {
   type MemoryEngine,
   mergeRecalls,
   type RecallResult,
+  type QuoteCandidates,
+  type QuoteResolution,
   type RecallScope,
 } from "./engines.ts";
 import { recordMemoryExpiry } from "./expiries.ts";
 import { recordRecentRecall } from "./corrections.ts";
 import { graphitiEngine, graphitiSaveEpisodeId } from "./graphiti.ts";
-import { isoDayEndMs, staleness } from "./hygiene.ts";
+import { isoDayEndMs, staleness, stripQuoteContext } from "./hygiene.ts";
 import {
   hindsightDocumentId,
   hindsightEngine,
@@ -30,7 +33,12 @@ import {
   retain,
   retireInBank,
 } from "./hindsight.ts";
-import { evaluateMemoryScope, parseScopedMemory } from "./scope.ts";
+import {
+  evaluateMemoryScope,
+  type MemoryScope,
+  parseScopedMemory,
+  resolveForgetQuote,
+} from "./scope.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
 
@@ -54,6 +62,74 @@ export interface ForgetReceipt {
 }
 
 const REPLACED = "Replaced by a newer save in the same words.";
+const SCOPES_DIFFER =
+  "Memory holds this line under more than one scope; quote it with its [Scope: …] prefix, as recall shows it.";
+const SCOPE_UNCHECKED =
+  "Memory could not check every copy of this line, so it forgot nothing; quote it with its [Scope: …] prefix, as recall shows it, or try again.";
+
+export interface ForgetOptions {
+  readonly ownOnly?: boolean | undefined;
+  /**
+   * `text` is a line a Bot quoted from recall, which may leave out its `[Scope: …]` header: with
+   * no unscoped match, it names the current lines under one scope (see `resolveForgetQuote`).
+   */
+  readonly quoteMayOmitScope?: boolean | undefined;
+}
+
+/**
+ * Whether a quoted recall line says it is no longer true: Graphiti's end ("no longer true since",
+ * or a "true from … until …" range that has closed), or a passed `until`.
+ */
+const quotesEndedLine = (quote: string, now: number) => {
+  const text = stripQuoteContext(quote);
+  if (/\(no longer true since [^)]*\)\s*$/u.test(text)) return true;
+  const until = /\(true from [^)]* until (\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}) UTC)?\)\s*$/u.exec(
+    text,
+  );
+  if (until !== null && Date.parse(`${until[1]}T${until[2] ?? "00:00"}:00Z`) <= now) return true;
+  return staleness({ text: text.replace(GRAPHITI_DATES, "") }, now) === "ended";
+};
+const GRAPHITI_DATES = /\s*\((?:true from|true since|learned) [^)]*\)\s*$/u;
+
+/**
+ * One decision, shared by every engine and memory a forget retires in, on which scope a quote
+ * without its header names. Each reports what its own retire search found before it retires
+ * anything; the last report decides. A lookup that failed leaves the scope unknown.
+ */
+const quoteDecision = Effect.fn("BotMemory.quoteDecision")(function* (
+  quote: string,
+  participants: number,
+) {
+  const decided = yield* Deferred.make<QuoteResolution>();
+  const found: Array<{ readonly scope: MemoryScope | undefined; readonly sameWords: boolean }> = [];
+  let unchecked = false;
+  let reported = 0;
+  return () => {
+    let done = false;
+    const report = Effect.fn("BotMemory.reportQuoteCandidates")(function* (
+      candidates: QuoteCandidates,
+    ) {
+      if (!done) {
+        done = true;
+        if (candidates === "unavailable") unchecked = true;
+        else found.push(...candidates);
+        reported += 1;
+        if (reported === participants) {
+          const resolved = resolveForgetQuote(quote, found);
+          const decision: QuoteResolution = unchecked
+            ? { kind: "stop", failure: SCOPE_UNCHECKED }
+            : resolved.kind === "ambiguous"
+              ? { kind: "stop", failure: SCOPES_DIFFER }
+              : resolved;
+          yield* Deferred.succeed(decided, decision);
+        }
+      }
+      return yield* Deferred.await(decided);
+    });
+    // A retire that ends without reporting, such as one whose search failed, counts as unchecked.
+    return { report, settle: Effect.suspend(() => (done ? Effect.void : report("unavailable"))) };
+  };
+});
 
 /** The chief's search can span every Bot: one deadline, a few requests at a time. */
 const EXPLICIT_BUDGET = {
@@ -117,7 +193,7 @@ export class BotMemory extends Context.Service<
       caller: ThreadId,
       text: string,
       reason: string,
-      options?: { readonly ownOnly?: boolean },
+      options?: ForgetOptions,
     ) => Effect.Effect<ForgetReceipt, BankDenied>;
   }
 >()("t3/nuko/memory/BotMemory") {}
@@ -494,7 +570,7 @@ export function make(
     caller: ThreadId,
     text: string,
     reason: string,
-    options?: { readonly ownOnly?: boolean },
+    options?: ForgetOptions,
   ) {
     yield* authorize(caller);
     if (holdsSecret(text) || holdsSecret(reason)) {
@@ -503,13 +579,29 @@ export function make(
       });
     }
     const scopes = options?.ownOnly === true ? (["own"] as const) : (["own", "shared"] as const);
+    // A quote without its scope header: the engines' own searches decide which scope it names,
+    // among current lines. A quote of a line already ended names no current one.
+    const participant =
+      options?.quoteMayOmitScope === true &&
+      parseScopedMemory(text).scope === undefined &&
+      !quotesEndedLine(text, yield* Clock.currentTimeMillis)
+        ? yield* quoteDecision(text, retirers.length * scopes.length)
+        : undefined;
     const results = yield* Effect.forEach(
       retirers.flatMap(({ name, retire }) =>
-        scopes.map((memory) =>
-          retire(caller, memory, text, reason).pipe(
+        scopes.map((memory) => {
+          const decision = participant?.();
+          return retire(
+            caller,
+            memory,
+            text,
+            reason,
+            decision === undefined ? undefined : { resolveQuote: decision.report },
+          ).pipe(
+            Effect.ensuring(decision?.settle ?? Effect.void),
             Effect.map((result) => ({ name, memory, result })),
-          ),
-        ),
+          );
+        }),
       ),
       (run) => run,
       { concurrency: "unbounded" },

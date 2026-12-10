@@ -17,6 +17,7 @@ import {
   type RecallBudget,
   type RecallScope,
   recallTimeRemaining,
+  type RetireOptions,
   type RetireResult,
   withinDeadline,
 } from "./engines.ts";
@@ -29,6 +30,7 @@ import {
   sameWording,
   staleness,
   stalenessDeadlineMs,
+  stripQuoteContext,
   stripRecallMetaSuffix,
   supportsObservationSummary,
 } from "./hygiene.ts";
@@ -507,14 +509,21 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
   text: string,
   reason: string,
   replacing?: { readonly document: string },
+  options?: RetireOptions & {
+    /** Whose memory the bank is, which recall's expiry rules read. */
+    readonly owner?: { readonly memory: "own" | "shared"; readonly bot: ThreadId };
+  },
 ) {
-  const queryText = stripRecallMetaSuffix(text);
+  const queryText = stripQuoteContext(text);
+  // A forget searches by what the line says: its scope header and dates are not in the facts.
+  const searched =
+    replacing === undefined ? stripMemoryEnvelope(queryText) || queryText : queryText;
   // Raw facts, so one an observation stands in for can be found too.
   const recalled = yield* post(
     config,
     bank,
     true,
-    { ...recallBody(queryText, 1_000), prefer_observations: false },
+    { ...recallBody(searched, 1_000), prefer_observations: false },
     10_000,
   ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
   const retired: string[] = [];
@@ -549,18 +558,47 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
   }
 
   // Every observation's facts are read before any is invalidated, which redraws observations.
-  const targetParsed = parseScopedMemory(queryText);
-  const targetBody = stripMemoryEnvelope(queryText);
-  const matchesRecalled = (match: Recalled): boolean => {
+  const storedScopeOf = (match: Recalled) =>
+    normalizeMemoryScope({
+      ...resolveMatchScope(match, recalled.source_facts ?? undefined).scope,
+      ...parseScopedMemory(stripRecallMetaSuffix(match.text)).scope,
+    });
+  const saysQuote = (match: Recalled, quote: string) => {
     const cleanMatch = stripRecallMetaSuffix(match.text);
-    const matchParsed = parseScopedMemory(cleanMatch);
-    const metaScope = resolveMatchScope(match, recalled.source_facts ?? undefined).scope;
-    const storedScope = normalizeMemoryScope({ ...metaScope, ...matchParsed.scope });
-    // Never cross scope boundaries: unscoped only matches unscoped; scoped only matches the same scope.
-    if (!scopesEqualForRetire(targetParsed.scope, storedScope)) return false;
-    if (nearDuplicate(cleanMatch, queryText)) return true;
-    return nearDuplicate(stripMemoryEnvelope(cleanMatch), targetBody);
+    if (nearDuplicate(cleanMatch, quote)) return true;
+    return nearDuplicate(stripMemoryEnvelope(cleanMatch), stripMemoryEnvelope(quote));
   };
+  let targetText = queryText;
+  if (options?.resolveQuote !== undefined) {
+    const now = yield* Clock.currentTimeMillis;
+    const owner = options.owner ?? { memory: "shared" as const, bot: undefined };
+    // A fact whose time has run out is not what the Bot asks to forget.
+    const isCurrent = (match: Recalled) => {
+      const expiresAtMs = resolveMatchExpiry(match, recalled.source_facts ?? undefined, owner);
+      return (
+        staleness(
+          {
+            text: match.text,
+            said: match.mentioned_at,
+            ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+          },
+          now,
+        ) !== "ended"
+      );
+    };
+    const resolved = yield* options.resolveQuote(
+      recalled.results.filter(isCurrent).map((match) => ({
+        scope: storedScopeOf(match),
+        sameWords: saysQuote(match, queryText),
+      })),
+    );
+    if (resolved.kind === "stop") return { retired, failures: [resolved.failure] };
+    targetText = stripQuoteContext(resolved.text);
+  }
+  const targetParsed = parseScopedMemory(targetText);
+  const matchesRecalled = (match: Recalled): boolean =>
+    // Never cross scope boundaries: unscoped only matches unscoped; scoped only matches the same scope.
+    scopesEqualForRetire(targetParsed.scope, storedScopeOf(match)) && saysQuote(match, targetText);
   const sourceMetaById = new Map<string, Readonly<Record<string, unknown>>>();
   const knownSourceIds = new Set<string>();
   for (const item of recalled.results) {
@@ -587,7 +625,7 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
       config,
       bank,
       match,
-      queryText,
+      targetText,
       sourceMetaById,
       sourceFactsState,
     ).pipe(Effect.option);
@@ -737,10 +775,18 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     memory: "own" | "shared",
     text: string,
     reason: string,
+    options?: RetireOptions,
   ) {
     const bank = memory === "own" ? banksForBot(config, bot)?.own : config.shared;
-    if (bank === undefined) return { retired: [] } satisfies RetireResult;
-    return yield* retireInBank(config, bank, text, reason).pipe(
+    if (bank === undefined) {
+      // No bank holds it, so this memory has nothing to weigh in the quote's scope.
+      if (options?.resolveQuote !== undefined) yield* options.resolveQuote([]);
+      return { retired: [] } satisfies RetireResult;
+    }
+    return yield* retireInBank(config, bank, text, reason, undefined, {
+      ...options,
+      owner: { memory, bot },
+    }).pipe(
       Effect.map(({ retired, failures }): RetireResult =>
         failures.length === 0 ? { retired } : { retired, failure: failures.join(" ") },
       ),

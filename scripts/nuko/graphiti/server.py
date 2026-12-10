@@ -292,6 +292,11 @@ API_KEY = env('GRAPHITI_API_KEY')
 graphiti: Graphiti | None = None
 # Graphiti adds one group's episodes one at a time; each group is its own FalkorDB graph.
 group_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+# Groups whose episode Graphiti is reading now, which takes minutes.
+reading: set[str] = set()
+# Facts a Bot ended while an episode of the group was or may have been read, by uuid: when and why.
+# That episode writes them again when it is saved, since it may save such a fact from its earlier copy.
+pending_ends: defaultdict[str, dict[str, tuple[datetime, str]]] = defaultdict(dict)
 # Each extraction makes several model calls; the rest wait their turn instead of piling up.
 extractions = asyncio.Semaphore(int(os.environ.get('GRAPHITI_MAX_EXTRACTIONS') or 2))
 # Share query embeddings across parallel own+shared searches for the same turn query.
@@ -404,15 +409,22 @@ async def add_episode(episode: Episode, client: Client):
             return {'added': False}
         if isinstance(driver, NukoFalkorDriver):
             await driver.ensure_indices(create_if_missing=True)
-        async with extractions:
-            added = await client.add_episode(
-                name=name,
-                episode_body=episode.body,
-                source_description=episode.description,
-                reference_time=episode.at.astimezone(UTC),
-                source=EpisodeType.message if episode.source == 'message' else EpisodeType.text,
-                group_id=episode.group,
-            )
+        reading.add(episode.group)
+        try:
+            async with extractions:
+                added = await client.add_episode(
+                    name=name,
+                    episode_body=episode.body,
+                    source_description=episode.description,
+                    reference_time=episode.at.astimezone(UTC),
+                    source=EpisodeType.message if episode.source == 'message' else EpisodeType.text,
+                    group_id=episode.group,
+                )
+        finally:
+            reading.discard(episode.group)
+            # The episode may have saved a fact a Bot ended meanwhile from its earlier copy.
+            for uuid, (at, reason) in list(pending_ends.pop(episode.group, {}).items()):
+                await write_fact_end(driver, episode.group, uuid, at, reason)
         if episode.author is not None or episode.scope is not None or episode.source_label is not None:
             scope_json = (
                 json.dumps(
@@ -475,28 +487,50 @@ class FactRef(BaseModel):
     reason: str = Field(default='', max_length=500)
 
 
+async def write_fact_end(driver, group: str, uuid: str, at: datetime, reason: str) -> bool:
+    """Ends the fact at `at` unless it already ended by then. False when the group lacks it."""
+    try:
+        edge = await EntityEdge.get_by_uuid(driver, uuid, group_id=group)
+    except EdgeNotFoundError:
+        return False
+    # A fact due to end later is still true; it ends now instead.
+    if edge.invalid_at is None or edge.invalid_at > at:
+        # Only the end fields, so a write by an episode being read at the same time stays.
+        await driver.execute_query(
+            'MATCH (:Entity)-[e:RELATES_TO {uuid: $uuid}]->(:Entity) WHERE e.group_id = $group_id '
+            'SET e.invalid_at = $at, e.expired_at = COALESCE(e.expired_at, $at), '
+            'e.nuko_end_reason = $reason',
+            uuid=uuid,
+            group_id=group,
+            at=at,
+            reason=reason,
+        )
+    return True
+
+
 @app.post('/v1/facts/end')
 async def end_fact(ref: FactRef, client: Client):
     """Marks a fact as no longer true from now, the way Graphiti ends a contradicted one.
 
-    The fact stays in the graph with its end date, so search still finds it, dated.
+    The fact stays in the graph with its end date, so search still finds it, dated. It does not
+    wait for the group's lock: an episode holds it for minutes while Graphiti reads it, and writes
+    the end again when it is saved.
     """
     driver = client.driver.clone(database=ref.group)
-    async with group_locks[ref.group]:
-        try:
-            edge = await EntityEdge.get_by_uuid(driver, ref.uuid, group_id=ref.group)
-        except EdgeNotFoundError:
-            return {'ended': False}
-        now = datetime.now(UTC)
-        # A fact due to end later is still true; it ends now instead.
-        if edge.invalid_at is None or edge.invalid_at > now:
-            # Saving writes every field, so the edge needs its embedding back first.
-            await edge.load_fact_embedding(driver)
-            edge.invalid_at = now
-            edge.expired_at = edge.expired_at or now
-            edge.attributes = {**(edge.attributes or {}), 'nuko_end_reason': ref.reason}
-            await edge.save(driver)
-    return {'ended': True}
+    now = datetime.now(UTC)
+    # Recorded before the write, so an episode read meanwhile writes it again after it saves.
+    end = (now, ref.reason)
+    pending = pending_ends[ref.group]
+    pending[ref.uuid] = end
+    ended = await write_fact_end(driver, ref.group, ref.uuid, now, ref.reason)
+    # No episode was being read since, so none holds an earlier copy of the fact.
+    if (
+        ref.group not in reading
+        and pending_ends.get(ref.group) is pending
+        and pending.get(ref.uuid) == end
+    ):
+        del pending[ref.uuid]
+    return {'ended': ended}
 
 
 def iso(value: datetime | None) -> str | None:

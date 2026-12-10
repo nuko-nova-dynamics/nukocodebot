@@ -642,6 +642,33 @@ export function mergeRecoveredScope(
   };
 }
 
+/**
+ * The line a forget quote names, with the scope header it stands for. A Bot often quotes a recalled
+ * line without its `[Scope: …]` header. Such a quote names the unscoped memories that say the same;
+ * when there are none, it names the scoped ones that do, if they all share one scope. Scoped ones
+ * under different scopes are `ambiguous`: the Bot must quote the header too.
+ */
+export function resolveForgetQuote(
+  quote: string,
+  stored: ReadonlyArray<{ readonly scope: MemoryScope | undefined; readonly sameWords: boolean }>,
+): { readonly kind: "quote"; readonly text: string } | { readonly kind: "ambiguous" } {
+  if (parseScopedMemory(quote).scope !== undefined) return { kind: "quote", text: quote };
+  const saying = stored.filter(({ sameWords }) => sameWords);
+  if (saying.some(({ scope }) => normalizeMemoryScope(scope) === undefined)) {
+    return { kind: "quote", text: quote };
+  }
+  const scopes: MemoryScope[] = [];
+  for (const { scope } of saying) {
+    if (scope !== undefined && !scopes.some((seen) => scopesEqualForRetire(seen, scope))) {
+      scopes.push(scope);
+    }
+  }
+  const [scope, ...others] = scopes;
+  if (scope === undefined) return { kind: "quote", text: quote };
+  if (others.length > 0) return { kind: "ambiguous" };
+  return { kind: "quote", text: formatMemoryWithScope(quote, { scope }) };
+}
+
 /** Symmetric scope equality for retirement: unscoped only matches unscoped; scoped only matches the same scope. */
 export function scopesEqualForRetire(
   left: MemoryScope | undefined,

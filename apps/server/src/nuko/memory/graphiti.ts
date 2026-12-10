@@ -2,6 +2,7 @@ import { ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import type { GraphitiConfig } from "./config.ts";
@@ -15,6 +16,7 @@ import {
   type MemoryMatch,
   type RecallBudget,
   type RecallScope,
+  type RetireOptions,
   type RetireResult,
   type SavedMemory,
   withinDeadline,
@@ -44,6 +46,8 @@ import {
   sameFact,
   staleness,
   stalenessDeadlineMs,
+  type StalenessFact,
+  stripQuoteContext,
 } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
 import {
@@ -179,28 +183,79 @@ const isFactEndedAt = (
   return endedMs !== undefined && endedMs <= now;
 };
 
-function makeFactMatcher(text: string) {
+/** The scope a stored fact or saved line holds: its episodes' shared scope, then its own header. */
+function storedFactScope(
+  candidate: string,
+  candidateScopes?: ReadonlyArray<MemoryScope>,
+  candidateEpisodes?: ReadonlyArray<string>,
+) {
+  const episodeScope =
+    candidateScopes !== undefined &&
+    candidateScopes.length > 0 &&
+    (candidateEpisodes === undefined || candidateScopes.length === candidateEpisodes.length)
+      ? consensusScope(candidateScopes)
+      : undefined;
+  return normalizeMemoryScope({ ...episodeScope, ...parseScopedMemory(candidate).scope });
+}
+
+/** Whether `candidate` says what `text` says, scope aside. */
+function makeWordsMatcher(text: string) {
   const target = factWords(text, "casefulPaths");
-  const targetParsed = parseScopedMemory(text);
   const targetBodyWords = factWords(stripMemoryEnvelope(text), "casefulPaths");
+  return (candidate: string) =>
+    sameFact(target, factWords(candidate, "casefulPaths")) ||
+    sameFact(targetBodyWords, factWords(stripMemoryEnvelope(candidate), "casefulPaths"));
+}
+
+const authorOf = (fact: (typeof Facts.Type)["facts"][number]) => {
+  const author = fact.authors?.[0];
+  return author === undefined ? undefined : ThreadId.make(author);
+};
+
+/** What recall weighs to tell whether a fact still describes now. */
+function factStaleness(
+  fact: (typeof Facts.Type)["facts"][number],
+  memory: MemoryMatch["memory"],
+  bot: ThreadId | undefined,
+) {
+  let storedExpiry: number | null | undefined;
+  if (fact.episodes !== undefined) {
+    const resolved = expiryForEpisodes({ memory, bot, episodeIds: fact.episodes });
+    storedExpiry =
+      resolved.kind === "expires"
+        ? resolved.expiresAtMs
+        : resolved.kind === "permanent"
+          ? null
+          : undefined;
+  } else {
+    storedExpiry = expiryForRecalledMemory({ memory, bot, text: fact.fact });
+  }
+  // Prefer Graphiti's valid-time end (`invalid_at`); only fall back to transaction-time
+  // `expired_at` when `invalid_at` is absent so future-dated facts are not ended early.
+  const endedIso = fact.invalid_at ?? fact.expired_at ?? null;
+  const stalenessInput = {
+    // A status ages from when it was reported, not from when the work began.
+    text: fact.fact,
+    said: fact.created_at,
+    ended: endedIso,
+    ...(storedExpiry === undefined ? {} : { expiresAtMs: storedExpiry }),
+  };
+  return { storedExpiry, endedIso, stalenessInput };
+}
+
+function makeFactMatcher(text: string) {
+  const targetScope = parseScopedMemory(text).scope;
+  const sameWords = makeWordsMatcher(text);
   return (
     candidate: string,
     candidateScopes?: ReadonlyArray<MemoryScope>,
     candidateEpisodes?: ReadonlyArray<string>,
-  ) => {
-    const candParsed = parseScopedMemory(candidate);
-    const episodeScope =
-      candidateScopes !== undefined &&
-      candidateScopes.length > 0 &&
-      (candidateEpisodes === undefined || candidateScopes.length === candidateEpisodes.length)
-        ? consensusScope(candidateScopes)
-        : undefined;
-    const storedScope = normalizeMemoryScope({ ...episodeScope, ...candParsed.scope });
+  ) =>
     // Never cross scope boundaries: unscoped only matches unscoped; scoped only matches the same scope.
-    if (!scopesEqualForRetire(targetParsed.scope, storedScope)) return false;
-    if (sameFact(target, factWords(candidate, "casefulPaths"))) return true;
-    return sameFact(targetBodyWords, factWords(stripMemoryEnvelope(candidate), "casefulPaths"));
-  };
+    scopesEqualForRetire(
+      targetScope,
+      storedFactScope(candidate, candidateScopes, candidateEpisodes),
+    ) && sameWords(candidate);
 }
 
 export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
@@ -237,36 +292,11 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         result.value.facts.map((fact) => {
           const bot = label.bot ?? fact.authors?.[0];
           const botId = bot === undefined ? undefined : ThreadId.make(bot);
-          let storedExpiry: number | null | undefined;
-          if (fact.episodes !== undefined) {
-            const resolved = expiryForEpisodes({
-              memory: label.memory,
-              bot: botId,
-              episodeIds: fact.episodes,
-            });
-            storedExpiry =
-              resolved.kind === "expires"
-                ? resolved.expiresAtMs
-                : resolved.kind === "permanent"
-                  ? null
-                  : undefined;
-          } else {
-            storedExpiry = expiryForRecalledMemory({
-              memory: label.memory,
-              bot: botId,
-              text: fact.fact,
-            });
-          }
-          // Prefer Graphiti's valid-time end (`invalid_at`); only fall back to transaction-time
-          // `expired_at` when `invalid_at` is absent so future-dated facts are not ended early.
-          const endedIso = fact.invalid_at ?? fact.expired_at ?? null;
-          const stalenessInput = {
-            // A status ages from when it was reported, not from when the work began.
-            text: fact.fact,
-            said: fact.created_at,
-            ended: endedIso,
-            ...(storedExpiry === undefined ? {} : { expiresAtMs: storedExpiry }),
-          };
+          const { storedExpiry, endedIso, stalenessInput } = factStaleness(
+            fact,
+            label.memory,
+            botId,
+          );
           const stale = staleness(stalenessInput, now);
           const expiresAt = stalenessDeadlineMs(stalenessInput);
           const validFrom = Date.parse(fact.valid_at ?? "");
@@ -562,15 +592,68 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     memory: "own" | "shared",
     text: string,
     reason: string,
+    options?: RetireOptions,
   ) {
     const group = saveGroup(bot, memory);
-    const matchesTarget = makeFactMatcher(text);
+    const savedText = (body: string) =>
+      memory === "shared" ? body.replace(SHARED_PREFIX, "") : body;
+    // Taken before the search, so a save that leaves the queue meanwhile is still accounted for.
+    const pending = send
+      .pending(group)
+      .filter(({ source }) => source === "text")
+      .map((episode) => ({ episode, saved: savedText(episode.body) }));
+    const search = (quote: string) =>
+      call(
+        "v1/search",
+        { group, query: clip(stripMemoryEnvelope(quote) || quote, 4_000), limit: 10 },
+        10_000,
+      ).pipe(
+        Effect.filterOrFail(isFacts, () => "unexpected response"),
+        Effect.option,
+      );
+    // A Bot may quote Hindsight's copy of the line, with its `| When: …` context.
+    let target = stripQuoteContext(text);
+    let searched: Option.Option<typeof Facts.Type> | undefined;
+    if (options?.resolveQuote !== undefined) {
+      searched = yield* search(target);
+      const checkedAt = yield* Clock.currentTimeMillis;
+      const quoted = makeWordsMatcher(target);
+      const isCurrent = (candidate: StalenessFact) => staleness(candidate, checkedAt) !== "ended";
+      const resolved = yield* options.resolveQuote(
+        searched._tag === "None"
+          ? "unavailable"
+          : [
+              // A line already ended or expired is not what the Bot asks to forget.
+              ...pending
+                .filter(({ saved }) => isCurrent({ text: saved }))
+                .map(({ saved }) => ({
+                  scope: storedFactScope(saved),
+                  sameWords: quoted(saved),
+                })),
+              ...searched.value.facts
+                .filter((fact) =>
+                  isCurrent(
+                    factStaleness(fact, memory, memory === "own" ? bot : authorOf(fact))
+                      .stalenessInput,
+                  ),
+                )
+                .map((fact) => ({
+                  scope: storedFactScope(fact.fact, fact.scopes, fact.episodes),
+                  sameWords: quoted(fact.fact),
+                })),
+            ],
+      );
+      if (resolved.kind === "stop") {
+        return { retired: [], failure: resolved.failure } satisfies RetireResult;
+      }
+      target = stripQuoteContext(resolved.text);
+    }
+    const matchesTarget = makeFactMatcher(target);
     const retired: string[] = [];
     let failure: string | undefined;
     // A save Graphiti has not received yet would bring the line back after this.
-    for (const episode of send.pending(group)) {
-      const saved = memory === "shared" ? episode.body.replace(SHARED_PREFIX, "") : episode.body;
-      if (episode.source !== "text" || !matchesTarget(saved)) continue;
+    for (const { episode, saved } of pending) {
+      if (!matchesTarget(saved)) continue;
       // Only a save never sent is surely gone; Graphiti may hold one it was sent.
       const cancelled = yield* send.cancel(group, episode.id);
       if (cancelled === "queued") {
@@ -583,14 +666,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.";
       }
     }
-    const found = yield* call(
-      "v1/search",
-      { group, query: clip(text, 4_000), limit: 10 },
-      10_000,
-    ).pipe(
-      Effect.filterOrFail(isFacts, () => "unexpected response"),
-      Effect.option,
-    );
+    const found = searched ?? (yield* search(target));
     if (found._tag === "None") {
       return { retired, failure: failure ?? "Graphiti did not answer." } satisfies RetireResult;
     }
@@ -639,7 +715,9 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           yield* forgetMemoryContentHashesByEpisodes(destination, group, fact.episodes);
         }
       } else {
-        failure ??= "Graphiti did not end every match.";
+        // An older Graphiti service waits for a new message it is reading, which takes minutes.
+        failure ??=
+          "Graphiti did not confirm it ended every match; it may be busy reading new messages. Recall it again in a few minutes, and forget it again if it is still current.";
       }
     }
     if (endedAny) {

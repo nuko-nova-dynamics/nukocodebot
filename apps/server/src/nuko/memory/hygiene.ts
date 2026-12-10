@@ -31,6 +31,14 @@ const UNTIL_SUFFIX = /\s*\(until\s+(\d{4}-\d{2}-\d{2})\)\.?\s*$/iu;
 export function stripRecallMetaSuffix(text: string): string {
   return text.replace(RECALL_META_SUFFIX, "").trim();
 }
+
+/**
+ * A quoted recall line without the `| When: …` context Hindsight's recall adds. A line that ends
+ * with Graphiti's dates is Graphiti's, whose fact may itself hold such text, so it stays whole.
+ */
+export function stripQuoteContext(text: string): string {
+  return DATE_SUFFIX.test(text.trim()) ? text.trim() : stripRecallMetaSuffix(text);
+}
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
 /**

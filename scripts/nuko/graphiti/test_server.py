@@ -231,6 +231,92 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(end_resp, {'ended': False})
         self.assertEqual(await self.db.list_graphs(), [])
 
+    async def _rule_graph(self, group: str) -> server.NukoFalkorDriver:
+        driver = server.NukoFalkorDriver(falkor_db=self.db)
+        await driver.clone(group).ensure_indices(create_if_missing=True)
+        await self.db.select_graph(group).query(
+            """
+            CREATE (a:Entity {uuid: 'n1', group_id: $g, name: 'Lab'})
+            CREATE (b:Entity {uuid: 'n2', group_id: $g, name: 'Outputs'})
+            CREATE (a)-[:RELATES_TO {
+                uuid: 'edge-rule', group_id: $g, name: 'MUST_NOT_USE',
+                fact: 'The lab must never use vendor outputs as training data.',
+                episodes: [], created_at: '2026-12-10T00:29:00+00:00',
+                valid_at: '2026-12-10T00:29:00+00:00', fact_embedding: vecf32($v)
+            }]->(b)
+            """,
+            {'g': group, 'v': [0.03] * 1024},
+        )
+        return driver
+
+    def _reading_episode(self, driver: server.NukoFalkorDriver, group: str):
+        """An episode Graphiti reads until `saved` is set, then saves the fact from its old copy."""
+        graph_driver = driver.clone(group)
+        reading = asyncio.Event()
+        saved = asyncio.Event()
+
+        async def add_episode(**_: object) -> SimpleNamespace:
+            reading.set()
+            await saved.wait()
+            await graph_driver.execute_query(
+                "MATCH ()-[e:RELATES_TO {uuid: 'edge-rule'}]->() "
+                'SET e.invalid_at = NULL, e.expired_at = NULL'
+            )
+            return SimpleNamespace(episode=SimpleNamespace(uuid='episode-1'))
+
+        client = SimpleNamespace(driver=driver, add_episode=add_episode)
+        episode = server.Episode(
+            group=group, id='chat-1', body='Julio: hi', at='2026-12-10T02:28:05+00:00'
+        )
+        return client, episode, reading, saved
+
+    async def _assert_rule_ended(self, driver: server.NukoFalkorDriver, group: str) -> None:
+        edge = await server.EntityEdge.get_by_uuid(driver.clone(group), 'edge-rule', group_id=group)
+        self.assertIsNotNone(edge.invalid_at)
+        self.assertEqual(edge.attributes.get('nuko_end_reason'), 'Julio retired it.')
+        self.assertEqual(server.pending_ends.get(group, {}), {})
+
+    async def test_end_fact_does_not_wait_for_an_episode_being_read(self) -> None:
+        group = 'nuko-bot-forget-fixture'
+        driver = await self._rule_graph(group)
+        client, episode, reading, saved = self._reading_episode(driver, group)
+        task = asyncio.create_task(server.add_episode(episode, client))
+        await reading.wait()
+        response = await asyncio.wait_for(
+            server.end_fact(
+                server.FactRef(group=group, uuid='edge-rule', reason='Julio retired it.'), client
+            ),
+            timeout=2,
+        )
+        self.assertEqual(response, {'ended': True})
+        saved.set()
+        self.assertEqual(await task, {'added': True})
+        await self._assert_rule_ended(driver, group)
+
+    async def test_end_fact_survives_an_episode_that_starts_during_its_write(self) -> None:
+        group = 'nuko-bot-forget-fixture'
+        driver = await self._rule_graph(group)
+        client, episode, reading, saved = self._reading_episode(driver, group)
+        write = server.write_fact_end
+        started: list[asyncio.Task] = []
+
+        async def write_while_an_episode_starts(*args: object) -> bool:
+            started.append(asyncio.create_task(server.add_episode(episode, client)))
+            await reading.wait()
+            return await write(*args)
+
+        server.write_fact_end = write_while_an_episode_starts
+        try:
+            response = await server.end_fact(
+                server.FactRef(group=group, uuid='edge-rule', reason='Julio retired it.'), client
+            )
+        finally:
+            server.write_fact_end = write
+        self.assertEqual(response, {'ended': True})
+        saved.set()
+        self.assertEqual(await started[0], {'added': True})
+        await self._assert_rule_ended(driver, group)
+
     async def test_parallel_own_and_shared_search_shares_single_embed_call(self) -> None:
         driver = server.NukoFalkorDriver(falkor_db=self.db)
         embedder = FakeEmbedder(delay=0.05)
