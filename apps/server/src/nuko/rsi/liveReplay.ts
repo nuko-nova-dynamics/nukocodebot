@@ -112,7 +112,7 @@ export interface RsiPostAdoptionDegradationResult {
   readonly post: RsiTelemetryWindowMetrics;
 }
 
-export const POST_ADOPTION_ROLLBACK_THRESHOLDS = {
+const POST_ADOPTION_ROLLBACK_THRESHOLDS = {
   minBaselineTurns: 3,
   minTurns: 3,
   toolErrorRateDelta: 0.25,

@@ -165,13 +165,9 @@ const TaskLabelsSchema = Schema.Record(
   Schema.String.check(Schema.isMaxLength(128)),
 );
 
-const TaskProfileSchema = TrimmedNonEmptyString.check(
-  Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/),
-);
+const TaskProfileSchema = TrimmedNonEmptyString.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/));
 
-const TaskHoldKindSchema = TrimmedNonEmptyString.check(
-  Schema.isPattern(/^[a-z0-9_.-]{1,64}$/),
-);
+const TaskHoldKindSchema = TrimmedNonEmptyString.check(Schema.isPattern(/^[a-z0-9_.-]{1,64}$/));
 
 const TaskLeaseSecondsSchema = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(OPEN_WORK_TASK_LEASE_MIN_SECONDS),
@@ -241,10 +237,7 @@ const TaskErrorToMcpCode = (code: OpenWorkTaskErrorCode): OrchestratorMcpFailure
   }
 };
 
-const mapTaskError = (error: {
-  readonly code: OpenWorkTaskErrorCode;
-  readonly message: string;
-}) =>
+const mapTaskError = (error: { readonly code: OpenWorkTaskErrorCode; readonly message: string }) =>
   new OrchestratorMcpFailure({
     code: TaskErrorToMcpCode(error.code),
     message: `${error.code}: ${error.message}`,
@@ -421,10 +414,12 @@ export const TaskClaimParameters = Schema.Struct({
     }),
   ),
   from: Schema.optional(
-    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(OPEN_WORK_TASK_FROM_MAX)).annotate({
-      description:
-        "Trusted owner IDs whose tasks this worker may claim. Only your own tasks are claimable unless the owner is listed here.",
-    }),
+    Schema.Array(TrimmedNonEmptyString)
+      .check(Schema.isMaxLength(OPEN_WORK_TASK_FROM_MAX))
+      .annotate({
+        description:
+          "Trusted owner IDs whose tasks this worker may claim. Only your own tasks are claimable unless the owner is listed here.",
+      }),
   ),
   labels: Schema.optional(TaskLabelsSchema),
   profile: Schema.optional(TaskProfileSchema),
@@ -454,7 +449,7 @@ export const NukoBotOpenWorkTaskClaim = Tool.make("t3_bot_open_work_task_claim",
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, enabledForThreadOrLinked);
 
-export const runOpenWorkTaskClaim = Effect.fn("Nuko.runOpenWorkTaskClaim")(function* (
+const runOpenWorkTaskClaim = Effect.fn("Nuko.runOpenWorkTaskClaim")(function* (
   openWork: OpenWork.OpenWork["Service"],
   caller: ResolvedOpenWorkTaskCaller,
   input: typeof TaskClaimParameters.Type,
@@ -508,7 +503,7 @@ export const NukoBotOpenWorkTaskClaimUpdate = Tool.make("t3_bot_open_work_task_c
     ThreadManagementService.ThreadManagementService,
   ],
   description:
-    "Update a claimed open-work task using its fenced `(epoch, token)`: `renew` extends the lease, `release` returns it to ready, `complete` finishes it and unlocks waiting dependents, `fail` marks it failed, and `block` holds it (`awaiting_approval` or `needs_input`). Stale writers receive `{ ok: false, error: \"claim_lost\", message }`.",
+    'Update a claimed open-work task using its fenced `(epoch, token)`: `renew` extends the lease, `release` returns it to ready, `complete` finishes it and unlocks waiting dependents, `fail` marks it failed, and `block` holds it (`awaiting_approval` or `needs_input`). Stale writers receive `{ ok: false, error: "claim_lost", message }`.',
   parameters: TaskClaimUpdateParameters,
   success: Schema.Union([
     Schema.Struct({
@@ -531,7 +526,7 @@ export const NukoBotOpenWorkTaskClaimUpdate = Tool.make("t3_bot_open_work_task_c
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, enabledForThreadOrLinked);
 
-export const runOpenWorkTaskClaimUpdate = Effect.fn("Nuko.runOpenWorkTaskClaimUpdate")(function* (
+const runOpenWorkTaskClaimUpdate = Effect.fn("Nuko.runOpenWorkTaskClaimUpdate")(function* (
   openWork: OpenWork.OpenWork["Service"],
   input: typeof TaskClaimUpdateParameters.Type,
 ) {
@@ -665,7 +660,7 @@ export const NukoBotOpenWorkTaskManage = Tool.make("t3_bot_open_work_task_manage
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, enabledForThreadOrLinked);
 
-export const runOpenWorkTaskManageRead = Effect.fn("Nuko.runOpenWorkTaskManageRead")(function* (
+const runOpenWorkTaskManageRead = Effect.fn("Nuko.runOpenWorkTaskManageRead")(function* (
   openWork: OpenWork.OpenWork["Service"],
   input: typeof TaskManageParameters.Type,
 ) {
@@ -703,7 +698,7 @@ const handleManageRead = Effect.fn("Nuko.openWorkTaskManageRead")(function* (
   return yield* runOpenWorkTaskManageRead(openWork, input);
 });
 
-export const runOpenWorkTaskManageWrite = Effect.fn("Nuko.runOpenWorkTaskManageWrite")(function* (
+const runOpenWorkTaskManageWrite = Effect.fn("Nuko.runOpenWorkTaskManageWrite")(function* (
   openWork: OpenWork.OpenWork["Service"],
   caller: ResolvedOpenWorkTaskCaller,
   input: typeof TaskManageParameters.Type,
@@ -890,7 +885,10 @@ const authenticateBridgePeer = Effect.fn("Nuko.authenticateOpenWorkBridgePeer")(
     return {
       ok: false as const,
       response: HttpServerResponse.jsonUnsafe(
-        { error: "linked_environments_off", message: "Linked environments is off on this machine." },
+        {
+          error: "linked_environments_off",
+          message: "Linked environments is off on this machine.",
+        },
         { status: 403, headers: { "cache-control": "no-store" } },
       ),
     };
@@ -919,7 +917,10 @@ const authenticateBridgePeer = Effect.fn("Nuko.authenticateOpenWorkBridgePeer")(
     return {
       ok: false as const,
       response: HttpServerResponse.jsonUnsafe(
-        { error: "invalid_peer_credential", message: "A valid non-read-only peer link is required." },
+        {
+          error: "invalid_peer_credential",
+          message: "A valid non-read-only peer link is required.",
+        },
         { status: 401, headers: { "cache-control": "no-store" } },
       ),
     };
@@ -950,7 +951,8 @@ export const openWorkTaskCallbackRouteLayer = Layer.unwrap(
           const verified = yield* verifyIncomingOpenWorkTaskCallback(request, capturedLinks);
           if (!verified.ok) return verified.response;
           const openWork =
-            capturedOpenWork ?? Option.getOrUndefined(yield* Effect.serviceOption(OpenWork.OpenWork));
+            capturedOpenWork ??
+            Option.getOrUndefined(yield* Effect.serviceOption(OpenWork.OpenWork));
           if (openWork === undefined) {
             return callbackFailureResponse(
               new OrchestratorMcpFailure({
@@ -985,9 +987,13 @@ export const openWorkTaskCallbackRouteLayer = Layer.unwrap(
           const peer = yield* authenticateBridgePeer(request, capturedAuth);
           if (!peer.ok) return peer.response;
           const bridge =
-            capturedBridge ?? Option.getOrUndefined(yield* Effect.serviceOption(OpenWorkTaskBridge));
+            capturedBridge ??
+            Option.getOrUndefined(yield* Effect.serviceOption(OpenWorkTaskBridge));
           if (bridge === undefined) {
-            return HttpServerResponse.empty({ status: 404, headers: { "cache-control": "no-store" } });
+            return HttpServerResponse.empty({
+              status: 404,
+              headers: { "cache-control": "no-store" },
+            });
           }
           const parsedUrl = URL.parse(request.url, "http://127.0.0.1");
           const rawWait = parsedUrl?.searchParams.get("waitMs");
@@ -1001,7 +1007,10 @@ export const openWorkTaskCallbackRouteLayer = Layer.unwrap(
             waitMs,
           });
           if (requests.length === 0) {
-            return HttpServerResponse.empty({ status: 204, headers: { "cache-control": "no-store" } });
+            return HttpServerResponse.empty({
+              status: 204,
+              headers: { "cache-control": "no-store" },
+            });
           }
           return HttpServerResponse.jsonUnsafe(
             { requests },
@@ -1017,9 +1026,13 @@ export const openWorkTaskCallbackRouteLayer = Layer.unwrap(
           const peer = yield* authenticateBridgePeer(request, capturedAuth);
           if (!peer.ok) return peer.response;
           const bridge =
-            capturedBridge ?? Option.getOrUndefined(yield* Effect.serviceOption(OpenWorkTaskBridge));
+            capturedBridge ??
+            Option.getOrUndefined(yield* Effect.serviceOption(OpenWorkTaskBridge));
           if (bridge === undefined) {
-            return HttpServerResponse.empty({ status: 404, headers: { "cache-control": "no-store" } });
+            return HttpServerResponse.empty({
+              status: 404,
+              headers: { "cache-control": "no-store" },
+            });
           }
           const rawBody = yield* request.json.pipe(Effect.orElseSucceed(() => undefined));
           const parsed = decodeBridgeReplyBody(rawBody);
@@ -1034,7 +1047,10 @@ export const openWorkTaskCallbackRouteLayer = Layer.unwrap(
             sessionId: peer.sessionId,
             reply: parsed.value,
           });
-          return HttpServerResponse.empty({ status: 204, headers: { "cache-control": "no-store" } });
+          return HttpServerResponse.empty({
+            status: 204,
+            headers: { "cache-control": "no-store" },
+          });
         }),
       ),
     );

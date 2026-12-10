@@ -38,7 +38,7 @@ const fitsCheck = (action: NukoRuleAction) =>
 
 /** The model's whole answer must be this long or shorter; anything longer is not trusted. */
 const ANSWER_MAX_CHARS = 4_000;
-export const NUKO_RULE_JUDGE_TIMEOUT = Duration.seconds(45);
+const NUKO_RULE_JUDGE_TIMEOUT = Duration.seconds(45);
 
 /**
  * The prompt that asks a tool-free model which rules match. Rules and the action arrive as JSON

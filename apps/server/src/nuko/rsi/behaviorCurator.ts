@@ -8,10 +8,10 @@ import { tokenizeForMatching } from "./knowledge.ts";
 import { ruleContradictsOwnerCorrection } from "./liveReplay.ts";
 
 /** Minimum harmful observations (with harmfulCount > helpfulCount) before auto-retiring a rule. */
-export const HARMFUL_RETIRE_MIN_COUNT = 3;
+const HARMFUL_RETIRE_MIN_COUNT = 3;
 
 /** Maximum retired strategies kept in policy_json history for auditability without bloat. */
-export const MAX_RETIRED_STRATEGY_HISTORY = 24;
+const MAX_RETIRED_STRATEGY_HISTORY = 24;
 
 export const isStrategyRetired = (strategy: RsiBehaviorStrategy): boolean =>
   typeof strategy.retiredAt === "string" && strategy.retiredAt.trim() !== "";
@@ -26,7 +26,7 @@ export const getStrategyHarmfulCount = (strategy: RsiBehaviorStrategy): number =
     ? Math.max(0, Math.floor(strategy.harmfulCount))
     : 0;
 
-export const getStrategyLastMatchedAt = (strategy: RsiBehaviorStrategy): string | null =>
+const getStrategyLastMatchedAt = (strategy: RsiBehaviorStrategy): string | null =>
   typeof strategy.lastMatchedAt === "string" && strategy.lastMatchedAt.trim() !== ""
     ? strategy.lastMatchedAt
     : null;
@@ -55,7 +55,7 @@ export const shouldRetireHarmfulStrategy = (strategy: RsiBehaviorStrategy): bool
   return harmful >= HARMFUL_RETIRE_MIN_COUNT && harmful > helpful;
 };
 
-export const formatBehaviorStrategyLine = (strategy: RsiBehaviorStrategy): string =>
+const formatBehaviorStrategyLine = (strategy: RsiBehaviorStrategy): string =>
   `- [${strategy.area}] ${strategy.rule}`;
 
 export const computeRenderedStrategyChars = (
@@ -95,15 +95,11 @@ export const getActiveStrategies = (
   policy: RsiBehaviorPolicy,
 ): ReadonlyArray<RsiBehaviorStrategy> => policy.strategies.filter((s) => !isStrategyRetired(s));
 
-export const getRetiredStrategies = (
-  policy: RsiBehaviorPolicy,
-): ReadonlyArray<RsiBehaviorStrategy> => policy.strategies.filter(isStrategyRetired);
-
 /**
  * Ranks active strategies from highest utility to lowest (tie-breaking by helpfulCount,
  * lower harmfulCount, more recent lastMatchedAt, higher evidenceCount, and original order).
  */
-export const rankActiveStrategies = (
+const rankActiveStrategies = (
   strategies: ReadonlyArray<RsiBehaviorStrategy>,
 ): ReadonlyArray<RsiBehaviorStrategy> => {
   const indexed = strategies
@@ -177,7 +173,7 @@ export interface CurateBehaviorPolicyFailure {
  * Retires active strategies that cross the harmful threshold or exceed `maxActiveStrategies` /
  * `maxTotalStrategyChars`, evicting lowest-utility / dead rules first instead of hard-truncating.
  */
-export const pruneBehaviorPolicyCapacity = (
+const pruneBehaviorPolicyCapacity = (
   policy: RsiBehaviorPolicy,
   nowIso: string,
 ): CurateBehaviorPolicyResult => {

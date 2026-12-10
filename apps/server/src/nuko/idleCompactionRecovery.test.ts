@@ -199,12 +199,14 @@ const setup = Effect.fn("test.setupIdleCompaction")(function* (
   return {
     start: IdleCompactionService.make.pipe(
       Effect.flatMap(startNukoIdleCompaction),
-      Effect.provide(settingsLayer),
-      // These threads run no scheduled tasks.
       Effect.provide(
-        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-          findSettled: () => Effect.succeed(null),
-        }),
+        Layer.mergeAll(
+          settingsLayer,
+          // These threads run no scheduled tasks.
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+            findSettled: () => Effect.succeed(null),
+          }),
+        ),
       ),
     ),
     changeSettings: (patch: Partial<ServerSettings>) =>

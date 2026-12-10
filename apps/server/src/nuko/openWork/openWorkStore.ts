@@ -111,13 +111,13 @@ export type OpenWorkTaskState =
   | "canceled";
 export type OpenWorkRowState = OpenWorkLegacyRowState | OpenWorkTaskState;
 
-export const OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS = 900;
+const OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS = 900;
 export const OPEN_WORK_TASK_LEASE_MIN_SECONDS = 30;
 export const OPEN_WORK_TASK_LEASE_MAX_SECONDS = 3600;
 export const OPEN_WORK_TASK_NEEDS_MAX = 64;
 export const OPEN_WORK_TASK_BATCH_MAX = 100;
 export const OPEN_WORK_TASK_FROM_MAX = 32;
-export const OPEN_WORK_TASK_NEEDS_WALK_MAX = 500;
+const OPEN_WORK_TASK_NEEDS_WALK_MAX = 500;
 const TASK_HOLD_KIND_RE = /^[a-z0-9_.-]{1,64}$/u;
 const TASK_PROFILE_RE = /^[a-z][a-z0-9-]{0,31}$/u;
 
@@ -334,7 +334,9 @@ const toTaskView = (row: OpenWorkRow, nowMs: number): OpenWorkTaskView => {
 
 const validateLeaseSeconds = (
   seconds: number | undefined,
-): { readonly ok: true; readonly seconds: number } | { readonly ok: false; readonly code: "invalid_lease"; readonly message: string } => {
+):
+  | { readonly ok: true; readonly seconds: number }
+  | { readonly ok: false; readonly code: "invalid_lease"; readonly message: string } => {
   const value = seconds ?? OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS;
   if (
     !Number.isFinite(value) ||
@@ -355,7 +357,9 @@ const validateHoldKind = (kind: string): boolean => TASK_HOLD_KIND_RE.test(kind)
 const validateTrustedOwners = (
   callerId: string,
   from: ReadonlyArray<string> | undefined,
-): { readonly ok: true; readonly owners: ReadonlySet<string> } | { readonly ok: false; readonly code: "invalid_from"; readonly message: string } => {
+):
+  | { readonly ok: true; readonly owners: ReadonlySet<string> }
+  | { readonly ok: false; readonly code: "invalid_from"; readonly message: string } => {
   if ((from?.length ?? 0) > OPEN_WORK_TASK_FROM_MAX) {
     return {
       ok: false,
@@ -524,7 +528,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly byJulio: OpenWorkOrigin;
       readonly mergeGrantJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
-      readonly reconcileGrant?: ((existingJson: string | null) => string | null | undefined) | undefined;
+      readonly reconcileGrant?:
+        | ((existingJson: string | null) => string | null | undefined)
+        | undefined;
       readonly at: string;
     },
     kind: "assignment" | "followUp",
@@ -940,7 +946,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             ];
             const waits =
               internalNeeds[index]!.length > 0 ||
-              externalNeedsPerTask[index]!.some((id) => externalById.get(id)!.state !== "completed");
+              externalNeedsPerTask[index]!.some(
+                (id) => externalById.get(id)!.state !== "completed",
+              );
             const taskFor = spec.for?.trim() || null;
 
             let initialState: OpenWorkTaskState = waits ? "waiting" : "ready";
@@ -1021,10 +1029,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       );
     }),
 
-    getTask: Effect.fn("OpenWorkStore.getTask")(function* (
-      id: string,
-      atMs?: number | undefined,
-    ) {
+    getTask: Effect.fn("OpenWorkStore.getTask")(function* (id: string, atMs?: number | undefined) {
       const nowMs = atMs ?? (yield* Clock.currentTimeMillis);
       const rows = yield* sql<OpenWorkRow>`
         SELECT * FROM nuko_open_work WHERE id = ${id} AND task_body IS NOT NULL
@@ -1089,7 +1094,11 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly atMs?: number | undefined;
     }): Effect.fn.Return<
       OpenWorkTaskResult<
-        | { readonly claimed: true; readonly task: OpenWorkTaskView; readonly claim: OpenWorkTaskClaim }
+        | {
+            readonly claimed: true;
+            readonly task: OpenWorkTaskView;
+            readonly claim: OpenWorkTaskClaim;
+          }
         | { readonly claimed: false; readonly task: null }
       >,
       SqlError.SqlError
@@ -1193,7 +1202,10 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             RETURNING *
           `;
           if (updated.length === 0) {
-            return failTask("task_claimed", `Task "${target.id}" changed concurrently; retry claim.`);
+            return failTask(
+              "task_claimed",
+              `Task "${target.id}" changed concurrently; retry claim.`,
+            );
           }
           return {
             ok: true as const,
@@ -1268,10 +1280,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             row.claim_epoch !== input.epoch ||
             !(yield* verifyClaimToken(input.token, row.claim_token))
           ) {
-            return failTask(
-              "claim_lost",
-              `This claim on "${row.id}" is over: claim it again.`,
-            );
+            return failTask("claim_lost", `This claim on "${row.id}" is over: claim it again.`);
           }
 
           if (input.action.kind === "renew") {

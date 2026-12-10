@@ -18,7 +18,7 @@ const GENERIC_NON_SPEAKERS = new Set(["the", "this", "that", "it", "bot", "worke
 const THIRD_PARTY_SPEECH_RE =
   /^(?:(?:(?:other|peer|another)\s+bot|(?:the\s+)?(?:bot\s+)?(?<speaker>[a-z][a-z0-9._'-]{0,24})(?:\s+bot)?)\s+(?:said|wrote|asked|told|replied|quoted|says|messaged|texted|emailed|reported|claimed|stated|noted)(?:\s+(?:to\s+)?(?:me|us|him|her|them|you|julio|[a-z][a-z0-9._'-]{1,20}))?(?:\s+that\b|\s*[:,-]|\s+(?:the|a|an|it|they|he|she|we|i|those|these|all|completed|done|finished|restarting|left)\b)|(?:from\s+(?:bot\s+)?[a-z][a-z0-9._'-]{1,24}|quote|quoted|pasted|copied|excerpt|transcript)\s*[:,-])/iu;
 
-export const GENERAL_STOP_WORDS: ReadonlySet<string> = new Set([
+const GENERAL_STOP_WORDS: ReadonlySet<string> = new Set([
   "the",
   "a",
   "an",
@@ -297,7 +297,7 @@ export const normalizeTypography = (text: string): string =>
     .replace(/[\u2010-\u2015]/gu, "-")
     .replace(/[ \t\u00A0]+/gu, " ");
 
-export const stemActionToken = (word: string): string => {
+const stemActionToken = (word: string): string => {
   const exact = IRREGULAR_STEMS[word];
   if (exact !== undefined) return exact;
   if (word.length > 5 && word.endsWith("ing")) {
@@ -349,7 +349,7 @@ const normalizePhrases = (text: string): string =>
     .replace(/\bre-?start(?:s|ed|ing)?\b/gu, "restart")
     .replace(/\bauto-?settl(?:e|ed|ing)\b/gu, "settle");
 
-export const tokenizeForGuard = (text: string): ReadonlyArray<string> =>
+const tokenizeForGuard = (text: string): ReadonlyArray<string> =>
   normalizePhrases(text)
     .replace(/[^a-z0-9]+/gu, " ")
     .trim()
@@ -397,7 +397,7 @@ const FENCE_OPEN_RE = /^(`{3,}|~{3,})/u;
  * Extracts only the Bot's own non-quoted, non-fenced, non-foreign-source sentences so guards
  * stay fail-closed on quotes, code blocks, forwarded mail/logs, and other Bots' text.
  */
-export const extractOwnBotSegments = (text: string): ReadonlyArray<string> => {
+const extractOwnBotSegments = (text: string): ReadonlyArray<string> => {
   const normalized = normalizeTypography(text).replace(VERBATIM_OWNER_INLINE_RE, " ");
   const filteredLines: Array<{ readonly raw: string; readonly trimmed: string }> = [];
   let fenceChar: "`" | "~" | null = null;

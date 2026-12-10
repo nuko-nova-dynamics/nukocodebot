@@ -1,8 +1,4 @@
-import {
-  EnvironmentId,
-  NukoBotGroupMember,
-  type OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+import { EnvironmentId, NukoBotGroupMember, type OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -72,11 +68,8 @@ const decodeMemberKeys = Schema.decodeUnknownOption(MemberKeysJson);
 const encodeMemberKeys = Schema.encodeEffect(MemberKeysJson);
 
 /** Redacts webhook URL tokens and secrets before storing or displaying conflict text. */
-export const redactCasSnippet = (text: string, maxChars: number): string =>
-  nukoClip(
-    maskSecretsIn(withoutWebhookUrlToken(text)).text.replace(/\s+/gu, " ").trim(),
-    maxChars,
-  );
+const redactCasSnippet = (text: string, maxChars: number): string =>
+  nukoClip(maskSecretsIn(withoutWebhookUrlToken(text)).text.replace(/\s+/gu, " ").trim(), maxChars);
 
 /** Formats an actionable `newer_message` error showing redacted newer message(s). */
 export function formatNewerMessageDetail(input: {
@@ -258,10 +251,9 @@ export interface BotChatCasServiceShape {
   ) => Effect.Effect<GroupCasConversationRef | null>;
 }
 
-export class BotChatCasService extends Context.Service<
-  BotChatCasService,
-  BotChatCasServiceShape
->()("t3/nuko/botChatCas/BotChatCasService") {}
+export class BotChatCasService extends Context.Service<BotChatCasService, BotChatCasServiceShape>()(
+  "t3/nuko/botChatCas/BotChatCasService",
+) {}
 
 const evaluateGroupCommit = (
   input: GroupCasCommitInput,
@@ -274,7 +266,10 @@ const evaluateGroupCommit = (
   if (existingMembers.length > 0 && !existingMembers.includes(input.callerKey)) {
     return {
       action: "reject",
-      failure: mcpFailure("You are not a member of this group chat conversation.", "capability_denied"),
+      failure: mcpFailure(
+        "You are not a member of this group chat conversation.",
+        "capability_denied",
+      ),
     };
   }
   if (
@@ -340,10 +335,7 @@ const makeSqlite = Effect.gen(function* () {
       channelKey,
       Effect.gen(function* () {
         const storageError = (error: unknown) =>
-          mcpFailure(
-            `Could not verify group chat state: ${String(error)}`,
-            "orchestration_error",
-          );
+          mcpFailure(`Could not verify group chat state: ${String(error)}`, "orchestration_error");
         const memberRows = yield* sql<{ readonly member_key: string }>`
           SELECT member_key FROM nuko_bot_chat_cas_members
           WHERE channel_key = ${channelKey}
@@ -783,5 +775,3 @@ export const makeMemory = (): BotChatCasServiceShape => {
     findLatestConversationForMember,
   });
 };
-
-export const layerMemory = Layer.sync(BotChatCasService, makeMemory);

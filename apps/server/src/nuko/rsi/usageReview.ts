@@ -73,7 +73,7 @@ const scheduleTypeFromJson = (
   return "interval";
 };
 
-export function buildUsageReviewSuggestions(input: {
+function buildUsageReviewSuggestions(input: {
   readonly totalTurns: number;
   readonly totalUsdCost: number;
   readonly totalTokens: number;

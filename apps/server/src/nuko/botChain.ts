@@ -601,7 +601,7 @@ const textStamp = (text: string) => {
 };
 
 /** A stamp of the whole rule set an answer was decided under; any added or edited rule changes it. */
-export const nukoApprovalRulesStamp = (
+const nukoApprovalRulesStamp = (
   rules: ReadonlyArray<Pick<NukoApprovalRule, "id" | "kind" | "text">> | undefined,
 ) =>
   textStamp(

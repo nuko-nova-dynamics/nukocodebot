@@ -48,7 +48,7 @@ export const OPEN_WORK_TASK_RETURN_TOOLS = new Set([
   "t3_bot_open_work_task_manage",
 ]);
 
-export const OPEN_WORK_TASK_CALLBACK_CARRIER_TOOLS = new Set([
+const OPEN_WORK_TASK_CALLBACK_CARRIER_TOOLS = new Set([
   "t3_thread_launch",
   "delegate_task",
   "t3_thread_send",
@@ -123,7 +123,7 @@ export type CallbackRequestBody = typeof CallbackRequestBodySchema.Type;
 const encodeCallbackRequestJson = Schema.encodeUnknownSync(
   Schema.fromJsonString(CallbackRequestBodySchema),
 );
-export const decodeCallbackRequestBody = Schema.decodeUnknownOption(CallbackRequestBodySchema);
+const decodeCallbackRequestBody = Schema.decodeUnknownOption(CallbackRequestBodySchema);
 
 const CallbackFailureSchema = Schema.Struct({
   code: OrchestratorMcpFailure.fields.code,
@@ -413,9 +413,7 @@ const readStoredCallback = Effect.fn("Nuko.readStoredOpenWorkTaskCallback")(func
 ): Effect.fn.Return<StoredCallback | undefined> {
   if (secrets === undefined) return undefined;
   const name = yield* callbackSecretName(originEnvironmentId, sessionId);
-  const raw = yield* secrets
-    .get(name)
-    .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
+  const raw = yield* secrets.get(name).pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
   if (Option.isNone(raw)) return undefined;
   return Option.getOrUndefined(decodeStoredCallbackJson(textDecoder.decode(raw.value)));
 });
@@ -433,12 +431,12 @@ const probeOriginIdentity = Effect.fn("Nuko.probeOpenWorkCallbackOrigin")(functi
     )
     .pipe(
       noRedirects,
-      Effect.flatMap((response) =>
-        response.status === 200 ? response.text : Effect.succeed(""),
-      ),
+      Effect.flatMap((response) => (response.status === 200 ? response.text : Effect.succeed(""))),
       Effect.map((text) => {
         const descriptor = decodeEnvironmentProbe(text);
-        return Option.isSome(descriptor) && descriptor.value.environmentId === expectedEnvironmentId;
+        return (
+          Option.isSome(descriptor) && descriptor.value.environmentId === expectedEnvironmentId
+        );
       }),
       Effect.timeoutOption(PeerLinks.probeTimeout(url)),
       Effect.map((result) => Option.isSome(result) && result.value),
@@ -538,7 +536,10 @@ const makeBridge = Effect.gen(function* () {
           queuedByKey.delete(key);
           return [queued, { ...state, queuedByKey, lastSeenByKey }] as const;
         }
-        return [[] as ReadonlyArray<OpenWorkTaskBridgeRequest>, { ...state, lastSeenByKey }] as const;
+        return [
+          [] as ReadonlyArray<OpenWorkTaskBridgeRequest>,
+          { ...state, lastSeenByKey },
+        ] as const;
       });
       const immediate = yield* takeQueued;
       if (immediate.length > 0 || waitMs === 0) return immediate;
@@ -557,7 +558,10 @@ const makeBridge = Effect.gen(function* () {
           const waiterByKey = new Map(state.waiterByKey);
           const existing = waiterByKey.get(key);
           waiterByKey.set(key, waiter);
-          return [{ kind: "waiting", existing }, { ...state, waiterByKey }];
+          return [
+            { kind: "waiting", existing },
+            { ...state, waiterByKey },
+          ];
         },
       );
       if (priorWaiter.kind === "queued") return yield* takeQueued;
@@ -849,23 +853,23 @@ const callDirectOpenWorkTaskCallback = Effect.fn("Nuko.callDirectOpenWorkTaskCal
 });
 
 /** Calls a lead over the reverse bridge (when active) or direct HTTPS/tailnet/loopback callback. */
-export const callOpenWorkTaskCallback = Effect.fn("Nuko.callOpenWorkTaskCallback")(function* <A>(
-  input: {
-    readonly originEnvironmentId: EnvironmentId;
-    readonly sessionId: string;
-    readonly tool: string;
-    readonly arguments: Record<string, unknown>;
-    readonly sender: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-      readonly title: string;
-    };
-    readonly success: Schema.Decoder<A>;
-    readonly secrets?: ServerSecretStore.ServerSecretStore["Service"] | undefined;
-    readonly httpClient?: HttpClient.HttpClient | undefined;
-    readonly bridge?: OpenWorkTaskBridge["Service"] | undefined;
-  },
-): Effect.fn.Return<Option.Option<A>, OrchestratorMcpFailure> {
+export const callOpenWorkTaskCallback = Effect.fn("Nuko.callOpenWorkTaskCallback")(function* <
+  A,
+>(input: {
+  readonly originEnvironmentId: EnvironmentId;
+  readonly sessionId: string;
+  readonly tool: string;
+  readonly arguments: Record<string, unknown>;
+  readonly sender: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly title: string;
+  };
+  readonly success: Schema.Decoder<A>;
+  readonly secrets?: ServerSecretStore.ServerSecretStore["Service"] | undefined;
+  readonly httpClient?: HttpClient.HttpClient | undefined;
+  readonly bridge?: OpenWorkTaskBridge["Service"] | undefined;
+}): Effect.fn.Return<Option.Option<A>, OrchestratorMcpFailure> {
   if (!OPEN_WORK_TASK_RETURN_TOOLS.has(input.tool)) return Option.none();
   const tool = input.tool as OpenWorkTaskReturnToolName;
   if (
@@ -961,11 +965,7 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
     );
 
     const runPump = Effect.fn("Nuko.OpenWorkTaskBridgePump.runPump")(
-      function* (
-        workerEnv: EnvironmentId,
-        pumpId: number,
-        expectedGeneration: string | undefined,
-      ) {
+      function* (workerEnv: EnvironmentId, pumpId: number, expectedGeneration: string | undefined) {
         const executor = input.executor;
         if (executor === undefined) return;
         let consecutiveErrors = 0;
@@ -994,7 +994,11 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
           }
           const liveGen = yield* readLiveGeneration(workerEnv, linkOpt.value);
           if (expectedGeneration !== undefined && liveGen !== expectedGeneration) return;
-          if (resolved !== undefined && resolved.generation !== undefined && resolved.generation !== liveGen) {
+          if (
+            resolved !== undefined &&
+            resolved.generation !== undefined &&
+            resolved.generation !== liveGen
+          ) {
             return;
           }
           if (resolved === undefined) {
@@ -1120,20 +1124,17 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
                       arguments: req.arguments,
                     })
                     .pipe(
-                      Effect.map(
-                        (result): OpenWorkTaskBridgeReply => ({
+                      Effect.map((result): OpenWorkTaskBridgeReply => ({
+                        requestId: req.requestId,
+                        ok: true,
+                        result,
+                      })),
+                      Effect.catch((failure): Effect.Effect<OpenWorkTaskBridgeReply> =>
+                        Effect.succeed({
                           requestId: req.requestId,
-                          ok: true,
-                          result,
+                          ok: false,
+                          failure: { code: failure.code, message: failure.message },
                         }),
-                      ),
-                      Effect.catch(
-                        (failure): Effect.Effect<OpenWorkTaskBridgeReply> =>
-                          Effect.succeed({
-                            requestId: req.requestId,
-                            ok: false,
-                            failure: { code: failure.code, message: failure.message },
-                          }),
                       ),
                     );
             yield* input.httpClient
@@ -1238,10 +1239,14 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
         if (executor === undefined || executor.hasActiveTasks === undefined) return;
         yield* Effect.gen(function* () {
           if (!(yield* input.links.enabled)) return;
-          const hasTasks = yield* executor.hasActiveTasks!().pipe(Effect.orElseSucceed(() => false));
+          const hasTasks = yield* executor.hasActiveTasks!().pipe(
+            Effect.orElseSucceed(() => false),
+          );
           if (!hasTasks) return;
           const names = yield* input.links.names.pipe(
-            Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<{ readonly environmentId: EnvironmentId }>)),
+            Effect.catchCause(() =>
+              Effect.succeed([] as ReadonlyArray<{ readonly environmentId: EnvironmentId }>),
+            ),
           );
           const nowMs = yield* Clock.currentTimeMillis;
           for (const entry of names) {
@@ -1256,7 +1261,12 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
               continue;
             }
             const gen = yield* readLiveGeneration(entry.environmentId, linkOpt.value);
-            yield* ensurePolling(entry.environmentId, "t3_thread_launch", linkOpt.value.access, gen);
+            yield* ensurePolling(
+              entry.environmentId,
+              "t3_thread_launch",
+              linkOpt.value.access,
+              gen,
+            );
           }
         }).pipe(Effect.ignore, Effect.forkIn(input.scope));
       },
@@ -1284,7 +1294,10 @@ export const verifyIncomingOpenWorkTaskCallback = Effect.fn(
     return {
       ok: false as const,
       response: HttpServerResponse.jsonUnsafe(
-        { error: "linked_environments_off", message: "Linked environments is off on this machine." },
+        {
+          error: "linked_environments_off",
+          message: "Linked environments is off on this machine.",
+        },
         { status: 403, headers: { "cache-control": "no-store" } },
       ),
     };
@@ -1310,7 +1323,10 @@ export const verifyIncomingOpenWorkTaskCallback = Effect.fn(
     return {
       ok: false as const,
       response: HttpServerResponse.jsonUnsafe(
-        { error: "invalid_callback_token", message: "Task callback token is not valid on this server." },
+        {
+          error: "invalid_callback_token",
+          message: "Task callback token is not valid on this server.",
+        },
         { status: 401, headers: { "cache-control": "no-store" } },
       ),
     };
@@ -1328,7 +1344,8 @@ export const verifyIncomingOpenWorkTaskCallback = Effect.fn(
     };
   }
   // Revoking, expiring, or re-pairing the lead -> worker link invalidates prior callback tokens.
-  const links = capturedLinks ?? Option.getOrUndefined(yield* Effect.serviceOption(PeerLinks.PeerLinks));
+  const links =
+    capturedLinks ?? Option.getOrUndefined(yield* Effect.serviceOption(PeerLinks.PeerLinks));
   if (links === undefined) {
     return {
       ok: false as const,
@@ -1366,7 +1383,10 @@ export const verifyIncomingOpenWorkTaskCallback = Effect.fn(
     return {
       ok: false as const,
       response: HttpServerResponse.jsonUnsafe(
-        { error: "callback_revoked", message: "The worker link was replaced; old callback revoked." },
+        {
+          error: "callback_revoked",
+          message: "The worker link was replaced; old callback revoked.",
+        },
         { status: 401, headers: { "cache-control": "no-store" } },
       ),
     };

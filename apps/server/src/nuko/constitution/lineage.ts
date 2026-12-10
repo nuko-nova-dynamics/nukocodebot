@@ -87,7 +87,7 @@ export const PEER_TASK_GRANT_HEADER = "x-nuko-task-grant";
 export const MAX_BUNDLE_RULES = 80;
 export const MAX_BUNDLE_TOMBSTONES = 25;
 export const MAX_LINEAGE_HOP = 32;
-export const MAX_GRANT_BASE_BRANCHES = 8;
+const MAX_GRANT_BASE_BRANCHES = 8;
 const MAX_GRANT_BRANCH_CHARS = 120;
 const SAFE_BRANCH_RE = /^(?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*$/iu;
 /** Only explicit merge/port/target directives authorize a non-default release/hotfix base branch. */
@@ -104,7 +104,8 @@ const NEGATIVE_CHOICE_RE =
 const AFFIRMATIVE_CHOICE_RE =
   /\b(?:yes|merge|build|go\s+ahead|do\s+it|get\s+it\s+done|ship\s+it|proceed|all\s+\d+)\b/iu;
 
-const normalizeQuotes = (text: string): string => text.replace(/[\u2018\u2019\u201B\u2032\u02BC]/gu, "'");
+const normalizeQuotes = (text: string): string =>
+  text.replace(/[\u2018\u2019\u201B\u2032\u02BC]/gu, "'");
 
 const normalizeGrantBranch = (raw: string): string | null => {
   const cleaned = raw.trim().replace(/[.,;:?!)\]]+$/gu, "");
@@ -208,9 +209,7 @@ const evaluateSingleOwnerMessage = (
     (EXPLICIT_MERGE_OVERRIDE_RE.test(typedReply) ||
       (pickedOptions.length > 0 && EXPLICIT_MERGE_OVERRIDE_RE.test(pickedJoined)));
   const cardWithheld =
-    isCardAnswer &&
-    CARD_PROMISED_MANUAL_MERGE_RE.test(quotedQuestion) &&
-    !explicitLift;
+    isCardAnswer && CARD_PROMISED_MANUAL_MERGE_RE.test(quotedQuestion) && !explicitLift;
   const optionWithheld = pickedJoined !== "" && MERGE_WITHHELD_RE.test(pickedJoined);
   const replyWithheld = MERGE_WITHHELD_RE.test(typedReply);
   const mergeWithheld =

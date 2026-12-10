@@ -229,7 +229,7 @@ export function formatRsiDelta(delta: number | null | undefined): string {
   return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
 }
 
-export const USAGE_REVIEW_CHAT_QUESTION =
+const USAGE_REVIEW_CHAT_QUESTION =
   "What's using the most, and how could my Bots and routines use less?";
 
 /**

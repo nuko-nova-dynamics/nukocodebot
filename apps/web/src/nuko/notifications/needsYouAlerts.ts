@@ -112,7 +112,7 @@ export function nukoTrackOsNotification(
  */
 export const NUKO_ALERT_BACKGROUND_DELAY_MS = 400;
 /** How long a window stays ready to take a part another window released or left. */
-export const NUKO_ALERT_RETRY_MS = 60_000;
+const NUKO_ALERT_RETRY_MS = 60_000;
 /** Drawing the avatar never holds an alert back longer than this. */
 const ICON_TIMEOUT_MS = 2_000;
 const CLAIMS_STORE = "claims";

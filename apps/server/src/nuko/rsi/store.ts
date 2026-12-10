@@ -1052,22 +1052,6 @@ export const listActiveImprovementsAllBots = Effect.fn("NukoRsi.listActiveImprov
   },
 );
 
-export const findNextQueuedAutoSafeImprovement = Effect.fn(
-  "NukoRsi.findNextQueuedAutoSafeImprovement",
-)(function* (sql: SqlClient.SqlClient, botThreadId: ThreadId) {
-  const rows = yield* sql<ImprovementRow>`
-    SELECT * FROM nuko_rsi_improvements
-    WHERE bot_thread_id = ${botThreadId}
-      AND stage = 'hypothesized'
-      AND risk_tier = 'auto_safe'
-      AND requires_owner_approval = 0
-      AND target_artifact IN ('policy:memory', 'policy:dream')
-    ORDER BY created_at ASC
-    LIMIT 1
-  `;
-  return rows[0] === undefined ? null : improvementFromRow(rows[0]);
-});
-
 /**
  * Selects the oldest hypothesized improvement eligible for deterministic offline evaluation
  * (auto_safe policy proposals first, then guarded behavior/dream hypotheses). Never selects

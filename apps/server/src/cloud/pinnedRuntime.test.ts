@@ -262,6 +262,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       const ranges: Array<string | undefined> = [];
       const requested = yield* Deferred.make<void>();
       const install = yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -352,6 +353,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       const progress: PinnedRuntimeProgress[] = [];
       let downloads = 0;
       const install = yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
