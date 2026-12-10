@@ -1,7 +1,18 @@
-import { type Routine, type RoutineRun, ThreadId } from "@t3tools/contracts";
+import {
+  type Routine,
+  type RoutineListResult,
+  type RoutineRun,
+  ThreadId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { routineApprovalCardState, routinePanelRuns, routineRunStatus } from "./routines.ts";
+import {
+  routineApprovalCardState,
+  routineAwayPauseWelcomeBack,
+  routinePanelRuns,
+  routinePauseWhenAwayDefault,
+  routineRunStatus,
+} from "./routines.ts";
 
 const run = (fields: Partial<RoutineRun>): RoutineRun => ({
   startedAt: "2026-11-29T06:00:00.000Z",
@@ -153,5 +164,52 @@ describe("routineApprovalCardState", () => {
     ).toBe("allowed");
     expect(routineApprovalCardState(routine({}), card).kind).toBe("notNow");
     expect(routineApprovalCardState(undefined, card).kind).toBe("gone");
+  });
+});
+
+describe("routinePauseWhenAwayDefault", () => {
+  const routine = (fields: Partial<Routine>, scheduleType: "interval" | "webhook"): Routine =>
+    ({
+      task: { schedule: { type: scheduleType } },
+      pendingChange: null,
+      approval: null,
+      ...fields,
+    }) as unknown as Routine;
+
+  it("starts on for recurring clock routines and off for heartbeats, webhooks and one-time runs", () => {
+    expect(routinePauseWhenAwayDefault(null, "hours")).toBe(true);
+    expect(routinePauseWhenAwayDefault(null, "daily")).toBe(true);
+    expect(routinePauseWhenAwayDefault(null, "once")).toBe(false);
+    expect(routinePauseWhenAwayDefault(null, "webhook")).toBe(false);
+    expect(routinePauseWhenAwayDefault(routine({ kind: "heartbeat" }, "interval"), "hours")).toBe(
+      false,
+    );
+  });
+
+  it("keeps the saved choice only while the kind keeps the saved schedule type", () => {
+    const saved = routine({ pauseWhenAway: false }, "interval");
+    expect(routinePauseWhenAwayDefault(saved, "minutes")).toBe(false);
+    expect(routinePauseWhenAwayDefault(saved, "daily")).toBe(true);
+    expect(
+      routinePauseWhenAwayDefault(routine({ pauseWhenAway: true }, "webhook"), "webhook"),
+    ).toBe(true);
+  });
+});
+
+describe("routineAwayPauseWelcomeBack", () => {
+  const list = (awayPause: RoutineListResult["awayPause"]) =>
+    ({ routines: [], runThreadIds: [], awayPause }) as unknown as RoutineListResult;
+
+  it("asks only while the user returned and routines are still paused", () => {
+    const pending = {
+      pausedCount: 2,
+      pausedAt: "2026-12-09T10:00:00.000Z",
+      welcomeBackPending: true,
+    };
+    expect(routineAwayPauseWelcomeBack(list(pending))).toEqual(pending);
+    expect(routineAwayPauseWelcomeBack(list({ ...pending, welcomeBackPending: false }))).toBeNull();
+    expect(routineAwayPauseWelcomeBack(list({ ...pending, pausedCount: 0 }))).toBeNull();
+    expect(routineAwayPauseWelcomeBack(list(undefined))).toBeNull();
+    expect(routineAwayPauseWelcomeBack(null)).toBeNull();
   });
 });

@@ -33,7 +33,7 @@ import { cn } from "~/lib/utils";
 import { useQuietThreadShell, useThreadVisibleTurnItems } from "~/state/entities";
 import { formatDayAwareTimestamp } from "~/timestampFormat";
 import { NukoUsageReviewDialog } from "../rsi/NukoUsageReviewDialog";
-import { assessGroupChatTokenBurn } from "./groupChatUsage.logic";
+import { assessGroupChatTokenBurn, groupChatBurnNowMs } from "@t3tools/shared/nuko/groupChatUsage";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 
 const GROUP_BURN_CLOCK_INTERVAL_MS = 60_000;
@@ -77,15 +77,6 @@ function useSharedMinuteClock(active: boolean): number {
   );
 }
 
-function latestMessageMs(messages: ReadonlyArray<{ readonly createdAt: string }>): number {
-  let latest = 0;
-  for (const message of messages) {
-    const parsed = Date.parse(message.createdAt);
-    if (Number.isFinite(parsed) && parsed > latest) latest = parsed;
-  }
-  return latest;
-}
-
 function assessGroupConversationBurn(input: {
   readonly homeEnvironmentId: EnvironmentId;
   readonly isGroup: boolean;
@@ -107,7 +98,7 @@ function assessGroupConversationBurn(input: {
     isGroup: input.isGroup,
     memberCount: groupMembers.length,
     messages: input.messages,
-    nowMs: Math.max(input.clockMs, latestMessageMs(input.messages)),
+    nowMs: groupChatBurnNowMs(input.clockMs, input.messages),
   });
   return { groupMembers, tokenBurn };
 }

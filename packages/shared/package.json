@@ -755,6 +755,7 @@
     "./nuko/botToolStatus": "./src/nuko/botToolStatus.ts",
     "./nuko/sendFailures": "./src/nuko/sendFailures.ts",
     "./nuko/motionTokens": "./src/nuko/motionTokens.ts",
+    "./nuko/groupChatUsage": "./src/nuko/groupChatUsage.ts",
     "./nuko/boxBadge": "./src/nuko/boxBadge.ts"
   },
   "scripts": {

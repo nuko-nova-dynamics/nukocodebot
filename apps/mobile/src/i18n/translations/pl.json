@@ -16775,5 +16775,83 @@
   "a34e3943096fcdfd": "Tylko urządzenie, które może zmieniać ustawienia, może dodawać lub edytować reguły.",
   "721e2bfd10f8bd14": "Nie udało się zaktualizować reguł zatwierdzania",
   "77fb0ca3181cacf1": "Wczytaj zapisaną regułę",
-  "fe7d2f7b2a6ea53b": "Ta reguła została zmieniona na innym urządzeniu. Wczytaj ją, aby zobaczyć zmianę, a potem edytuj ponownie."
+  "fe7d2f7b2a6ea53b": "Ta reguła została zmieniona na innym urządzeniu. Wczytaj ją, aby zobaczyć zmianę, a potem edytuj ponownie.",
+  "97978db99e5db8cd": [["label"], ", wysokie zużycie tokenów na tym czacie grupowym"],
+  "becde5c8e2470ee7": "Sprawdź moje zużycie",
+  "435fd07a0d5bc730": "Zamknij powiadomienie o zużyciu czatu grupowego",
+  "f1a62a34e0b66bab": [
+    "Duży ruch na czacie grupowym: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wiadomości między",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Botami. Niezaadresowane wpisy wybudzają wiele Botów i mogą szybko zużywać tokeny."
+  ],
+  "003485c82687944f": "Czaty grupowe mogą zużywać więcej tokenów, gdy niezaadresowane wiadomości wybudzają wiele Botów.",
+  "63a34bf84119c86b": [["trigger"], " · Wstrzymana podczas nieobecności"],
+  "0247c240d6063a71": ["Wstrzymuj ", ["title"], " podczas nieobecności"],
+  "1da1e4fbefee0eb5": "Wstrzymano automatycznie podczas Twojej nieobecności, aby uniknąć zbędnych kosztów. Włącz ją ponownie, gdy będziesz gotowy.",
+  "f677a3b1eedbafa0": "Wstrzymuj automatycznie podczas Twojej nieobecności. Pozostaw wyłączone dla pilnych alertów, monitorowania poczty, heartbeatów i nocnego nadrabiania zaległości.",
+  "346691ff11af305c": "Wstrzymuje się automatycznie po 24 godzinach nieobecności, aby uniknąć zbędnych kosztów. Pozostaw wyłączone dla pilnych alertów, monitorowania poczty, heartbeatów i nocnego nadrabiania zaległości.",
+  "cbe7e0086fc8dd6f": "Wstrzymaj podczas nieobecności",
+  "464235bda0c1f983": "Nie udało się wznowić rutyn",
+  "9d10b3238fb0f7e8": "Nie udało się pozostawić rutyn wstrzymanych",
+  "41cb63b73ef738ca": "Wznów rutyny",
+  "234964fdd70bb184": "Wstrzymałem Twoje rutyny podczas Twojej nieobecności, aby uniknąć zbędnych kosztów. Czy mam je uruchomić ponownie?",
+  "2f0a8e47d757e837": "Pozostaw je wstrzymane",
+  "9335f2398305062a": "Pozostaw wstrzymane",
+  "d23c6711c07c713d": "1 rutyna wstrzymana podczas nieobecności · pilne alerty pozostały włączone.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutyn wstrzymanych podczas nieobecności · pilne alerty pozostały włączone."
+  ],
+  "7d8ee8f171231350": "Rutyny wstrzymane podczas Twojej nieobecności",
+  "ef234e9c1eac1577": "Wstrzymano 1 rutynę, aby uniknąć zbędnych kosztów.",
+  "6d67aada09aa4bfe": [
+    "Wstrzymano ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutyn, aby uniknąć zbędnych kosztów."
+  ],
+  "cb80f83e16b6392f": "Co najwięcej zużywa wśród Twoich Botów i rutyn oraz jak zużywać mniej.",
+  "8c44eaa968986457": "Wstrzymana podczas nieobecności",
+  "024b7b8562035343": "Wstrzymuje się przy nieobecności",
+  "a92af0fd6b1c81ae": "Pozostaje włączona",
+  "40f81c7e173f9384": ["Wydatki (", ["window"], ")"],
+  "c777dcec7fc957e8": [["tokens"], " tokenów"],
+  "f82049cfb3a30609": "Ostatnie 24 godz.",
+  "1adfdd96198cbffa": "Wskaźnik trafień pamięci podręcznej",
+  "9bc3b17a7995beca": ["Zaoszczędzono ", ["saved"]],
+  "cfb436e8f7f2639a": "Tury floty",
+  "1bff05e3f914eb90": ["Aktywne Boty: ", ["bots"]],
+  "b5f8fa6ecbfb2a6f": "Jak zużywać mniej",
+  "25ba415170b3c46f": "Najaktywniejsze Boty",
+  "3f34e2fa09ef57e4": [["turns"], " turns · ", ["tokens"], " tokenów · cache ", ["cache"]],
+  "f711cdfc3e9d0ff0": "Najdroższe rutyny",
+  "2336539c8136c136": [["bot"], " · uruchomienia: ", ["runs"]],
+  "cbc9be2b1c29821c": "Według wyzwalacza",
+  "fdb07d6509f37d90": "Bot",
+  "7035f55315054bad": "Nie udało się wysłać prośby o przegląd zużycia",
+  "268825a31bfca087": ["Zapytaj ", ["bot"], " na czacie"],
+  "7d21d7abbf9b4b29": "Czat użytkownika",
+  "ba571f5c53647318": "Wybudzenia Botów i grupy",
+  "b7eb6832f3e3e905": "Heartbeat",
+  "f1faa5e52febaafa": "Nocny Dream",
+  "5ace9bd7e9aa8db5": "Kompaktowanie",
+  "8e96051ef594329e": "Eksperymenty RSI",
+  "5aa49d675a0d33ef": "Weryfikacja RSI",
+  "a4eb90bef664f7f3": "W tym oknie nie zarejestrowano jeszcze telemetrii Botów. Wydatki Botów, rutyn i modeli pojawią się tu automatycznie po zakończeniu tur.",
+  "36a8db98cdcea217": "Co zużywa najwięcej i jak moje Boty i rutyny mogą zużywać mniej?",
+  "fbc8e99d5374b261": "Ładowanie telemetrii zużycia floty…"
 }

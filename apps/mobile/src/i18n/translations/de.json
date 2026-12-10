@@ -15711,5 +15711,82 @@
   "a34e3943096fcdfd": "Nur ein Gerät, das Einstellungen ändern darf, kann Regeln hinzufügen oder bearbeiten.",
   "721e2bfd10f8bd14": "Die Genehmigungsregeln konnten nicht aktualisiert werden",
   "77fb0ca3181cacf1": "Gespeicherte Regel laden",
-  "fe7d2f7b2a6ea53b": "Diese Regel wurde auf einem anderen Gerät geändert. Lade sie, um die Änderung zu sehen, und bearbeite sie dann erneut."
+  "fe7d2f7b2a6ea53b": "Diese Regel wurde auf einem anderen Gerät geändert. Lade sie, um die Änderung zu sehen, und bearbeite sie dann erneut.",
+  "97978db99e5db8cd": [["label"], ", hoher Token-Verbrauch in diesem Gruppenchat"],
+  "becde5c8e2470ee7": "Verbrauch prüfen",
+  "435fd07a0d5bc730": "Hinweis zum Gruppenchat-Verbrauch ausblenden",
+  "f1a62a34e0b66bab": [
+    "Hohe Aktivität im Gruppenchat: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Nachrichten zwischen",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Bots. Unadressierte Beiträge wecken mehrere Bots und können schnell Tokens verbrauchen."
+  ],
+  "003485c82687944f": "Gruppenchats können mehr Tokens verbrauchen, wenn unadressierte Nachrichten mehrere Bots wecken.",
+  "63a34bf84119c86b": [["trigger"], " · Bei Abwesenheit pausiert"],
+  "0247c240d6063a71": [["title"], " bei Abwesenheit pausieren"],
+  "1da1e4fbefee0eb5": "Während deiner Abwesenheit automatisch pausiert, um unnötige Kosten zu vermeiden. Aktiviere sie wieder, sobald du bereit bist.",
+  "f677a3b1eedbafa0": "Während deiner Abwesenheit automatisch pausieren. Für dringende Warnungen, Mail-Watcher, Heartbeats und das nächtliche Catch-up ausgeschaltet lassen.",
+  "346691ff11af305c": "Wird automatisch pausiert, wenn du 24 Stunden abwesend bist, um unnötige Kosten zu vermeiden. Für dringende Warnungen, Mail-Watcher, Heartbeats und das nächtliche Catch-up ausgeschaltet lassen.",
+  "cbe7e0086fc8dd6f": "Bei Abwesenheit pausieren",
+  "464235bda0c1f983": "Routinen konnten nicht fortgesetzt werden",
+  "9d10b3238fb0f7e8": "Routinen konnten nicht pausiert bleiben",
+  "41cb63b73ef738ca": "Routinen fortsetzen",
+  "234964fdd70bb184": "Ich habe deine Routinen während deiner Abwesenheit pausiert, um unnötige Kosten zu vermeiden. Soll ich sie wieder starten?",
+  "2f0a8e47d757e837": "Pausiert lassen",
+  "9335f2398305062a": "Pausiert lassen",
+  "d23c6711c07c713d": "1 Routine bei Abwesenheit pausiert · dringende Warnungen blieben aktiv.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Routinen bei Abwesenheit pausiert · dringende Warnungen blieben aktiv."
+  ],
+  "7d8ee8f171231350": "Routinen während deiner Abwesenheit pausiert",
+  "ef234e9c1eac1577": "1 Routine wurde pausiert, um unnötige Kosten zu vermeiden.",
+  "6d67aada09aa4bfe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Routinen wurden pausiert, um unnötige Kosten zu vermeiden."
+  ],
+  "cb80f83e16b6392f": "Was bei deinen Bots und Routinen am meisten verbraucht und wie du sparst.",
+  "8c44eaa968986457": "Bei Abwesenheit pausiert",
+  "024b7b8562035343": "Pausiert bei Abwesenheit",
+  "a92af0fd6b1c81ae": "Bleibt aktiv",
+  "40f81c7e173f9384": ["Ausgaben (", ["window"], ")"],
+  "c777dcec7fc957e8": [["tokens"], " Tokens"],
+  "f82049cfb3a30609": "Letzte 24 Std.",
+  "1adfdd96198cbffa": "Cache-Trefferquote",
+  "9bc3b17a7995beca": [["saved"], " gespart"],
+  "cfb436e8f7f2639a": "Flotten-Turns",
+  "1bff05e3f914eb90": [["bots"], " aktive Bots"],
+  "b5f8fa6ecbfb2a6f": "Möglichkeiten zum Sparen",
+  "25ba415170b3c46f": "Top-Bots",
+  "3f34e2fa09ef57e4": [["turns"], " Turns · ", ["tokens"], " Tokens · Cache ", ["cache"]],
+  "f711cdfc3e9d0ff0": "Top-Routinen",
+  "2336539c8136c136": [["bot"], " · ", ["runs"], " Ausführungen"],
+  "cbc9be2b1c29821c": "Nach Auslöser",
+  "fdb07d6509f37d90": "Bot",
+  "7035f55315054bad": "Anfrage zur Verbrauchsprüfung konnte nicht gesendet werden",
+  "268825a31bfca087": [["bot"], " im Chat fragen"],
+  "7d21d7abbf9b4b29": "Nutzer-Chat",
+  "ba571f5c53647318": "Bot-Wakes & Gruppen",
+  "b7eb6832f3e3e905": "Heartbeat",
+  "f1faa5e52febaafa": "Nächtlicher Dream",
+  "5ace9bd7e9aa8db5": "Komprimierung",
+  "8e96051ef594329e": "RSI-Experimente",
+  "5aa49d675a0d33ef": "RSI-Verifizierung",
+  "a4eb90bef664f7f3": "In diesem Zeitraum wurde noch keine Bot-Telemetrie erfasst. Ausgaben für Bots, Routinen und Modelle erscheinen hier automatisch, sobald Turns abgeschlossen sind.",
+  "36a8db98cdcea217": "Was verbraucht am meisten, und wie können meine Bots und Routinen weniger verbrauchen?",
+  "fbc8e99d5374b261": "Flotten-Verbrauchstelemetrie wird geladen…"
 }

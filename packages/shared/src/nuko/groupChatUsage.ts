@@ -43,3 +43,19 @@ export function assessGroupChatTokenBurn(input: {
     totalCount,
   };
 }
+
+/**
+ * The time a group chat's burn window ends at: the clock, or the newest message when the clock
+ * lags behind it, so a message that just arrived always counts as recent.
+ */
+export function groupChatBurnNowMs(
+  clockMs: number,
+  messages: ReadonlyArray<{ readonly createdAt: string }>,
+): number {
+  let latest = 0;
+  for (const message of messages) {
+    const parsed = Date.parse(message.createdAt);
+    if (Number.isFinite(parsed) && parsed > latest) latest = parsed;
+  }
+  return Math.max(clockMs, latest);
+}

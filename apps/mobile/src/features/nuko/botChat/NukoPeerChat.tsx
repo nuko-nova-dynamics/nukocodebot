@@ -7,7 +7,7 @@ import type {
 } from "@t3tools/client-runtime/nuko/bot-peer-chat";
 import type { BotAvatarChoice, EnvironmentId, NukoBotGroupMember } from "@t3tools/contracts";
 import { T, useGT, useLocale, Var } from "gt-react-native";
-import { type ComponentRef, useRef } from "react";
+import { type ComponentRef, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -19,6 +19,9 @@ import { useQuietThreadShell } from "../../../state/entities";
 import { BotAvatar } from "../../bots/BotAvatar";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
 import type { BotIdentity } from "../../bots/useBotSenders";
+import { NukoUsageReviewSheet } from "../rsi/NukoUsageReviewSheet";
+import { assessPeerConversationBurn } from "./peerChatBurn";
+import { useNukoMinuteClock } from "./useGroupChatBurn";
 
 function useResolvedPeer(homeEnvironmentId: EnvironmentId, peer: NukoPeerRef) {
   const peerEnvId = peer.environmentId ?? homeEnvironmentId;
@@ -76,31 +79,6 @@ function GroupAvatarStack(props: {
       ))}
     </View>
   );
-}
-
-function dedupeGroupMembers(
-  homeEnvironmentId: EnvironmentId,
-  members: ReadonlyArray<NukoBotGroupMember> | undefined,
-  selfBot?: BotIdentity,
-): ReadonlyArray<NukoBotGroupMember> {
-  const seen = new Set<string>();
-  const out: NukoBotGroupMember[] = [];
-  const push = (member: NukoBotGroupMember) => {
-    const key = `${member.environmentId ?? homeEnvironmentId}:${member.threadId}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(member);
-  };
-  for (const member of members ?? []) push(member);
-  if (selfBot !== undefined) {
-    push({
-      threadId: selfBot.threadId,
-      environmentId: homeEnvironmentId,
-      name: selfBot.name,
-      ...(selfBot.avatar !== null ? { avatar: selfBot.avatar } : {}),
-    });
-  }
-  return out;
 }
 
 function MobilePeerMessageRow(props: {
@@ -202,6 +180,8 @@ function MobilePeerMessageRow(props: {
 export function NukoPeerChatRow(props: {
   readonly environmentId: EnvironmentId;
   readonly marker: NukoPeerChatMarker;
+  /** The group chat burns tokens quickly. */
+  readonly highBurn?: boolean | undefined;
   readonly onOpen: (peerKey: string, anchorMessageId?: string) => void;
 }) {
   const gt = useGT();
@@ -237,14 +217,18 @@ export function NukoPeerChatRow(props: {
               context: "compact marker for a two-way exchange with another thread",
             })`Chat with ${{ name: peerName }}`;
 
+  const highBurn = isGroup && props.highBurn === true;
+  const accessibilityLabel =
+    marker.messageCount > 1 ? gt`${{ label }}, ${{ count: marker.messageCount }} messages` : label;
+
   return (
     <View className="my-1.5 items-center">
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={
-          marker.messageCount > 1
-            ? gt`${{ label }}, ${{ count: marker.messageCount }} messages`
-            : label
+          highBurn
+            ? gt`${{ label: accessibilityLabel }}, high token usage in this group chat`
+            : accessibilityLabel
         }
         onPress={() => props.onOpen(marker.peer.key, marker.anchorMessageId)}
         className="min-h-8 max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-card-alt px-3 py-1 active:opacity-70"
@@ -274,6 +258,7 @@ export function NukoPeerChatRow(props: {
         <Text numberOfLines={1} className="min-w-0 shrink font-sans text-xs text-foreground-muted">
           {label}
         </Text>
+        {highBurn ? <View className="size-1.5 rounded-full bg-warning-foreground" /> : null}
         {marker.messageCount > 1 ? (
           <View className="rounded-full bg-screen px-1.5 py-0.5">
             <Text className="font-t3-medium text-[11px] tabular-nums text-foreground-muted">
@@ -350,6 +335,75 @@ function PeerTabPill(props: {
   );
 }
 
+/**
+ * Warns that a Bot group chat can burn tokens, louder once its traffic is high, with the way into
+ * Review my usage.
+ */
+function GroupChatUsageNotice(props: {
+  readonly level: "notice" | "high";
+  readonly messageCount: number;
+  readonly botCount: number;
+  readonly onReview: () => void;
+  readonly onDismiss: () => void;
+}) {
+  const gt = useGT();
+  const high = props.level === "high";
+  return (
+    <View
+      accessibilityRole={high ? "alert" : "summary"}
+      className={cn(
+        "flex-row items-start gap-2.5 border-b border-border py-2.5 pl-4 pr-1",
+        high ? "bg-warning" : "bg-card-alt",
+      )}
+    >
+      <View className="pt-0.5">
+        <SymbolView
+          name="exclamationmark.triangle"
+          size={14}
+          tintColorClassName={high ? "accent-warning-foreground" : "accent-icon-muted"}
+          type="monochrome"
+        />
+      </View>
+      <View className="min-w-0 flex-1 items-start gap-1.5">
+        <Text
+          textRole="footnote"
+          className={high ? "text-warning-foreground" : "text-foreground-muted"}
+        >
+          {high ? (
+            <T>
+              High group chat traffic: <Var>{props.messageCount}</Var> messages across{" "}
+              <Var>{props.botCount}</Var> Bots. Unaddressed posts wake multiple Bots and can burn
+              tokens quickly.
+            </T>
+          ) : (
+            <T>Group chats can use more tokens when unaddressed messages wake multiple Bots.</T>
+          )}
+        </Text>
+        <Button
+          size="compact"
+          tone={high ? "secondary" : "text"}
+          icon="chart.bar.xaxis"
+          label={gt`Review my usage`}
+          onPress={props.onReview}
+        />
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Dismiss group chat usage notice`}
+        onPress={props.onDismiss}
+        className="size-11 items-center justify-center active:opacity-60"
+      >
+        <SymbolView
+          name="xmark"
+          size={13}
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
+      </Pressable>
+    </View>
+  );
+}
+
 /** Native sheet displaying a Bot's separate Bot-to-Bot channel conversations on iOS and Android. */
 export function NukoPeerChatSheet(props: {
   readonly visible: boolean;
@@ -368,6 +422,11 @@ export function NukoPeerChatSheet(props: {
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const offsetsRef = useRef<Map<string, number>>(new Map());
   const scrolledTargetRef = useRef<string | null>(null);
+  const [dismissedNoticeKeys, setDismissedNoticeKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [usageReviewOpen, setUsageReviewOpen] = useState(false);
+  const clockMs = useNukoMinuteClock(props.visible);
   const activeConversation =
     props.conversations.find((candidate) => candidate.peer.key === props.selectedPeerKey) ??
     props.conversations[0];
@@ -403,9 +462,14 @@ export function NukoPeerChatSheet(props: {
       : resolvedPeer.isBot
         ? gt({ context: "fallback name for another Bot" })`Another Bot`
         : gt({ context: "fallback name for another thread" })`Another thread`);
-  const groupMembers = isGroup
-    ? dedupeGroupMembers(props.homeEnvironmentId, activeConversation.peer.members, props.bot)
-    : [];
+  const { groupMembers, tokenBurn } = assessPeerConversationBurn({
+    homeEnvironmentId: props.homeEnvironmentId,
+    conversation: activeConversation,
+    bot: props.bot,
+    clockMs,
+  });
+  const noticeKey = `${activeConversation.peer.key}:${tokenBurn.level}`;
+  const showTokenBurnNotice = tokenBurn.level !== "none" && !dismissedNoticeKeys.has(noticeKey);
   const memberList = groupMembers.map((member) => member.name).join(", ");
 
   return (
@@ -534,6 +598,16 @@ export function NukoPeerChatSheet(props: {
           ) : null}
         </View>
 
+        {showTokenBurnNotice ? (
+          <GroupChatUsageNotice
+            level={tokenBurn.level === "high" ? "high" : "notice"}
+            messageCount={tokenBurn.totalCount}
+            botCount={groupMembers.length}
+            onReview={() => setUsageReviewOpen(true)}
+            onDismiss={() => setDismissedNoticeKeys((current) => new Set(current).add(noticeKey))}
+          />
+        ) : null}
+
         <ScrollView
           ref={scrollRef}
           className="flex-1"
@@ -566,6 +640,15 @@ export function NukoPeerChatSheet(props: {
           <Button size="compact" tone="secondary" label={gt`Close chat`} onPress={props.onClose} />
         </View>
       </View>
+      {usageReviewOpen ? (
+        // Inside the Modal, so the sheet presents over the Bot-to-Bot chat.
+        <NukoUsageReviewSheet
+          environmentId={props.homeEnvironmentId}
+          botThreadRef={scopeThreadRef(props.homeEnvironmentId, props.bot.threadId)}
+          botName={props.bot.name}
+          onClose={() => setUsageReviewOpen(false)}
+        />
+      ) : null}
     </Modal>
   );
 }

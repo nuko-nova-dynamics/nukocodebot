@@ -1,7 +1,10 @@
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import type { MenuAction } from "@react-native-menu/menu";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import { routineSaveInput } from "@t3tools/client-runtime/nuko/routines";
+import {
+  routinePauseWhenAwayDefault,
+  routineSaveInput,
+} from "@t3tools/client-runtime/nuko/routines";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import {
@@ -19,6 +22,7 @@ import { AppText as Text, AppTextInput as TextInput } from "../../../components/
 import { Button } from "../../../components/ui/Button";
 import * as Dialog from "../../../components/ui/Dialog";
 import { ListSection } from "../../../components/ui/ListSection";
+import { ListToggleRow } from "../../../components/ui/ListToggleRow";
 import { Menu } from "../../../components/ui/Menu";
 import { tryCopyTextWithHaptic } from "../../../lib/copyTextWithHaptic";
 import { cn } from "../../../lib/cn";
@@ -94,16 +98,23 @@ export function RoutineEditor(props: {
   const config = useEnvironmentServerConfig(environmentId);
   const preparedConnection = usePreparedConnection(environmentId);
   const allProjects = useProjects();
-  const [initial] = useState(() => ({
-    title: task?.title ?? "",
-    prompt: task?.prompt ?? "",
-    trigger: triggerDraftFor(task?.schedule ?? null, new Date()),
-    projectId: task?.projectId ?? null,
-  }));
+  const [initial] = useState(() => {
+    const trigger = triggerDraftFor(task?.schedule ?? null, new Date());
+    return {
+      title: task?.title ?? "",
+      prompt: task?.prompt ?? "",
+      trigger,
+      projectId: task?.projectId ?? null,
+      pauseWhenAway: routinePauseWhenAwayDefault(props.routine, trigger.kind),
+    };
+  });
   const [title, setTitle] = useState(initial.title);
   const [prompt, setPrompt] = useState(initial.prompt);
   const [trigger, setTrigger] = useState(initial.trigger);
   const [projectId, setProjectId] = useState<ProjectId | null>(initial.projectId);
+  const [pauseWhenAway, setPauseWhenAway] = useState(initial.pauseWhenAway);
+  // Until the switch is touched it follows the trigger kind, and the save leaves the server's choice.
+  const [pauseWhenAwayTouched, setPauseWhenAwayTouched] = useState(false);
   const [picker, setPicker] = useState<"time" | "date" | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -123,7 +134,9 @@ export function RoutineEditor(props: {
     : (choices.find((project) => project.id === projectId)?.title ?? gt`Unknown project`);
   const signature = (fields: typeof initial) =>
     draftSignature({ ...fields, projectId: isScratch(fields.projectId) ? null : fields.projectId });
-  const changed = signature(initial) !== signature({ title, prompt, trigger, projectId });
+  const changed =
+    signature(initial) !== signature({ ...initial, title, prompt, trigger, projectId }) ||
+    pauseWhenAway !== initial.pauseWhenAway;
 
   const webhookDenial = managedCapabilityDenial(config?.managedPolicy, "webhookTasks", m);
   const kinds = (Object.keys(TRIGGER_KIND_LABELS) as TriggerKind[]).filter(
@@ -180,7 +193,14 @@ export function RoutineEditor(props: {
       input: routineSaveInput({
         botThreadId: props.botRef.threadId,
         ...(task === null ? {} : { id: task.id }),
-        draft: { title, prompt, enabled: task?.enabled ?? true, schedule, projectId },
+        draft: {
+          title,
+          prompt,
+          enabled: task?.enabled ?? true,
+          schedule,
+          projectId,
+          ...(pauseWhenAwayTouched ? { pauseWhenAway } : {}),
+        },
         isScratch: isScratch(projectId),
       }),
     });
@@ -195,6 +215,7 @@ export function RoutineEditor(props: {
   const setKind = (kind: TriggerKind) => {
     setPicker(null);
     setTrigger((current) => ({ ...current, kind }));
+    if (!pauseWhenAwayTouched) setPauseWhenAway(routinePauseWhenAwayDefault(props.routine, kind));
   };
   const fieldClassName = "rounded-none border-0 bg-transparent px-4";
 
@@ -424,6 +445,21 @@ export function RoutineEditor(props: {
               const project = choices.find((entry) => entry.id === id);
               if (project) setProjectId(project.id);
             }
+          }}
+        />
+      </ListSection>
+
+      <ListSection
+        footer={gt`Pauses automatically when you have been away for 24 hours to avoid wasted spend. Leave off for urgent alerts, mail watchers, heartbeats, and nightly catch-up.`}
+      >
+        <ListToggleRow
+          icon="pause"
+          label={gt`Pause while away`}
+          value={pauseWhenAway}
+          disabled={!editable}
+          onValueChange={(next) => {
+            setPauseWhenAwayTouched(true);
+            setPauseWhenAway(next);
           }}
         />
       </ListSection>

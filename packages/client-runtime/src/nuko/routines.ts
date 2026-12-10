@@ -8,6 +8,7 @@ import {
   NUKO_ROUTINE_WS_METHODS,
   type ProjectId,
   type Routine,
+  type RoutineAwayPauseState,
   type RoutineListResult,
   type RoutineRun,
   type RoutineSaveInput,
@@ -215,6 +216,44 @@ export function routineSaveInput(input: {
       ? {}
       : { pauseWhenAway: input.draft.pauseWhenAway }),
   };
+}
+
+/** The trigger kinds a routine editor offers. */
+export type RoutineEditorTriggerKind = "hours" | "minutes" | "daily" | "once" | "webhook";
+
+/**
+ * What the editor's "Pause while away" switch starts at for a trigger kind: the routine's saved
+ * choice while the kind keeps its saved schedule type, else on for recurring clock routines and
+ * off for heartbeats, webhooks and one-time runs.
+ */
+export function routinePauseWhenAwayDefault(
+  routine: Routine | null,
+  kind: RoutineEditorTriggerKind,
+): boolean {
+  const scheduleType =
+    kind === "hours" || kind === "minutes" ? "interval" : kind === "daily" ? "fixed_time" : kind;
+  if (
+    routine !== null &&
+    routine.pauseWhenAway !== undefined &&
+    scheduleType === routine.task.schedule.type
+  ) {
+    return routine.pauseWhenAway;
+  }
+  return routine?.kind !== "heartbeat" && scheduleType !== "webhook" && scheduleType !== "once";
+}
+
+/**
+ * The away-pause state when the user came back and has not yet said whether to resume the
+ * routines paused while away; null when there is nothing to ask.
+ */
+export function routineAwayPauseWelcomeBack(
+  list: RoutineListResult | null | undefined,
+): RoutineAwayPauseState | null {
+  const awayPause = list?.awayPause;
+  if (awayPause === undefined || !awayPause.welcomeBackPending || awayPause.pausedCount <= 0) {
+    return null;
+  }
+  return awayPause;
 }
 
 /** Turns on a Bot's heartbeat, the built-in hourly look around its area; null once it has one. */

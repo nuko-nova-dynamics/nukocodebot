@@ -226,6 +226,8 @@ export function nukoBotRows<
   props: Props & {
     readonly nukoFeed: string;
     readonly onOpenPeerChat?: ((peerKey: string, anchorMessageId?: string) => void) | undefined;
+    /** Peer keys of the group chats burning tokens quickly. */
+    readonly nukoPeerHighBurnKeys?: ReadonlySet<string> | undefined;
   },
 ) => ReactNode {
   return (info, props) => {
@@ -250,6 +252,7 @@ export function nukoBotRows<
         <NukoPeerChatRow
           environmentId={props.environmentId}
           marker={peerChat}
+          highBurn={props.nukoPeerHighBurnKeys?.has(peerChat.peer.key) === true}
           onOpen={(peerKey, anchorMessageId) => props.onOpenPeerChat?.(peerKey, anchorMessageId)}
         />
       );

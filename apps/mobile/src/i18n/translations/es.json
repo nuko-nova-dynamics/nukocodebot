@@ -15666,5 +15666,83 @@
   "a34e3943096fcdfd": "Solo un dispositivo que puede cambiar los ajustes puede añadir o editar reglas.",
   "721e2bfd10f8bd14": "No se pudieron actualizar las reglas de aprobación",
   "77fb0ca3181cacf1": "Cargar la regla guardada",
-  "fe7d2f7b2a6ea53b": "Esta regla cambió en otro dispositivo. Cárgala para ver el cambio y luego vuelve a editarla."
+  "fe7d2f7b2a6ea53b": "Esta regla cambió en otro dispositivo. Cárgala para ver el cambio y luego vuelve a editarla.",
+  "97978db99e5db8cd": [["label"], ", alto consumo de tokens en este chat grupal"],
+  "becde5c8e2470ee7": "Revisar mi uso",
+  "435fd07a0d5bc730": "Descartar aviso de consumo del chat grupal",
+  "f1a62a34e0b66bab": [
+    "Alto tráfico en este chat grupal: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " mensajes entre",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Bots. Los mensajes sin destinatario despiertan a varios Bots y pueden consumir tokens rápidamente."
+  ],
+  "003485c82687944f": "Los chats grupales pueden consumir más tokens cuando los mensajes sin destinatario despiertan a varios Bots.",
+  "63a34bf84119c86b": [["trigger"], " · Pausada por ausencia"],
+  "0247c240d6063a71": ["Pausar ", ["title"], " mientras no estás"],
+  "1da1e4fbefee0eb5": "Se pausó automáticamente mientras estabas ausente para evitar gastos innecesarios. Actívala de nuevo cuando estés listo.",
+  "f677a3b1eedbafa0": "Pausar automáticamente mientras estás ausente. Déjala desactivada para alertas urgentes, monitores de correo, heartbeats y el resumen nocturno.",
+  "346691ff11af305c": "Se pausa automáticamente cuando llevas 24 horas ausente para evitar gastos innecesarios. Déjala desactivada para alertas urgentes, monitores de correo, heartbeats y el resumen nocturno.",
+  "cbe7e0086fc8dd6f": "Pausar al ausentarme",
+  "464235bda0c1f983": "No se pudieron reanudar las rutinas",
+  "9d10b3238fb0f7e8": "No se pudieron mantener las rutinas en pausa",
+  "41cb63b73ef738ca": "Reanudar rutinas",
+  "234964fdd70bb184": "Pausé tus rutinas mientras estabas ausente para evitar gastos innecesarios. ¿Quieres que las vuelva a iniciar?",
+  "2f0a8e47d757e837": "Mantenerlas pausadas",
+  "9335f2398305062a": "Mantener pausadas",
+  "d23c6711c07c713d": "1 rutina pausada por ausencia · las alertas urgentes siguieron activas.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutinas pausadas por ausencia · las alertas urgentes siguieron activas."
+  ],
+  "7d8ee8f171231350": "Rutinas pausadas mientras estabas ausente",
+  "ef234e9c1eac1577": "Se pausó 1 rutina para evitar gastos innecesarios.",
+  "6d67aada09aa4bfe": [
+    "Se pausaron ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutinas para evitar gastos innecesarios."
+  ],
+  "cb80f83e16b6392f": "Qué consume más entre tus Bots y rutinas, y cómo gastar menos.",
+  "8c44eaa968986457": "Pausada por ausencia",
+  "024b7b8562035343": "Se pausa por ausencia",
+  "a92af0fd6b1c81ae": "Sigue activa",
+  "40f81c7e173f9384": ["Gasto (", ["window"], ")"],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "f82049cfb3a30609": "Últimas 24 h",
+  "1adfdd96198cbffa": "Tasa de acierto de caché",
+  "9bc3b17a7995beca": [["saved"], " ahorrado"],
+  "cfb436e8f7f2639a": "Turnos de la flota",
+  "1bff05e3f914eb90": [["bots"], " Bots activos"],
+  "b5f8fa6ecbfb2a6f": "Cómo usar menos",
+  "25ba415170b3c46f": "Bots con más uso",
+  "3f34e2fa09ef57e4": [["turns"], " turns · ", ["tokens"], " tokens · caché ", ["cache"]],
+  "f711cdfc3e9d0ff0": "Rutinas con más uso",
+  "2336539c8136c136": [["bot"], " · ", ["runs"], " ejecuciones"],
+  "cbc9be2b1c29821c": "Por disparador",
+  "fdb07d6509f37d90": "Bot",
+  "7035f55315054bad": "No se pudo enviar la solicitud de revisión de uso",
+  "268825a31bfca087": ["Preguntar a ", ["bot"], " en el chat"],
+  "7d21d7abbf9b4b29": "Chat de usuario",
+  "ba571f5c53647318": "Despertares y grupos de Bots",
+  "b7eb6832f3e3e905": "Latido",
+  "f1faa5e52febaafa": "Dream nocturno",
+  "5ace9bd7e9aa8db5": "Compactación",
+  "8e96051ef594329e": "Experimentos RSI",
+  "5aa49d675a0d33ef": "Verificación RSI",
+  "a4eb90bef664f7f3": "Aún no hay telemetría de Bots registrada en esta ventana. El gasto de Bots, rutinas y modelos aparecerá aquí automáticamente al terminar los turnos.",
+  "36a8db98cdcea217": "¿Qué está consumiendo más y cómo pueden usar menos mis Bots y rutinas?",
+  "fbc8e99d5374b261": "Cargando telemetría de uso de la flota…"
 }

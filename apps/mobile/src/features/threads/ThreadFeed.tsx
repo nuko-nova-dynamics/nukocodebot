@@ -325,6 +325,7 @@ import {
   type BotFeedInput,
 } from "../bots/botFeed.logic";
 import { NukoPeerChatSheet } from "../nuko/botChat/NukoPeerChat"; // nuko:
+import { useNukoHighBurnPeerKeys } from "../nuko/botChat/useGroupChatBurn"; // nuko:
 import { useBotChatRunIds, useBotFoldedQuestionIds } from "../bots/useBotChatRunIds";
 import { BotNameLine } from "../bots/BotFeedRows";
 import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
@@ -4192,6 +4193,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           }),
     [bot, props.feed, props.latestRun, props.environmentId, botChatRunIds],
   );
+  // nuko: group chats burning tokens quickly mark their pill
+  const nukoPeerHighBurnKeys = useNukoHighBurnPeerKeys({
+    homeEnvironmentId: props.environmentId,
+    conversations: botPeerConversations,
+    bot,
+  });
   const activePeerChat =
     bot !== null &&
     peerChatState !== null &&
@@ -4339,6 +4346,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     appearance: listAppearanceData,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
+    nukoPeerHighBurnKeys, // nuko: redraws a pill when its group chat's burn changes
   };
   const onLoadGap = props.historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
@@ -5040,6 +5048,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             m,
             bot,
             onOpenPeerChat: bot === null ? undefined : onOpenPeerChat,
+            nukoPeerHighBurnKeys,
             botSenders,
             userMessageGrouping: info.item.userMessageGrouping,
             formatMessageTime,

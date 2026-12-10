@@ -15711,5 +15711,82 @@
   "a34e3943096fcdfd": "Seul un appareil autorisé à modifier les paramètres peut ajouter ou modifier des règles.",
   "721e2bfd10f8bd14": "Impossible de mettre à jour les règles d’approbation",
   "77fb0ca3181cacf1": "Charger la règle enregistrée",
-  "fe7d2f7b2a6ea53b": "Cette règle a été modifiée sur un autre appareil. Chargez-la pour voir la modification, puis modifiez-la à nouveau."
+  "fe7d2f7b2a6ea53b": "Cette règle a été modifiée sur un autre appareil. Chargez-la pour voir la modification, puis modifiez-la à nouveau.",
+  "97978db99e5db8cd": [["label"], ", consommation élevée de tokens dans ce chat de groupe"],
+  "becde5c8e2470ee7": "Examiner mon utilisation",
+  "435fd07a0d5bc730": "Masquer l'avis d'utilisation du chat de groupe",
+  "f1a62a34e0b66bab": [
+    "Trafic élevé dans ce chat de groupe : ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " messages entre",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Bots. Les messages non adressés réveillent plusieurs Bots et peuvent consommer des tokens rapidement."
+  ],
+  "003485c82687944f": "Les chats de groupe peuvent consommer plus de tokens lorsque des messages non adressés réveillent plusieurs Bots.",
+  "63a34bf84119c86b": [["trigger"], " · En pause pendant votre absence"],
+  "0247c240d6063a71": ["Mettre ", ["title"], " en pause pendant votre absence"],
+  "1da1e4fbefee0eb5": "Mise en pause automatiquement pendant votre absence pour éviter des dépenses inutiles. Réactivez-la quand vous êtes prêt.",
+  "f677a3b1eedbafa0": "Mettre en pause automatiquement pendant votre absence. Laisser désactivé pour les alertes urgentes, la surveillance d'e-mails, les heartbeats et le rattrapage nocturne.",
+  "346691ff11af305c": "Se met automatiquement en pause après 24 heures d'absence pour éviter des dépenses inutiles. Laisser désactivé pour les alertes urgentes, la surveillance d'e-mails, les heartbeats et le rattrapage nocturne.",
+  "cbe7e0086fc8dd6f": "Mettre en pause en cas d'absence",
+  "464235bda0c1f983": "Impossible de reprendre les routines",
+  "9d10b3238fb0f7e8": "Impossible de garder les routines en pause",
+  "41cb63b73ef738ca": "Reprendre les routines",
+  "234964fdd70bb184": "J'ai mis vos routines en pause pendant votre absence pour éviter des dépenses inutiles. Voulez-vous que je les redémarre ?",
+  "2f0a8e47d757e837": "Les garder en pause",
+  "9335f2398305062a": "Garder en pause",
+  "d23c6711c07c713d": "1 routine en pause pendant l'absence · les alertes urgentes sont restées actives.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routines en pause pendant l'absence · les alertes urgentes sont restées actives."
+  ],
+  "7d8ee8f171231350": "Routines mises en pause pendant votre absence",
+  "ef234e9c1eac1577": "1 routine a été mise en pause pour éviter des dépenses inutiles.",
+  "6d67aada09aa4bfe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routines ont été mises en pause pour éviter des dépenses inutiles."
+  ],
+  "cb80f83e16b6392f": "Ce qui consomme le plus parmi vos Bots et routines, et comment réduire.",
+  "8c44eaa968986457": "En pause pendant votre absence",
+  "024b7b8562035343": "Pause en cas d'absence",
+  "a92af0fd6b1c81ae": "Reste active",
+  "40f81c7e173f9384": ["Dépenses (", ["window"], ")"],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "f82049cfb3a30609": "Dernières 24 h",
+  "1adfdd96198cbffa": "Taux de succès du cache",
+  "9bc3b17a7995beca": [["saved"], " économisé"],
+  "cfb436e8f7f2639a": "Tours de la flotte",
+  "1bff05e3f914eb90": [["bots"], " Bots actifs"],
+  "b5f8fa6ecbfb2a6f": "Pistes pour consommer moins",
+  "25ba415170b3c46f": "Principaux Bots",
+  "3f34e2fa09ef57e4": [["turns"], " turns · ", ["tokens"], " tokens · cache ", ["cache"]],
+  "f711cdfc3e9d0ff0": "Principales routines",
+  "2336539c8136c136": [["bot"], " · ", ["runs"], " exécutions"],
+  "cbc9be2b1c29821c": "Par déclencheur",
+  "fdb07d6509f37d90": "Bot",
+  "7035f55315054bad": "Impossible d'envoyer la demande d'examen d'utilisation",
+  "268825a31bfca087": ["Demander à ", ["bot"], " dans le chat"],
+  "7d21d7abbf9b4b29": "Chat utilisateur",
+  "ba571f5c53647318": "Réveils de Bots et groupes",
+  "b7eb6832f3e3e905": "Pulsation",
+  "f1faa5e52febaafa": "Dream nocturne",
+  "5ace9bd7e9aa8db5": "Compactage",
+  "8e96051ef594329e": "Expériences RSI",
+  "5aa49d675a0d33ef": "Vérification RSI",
+  "a4eb90bef664f7f3": "Aucune télémétrie de Bot enregistrée sur cette période pour l'instant. Les dépenses des Bots, routines et modèles apparaissent ici automatiquement à la fin des tours.",
+  "36a8db98cdcea217": "Qu'est-ce qui consomme le plus, et comment mes Bots et routines peuvent-ils consommer moins ?",
+  "fbc8e99d5374b261": "Chargement de la télémétrie d'utilisation de la flotte…"
 }

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { routineAwayPauseWelcomeBack } from "@t3tools/client-runtime/nuko/routines";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { PauseCircleIcon, PlayIcon } from "lucide-react";
@@ -32,15 +33,8 @@ export function useNukoAwayPauseBanner(
   );
   const [busy, setBusy] = useState(false);
 
-  const awayPause = query.data?.awayPause;
-  if (
-    !enabled ||
-    awayPause === undefined ||
-    !awayPause.welcomeBackPending ||
-    awayPause.pausedCount <= 0
-  ) {
-    return [];
-  }
+  const awayPause = routineAwayPauseWelcomeBack(query.data);
+  if (!enabled || awayPause === null) return [];
 
   const handleAction = async (action: "resume" | "keep_paused") => {
     setBusy(true);

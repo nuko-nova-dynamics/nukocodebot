@@ -1,6 +1,7 @@
+// @effect-diagnostics globalDate:off -- Fixed instants keep the one-hour window assertions deterministic.
 import { describe, expect, it } from "vite-plus/test";
 
-import { assessGroupChatTokenBurn } from "./groupChatUsage.logic";
+import { assessGroupChatTokenBurn, groupChatBurnNowMs } from "./groupChatUsage.ts";
 
 describe("assessGroupChatTokenBurn", () => {
   const now = Date.parse("2026-12-09T18:00:00Z");
@@ -62,5 +63,15 @@ describe("assessGroupChatTokenBurn", () => {
     });
     expect(result.level).toBe("high");
     expect(result.totalCount).toBe(12);
+  });
+});
+
+describe("groupChatBurnNowMs", () => {
+  it("uses the newest message when the clock lags behind it", () => {
+    const clock = Date.parse("2026-12-09T18:00:00Z");
+    expect(groupChatBurnNowMs(clock, [{ createdAt: "2026-12-09T18:00:30Z" }])).toBe(
+      Date.parse("2026-12-09T18:00:30Z"),
+    );
+    expect(groupChatBurnNowMs(clock, [{ createdAt: "2026-12-09T17:00:00Z" }])).toBe(clock);
   });
 });

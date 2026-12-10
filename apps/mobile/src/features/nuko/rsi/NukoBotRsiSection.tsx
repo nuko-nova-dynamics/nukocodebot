@@ -45,6 +45,7 @@ import { cn } from "../../../lib/cn";
 import { useEnvironmentQuery } from "../../../state/query";
 import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { NukoUsageReviewSheet } from "./NukoUsageReviewSheet";
 import { rsiEnvironment } from "./state";
 
 type GtTranslator = ReturnType<typeof useGT>;
@@ -338,6 +339,7 @@ export function NukoBotRsiSection(props: { readonly threadRef: ScopedThreadRef }
     Record<string, "approve" | "reject" | "rollback">
   >({});
   const [busyWeaknesses, setBusyWeaknesses] = useState<Record<string, boolean>>({});
+  const [usageReviewOpen, setUsageReviewOpen] = useState(false);
 
   const snapshot = live.data;
   if (snapshot === null) {
@@ -537,7 +539,22 @@ export function NukoBotRsiSection(props: { readonly threadRef: ScopedThreadRef }
             onPress={() => void handleRunEval()}
           />
         </View>
+        <View className="border-t border-separator">
+          <ListActionRow
+            icon="magnifyingglass"
+            label={gt`Review my usage`}
+            description={gt`What's using the most across your Bots and routines, and how to use less.`}
+            onPress={() => setUsageReviewOpen(true)}
+          />
+        </View>
       </ListSection>
+      {usageReviewOpen ? (
+        <NukoUsageReviewSheet
+          environmentId={environmentId}
+          botThreadRef={props.threadRef}
+          onClose={() => setUsageReviewOpen(false)}
+        />
+      ) : null}
 
       {awaiting.length === 0 ? null : (
         <ListSection

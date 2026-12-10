@@ -15511,5 +15511,82 @@
   "a34e3943096fcdfd": "Bara en enhet som kan ändra inställningar kan lägga till eller redigera regler.",
   "721e2bfd10f8bd14": "Det gick inte att uppdatera godkännandereglerna",
   "77fb0ca3181cacf1": "Läs in den sparade regeln",
-  "fe7d2f7b2a6ea53b": "Den här regeln ändrades på en annan enhet. Läs in den för att se ändringen och redigera sedan igen."
+  "fe7d2f7b2a6ea53b": "Den här regeln ändrades på en annan enhet. Läs in den för att se ändringen och redigera sedan igen.",
+  "97978db99e5db8cd": [["label"], ", hög tokenförbrukning i den här gruppchatten"],
+  "becde5c8e2470ee7": "Granska min användning",
+  "435fd07a0d5bc730": "Stäng meddelande om gruppchattens förbrukning",
+  "f1a62a34e0b66bab": [
+    "Hög trafik i gruppchatten: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " meddelanden mellan",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Botar. Oadresserade inlägg väcker flera Botar och kan förbruka tokens snabbt."
+  ],
+  "003485c82687944f": "Gruppchattar kan använda fler tokens när oadresserade meddelanden väcker flera Botar.",
+  "63a34bf84119c86b": [["trigger"], " · Pausad under frånvaro"],
+  "0247c240d6063a71": ["Pausa ", ["title"], " när du är borta"],
+  "1da1e4fbefee0eb5": "Pausades automatiskt medan du var borta för att undvika onödiga kostnader. Slå på den igen när du är redo.",
+  "f677a3b1eedbafa0": "Pausa automatiskt medan du är borta. Lämna av för brådskande varningar, e-postbevakare, heartbeats och nattlig uppdatering.",
+  "346691ff11af305c": "Pausas automatiskt när du har varit borta i 24 timmar för att undvika onödiga kostnader. Lämna av för brådskande varningar, e-postbevakare, heartbeats och nattlig uppdatering.",
+  "cbe7e0086fc8dd6f": "Pausa vid frånvaro",
+  "464235bda0c1f983": "Det gick inte att återuppta rutinerna",
+  "9d10b3238fb0f7e8": "Det gick inte att hålla rutinerna pausade",
+  "41cb63b73ef738ca": "Återuppta rutiner",
+  "234964fdd70bb184": "Jag pausade dina rutiner medan du var borta för att undvika onödiga kostnader. Vill du att jag startar dem igen?",
+  "2f0a8e47d757e837": "Låt dem vara pausade",
+  "9335f2398305062a": "Behåll pausade",
+  "d23c6711c07c713d": "1 rutin pausad under frånvaro · brådskande varningar förblev på.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutiner pausade under frånvaro · brådskande varningar förblev på."
+  ],
+  "7d8ee8f171231350": "Rutiner pausade medan du var borta",
+  "ef234e9c1eac1577": "1 rutin pausades för att undvika onödiga kostnader.",
+  "6d67aada09aa4bfe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rutiner pausades för att undvika onödiga kostnader."
+  ],
+  "cb80f83e16b6392f": "Vad som förbrukar mest bland dina Bots och rutiner, och hur du kan dra ner.",
+  "8c44eaa968986457": "Pausad under frånvaro",
+  "024b7b8562035343": "Pausas vid frånvaro",
+  "a92af0fd6b1c81ae": "Förblir på",
+  "40f81c7e173f9384": ["Kostnad (", ["window"], ")"],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "f82049cfb3a30609": "Senaste 24 tim",
+  "1adfdd96198cbffa": "Cacheträffprocent",
+  "9bc3b17a7995beca": [["saved"], " sparat"],
+  "cfb436e8f7f2639a": "Flottans turer",
+  "1bff05e3f914eb90": [["bots"], " aktiva Botar"],
+  "b5f8fa6ecbfb2a6f": "Sätt att använda mindre",
+  "25ba415170b3c46f": "Topp-Botar",
+  "3f34e2fa09ef57e4": [["turns"], " turns · ", ["tokens"], " tokens · cache ", ["cache"]],
+  "f711cdfc3e9d0ff0": "Topprutiner",
+  "2336539c8136c136": [["bot"], " · ", ["runs"], " körningar"],
+  "cbc9be2b1c29821c": "Efter utlösare",
+  "fdb07d6509f37d90": "Bot",
+  "7035f55315054bad": "Kunde inte skicka begäran om användningsgranskning",
+  "268825a31bfca087": ["Fråga ", ["bot"], " i chatten"],
+  "7d21d7abbf9b4b29": "Användarchatt",
+  "ba571f5c53647318": "Bot-väckningar och grupper",
+  "b7eb6832f3e3e905": "Heartbeat",
+  "f1faa5e52febaafa": "Nattlig Dream",
+  "5ace9bd7e9aa8db5": "Komprimering",
+  "8e96051ef594329e": "RSI-experiment",
+  "5aa49d675a0d33ef": "RSI-verifiering",
+  "a4eb90bef664f7f3": "Ingen Bot-telemetri registrerad i det här fönstret än. Kostnader för Botar, rutiner och modeller visas här automatiskt när turer slutförs.",
+  "36a8db98cdcea217": "Vad använder mest, och hur kan mina Botar och rutiner använda mindre?",
+  "fbc8e99d5374b261": "Läser in flottans användningstelemetri…"
 }

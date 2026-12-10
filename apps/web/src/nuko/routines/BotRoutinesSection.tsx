@@ -8,6 +8,7 @@ import {
   routineRunHelp,
   routineRunLabel,
   routinePanelRuns,
+  routinePauseWhenAwayDefault,
   routineRuns,
   type RoutineRunStatus,
   type RoutineRunView,
@@ -697,10 +698,8 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
   const [trigger, setTrigger] = useState<TriggerDraft>(() =>
     triggerDraftFor(routine?.task.schedule ?? null, new Date()),
   );
-  const [pauseWhenAway, setPauseWhenAway] = useState<boolean>(
-    () =>
-      routine?.pauseWhenAway ??
-      (routine?.kind !== "heartbeat" && trigger.kind !== "webhook" && trigger.kind !== "once"),
+  const [pauseWhenAway, setPauseWhenAway] = useState<boolean>(() =>
+    routinePauseWhenAwayDefault(routine, trigger.kind),
   );
   const [pauseWhenAwayTouched, setPauseWhenAwayTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -817,22 +816,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
                   if (known) {
                     setTrigger({ ...trigger, kind: known });
                     if (!pauseWhenAwayTouched) {
-                      const nextScheduleType =
-                        known === "hours" || known === "minutes"
-                          ? "interval"
-                          : known === "daily"
-                            ? "fixed_time"
-                            : known;
-                      setPauseWhenAway(
-                        routine !== null && nextScheduleType === routine.task.schedule.type
-                          ? (routine.pauseWhenAway ??
-                              (routine.kind !== "heartbeat" &&
-                                nextScheduleType !== "webhook" &&
-                                nextScheduleType !== "once"))
-                          : routine?.kind !== "heartbeat" &&
-                              nextScheduleType !== "webhook" &&
-                              nextScheduleType !== "once",
-                      );
+                      setPauseWhenAway(routinePauseWhenAwayDefault(routine, known));
                     }
                   }
                 }}

@@ -19,6 +19,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import { environmentPresentations } from "../../state/presentation";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
 import {
@@ -211,6 +212,7 @@ import { FreshSessionNotice } from "./FreshSessionNotice";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment"; // nuko:
 import { NukoStandbyComposerNotices } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import { NukoBackupNotice } from "../nuko/chat/NukoBackupNotice"; // nuko:
+import { NukoAwayPauseNotice } from "../nuko/routines/awayPause"; // nuko:
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
@@ -666,6 +668,34 @@ function ThreadDetailBody(
   );
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const environmentConnected = useAtomValue(
+    environmentPresentations.presentationsAtom,
+    useCallback(
+      (presentations: ReadonlyMap<string, { readonly connection: { readonly phase: string } }>) =>
+        presentations.get(props.environmentId)?.connection.phase === "connected",
+      [props.environmentId],
+    ),
+  );
+  // A return to the foreground before the socket reconnects would fail and leave routine
+  // away-pause thinking the user is still away, so the visit waits until it goes through.
+  // It names its own thread, so a rerender or a reconnect never drops or redirects it.
+  const pendingForegroundVisit = useRef<{
+    readonly environmentId: typeof props.environmentId;
+    readonly threadId: typeof props.selectedThread.id;
+    readonly visitedAt: string;
+  } | null>(null);
+  const sendForegroundVisit = useCallback(() => {
+    const visit = pendingForegroundVisit.current;
+    if (visit === null) return;
+    void visitThread({
+      environmentId: visit.environmentId,
+      input: { threadId: visit.threadId, visitedAt: visit.visitedAt, opened: true },
+    }).then((result) => {
+      if (result._tag === "Success" && pendingForegroundVisit.current === visit) {
+        pendingForegroundVisit.current = null;
+      }
+    });
+  }, [visitThread]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports mobile foreground return as an explicit open so routine away-pause sees user return on an already-open chat
   useEffect(() => {
     let lastState = AppState.currentState;
@@ -673,20 +703,22 @@ function ThreadDetailBody(
       const returnedToForeground = lastState !== "active" && nextState === "active";
       lastState = nextState;
       if (returnedToForeground) {
-        void visitThread({
+        pendingForegroundVisit.current = {
           environmentId: props.environmentId,
-          input: {
-            threadId: props.selectedThread.id,
-            visitedAt: new Date().toISOString(),
-            opened: true,
-          },
-        });
+          threadId: props.selectedThread.id,
+          visitedAt: new Date().toISOString(),
+        };
+        sendForegroundVisit();
       }
     });
     return () => {
       subscription.remove();
     };
-  }, [props.environmentId, props.selectedThread.id, visitThread]);
+  }, [props.environmentId, props.selectedThread.id, sendForegroundVisit]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends a foreground visit that failed while the socket was down once it reconnects
+  useEffect(() => {
+    if (environmentConnected) sendForegroundVisit();
+  }, [environmentConnected, sendForegroundVisit]);
   const anyRunStop = useAtomValue(
     props.selectedThreadDetailRef === null
       ? NO_RUN_STOP_ATOM
@@ -2065,6 +2097,7 @@ function ThreadDetailBody(
                           <NukoStandbyComposerNotices
                             threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
                           />
+                          <NukoAwayPauseNotice environmentId={props.environmentId} />
                           <NukoBackupNotice
                             threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
                           />

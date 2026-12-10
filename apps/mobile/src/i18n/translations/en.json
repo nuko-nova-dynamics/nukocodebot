@@ -15451,5 +15451,82 @@
   "a34e3943096fcdfd": "Only a device that can change settings can add or edit rules.",
   "721e2bfd10f8bd14": "Failed to update the approval rules",
   "77fb0ca3181cacf1": "Load the saved rule",
-  "fe7d2f7b2a6ea53b": "This rule changed on another device. Load it to see the change, then edit again."
+  "fe7d2f7b2a6ea53b": "This rule changed on another device. Load it to see the change, then edit again.",
+  "97978db99e5db8cd": [["label"], ", high token usage in this group chat"],
+  "becde5c8e2470ee7": "Review my usage",
+  "435fd07a0d5bc730": "Dismiss group chat usage notice",
+  "f1a62a34e0b66bab": [
+    "High group chat traffic: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " messages across",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Bots. Unaddressed posts wake multiple Bots and can burn tokens quickly."
+  ],
+  "003485c82687944f": "Group chats can use more tokens when unaddressed messages wake multiple Bots.",
+  "63a34bf84119c86b": [["trigger"], " · Paused while away"],
+  "0247c240d6063a71": ["Pause ", ["title"], " while you're away"],
+  "1da1e4fbefee0eb5": "Paused automatically while you were away to avoid wasted spend. Turn it back on whenever you're ready.",
+  "f677a3b1eedbafa0": "Pause automatically while you're away. Keep off for urgent alerts, mail watchers, heartbeats, and nightly catch-up.",
+  "346691ff11af305c": "Pauses automatically when you have been away for 24 hours to avoid wasted spend. Leave off for urgent alerts, mail watchers, heartbeats, and nightly catch-up.",
+  "cbe7e0086fc8dd6f": "Pause while away",
+  "464235bda0c1f983": "Could not resume routines",
+  "9d10b3238fb0f7e8": "Could not keep routines paused",
+  "41cb63b73ef738ca": "Resume routines",
+  "234964fdd70bb184": "I paused your routines while you were away to avoid wasted spend. Want me to start them back up?",
+  "2f0a8e47d757e837": "Keep them paused",
+  "9335f2398305062a": "Keep paused",
+  "d23c6711c07c713d": "1 routine paused while away · urgent alerts stayed on.",
+  "77844ce9bb96e41f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routines paused while away · urgent alerts stayed on."
+  ],
+  "7d8ee8f171231350": "Routines paused while you were away",
+  "ef234e9c1eac1577": "1 routine was paused to avoid wasted spend.",
+  "6d67aada09aa4bfe": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " routines were paused to avoid wasted spend."
+  ],
+  "cb80f83e16b6392f": "What's using the most across your Bots and routines, and how to use less.",
+  "8c44eaa968986457": "Paused while away",
+  "024b7b8562035343": "Pauses while away",
+  "a92af0fd6b1c81ae": "Stays on",
+  "40f81c7e173f9384": ["Spend (", ["window"], ")"],
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "f82049cfb3a30609": "Last 24h",
+  "1adfdd96198cbffa": "Cache hit rate",
+  "9bc3b17a7995beca": [["saved"], " saved"],
+  "cfb436e8f7f2639a": "Fleet turns",
+  "1bff05e3f914eb90": [["bots"], " Bots active"],
+  "b5f8fa6ecbfb2a6f": "Ways to use less",
+  "25ba415170b3c46f": "Top Bots",
+  "3f34e2fa09ef57e4": [["turns"], " turns · ", ["tokens"], " tokens · cache ", ["cache"]],
+  "f711cdfc3e9d0ff0": "Top routines",
+  "2336539c8136c136": [["bot"], " · ", ["runs"], " runs"],
+  "cbc9be2b1c29821c": "By trigger",
+  "fdb07d6509f37d90": "Bot",
+  "7035f55315054bad": "Could not send usage review request",
+  "268825a31bfca087": ["Ask ", ["bot"], " in chat"],
+  "7d21d7abbf9b4b29": "User chat",
+  "ba571f5c53647318": "Bot wakes & groups",
+  "b7eb6832f3e3e905": "Heartbeat",
+  "f1faa5e52febaafa": "Nightly dream",
+  "5ace9bd7e9aa8db5": "Compaction",
+  "8e96051ef594329e": "RSI experiments",
+  "5aa49d675a0d33ef": "RSI verification",
+  "a4eb90bef664f7f3": "No Bot telemetry recorded in this window yet. Spend across Bots, routines, and models appears here automatically as turns finish.",
+  "36a8db98cdcea217": "What's using the most, and how could my Bots and routines use less?",
+  "fbc8e99d5374b261": "Loading fleet usage telemetry…"
 }

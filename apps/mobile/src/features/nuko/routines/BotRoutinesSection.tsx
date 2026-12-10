@@ -41,6 +41,7 @@ import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { AwayPausedRoutinesCard } from "./awayPause";
 import { alertOnFailure } from "./routineFailure";
 import { RoutineEditor } from "./RoutineEditor";
 import { describeTrigger, webhookRateLabel } from "./routineTrigger";
@@ -70,6 +71,9 @@ export function BotRoutinesSection(props: {
     serverEnvironment.setScheduledTaskEnabled.permissionAtom(environmentId),
   );
   const routines = routinesForBot(live.data, props.botRef.threadId);
+  const pausedWhileAwayCount = routines.filter(
+    (routine) => routine.pausedWhileAway === true,
+  ).length;
   const heartbeat = live.data === null ? null : heartbeatSaveInput(props.botRef.threadId, routines);
   const dream = live.data === null ? null : dreamSaveInput(props.botRef.threadId, routines);
   const save = useAtomCommand(routineEnvironment.save, {
@@ -154,6 +158,15 @@ export function BotRoutinesSection(props: {
           ) : undefined
         }
       >
+        {pausedWhileAwayCount > 0 ? (
+          <View className="border-b border-separator">
+            <AwayPausedRoutinesCard
+              environmentId={environmentId}
+              botThreadId={props.botRef.threadId}
+              pausedCount={pausedWhileAwayCount}
+            />
+          </View>
+        ) : null}
         {live.data === null ? (
           <Text textRole="footnote" className="p-4 text-foreground-muted">
             {live.error ?? <T>Loading…</T>}
@@ -414,6 +427,17 @@ function RoutineRow(props: {
     alertOnFailure(gt`Could not update routine`, result);
   };
 
+  const setPauseWhenAway = async (pauseWhenAway: boolean) => {
+    if (resetting || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    setResetting(true);
+    const result = await save({
+      environmentId,
+      input: { id: task.id, botThreadId: props.routine.botThreadId, pauseWhenAway },
+    });
+    setResetting(false);
+    alertOnFailure(gt`Could not update routine`, result);
+  };
+
   const toggle = async (enabled: boolean) => {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
     setPendingEnabled(enabled);
@@ -463,6 +487,7 @@ function RoutineRow(props: {
       : null;
   const { lead, older } = routinePanelRuns(runs, waitingThreadId);
   const enabled = pendingEnabled ?? task.enabled;
+  const pausedWhileAway = props.routine.pausedWhileAway === true && !enabled;
 
   return (
     <View
@@ -483,8 +508,15 @@ function RoutineRow(props: {
           <Text textRole="body" className="text-foreground" numberOfLines={2}>
             {task.title}
           </Text>
-          <Text textRole="footnote" className="text-foreground-muted">
-            {enabled ? trigger : gt`${{ trigger }} · Paused`}
+          <Text
+            textRole="footnote"
+            className={pausedWhileAway ? "text-warning-foreground" : "text-foreground-muted"}
+          >
+            {enabled
+              ? trigger
+              : pausedWhileAway
+                ? gt`${{ trigger }} · Paused while away`
+                : gt`${{ trigger }} · Paused`}
           </Text>
         </Pressable>
         <ThemedSwitch
@@ -545,7 +577,31 @@ function RoutineRow(props: {
           <T>Paused while its Bot is archived</T>
         </Text>
       ) : null}
+      {pausedWhileAway ? (
+        <Text textRole="footnote" className="text-foreground-muted">
+          <T>
+            Paused automatically while you were away to avoid wasted spend. Turn it back on whenever
+            you're ready.
+          </T>
+        </Text>
+      ) : null}
       <RoutineRateLine routine={props.routine} />
+      {props.routine.pauseWhenAway !== undefined && disabledReason === null ? (
+        <View className="flex-row items-center gap-2">
+          <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+            <T>
+              Pause automatically while you're away. Keep off for urgent alerts, mail watchers,
+              heartbeats, and nightly catch-up.
+            </T>
+          </Text>
+          <ThemedSwitch
+            accessibilityLabel={gt`Pause ${{ title: task.title }} while you're away`}
+            disabled={!props.canOperate || resetting}
+            value={props.routine.pauseWhenAway}
+            onValueChange={(next) => void setPauseWhenAway(next)}
+          />
+        </View>
+      ) : null}
       {props.routine.botServers !== undefined ? (
         <View className="flex-row items-center gap-2">
           <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
