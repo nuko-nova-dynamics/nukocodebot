@@ -11,6 +11,7 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
   ScheduledTaskWebhookFilter,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -111,6 +112,13 @@ const RoutineList = Tool.make("t3_bot_routine_list", {
   ...shared,
   description:
     "List your routines: standing jobs of yours that start by themselves on a clock, on a webhook, or once. Shows each one's trigger, away-pause state, last run and last result.",
+  parameters: Schema.Struct({
+    botThreadId: Schema.optional(
+      ThreadId.annotate({
+        description: "A Bot that reports to you: list its routines instead of yours.",
+      }),
+    ),
+  }),
   success: Schema.Struct({ routines: Schema.Array(RoutineSummary) }),
 })
   .annotate(Tool.Title, "List your routines")
@@ -123,10 +131,16 @@ const RoutineList = Tool.make("t3_bot_routine_list", {
 const RoutineSave = Tool.make("t3_bot_routine_save", {
   ...shared,
   description:
-    "Create one of your routines, or change one by routineId (omitted fields stay as they are; paused=true pauses it). Use this, not schedule_task, for a standing job of yours. Each run is a fresh worker thread: write the prompt as a complete task. A run that finds nothing ends silently; one that finds something wakes you with its result. Runs at most hourly unless the user allows more: a faster clock (schedule.everyMs) or webhook rate (minIntervalMinutes). " +
+    "Create one of your routines, or change one by routineId (omitted fields stay as they are; paused=true pauses it). Use this, not schedule_task, for a standing job of yours. Each run is a fresh worker thread: write the prompt as a complete task. A run that finds nothing ends silently; one that finds something wakes you with its result. You may set modelSelection or fallbackModelSelection in any turn (pass botThreadId for a Bot that reports to you). Runs at most hourly unless the user allows more: a faster clock (schedule.everyMs) or webhook rate (minIntervalMinutes). " +
     RATE_RULE +
     " Tell the user when something waits for them.",
   parameters: Schema.Struct({
+    botThreadId: Schema.optional(
+      ThreadId.annotate({
+        description:
+          "A Bot that reports to you: set modelSelection or fallbackModelSelection on one of its routines.",
+      }),
+    ),
     routineId: Schema.optional(ScheduledTaskId),
     title: Schema.optional(
       TrimmedNonEmptyString.check(Schema.isMaxLength(512)).annotate({
@@ -166,13 +180,13 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
     modelSelection: Schema.optional(
       Schema.NullOr(ModelSelection).annotate({
         description:
-          "Omit unless the user asks: each run uses your model as it is then (your heartbeat: the Settings heartbeat model). A model here stays with this routine (values from orchestrator_capabilities); null makes it follow yours (or Settings) again. Only in a turn the user's own message started.",
+          "Own model for this routine (from orchestrator_capabilities); omit to keep current (default: your model, heartbeat: Settings), null resets. Allowed in any turn.",
       }),
     ),
     fallbackModelSelection: Schema.optional(
       Schema.NullOr(ModelSelection).annotate({
         description:
-          "Omit unless the user asks: where runs go when this routine's own model is no longer offered (values from orchestrator_capabilities); null: your model. Same rule as modelSelection.",
+          "Fallback when own model is unavailable (from orchestrator_capabilities); null: your model. Allowed in any turn.",
       }),
     ),
     pauseWhenAway: Schema.optional(

@@ -166,7 +166,7 @@ const make = Effect.gen(function* () {
       text: [
         `Proposal accepted. Julio clicked Accept on your proposal "${row.title}" (${row.proposalId}, key ${row.dedupKey}).`,
         `Proposed action: ${row.proposedAction}`,
-        "Carry out this proposed action now and report back to Julio if needed. Note: this wake does not grant owner-only privileges (creating Bots, changing Bot projects/tools/notifications, or setting a routine's model); if any step requires Julio's own message, ask him directly in chat instead.",
+        "Carry out this proposed action now and report back to Julio if needed. Note: this wake does not grant owner-only privileges (creating Bots or changing Bot projects/tools/notifications); if any step requires Julio's own message, ask him directly in chat instead.",
       ].join("\n"),
     });
     if (outcome === "sent" || outcome === "dropped") {

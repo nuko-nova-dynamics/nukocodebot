@@ -190,8 +190,6 @@ export type RoutineActor =
   | {
       readonly kind: "bot";
       readonly julioMessageId?: string | undefined;
-      /** Turn started by a live manager Bot's message attested from a turn Julio started. */
-      readonly managerJulioTurn?: true | undefined;
     };
 
 const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
@@ -513,19 +511,6 @@ const make = Effect.gen(function* () {
         request.id,
       );
     const isHeartbeat = heartbeat || owner?.kind === "heartbeat";
-    if (request.modelSelection !== undefined || request.fallbackModelSelection !== undefined) {
-      // A model is a cost, so a Bot sets one only when the user's own message asked for it
-      // (directly or through an attested message from its manager Bot).
-      if (
-        actor.kind === "bot" &&
-        actor.julioMessageId === undefined &&
-        actor.managerJulioTurn !== true
-      )
-        return yield* fail(
-          "Set a routine's model only in a turn the user's own message started. Ask the user first.",
-          request.id,
-        );
-    }
     const ownModel =
       request.modelSelection === undefined
         ? existing !== null && (owner?.ownModel ?? true)
@@ -773,7 +758,7 @@ const make = Effect.gen(function* () {
       if (existing === null) {
         yield* upsert({ enabled: false, schedule: DEFAULT_ROUTINE_SCHEDULE });
       } else if (request.modelSelection !== undefined) {
-        // An attested model change (and any pause) applies now; only the faster clock waits.
+        // A model change (and any pause) applies now; only the faster clock waits.
         yield* scheduledTasks
           .upsert({
             id,

@@ -65,10 +65,10 @@ const reportsUpTo = Effect.fn("RoutineTools.reportsUpTo")(function* (
   threads: ThreadManagementService.ThreadManagementService["Service"],
 ) {
   if (managerId === botId) return false;
-  const others = yield* bots.otherBots(botId);
-  if (!others.some((other) => other.threadId === managerId)) return false;
+  const others = yield* bots.otherBots(managerId);
+  if (!others.some((other) => other.threadId === botId)) return false;
   const shells = yield* Effect.forEach(
-    [botId, ...others.map((other) => other.threadId)],
+    [managerId, ...others.map((other) => other.threadId)],
     (id) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
     { concurrency: 8 },
   );
@@ -80,34 +80,17 @@ const reportsUpTo = Effect.fn("RoutineTools.reportsUpTo")(function* (
 });
 
 /**
- * A Bot's save: applies a faster rate at once only in a turn Julio's own message started, and lets
- * a Bot set its routine's model when a live manager Bot started the turn from a turn Julio started.
+ * A Bot's save: applies a faster rate or enables a nightly dream at once only in a turn Julio's
+ * own message started.
  */
-const botActor = Effect.fn("RoutineTools.botActor")(function* (
-  botThreadId: ThreadId,
-  options?: { readonly checkManagerJulioTurn?: boolean | undefined },
-) {
+const botActor = Effect.fn("RoutineTools.botActor")(function* (botThreadId: ThreadId) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const run = yield* nukoCallerRunFor(threads, botThreadId);
   const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
   const julioMessageId = turn?.julioMessageId ?? null;
-  if (julioMessageId !== null) {
-    return { kind: "bot" as const, julioMessageId };
-  }
-  const managerJulioTurn =
-    options?.checkManagerJulioTurn === true &&
-    turn !== undefined &&
-    turn.attestedBotSender !== null &&
-    (yield* reportsUpTo(
-      botThreadId,
-      turn.attestedBotSender,
-      yield* BotService.BotService,
-      threads,
-    ));
-  return {
-    kind: "bot" as const,
-    ...(managerJulioTurn ? { managerJulioTurn: true as const } : {}),
-  };
+  return julioMessageId === null
+    ? { kind: "bot" as const }
+    : { kind: "bot" as const, julioMessageId };
 });
 
 const routineById = Effect.fn("RoutineTools.routineById")(function* (id: ScheduledTaskId) {
@@ -122,7 +105,10 @@ const routineById = Effect.fn("RoutineTools.routineById")(function* (id: Schedul
 const watcherFailure = (error: WatcherService.WatcherError) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
 
-const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routine) {
+const summarize = Effect.fn("RoutineTools.summarize")(function* (
+  routine: Routine,
+  options?: { readonly includeWebhookUrl?: boolean | undefined },
+) {
   const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const watchers = yield* WatcherService.WatcherService;
   const { task } = routine;
@@ -157,7 +143,9 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
           (task.lastRunAt === null || routine.lastSkip.at >= task.lastRunAt)
         ? { note: `Last occurrence skipped: ${routine.lastSkip.reason}` }
         : {}),
-    ...(task.webhook?.url == null ? {} : { webhookUrl: task.webhook.url }),
+    ...(options?.includeWebhookUrl === false || task.webhook?.url == null
+      ? {}
+      : { webhookUrl: task.webhook.url }),
     ...(watcher === undefined
       ? {}
       : {
@@ -182,19 +170,38 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
 export const layer = McpToolAccess.toLayer(
   RoutineToolkit,
   Effect.map(heartbeatMaintenanceView, (seenByHeartbeat) => ({
-    t3_bot_routine_list: McpToolAccess.readsAsCaller(() =>
+    t3_bot_routine_list: McpToolAccess.readsAsCaller(({ botThreadId: requestedBotId }) =>
       Effect.gen(function* () {
-        const botThreadId = yield* readerBot;
+        const callerId = yield* readerBot;
+        const targetBotId = requestedBotId ?? callerId;
+        const { thread } = yield* McpInvocationContext.McpInvocationContext;
+        if (targetBotId !== callerId) {
+          if (thread?.heartbeatOf !== undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: "A heartbeat can only list its own Bot's routines.",
+            });
+          }
+          const bots = yield* BotService.BotService;
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          if (!(yield* reportsUpTo(targetBotId, callerId, bots, threads))) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: `Bot ${targetBotId} does not report to you, so you can't list its routines.`,
+            });
+          }
+        }
         const routines = yield* RoutineService.RoutineService;
         const { routines: all } = yield* routines.list().pipe(Effect.mapError(routineFailure));
         // A heartbeat does not get the catch-up result its snapshot leaves out; the routine stays,
         // since a change can still wait for Julio.
-        const { thread } = yield* McpInvocationContext.McpInvocationContext;
-        const hidden = (yield* seenByHeartbeat(thread))?.hiddenRuns;
-        const own = all.filter((routine) => routine.botThreadId === botThreadId);
+        const hidden =
+          targetBotId === callerId ? (yield* seenByHeartbeat(thread))?.hiddenRuns : undefined;
+        const own = all.filter((routine) => routine.botThreadId === targetBotId);
+        const includeWebhookUrl = targetBotId === callerId;
         return {
           routines: yield* Effect.forEach(own, (routine) =>
-            summarize(routine).pipe(
+            summarize(routine, { includeWebhookUrl }).pipe(
               Effect.map((summary) =>
                 routine.lastResult !== null && hidden?.has(routine.lastResult.threadId) === true
                   ? {
@@ -212,9 +219,48 @@ export const layer = McpToolAccess.toLayer(
       }),
     ),
     t3_bot_routine_save: McpToolAccess.actsAsCaller(
-      ({ routineId, paused, heartbeat, dream, minIntervalMinutes, ...fields }) =>
+      ({
+        botThreadId: requestedBotId,
+        routineId,
+        paused,
+        heartbeat,
+        dream,
+        minIntervalMinutes,
+        ...fields
+      }) =>
         Effect.gen(function* () {
-          const botThreadId = yield* callerBot;
+          const callerId = yield* callerBot;
+          const targetBotId = requestedBotId ?? callerId;
+          const isOtherBot = targetBotId !== callerId;
+          if (isOtherBot) {
+            const bots = yield* BotService.BotService;
+            const threads = yield* ThreadManagementService.ThreadManagementService;
+            if (!(yield* reportsUpTo(targetBotId, callerId, bots, threads))) {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: `Bot ${targetBotId} does not report to you, so you can't change its routines.`,
+              });
+            }
+            const hasModelChange =
+              fields.modelSelection !== undefined || fields.fallbackModelSelection !== undefined;
+            const hasNonModelField =
+              paused !== undefined ||
+              heartbeat !== undefined ||
+              dream !== undefined ||
+              minIntervalMinutes !== undefined ||
+              fields.title !== undefined ||
+              fields.prompt !== undefined ||
+              fields.schedule !== undefined ||
+              fields.projectId !== undefined ||
+              fields.pauseWhenAway !== undefined;
+            if (routineId === undefined || !hasModelChange || hasNonModelField) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "For another Bot's routine, pass routineId and only modelSelection or fallbackModelSelection.",
+              });
+            }
+          }
           if (heartbeat === true && dream === true) {
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
@@ -228,7 +274,7 @@ export const layer = McpToolAccess.toLayer(
               {
                 ...fields,
                 id: routineId,
-                botThreadId,
+                botThreadId: targetBotId,
                 ...(paused === undefined ? {} : { enabled: !paused }),
                 ...(heartbeat === true
                   ? { kind: "heartbeat" as const }
@@ -239,14 +285,13 @@ export const layer = McpToolAccess.toLayer(
                   ? {}
                   : { webhookEveryMs: minIntervalMinutes * 60_000 }),
               },
-              yield* botActor(botThreadId, {
-                checkManagerJulioTurn:
-                  fields.modelSelection !== undefined ||
-                  fields.fallbackModelSelection !== undefined,
-              }),
+              isOtherBot ? { kind: "bot" as const } : yield* botActor(callerId),
             )
             .pipe(Effect.mapError(routineFailure));
-          return { ...(yield* summarize(routine)), nukoChat: routineChatEvent(before, routine) };
+          return {
+            ...(yield* summarize(routine, { includeWebhookUrl: !isOtherBot })),
+            nukoChat: routineChatEvent(before, routine),
+          };
         }),
     ),
     t3_bot_routine_watch: McpToolAccess.actsAsCaller(

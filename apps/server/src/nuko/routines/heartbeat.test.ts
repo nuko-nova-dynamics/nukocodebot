@@ -648,6 +648,11 @@ it.effect(
         "PR queue",
       ]);
       assert.isTrue(
+        yield* refused(heartbeatRun, "t3_bot_routine_list", {
+          botThreadId: otherBot,
+        }),
+      );
+      assert.isTrue(
         yield* refused(heartbeatRun, "t3_bot_routine_save", {
           title: "Sneaky",
           prompt: "Change something.",

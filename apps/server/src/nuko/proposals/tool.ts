@@ -36,7 +36,7 @@ const Parameters = Schema.Struct({
   proposedAction: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(400)).annotate({
       description:
-        "propose: concrete action you can perform on a wake turn if Julio accepts (not owner-only changes like creating Bots, changing Bot projects/tools/notifications, or setting a routine model).",
+        "propose: concrete action you can perform on a wake turn if Julio accepts (not owner-only changes like creating Bots or changing Bot projects/tools/notifications).",
     }),
   ),
   proposalId: Schema.optional(
@@ -67,7 +67,7 @@ export const NukoBotPropose = Tool.make("t3_bot_propose", {
     BotService.BotService,
     ProposalService.ProposalService,
   ],
-  description: `Queue a consent-first proactive proposal for Julio (max ${MAX_PENDING_PROPOSALS_PER_BOT} pending per Bot) for actions you can run on an autonomous wake turn (routines on your default model, watches, waits, intents, follow-ups); ask Julio in chat instead for owner-only changes (creating Bots, changing Bot projects/tools/notifications, or setting a routine model). Stable ASCII dedupKey; dismissed keys stay suppressed. Only Julio decides proposals; use withdraw to cancel a pending one.`,
+  description: `Queue a consent-first proactive proposal for Julio (max ${MAX_PENDING_PROPOSALS_PER_BOT} pending per Bot) for actions you can run on an autonomous wake turn (routines, watches, waits, intents, follow-ups); ask Julio in chat instead for owner-only changes (creating Bots or changing Bot projects/tools/notifications). Stable ASCII dedupKey; dismissed keys stay suppressed. Only Julio decides proposals; use withdraw to cancel a pending one.`,
   parameters: Parameters,
   success: Schema.Struct({
     proposals: Schema.Array(ProposalView),

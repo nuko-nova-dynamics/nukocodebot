@@ -976,79 +976,62 @@ it.effect(
         yield* scheduled.runNow({ id: routine.task.id });
         assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, cheaper);
 
-        const unasked = yield* routines
-          .save({ id: routine.task.id, botThreadId: botId, modelSelection: model }, { kind: "bot" })
-          .pipe(Effect.flip);
-        assert.include(unasked.message, "user's own message");
+        // A Bot can set modelSelection and fallbackModelSelection from a non-Julio turn.
         const own = yield* routines.save(
-          { id: routine.task.id, botThreadId: botId, modelSelection: model },
-          { kind: "bot", julioMessageId: "message:julio" },
+          {
+            id: routine.task.id,
+            botThreadId: botId,
+            modelSelection: model,
+            fallbackModelSelection: cheaper,
+          },
+          { kind: "bot" },
         );
         assert.isTrue(own.ownModel);
+        assert.deepStrictEqual(own.fallbackModel, cheaper);
         world.finishRun(world.launched.at(-1)!.threadId!, "completed", "NOTHING TO REPORT");
         yield* TestClock.adjust("1 second");
         yield* scheduled.runNow({ id: routine.task.id });
         assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, model);
 
-        // Manager-Bot attested Julio turn can set the routine's model without widening rate or dream gates.
-        const fromManager = yield* routines.save(
-          { id: routine.task.id, botThreadId: botId, modelSelection: cheaper },
-          { kind: "bot", managerJulioTurn: true },
-        );
-        assert.isTrue(fromManager.ownModel);
-        assert.deepStrictEqual(fromManager.task.modelSelection, cheaper);
+        // Model changes apply and reset failures in a non-Julio turn without widening rate or dream gates.
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE nuko_routines SET consecutive_failures = 4 WHERE task_id = ${routine.task.id}`;
-        const managerFast = yield* routines.save(
+        const fastWithModel = yield* routines.save(
           {
             id: routine.task.id,
             botThreadId: botId,
             schedule: fifteenMinutes,
-            modelSelection: model,
+            modelSelection: cheaper,
           },
-          { kind: "bot", managerJulioTurn: true },
+          { kind: "bot" },
         );
-        assert.isNotNull(managerFast.pendingChange);
-        assert.deepStrictEqual(managerFast.task.modelSelection, model);
-        assert.isTrue(managerFast.ownModel);
+        assert.isNotNull(fastWithModel.pendingChange);
+        assert.deepStrictEqual(fastWithModel.task.modelSelection, cheaper);
+        assert.isTrue(fastWithModel.ownModel);
         const [failuresAfterModelChange] = yield* sql<{ readonly consecutive_failures: number }>`
           SELECT consecutive_failures FROM nuko_routines WHERE task_id = ${routine.task.id}
         `;
         assert.strictEqual(failuresAfterModelChange?.consecutive_failures, 0);
-        const managerDream = yield* routines
-          .save(
-            { botThreadId: botId, kind: "dream", enabled: true },
-            { kind: "bot", managerJulioTurn: true },
-          )
+        const botDream = yield* routines
+          .save({ botThreadId: botId, kind: "dream", enabled: true }, { kind: "bot" })
           .pipe(Effect.flip);
-        assert.include(managerDream.message, "Only the user can turn on");
+        assert.include(botDream.message, "Only the user can turn on");
 
         // Saving a model preserves a pending fast schedule; resetting returns to Bot's model.
-        yield* routines.save(
-          { id: routine.task.id, botThreadId: botId, schedule: fifteenMinutes },
-          { kind: "bot" },
-        );
         const reset = yield* routines.save(
           { id: routine.task.id, botThreadId: botId, modelSelection: null },
-          { kind: "user" },
+          { kind: "bot" },
         );
         assert.isFalse(reset.ownModel);
         assert.deepStrictEqual(reset.pendingChange?.schedule, fifteenMinutes);
 
-        // A heartbeat takes a model of its own, apart from the Settings model, and gives it back.
+        // A heartbeat takes a model and fallback of its own from a non-Julio turn, and gives them back.
         world.bot.modelSelection = model;
         const heartbeat = yield* routines.save(
           { botThreadId: botId, kind: "heartbeat" },
           { kind: "user" },
         );
         assert.isFalse(heartbeat.ownModel);
-        const heartbeatUnasked = yield* routines
-          .save(
-            { id: heartbeat.task.id, botThreadId: botId, modelSelection: cheaper },
-            { kind: "bot" },
-          )
-          .pipe(Effect.flip);
-        assert.include(heartbeatUnasked.message, "user's own message");
         const ownHeartbeat = yield* routines.save(
           {
             id: heartbeat.task.id,
@@ -1056,7 +1039,7 @@ it.effect(
             modelSelection: cheaper,
             fallbackModelSelection: model,
           },
-          { kind: "bot", julioMessageId: "message:julio" },
+          { kind: "bot" },
         );
         assert.isTrue(ownHeartbeat.ownModel);
         assert.deepStrictEqual(ownHeartbeat.task.modelSelection, cheaper);
@@ -1070,7 +1053,7 @@ it.effect(
             modelSelection: null,
             fallbackModelSelection: null,
           },
-          { kind: "user" },
+          { kind: "bot" },
         );
         assert.isFalse(settingsHeartbeat.ownModel);
         assert.isUndefined(settingsHeartbeat.fallbackModel);
