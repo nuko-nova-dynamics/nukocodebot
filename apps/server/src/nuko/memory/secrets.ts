@@ -162,7 +162,7 @@ const PRIVATE_KEY_BLOCK =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu;
 const GLOBAL_SHAPES = SECRET_SHAPES.map((shape) => new RegExp(shape.source, `${shape.flags}g`));
 
-type Span = readonly [start: number, end: number];
+export type Span = readonly [start: number, end: number];
 
 /**
  * Where `text` holds a secret value: one the shapes above find, a private key's block, or a
@@ -170,7 +170,7 @@ type Span = readonly [start: number, end: number];
  * `cat .env`) holds no value and stays: what a Bot reads back from a file or a command must still
  * say which files and commands it means.
  */
-const secretSpans = (text: string): ReadonlyArray<Span> => {
+export const secretSpans = (text: string): ReadonlyArray<Span> => {
   const spans: Array<Span> = [];
   for (const shape of [PRIVATE_KEY_BLOCK, ...GLOBAL_SHAPES])
     for (const match of text.matchAll(shape))

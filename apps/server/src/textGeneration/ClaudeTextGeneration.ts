@@ -84,12 +84,23 @@ const NO_SESSION_PERSISTENCE_REJECTED = `error: unknown option '${NO_SESSION_PER
 const IMAGES_UNSUPPORTED =
   /image[^\n]*(?:not support|unsupported)|(?:not support|unsupported)[^\n]*image/i;
 
+// nuko: usage and cost are read for callers that record them (the day review).
+const ClaudeUsage = Schema.Struct({
+  input_tokens: Schema.optionalKey(Schema.Number),
+  output_tokens: Schema.optionalKey(Schema.Number),
+  cache_read_input_tokens: Schema.optionalKey(Schema.Number),
+  cache_creation_input_tokens: Schema.optionalKey(Schema.Number),
+});
 const ClaudeOutputEnvelope = Schema.Struct({
   structured_output: Schema.Unknown,
+  usage: Schema.optionalKey(ClaudeUsage),
+  total_cost_usd: Schema.optionalKey(Schema.Number),
 });
 const ClaudeOutputMessage = Schema.Struct({
   type: Schema.String,
   structured_output: Schema.optionalKey(Schema.Unknown),
+  usage: Schema.optionalKey(ClaudeUsage),
+  total_cost_usd: Schema.optionalKey(Schema.Number),
 });
 const isClaudeOutputEnvelope = Schema.is(ClaudeOutputEnvelope);
 
@@ -214,6 +225,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     modelSelection,
     investigate,
     attachments,
+    onUsage, // nuko:
   }: TextGenerationOperations.Request<S>): Effect.fn.Return<
     S["Type"],
     TextGenerationError,
@@ -267,7 +279,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         : undefined;
     const fastMode =
       fastModeDescriptor?.type === "boolean" ? fastModeDescriptor.currentValue : undefined;
-    const standby = operation === "generateStandbySummary"; // nuko:
+    // nuko: Standby summaries and the day review read untrusted text, so both run fully isolated.
+    const standby = operation === "generateStandbySummary" || operation === "generateDayReview";
     const readClaudeLaunchArgSettings = claudeSettingsFor(standby, claudeEnvironment); // nuko:
     const launchArgSettings = yield* readClaudeLaunchArgSettings({
       settings: claudeSettings,
@@ -336,7 +349,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       const stdin = streamJson ? imageStdin : prompt;
       const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
       // nuko: A managed MCP configuration prevents strict tool isolation.
-      if (operation === "generateStandbySummary" && managedMcpConfig) {
+      if (standby && managedMcpConfig) {
         return yield* new TextGenerationError({
           operation,
           detail: "This Claude installation requires managed tools.",
@@ -366,9 +379,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
                 CLAUDE_INVESTIGATION_DENIED,
               ]
             : ["--tools", ""]),
-          ...(investigate || operation === "generateStandbySummary"
-            ? ["--setting-sources", ""]
-            : []),
+          ...(investigate || standby ? ["--setting-sources", ""] : []),
           "--disable-slash-commands",
           ...(noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
           // managed-mcp.json already isolates servers and makes Claude reject this flag.
@@ -422,7 +433,16 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         Effect.filterOrElse(
           (result) =>
             result.exitCode === 0 || !result.stderr.includes(NO_SESSION_PERSISTENCE_REJECTED),
-          () => runClaudeCommand(false, withImages),
+          () =>
+            // nuko: The day review's untrusted text must never land in a saved transcript.
+            operation === "generateDayReview"
+              ? Effect.fail(
+                  new TextGenerationError({
+                    operation,
+                    detail: `This Claude CLI rejects ${NO_SESSION_PERSISTENCE}, so the day review skips it.`,
+                  }),
+                )
+              : runClaudeCommand(false, withImages),
         ),
       );
 
@@ -487,6 +507,19 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     const envelope = isClaudeOutputEnvelope(output)
       ? output
       : output.findLast((message) => message.type === "result");
+    if (onUsage !== undefined && envelope !== undefined) {
+      const usage = envelope.usage;
+      onUsage({
+        inputTokens:
+          usage === undefined
+            ? undefined
+            : (usage.input_tokens ?? 0) +
+              (usage.cache_read_input_tokens ?? 0) +
+              (usage.cache_creation_input_tokens ?? 0),
+        outputTokens: usage?.output_tokens,
+        costUsd: envelope.total_cost_usd,
+      });
+    }
 
     const decodeOutput = Schema.decodeEffect(outputSchemaJson);
     return yield* decodeOutput(envelope?.structured_output).pipe(

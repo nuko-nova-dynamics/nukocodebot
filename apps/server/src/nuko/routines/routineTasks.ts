@@ -52,6 +52,7 @@ import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { ensureRsiTables, recordAvoidedWorkRow } from "../rsi/store.ts";
+import { makeDayReviewRunner } from "../dayReview/routine.ts";
 import {
   DREAM_MANAGED_HOOKS_REASON,
   DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
@@ -230,6 +231,7 @@ export const routineLaunches = Layer.effect(
       registry: yield* Effect.serviceOption(ProviderInstanceRegistry),
     };
     const providers = yield* Effect.serviceOption(ProviderRegistry);
+    const dayReview = yield* makeDayReviewRunner;
     yield* ensureRoutineTables(sql);
     yield* ensureDreamTable(sql);
     yield* ensureMorningBriefTable(sql);
@@ -736,6 +738,23 @@ export const routineLaunches = Layer.effect(
                   startedAt,
                   isolationOf,
                   managedHooks,
+                  // nuko: the day review runs on the routine's own model, then its fallback.
+                  dayReview: dayReview({
+                    sql,
+                    botThreadId: owner.botThreadId,
+                    botProviderInstanceId: bot.modelSelection.instanceId,
+                    taskId,
+                    occurrenceId: input.commandId,
+                    startedAt,
+                    primary:
+                      owner.ownModel === false && nukoIsBot(bot)
+                        ? bot.modelSelection
+                        : input.modelSelection,
+                    fallback: owner.fallbackModel,
+                    isClaude: (selection) =>
+                      Effect.map(dreamIsolation(selection), (isolation) => isolation === "claude"),
+                    managedHooks,
+                  }),
                 }),
               ),
             )

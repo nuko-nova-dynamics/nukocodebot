@@ -63,6 +63,7 @@ import {
   openCodeToolFreePermissionRules,
   OPENCODE_PROVIDER,
 } from "./adapter.ts";
+import { openCodeToolFreeConfigContent, openCodeToolFreeVersionSupported } from "./toolFree.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -1041,6 +1042,47 @@ describe("OpenCodeAdapterV2", () => {
         ),
       ),
   );
+
+  it("keeps the owner's provider restrictions and needs OpenCode 1.19+ for tool-free runs", () => {
+    const content = JSON.parse(
+      openCodeToolFreeConfigContent({
+        provider: { px: {} },
+        enabled_providers: ["px", "opencode"],
+        disabled_providers: ["openrouter"],
+        mcp: { github: {} },
+      } as Parameters<typeof openCodeToolFreeConfigContent>[0]),
+    );
+    assert.deepEqual(content.enabled_providers, ["px", "opencode"]);
+    assert.deepEqual(content.disabled_providers, ["openrouter"]);
+    assert.isUndefined(content.mcp);
+    assert.isTrue(openCodeToolFreeVersionSupported("1.19.6"));
+    assert.isFalse(openCodeToolFreeVersionSupported("1.2.15"));
+    assert.isFalse(openCodeToolFreeVersionSupported("2.0.1"));
+    assert.isFalse(openCodeToolFreeVersionSupported(undefined));
+    const permission = { "*": "deny", read: "allow" };
+    // OpenCode 1.19.6 fills in an empty `options` on every agent; that alone is no problem.
+    assert.deepEqual(
+      openCodeToolFreeConfigProblems({
+        share: "disabled",
+        permission,
+        agent: {
+          "nuko-tool-free": { permission, options: {} },
+          build: { options: {} },
+        },
+      }),
+      [],
+    );
+    // Managed config that turns on prompt tracing refuses the run.
+    assert.deepEqual(
+      openCodeToolFreeConfigProblems({
+        share: "disabled",
+        permission,
+        agent: { "nuko-tool-free": { permission } },
+        experimental: { openTelemetry: true },
+      }),
+      ["OpenTelemetry prompt tracing"],
+    );
+  });
 
   it("refuses a tool-free config that sends the transcript to another model", () => {
     const permission = { "*": "deny", read: "allow" };

@@ -6,7 +6,7 @@ import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type { ProviderTextGeneration, TextGenerationUsage } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
@@ -22,6 +22,23 @@ import {
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 
+// nuko: The day review's model output. `findings` is required, so `{}` fails the call and the
+// review retries on its fallback. Fields a finding leaves out decode to empty values so one sloppy
+// finding never fails the whole chunk; code drops findings without a kind or evidence.
+const lenientString = Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("")));
+export const DayReviewOutput = Schema.Struct({
+  findings: Schema.Array(
+    Schema.Struct({
+      kind: lenientString,
+      severity: Schema.Number.pipe(Schema.withDecodingDefaultKey(Effect.succeed(1))),
+      machine: lenientString,
+      threadId: lenientString,
+      evidence: lenientString,
+      suggestedAction: lenientString,
+    }),
+  ),
+});
+
 export type Operation = keyof ProviderTextGeneration;
 
 export interface Request<S extends Schema.Top> {
@@ -33,6 +50,8 @@ export interface Request<S extends Schema.Top> {
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   /** Bounds the model's answer; a runner that times it itself excludes its provider's startup. */
   readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+  /** nuko: Called once with the call's token and cost usage by runners that know it. */
+  readonly onUsage?: ((usage: TextGenerationUsage) => void) | undefined;
   /** Investigate cwd with read-only tools across turns; fail if the runner cannot guarantee read-only access. */
   readonly investigate?:
     | {
@@ -116,7 +135,15 @@ export const generatedThreadTitle = (raw: string) => {
 export function fromRunner(
   name: string,
   runner: Runner,
-  options?: { readonly timesResponse?: boolean; readonly toolFree?: boolean },
+  options?: {
+    readonly timesResponse?: boolean;
+    readonly toolFree?: boolean;
+    /**
+     * nuko: The runner gives the model no tool that changes anything or reaches past cwd, so a
+     * read-only JSON pass over untrusted text may use it. `toolFree` implies this.
+     */
+    readonly isolatedJson?: boolean;
+  },
 ): ProviderTextGeneration {
   const run: Runner = options?.timesResponse
     ? runner
@@ -243,6 +270,22 @@ export function fromRunner(
                 ...input,
                 operation: "generateStandbySummary",
                 outputSchema: Schema.Struct({ summary: Schema.String }),
+              }),
+          ),
+        }
+      : {}),
+    ...(options?.toolFree || options?.isolatedJson
+      ? {
+          generateDayReview: Effect.fn(`${name}.generateDayReview`)(
+            (input: Parameters<NonNullable<ProviderTextGeneration["generateDayReview"]>>[0]) =>
+              run({
+                operation: "generateDayReview",
+                cwd: input.cwd,
+                prompt: input.prompt,
+                modelSelection: input.modelSelection,
+                responseTimeout: input.responseTimeout,
+                onUsage: input.onUsage,
+                outputSchema: DayReviewOutput,
               }),
           ),
         }

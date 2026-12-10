@@ -44,6 +44,8 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
   const outcome = yield* Deferred.make<Outcome>();
   let sessionId: string | undefined;
   const texts = new Map<string, string>();
+  // nuko: token usage summed over the session's steps, for callers that record it.
+  const usage = { input: 0, output: 0, reasoning: 0, steps: 0 };
   // Subscribed first: the stream is volatile, and the reply arrives on it.
   const events = yield* connection.events;
   yield* events.pipe(
@@ -75,6 +77,17 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
         case "session.text.ended":
           texts.set(`${event.data.assistantMessageID}:${event.data.ordinal}`, event.data.text);
           return Effect.void;
+        case "session.step.ended":
+        case "session.step.failed": {
+          const tokens = event.data.tokens;
+          if (tokens !== undefined) {
+            usage.steps += 1;
+            usage.input += tokens.input + tokens.cache.read + tokens.cache.write;
+            usage.output += tokens.output;
+            usage.reasoning += tokens.reasoning;
+          }
+          return Effect.void;
+        }
         case "permission.asked":
           return client.permission
             .reply({
@@ -173,6 +186,13 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
       operation: input.operation,
       detail: result.detail,
       ...(result.cause === undefined ? {} : { cause: result.cause }),
+    });
+  }
+  if (usage.steps > 0) {
+    input.onUsage?.({
+      inputTokens: usage.input,
+      outputTokens: usage.output,
+      reasoningTokens: usage.reasoning,
     });
   }
   if (result.text.length === 0) {

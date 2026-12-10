@@ -360,6 +360,30 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
       ),
   );
 
+  it.effect("fails a day review rather than save its transcript on a CLI without the flag", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ structured_output: { findings: [] } }),
+        rejectsNoSessionPersistence: true,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(
+            textGeneration.generateDayReview!({
+              cwd: process.cwd(),
+              prompt: "Review the day.",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              },
+            }),
+          );
+
+          expect(error.detail).toContain("rejects --no-session-persistence");
+        }),
+    ),
+  );
+
   const apiError = "API Error: 400 Model blocked by guardrail: 4 endpoints excluded";
   const wrapperNotice = "Using the OpenRouter credential from the global credential file.";
   it.effect.each([

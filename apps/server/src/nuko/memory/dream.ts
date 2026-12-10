@@ -70,6 +70,8 @@ const dreamPromptCharBudget = (maxTokenBudgetPerDream: number): number => {
 };
 
 export const DREAM_FAILED_TEXT = "The nightly dream run failed.";
+/** nuko: The day review's status, counts and "not checked" summary, kept at any prompt budget. */
+const DAY_REVIEW_HEAD_MAX_CHARS = 700;
 export const DREAM_WAKE_ID_PREFIX = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:`;
 
 const decodeMessage = Schema.decodeUnknownOption(
@@ -114,6 +116,8 @@ export interface DreamSnapshot {
   readonly selfPlaySummary?: string | null;
   readonly rsiContextSection?: string | null;
   readonly workerThreadsReviewed?: number;
+  /** The nightly day review's findings (or why it is unavailable), read as material. */
+  readonly dayReviewSection?: string | null;
 }
 
 export interface PersistedDreamRun {
@@ -594,6 +598,7 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
   readonly startedAt: string;
   readonly dreamPolicy?: RsiDreamPolicy;
   readonly minOwnerMessages?: number;
+  readonly dayReviewSection?: string | null;
 }) {
   const now = yield* DateTime.now;
   const nowIso = DateTime.formatIso(now);
@@ -704,12 +709,34 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     ...(selfPlaySummary === null ? {} : { selfPlaySummary }),
     ...(rsiContext?.promptSection ? { rsiContextSection: rsiContext.promptSection } : {}),
     workerThreadsReviewed: rsiContext?.workerSummaries.length ?? 0,
+    ...(input.dayReviewSection ? { dayReviewSection: input.dayReviewSection } : {}),
   };
   return snapshot;
 });
 
+/**
+ * nuko: Fits `text`'s lines in `max` characters. Each line gets a fair share, and what short lines
+ * leave goes to the long ones, so one long line (a machine list) never pushes out the others.
+ */
+const fitLines = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  const lines = text.split("\n");
+  const fitted: Array<string> = Array.from(lines, () => "");
+  let budget = max - (lines.length - 1);
+  const shortestFirst = lines
+    .map((line, index) => ({ line, index }))
+    .toSorted((a, b) => a.line.length - b.line.length);
+  shortestFirst.forEach(({ line, index }, position) => {
+    const share = Math.floor(budget / (shortestFirst.length - position));
+    const kept = line.length <= share ? line : share <= 0 ? "" : `${line.slice(0, share - 1)}…`;
+    fitted[index] = kept;
+    budget -= kept.length;
+  });
+  return fitted.join("\n");
+};
+
 /** Formats the `[Dream, from Nuko]` prompt section appended to a nightly dream run. */
-const dreamRunText = (
+export const dreamRunText = (
   snapshot: DreamSnapshot,
   maxTokenBudgetPerDream = DEFAULT_RSI_DREAM_POLICY.maxTokenBudgetPerDream,
 ): string => {
@@ -770,14 +797,25 @@ const dreamRunText = (
     `Current preferences.md:\n${snapshot.preferences === "" ? "(empty)" : snapshot.preferences}`,
   ].join("\n");
 
+  // nuko: The day review's head (status, counts, what was not checked) is kept at any budget; its
+  // finding lines, after a blank line, are optional like the blocks below.
+  const [dayReviewHead = "", ...dayReviewFindings] = snapshot.dayReviewSection
+    ? snapshot.dayReviewSection.split("\n\n")
+    : [];
+  const reservedHead = fitLines(dayReviewHead, DAY_REVIEW_HEAD_MAX_CHARS);
   const optionalBlocks: Array<string> = [
     noteLines,
     ...workLines,
+    ...(dayReviewFindings.length === 0 ? [] : [dayReviewFindings.join("\n\n")]),
     ...(snapshot.rsiContextSection ? [snapshot.rsiContextSection] : []),
     ...(snapshot.selfPlaySummary ? [snapshot.selfPlaySummary] : []),
   ];
 
-  let assembled = core;
+  const coreBudget =
+    reservedHead === "" ? maxPromptChars : maxPromptChars - reservedHead.length - 2;
+  let assembled =
+    core.length <= coreBudget ? core : `${core.slice(0, Math.max(0, coreBudget - 1))}…`;
+  if (reservedHead !== "") assembled = `${assembled}\n\n${reservedHead}`;
   for (const block of optionalBlocks) {
     const candidate = `${assembled}\n\n${block}`;
     if (candidate.length <= maxPromptChars) {
@@ -839,6 +877,11 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   readonly isolationOf: (selection: ModelSelection) => DreamIsolation | null;
   /** Read only on Claude: its managed hooks would see the dream's input. */
   readonly managedHooks: Effect.Effect<boolean>;
+  /**
+   * The nightly day review, the dream's first stage: it runs (or replays its saved record) even
+   * when the dream then skips, and yields its section for the dream's material.
+   */
+  readonly dayReview?: Effect.Effect<string | null>;
 }) {
   const isIneligibleSkipReason = (reason: string): boolean =>
     reason === DREAM_NEEDS_ISOLATING_PROVIDER_REASON ||
@@ -880,6 +923,7 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   }
 
   const createdAt = DateTime.formatIso(yield* DateTime.now);
+  const dayReviewSection = input.dayReview === undefined ? null : yield* input.dayReview;
   const persistSkip = Effect.fn("Dream.persistSkip")(function* (
     skipReason: string,
     avoidedEligibleRun: boolean,
@@ -929,7 +973,12 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   );
   const minOwnerMessages = Math.max(1, dreamPolicy.minOwnerMessages ?? DREAM_MIN_JULIO_MESSAGES);
 
-  const snapshot = yield* dreamSnapshot({ ...input, dreamPolicy, minOwnerMessages });
+  const snapshot = yield* dreamSnapshot({
+    ...input,
+    dreamPolicy,
+    minOwnerMessages,
+    dayReviewSection,
+  });
   if (snapshot.ownerMessageCount < minOwnerMessages) {
     return yield* persistSkip(
       `Fewer than ${minOwnerMessages} messages from ${ownerWords().name} since the last dream.`,

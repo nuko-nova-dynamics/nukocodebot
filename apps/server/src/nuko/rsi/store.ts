@@ -731,6 +731,11 @@ export const upsertWeakness = Effect.fn("NukoRsi.upsertWeakness")(function* (
     readonly fingerprint: string;
     readonly severity: number;
     readonly nowIso: string;
+    /**
+     * nuko: an observation from an earlier record delivered late. It counts, but leaves the
+     * weakness's status alone and never moves `updated_at` back.
+     */
+    readonly historical?: boolean;
   },
 ) {
   const severity = Math.min(5, Math.max(1, Math.round(input.severity)));
@@ -744,7 +749,11 @@ export const upsertWeakness = Effect.fn("NukoRsi.upsertWeakness")(function* (
     const frequency = row.frequency + 1;
     const nextSeverity = Math.max(row.severity, severity);
     const nextStatus: RsiWeaknessStatus =
-      row.status === "resolved" ? "open" : (row.status as RsiWeaknessStatus);
+      row.status === "resolved" && input.historical !== true
+        ? "open"
+        : (row.status as RsiWeaknessStatus);
+    const updatedAt =
+      input.historical === true && row.updated_at > input.nowIso ? row.updated_at : input.nowIso;
     const priorityScore = computeWeaknessPriority({
       domain: row.domain as RsiDomain,
       severity: nextSeverity,
@@ -762,7 +771,7 @@ export const upsertWeakness = Effect.fn("NukoRsi.upsertWeakness")(function* (
           priority_score = ${priorityScore},
           evidence = ${combinedEvidence},
           status = ${nextStatus},
-          updated_at = ${input.nowIso}
+          updated_at = ${updatedAt}
       WHERE id = ${row.id}
     `;
     return weaknessFromRow({
@@ -772,7 +781,7 @@ export const upsertWeakness = Effect.fn("NukoRsi.upsertWeakness")(function* (
       priority_score: priorityScore,
       evidence: combinedEvidence,
       status: nextStatus,
-      updated_at: input.nowIso,
+      updated_at: updatedAt,
     });
   }
 

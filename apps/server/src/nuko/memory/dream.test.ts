@@ -56,6 +56,7 @@ import {
   DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
   DREAM_WAKE_ID_PREFIX,
   completedRunsInWindow,
+  dreamRunText,
   findDreamRun,
   nukoGuardDreamNoteDelete,
   nukoGuardDreamNoteWrite,
@@ -910,6 +911,71 @@ describe("nightly dream routine", () => {
     }).pipe(Effect.provide(dreamTestLayer(world, makeManagedHooksFsLayer())));
   });
 
+  it.effect("runs the day review first, even when the dream then skips", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      yield* Effect.ignore(scheduled.runNow({ id: taskId }));
+      assert.strictEqual(world.launched.length, 0);
+      const reviews = yield* sql<{ readonly task_id: string }>`
+        SELECT task_id FROM nuko_day_reviews WHERE task_id = ${taskId}
+      `;
+      assert.strictEqual(reviews.length, 1);
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+
+  it.effect(
+    "puts the day review in the dream's material, and an unavailable review keeps the dream running",
+    () => {
+      const world = makeRoutineWorld();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+        const sql = yield* SqlClient.SqlClient;
+        const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+        const taskId = yield* startDreamRoutine;
+        for (const [index, text] of [
+          "Bullet summaries.",
+          "No Friday deploys.",
+          "Times in ET.",
+        ].entries()) {
+          yield* insertProjectionMessage(sql, {
+            id: `m${index}`,
+            threadId: botId,
+            role: "user",
+            text,
+            createdAt: `2026-12-03T1${index}:00:00.000Z`,
+          });
+        }
+        // A worker the Bot started that finished without being settled.
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+           created_at, updated_at, payload_json)
+        VALUES ('thread:worker', 'project:a', 'Fix the login flow', 'claude', 'full-access',
+          'default', '2026-12-03T15:00:00.000Z', '2026-12-03T15:00:00.000Z',
+          ${JSON.stringify({ createdBy: "agent", creationSource: "mcp" })})
+      `;
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+        VALUES ('run:worker', 'thread:worker', 1, 'claude', 'completed',
+          '2026-12-03T15:00:00.000Z', '2026-12-03T15:30:00.000Z', '{}')
+      `;
+        yield* scheduled.runNow({ id: taskId });
+        assert.strictEqual(world.launched.length, 1);
+        const prompt = dreamPrompt(world);
+        assert.include(prompt, "[Day review:");
+        // This test server has no tool-free text generation, so the model pass is unavailable.
+        assert.include(prompt, "Day review unavailable:");
+        assert.include(prompt, "finished thread left unsettled");
+        assert.include(prompt, "[1] Julio: Bullet summaries.");
+      }).pipe(Effect.provide(dreamTestLayer(world)));
+    },
+  );
+
   it.effect(
     "enforces shared-write ban, cumulative 25% shrink guard, baseline-read fail-closed, and normal-turn bypass",
     () =>
@@ -1202,6 +1268,59 @@ it.effect.each(["removed", "mixed", "unreadable", "expired-shadow"] as const)(
 );
 
 describe("nightly dream snapshot", () => {
+  it("keeps the day review's status line at the smallest prompt budget", () => {
+    const head = [
+      "[Day review: Dec 9, 3:00 AM ET to Dec 10, 3:00 AM ET, read-only]",
+      "Day review unavailable: 2 of 2 model calls failed: Ember is down.",
+      "12 findings. Machines: hermes-home 40 threads.",
+      "Not checked (1): not checked: preview tabs on hermes-home: only the running server can see it",
+    ].join("\n");
+    const prompt = dreamRunText(
+      {
+        at: "2026-12-10T08:00:00.000Z",
+        botName: "Nico",
+        since: "2026-12-09T08:00:00.000Z",
+        ownerMessageCount: 1,
+        ownerMessages: ["x".repeat(20_000)],
+        exchanges: [
+          {
+            role: "julio",
+            ownerIndex: 1,
+            at: "2026-12-09T20:00:00.000Z",
+            text: "x".repeat(20_000),
+          },
+        ],
+        preferences: "",
+        notes: [],
+        settledWork: [],
+        dayReviewSection: `${head}\n\n${"- [1] finished thread left unsettled\n".repeat(200)}`,
+      },
+      2_000,
+    );
+    assert.include(prompt, head);
+    // 2,000 tokens less the reply reserve, at 3.5 characters a token.
+    assert.isAtMost(prompt.length, 5_250);
+    // A head line that is too long is cut on its own; the "Not checked" line stays.
+    const longHead = head.replace("hermes-home 40 threads", "hermes-home 40 threads, ".repeat(80));
+    const cut = dreamRunText(
+      {
+        at: "2026-12-10T08:00:00.000Z",
+        botName: "Nico",
+        since: "2026-12-09T08:00:00.000Z",
+        ownerMessageCount: 0,
+        ownerMessages: [],
+        exchanges: [],
+        preferences: "",
+        notes: [],
+        settledWork: [],
+        dayReviewSection: longHead,
+      },
+      2_000,
+    );
+    assert.include(cut, "Not checked (1): not checked: preview tabs");
+    assert.include(cut, "Day review unavailable: 2 of 2 model calls failed");
+  });
+
   it.effect(
     "filters failed/rewound/live/steered-wake/secret runs, keeps final answers, resumed replies, and Stop-hook follow-ups",
     () => {

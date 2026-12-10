@@ -2,6 +2,7 @@ import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/sna
 import {
   ProviderDriverKind,
   settingsSecretLiteral,
+  TextGenerationError,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { OpenCodeSettings } from "../settings.ts";
@@ -241,6 +242,24 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.generateTranscriptionPostProcessing(input),
         v2: v2.generateTranscriptionPostProcessing(input),
       }),
+    // nuko: The day review's isolated JSON pass runs on v1 only: a v2 session can run tools
+    // that never ask for permission.
+    ...(v1.generateDayReview !== undefined
+      ? {
+          generateDayReview: (
+            input: Parameters<NonNullable<ProviderTextGeneration["generateDayReview"]>>[0],
+          ) =>
+            byOpenCodeRuntime(resolve, {
+              v1: v1.generateDayReview!(input),
+              v2: Effect.fail(
+                new TextGenerationError({
+                  operation: "generateDayReview",
+                  detail: "The selected model cannot run without tools.",
+                }),
+              ),
+            }),
+        }
+      : {}),
   };
 }
 
@@ -555,7 +574,7 @@ export const OpenCodeDriver: ProviderDriver<
     });
     const textGeneration = selectOpenCodeRuntimeTextGeneration(
       resolveRuntime,
-      yield* makeOpenCodeTextGeneration(effectiveConfig).pipe(
+      yield* makeOpenCodeTextGeneration(effectiveConfig, processEnv).pipe(
         Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
       ),
       yield* OpenCode2TextGeneration.make().pipe(

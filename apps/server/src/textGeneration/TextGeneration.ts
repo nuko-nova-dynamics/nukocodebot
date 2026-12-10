@@ -21,6 +21,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
 import { standbyTextGenerator } from "../nuko/standby/generation.ts";
+import { dayReviewTextGenerator } from "../nuko/dayReview/generation.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 export type {
@@ -176,6 +177,7 @@ export const make = Effect.gen(function* () {
   });
   return TextGeneration.of({
     generateStandbySummary: standbyTextGenerator(registry, installationGate, textGenerators), // nuko:
+    generateDayReview: dayReviewTextGenerator(registry, installationGate, textGenerators), // nuko:
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",
