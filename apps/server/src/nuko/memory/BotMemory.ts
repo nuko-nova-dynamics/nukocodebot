@@ -39,6 +39,7 @@ import {
   parseScopedMemory,
   resolveForgetQuote,
 } from "./scope.ts";
+import { restoreRetiredObservations } from "./retiredObservations.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
 
@@ -494,6 +495,12 @@ export function make(
           expiresAtMs === undefined ? Effect.void : writeExpiry(undefined).pipe(Effect.ignore),
         ),
       );
+      // Saved again, so a summary of it that a Bot forgot comes back.
+      yield* restoreRetiredObservations(
+        hindsightBank.bank,
+        text,
+        parseScopedMemory(text).scope,
+      ).pipe(Effect.ignoreCause({ log: true }));
     }
     if (
       expiresAtMs === undefined &&

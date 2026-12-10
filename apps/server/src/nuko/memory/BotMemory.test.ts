@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Serve Hindsight and Honcho responses on a loopback socket.
-import { expect, it } from "@effect/vitest";
+import { afterEach, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
@@ -30,10 +30,15 @@ import * as BotMemory from "./BotMemory.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { retireInBank } from "./hindsight.ts";
+import { resetRetiredObservationsForTest } from "./retiredObservations.ts";
+import { formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
 import { registerBotMemoryTools } from "./register.ts";
 import { makeSteerObserver, makeTurnMemory, nukoTurnPrompt } from "./turnMemory.ts";
 
+afterEach(() => {
+  resetRetiredObservationsForTest();
+});
 const threadId = ThreadId.make("bot-acme");
 const otherId = ThreadId.make("bot-other");
 const bot: ThreadBotConfig = { enabled: true, muteChildren: false };
@@ -89,7 +94,12 @@ async function startHindsight() {
     ["old", ["Archived fact"]],
     ["other", ["Private fact"]],
   ]);
-  const sources = new Map<string, { id: string; text: string }[]>();
+  const sources = new Map<
+    string,
+    { id: string; text: string; metadata?: Record<string, unknown> }[]
+  >();
+  /** Recall's `source_facts` per bank, so observations resolve their scope. */
+  const sourceFacts = new Map<string, Record<string, Record<string, unknown>>>();
   const refused = new Set<string>();
   const stalled = new Set<string>();
   const { promise: stalledRequest, resolve: markStalled } = Promise.withResolvers<void>();
@@ -126,13 +136,23 @@ async function startHindsight() {
     }
     response.setHeader("content-type", "application/json");
     if (path.endsWith("/recall")) {
+      const results = (texts.get(bank) ?? []).map((result, index): Record<string, unknown> =>
+        typeof result === "string"
+          ? { id: String(index), text: result }
+          : { id: String(index), ...result },
+      );
+      // As Hindsight does, a summary stands in for the facts it was drawn from.
+      const summarized = new Set(
+        (body as { prefer_observations?: boolean } | undefined)?.prefer_observations === true
+          ? results.flatMap(
+              ({ source_fact_ids }) => (source_fact_ids as string[] | undefined) ?? [],
+            )
+          : [],
+      );
       response.end(
         JSON.stringify({
-          results: (texts.get(bank) ?? []).map((result, index) =>
-            typeof result === "string"
-              ? { id: String(index), text: result }
-              : { id: String(index), ...result },
-          ),
+          results: results.filter(({ id }) => !summarized.has(id as string)),
+          ...(sourceFacts.has(bank) ? { source_facts: sourceFacts.get(bank) } : {}),
         }),
       );
     } else if (path.includes("/memories/list?")) {
@@ -176,6 +196,7 @@ async function startHindsight() {
     retains: () => calls.filter(({ path }) => path.endsWith("/memories")),
     texts,
     sources,
+    sourceFacts,
     refused,
     stalled,
     stalledRequest,
@@ -550,12 +571,18 @@ it.live(
           memory: "own",
           text: "The deletion of the staging cluster is still running.",
         },
+        // Drawn only from a fact that says another thing: the summary goes, the fact stays.
+        { engine: "hindsight", memory: "own", text: "Deletion of the staging cluster is running" },
       ]);
-      expect(receipt.unavailable).toHaveLength(1);
+      expect(receipt.unavailable).toEqual([]);
+      expect(
+        hindsight.calls.filter(({ method }) => method === "PATCH").map(({ path }) => path),
+      ).not.toContain("/v1/default/banks/acme/memories/fact-c");
       const methods = hindsight.calls.map(({ method }) => method);
       expect(methods.lastIndexOf("GET")).toBeLessThan(methods.indexOf("PATCH"));
 
       // Partial refusal does not report the partially retired observation as forgotten.
+      resetRetiredObservationsForTest();
       hindsight.calls.length = 0;
       hindsight.texts.set("acme", [
         { text: line, type: "observation" },
@@ -572,6 +599,89 @@ it.live(
         { engine: "hindsight", memory: "own", text: "Deletion of the staging cluster is running" },
       ]);
       expect(partial.unavailable).toEqual(["Hindsight did not retire every match."]);
+    }),
+);
+
+it.live.each([{ withHeader: true }, { withHeader: false }])(
+  "forgets a summary drawn from facts that say other things and keeps those facts (header: $withHeader)",
+  ({ withHeader }) =>
+    Effect.gen(function* () {
+      const hindsight = yield* hindsightFixture;
+      const summary =
+        "The OpenAI Services Agreement prohibits using OpenAI outputs to develop competing models.";
+      const kept = "The Bot read the OpenAI Services Agreement terms page on Dec 9 2026.";
+      const scopeMeta = { nuko_scope_service: "OpenAI", nuko_source: "Terms pages read Dec 9" };
+      const facts = {
+        "fact-read": { id: "fact-read", text: kept, metadata: scopeMeta },
+        "fact-list": {
+          id: "fact-list",
+          text: "Section 3.3 of the OpenAI Services Agreement lists customer restrictions.",
+          metadata: scopeMeta,
+        },
+      };
+      hindsight.texts.set("acme", [
+        {
+          id: "obs-1",
+          text: summary,
+          type: "observation",
+          source_fact_ids: ["fact-read", "fact-list"],
+        },
+        ...Object.values(facts).map((fact) => ({ ...fact, type: "world" })),
+      ]);
+      hindsight.sourceFacts.set("acme", facts);
+      hindsight.sources.set("obs-1", Object.values(facts));
+      const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot), {
+        background: (write) => write,
+      });
+
+      const line = (yield* memory.recall(threadId, "OpenAI competing models")).matches.find(
+        ({ text }) => text.includes("prohibits"),
+      );
+      expect(line?.text).toMatch(/^\[Scope: service=OpenAI/u);
+      const quote = withHeader ? line!.text : parseScopedMemory(line!.text).body;
+      const receipt = yield* memory.forget(threadId, quote, "Retired by the Bot.", {
+        ownOnly: true,
+        quoteMayOmitScope: true,
+      });
+      expect(receipt).toEqual({
+        forgotten: [{ engine: "hindsight", memory: "own", text: summary }],
+        unavailable: [],
+      });
+      // The facts it was drawn from say other true things and stay.
+      expect(hindsight.calls.filter(({ method }) => method === "PATCH")).toEqual([]);
+      const after = (yield* memory.recall(threadId, "OpenAI competing models")).matches;
+      expect(after.some(({ text }) => text.includes("prohibits"))).toBe(false);
+      // Recall showed the summary in their place; they come back in its place.
+      for (const { text } of Object.values(facts)) {
+        expect(after.some((match) => parseScopedMemory(match.text).body === text)).toBe(true);
+      }
+
+      // Recall without all of the summary's facts reads raw facts, which still hold both, even
+      // when the summary carries its own scope header.
+      hindsight.texts.set("acme", [
+        {
+          id: "obs-1",
+          text: formatMemoryWithScope(summary, { scope: { service: "OpenAI" } }),
+          type: "observation",
+          source_fact_ids: ["fact-read", "fact-list"],
+        },
+        ...Object.values(facts).map((fact) => ({ ...fact, type: "world" })),
+      ]);
+      hindsight.sourceFacts.set("acme", { "fact-read": facts["fact-read"] });
+      const partial = (yield* memory.recall(threadId, "OpenAI competing models")).matches;
+      expect(partial.some(({ text }) => text.includes("prohibits"))).toBe(false);
+      for (const { text } of Object.values(facts)) {
+        expect(partial.some((match) => parseScopedMemory(match.text).body === text)).toBe(true);
+      }
+      hindsight.sourceFacts.set("acme", facts);
+
+      // Saving the claim again brings it back.
+      yield* memory.remember(
+        threadId,
+        formatMemoryWithScope(summary, { scope: { service: "OpenAI" } }),
+      );
+      const resaved = (yield* memory.recall(threadId, "OpenAI competing models")).matches;
+      expect(resaved.some(({ text }) => text.includes("prohibits"))).toBe(true);
     }),
 );
 

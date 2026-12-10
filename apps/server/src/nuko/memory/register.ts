@@ -13,6 +13,7 @@ import { configuredSettings, type MemorySettings } from "./config.ts";
 import type { MemoryUnavailable } from "./hindsight.ts";
 import { attachContentHashStore } from "./contentHashes.ts";
 import { attachExpiryStore } from "./expiries.ts";
+import { attachRetiredObservationStore } from "./retiredObservations.ts";
 import { nukoGuardDreamSharedWrite, nukoIsDreamWakeTurn } from "./dream.ts";
 import { formatWithUntil } from "./hygiene.ts";
 import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
@@ -116,6 +117,7 @@ export const memoryOutboxLayer = Layer.effectDiscard(
     const sql = yield* SqlClient.SqlClient;
     yield* attachOutboxStore(yield* makeOutboxStore());
     yield* attachExpiryStore(sql);
+    yield* attachRetiredObservationStore(sql);
     yield* attachContentHashStore(sql);
   }),
 );

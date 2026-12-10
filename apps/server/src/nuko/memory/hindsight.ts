@@ -46,6 +46,7 @@ import {
   sourceScopeCoveredByTarget,
   stripMemoryEnvelope,
 } from "./scope.ts";
+import { isRetiredObservation, retireObservation } from "./retiredObservations.ts";
 import { holdsSecret } from "./secrets.ts";
 
 export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
@@ -160,6 +161,41 @@ const resolveMatchScope = (
     ...(agreedScope === undefined ? {} : { scope: agreedScope }),
     ...(agreedSource === undefined ? {} : { source: agreedSource }),
   };
+};
+
+/** The scope a recalled line is held under: its own header over what its facts carry. */
+const storedScope = (
+  match: Recalled,
+  sourceFacts: Readonly<Record<string, SourceFact>> | null | undefined,
+) =>
+  normalizeMemoryScope({
+    ...resolveMatchScope(match, sourceFacts ?? undefined).scope,
+    ...parseScopedMemory(stripRecallMetaSuffix(match.text)).scope,
+  });
+
+/**
+ * Leaves out the summaries a Bot forgot in this bank. Recall returns a summary in place of the
+ * facts it was drawn from, so those facts, which say other true things, take its place.
+ */
+const withoutRetired = <R extends typeof RecallResponse.Type>(bank: string, response: R): R => {
+  const shown = new Set(response.results.map(({ id }) => id));
+  const results: Recalled[] = [];
+  for (const match of response.results) {
+    if (
+      match.type !== "observation" ||
+      !isRetiredObservation(bank, match.text, storedScope(match, response.source_facts))
+    ) {
+      results.push(match);
+      continue;
+    }
+    for (const id of match.source_fact_ids ?? []) {
+      const fact = response.source_facts?.[id];
+      if (fact === undefined || shown.has(id)) continue;
+      shown.add(id);
+      results.push({ ...fact });
+    }
+  }
+  return { ...response, results };
 };
 
 const metadataOccurredAtMs = (
@@ -283,7 +319,10 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
           recallBody(query, maxTokens),
           timeoutMs,
         ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
-        if (!hasUnresolvedObservationSources(response)) return { ...response, partial: false };
+        // Facts take a forgotten summary's place only when recall returned all of them.
+        if (!hasUnresolvedObservationSources(response)) {
+          return { ...withoutRetired(bank, response), partial: false };
+        }
         // Source-fact provenance was truncated or missing: fall back to raw facts only so expired
         // observations cannot surface as current without their source expiries.
         const remaining = yield* timeLeft;
@@ -496,12 +535,11 @@ const invalidate = (config: MemoryConfig, bank: string, id: string, reason: stri
     emptyOn404: {},
   });
 
-const SUMMARY_KEPT =
-  "Hindsight drew a matching summary from facts that say other things; forget those facts instead.";
-
 /**
  * Invalidates facts that repeat `text`; Hindsight keeps them, restorable, and redraws observations.
- * A `replacing` save retires only older facts with the same wording as it, never observations.
+ * A summary that matches is retired in Nuko, since Hindsight cannot retire an observation, and its
+ * facts are invalidated only where they repeat it. A `replacing` save retires only older facts
+ * with the same wording as it, never observations.
  */
 export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
   config: MemoryConfig,
@@ -525,7 +563,10 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
     true,
     { ...recallBody(searched, 1_000), prefer_observations: false },
     10_000,
-  ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
+  ).pipe(
+    Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()),
+    Effect.map((response) => withoutRetired(bank, response)),
+  );
   const retired: string[] = [];
   const failures = new Set<string>();
   const retireIds = (shown: string, ids: readonly string[]) =>
@@ -546,11 +587,7 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
     for (const match of recalled.results) {
       if (fresh.includes(match) || match.type === "observation") continue;
       if (!(Date.parse(match.mentioned_at ?? "") < newest)) continue;
-      const storedScope = normalizeMemoryScope({
-        ...resolveMatchScope(match, recalled.source_facts ?? undefined).scope,
-        ...parseScopedMemory(stripRecallMetaSuffix(match.text)).scope,
-      });
-      if (!scopesEqualForRetire(targetScope, storedScope)) continue;
+      if (!scopesEqualForRetire(targetScope, storedScope(match, recalled.source_facts))) continue;
       if (!references.some((reference) => sameWording(match.text, reference))) continue;
       yield* retireIds(match.text, [match.id]);
     }
@@ -558,11 +595,7 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
   }
 
   // Every observation's facts are read before any is invalidated, which redraws observations.
-  const storedScopeOf = (match: Recalled) =>
-    normalizeMemoryScope({
-      ...resolveMatchScope(match, recalled.source_facts ?? undefined).scope,
-      ...parseScopedMemory(stripRecallMetaSuffix(match.text)).scope,
-    });
+  const storedScopeOf = (match: Recalled) => storedScope(match, recalled.source_facts);
   const saysQuote = (match: Recalled, quote: string) => {
     const cleanMatch = stripRecallMetaSuffix(match.text);
     if (nearDuplicate(cleanMatch, quote)) return true;
@@ -614,7 +647,11 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
     hasSourceFactsMap: recalled.source_facts != null,
     knownSourceIds,
   };
-  const targets: { readonly shown: string; readonly ids: readonly string[] }[] = [];
+  const targets: {
+    readonly shown: string;
+    readonly ids: readonly string[];
+    readonly observation?: Recalled;
+  }[] = [];
   for (const match of recalled.results) {
     if (!matchesRecalled(match)) continue;
     if (match.type !== "observation") {
@@ -630,8 +667,13 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
       sourceFactsState,
     ).pipe(Effect.option);
     if (sources._tag === "None") failures.add("Hindsight did not retire every match.");
-    else if (sources.value.length === 0) failures.add(SUMMARY_KEPT);
-    else targets.push({ shown: match.text, ids: sources.value.map(({ id }) => id) });
+    // Facts that say other things stay; the summary alone is retired.
+    else
+      targets.push({
+        shown: match.text,
+        ids: sources.value.map(({ id }) => id),
+        observation: match,
+      });
   }
   // Each fact once, on its own; a line counts as retired only when all its facts were.
   const confirmed = new Set<string>();
@@ -642,8 +684,23 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
     );
     if (ok) confirmed.add(id);
   }
-  for (const { shown, ids } of targets) {
-    if (ids.every((id) => confirmed.has(id))) retired.push(shown);
+  const retiredAt = yield* Clock.currentTimeMillis;
+  for (const { shown, ids, observation } of targets) {
+    const done =
+      ids.every((id) => confirmed.has(id)) &&
+      (observation === undefined ||
+        (yield* retireObservation({
+          bank,
+          observationId: observation.id,
+          text: observation.text,
+          scope: storedScopeOf(observation),
+          reason,
+          at: retiredAt,
+        }).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )));
+    if (done) retired.push(shown);
     else failures.add("Hindsight did not retire every match.");
   }
   return { retired, failures: [...failures] };

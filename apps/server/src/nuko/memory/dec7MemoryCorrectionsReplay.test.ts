@@ -32,6 +32,7 @@ import {
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { MemoryUnavailable, retireInBank } from "./hindsight.ts";
 import { supportsObservationSummary } from "./hygiene.ts";
+import { resetRetiredObservationsForTest } from "./retiredObservations.ts";
 import { evaluateMemoryScope, formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
 import { appendRecall, makeTurnMemory, nukoPrepareTurnPrompt } from "./turnMemory.ts";
 
@@ -52,6 +53,7 @@ const julioMsg = (id: string, text: string) => ({
 afterEach(() => {
   clearRecentRecallsForTest();
   resetServiceAccountMappingsCacheForTest();
+  resetRetiredObservationsForTest();
 });
 
 async function startHindsightObservationServer(initial: {
