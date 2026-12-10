@@ -60,7 +60,7 @@ export interface NukoUserDeliveryRow {
 }
 
 /** Catch-up retries keep trying for up to 24 hours so server restarts/outages never drop alerts. */
-export const NUKO_USER_DELIVERY_CATCHUP_TTL_MS = 24 * 60 * 60_000;
+const NUKO_USER_DELIVERY_CATCHUP_TTL_MS = 24 * 60 * 60_000;
 /** APNs expiration window per individual push attempt. */
 const APNS_ATTEMPT_LIFETIME_MS = 5 * 60_000;
 const FIRST_RETRY_DELAY_MS = 1_000;
@@ -70,10 +70,10 @@ const CONFIRMED_RETENTION_MS = 7 * 24 * 60 * 60_000;
 export const turnReplyDeliveryId = (threadId: ThreadId, runId: RunId): string =>
   `turn_reply:${threadId}:${runId}`;
 
-export const sendToUserDeliveryId = (threadId: ThreadId, turnItemId: TurnItemId): string =>
+const sendToUserDeliveryId = (threadId: ThreadId, turnItemId: TurnItemId): string =>
   `send_to_user:${threadId}:${turnItemId}`;
 
-export const questionDeliveryId = (threadId: ThreadId, questionId: string): string =>
+const questionDeliveryId = (threadId: ThreadId, questionId: string): string =>
   `question:${threadId}:${questionId}`;
 
 export const ensureUserDeliveryOutboxTable = Effect.fn("NukoUserDeliveryOutbox.ensureTable")(

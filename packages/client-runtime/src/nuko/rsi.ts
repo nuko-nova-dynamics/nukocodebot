@@ -333,7 +333,7 @@ export function groupPolicyCheckpoints(
   };
 }
 
-export function isRsiBehaviorRuleRetired(strategy: RsiBehaviorStrategy): boolean {
+function isRsiBehaviorRuleRetired(strategy: RsiBehaviorStrategy): boolean {
   return typeof strategy.retiredAt === "string" && strategy.retiredAt.trim() !== "";
 }
 
