@@ -7,7 +7,9 @@ import {
   groupPolicyCheckpoints,
   isRsiAwaitingOwnerDecision,
   isRsiBehaviorRuleChange,
+  rsiBehaviorRuleSteps,
   summarizeRsiBehaviorRules,
+  type RsiBehaviorRuleStep,
 } from "@t3tools/client-runtime/nuko/rsi";
 import {
   AuthOrchestrationOperateScope,
@@ -23,6 +25,7 @@ import { useState } from "react";
 import { View } from "react-native";
 
 import { RelativeTime } from "../../../components/RelativeTime";
+import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import * as Dialog from "../../../components/ui/Dialog";
@@ -324,6 +327,7 @@ export function NukoBotBehaviorRulesSection(props: { readonly threadRef: ScopedT
       {openProposal === undefined ? null : (
         <ProposalSheet
           item={openProposal}
+          steps={rsiBehaviorRuleSteps(openProposal, snapshot.behaviorPolicy)}
           canDecide={canDecide}
           canRollback={canRollbackRsiImprovement(openProposal, snapshot.policyCheckpoints)}
           busyDecision={busyDecision}
@@ -465,8 +469,115 @@ function RuleSheet(props: { readonly rule: RsiBehaviorStrategy; readonly onClose
   );
 }
 
+/** One add, edit or retire step of a proposed rule change, as its own row. */
+function StepRow(props: { readonly step: RsiBehaviorRuleStep; readonly first: boolean }) {
+  const gt = useGT();
+  const { step } = props;
+  const icon = step.op === "add" ? "plus" : step.op === "edit" ? "pencil" : "archivebox";
+  const verb =
+    step.op === "add"
+      ? gt({ context: "a step of a proposed behavior rule change: add a new rule" })`Add`
+      : step.op === "edit"
+        ? gt({ context: "a step of a proposed behavior rule change: change a saved rule" })`Edit`
+        : gt({ context: "a step of a proposed behavior rule change: retire a saved rule" })`Retire`;
+  return (
+    <View
+      className={cn(
+        "flex-row items-start gap-3 px-4 py-3",
+        !props.first && "border-t border-separator",
+      )}
+    >
+      <View className="pt-0.5">
+        <SymbolView
+          name={icon}
+          size={15}
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
+      </View>
+      <View className="min-w-0 flex-1 gap-1">
+        <Text textRole="footnote" className="font-t3-bold text-foreground-muted">
+          {step.op === "add" ? `${verb} · ${behaviorAreaLabel(step.area, gt)}` : verb}
+        </Text>
+        {step.op === "add" ? (
+          <Text selectable textRole="body" className="text-foreground">
+            {step.rule}
+          </Text>
+        ) : step.op === "edit" ? (
+          <>
+            {step.rule === null ? (
+              // Only its area, verification or evidence changes: name the rule as it stands.
+              step.saved === null ? null : (
+                <Text selectable textRole="body" className="text-foreground">
+                  {step.saved}
+                </Text>
+              )
+            ) : (
+              <>
+                {step.before === null ? null : (
+                  <Text
+                    selectable
+                    textRole="footnote"
+                    className="text-foreground-muted line-through"
+                  >
+                    {step.before}
+                  </Text>
+                )}
+                <Text selectable textRole="body" className="text-foreground">
+                  {step.rule}
+                </Text>
+              </>
+            )}
+            {step.area === null ? null : (
+              <Text textRole="footnote" className="text-foreground-muted">
+                {gt({ context: "an edit step that moves a rule to another area" })`Moves to ${{
+                  area: behaviorAreaLabel(step.area, gt),
+                }}.`}
+              </Text>
+            )}
+            {step.verified === null ? null : (
+              <Text textRole="footnote" className="text-foreground-muted">
+                {step.verified
+                  ? gt({
+                      context: "an edit step that marks a behavior rule verified",
+                    })`Marks it verified.`
+                  : gt({
+                      context: "an edit step that marks a behavior rule unverified",
+                    })`Marks it unverified.`}
+              </Text>
+            )}
+            {step.evidenceCount === null ? null : (
+              <Text textRole="footnote" className="text-foreground-muted">
+                {gt({
+                  context: "an edit step that changes only how much evidence backs a rule",
+                })`Updates its evidence count.`}
+              </Text>
+            )}
+          </>
+        ) : (
+          <>
+            <Text selectable textRole="body" className="text-foreground line-through">
+              {step.rule ??
+                gt({
+                  context: "a retire step whose rule is no longer saved",
+                })`A rule that is no longer saved`}
+            </Text>
+            {step.reason === null ? null : (
+              <Text selectable textRole="footnote" className="text-foreground-muted">
+                {step.reason}
+              </Text>
+            )}
+          </>
+        )}
+      </View>
+    </View>
+  );
+}
+
 function ProposalSheet(props: {
   readonly item: RsiImprovement;
+  /** The proposal's add, edit and retire steps; null when it carries none. */
+  readonly steps: readonly RsiBehaviorRuleStep[] | null;
   readonly canDecide: boolean;
   readonly canRollback: boolean;
   readonly busyDecision: Decision | null;
@@ -519,6 +630,18 @@ function ProposalSheet(props: {
             )}
           </View>
         </ListSection>
+
+        {props.steps === null ? null : (
+          <ListSection
+            title={gt({
+              context: "section listing each step of a proposed behavior rule change",
+            })`Steps`}
+          >
+            {props.steps.map((step, index) => (
+              <StepRow key={`${step.op}:${step.id}`} step={step} first={index === 0} />
+            ))}
+          </ListSection>
+        )}
 
         {item.hypothesis.trim() === "" ? null : (
           <ListSection title={gt`Hypothesis`}>

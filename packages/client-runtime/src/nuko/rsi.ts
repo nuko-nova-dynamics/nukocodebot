@@ -2,6 +2,7 @@ import {
   NUKO_RSI_WS_METHODS,
   type RsiBehaviorPolicy,
   type RsiBehaviorStrategy,
+  RsiBehaviorStrategyDeltaOp,
   type RsiBotSnapshot,
   type RsiFleetUsageReview,
   type RsiImprovement,
@@ -356,6 +357,99 @@ export function summarizeRsiBehaviorRules(policy: RsiBehaviorPolicy): RsiBehavio
 /** True when an improvement proposes a change to the Bot's saved behavior rules. */
 export function isRsiBehaviorRuleChange(item: RsiImprovement): boolean {
   return item.targetArtifact === "policy:behavior" || item.domain === "behavior";
+}
+
+/** One step of a proposed behavior rule change, with the saved rule it changes when there is one. */
+export type RsiBehaviorRuleStep =
+  | {
+      readonly op: "add";
+      readonly id: string;
+      readonly area: RsiBehaviorStrategy["area"];
+      readonly rule: string;
+    }
+  | {
+      readonly op: "edit";
+      readonly id: string;
+      /**
+       * The rule's text before the edit, when the edit changes it; null once the change is
+       * adopted (the saved rule is then the edited one).
+       */
+      readonly before: string | null;
+      /** The rule's text as the steps before leave it; null when there is no such rule. */
+      readonly saved: string | null;
+      /** The new text; null when the edit leaves the text as it is. */
+      readonly rule: string | null;
+      /** The area it moves to; null when it stays. */
+      readonly area: RsiBehaviorStrategy["area"] | null;
+      /** Whether it becomes verified or unverified; null when that stays. */
+      readonly verified: boolean | null;
+      /** Its new evidence count; null when that stays. */
+      readonly evidenceCount: number | null;
+    }
+  | {
+      readonly op: "retire";
+      readonly id: string;
+      /** The retired rule's text; null when the policy has no rule with that id. */
+      readonly rule: string | null;
+      readonly reason: string | null;
+    };
+
+const decodeBehaviorDeltaOps = Schema.decodeUnknownOption(Schema.Array(RsiBehaviorStrategyDeltaOp));
+
+/**
+ * The add, edit and retire steps a behavior rule change proposes, in order, read from its
+ * `deltaOps` payload against the Bot's saved rules. Null when the proposal carries no valid
+ * steps (an older one-rule proposal, or another kind of change).
+ */
+export function rsiBehaviorRuleSteps(
+  item: RsiImprovement,
+  policy: RsiBehaviorPolicy,
+): readonly RsiBehaviorRuleStep[] | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(item.changePayloadJson);
+  } catch {
+    return null;
+  }
+  if (payload === null || typeof payload !== "object" || !("deltaOps" in payload)) return null;
+  const ops = decodeBehaviorDeltaOps(payload.deltaOps);
+  if (Option.isNone(ops) || ops.value.length === 0) return null;
+  // A pending proposal reads each step against the saved rules as the steps before it leave them;
+  // an adopted one is already in the saved rules.
+  const adopted = item.stage === "adopted";
+  const texts = new Map(policy.strategies.map((strategy) => [strategy.id, strategy.rule]));
+  return ops.value.map((op): RsiBehaviorRuleStep => {
+    const current = texts.get(op.id) ?? null;
+    switch (op.op) {
+      case "add":
+        if (!adopted) texts.set(op.id, op.rule);
+        return { op: "add", id: op.id, area: op.area, rule: op.rule };
+      case "edit": {
+        // The server saves the text trimmed. Adopted, the saved text is already the new one, so any
+        // new text counts as a change.
+        const next = op.rule?.trim();
+        const changed = next !== undefined && (adopted || next !== current);
+        if (changed && !adopted) texts.set(op.id, next);
+        return {
+          op: "edit",
+          id: op.id,
+          before: changed && !adopted ? current : null,
+          saved: current,
+          rule: changed ? (next ?? null) : null,
+          area: op.area ?? null,
+          verified: op.verified ?? null,
+          evidenceCount: op.evidenceCount ?? null,
+        };
+      }
+      case "retire":
+        return {
+          op: "retire",
+          id: op.id,
+          rule: current,
+          reason: op.reason?.trim() ? op.reason.trim() : null,
+        };
+    }
+  });
 }
 
 export function formatRsiPercent(score: number | null | undefined): string {

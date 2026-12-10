@@ -106,7 +106,11 @@ import {
   threadOutboxShellStatusesAtom,
 } from "./use-thread-outbox";
 import { clearThreadComposerError, setThreadComposerError } from "./thread-composer-error";
-import { nukoReportSendFailed } from "@t3tools/shared/nuko/sendFailures"; // nuko:
+import {
+  nukoPruneSendShakes,
+  nukoQueuedSendFailed,
+  nukoSendAlreadyShook,
+} from "./nukoSendFailureShake"; // nuko:
 import { workspaceConnections } from "./workspace";
 
 const threadOutboxDebug = createDebugLogger("thread-outbox");
@@ -738,7 +742,7 @@ const deliveryCommand = <W, A, E>(
     }),
   );
 
-function reportCommandFailure(
+export function reportCommandFailure(
   queuedMessage: QueuedThreadMessage,
   commandResult: AtomCommandResult<unknown, unknown>,
   stage: ThreadOutboxCommandStage,
@@ -747,10 +751,11 @@ function reportCommandFailure(
     return null;
   }
   const error = Cause.squash(commandResult.cause);
+  const interrupted = Cause.hasInterruptsOnly(commandResult.cause);
   const action = logThreadOutboxDeliveryFailure({
     stage,
     error,
-    interrupted: Cause.hasInterruptsOnly(commandResult.cause),
+    interrupted,
     context: {
       environmentId: queuedMessage.environmentId,
       threadId: queuedMessage.threadId,
@@ -758,10 +763,27 @@ function reportCommandFailure(
       cause: commandResult.cause,
     },
   });
+  // nuko: the message went out and failed on the way (a timeout or a dropped connection, which
+  // the outbox retries): a Bot's avatar shakes, once per message. A rejection shakes when the
+  // message is handed back; no session yet, or a settings sync, is not a failed send.
+  if (stage === "start-turn" && action === "retry" && !interrupted && !nukoNoSession(error)) {
+    nukoQueuedSendFailed({ messageId: queuedMessage.messageId, threadId: queuedMessage.threadId });
+  }
   return {
     action,
     message: errorDisplayMessage(error, m) ?? m(msg("The message could not be sent.")),
   };
+}
+
+/** nuko: the send never left this device, because no session to its environment was open. */
+function nukoNoSession(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    (error._tag === "EnvironmentRpcUnavailableError" ||
+      error._tag === "EnvironmentNotRegisteredError")
+  );
 }
 
 interface ThreadOutboxRetry {
@@ -842,14 +864,20 @@ export function createThreadOutboxDelivery(): {
     queuedMessage: QueuedThreadMessage,
     message: string,
   ) {
+    // nuko: read before the hand-back, whose queue removal forgets an earlier timeout's shake.
+    const alreadyShook = nukoSendAlreadyShook(queuedMessage.messageId);
     const result = yield* restoreRejectedQueuedMessage(queuedMessage, message);
     if (result === "retry") return yield* retryDelivery;
     // nuko: the message did not send; a Bot's avatar shakes (once, not on each blocked retry).
     if (
-      result === "restored" ||
-      (result === "blocked" && !blockedRecoveries.has(queuedMessage.messageId))
+      !alreadyShook &&
+      (result === "restored" ||
+        (result === "blocked" && !blockedRecoveries.has(queuedMessage.messageId)))
     ) {
-      nukoReportSendFailed(queuedMessage.threadId);
+      nukoQueuedSendFailed({
+        messageId: queuedMessage.messageId,
+        threadId: queuedMessage.threadId,
+      });
     }
     if (result !== "blocked" || disposed || blockedRecoveries.has(queuedMessage.messageId)) {
       return;
@@ -1574,6 +1602,7 @@ export function createThreadOutboxDelivery(): {
     readyEnvironmentIds = ready;
 
     const queuedMessageIds = new Set(queued.map((message) => message.messageId));
+    nukoPruneSendShakes(queuedMessageIds); // nuko:
     for (const messageId of acknowledgedExistingThreadMessageIds) {
       if (!queuedMessageIds.has(messageId)) acknowledgedExistingThreadMessageIds.delete(messageId);
     }

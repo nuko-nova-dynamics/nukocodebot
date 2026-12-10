@@ -19,6 +19,7 @@ import {
   isRsiAwaitingOwnerDecision,
   isRsiBehaviorRuleChange,
   partitionRsiImprovements,
+  rsiBehaviorRuleSteps,
   rsiRowCacheHitRate,
   summarizeRsiBehaviorRules,
   summarizeRsiEfficiency,
@@ -452,5 +453,151 @@ describe("client-runtime RSI helpers", () => {
     );
     expect(rsiRowCacheHitRate({ cachedTokens: 750, inputTokens: 1_000 })).toBe(0.75);
     expect(rsiRowCacheHitRate({ cachedTokens: 0, inputTokens: 1_000 })).toBeNull();
+  });
+
+  it("lists a behavior rule change's add, edit and retire steps against the saved rules", () => {
+    const policy = {
+      ...DEFAULT_RSI_BEHAVIOR_POLICY,
+      strategies: [
+        {
+          id: "r1",
+          area: "planning" as const,
+          rule: "Plan first.",
+          evidenceCount: 2,
+          verified: true,
+        },
+        {
+          id: "r2",
+          area: "planning" as const,
+          rule: "Ask early.",
+          evidenceCount: 1,
+          verified: false,
+        },
+      ],
+    };
+    const item = makeImprovement({
+      id: "beh",
+      domain: "behavior",
+      targetArtifact: "policy:behavior",
+      changePayloadJson: JSON.stringify({
+        deltaOps: [
+          { op: "add", id: "r3", area: "recovery", rule: "Run the tests." },
+          { op: "edit", id: "r1", rule: "Plan briefly first." },
+          { op: "retire", id: "r2", reason: " Rarely helped. " },
+          { op: "retire", id: "gone" },
+        ],
+      }),
+    });
+
+    expect(rsiBehaviorRuleSteps(item, policy)).toEqual([
+      { op: "add", id: "r3", area: "recovery", rule: "Run the tests." },
+      {
+        op: "edit",
+        id: "r1",
+        before: "Plan first.",
+        saved: "Plan first.",
+        rule: "Plan briefly first.",
+        area: null,
+        verified: null,
+        evidenceCount: null,
+      },
+      { op: "retire", id: "r2", rule: "Ask early.", reason: "Rarely helped." },
+      { op: "retire", id: "gone", rule: null, reason: null },
+    ]);
+  });
+
+  it("shows no before text for an edit once the change is adopted", () => {
+    const policy = {
+      ...DEFAULT_RSI_BEHAVIOR_POLICY,
+      strategies: [
+        {
+          id: "r1",
+          area: "planning" as const,
+          rule: "Plan briefly first.",
+          evidenceCount: 2,
+          verified: true,
+        },
+      ],
+    };
+    const item = makeImprovement({
+      id: "beh-adopted",
+      stage: "adopted",
+      changePayloadJson: JSON.stringify({
+        deltaOps: [{ op: "edit", id: "r1", rule: "Plan briefly first.", verified: true }],
+      }),
+    });
+    expect(rsiBehaviorRuleSteps(item, policy)).toEqual([
+      {
+        op: "edit",
+        id: "r1",
+        before: null,
+        saved: "Plan briefly first.",
+        rule: "Plan briefly first.",
+        area: null,
+        verified: true,
+        evidenceCount: null,
+      },
+    ]);
+  });
+
+  it("reads each step against the steps before it, and shows no change for the same text", () => {
+    const policy = {
+      ...DEFAULT_RSI_BEHAVIOR_POLICY,
+      strategies: [
+        {
+          id: "r1",
+          area: "planning" as const,
+          rule: "Plan first.",
+          evidenceCount: 2,
+          verified: true,
+        },
+      ],
+    };
+    const item = makeImprovement({
+      id: "beh-chain",
+      changePayloadJson: JSON.stringify({
+        deltaOps: [
+          { op: "add", id: "r2", area: "recovery", rule: "Retry once." },
+          { op: "edit", id: "r2", verified: true },
+          { op: "edit", id: "r1", rule: " Plan first. " },
+        ],
+      }),
+    });
+    expect(rsiBehaviorRuleSteps(item, policy)).toEqual([
+      { op: "add", id: "r2", area: "recovery", rule: "Retry once." },
+      {
+        op: "edit",
+        id: "r2",
+        before: null,
+        saved: "Retry once.",
+        rule: null,
+        area: null,
+        verified: true,
+        evidenceCount: null,
+      },
+      {
+        op: "edit",
+        id: "r1",
+        before: null,
+        saved: "Plan first.",
+        rule: null,
+        area: null,
+        verified: null,
+        evidenceCount: null,
+      },
+    ]);
+  });
+
+  it("has no steps for a proposal without valid deltaOps", () => {
+    const policy = DEFAULT_RSI_BEHAVIOR_POLICY;
+    for (const changePayloadJson of [
+      "{}",
+      "not json",
+      JSON.stringify({ deltaOps: [{ op: "x" }] }),
+    ]) {
+      expect(rsiBehaviorRuleSteps(makeImprovement({ id: "p", changePayloadJson }), policy)).toBe(
+        null,
+      );
+    }
   });
 });

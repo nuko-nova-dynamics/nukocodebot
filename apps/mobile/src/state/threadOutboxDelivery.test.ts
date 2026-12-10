@@ -170,8 +170,13 @@ import { editingQueuedMessageIdsAtom } from "./use-thread-outbox";
 import {
   completeQueuedMessageDelivery,
   prepareQueuedMessageAttachments,
+  reportCommandFailure,
   restoreRejectedQueuedMessage,
 } from "./threadOutboxDelivery";
+import { onNukoSendFailed } from "@t3tools/shared/nuko/sendFailures";
+import { nukoPruneSendShakes } from "./nukoSendFailureShake";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
 
 function queuedMessage(input: {
   readonly messageId: string;
@@ -452,4 +457,63 @@ describe("thread outbox recovery rollback", () => {
       expect(appAtomRegistry.get(threadComposerErrorsAtom)[draftKey]?.message).toBe("too large");
     }),
   );
+});
+
+describe("thread outbox send failures shake a Bot's avatar", () => {
+  const shakes: string[] = [];
+  let off: () => void = () => {};
+  beforeEach(() => {
+    shakes.length = 0;
+    off = onNukoSendFailed((threadId) => shakes.push(threadId));
+  });
+  afterEach(() => off());
+
+  it("shakes once when the send times out, not again on each retry, and again once it leaves the queue", () => {
+    const message = queuedMessage({ messageId: "message-timeout", text: "hello" });
+    const timedOut = AsyncResult.failure(
+      Cause.fail({ _tag: "RpcClientError", message: "request timed out" }),
+    );
+
+    expect(reportCommandFailure(message, timedOut, "start-turn")?.action).toBe("retry");
+    expect(reportCommandFailure(message, timedOut, "start-turn")?.action).toBe("retry");
+    expect(shakes).toEqual([message.threadId]);
+
+    nukoPruneSendShakes(new Set([message.messageId]));
+    reportCommandFailure(message, timedOut, "start-turn");
+    expect(shakes).toEqual([message.threadId]);
+
+    nukoPruneSendShakes(new Set());
+    reportCommandFailure(message, timedOut, "start-turn");
+    expect(shakes).toEqual([message.threadId, message.threadId]);
+    nukoPruneSendShakes(new Set());
+  });
+
+  it("leaves a rejected send to the hand-back, which shakes once", () => {
+    const message = queuedMessage({ messageId: "message-rejected", text: "hello" });
+    const rejected = AsyncResult.failure(
+      Cause.fail({ _tag: "OrchestrationDispatchCommandError", message: "rejected" }),
+    );
+
+    expect(reportCommandFailure(message, rejected, "start-turn")?.action).toBe("restore");
+    expect(shakes).toEqual([]);
+  });
+
+  it("does not shake for a send that never left: interrupted, no session, a settings sync, or a success", () => {
+    const message = queuedMessage({ messageId: "message-not-sent", text: "hello" });
+    const timedOut = AsyncResult.failure(
+      Cause.fail({ _tag: "RpcClientError", message: "request timed out" }),
+    );
+
+    reportCommandFailure(message, AsyncResult.failure(Cause.interrupt()), "start-turn");
+    reportCommandFailure(
+      message,
+      AsyncResult.failure(
+        Cause.fail({ _tag: "EnvironmentRpcUnavailableError", message: "offline" }),
+      ),
+      "start-turn",
+    );
+    reportCommandFailure(message, timedOut, "settings-sync");
+    reportCommandFailure(message, AsyncResult.success(undefined), "start-turn");
+    expect(shakes).toEqual([]);
+  });
 });

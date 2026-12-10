@@ -7,6 +7,7 @@ import {
   type RsiTelemetryTriggerKind,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { nukoUsageBotUnnamed } from "@t3tools/shared/nuko/usageReview";
 import { formatCount, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import * as Haptics from "expo-haptics";
 import { T, useGT, useLocale } from "gt-react-native";
@@ -114,6 +115,13 @@ function UsageReviewBody(props: {
   const gt = useGT();
   const locale = useLocale();
   const { review } = props;
+  // A Bot the server could not name (archived, its thread gone) shows as one, not as its id.
+  const nameOf = (row: { readonly botThreadId: string; readonly botName: string }) =>
+    nukoUsageBotUnnamed(row)
+      ? gt({
+          context: "Review my usage: a Bot that was archived and whose name is unknown",
+        })`Archived Bot`
+      : row.botName;
   return (
     <>
       <ListSection>
@@ -201,7 +209,7 @@ function UsageReviewBody(props: {
             {review.byBot.map((bot, index) => (
               <Divided key={bot.botThreadId} first={index === 0}>
                 <ListRowLayout
-                  label={bot.botName}
+                  label={nameOf(bot)}
                   description={gt`${{ turns: formatCount(bot.turns, locale) }} turns · ${{ tokens: formatTokens(bot.totalTokens, locale) }} tokens · cache ${{ cache: formatRsiPercent(bot.cacheHitRate) }}`}
                   accessory={
                     <RowValue
@@ -220,7 +228,7 @@ function UsageReviewBody(props: {
                 <Divided key={routine.taskId} first={index === 0}>
                   <ListRowLayout
                     label={routine.title}
-                    description={gt`${{ bot: routine.botName }} · ${{ runs: formatCount(routine.runs, locale) }} runs`}
+                    description={gt`${{ bot: nameOf(routine) }} · ${{ runs: formatCount(routine.runs, locale) }} runs`}
                     meta={
                       <AwayPauseBadge
                         pausedWhileAway={routine.pausedWhileAway}

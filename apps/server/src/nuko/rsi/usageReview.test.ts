@@ -398,4 +398,56 @@ describe("Fleet usage review (nuko_rsi_telemetry)", () => {
         assert.strictEqual(rowB?.usdCost, 3.0);
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+
+  it.effect(
+    "names an archived Bot from its thread's title, and falls back to its id prefix only when the thread is gone",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        yield* ensureRoutineTables(sql);
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const archived = ThreadId.make("475d6e6f-78b1-4c3e-9f0a-archived0001");
+        const gone = ThreadId.make("9a1b2c3d-4e5f-4061-8a7b-gone00000001");
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          ) VALUES (
+            ${archived}, 'project-1', '  Booth Bot  ', 'codex', 'full-access', 'default',
+            ${nowIso}, ${nowIso}, '{}'
+          )
+        `;
+        for (const [id, botThreadId] of [
+          ["tel-archived", archived],
+          ["tel-gone", gone],
+          ["tel-live", NICO],
+        ] as const) {
+          yield* recordTelemetryRow(sql, {
+            id,
+            botThreadId,
+            threadId: botThreadId,
+            category: "chat",
+            triggerKind: "user",
+            model: "claude-opus-4-6",
+            inputTokens: 1_000,
+            outputTokens: 100,
+            usdCost: 0.1,
+            createdAt: nowIso,
+          });
+        }
+
+        const review = decodeUsageReview(
+          yield* readFleetUsageReview(sql, {
+            windowHours: 24,
+            botNames: new Map([[NICO, "Nico"]]),
+          }),
+        );
+        const nameOf = (id: ThreadId) =>
+          review.byBot.find((row) => row.botThreadId === id)?.botName;
+        assert.strictEqual(nameOf(NICO), "Nico");
+        assert.strictEqual(nameOf(archived), "Booth Bot");
+        assert.strictEqual(nameOf(gone), String(gone).slice(0, 12));
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });

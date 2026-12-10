@@ -317,7 +317,7 @@ export type NukoRsiPage = "behaviorRules" | "observatory";
 /** Recursive self-improvement observability and owner controls for a Bot. */
 export function NukoBotRsiSection(props: {
   readonly threadRef: ScopedThreadRef;
-  readonly onOpenPage?: (page: NukoRsiPage) => void;
+  readonly onOpenPage: (page: NukoRsiPage) => void;
 }) {
   const gt = useGT();
   const { environmentId, threadId } = props.threadRef;
@@ -470,26 +470,32 @@ export function NukoBotRsiSection(props: {
 
   return (
     <>
-      {onOpenPage === undefined ? null : (
-        <ListSection>
+      <ListSection>
+        <ListRow
+          icon="chart.bar.xaxis"
+          label={gt`Observatory`}
+          description={gt`Scores, recipes, routing and efficiency.`}
+          onPress={() => onOpenPage("observatory")}
+        />
+        <View className="border-t border-separator">
           <ListRow
-            icon="chart.bar.xaxis"
-            label={gt`Observatory`}
-            description={gt`Scores, recipes, routing and efficiency.`}
-            onPress={() => onOpenPage("observatory")}
+            icon="list.number"
+            label={gt`Behavior rules`}
+            detail={gt({
+              context: "count of active behavior rules",
+            })`${{ count: activeRules }} active`}
+            onPress={() => onOpenPage("behaviorRules")}
           />
-          <View className="border-t border-separator">
-            <ListRow
-              icon="list.number"
-              label={gt`Behavior rules`}
-              detail={gt({
-                context: "count of active behavior rules",
-              })`${{ count: activeRules }} active`}
-              onPress={() => onOpenPage("behaviorRules")}
-            />
-          </View>
-        </ListSection>
-      )}
+        </View>
+        <View className="border-t border-separator">
+          <ListActionRow
+            icon="magnifyingglass"
+            label={gt`Review my usage`}
+            description={gt`What's using the most across your Bots and routines, and how to use less.`}
+            onPress={() => setUsageReviewOpen(true)}
+          />
+        </View>
+      </ListSection>
       <ListSection title={gt`Summary & eval`}>
         <ListRowLayout
           icon="chart.bar.xaxis"
@@ -568,14 +574,6 @@ export function NukoBotRsiSection(props: {
             disabled={!canOperate || runningEval}
             loading={runningEval}
             onPress={() => void handleRunEval()}
-          />
-        </View>
-        <View className="border-t border-separator">
-          <ListActionRow
-            icon="magnifyingglass"
-            label={gt`Review my usage`}
-            description={gt`What's using the most across your Bots and routines, and how to use less.`}
-            onPress={() => setUsageReviewOpen(true)}
           />
         </View>
       </ListSection>

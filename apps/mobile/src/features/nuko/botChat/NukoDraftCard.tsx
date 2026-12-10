@@ -17,8 +17,14 @@ import {
 } from "@t3tools/shared/nuko/draftCard";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Modal, Platform, Pressable, View } from "react-native";
+import Animated, {
+  type DerivedValue,
+  type SharedValue,
+  useAnimatedStyle,
+  useSharedValue,
+} from "react-native-reanimated";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -38,10 +44,17 @@ const BODY_PREVIEW_LINES = 12;
 const isLongBody = (body: string) =>
   body.split("\n").length > BODY_PREVIEW_LINES || body.length > BODY_PREVIEW_LINES * 60;
 
-/** The draft's body as text in the card, folded past `BODY_PREVIEW_LINES` with Show all. */
-function DraftBody(props: { readonly body: string; readonly muted: boolean }) {
+/**
+ * The draft's body as text in the card. In the chat it folds past `BODY_PREVIEW_LINES` with Show
+ * all; above the message box it shows whole, inside the card's scrolling preview.
+ */
+function DraftBody(props: {
+  readonly body: string;
+  readonly muted: boolean;
+  readonly placement: NukoDraftCardPlacement;
+}) {
   const [expanded, setExpanded] = useState(false);
-  const long = isLongBody(props.body);
+  const long = props.placement === "feed" && isLongBody(props.body);
   return (
     <View className="gap-1">
       <View className="rounded-xl bg-subtle px-3 py-2">
@@ -261,6 +274,52 @@ function DeliveryLine(props: {
 }
 
 /**
+ * Where the card draws: in the chat at the Bot's tool result, or above the message box, where the
+ * room is short.
+ */
+export type NukoDraftCardPlacement = "feed" | "composer";
+
+/**
+ * What the card needs around its preview and footer above the message box: its padding, border,
+ * the gap between them, its margin and the stack's top padding.
+ */
+const COMPOSER_CARD_CHROME = 52;
+/** The footer's height before it is first measured: one row of buttons. */
+const FOOTER_GUESS = 52;
+
+/**
+ * The card's question, recipient, subject and body. Above the message box they scroll together
+ * in what the room leaves after the measured footer, so Edit, Discard and Send always show, even
+ * on two rows; when even the footer barely fits, the preview closes and Edit opens the whole draft.
+ */
+function DraftPreview(props: {
+  readonly maxHeight: DerivedValue<number> | undefined;
+  /** The card's footer (status lines and buttons), as last measured. */
+  readonly footerHeight: SharedValue<number>;
+  readonly children: ReactNode;
+}) {
+  const { maxHeight, footerHeight } = props;
+  const style = useAnimatedStyle(() =>
+    maxHeight === undefined
+      ? {}
+      : {
+          maxHeight: Math.max(0, maxHeight.value - footerHeight.value - COMPOSER_CARD_CHROME),
+        },
+  );
+  if (maxHeight === undefined) return <>{props.children}</>;
+  return (
+    <Animated.ScrollView
+      style={style}
+      contentContainerClassName="gap-2"
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+    >
+      {props.children}
+    </Animated.ScrollView>
+  );
+}
+
+/**
  * An email or message a Bot asks to send, in its chat: the recipient, the subject and the body,
  * which Julio can edit in a sheet, with Send and Discard. Send is his approval and answers the
  * Bot's card with the text the card shows. Once answered, here or on another device, it shows the
@@ -272,8 +331,13 @@ export function NukoDraftCard(props: {
   readonly questionId: string;
   readonly question: string;
   readonly draft: NukoBotDraft;
+  /** Above the message box: the room the stack of cards has there. */
+  readonly composerMaxHeight?: DerivedValue<number>;
 }) {
   const gt = useGT();
+  const placement: NukoDraftCardPlacement =
+    props.composerMaxHeight === undefined ? "feed" : "composer";
+  const footerHeight = useSharedValue(FOOTER_GUESS);
   const state = useEnvironmentQuery(
     botChatEnvironment.live({
       environmentId: props.environmentId,
@@ -379,144 +443,164 @@ export function NukoDraftCard(props: {
       }
       className="mb-3 gap-2 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2"
     >
-      <View className="flex-row items-start gap-2 px-1">
-        <View className="pt-0.5">
-          <SymbolView
-            name={email ? "envelope" : "bubble.left"}
-            size={15}
-            tintColorClassName="accent-icon-muted"
-            type="monochrome"
-          />
-        </View>
-        <Text selectable className="min-w-0 flex-1 font-t3-bold text-[15px] text-foreground">
-          {props.question}
-        </Text>
-      </View>
-      <View className="gap-1 px-1">
-        <View className="flex-row items-baseline gap-3">
-          <Text className="w-14 font-sans text-xs text-foreground-muted">
-            <T context="label on a Bot's email or message draft card: who gets it">To</T>
-          </Text>
-          <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
-            {shown.to}
+      <DraftPreview maxHeight={props.composerMaxHeight} footerHeight={footerHeight}>
+        <View className="flex-row items-start gap-2 px-1">
+          <View className="pt-0.5">
+            <SymbolView
+              name={email ? "envelope" : "bubble.left"}
+              size={15}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+          </View>
+          <Text selectable className="min-w-0 flex-1 font-t3-bold text-[15px] text-foreground">
+            {props.question}
           </Text>
         </View>
-        {shown.subject === undefined ? null : (
+        <View className="gap-1 px-1">
           <View className="flex-row items-baseline gap-3">
             <Text className="w-14 font-sans text-xs text-foreground-muted">
-              <T context="label on a Bot's email draft card: the email's subject line">Subject</T>
+              <T context="label on a Bot's email or message draft card: who gets it">To</T>
             </Text>
-            <Text
-              selectable
-              className={cn(
-                "min-w-0 flex-1 font-sans text-[15px]",
-                struck ? "text-foreground-muted" : "text-foreground",
-              )}
-            >
-              {shown.subject}
+            <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
+              {shown.to}
             </Text>
           </View>
+          {shown.subject === undefined ? null : (
+            <View className="flex-row items-baseline gap-3">
+              <Text className="w-14 font-sans text-xs text-foreground-muted">
+                <T context="label on a Bot's email draft card: the email's subject line">Subject</T>
+              </Text>
+              <Text
+                selectable
+                className={cn(
+                  "min-w-0 flex-1 font-sans text-[15px]",
+                  struck ? "text-foreground-muted" : "text-foreground",
+                )}
+              >
+                {shown.subject}
+              </Text>
+            </View>
+          )}
+        </View>
+        <DraftBody body={shown.body} muted={struck} placement={placement} />
+      </DraftPreview>
+      <View
+        className="gap-2"
+        onLayout={
+          placement === "composer"
+            ? (event) => footerHeight.set(event.nativeEvent.layout.height)
+            : undefined
+        }
+      >
+        {open ? (
+          <>
+            {error === null ? <DraftBlockLine block={block} /> : null}
+            {error === null ? null : (
+              <Text className="px-1 font-sans text-xs text-warning-foreground">{error}</Text>
+            )}
+            {/* Above the message box the buttons keep to one row, so the footer always fits. */}
+            <View
+              className={cn(
+                "flex-row items-center justify-end gap-2",
+                placement === "feed" && "flex-wrap",
+              )}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !canOperate || busy }}
+                disabled={!canOperate || busy}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setEditing(true);
+                }}
+                className={cn(
+                  "mr-auto min-h-11 shrink flex-row items-center gap-1.5 rounded-xl px-3 active:bg-subtle",
+                  (!canOperate || busy) && "opacity-40",
+                )}
+              >
+                <SymbolView
+                  name="pencil"
+                  size={13}
+                  tintColorClassName="accent-icon-muted"
+                  type="monochrome"
+                />
+                <Text numberOfLines={1} className="font-t3-bold text-[14px] text-foreground">
+                  <T context="button on a Bot's email or message draft card: open the editor for its text">
+                    Edit
+                  </T>
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !canOperate || busy }}
+                disabled={!canOperate || busy}
+                onPress={() => reply(NUKO_DRAFT_DISCARD_ANSWER)}
+                className={cn(
+                  "min-h-11 shrink justify-center rounded-xl px-3 active:bg-subtle",
+                  (!canOperate || busy) && "opacity-40",
+                )}
+              >
+                <Text numberOfLines={1} className="font-t3-bold text-[14px] text-foreground-muted">
+                  <T context="button on a Bot's email or message draft card: do not send it">
+                    Discard
+                  </T>
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: sendDisabled }}
+                disabled={sendDisabled}
+                onPress={() => reply(nukoDraftSendAnswer(draft, edit))}
+                className={cn(
+                  "min-h-11 shrink justify-center rounded-xl bg-primary px-4 active:opacity-70",
+                  sendDisabled && "opacity-40",
+                )}
+              >
+                <Text
+                  numberOfLines={1}
+                  className="font-t3-bold text-[14px] text-primary-foreground"
+                >
+                  <T context="button on a Bot's email or message draft card: approve and send it as shown">
+                    Send
+                  </T>
+                </Text>
+              </Pressable>
+            </View>
+            <DraftEditorSheet
+              visible={editing}
+              draft={draft}
+              edit={edit}
+              block={block}
+              onChange={setEdited}
+              onClose={() => setEditing(false)}
+            />
+          </>
+        ) : view.status === "closed" ? (
+          <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
+            {view.by === "bot" ? (
+              view.reason !== null ? (
+                gt({
+                  context: "a Bot's draft card that the Bot closed with a reason",
+                })`Resolved: ${{ reason: view.reason }}`
+              ) : (
+                <T context="a Bot's draft card that the Bot closed">Resolved</T>
+              )
+            ) : (
+              <T context="a Bot's draft card that Julio dismissed">Dismissed</T>
+            )}
+          </Text>
+        ) : view.status === "unknown" ? null : (
+          <>
+            {view.status === "answered" && view.text !== "" ? (
+              <Text selectable className="px-1 font-sans text-[15px] text-foreground">
+                {view.text}
+              </Text>
+            ) : null}
+            <DeliveryLine view={view} canOperate={canOperate} busy={busy} onSendAgain={sendAgain} />
+          </>
         )}
       </View>
-      <DraftBody body={shown.body} muted={struck} />
-      {open ? (
-        <>
-          {error === null ? <DraftBlockLine block={block} /> : null}
-          {error === null ? null : (
-            <Text className="px-1 font-sans text-xs text-warning-foreground">{error}</Text>
-          )}
-          <View className="flex-row flex-wrap items-center justify-end gap-2">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ disabled: !canOperate || busy }}
-              disabled={!canOperate || busy}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setEditing(true);
-              }}
-              className={cn(
-                "mr-auto min-h-11 flex-row items-center gap-1.5 rounded-xl px-3 active:bg-subtle",
-                (!canOperate || busy) && "opacity-40",
-              )}
-            >
-              <SymbolView
-                name="pencil"
-                size={13}
-                tintColorClassName="accent-icon-muted"
-                type="monochrome"
-              />
-              <Text className="font-t3-bold text-[14px] text-foreground">
-                <T context="button on a Bot's email or message draft card: open the editor for its text">
-                  Edit
-                </T>
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ disabled: !canOperate || busy }}
-              disabled={!canOperate || busy}
-              onPress={() => reply(NUKO_DRAFT_DISCARD_ANSWER)}
-              className={cn(
-                "min-h-11 justify-center rounded-xl px-3 active:bg-subtle",
-                (!canOperate || busy) && "opacity-40",
-              )}
-            >
-              <Text className="font-t3-bold text-[14px] text-foreground-muted">
-                <T context="button on a Bot's email or message draft card: do not send it">
-                  Discard
-                </T>
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ disabled: sendDisabled }}
-              disabled={sendDisabled}
-              onPress={() => reply(nukoDraftSendAnswer(draft, edit))}
-              className={cn(
-                "min-h-11 justify-center rounded-xl bg-primary px-4 active:opacity-70",
-                sendDisabled && "opacity-40",
-              )}
-            >
-              <Text className="font-t3-bold text-[14px] text-primary-foreground">
-                <T context="button on a Bot's email or message draft card: approve and send it as shown">
-                  Send
-                </T>
-              </Text>
-            </Pressable>
-          </View>
-          <DraftEditorSheet
-            visible={editing}
-            draft={draft}
-            edit={edit}
-            block={block}
-            onChange={setEdited}
-            onClose={() => setEditing(false)}
-          />
-        </>
-      ) : view.status === "closed" ? (
-        <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
-          {view.by === "bot" ? (
-            view.reason !== null ? (
-              gt({
-                context: "a Bot's draft card that the Bot closed with a reason",
-              })`Resolved: ${{ reason: view.reason }}`
-            ) : (
-              <T context="a Bot's draft card that the Bot closed">Resolved</T>
-            )
-          ) : (
-            <T context="a Bot's draft card that Julio dismissed">Dismissed</T>
-          )}
-        </Text>
-      ) : view.status === "unknown" ? null : (
-        <>
-          {view.status === "answered" && view.text !== "" ? (
-            <Text selectable className="px-1 font-sans text-[15px] text-foreground">
-              {view.text}
-            </Text>
-          ) : null}
-          <DeliveryLine view={view} canOperate={canOperate} busy={busy} onSendAgain={sendAgain} />
-        </>
-      )}
     </View>
   );
 }

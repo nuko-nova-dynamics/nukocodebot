@@ -70,6 +70,8 @@ function WorkerApproval({
           <OtherThreadApproval thread={request.thread} approval={approval} />
           {/* nuko: approve and save an Allow rule for this kind of action. */}
           <NukoAlwaysAllowButton
+            // nuko: on its own card, so the chat never shows through its rule text.
+            className="rounded-[20px] border border-border bg-card-alt px-4 py-3"
             botRef={botRef}
             worker={request.thread}
             approval={{
@@ -99,7 +101,8 @@ export function BotWorkerRequests({
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
   if (requests.length === 0) return null;
   return (
-    <Animated.View style={heightStyle} className="overflow-hidden">
+    // nuko: opaque, so the chat scrolling under the panel never shows through its titles.
+    <Animated.View style={heightStyle} className="overflow-hidden bg-screen">
       <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
         {requests.map((request) => (
           <WorkerApproval

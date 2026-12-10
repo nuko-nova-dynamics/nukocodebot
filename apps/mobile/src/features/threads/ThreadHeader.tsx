@@ -1,4 +1,4 @@
-import type { NukoBoxSummary, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
@@ -14,8 +14,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu, AppBarTitleAvatar } from "../../components/ui/AppBar.types";
 import { BotHeaderAvatar, BotHeaderTitle, useOpenBotThread } from "../bots/BotHeaderAvatar";
-import { nukoBoxBadgeText } from "../nuko/boxes/boxes"; // nuko:
-import { useShowNukoBoxDetails } from "../nuko/boxes/NukoBoxBadge"; // nuko:
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
@@ -49,8 +47,6 @@ export function ThreadHeader(props: {
     readonly isWorker: boolean;
   } | null;
   readonly onOpenBotInspector?: () => void;
-  /** nuko: the instabox box the thread runs on, when it runs on one. */
-  readonly box?: NukoBoxSummary | null;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -66,7 +62,6 @@ export function ThreadHeader(props: {
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const agentsVisible = props.inspectorMode === "agents" && panes.auxiliaryPaneVisible;
   const openBotThread = useOpenBotThread();
-  const showBoxDetails = useShowNukoBoxDetails(); // nuko:
   const { bot, onOpenBotInspector } = props;
   const botPanelVisible = props.inspectorMode === "bot" && panes.auxiliaryPaneVisible;
   // A Bot's own chat reads like a conversation: no code tools, its avatar and name centered.
@@ -92,16 +87,6 @@ export function ThreadHeader(props: {
           onPress: () => openBotThread(bot.ref),
         };
   const actions: AppBarAction[] = [];
-  // nuko: the box's details, as web's badge tooltip shows them; its line is in the subtitle.
-  const box = props.box ?? null;
-  if (box !== null) {
-    actions.push({
-      accessibilityLabel: nukoBoxBadgeText(box, m).details,
-      icon: "cube",
-      separateBackground: false,
-      onPress: () => showBoxDetails(box),
-    });
-  }
   if (botChat === null && props.hasSubagents && props.onOpenAgentsInspector) {
     actions.push({
       accessibilityLabel: gt`Agents`,

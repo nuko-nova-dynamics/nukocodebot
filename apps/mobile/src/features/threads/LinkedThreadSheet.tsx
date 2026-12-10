@@ -35,7 +35,7 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useBoxSummary } from "../../state/boxes"; // nuko:
 import { useEnvironments } from "../../state/environments";
 import { nukoBoxBadgeText } from "../nuko/boxes/boxes"; // nuko:
-import { useShowNukoBoxDetails } from "../nuko/boxes/NukoBoxBadge"; // nuko:
+import { useNukoBoxDetails } from "../nuko/boxes/NukoBoxBadge"; // nuko:
 import {
   buildThreadFeed,
   createThreadFeedCache,
@@ -410,7 +410,7 @@ export function LinkedThreadView(props: {
   const working = projection !== null && isLinkedThreadWorking(projection);
   // nuko: the instabox box the thread runs on, asked of the environment that links it, as on web.
   const box = useBoxSummary([target.viaEnvironmentId], target.environmentId, useIsFocused());
-  const showBoxDetails = useShowNukoBoxDetails();
+  const boxDetails = useNukoBoxDetails(box);
   // nuko: the box's line goes in the header's subtitle and its details behind a cube, as on the
   // thread screen, so both stay on screen however far the messages scroll.
   const boxText = box === null ? null : nukoBoxBadgeText(box, m);
@@ -446,6 +446,7 @@ export function LinkedThreadView(props: {
   };
   return (
     <View collapsable={false} className={inInspector ? "flex-1 bg-screen" : "flex-1 bg-sheet"}>
+      {boxDetails.sheet /* nuko: */}
       <ThreadInspectorHeader
         {...presentation}
         title={projection?.thread.title || target.title || gt`Thread on ${{ label }}`}
@@ -458,7 +459,7 @@ export function LinkedThreadView(props: {
                   accessibilityLabel: boxText.details,
                   icon: "cube",
                   separateBackground: false,
-                  onPress: () => showBoxDetails(box),
+                  onPress: boxDetails.open,
                 },
               ],
             })}
