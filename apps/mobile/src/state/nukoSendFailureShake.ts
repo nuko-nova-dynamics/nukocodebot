@@ -4,8 +4,8 @@ import { nukoReportSendFailed } from "@t3tools/shared/nuko/sendFailures";
 const shaken = new Set<string>();
 
 /**
- * A queued message's send failed: the server rejected it, or the request failed on the way (a
- * timeout or a dropped connection) and the outbox will retry it. A Bot's avatar shakes on the
+ * A queued message's send failed: the server rejected it or never answered it in time (both
+ * hand it back), or its connection dropped on the way and the outbox will retry it. A Bot's avatar shakes on the
  * first failure of each message, not on every retry or reconnect.
  */
 export function nukoQueuedSendFailed(input: {

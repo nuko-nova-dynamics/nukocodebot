@@ -42,7 +42,7 @@ import {
   type SupervisorConnectionState,
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
-import { isLostTransportCause } from "../rpc/client.ts";
+import { isEnvironmentRpcTimeout, isLostTransportCause } from "../rpc/client.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
@@ -570,7 +570,9 @@ describe("V2 environment commands", () => {
       yield* TestClock.adjust("1 minute");
 
       expect(sendFiber.pollUnsafe()).toBeDefined();
-      expect((yield* Fiber.join(sendFiber))._tag).toBe("EnvironmentRpcUnavailableError");
+      const timedOut = yield* Fiber.join(sendFiber);
+      expect(timedOut._tag).toBe("EnvironmentRpcUnavailableError");
+      expect(isEnvironmentRpcTimeout(timedOut)).toBe(true);
       expect(commands.map((command) => command.commandId)).toEqual(["command-unanswered"]);
     }).pipe(Effect.provide(layerTestRandom)),
   );

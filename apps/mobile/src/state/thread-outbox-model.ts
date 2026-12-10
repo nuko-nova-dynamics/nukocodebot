@@ -28,6 +28,7 @@ import {
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
 import * as Schema from "effect/Schema";
+import { isEnvironmentRpcTimeout } from "@t3tools/client-runtime/rpc";
 
 export {
   resolveThreadOutboxDeliveryAction,
@@ -262,8 +263,12 @@ export function resolveThreadOutboxFailureAction(input: {
   readonly error: unknown;
   readonly interrupted: boolean;
 }): ThreadOutboxFailureAction {
+  if (input.interrupted) return "retry";
+  // A live session sent it and the host never answered: retrying would wait out the timeout
+  // again and again, so the message goes back to the composer as failed.
+  if (isEnvironmentRpcTimeout(input.error)) return "restore";
   // A rejected command ID is answered from its stored receipt, so only transport failures can heal.
-  return input.interrupted || shouldRetryThreadOutboxDelivery(input.error) ? "retry" : "restore";
+  return shouldRetryThreadOutboxDelivery(input.error) ? "retry" : "restore";
 }
 
 export type AcknowledgedThreadMessage = QueuedThreadMessage & {

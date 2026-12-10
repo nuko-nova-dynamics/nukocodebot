@@ -488,7 +488,7 @@ export function NukoBotRsiSection(props: {
           />
         </View>
         <View className="border-t border-separator">
-          <ListActionRow
+          <ListRow
             icon="magnifyingglass"
             label={gt`Review my usage`}
             description={gt`What's using the most across your Bots and routines, and how to use less.`}

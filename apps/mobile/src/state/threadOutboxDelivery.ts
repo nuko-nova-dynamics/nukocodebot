@@ -623,6 +623,25 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
   },
 );
 
+/**
+ * nuko: hands a message that did not send back to its draft, and shakes a Bot's avatar once for
+ * it: not again on each blocked retry, nor after an earlier dropped connection already shook.
+ */
+export const handBackFailedQueuedMessage = Effect.fn("ThreadOutbox.handBackFailedMessage")(
+  function* (queuedMessage: QueuedThreadMessage, message: string, alreadyBlocked: boolean) {
+    // Read before the hand-back, whose queue removal forgets an earlier shake.
+    const alreadyShook = nukoSendAlreadyShook(queuedMessage.messageId);
+    const result = yield* restoreRejectedQueuedMessage(queuedMessage, message);
+    if (!alreadyShook && (result === "restored" || (result === "blocked" && !alreadyBlocked))) {
+      nukoQueuedSendFailed({
+        messageId: queuedMessage.messageId,
+        threadId: queuedMessage.threadId,
+      });
+    }
+    return result;
+  },
+);
+
 /** Derive keys from message ids so failed recovery retries reuse the same draft. */
 function recoveryDraftKey(queuedMessage: QueuedThreadMessage): string {
   return queuedMessage.creation
@@ -763,9 +782,9 @@ export function reportCommandFailure(
       cause: commandResult.cause,
     },
   });
-  // nuko: the message went out and failed on the way (a timeout or a dropped connection, which
-  // the outbox retries): a Bot's avatar shakes, once per message. A rejection shakes when the
-  // message is handed back; no session yet, or a settings sync, is not a failed send.
+  // nuko: the message went out and its connection dropped, which the outbox retries: a Bot's
+  // avatar shakes, once per message. A rejection or a timeout shakes when the message is handed
+  // back; no session yet, or a settings sync, is not a failed send.
   if (stage === "start-turn" && action === "retry" && !interrupted && !nukoNoSession(error)) {
     nukoQueuedSendFailed({ messageId: queuedMessage.messageId, threadId: queuedMessage.threadId });
   }
@@ -864,21 +883,12 @@ export function createThreadOutboxDelivery(): {
     queuedMessage: QueuedThreadMessage,
     message: string,
   ) {
-    // nuko: read before the hand-back, whose queue removal forgets an earlier timeout's shake.
-    const alreadyShook = nukoSendAlreadyShook(queuedMessage.messageId);
-    const result = yield* restoreRejectedQueuedMessage(queuedMessage, message);
+    const result = yield* handBackFailedQueuedMessage(
+      queuedMessage,
+      message,
+      blockedRecoveries.has(queuedMessage.messageId),
+    );
     if (result === "retry") return yield* retryDelivery;
-    // nuko: the message did not send; a Bot's avatar shakes (once, not on each blocked retry).
-    if (
-      !alreadyShook &&
-      (result === "restored" ||
-        (result === "blocked" && !blockedRecoveries.has(queuedMessage.messageId)))
-    ) {
-      nukoQueuedSendFailed({
-        messageId: queuedMessage.messageId,
-        threadId: queuedMessage.threadId,
-      });
-    }
     if (result !== "blocked" || disposed || blockedRecoveries.has(queuedMessage.messageId)) {
       return;
     }

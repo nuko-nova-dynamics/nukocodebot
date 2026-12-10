@@ -98,7 +98,9 @@ export function BotWorkerRequests({
   maxHeight: DerivedValue<number>;
 }) {
   const requests = useAtomValue(botWorkerRequestsAtom(botRef));
-  const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
+  // nuko: all the room the composer panels get (at most 560 pt), so a whole request fits, its
+  // Decline and "Always allow next time" card included (about 410 pt on a phone).
+  const heightStyle = useAnimatedStyle(() => ({ maxHeight: maxHeight.value }));
   if (requests.length === 0) return null;
   return (
     // nuko: opaque, so the chat scrolling under the panel never shows through its titles.
