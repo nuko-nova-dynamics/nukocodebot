@@ -11,8 +11,15 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { botWorkerRequestsAtom } from "../../state/threads";
 import { OtherThreadApproval } from "../threads/ChildThreadApprovals";
+import { NukoAlwaysAllowButton } from "../nuko/approvalRules/NukoApprovalRuleActions"; // nuko:
 
-function WorkerApproval({ request }: { request: BotWorkerRequest }) {
+function WorkerApproval({
+  request,
+  botRef,
+}: {
+  request: BotWorkerRequest;
+  botRef: ScopedThreadRef | null;
+}) {
   const gt = useGT();
   const [collapsed, setCollapsed] = useState(false);
   const { approval } = request;
@@ -61,6 +68,18 @@ function WorkerApproval({ request }: { request: BotWorkerRequest }) {
       {collapsed ? null : (
         <View className="gap-2">
           <OtherThreadApproval thread={request.thread} approval={approval} />
+          {/* nuko: approve and save an Allow rule for this kind of action. */}
+          <NukoAlwaysAllowButton
+            botRef={botRef}
+            worker={request.thread}
+            approval={{
+              requestId: approval.requestId,
+              requestKind: approval.requestKind,
+              detail: approval.detail,
+              options: approval.options,
+              live: approval.responseCapability === "live",
+            }}
+          />
         </View>
       )}
     </View>
@@ -90,6 +109,7 @@ export function BotWorkerRequests({
               request.approval.requestId,
             ])}
             request={request}
+            botRef={botRef}
           />
         ))}
       </ScrollView>

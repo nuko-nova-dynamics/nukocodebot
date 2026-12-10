@@ -1,14 +1,16 @@
 import {
   AuthOrchestrationOperateScope,
-  NUKO_APPROVAL_RULES_MAX,
-  nukoAlwaysAllowRuleText,
-  nukoApprovalOffers,
   type ProviderApprovalOption,
   type RuntimeRequestId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  type NukoAlwaysAllowApproval as NukoAlwaysAllowRequest,
+  nukoAlwaysAllow,
+  nukoAlwaysAllowOffer,
+} from "@t3tools/client-runtime/nuko/approval-rules";
 import { T, useGT, Var } from "gt-react";
 import { ShieldCheckIcon, TimerOffIcon, XIcon } from "lucide-react";
 import { useState } from "react";
@@ -29,12 +31,8 @@ export function useNukoWorkerBot(worker: ScopedThreadRef): ScopedThreadRef | nul
   return botId === null ? null : scopeThreadRef(worker.environmentId, botId as ThreadId);
 }
 
-export interface NukoAlwaysAllowApproval {
+export interface NukoAlwaysAllowApproval extends NukoAlwaysAllowRequest {
   readonly requestId: RuntimeRequestId;
-  readonly requestKind: string;
-  readonly detail?: string | undefined;
-  readonly options?: ReadonlyArray<Pick<ProviderApprovalOption, "decision">> | undefined;
-  readonly live: boolean;
 }
 
 /**
@@ -54,50 +52,45 @@ export function NukoAlwaysAllowButton(props: {
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
-  if (
-    props.botRef === null ||
-    !editor.isBot ||
-    !editor.canEdit ||
-    !canRespond ||
-    !props.approval.live ||
-    !nukoApprovalOffers(props.approval.options, "accept")
-  )
-    return null;
+  const offer =
+    props.botRef === null || !editor.isBot || !editor.canEdit || !canRespond
+      ? null
+      : nukoAlwaysAllowOffer(editor.rules, props.approval);
+  if (props.botRef === null || offer === null) return null;
   const botRef = props.botRef;
-  const ruleText = nukoAlwaysAllowRuleText(props.approval);
-  const exists = editor.rules.some((rule) => rule.kind === "allow" && rule.text === ruleText);
-  // At the limit no rule can be saved, so the button would only approve this one request.
-  if (!exists && editor.rules.length >= NUKO_APPROVAL_RULES_MAX) return null;
+  const { ruleText, exists } = offer;
   const click = async () => {
     if (busy) return;
     setBusy(true);
-    const answered = await respond({
-      environmentId: props.worker.environmentId,
-      input: {
-        threadId: props.worker.threadId,
-        requestId: props.approval.requestId,
-        decision: "accept",
-      },
+    const outcome = await nukoAlwaysAllow(offer, {
+      approve: () =>
+        respond({
+          environmentId: props.worker.environmentId,
+          input: {
+            threadId: props.worker.threadId,
+            requestId: props.approval.requestId,
+            decision: "accept",
+          },
+        }).then((answered) => answered._tag !== "Failure"),
+      addRule: (text) => editor.add("allow", text),
     });
-    if (answered._tag === "Failure") {
-      setBusy(false);
-      toastManager.add({ type: "error", title: gt`Could not approve this request` });
-      return;
-    }
-    const rule = exists ? null : await editor.add("allow", ruleText);
     setBusy(false);
-    if (!exists && rule === null)
+    if (outcome.kind === "not-approved")
+      toastManager.add({ type: "error", title: gt`Could not approve this request` });
+    if (outcome.kind === "unsaved")
       toastManager.add({
         type: "warning",
         title: gt`Approved this request, but the rule was not saved`,
       });
-    if (rule !== null)
+    if (outcome.kind === "saved") {
+      const { rule } = outcome;
       toastManager.add({
         type: "success",
         title: gt`Approved, and saved a rule for next time`,
         description: rule.text,
         actionProps: { children: gt`Edit rule`, onClick: () => setEditing(rule.id) },
       });
+    }
   };
   return (
     <div className={props.className ?? "mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}>

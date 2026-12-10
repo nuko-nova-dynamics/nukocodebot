@@ -15611,5 +15611,60 @@
     "; ahora ",
     ["hourly"],
     " por hora."
-  ]
+  ],
+  "852d770ba0394d81": "Reglas de aprobación",
+  "83056c02103998af": "No se pudo aprobar esta solicitud",
+  "11cfd2da4049c197": "Permitir siempre a partir de ahora",
+  "89e4c5c259270e26": "Editar regla",
+  "fc3c0e75084b31bd": "Aprobaciones vencidas",
+  "263b8c61dff20846": [
+    "Tu regla ya dice: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Añade la regla: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Editar regla",
+  "976cfb3ac4589928": [
+    "Sin respuesta a tiempo, así que ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " no hizo esto:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Permitir",
+  "40d2aded403b871e": "Preguntar",
+  "357be334aa0741fd": "Nueva regla de aprobación",
+  "2b82f76f759b7e88": "Editar regla de aprobación",
+  "871a23ac9044dbae": "Regla",
+  "0b1de4788e30626c": "Por ejemplo: ejecutar el conjunto de pruebas en su espacio de trabajo",
+  "b0ac4c70c89e07d7": "Por ejemplo: cualquier cosa que haga push a un remoto",
+  "7df20d143cb88f8d": "Añadir regla",
+  "f63e1ba340a697c0": "Guardar regla",
+  "be1e47d669ce8735": "Quitar regla",
+  "6a4bb3be7f6ec55a": ["Editar regla: ", ["text"]],
+  "95fdce6dbbbd218a": "Cada comando o cambio de archivo que pide un trabajador se compara con estas reglas después de las comprobaciones propias del servidor. Preguntar tiene prioridad sobre Permitir, y cuando la comprobación no está segura, te pregunta. Las reglas nunca cubren credenciales, rutas protegidas ni accesos más amplios; esos siguen llegando a ti.",
+  "9483d2dca118999e": "Este Bot ya tiene el máximo de reglas. Quita una primero.",
+  "87920be4ca867afa": "Esta regla se quitó.",
+  "1c1bf40db630165d": "Las acciones que coincidan se aprueban sin preguntarte.",
+  "32eda9f2526febb8": "Las acciones que coincidan siempre te llegan primero.",
+  "71fefdba642dd080": "Este Bot ya tiene el máximo de reglas. Quita una primero.",
+  "111b7c5fe65f1f95": "Solo un dispositivo que puede cambiar los ajustes puede editar reglas.",
+  "a34e3943096fcdfd": "Solo un dispositivo que puede cambiar los ajustes puede añadir o editar reglas.",
+  "721e2bfd10f8bd14": "No se pudieron actualizar las reglas de aprobación",
+  "77fb0ca3181cacf1": "Cargar la regla guardada",
+  "fe7d2f7b2a6ea53b": "Esta regla cambió en otro dispositivo. Cárgala para ver el cambio y luego vuelve a editarla."
 }

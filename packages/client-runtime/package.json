@@ -532,6 +532,10 @@
       "types": "./src/nuko/botChatTint.ts",
       "default": "./src/nuko/botChatTint.ts"
     },
+    "./nuko/approval-rules": {
+      "types": "./src/nuko/approvalRules.ts",
+      "default": "./src/nuko/approvalRules.ts"
+    },
     "./nuko/backup-model": {
       "types": "./src/nuko/backupModel.ts",
       "default": "./src/nuko/backupModel.ts"

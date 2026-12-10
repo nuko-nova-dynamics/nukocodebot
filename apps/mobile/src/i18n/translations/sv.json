@@ -15456,5 +15456,60 @@
     "; nu ",
     ["hourly"],
     " i timmen."
-  ]
+  ],
+  "852d770ba0394d81": "Godkännanderegler",
+  "83056c02103998af": "Det gick inte att godkänna den här begäran",
+  "11cfd2da4049c197": "Tillåt alltid från och med nu",
+  "89e4c5c259270e26": "Redigera regel",
+  "fc3c0e75084b31bd": "Förfallna godkännanden",
+  "263b8c61dff20846": [
+    "Din regel säger redan: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Lägger till regeln: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Redigera regel",
+  "976cfb3ac4589928": [
+    "Inget svar i tid, så ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " gjorde inte detta:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Tillåt",
+  "40d2aded403b871e": "Fråga först",
+  "357be334aa0741fd": "Ny godkännanderegel",
+  "2b82f76f759b7e88": "Redigera godkännanderegel",
+  "871a23ac9044dbae": "Regel",
+  "0b1de4788e30626c": "Till exempel: köra testsviten i dess arbetsyta",
+  "b0ac4c70c89e07d7": "Till exempel: allt som pushar till en fjärr",
+  "7df20d143cb88f8d": "Lägg till regel",
+  "f63e1ba340a697c0": "Spara regel",
+  "be1e47d669ce8735": "Ta bort regel",
+  "6a4bb3be7f6ec55a": ["Redigera regel: ", ["text"]],
+  "95fdce6dbbbd218a": "Varje kommando eller filändring som en arbetare ber om kontrolleras mot de här reglerna efter serverns egna kontroller. Fråga först går före Tillåt, och när kontrollen är osäker frågar den dig. Regler gäller aldrig inloggningsuppgifter, skyddade sökvägar eller bredare åtkomst; de kommer fortfarande till dig.",
+  "9483d2dca118999e": "Den här Boten har redan så många regler den kan ha. Ta bort en först.",
+  "87920be4ca867afa": "Den här regeln har tagits bort.",
+  "1c1bf40db630165d": "Matchande åtgärder godkänns utan att du tillfrågas.",
+  "32eda9f2526febb8": "Matchande åtgärder kommer alltid till dig först.",
+  "71fefdba642dd080": "Den här Boten har redan så många regler den kan ha. Ta bort en först.",
+  "111b7c5fe65f1f95": "Bara en enhet som kan ändra inställningar kan redigera regler.",
+  "a34e3943096fcdfd": "Bara en enhet som kan ändra inställningar kan lägga till eller redigera regler.",
+  "721e2bfd10f8bd14": "Det gick inte att uppdatera godkännandereglerna",
+  "77fb0ca3181cacf1": "Läs in den sparade regeln",
+  "fe7d2f7b2a6ea53b": "Den här regeln ändrades på en annan enhet. Läs in den för att se ändringen och redigera sedan igen."
 }

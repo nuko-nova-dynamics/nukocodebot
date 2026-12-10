@@ -16720,5 +16720,60 @@
     "; teraz ",
     ["hourly"],
     " za godzinę."
-  ]
+  ],
+  "852d770ba0394d81": "Reguły zatwierdzania",
+  "83056c02103998af": "Nie udało się zatwierdzić tej prośby",
+  "11cfd2da4049c197": "Odtąd zawsze zezwalaj",
+  "89e4c5c259270e26": "Edytuj regułę",
+  "fc3c0e75084b31bd": "Wygasłe zatwierdzenia",
+  "263b8c61dff20846": [
+    "Twoja reguła już mówi: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Dodaje regułę: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Edytuj regułę",
+  "976cfb3ac4589928": [
+    "Brak odpowiedzi na czas, więc bot „",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "” tego nie zrobił:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Zezwalaj",
+  "40d2aded403b871e": "Pytaj",
+  "357be334aa0741fd": "Nowa reguła zatwierdzania",
+  "2b82f76f759b7e88": "Edytuj regułę zatwierdzania",
+  "871a23ac9044dbae": "Reguła",
+  "0b1de4788e30626c": "Na przykład: uruchamianie zestawu testów w jego obszarze roboczym",
+  "b0ac4c70c89e07d7": "Na przykład: wszystko, co wypycha zmiany do zdalnego repozytorium",
+  "7df20d143cb88f8d": "Dodaj regułę",
+  "f63e1ba340a697c0": "Zapisz regułę",
+  "be1e47d669ce8735": "Usuń regułę",
+  "6a4bb3be7f6ec55a": ["Edytuj regułę: ", ["text"]],
+  "95fdce6dbbbd218a": "Po własnych kontrolach serwer sprawdza pod kątem tych reguł wszystkie polecenia i zmiany plików, o które prosi agent. Pytaj ma pierwszeństwo przed Zezwalaj, a gdy kontrola nie ma pewności, pyta Ciebie. Reguły nigdy nie obejmują danych uwierzytelniających, chronionych ścieżek ani szerszego dostępu; te nadal trafiają do Ciebie.",
+  "9483d2dca118999e": "Ten Bot ma już maksymalną liczbę reguł. Najpierw usuń jedną.",
+  "87920be4ca867afa": "Ta reguła została usunięta.",
+  "1c1bf40db630165d": "Pasujące działania są zatwierdzane bez pytania.",
+  "32eda9f2526febb8": "Pasujące działania zawsze najpierw trafiają do Ciebie.",
+  "71fefdba642dd080": "Ten Bot ma już maksymalną liczbę reguł. Najpierw usuń jedną.",
+  "111b7c5fe65f1f95": "Tylko urządzenie, które może zmieniać ustawienia, może edytować reguły.",
+  "a34e3943096fcdfd": "Tylko urządzenie, które może zmieniać ustawienia, może dodawać lub edytować reguły.",
+  "721e2bfd10f8bd14": "Nie udało się zaktualizować reguł zatwierdzania",
+  "77fb0ca3181cacf1": "Wczytaj zapisaną regułę",
+  "fe7d2f7b2a6ea53b": "Ta reguła została zmieniona na innym urządzeniu. Wczytaj ją, aby zobaczyć zmianę, a potem edytuj ponownie."
 }

@@ -199,6 +199,10 @@ vi.mock("../state/entities", () => ({
 // nuko: ThreadFeed's Bot rows build these atoms from the connection runtime, which loads expo-crypto.
 vi.mock("../features/nuko/botChat/botChatState", () => ({ botChatEnvironment: {} }));
 vi.mock("../features/nuko/routines/routinesState", () => ({ routineEnvironment: {} }));
+// nuko: NukoBotActionRow -> the auto-approved line, whose rule sheet and hook need native modules.
+vi.mock("../features/nuko/approvalRules/NukoApprovalRuleActions", () => ({
+  NukoAutoApprovedLine: () => null,
+}));
 vi.mock("../features/bots/useBotChatRunIds", () => ({
   useBotChatRunIds: () => new Set<string>(),
   useBotFoldedQuestionIds: () => new Set<string>(),

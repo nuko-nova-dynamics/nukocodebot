@@ -15599,5 +15599,60 @@
     "; agora ",
     ["hourly"],
     " por hora."
-  ]
+  ],
+  "852d770ba0394d81": "Regras de aprovação",
+  "83056c02103998af": "Não foi possível aprovar esta solicitação",
+  "11cfd2da4049c197": "Sempre permitir daqui em diante",
+  "89e4c5c259270e26": "Editar regra",
+  "fc3c0e75084b31bd": "Aprovações expiradas",
+  "263b8c61dff20846": [
+    "Sua regra já diz: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Adiciona a regra: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Editar regra",
+  "976cfb3ac4589928": [
+    "Sem resposta a tempo, então ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " não fez isto:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Permitir",
+  "40d2aded403b871e": "Perguntar",
+  "357be334aa0741fd": "Nova regra de aprovação",
+  "2b82f76f759b7e88": "Editar regra de aprovação",
+  "871a23ac9044dbae": "Regra",
+  "0b1de4788e30626c": "Por exemplo: executar a suíte de testes na área de trabalho dele",
+  "b0ac4c70c89e07d7": "Por exemplo: qualquer coisa que faça push para um remoto",
+  "7df20d143cb88f8d": "Adicionar regra",
+  "f63e1ba340a697c0": "Salvar regra",
+  "be1e47d669ce8735": "Remover regra",
+  "6a4bb3be7f6ec55a": ["Editar regra: ", ["text"]],
+  "95fdce6dbbbd218a": "Cada comando ou alteração de arquivo que um trabalhador pede é comparado com estas regras depois das verificações do próprio servidor. Perguntar tem prioridade sobre Permitir, e quando a verificação não tem certeza, ela pergunta a você. As regras nunca cobrem credenciais, caminhos protegidos ou acesso mais amplo; esses pedidos continuam chegando a você.",
+  "9483d2dca118999e": "Este Bot já tem o máximo de regras. Remova uma primeiro.",
+  "87920be4ca867afa": "Esta regra foi removida.",
+  "1c1bf40db630165d": "Ações correspondentes são aprovadas sem perguntar a você.",
+  "32eda9f2526febb8": "Ações correspondentes sempre chegam a você primeiro.",
+  "71fefdba642dd080": "Este Bot já tem o máximo de regras. Remova uma primeiro.",
+  "111b7c5fe65f1f95": "Só um dispositivo que pode alterar as configurações pode editar regras.",
+  "a34e3943096fcdfd": "Só um dispositivo que pode alterar as configurações pode adicionar ou editar regras.",
+  "721e2bfd10f8bd14": "Falha ao atualizar as regras de aprovação",
+  "77fb0ca3181cacf1": "Carregar a regra salva",
+  "fe7d2f7b2a6ea53b": "Esta regra foi alterada em outro dispositivo. Carregue-a para ver a alteração e depois edite de novo."
 }

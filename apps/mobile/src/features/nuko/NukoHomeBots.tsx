@@ -33,6 +33,8 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { botChatEnvironment, questionsWaitingAtom } from "./botChat/botChatState";
 import { routineApprovalsAtom } from "./routines/routinesState";
+import { NukoAlwaysAllowButton } from "./approvalRules/NukoApprovalRuleActions";
+import { useNukoWorkerBot } from "./approvalRules/useNukoApprovalRules";
 
 type Pane = "screen" | "sidebar";
 
@@ -72,6 +74,7 @@ function AnswerApproval(props: {
     connected &&
     props.approval.live;
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
+  const botRef = useNukoWorkerBot(thread);
   const [responding, setResponding] = useState(false);
   const answer = async (decision: ProviderApprovalDecision) => {
     if (!canRespond || responding) return;
@@ -86,7 +89,7 @@ function AnswerApproval(props: {
     <View
       className={cn(
         THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
-        "flex-row gap-2 pb-2 ps-[38px]",
+        "flex-row flex-wrap gap-2 pb-2 ps-[38px]",
         props.pane === "sidebar" && "px-3 ps-[50px]",
       )}
     >
@@ -107,6 +110,19 @@ function AnswerApproval(props: {
           label={gt({ context: "answer to a yes or no question" })`No`}
           disabled={!canRespond || responding}
           onPress={() => void answer("decline")}
+        />
+      ) : null}
+      {props.approval.yes ? (
+        <NukoAlwaysAllowButton
+          botRef={botRef}
+          worker={thread}
+          approval={{
+            requestId,
+            requestKind: props.approval.requestKind,
+            detail: props.approval.detail,
+            live: props.approval.live,
+          }}
+          className="w-full"
         />
       ) : null}
     </View>

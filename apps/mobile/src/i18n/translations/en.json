@@ -15396,5 +15396,60 @@
     "; now ",
     ["hourly"],
     " an hour."
-  ]
+  ],
+  "852d770ba0394d81": "Approval rules",
+  "83056c02103998af": "Could not approve this request",
+  "11cfd2da4049c197": "Always allow next time",
+  "89e4c5c259270e26": "Edit rule",
+  "fc3c0e75084b31bd": "Lapsed approvals",
+  "263b8c61dff20846": [
+    "Your rule already says: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Adds the rule: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Edit rule",
+  "976cfb3ac4589928": [
+    "No answer in time, so ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " didn't do this:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Allow",
+  "40d2aded403b871e": "Ask first",
+  "357be334aa0741fd": "New approval rule",
+  "2b82f76f759b7e88": "Edit approval rule",
+  "871a23ac9044dbae": "Rule",
+  "0b1de4788e30626c": "Such as: running the test suite in its workspace",
+  "b0ac4c70c89e07d7": "Such as: anything that pushes to a remote",
+  "7df20d143cb88f8d": "Add rule",
+  "f63e1ba340a697c0": "Save rule",
+  "be1e47d669ce8735": "Remove rule",
+  "6a4bb3be7f6ec55a": ["Edit rule: ", ["text"]],
+  "95fdce6dbbbd218a": "Each command or file change a worker asks for is checked against these rules after the server's own checks. Ask first wins over Allow, and when the check is unsure it asks you. Rules never cover credentials, protected paths or wider access; those still come to you.",
+  "9483d2dca118999e": "This Bot has the most rules it can keep. Remove one first.",
+  "87920be4ca867afa": "This rule was removed.",
+  "1c1bf40db630165d": "Matching actions are approved without asking you.",
+  "32eda9f2526febb8": "Matching actions always come to you first.",
+  "71fefdba642dd080": "This Bot has the most rules it can keep. Remove one first.",
+  "111b7c5fe65f1f95": "Only a device that can change settings can edit rules.",
+  "a34e3943096fcdfd": "Only a device that can change settings can add or edit rules.",
+  "721e2bfd10f8bd14": "Failed to update the approval rules",
+  "77fb0ca3181cacf1": "Load the saved rule",
+  "fe7d2f7b2a6ea53b": "This rule changed on another device. Load it to see the change, then edit again."
 }

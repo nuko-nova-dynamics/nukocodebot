@@ -15656,5 +15656,60 @@
     "; jetzt ",
     ["hourly"],
     " pro Stunde."
-  ]
+  ],
+  "852d770ba0394d81": "Genehmigungsregeln",
+  "83056c02103998af": "Diese Anfrage konnte nicht genehmigt werden",
+  "11cfd2da4049c197": "Künftig immer erlauben",
+  "89e4c5c259270e26": "Regel bearbeiten",
+  "fc3c0e75084b31bd": "Verfallene Genehmigungen",
+  "263b8c61dff20846": [
+    "Deine Regel sagt bereits: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Fügt die Regel hinzu: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Regel bearbeiten",
+  "976cfb3ac4589928": [
+    "Keine Antwort rechtzeitig, daher hat ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " das nicht ausgeführt:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Erlauben",
+  "40d2aded403b871e": "Erst fragen",
+  "357be334aa0741fd": "Neue Genehmigungsregel",
+  "2b82f76f759b7e88": "Genehmigungsregel bearbeiten",
+  "871a23ac9044dbae": "Regel",
+  "0b1de4788e30626c": "Zum Beispiel: die Testsuite im Arbeitsbereich des Workers ausführen",
+  "b0ac4c70c89e07d7": "Zum Beispiel: alles, was zu einem Remote pusht",
+  "7df20d143cb88f8d": "Regel hinzufügen",
+  "f63e1ba340a697c0": "Regel speichern",
+  "be1e47d669ce8735": "Regel entfernen",
+  "6a4bb3be7f6ec55a": ["Regel bearbeiten: ", ["text"]],
+  "95fdce6dbbbd218a": "Jeder Befehl und jede Dateiänderung, die ein Worker anfragt, wird nach den eigenen Prüfungen des Servers mit diesen Regeln abgeglichen. Erst fragen hat Vorrang vor Erlauben, und wenn die Prüfung unsicher ist, fragt sie dich. Regeln gelten nie für Zugangsdaten, geschützte Pfade oder weitergehende Zugriffe; diese landen weiterhin bei dir.",
+  "9483d2dca118999e": "Dieser Bot hat schon so viele Regeln, wie er behalten kann. Entferne zuerst eine.",
+  "87920be4ca867afa": "Diese Regel wurde entfernt.",
+  "1c1bf40db630165d": "Passende Aktionen werden genehmigt, ohne dich zu fragen.",
+  "32eda9f2526febb8": "Passende Aktionen kommen immer zuerst zu dir.",
+  "71fefdba642dd080": "Dieser Bot hat schon so viele Regeln, wie er behalten kann. Entferne zuerst eine.",
+  "111b7c5fe65f1f95": "Nur ein Gerät, das Einstellungen ändern darf, kann Regeln bearbeiten.",
+  "a34e3943096fcdfd": "Nur ein Gerät, das Einstellungen ändern darf, kann Regeln hinzufügen oder bearbeiten.",
+  "721e2bfd10f8bd14": "Die Genehmigungsregeln konnten nicht aktualisiert werden",
+  "77fb0ca3181cacf1": "Gespeicherte Regel laden",
+  "fe7d2f7b2a6ea53b": "Diese Regel wurde auf einem anderen Gerät geändert. Lade sie, um die Änderung zu sehen, und bearbeite sie dann erneut."
 }

@@ -45,6 +45,7 @@ import { describeTrigger, webhookRateLabel } from "../routines/routineTrigger";
 import { botChatEnvironment } from "./botChatState";
 import { nukoCardOutcomeUnknown, type NukoCardRequestFailure } from "./cardRequest";
 import { NukoQuestionCard } from "./NukoQuestionCard";
+import { NukoAutoApprovedLine } from "../approvalRules/NukoApprovalRuleActions";
 
 /** One plain line: an icon, what the Bot did, and, when it has one, a tap that opens it. */
 function ActionLine(props: {
@@ -866,19 +867,15 @@ export function NukoBotActionRow(props: {
     case "approval_rule":
       return (
         <View>
-          {action.approvals.map((approved) => {
-            const label = gt`${{ title: approved.title }}: auto-approved by your saved rule`;
-            return (
-              <ActionLine
-                key={`${approved.threadId}:${approved.ruleId}`}
-                icon="checkmark.circle"
-                label={label}
-                onOpen={() => open(approved.threadId)}
-              >
-                {label}
-              </ActionLine>
-            );
-          })}
+          {action.approvals.map((approved) => (
+            <NukoAutoApprovedLine
+              key={`${approved.threadId}:${approved.ruleId}`}
+              botRef={scopeThreadRef(environmentId, bot.threadId)}
+              title={approved.title}
+              ruleId={approved.ruleId}
+              onOpenWorker={() => open(approved.threadId)}
+            />
+          ))}
         </View>
       );
     case "proactive_proposal":

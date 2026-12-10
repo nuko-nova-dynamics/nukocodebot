@@ -59,6 +59,7 @@ import { NukoBotHomeSection } from "../nuko/NukoBotHomeSection"; // nuko: the Bo
 import { NukoBotBackupSection } from "../nuko/NukoBotBackupSection"; // nuko: the Bot's backup model
 import { NukoBotProjectsSection } from "../nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
 import { NukoBotToolsSection } from "../nuko/NukoBotToolsSection"; // nuko: the Bot's own tools
+import { NukoApprovalRulesSection } from "../nuko/approvalRules/NukoApprovalRules"; // nuko: approval rules
 import { BotNotificationsSection } from "../nuko/notifications/BotNotificationsSection"; // nuko:
 import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotProfile"; // nuko:
 import { NukoBackGuardContext, useNukoBackGuardHolder } from "../nuko/details/backGuard"; // nuko:
@@ -171,6 +172,7 @@ type DetailsPage =
   | "computer"
   | "instructions"
   | "projects"
+  | "approvalRules"
   | "notifications"
   | "workers";
 
@@ -213,6 +215,7 @@ function BotOverview(props: {
   const rsiSummary = summarizeRsiSnapshot(rsi.data);
   const notes = props.files === null ? null : props.files.notes.length;
   const openGoals = (botConfig?.goals ?? []).filter((goal) => goal.state === "open").length;
+  const approvalRules = workConfig?.approvalRules?.length ?? 0; // nuko:
 
   if (page !== null) {
     const titles: Record<DetailsPage, string> = {
@@ -224,6 +227,7 @@ function BotOverview(props: {
       computer: gt({ context: "the machine a Bot runs on" })`Computer`,
       instructions: gt`Instructions`,
       projects: gt`Projects`,
+      approvalRules: gt`Approval rules`,
       notifications: gt`Notifications`,
       workers: gt`Workers`,
     };
@@ -306,6 +310,10 @@ function BotOverview(props: {
                 <NukoBotToolsSection threadRef={props.threadRef} canWrite={props.canWrite} />
                 <NukoBotBackupSection threadRef={props.threadRef} canWrite={props.canWrite} />
               </>
+            ) : null}
+            {page === "approvalRules" ? (
+              // nuko: Julio's plain-English approval rules for the Bot's workers.
+              <NukoApprovalRulesSection threadRef={props.threadRef} />
             ) : null}
             {page === "notifications" ? (
               <>
@@ -438,6 +446,14 @@ function BotOverview(props: {
             detail={facts.projects === 0 ? undefined : String(facts.projects)}
             onPress={() => setPage("projects")}
           />
+          {workConfig === null ? null : (
+            <ListRow
+              icon="checkmark.shield"
+              label={gt`Approval rules`}
+              detail={approvalRules === 0 ? undefined : String(approvalRules)}
+              onPress={() => setPage("approvalRules")}
+            />
+          )}
           <ListRow
             icon="bell.badge"
             label={gt`Notifications`}

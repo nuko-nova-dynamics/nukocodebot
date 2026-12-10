@@ -15656,5 +15656,60 @@
     "; maintenant ",
     ["hourly"],
     " de l'heure."
-  ]
+  ],
+  "852d770ba0394d81": "Règles d’approbation",
+  "83056c02103998af": "Impossible d’approuver cette demande",
+  "11cfd2da4049c197": "Toujours autoriser désormais",
+  "89e4c5c259270e26": "Modifier la règle",
+  "fc3c0e75084b31bd": "Approbations expirées",
+  "263b8c61dff20846": [
+    "Votre règle indique déjà : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2095761912d6567b": [
+    "Ajoute la règle : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98dd70ee67990861": "Modifier la règle",
+  "976cfb3ac4589928": [
+    "Pas de réponse à temps, donc ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " n’a pas fait ceci :",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "48e4f996433d05a9": "Autoriser",
+  "40d2aded403b871e": "Demander",
+  "357be334aa0741fd": "Nouvelle règle d’approbation",
+  "2b82f76f759b7e88": "Modifier la règle d’approbation",
+  "871a23ac9044dbae": "Règle",
+  "0b1de4788e30626c": "Par exemple : lancer la suite de tests dans son espace de travail",
+  "b0ac4c70c89e07d7": "Par exemple : tout ce qui pousse vers un dépôt distant",
+  "7df20d143cb88f8d": "Ajouter une règle",
+  "f63e1ba340a697c0": "Enregistrer la règle",
+  "be1e47d669ce8735": "Supprimer la règle",
+  "6a4bb3be7f6ec55a": ["Modifier la règle : ", ["text"]],
+  "95fdce6dbbbd218a": "Chaque commande ou modification de fichier demandée par un exécutant est comparée à ces règles après les propres vérifications du serveur. Demander l’emporte sur Autoriser, et quand la vérification a un doute, elle vous pose la question. Les règles ne couvrent jamais les identifiants, les chemins protégés ni les accès plus larges ; ceux-ci vous sont toujours soumis.",
+  "9483d2dca118999e": "Ce Bot a atteint le nombre maximal de règles. Supprimez-en une d’abord.",
+  "87920be4ca867afa": "Cette règle a été supprimée.",
+  "1c1bf40db630165d": "Les actions correspondantes sont approuvées sans vous demander.",
+  "32eda9f2526febb8": "Les actions correspondantes vous sont toujours soumises d’abord.",
+  "71fefdba642dd080": "Ce Bot a atteint le nombre maximal de règles. Supprimez-en une d’abord.",
+  "111b7c5fe65f1f95": "Seul un appareil autorisé à modifier les paramètres peut modifier les règles.",
+  "a34e3943096fcdfd": "Seul un appareil autorisé à modifier les paramètres peut ajouter ou modifier des règles.",
+  "721e2bfd10f8bd14": "Impossible de mettre à jour les règles d’approbation",
+  "77fb0ca3181cacf1": "Charger la règle enregistrée",
+  "fe7d2f7b2a6ea53b": "Cette règle a été modifiée sur un autre appareil. Chargez-la pour voir la modification, puis modifiez-la à nouveau."
 }
