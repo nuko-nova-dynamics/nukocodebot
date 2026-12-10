@@ -67,6 +67,7 @@ import { nukoSharedMemoryNotice } from "./memory/config.ts";
 import { getRecentAutoRetirements } from "./memory/corrections.ts";
 import { nukoReadServiceAccountsNote } from "./serviceAccounts.ts";
 import { nukoReadVoice } from "./voice/store.ts";
+import { renderOwnerText } from "./owner.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
 type ThreadCreate = Extract<OrchestrationV2Command, { readonly type: "thread.create" }>;
@@ -178,13 +179,17 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   if (update.actsForMe !== undefined) {
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "None" || !editor.value)
-      return yield* Effect.fail("Only Julio can change Acts for me from the Bot page.");
+      return yield* Effect.fail(
+        renderOwnerText("Only {{owner}} can change Acts for me from the Bot page."),
+      );
   }
   // Rules widen what is approved without the Bot, so like Acts for me only Julio's page sets them.
   if (nukoChangesApprovalRules(update)) {
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "None" || !editor.value)
-      return yield* Effect.fail("Only Julio can change approval rules, from the Bot's page.");
+      return yield* Effect.fail(
+        renderOwnerText("Only {{owner}} can change approval rules, from the Bot's page."),
+      );
     const refusal = nukoApprovalRuleRefusal(thread.botConfig.approvalRules, update);
     if (refusal !== null) return yield* Effect.fail(refusal);
   }
@@ -669,10 +674,12 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
     command.commandId.startsWith(`${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:authority:`) &&
     bot.botConfig.actsForMe !== true
   ) {
-    return "Julio turned off Acts for me before this approval was accepted.";
+    return renderOwnerText("{{Owner}} turned off Acts for me before this approval was accepted.");
   }
   if (command.decision !== "decline" && asked) {
-    return "The Bot asked Julio about this approval, so only he can accept it.";
+    return renderOwnerText(
+      "The Bot asked {{owner}} about this approval, so only {{they}} can accept it.",
+    );
   }
   // Julio's rules may have changed while they were checked: an accept stands only under the set
   // it was decided with. One decided before any rule existed carries no stamp.
@@ -682,7 +689,9 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
     command.decision === "accept" &&
     (stamp === undefined ? rules.length > 0 : stamp !== nukoApprovalRulesStamp(rules))
   ) {
-    return "Julio changed his approval rules before this was applied. List the approvals again.";
+    return renderOwnerText(
+      "{{Owner}} changed {{their}} approval rules before this was applied. List the approvals again.",
+    );
   }
   return null;
 });

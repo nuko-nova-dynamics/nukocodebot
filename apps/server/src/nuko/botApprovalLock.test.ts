@@ -1,5 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import {
   CommandId,
   type MilestoneEvent,
@@ -32,6 +32,10 @@ import {
 } from "./approvalWake.ts";
 import { nukoClientAuthorityEditor } from "./actsForMe.ts";
 import { nukoBotApprovalCommandId } from "./botChain.ts";
+import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
+
+// These cases pin Julio's wording; the refusals name whoever owns the install.
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -142,6 +146,11 @@ it.effect(
       yield* group(ada);
       yield* ask(requestA);
       assert.include(yield* answer(ada, requestA, "accept"), "only he can accept it");
+      swapNukoOwner({ name: "Alex", pronouns: "they" });
+      assert.include(
+        yield* answer(ada, requestA, "accept"),
+        "The Bot asked Alex about this approval, so only they can accept it.",
+      );
       assert.include(yield* answer(ada, requestA, "decline"), "was not found");
       // A question about request A says nothing about request B on the same worker.
       assert.include(yield* answer(ada, requestB, "accept"), "was not found");
