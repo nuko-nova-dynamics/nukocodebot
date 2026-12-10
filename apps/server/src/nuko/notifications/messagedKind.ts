@@ -306,6 +306,7 @@ export function nukoRunHumanReplies(
   startedBy: RunUserOwnershipInput | undefined,
   userMessages: ReadonlyArray<RunUserOwnershipInput>,
   assistantMessages: ReadonlyArray<RunAssistantReplyInput>,
+  options?: { readonly initialOwner?: NukoRunReplyOwner | undefined },
 ): ReadonlyArray<ShownText> {
   const users = [...userMessages].sort(
     (left, right) =>
@@ -315,7 +316,8 @@ export function nukoRunHumanReplies(
     (left, right) =>
       DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
   );
-  let owner: NukoRunReplyOwner = startedBy === undefined ? "other" : ownerOfUser(startedBy);
+  let owner: NukoRunReplyOwner =
+    options?.initialOwner ?? (startedBy === undefined ? "other" : ownerOfUser(startedBy));
   let userIndex = 0;
   const shown: ShownText[] = [];
   for (const reply of assistants) {
@@ -335,6 +337,71 @@ export function nukoRunHumanReplies(
 }
 
 /**
+ * Resolves the effective starter message and inherited reply owner for a run that continues an
+ * earlier run (after a server restart, usage limit, or manual/backup retry). A continuation's own
+ * system prompt ("Continue where you left off...") does not belong to Julio directly, so its reply
+ * attribution and notification metadata inherit from the interrupted turn it resumes.
+ */
+export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* (
+  projectionStore: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords">,
+  threadId: ThreadId,
+  runId: RunId,
+  startedBy?: OrchestrationV2ConversationMessage | undefined,
+) {
+  const chain = yield* loadRunContinuationChain(projectionStore, threadId, runId);
+  if (chain.length <= 1) {
+    return {
+      chain,
+      effectiveStartedBy: startedBy,
+      inheritedOwner: undefined as NukoRunReplyOwner | undefined,
+    };
+  }
+  const ancestors = chain.slice(1).reverse();
+  const root = ancestors[0];
+  const rootStartedBy =
+    root === undefined
+      ? undefined
+      : (
+          (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+            messageIds: [root.userMessageId],
+          })).messages ?? []
+        ).find((m) => m.id === root.userMessageId);
+  let inheritedOwner: NukoRunReplyOwner | undefined =
+    rootStartedBy === undefined ? undefined : ownerOfUser(rootStartedBy);
+  for (const ancestor of ancestors) {
+    const { turnItems = [] } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunId: ancestor.id,
+      turnItemTypes: ["user_message", "user_input_request", "notification"],
+    });
+    if (turnItems.length > 0) {
+      inheritedOwner = nukoRunReplyOwnerFromTurnItems(turnItems, {
+        initialOwner: inheritedOwner,
+      });
+    } else {
+      const { messages = [] } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+        messageRunIds: [ancestor.id],
+        messageRoles: ["user"],
+      });
+      for (const message of [...messages].sort(
+        (left, right) =>
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+      )) {
+        const next = ownerOfUser(message);
+        if (next !== "other" || inheritedOwner === undefined) inheritedOwner = next;
+      }
+    }
+  }
+  const startedByIsOwnDirect =
+    startedBy !== undefined &&
+    (startedBy.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) ||
+      isBotChatMessage(startedBy) ||
+      isBotPeerMessage(startedBy));
+  const effectiveStartedBy =
+    startedByIsOwnDirect || rootStartedBy === undefined ? startedBy : rootStartedBy;
+  return { chain, effectiveStartedBy, inheritedOwner };
+});
+
+/**
  * Loads the human-owned assistant replies for one run using ordinal-ordered turn items when
  * available, falling back to conversation messages for legacy or synthetic runs without assistant
  * turn items.
@@ -345,6 +412,12 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
   runId: RunId,
   startedBy?: RunUserOwnershipInput | undefined,
 ) {
+  const { effectiveStartedBy, inheritedOwner } = yield* nukoResolveRunContinuationContext(
+    projectionStore,
+    threadId,
+    runId,
+    startedBy as OrchestrationV2ConversationMessage | undefined,
+  );
   const { turnItems = [] } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunId: runId,
     turnItemTypes: ["user_message", "assistant_message", "user_input_request", "notification"],
@@ -358,7 +431,8 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       startedBy !== undefined &&
       turnItems.some((item) => item.type === "user_message" && item.messageId === startedBy.id);
     const initialOwner =
-      startedBy !== undefined && !starterInItems ? ownerOfUser(startedBy) : undefined;
+      inheritedOwner ??
+      (startedBy !== undefined && !starterInItems ? ownerOfUser(startedBy) : undefined);
     const omittedIds = assistantTurnItems
       .filter((item) => item.textOmitted === true)
       .map((item) => item.messageId);
@@ -366,12 +440,9 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       omittedIds.length === 0
         ? undefined
         : new Map(
-            (yield* projectionStore
-              .getThreadRecords(threadId, ["messages"], { messageIds: omittedIds })
-              .pipe(Effect.orElseSucceed(() => ({ messages: [] })))).messages.map((message) => [
-              message.id,
-              message.text,
-            ]),
+            (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+              messageIds: omittedIds,
+            })).messages.map((message) => [message.id, message.text]),
           );
     return nukoRunHumanRepliesFromTurnItems(turnItems, { initialOwner, messageTextById });
   }
@@ -380,14 +451,17 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
     messageRoles: ["user"],
   })).messages;
   const hasHumanInput =
-    (startedBy !== undefined && isBotChatMessage(startedBy)) ||
+    inheritedOwner === "human" ||
+    (effectiveStartedBy !== undefined && isBotChatMessage(effectiveStartedBy)) ||
     runUsers.some((candidate) => isBotChatMessage(candidate));
   if (!hasHumanInput) return [];
   const assistantMessages = (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
     messageRunIds: [runId],
     messageRoles: ["assistant"],
   })).messages;
-  return nukoRunHumanReplies(startedBy, runUsers, assistantMessages);
+  return nukoRunHumanReplies(effectiveStartedBy, runUsers, assistantMessages, {
+    initialOwner: inheritedOwner,
+  });
 });
 
 const latestShownText = Effect.fnUntraced(function* (
@@ -456,11 +530,7 @@ interface RunLookupRecords<E> {
   ) => Effect.Effect<{ readonly runs: ReadonlyArray<OrchestrationV2Run> }, E>;
 }
 
-/**
- * Resolves `runId` and its bounded restart-continuation ancestry by querying one run per hop
- * (`runIds: [currentId]`) rather than loading the thread's full run history.
- */
-export const nukoRunContinuationChain = Effect.fnUntraced(function* <E>(
+const loadRunContinuationChain = Effect.fnUntraced(function* <E>(
   records: RunLookupRecords<E>,
   threadId: ThreadId,
   runId: RunId,
@@ -474,15 +544,31 @@ export const nukoRunContinuationChain = Effect.fnUntraced(function* <E>(
     chain.length < MAX_CONTINUATION_HOPS
   ) {
     visited.add(currentId);
-    const loaded: { readonly runs?: ReadonlyArray<OrchestrationV2Run> } = yield* records
-      .getThreadRecords(threadId, ["runs"], { runIds: [currentId] })
-      .pipe(Effect.orElseSucceed(() => ({ runs: [] as ReadonlyArray<OrchestrationV2Run> })));
+    const loaded: { readonly runs?: ReadonlyArray<OrchestrationV2Run> } =
+      yield* records.getThreadRecords(threadId, ["runs"], { runIds: [currentId] });
     const run = (loaded.runs ?? []).find((candidate) => candidate.id === currentId);
     if (run === undefined) break;
     chain.push(run);
-    currentId = run.restartContinuationOfRunId;
+    currentId =
+      run.restartContinuationOfRunId ??
+      run.usageLimitContinuationOfRunId ??
+      run.manualContinuationOfRunId;
   }
   return chain;
+});
+
+/**
+ * Resolves `runId` and its bounded continuation ancestry by querying one run per hop
+ * (`runIds: [currentId]`) rather than loading the thread's full run history.
+ */
+export const nukoRunContinuationChain = Effect.fnUntraced(function* <E>(
+  records: RunLookupRecords<E>,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  return yield* loadRunContinuationChain(records, threadId, runId).pipe(
+    Effect.orElseSucceed(() => [] as Array<OrchestrationV2Run>),
+  );
 });
 
 /** `nukoMessagedKind` with the start of the message the run showed Julio. */
@@ -492,41 +578,29 @@ export const nukoMessaged = Effect.fnUntraced(function* (
   runId: RunId,
   startedBy: OrchestrationV2ConversationMessage | undefined,
 ) {
-  // If this run is a restart continuation, inherit its root wake message so list-only wakes stay list-only.
-  let effectiveStartedBy = startedBy;
-  if (startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) !== true) {
-    const chain = yield* nukoRunContinuationChain(projectionStore, threadId, runId);
-    const root = chain.at(-1);
-    const rootStartedBy =
-      root === undefined || root.id === runId
-        ? undefined
-        : yield* projectionStore
-            .getThreadRecords(threadId, ["messages"], {
-              messageIds: [root.userMessageId],
-            })
-            .pipe(
-              Effect.map(({ messages = [] }) => messages.find((m) => m.id === root.userMessageId)),
-              Effect.orElseSucceed(() => undefined),
-            );
-    if (rootStartedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true) {
-      effectiveStartedBy = rootStartedBy;
-    }
-  }
-  const shown = yield* latestShownText(projectionStore, threadId, runId, effectiveStartedBy).pipe(
-    Effect.orElseSucceed(() => ({ text: undefined, urgent: false, lastAt: -Infinity })),
+  // If this run continues an interrupted turn, inherit its root wake/human message so list-only
+  // wakes stay list-only and resumed Julio turns keep their reply attribution.
+  const { chain, effectiveStartedBy } = yield* nukoResolveRunContinuationContext(
+    projectionStore,
+    threadId,
+    runId,
+    startedBy,
   );
-  const julioJoined = yield* projectionStore
-    .getThreadRecords(threadId, ["messages"], { messageRunIds: [runId], messageRoles: ["user"] })
-    .pipe(
-      Effect.map(({ messages }) =>
-        messages.some(
-          (message) =>
-            nukoIsJulioMessage(message) &&
-            DateTime.toEpochMillis(message.createdAt) <= shown.lastAt,
-        ),
-      ),
-      Effect.orElseSucceed(() => false),
-    );
+  const shown = yield* latestShownText(projectionStore, threadId, runId, effectiveStartedBy);
+  const chainRunIds = chain.length > 0 ? chain.map((candidate) => candidate.id) : [runId];
+  const { messages: chainUserMessages = [] } = yield* projectionStore.getThreadRecords(
+    threadId,
+    ["messages"],
+    {
+      messageRunIds: chainRunIds,
+      messageRoles: ["user"],
+    },
+  );
+  const julioJoined = chainUserMessages.some(
+    (message) =>
+      nukoIsJulioMessage(message) &&
+      (message.runId !== runId || DateTime.toEpochMillis(message.createdAt) <= shown.lastAt),
+  );
   return nukoMessagedKind(
     effectiveStartedBy,
     nukoStoredPreview(shown.text),

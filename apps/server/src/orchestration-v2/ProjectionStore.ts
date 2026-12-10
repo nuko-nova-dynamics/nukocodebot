@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
+import { readNukoChatRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
@@ -10572,24 +10573,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `,
             )).filter((item) => !retainedIds.has(item.id));
             // The window can leave out the message that started or joined a run; a Bot's main chat
-            // shows the run's reply only for a human chat message. Mirrors isBotChatMessage.
-            const nukoChatRunIds = (yield* sql<{ readonly run_id: RunId }>`
-              SELECT DISTINCT message.run_id
-              FROM json_each(${encodeIdList(projection.runs.map((run) => run.id))}) AS wanted_run
-              CROSS JOIN orchestration_v2_projection_messages AS message
-                ON message.run_id = wanted_run.value
-              WHERE message.thread_id = ${threadId} AND message.role = 'user'
-                AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                AND json_extract(message.payload_json, '$.idleCompaction') IS NULL
-                AND message.message_id NOT LIKE 'pre-compact-flush:%'
-                AND message.message_id NOT LIKE 'idle-compact:%'
-                AND json_extract(message.payload_json, '$.createdBy') = 'user'
-                AND json_extract(message.payload_json, '$.senderThreadId') IS NULL
-                AND (
-                  json_extract(message.payload_json, '$.linkedSender') IS NULL
-                  OR message.message_id LIKE 'thread:import:%:continue'
-                )
-            `).map((row) => row.run_id);
+            // shows the run's reply only for a human chat message (or its continuation).
+            const nukoChatRunIds = yield* readNukoChatRunIds(
+              sql,
+              threadId,
+              projection.runs.map((run) => run.id),
+            ); // nuko: includes restart/limit continuations of human chat runs
             const nukoFoldedQuestionIds =
               projection.thread.botConfig?.enabled === true
                 ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)

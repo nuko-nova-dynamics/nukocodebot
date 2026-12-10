@@ -1,5 +1,9 @@
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot, type NukoBotGroupMeta, type NukoBotTurn } from "@t3tools/contracts"; // nuko:
+import {
+  nukoContinueAfterRestart,
+  nukoShouldHoldRequeuedSteerOnRestart,
+} from "../nuko/restartQueuedMessages.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
@@ -268,6 +272,7 @@ import {
   type NukoCommitGuard,
   type NukoHomeSkillClashCheck,
   nukoBotConfigPatch,
+  nukoIsStaleMessagedUpdate,
   nukoCheckBotCreate,
   nukoCheckUpdate,
   nukoWithChainLock,
@@ -3083,6 +3088,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             })),
         );
         return wakes.length > 0;
+      }
+      // nuko: let a pending restart continuation run before promoting unheld Bot queued messages.
+      if (
+        nukoIsBot(projection.thread) &&
+        Option.isSome(yield* Effect.findFirst(projection.runs, awaitsRestartContinuation))
+      ) {
+        return;
       }
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
@@ -6018,7 +6030,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       ? {}
                       : { muteChildren: command.botMuteChildren }),
                     ...(command.botAvatar === undefined ? {} : { avatar: command.botAvatar }),
-                    ...(command.botMessagedAt === undefined
+                    ...(command.botMessagedAt === undefined ||
+                    nukoIsStaleMessagedUpdate(thread, command) // nuko:
                       ? {}
                       : { messagedAt: command.botMessagedAt }),
                   },
@@ -9398,9 +9411,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
-        // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
+        // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides (Bots follow continueAfterRestart).
         ...(worktreeMissingRun !== undefined ||
-        steerFollowUpSource?.status === "cancelled" ||
+        nukoShouldHoldRequeuedSteerOnRestart(
+          projection.thread,
+          steerFollowUpSource?.status,
+          steerFollowUpSource?.status === "cancelled" &&
+            nukoContinueAfterRestart(
+              yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null)),
+              projection.thread.projectId,
+            ),
+        ) || // nuko:
         (heldRunsToRelease.length === 0 &&
           queueIsHeld &&
           !wakeSkipsHold &&
@@ -19655,6 +19676,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catchCause((cause) =>
         Effect.logWarning("Failed to inspect unread steers during recovery", { cause }),
+      ),
+    );
+    // nuko: start unheld queued runs on Bot threads (such as Bot messages queued before restart)
+    // without touching non-Bot delegated child threads during recoverDelegatedTasks.
+    yield* Effect.gen(function* () {
+      const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
+      for (const threadId of threadIds) {
+        const shell = yield* projectionStore
+          .getThreadShell(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!nukoIsBot(shell)) continue;
+        if (!(yield* projectionStore.canStartQueuedRun(threadId))) continue;
+        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to resume unheld Bot queued runs during recovery", { cause }),
       ),
     );
   });

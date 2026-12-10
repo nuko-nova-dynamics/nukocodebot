@@ -87,6 +87,7 @@ export interface OrchestrationEffectExecutorV2Shape {
     effect: EffectOutbox.OrchestrationEffectV2,
     options?: { readonly willRetry: boolean },
   ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
+  readonly onSettled?: (effect: EffectOutbox.OrchestrationEffectV2) => Effect.Effect<void>; // nuko:
 }
 
 export class OrchestrationEffectExecutorV2 extends Context.Service<
@@ -781,6 +782,15 @@ export const layerExecutor: Layer.Layer<
             );
         }
       }),
+      // nuko: if a restart continuation settles without starting a run, promote unheld queued runs.
+      onSettled: Effect.fnUntraced(function* (effect: EffectOutbox.OrchestrationEffectV2) {
+        if (
+          effect.request.type === "provider-runtime.continue" &&
+          threads.resumeQueuedRuns !== undefined
+        ) {
+          yield* threads.resumeQueuedRuns.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+        }
+      }),
     });
   }),
 );
@@ -1022,6 +1032,9 @@ export const layerWithOptions = (
                   cause: "The worker no longer owns the effect lease.",
                 });
               }
+              if (executor.onSettled !== undefined) {
+                yield* executor.onSettled(effect).pipe(Effect.ignoreCause({ log: true })); // nuko:
+              }
               return true;
             }).pipe(Effect.onError((cause) => recoverPostSuccessSettlement(effect, cause)));
           }
@@ -1059,6 +1072,14 @@ export const layerWithOptions = (
               effectId: effect.id,
               cause: "The worker no longer owns the effect lease.",
             });
+          }
+          if (
+            (nonRetryable ||
+              (effect.attemptCount >= maxAttempts &&
+                (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)))) &&
+            executor.onSettled !== undefined
+          ) {
+            yield* executor.onSettled(effect).pipe(Effect.ignoreCause({ log: true })); // nuko:
           }
           return true;
         },

@@ -8,6 +8,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as NodeHttp from "node:http";
 
@@ -440,5 +441,56 @@ describe("a change to Julio's voice", () => {
         assert.strictEqual(yield* fileSystem.readFileString(yield* voiceFile), proposed);
         assert.strictEqual(yield* file.read, before);
       }).pipe(withChat()),
+  );
+
+  it.effect("rolls back question creation and announcement when durable outbox staging fails", () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+          CREATE TRIGGER fail_outbox_stage
+          BEFORE INSERT ON nuko_user_delivery_outbox
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated outbox failure');
+          END
+        `;
+      const askFailed = yield* chat
+        .ask({
+          botThreadId: botId,
+          question: "Deploy now?",
+          options: [{ label: "Yes" }, { label: "No" }],
+          runId: "run-1",
+        })
+        .pipe(Effect.flip);
+      assert.include(askFailed.message, "could not be saved");
+      assert.deepStrictEqual(yield* chat.openQuestions(botId), []);
+
+      // Held questions commit without staging, then announce rolls back if staging fails.
+      const held = yield* chat.ask({
+        botThreadId: botId,
+        question: "Ship held card?",
+        options: [{ label: "Yes" }, { label: "No" }],
+        runId: "run-2",
+        holdAnnounce: true,
+      });
+      const announceFailed = yield* chat.announce(held.questionId).pipe(Effect.flip);
+      assert.isDefined(announceFailed);
+      const stillHeld = yield* sql<{ readonly announcePending: number }>`
+          SELECT announce_pending AS "announcePending"
+          FROM nuko_bot_questions
+          WHERE question_id = ${held.questionId}
+        `;
+      assert.strictEqual(stillHeld[0]?.announcePending, 1);
+
+      // Once the trigger is removed, announce commits and stages the outbox row atomically.
+      yield* sql`DROP TRIGGER fail_outbox_stage`;
+      yield* chat.announce(held.questionId);
+      const staged = yield* sql<{ readonly sourceId: string }>`
+          SELECT source_id AS "sourceId"
+          FROM nuko_user_delivery_outbox
+          WHERE source_id = ${held.questionId}
+        `;
+      assert.lengthOf(staged, 1);
+    }).pipe(withChat()),
   );
 });

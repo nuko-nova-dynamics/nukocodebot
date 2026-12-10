@@ -66,15 +66,18 @@ const MANUAL_CONTINUATION_INDEX = "orchestration_v2_projection_runs_manual_conti
 // Bot history search lists a Bot's workers by parent or group; without these it reads every thread.
 const THREAD_PARENT_INDEX = "nuko_projection_threads_parent_idx";
 const THREAD_GROUP_INDEX = "nuko_projection_threads_group_idx";
+const USER_DELIVERY_OUTBOX_TABLE = "nuko_user_delivery_outbox";
+const USER_DELIVERY_OUTBOX_INDEX = "nuko_user_delivery_outbox_pending_idx";
 const REMOVED_AUDIT_TABLES = ["nuko_push_decision_audit", "nuko_linked_cancel_audit"] as const;
 
-/** Whether Nuko's two schema changes are already in place, read without the write lock. */
+/** Whether Nuko's schema objects are already in place, read without the write lock. */
 export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const present = yield* sql<{ readonly name: string }>`
     SELECT name FROM sqlite_master
     WHERE name IN (
       ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX}, ${THREAD_GROUP_INDEX},
+      ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX},
       ${REMOVED_AUDIT_TABLES[0]}, ${REMOVED_AUDIT_TABLES[1]}
     )
   `;
@@ -83,6 +86,8 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     names.has(MANUAL_CONTINUATION_INDEX) &&
     names.has(THREAD_PARENT_INDEX) &&
     names.has(THREAD_GROUP_INDEX) &&
+    names.has(USER_DELIVERY_OUTBOX_TABLE) &&
+    names.has(USER_DELIVERY_OUTBOX_INDEX) &&
     REMOVED_AUDIT_TABLES.every((name) => !names.has(name))
   );
 });
@@ -109,6 +114,30 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
     CREATE INDEX IF NOT EXISTS nuko_projection_threads_group_idx
     ON orchestration_v2_projection_threads(json_extract(payload_json, '$.groupedUnderThreadId'))
     WHERE json_valid(payload_json) AND json_extract(payload_json, '$.groupedUnderThreadId') IS NOT NULL
+  `;
+  // Durable outbox for Bot-to-user replies (`turn_reply`, `send_to_user`, `question` cards).
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_user_delivery_outbox (
+      delivery_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      run_id TEXT,
+      source_id TEXT NOT NULL,
+      occurred_at TEXT NOT NULL,
+      thread_delivered_at TEXT,
+      push_delivered_at TEXT,
+      pushed_tokens_json TEXT NOT NULL DEFAULT '[]',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_retry_at INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_user_delivery_outbox_pending_idx
+    ON nuko_user_delivery_outbox(next_retry_at)
+    WHERE thread_delivered_at IS NULL OR push_delivered_at IS NULL
   `;
   // Write-only audit tables left behind by removed Nuko diagnostic flushers.
   yield* sql`DROP TABLE IF EXISTS nuko_push_decision_audit`;

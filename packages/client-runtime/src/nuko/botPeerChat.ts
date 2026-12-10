@@ -479,7 +479,16 @@ export function nukoExtractPeerChat(
         } else if (entry.id === options.setupPromptId) {
           ownerByRun.set(runId, { kind: "setup" });
         } else if (!ownerByRun.has(runId)) {
-          ownerByRun.set(runId, { kind: "other" });
+          // A restart/usage-limit continuation of a human chat run carries a hidden server system
+          // prompt, so keep the server-resolved human chat ownership instead of demoting to "other".
+          if (
+            options.knownHumanChatRunIds?.has(runId) === true &&
+            entry.scheduledTaskId === undefined
+          ) {
+            ownerByRun.set(runId, { kind: "setup" });
+          } else {
+            ownerByRun.set(runId, { kind: "other" });
+          }
         }
         lastPeerCandidateByRun.delete(runId);
       }

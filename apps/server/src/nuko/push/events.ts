@@ -66,6 +66,7 @@ interface NukoPushRouting {
   readonly routineTaskId?: ScheduledTaskId;
   readonly kind?: NukoNotifyKind;
   readonly canApprove?: true;
+  readonly deliveryId?: string;
 }
 
 /**
@@ -80,6 +81,7 @@ interface NukoPushSender {
 
 export type NukoPushEventDelivery = {
   readonly expiration: number;
+  readonly collapseId?: string;
 } & (
   | {
       readonly kind: "alert";
@@ -147,7 +149,7 @@ type Candidate =
 
 type Bot = OrchestrationV2ThreadShell & { readonly botConfig: ThreadBotConfig };
 
-interface CurrentItem {
+export interface NukoPushCurrentItem {
   readonly bot: Bot;
   readonly kind: NukoNotifyKind;
   /** What the phone opens, when not `kind`'s screen: a question card opens the Bot's chat. */
@@ -164,6 +166,7 @@ interface CurrentItem {
   /** What the item says: the start of the message, the question, or what needs approval. */
   readonly text?: string | null | undefined;
 }
+type CurrentItem = NukoPushCurrentItem;
 
 const candidateId = (candidate: Candidate) =>
   JSON.stringify([
@@ -303,12 +306,13 @@ const notificationLevel = (item: CurrentItem, now: number) =>
     ...(item.surfacesAt === undefined ? {} : { surfacesAt: item.surfacesAt }),
   });
 
-function deliveryFor(
+export function buildNukoPushDelivery(
   item: CurrentItem,
   environmentId: EnvironmentId,
   now: number,
   until: number,
   desktopActive = false,
+  collapseId?: string,
 ): NukoPushEventDelivery | null {
   const level = notificationLevel(item, now);
   if (level === "off") return null;
@@ -334,6 +338,7 @@ function deliveryFor(
   return {
     kind: "alert",
     expiration: alertExpiration(breaksQuiet ? undefined : settings?.quietHours, now, until),
+    ...(collapseId === undefined ? {} : { collapseId }),
     payload: {
       aps: {
         alert: { title: name, ...alertText(item) },
@@ -353,6 +358,7 @@ function deliveryFor(
         ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
         ...(item.routineTaskId === undefined ? {} : { routineTaskId: item.routineTaskId }),
         ...(item.canApprove ? { canApprove: true } : {}),
+        ...(collapseId === undefined ? {} : { deliveryId: collapseId }),
         sender: {
           threadId: item.bot.id,
           name,
@@ -590,7 +596,7 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
           const at = yield* Clock.currentTimeMillis;
           return current === null || current.bot.id !== item.bot.id || at >= until
             ? null
-            : deliveryFor(
+            : buildNukoPushDelivery(
                 current,
                 environmentId,
                 at,

@@ -95,6 +95,7 @@ import {
 import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nuko:
 import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
+import { hasAllOutboxSendDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import { nukoWorkerJulioNote } from "../nuko/workerJulioNote.ts"; // nuko:
 import { nukoCommentsForRunningWorker } from "../nuko/pullRequestCommentWakes.ts"; // nuko:
 import {
@@ -1245,20 +1246,35 @@ const make = Effect.gen(function* () {
     at: string,
   ) {
     const message = yield* projectionStore.getRunMessage(threadId, runId);
-    const replied =
-      (yield* nukoLoadRunHumanReplies(projectionStore, threadId, runId, message)).length > 0;
-    const sent =
-      replied ||
-      (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
-        turnItemRunId: runId,
-        turnItemTypes: ["dynamic_tool"],
-        turnItemStatuses: ["completed"],
-      })).turnItems.some(
-        (item) =>
-          item.type === "dynamic_tool" &&
-          sentMessageFromToolItem({ toolName: item.toolName, output: item.output }) !== undefined,
-      );
-    if (!sent) return;
+    const replied = (yield* nukoLoadRunHumanReplies(
+      projectionStore,
+      threadId,
+      runId,
+      message,
+    )).some((reply) => reply.text.trim() !== "");
+    const sendItems = (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunId: runId,
+      turnItemTypes: ["dynamic_tool"],
+      turnItemStatuses: ["completed"],
+    })).turnItems.filter(
+      (item) =>
+        item.type === "dynamic_tool" &&
+        sentMessageFromToolItem({ toolName: item.toolName, output: item.output }) !== undefined,
+    );
+    if (!replied && sendItems.length === 0) return;
+    // nuko: mid-turn send_to_user items already have durable outbox rows stamped at their own
+    // completion time; do not restamp messagedAt on later run settlement (especially failed or
+    // cancelled runs) or legacy push listeners will alert a second time.
+    if (
+      !replied &&
+      (yield* hasAllOutboxSendDeliveries(
+        sql,
+        threadId,
+        sendItems.map((item) => item.id),
+      ))
+    ) {
+      return;
+    }
     const id = yield* newId;
     yield* threads.dispatch({
       type: "thread.metadata.update",

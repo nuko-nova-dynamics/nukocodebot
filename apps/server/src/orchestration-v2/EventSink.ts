@@ -1,6 +1,7 @@
 import { stageReportedPullRequest } from "../nuko/openWork/reportedPullRequests.ts"; // nuko:
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts"; // nuko:
 import { nukoStageBotReplies, nukoWakeBotReplies } from "../nuko/botChat/replyToSender.ts"; // nuko:
+import { nukoStageUserDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import {
   CommandId,
   nukoReportsUpTo, // nuko:
@@ -477,6 +478,7 @@ const layerBase: Layer.Layer<
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
         yield* nukoStageWorkerEnds(sql, storedEvents); // nuko:
         yield* nukoStageBotReplies(sql, effectOutbox, storedEvents); // nuko:
+        yield* nukoStageUserDeliveries(sql, storedEvents); // nuko:
         yield* Effect.forEach(
           storedEvents,
           ({ event }) =>

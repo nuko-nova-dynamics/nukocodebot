@@ -17,6 +17,7 @@ import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 import {
   nukoMessaged,
+  nukoResolveRunContinuationContext,
   nukoRunHumanReplies,
   nukoRunHumanRepliesFromTurnItems,
   nukoRunPeerTextsFromTurnItems,
@@ -156,7 +157,7 @@ export const makeNukoBotChatLine = (
     });
     const users: Array<ShownLine | null> = [];
     for (const item of turnItems) users.push(yield* userLine(item));
-    const chatRun = turnItems.some(
+    const localChatRun = turnItems.some(
       (item) =>
         (item.type === "user_message" &&
           item.status === "completed" &&
@@ -165,6 +166,16 @@ export const makeNukoBotChatLine = (
           item.questionAnswer !== undefined &&
           item.responseMode !== "message"),
     );
+    const continuation = ended
+      ? yield* nukoResolveRunContinuationContext(projections, threadId, runId).pipe(
+          Effect.orElseSucceed(() => ({
+            chain: [],
+            effectiveStartedBy: undefined,
+            inheritedOwner: undefined,
+          })),
+        )
+      : { chain: [], effectiveStartedBy: undefined, inheritedOwner: undefined };
+    const chatRun = localChatRun || continuation.inheritedOwner === "human";
     let reply: ShownLine | null = null;
     if (ended && chatRun) {
       const assistantTurnItems = turnItems.filter(
@@ -189,7 +200,10 @@ export const makeNukoBotChatLine = (
                   message.text,
                 ]),
               );
-        last = nukoRunHumanRepliesFromTurnItems(turnItems, { messageTextById }).at(-1);
+        last = nukoRunHumanRepliesFromTurnItems(turnItems, {
+          initialOwner: continuation.inheritedOwner,
+          messageTextById,
+        }).at(-1);
       } else {
         const { messages = [] } = yield* projections.getThreadRecords(threadId, ["messages"], {
           messageRunIds: [runId],
@@ -210,7 +224,9 @@ export const makeNukoBotChatLine = (
               ]
             : [],
         );
-        last = nukoRunHumanReplies(undefined, runUsers, messages).at(-1);
+        last = nukoRunHumanReplies(continuation.effectiveStartedBy, runUsers, messages, {
+          initialOwner: continuation.inheritedOwner,
+        }).at(-1);
       }
       if (last !== undefined)
         reply = {

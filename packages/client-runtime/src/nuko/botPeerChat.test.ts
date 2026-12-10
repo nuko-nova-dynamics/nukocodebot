@@ -1,4 +1,5 @@
 import {
+  botChatRunIds,
   EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
@@ -378,6 +379,58 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.entryPeerMessage.has("a-julio-2")).toBe(false);
     expect(extracted.humanAnsweredReplyIds.has("a-julio-1")).toBe(true);
     expect(extracted.humanFinalReplyIds.has("a-julio-2")).toBe(true);
+  });
+
+  it("shows the final reply of a live restart-continued human chat run derived from run ancestry without pre-seeded nukoChatRunIds", () => {
+    const rOriginal = RunId.make("run-1");
+    const rResumed = RunId.make("run-resumed-human");
+    const liveChatRunIds = botChatRunIds({
+      messages: [
+        {
+          id: "u-1",
+          role: "user",
+          runId: rOriginal,
+          createdBy: "user",
+          creationSource: "mobile",
+        },
+        {
+          id: "message:restart-continuation:run-1",
+          role: "user",
+          runId: rResumed,
+          createdBy: "agent",
+          creationSource: "server",
+        },
+      ],
+      runs: [{ id: rOriginal }, { id: rResumed, restartContinuationOfRunId: rOriginal }],
+    });
+    expect(liveChatRunIds.has(rResumed)).toBe(true);
+
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "message:restart-continuation:run-1",
+        messageId: "message:restart-continuation:run-1",
+        runId: rResumed,
+        text: "Continue where you left off. Your last turn was cut short.",
+        createdAt: at(1),
+        createdBy: "agent",
+        creationSource: "server",
+      },
+      {
+        kind: "assistant",
+        id: "a-resumed-final",
+        runId: rResumed,
+        text: "Proxy is back up.",
+        createdAt: at(2),
+      },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, {
+      activeRunId: null,
+      knownHumanChatRunIds: liveChatRunIds,
+    });
+    expect(extracted.humanFinalReplyIds.has("a-resumed-final")).toBe(true);
+    expect(extracted.entryPeerMessage.has("a-resumed-final")).toBe(false);
   });
 
   it("does not label peer-run commentary or tool-followed narration as a sent peer reply", () => {

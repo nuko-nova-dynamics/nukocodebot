@@ -239,10 +239,7 @@ export function botSystemMessageKind(message: {
     if (message.id.startsWith(PRE_COMPACT_FLUSH_MESSAGE_PREFIX)) return "pre-compact-flush";
     if (message.id.startsWith(IDLE_COMPACT_MESSAGE_PREFIX)) return "idle-compact";
     if (message.id.startsWith(LIMIT_RESUME_MESSAGE_PREFIX)) return "limit-resume";
-    if (
-      message.id.startsWith(BACKUP_CONTINUATION_MESSAGE_PREFIX) &&
-      message.createdBy !== "user"
-    ) {
+    if (message.id.startsWith(BACKUP_CONTINUATION_MESSAGE_PREFIX) && message.createdBy !== "user") {
       return "backup-continuation";
     }
   }
@@ -265,9 +262,7 @@ export function botSystemMessageKind(message: {
  * Whether a user-role message in a Bot's thread is background Nuko/server upkeep that should stay
  * hidden in the default Bot chat view and appear marked as system activity in developer view.
  */
-export function isBotSystemMessage(
-  message: Parameters<typeof botSystemMessageKind>[0],
-): boolean {
+export function isBotSystemMessage(message: Parameters<typeof botSystemMessageKind>[0]): boolean {
   return botSystemMessageKind(message) !== null;
 }
 
@@ -331,12 +326,38 @@ export function botChatRunIds(projection: {
       readonly runId: string | null;
     }
   >;
+  readonly runs?:
+    | ReadonlyArray<{
+        readonly id: string;
+        readonly restartContinuationOfRunId?: string | undefined;
+        readonly usageLimitContinuationOfRunId?: string | undefined;
+        readonly manualContinuationOfRunId?: string | undefined;
+      }>
+    | undefined;
   readonly nukoChatRunIds?: ReadonlyArray<string> | undefined;
 }): Set<string> {
   const runIds = new Set<string>(projection.nukoChatRunIds);
   for (const message of projection.messages) {
     if (message.role === "user" && message.runId !== null && isBotChatMessage(message))
       runIds.add(message.runId);
+  }
+  const runs = projection.runs;
+  if (runs !== undefined && runs.length > 0) {
+    let added = true;
+    while (added) {
+      added = false;
+      for (const run of runs) {
+        if (runIds.has(run.id)) continue;
+        const parentId =
+          run.restartContinuationOfRunId ??
+          run.usageLimitContinuationOfRunId ??
+          run.manualContinuationOfRunId;
+        if (parentId !== undefined && runIds.has(parentId)) {
+          runIds.add(run.id);
+          added = true;
+        }
+      }
+    }
   }
   return runIds;
 }

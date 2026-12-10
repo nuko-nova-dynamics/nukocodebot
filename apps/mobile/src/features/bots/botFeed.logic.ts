@@ -420,10 +420,7 @@ export function deriveBotPeerConversations(
   }).conversations;
 }
 
-function isQuietBackgroundGroup(
-  group: ActivityGroup,
-  chatRunIds: ReadonlySet<string>,
-): boolean {
+function isQuietBackgroundGroup(group: ActivityGroup, chatRunIds: ReadonlySet<string>): boolean {
   if (group.activities.length !== 1) return false;
   const activity = group.activities[0]!;
   const runId = activity.runId ?? activity.projectedItem.item.runId;
@@ -742,7 +739,12 @@ export function createBotFeedDeriver() {
           const sender = { ...message, createdBy: message.createdBy ?? "user" };
           const systemKind = botSystemMessageKind(sender);
           if (systemKind !== null) {
-            if (message.runId && !humanSeenInWindow.has(message.runId)) {
+            const continuesHumanChat =
+              Boolean(message.runId && chatRunIds.has(message.runId)) &&
+              (message.id.startsWith("message:restart-continuation:") ||
+                systemKind === "limit-resume" ||
+                systemKind === "backup-continuation");
+            if (message.runId && !humanSeenInWindow.has(message.runId) && !continuesHumanChat) {
               humanJoinedRuns.delete(message.runId);
             }
             if (!developerView) continue;
@@ -800,7 +802,10 @@ export function createBotFeedDeriver() {
             }
           } else if (item.type === "notification" && item.source?.kind !== "nuko_bot_group") {
             const wakeRunId = activity.runId ?? item.runId;
-            if (wakeRunId && !humanSeenInWindow.has(wakeRunId)) {
+            const isRestartContinuationNotice =
+              Boolean(wakeRunId && chatRunIds.has(wakeRunId)) &&
+              String(item.id).includes("restart-continuation:");
+            if (wakeRunId && !humanSeenInWindow.has(wakeRunId) && !isRestartContinuationNotice) {
               humanJoinedRuns.delete(wakeRunId);
             }
           }

@@ -746,6 +746,18 @@ export const nukoWithChainLock = <A, E, R, E2>(
   };
 };
 
+export const nukoIsStaleMessagedUpdate = (
+  thread: Pick<OrchestrationV2AppThread, "botConfig">,
+  command: Pick<MetadataUpdate, "botMessagedAt">,
+): boolean => {
+  const incoming = command.botMessagedAt;
+  const existing = thread.botConfig?.messagedAt;
+  if (incoming === undefined || existing === undefined) return false;
+  const existingMs = Date.parse(existing);
+  const incomingMs = Date.parse(incoming);
+  return !Number.isNaN(existingMs) && !Number.isNaN(incomingMs) && existingMs > incomingMs;
+};
+
 /** The botConfig a checked update leaves; nothing when the command touches no Nuko field. */
 export const nukoBotConfigPatch = (
   thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
@@ -763,16 +775,31 @@ const nukoChainOrApprovalPatch = (
   thread: Pick<OrchestrationV2AppThread, "lineage"> & { readonly botConfig: ThreadBotConfig },
   command: MetadataUpdate,
 ): { readonly botConfig?: ThreadBotConfig } => {
-  if (command.nukoBotChain !== undefined)
+  if (command.nukoBotChain !== undefined) {
+    const staleMessaged = nukoIsStaleMessagedUpdate(thread, command);
+    const chainUpdate = staleMessaged
+      ? (() => {
+          const {
+            messagedKind: _k,
+            messagedListOnly: _l,
+            messagedPriority: _p,
+            messagePreview: _m,
+            ...rest
+          } = command.nukoBotChain;
+          return rest;
+        })()
+      : command.nukoBotChain;
     return {
-      // The check lets only `messagedAt` arrive with a Nuko change, so it is kept here.
+      // The check lets only `messagedAt` arrive with a Nuko change, so it is kept here unless a
+      // newer `messagedAt` was already stamped concurrently under the thread lock.
       botConfig: applyNukoBotChainUpdate(
-        command.botMessagedAt === undefined
+        command.botMessagedAt === undefined || staleMessaged
           ? thread.botConfig
           : { ...thread.botConfig, messagedAt: command.botMessagedAt },
-        command.nukoBotChain,
+        chainUpdate,
       ),
     };
+  }
   if (command.nukoApprovalQuestions === undefined) return {};
   const { approvalQuestions: _old, ...rest } = thread.botConfig;
   return {

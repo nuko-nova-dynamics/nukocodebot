@@ -4,22 +4,58 @@ import {
   type AuthSessionId,
   type NukoDesktopPresenceInput,
   type NukoPushRegistration,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { NukoBotChat } from "../botChat/BotChatService.ts";
+import {
+  ensureUserDeliveryOutboxTable,
+  hasOutboxDeliveryForMessage,
+  hasOutboxDeliveryForQuestion,
+  makeNukoPushOutboxDeliverer,
+  pruneConfirmedUserDeliveries,
+  type PushOutboxSendResult,
+} from "../notifications/userDeliveryOutbox.ts";
 import { createApnsClient, isApnsDeadline, readApnsConfig } from "./apns.ts";
 import { createDesktopPresenceTracker } from "./desktopPresence.ts";
-import { runNukoPushEvents } from "./events.ts";
+import { buildNukoPushDelivery, type NukoPushEventDelivery, runNukoPushEvents } from "./events.ts";
 import { createPushStore, isPairedIphone, setupPushStore, unregistered } from "./store.ts";
+
+const parseOutboxCandidate = (
+  itemId: string,
+):
+  | { readonly kind: "message"; readonly threadId: ThreadId; readonly at: string }
+  | { readonly kind: "question"; readonly threadId: ThreadId; readonly questionId: string }
+  | null => {
+  try {
+    const parsed: unknown = JSON.parse(itemId);
+    if (!Array.isArray(parsed) || parsed.length < 3) return null;
+    const [kind, threadId, third, fourth] = parsed;
+    if (typeof threadId !== "string") return null;
+    if (kind === "message" && typeof third === "string") {
+      return { kind: "message", threadId: threadId as ThreadId, at: third };
+    }
+    if (kind === "question" && typeof fourth === "string") {
+      return { kind: "question", threadId: threadId as ThreadId, questionId: fourth };
+    }
+  } catch {
+    // Not a JSON candidate id.
+  }
+  return null;
+};
 
 const unavailable = () => new NukoPushError({ reason: "unavailable" });
 const invalidSession = () => new NukoPushError({ reason: "session" });
@@ -48,9 +84,29 @@ export class NukoPush extends Context.Service<
   }
 >()("t3/nuko/push/service/NukoPush") {}
 
+export function classifyApnsPushResponse(response: {
+  readonly status: number;
+  readonly reason: string | null;
+}): PushOutboxSendResult {
+  const { status, reason } = response;
+  if (status >= 200 && status < 300) return { status: "sent" };
+  const stale = status === 410 && (reason === "Unregistered" || reason === "ExpiredToken");
+  const invalidToken = stale || reason === "BadDeviceToken" || reason === "DeviceTokenNotForTopic";
+  if (invalidToken) return { status: "invalid_token" };
+  if (status === 429) {
+    return { status: "retry", retryDelayMs: 60_000, error: reason ?? "TooManyRequests" };
+  }
+  if (status >= 500) {
+    return { status: "retry", retryDelayMs: 60_000, error: reason ?? String(status) };
+  }
+  // Non-retryable 4xx (e.g. PayloadTooLarge): do not loop forever.
+  return { status: "sent" };
+}
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const setup = yield* setupPushStore(sql).pipe(
+    Effect.andThen(ensureUserDeliveryOutboxTable(sql)),
     Effect.as(true),
     Effect.catch(() =>
       Effect.logWarning("Nuko could not initialize push storage").pipe(Effect.as(false)),
@@ -75,9 +131,107 @@ const make = Effect.gen(function* () {
     );
     const pending = new Set<string>();
     const simultaneousSends = yield* Semaphore.make(4);
+    const environment = yield* ServerEnvironment.ServerEnvironment;
+    const environmentId = yield* environment.getEnvironmentId;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const chat = yield* Effect.serviceOption(NukoBotChat);
+
+    const sendDeliveryToTarget = (
+      target: { readonly token: string; readonly registeredAt: number },
+      delivery: NukoPushEventDelivery,
+    ): Effect.Effect<PushOutboxSendResult> =>
+      simultaneousSends.withPermit(
+        Effect.gen(function* () {
+          const current = {
+            ...target,
+            bundleId: config.bundleId,
+            environment: config.environment,
+          };
+          const checkedAt = yield* Clock.currentTimeMillis;
+          if (!(yield* store.isCurrent({ ...current, now: checkedAt }))) {
+            return { status: "invalid_token" as const };
+          }
+          const now = yield* Clock.currentTimeMillis;
+          if (delivery.expiration * 1000 <= now) {
+            return { status: "retry" as const, retryDelayMs: 5_000, error: "expired_attempt" };
+          }
+          const result = yield* Effect.tryPromise({
+            try: () =>
+              client.send({
+                token: current.token,
+                kind: delivery.kind,
+                payload: delivery.payload,
+                expiration: delivery.expiration,
+                ...(delivery.kind === "background"
+                  ? { collapseId: "nuko-needs-you" }
+                  : delivery.collapseId !== undefined
+                    ? { collapseId: delivery.collapseId }
+                    : {}),
+              }),
+            catch: (error) => (isApnsDeadline(error) ? "deadline" : "transport"),
+          }).pipe(
+            Effect.map((response) => ({ response })),
+            Effect.catch((failure) => Effect.succeed({ failure })),
+          );
+          if ("failure" in result) {
+            return {
+              status: "retry" as const,
+              retryDelayMs: result.failure === "deadline" ? 15_000 : 60_000,
+              error: result.failure,
+            };
+          }
+          const { status, reason, invalidAt } = result.response;
+          const succeeded = status >= 200 && status < 300;
+          const stale = status === 410 && (reason === "Unregistered" || reason === "ExpiredToken");
+          const changed = yield* store.record({
+            ...current,
+            successAt: succeeded ? DateTime.formatIso(yield* DateTime.now) : null,
+            appleError: succeeded ? null : (reason ?? String(status)),
+            invalidAt: stale ? (invalidAt ?? current.registeredAt) : null,
+          });
+          if (changed) yield* publish;
+          return classifyApnsPushResponse(result.response);
+        }).pipe(
+          Effect.orElseSucceed(() => ({
+            status: "retry" as const,
+            retryDelayMs: 60_000,
+            error: "storage_error",
+          })),
+        ),
+      );
+
+    const pushOutbox = makeNukoPushOutboxDeliverer({
+      sql,
+      environmentId,
+      projections,
+      ...(Option.isSome(chat) ? { chat: chat.value } : {}),
+      isDesktopActive: (botThreadId, now) => desktopPresence.isActive(botThreadId, now),
+      buildDelivery: buildNukoPushDelivery,
+      listTargets: (now) =>
+        store
+          .prune(now)
+          .pipe(Effect.andThen(store.targets(config.bundleId, config.environment, now))),
+      sendToTarget: sendDeliveryToTarget,
+    });
+
+    const isTrackedInOutbox = Effect.fnUntraced(function* (itemId: string) {
+      const candidate = parseOutboxCandidate(itemId);
+      if (candidate === null) return false;
+      if (candidate.kind === "message") {
+        return yield* hasOutboxDeliveryForMessage(sql, candidate.threadId, candidate.at);
+      }
+      return yield* hasOutboxDeliveryForQuestion(sql, candidate.threadId, candidate.questionId);
+    });
+
     const run = runNukoPushEvents(
       (item) =>
         Effect.gen(function* () {
+          // If this message or question card is tracked in the durable outbox, let the outbox own
+          // delivery so there are no duplicate pushes and retries survive restarts.
+          if (yield* isTrackedInOutbox(item.id)) {
+            yield* Effect.forkIn(pushOutbox.flush().pipe(Effect.ignoreCause), scope);
+            return;
+          }
           if (pending.has(item.id) || pending.size >= 128) return;
           pending.add(item.id);
           yield* Effect.forkIn(
@@ -112,7 +266,9 @@ const make = Effect.gen(function* () {
                                 expiration: delivery.expiration,
                                 ...(delivery.kind === "background"
                                   ? { collapseId: "nuko-needs-you" }
-                                  : {}),
+                                  : delivery.collapseId !== undefined
+                                    ? { collapseId: delivery.collapseId }
+                                    : {}),
                               }),
                             catch: (error) => (isApnsDeadline(error) ? "deadline" : "transport"),
                           }).pipe(
@@ -136,12 +292,7 @@ const make = Effect.gen(function* () {
                             invalidAt: stale ? (invalidAt ?? current.registeredAt) : null,
                           });
                           if (changed) yield* publish;
-                          const delay =
-                            status === 429 && reason === "TooManyRequests"
-                              ? 60_000
-                              : status >= 500
-                                ? 900_000
-                                : 0;
+                          const delay = status === 429 ? 60_000 : status >= 500 ? 900_000 : 0;
                           return { delay, now, expiration: delivery.expiration };
                         }),
                       );
@@ -173,11 +324,35 @@ const make = Effect.gen(function* () {
       },
     );
     yield* Effect.forkScoped(run);
+    // Immediately catch up any unconfirmed outbox pushes from before a restart, then sweep periodically.
+    yield* Effect.forkScoped(
+      pushOutbox
+        .flush()
+        .pipe(
+          Effect.ignoreCause,
+          Effect.andThen(
+            Effect.forever(
+              Effect.sleep("5 seconds").pipe(
+                Effect.andThen(pushOutbox.flush()),
+                Effect.ignoreCause,
+              ),
+            ),
+          ),
+        ),
+    );
+  }
+  // Run outbox expiration/pruning even when APNs is unconfigured so confirmed and expired rows
+  // never accumulate in SQLite or the partial pending index.
+  if (setup) {
     yield* Effect.forkScoped(
       Effect.forever(
         Effect.sleep("1 minute").pipe(
           Effect.andThen(Clock.currentTimeMillis),
-          Effect.flatMap(store.prune),
+          Effect.flatMap((now) =>
+            (config === null ? Effect.void : store.prune(now)).pipe(
+              Effect.andThen(pruneConfirmedUserDeliveries(sql, now)),
+            ),
+          ),
           Effect.ignore,
         ),
       ),

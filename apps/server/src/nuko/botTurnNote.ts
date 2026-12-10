@@ -10,6 +10,7 @@ import {
   type EnvironmentId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2LinkedSender,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type RunId,
   type ThreadId,
@@ -360,6 +361,52 @@ const nukoIsAttestedJulioBotMessage = (
   message.nukoBotTurn.personRunId !== undefined &&
   message.nukoBotTurn.personOnly === true;
 
+const MAX_ATTESTED_CONTINUATION_HOPS = 20;
+
+const trustedContinuationSourceRunId = (
+  run: Pick<
+    OrchestrationV2Run,
+    "restartContinuationOfRunId" | "usageLimitContinuationOfRunId" | "manualContinuationOfRunId"
+  >,
+  message: OrchestrationV2ConversationMessage | undefined,
+): RunId | undefined => {
+  if (
+    message === undefined ||
+    message.scheduledTaskId !== undefined ||
+    message.senderThreadId !== undefined ||
+    message.linkedSender !== undefined ||
+    message.nukoBotGroup !== undefined ||
+    message.context?.guest !== undefined
+  ) {
+    return undefined;
+  }
+  const isServerAgentPrompt = message.createdBy === "agent" && message.creationSource === "server";
+  if (
+    run.restartContinuationOfRunId !== undefined &&
+    isServerAgentPrompt &&
+    message.id === `message:restart-continuation:${run.restartContinuationOfRunId}`
+  ) {
+    return run.restartContinuationOfRunId;
+  }
+  if (
+    run.usageLimitContinuationOfRunId !== undefined &&
+    isServerAgentPrompt &&
+    message.id.startsWith("limit-resume:")
+  ) {
+    return run.usageLimitContinuationOfRunId;
+  }
+  if (
+    run.manualContinuationOfRunId !== undefined &&
+    message.id === `nuko-backup:${run.manualContinuationOfRunId}` &&
+    ((message.creationSource === "server" &&
+      (message.createdBy === "agent" || message.createdBy === "system")) ||
+      (message.createdBy === "user" && message.creationSource !== "server"))
+  ) {
+    return run.manualContinuationOfRunId;
+  }
+  return undefined;
+};
+
 /**
  * The one attestation for a Bot's call. The call carries the run its provider had taken when it
  * arrived (nukoCaptureWithThreads); this reads that run only while it is still the active one, so a call
@@ -393,31 +440,122 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
   const inputs = result.turnItems
     .filter((item) => item.type === "user_message")
     .toSorted((left, right) => left.ordinal - right.ordinal);
-  const starterId = inputs.find(
-    (item) => item.inputIntent === "turn_start" || item.inputIntent === "queued_turn",
-  )?.messageId;
+  // Server restart continuations emit a `notification` turn item rather than a `user_message`
+  // turn item, so fall back to `run.userMessageId` when no starter user_message item exists.
+  const starterId =
+    inputs.find((item) => item.inputIntent === "turn_start" || item.inputIntent === "queued_turn")
+      ?.messageId ?? run.userMessageId;
   const userMessages = result.messages.filter(
     (message) =>
       message.threadId === threadId && message.runId === runId && message.role === "user",
   );
   const messages = new Map(userMessages.map((message) => [message.id, message]));
-  const original = starterId === undefined ? undefined : messages.get(starterId);
+  let original = starterId === undefined ? undefined : messages.get(starterId);
+  let effectiveUserMessages: Array<OrchestrationV2ConversationMessage> = userMessages;
+  const steers: Array<OrchestrationV2ConversationMessage> = [];
+  // A server continuation (restart, usage-limit, or backup retry) resumes the interrupted turn:
+  // walk back trusted continuation links to recover the original starter and verify that every
+  // non-continuation message across the chain came from Julio (or the same attested Bot).
+  let cursorId = trustedContinuationSourceRunId(run, original);
+  if (cursorId !== undefined) {
+    const continuationMessageIds = new Set<string>([original!.id]);
+    const chainUserMessages: Array<OrchestrationV2ConversationMessage> = [];
+    const chainSteers: Array<OrchestrationV2ConversationMessage> = [];
+    const visited = new Set<RunId>([run.id]);
+    let resolvedStarter: OrchestrationV2ConversationMessage | undefined;
+    let hops = 0;
+    while (
+      cursorId !== undefined &&
+      !visited.has(cursorId) &&
+      hops < MAX_ATTESTED_CONTINUATION_HOPS
+    ) {
+      visited.add(cursorId);
+      hops += 1;
+      const ancestorId: RunId = cursorId;
+      const ancestorRecords = yield* threads
+        .getThreadRecords(threadId, ["runs", "messages", "turnItems"], {
+          runIds: [ancestorId],
+          messageRunIds: [ancestorId],
+          messageRoles: ["user"],
+          turnItemRunId: ancestorId,
+          turnItemTypes: ["user_message"],
+        })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      const ancestorRun = ancestorRecords?.runs.find((candidate) => candidate.id === ancestorId);
+      if (ancestorRun === undefined || ancestorRecords === undefined) {
+        resolvedStarter = undefined;
+        break;
+      }
+      const ancestorUsers = ancestorRecords.messages
+        .filter(
+          (message) =>
+            message.threadId === threadId &&
+            message.runId === ancestorId &&
+            message.role === "user",
+        )
+        .toSorted(
+          (left, right) =>
+            DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+        );
+      const ancestorById = new Map(ancestorUsers.map((message) => [message.id, message]));
+      const ancestorInputs = ancestorRecords.turnItems
+        .filter((item) => item.type === "user_message")
+        .toSorted((left, right) => left.ordinal - right.ordinal);
+      const ancestorStarterId =
+        ancestorInputs.find(
+          (item) => item.inputIntent === "turn_start" || item.inputIntent === "queued_turn",
+        )?.messageId ?? ancestorRun.userMessageId;
+      const ancestorStarter = ancestorById.get(ancestorStarterId);
+      const ancestorSteers: Array<OrchestrationV2ConversationMessage> = [];
+      for (const item of ancestorInputs) {
+        if (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer")
+          continue;
+        if (item.startedAt != null && DateTime.toEpochMillis(item.startedAt) >= enteredAt) continue;
+        const message = ancestorById.get(item.messageId);
+        if (message !== undefined && before(message, enteredAt) && nukoIsJulioMessage(message)) {
+          ancestorSteers.push(message);
+        }
+      }
+      if (ancestorSteers.length > 0) {
+        chainSteers.unshift(...ancestorSteers);
+      }
+      const nextSourceId = trustedContinuationSourceRunId(ancestorRun, ancestorStarter);
+      if (nextSourceId !== undefined) {
+        continuationMessageIds.add(ancestorStarter!.id);
+        const kept = ancestorUsers.filter((msg) => !continuationMessageIds.has(msg.id));
+        if (kept.length > 0) chainUserMessages.unshift(...kept);
+        cursorId = nextSourceId;
+        continue;
+      }
+      if (ancestorUsers.length > 0) chainUserMessages.unshift(...ancestorUsers);
+      resolvedStarter = ancestorStarter;
+      break;
+    }
+    if (resolvedStarter !== undefined) {
+      original = resolvedStarter;
+      effectiveUserMessages = [
+        ...chainUserMessages,
+        ...userMessages.filter((message) => !continuationMessageIds.has(message.id)),
+      ];
+      steers.push(...chainSteers);
+    }
+  }
   const starter =
     original !== undefined && nukoIsJulioMessage(original) && before(original, enteredAt)
       ? original
       : undefined;
-  const steers = inputs.flatMap((item) => {
-    if (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") return [];
-    if (item.startedAt != null && DateTime.toEpochMillis(item.startedAt) >= enteredAt) return [];
+  for (const item of inputs) {
+    if (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") continue;
+    if (item.startedAt != null && DateTime.toEpochMillis(item.startedAt) >= enteredAt) continue;
     const message = messages.get(item.messageId);
-    return message !== undefined && before(message, enteredAt) && nukoIsJulioMessage(message)
-      ? [message]
-      : [];
-  });
-  const julio = userMessages.filter(nukoIsJulioMessage);
+    if (message !== undefined && before(message, enteredAt) && nukoIsJulioMessage(message)) {
+      steers.push(message);
+    }
+  }
+  const julio = effectiveUserMessages.filter(nukoIsJulioMessage);
   // Julio's turn: his own message started the run, and no one else's message joined it. A steer
   // of his into a run something else started, such as a notification, does not make it his.
-  const byJulio = starter !== undefined && julio.length === userMessages.length;
+  const byJulio = starter !== undefined && julio.length === effectiveUserMessages.length;
   // A single-source attested Bot turn: one Bot's server-attested Julio-turn message started the
   // run before the call, and every message in the run came from that same Bot with the same
   // attestation (no mixed-source steers). Callers still verify the sender is a live manager Bot.
@@ -426,7 +564,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     original !== undefined &&
     before(original, enteredAt) &&
     nukoIsAttestedJulioBotMessage(original) &&
-    userMessages.every(
+    effectiveUserMessages.every(
       (message) =>
         nukoIsAttestedJulioBotMessage(message) &&
         message.senderThreadId === original.senderThreadId,

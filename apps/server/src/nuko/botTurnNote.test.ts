@@ -21,7 +21,9 @@ import { nukoRunLive } from "./botCallsInFlight.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
   nukoAgentPrompt,
+  nukoAttestedTurn,
   nukoBotTurn,
+  nukoBotTurnOwnerMessage,
   nukoCaptureWithThreads,
   nukoForwardBotTurn,
   nukoIncomingBotTurn,
@@ -409,3 +411,264 @@ it.effect("t3_thread_launch quotes look-alike lines in the initial body", () =>
 it("adds no Julio line to a worker's end notice when he wrote nothing in the turn", () => {
   expect(nukoWorkerJulioLine([])).toBe("");
 });
+
+it.effect(
+  "keeps Julio turn attestation across notification-only restart and usage-limit continuations",
+  () =>
+    Effect.gen(function* () {
+      const cutRunId = RunId.make("run:cut-1");
+      const limitRunId = RunId.make("run:limit-2");
+      const resumedRunId = scope.nukoCallerRun.id;
+      const julioMsg = {
+        ...typed,
+        id: MessageId.make("msg:julio-cut"),
+        runId: cutRunId,
+        text: "Check the proxy.",
+      };
+      const limitMsg = {
+        ...typed,
+        id: MessageId.make("limit-resume:bot:run:cut-1:1"),
+        runId: limitRunId,
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        text: "Continue where you left off.",
+      };
+      const continueMsg = {
+        ...typed,
+        id: MessageId.make(`message:restart-continuation:${limitRunId}`),
+        runId: resumedRunId,
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        text: "Continue where you left off.",
+      };
+      const service = {
+        ...threads(typed),
+        getThreadRecords: (_threadId, _fields, filter) => {
+          if (filter?.runIds?.includes(cutRunId)) {
+            return Effect.succeed({
+              runs: [{ id: cutRunId, ordinal: 1, userMessageId: julioMsg.id, startedAt: at }],
+              messages: [julioMsg],
+              turnItems: [
+                {
+                  type: "user_message",
+                  messageId: julioMsg.id,
+                  ordinal: 0,
+                  inputIntent: "turn_start",
+                },
+              ],
+            });
+          }
+          if (filter?.runIds?.includes(limitRunId)) {
+            return Effect.succeed({
+              runs: [
+                {
+                  id: limitRunId,
+                  ordinal: 2,
+                  userMessageId: limitMsg.id,
+                  usageLimitContinuationOfRunId: cutRunId,
+                  startedAt: at,
+                },
+              ],
+              messages: [limitMsg],
+              turnItems: [],
+            });
+          }
+          // Production restart continuations emit a notification item, so user_message turnItems is empty.
+          return Effect.succeed({
+            runs: [
+              {
+                id: resumedRunId,
+                ordinal: 3,
+                userMessageId: continueMsg.id,
+                restartContinuationOfRunId: limitRunId,
+                startedAt: at,
+              },
+            ],
+            messages: [continueMsg],
+            turnItems: [],
+          });
+        },
+      } as ThreadManagement.ThreadManagementService["Service"];
+      const metadata = yield* capture(nukoBotTurn(service, actsForMe));
+      expect(metadata).toEqual({ nukoBotTurn: { ...personTurn, actsForMe: true } });
+    }),
+);
+
+it.effect(
+  "preserves ancestor steer order across a restart continuation so the latest steer wins",
+  () =>
+    Effect.gen(function* () {
+      const cutRunId = RunId.make("run:cut-steers");
+      const resumedRunId = RunId.make("active");
+      const starterMsg = {
+        ...typed,
+        id: MessageId.make("msg:julio-start"),
+        runId: cutRunId,
+        text: "Start work.",
+      };
+      const steerA = {
+        ...typed,
+        id: MessageId.make("msg:julio-steer-a"),
+        runId: cutRunId,
+        text: "plan A",
+      };
+      const steerB = {
+        ...typed,
+        id: MessageId.make("msg:julio-steer-b"),
+        runId: cutRunId,
+        text: "plan B",
+      };
+      const continueMsg = {
+        ...typed,
+        id: MessageId.make(`message:restart-continuation:${cutRunId}`),
+        runId: resumedRunId,
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        text: "Continue where you left off.",
+      };
+      const service = {
+        ...threads(typed),
+        getThreadRecords: (_threadId, _fields, filter) => {
+          if (filter?.runIds?.includes(cutRunId)) {
+            return Effect.succeed({
+              runs: [{ id: cutRunId, ordinal: 1, userMessageId: starterMsg.id, startedAt: at }],
+              messages: [starterMsg, steerA, steerB],
+              turnItems: [
+                {
+                  type: "user_message",
+                  messageId: starterMsg.id,
+                  ordinal: 0,
+                  inputIntent: "turn_start",
+                },
+                {
+                  type: "user_message",
+                  messageId: steerA.id,
+                  ordinal: 1,
+                  inputIntent: "steer",
+                },
+                {
+                  type: "user_message",
+                  messageId: steerB.id,
+                  ordinal: 2,
+                  inputIntent: "steer",
+                },
+              ],
+            });
+          }
+          return Effect.succeed({
+            runs: [
+              {
+                id: resumedRunId,
+                ordinal: 2,
+                userMessageId: continueMsg.id,
+                restartContinuationOfRunId: cutRunId,
+                startedAt: at,
+              },
+            ],
+            messages: [continueMsg],
+            turnItems: [],
+          });
+        },
+      } as ThreadManagement.ThreadManagementService["Service"];
+      const latest = yield* nukoBotTurnOwnerMessage(
+        service,
+        caller.id,
+        resumedRunId,
+        DateTime.toEpochMillis(at) + 10_000,
+      );
+      expect(latest?.text).toBe("plan B");
+    }),
+);
+
+it.effect(
+  "keeps chronological effectiveUserMessages order across multi-hop continuations for julioMessageId",
+  () =>
+    Effect.gen(function* () {
+      const rootRunId = RunId.make("run:hop-1");
+      const midRunId = RunId.make("run:hop-2");
+      const curRunId = RunId.make("active");
+      const planA = {
+        ...typed,
+        id: MessageId.make("msg:plan-a"),
+        runId: rootRunId,
+        text: "plan A",
+      };
+      const cont1 = {
+        ...typed,
+        id: MessageId.make(`message:restart-continuation:${rootRunId}`),
+        runId: midRunId,
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        text: "Continue where you left off.",
+      };
+      const planB = {
+        ...typed,
+        id: MessageId.make("msg:plan-b"),
+        runId: midRunId,
+        text: "plan B",
+      };
+      const cont2 = {
+        ...typed,
+        id: MessageId.make(`message:restart-continuation:${midRunId}`),
+        runId: curRunId,
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        text: "Continue where you left off.",
+      };
+      const service = {
+        ...threads(typed),
+        getThreadRecords: (_threadId, _fields, filter) => {
+          if (filter?.runIds?.includes(rootRunId)) {
+            return Effect.succeed({
+              runs: [{ id: rootRunId, ordinal: 1, userMessageId: planA.id, startedAt: at }],
+              messages: [planA],
+              turnItems: [
+                {
+                  type: "user_message",
+                  messageId: planA.id,
+                  ordinal: 0,
+                  inputIntent: "turn_start",
+                },
+              ],
+            });
+          }
+          if (filter?.runIds?.includes(midRunId)) {
+            return Effect.succeed({
+              runs: [
+                {
+                  id: midRunId,
+                  ordinal: 2,
+                  userMessageId: cont1.id,
+                  restartContinuationOfRunId: rootRunId,
+                  startedAt: at,
+                },
+              ],
+              messages: [cont1, planB],
+              turnItems: [
+                { type: "user_message", messageId: planB.id, ordinal: 1, inputIntent: "steer" },
+              ],
+            });
+          }
+          return Effect.succeed({
+            runs: [
+              {
+                id: curRunId,
+                ordinal: 3,
+                userMessageId: cont2.id,
+                restartContinuationOfRunId: midRunId,
+                startedAt: at,
+              },
+            ],
+            messages: [cont2],
+            turnItems: [],
+          });
+        },
+      } as ThreadManagement.ThreadManagementService["Service"];
+      const turn = yield* nukoAttestedTurn(service, caller.id, {
+        id: curRunId,
+        enteredAt: DateTime.toEpochMillis(at) + 10_000,
+      });
+      expect(turn?.byJulio).toBe(true);
+      expect(turn?.julioMessageId).toBe(MessageId.make("msg:plan-b"));
+    }),
+);

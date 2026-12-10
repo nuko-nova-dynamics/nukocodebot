@@ -554,7 +554,17 @@ export function deriveBotTimelineRows(
       }
       const systemKind = botSystemMessageKind(chatSender(entry.message));
       if (systemKind !== null) {
-        if (entry.message.runId !== null && !humanSeenInWindow.has(entry.message.runId)) {
+        const continuesHumanChat =
+          entry.message.runId !== null &&
+          chatRunIds.has(entry.message.runId) &&
+          (entry.message.id.startsWith("message:restart-continuation:") ||
+            systemKind === "limit-resume" ||
+            systemKind === "backup-continuation");
+        if (
+          entry.message.runId !== null &&
+          !humanSeenInWindow.has(entry.message.runId) &&
+          !continuesHumanChat
+        ) {
           humanJoinedRuns.delete(entry.message.runId);
         }
         if (!developerView) continue;
@@ -610,7 +620,15 @@ export function deriveBotTimelineRows(
         }
       } else if (workItem?.type === "notification" && workItem.source?.kind !== "nuko_bot_group") {
         const wakeRunId = entry.entry.runId ?? workItem.runId ?? null;
-        if (wakeRunId !== null && !humanSeenInWindow.has(wakeRunId)) {
+        const isRestartContinuationNotice =
+          wakeRunId !== null &&
+          chatRunIds.has(wakeRunId) &&
+          String(workItem.id).includes("restart-continuation:");
+        if (
+          wakeRunId !== null &&
+          !humanSeenInWindow.has(wakeRunId) &&
+          !isRestartContinuationNotice
+        ) {
           humanJoinedRuns.delete(wakeRunId);
         }
       }
@@ -825,10 +843,7 @@ function chatSender(message: Extract<TimelineEntry, { kind: "message" }>["messag
 }
 
 /** Non-interactive memory lines emitted during a non-human background turn stay out of Julio's main chat. */
-function isQuietBackgroundAction(
-  entry: TimelineEntry,
-  chatRunIds: ReadonlySet<string>,
-): boolean {
+function isQuietBackgroundAction(entry: TimelineEntry, chatRunIds: ReadonlySet<string>): boolean {
   const item =
     entry.kind === "work"
       ? entry.entry.projectedItem?.item

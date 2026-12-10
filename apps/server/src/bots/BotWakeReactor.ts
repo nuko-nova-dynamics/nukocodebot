@@ -19,6 +19,10 @@ import { makeLaunchEffectWatcher } from "../nuko/constitution/verifyEffect.ts"; 
 import { NUKO_WAKE_MILESTONES, nukoBackfillApprovalLapses } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { makeNukoBotChatLine } from "../nuko/botChatLine.ts"; // nuko:
+import {
+  ensureUserDeliveryOutboxTable,
+  makeNukoUserDeliveryProcessor,
+} from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
 import { NukoBotToolsService } from "../nuko/botTools/tag.ts";
@@ -107,6 +111,9 @@ const make = Effect.gen(function* () {
   });
   const nukoProgress = makeNukoBotProgress(engine, projections); // nuko:
   const nukoChatLine = makeNukoBotChatLine(engine, projections); // nuko: the list's latest line
+  const nukoUserDelivery = Option.isSome(sql)
+    ? makeNukoUserDeliveryProcessor({ sql: sql.value, engine, projections })
+    : null; // nuko: durable delivery outbox for Bot replies to Julio
   // nuko: what each Bot owes Julio. Optional, so tests built without it still wake Bots.
   const nukoOpenWork = yield* Effect.serviceOption(NukoOpenWork.OpenWork);
   const nukoOpenWorkOn = (
@@ -157,6 +164,11 @@ const make = Effect.gen(function* () {
         bots.handleMilestone(event).pipe(
           Effect.andThen(nukoProgress.onRunSettled(event)), // nuko: an idle Bot shows no line
           Effect.andThen(nukoChatLine.onRunSettled(event).pipe(Effect.ignoreCause({ log: true }))), // nuko: a turn's final reply reaches the list of Bots
+          Effect.andThen(
+            nukoUserDelivery === null
+              ? Effect.void
+              : nukoUserDelivery.flush().pipe(Effect.ignoreCause({ log: true })),
+          ), // nuko: confirm staged user deliveries on settle
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onMilestone(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onRunSettled(event)), // nuko:
           Effect.andThen(nukoBackup.onRunSettled(event)), // nuko:
@@ -170,6 +182,11 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
           Effect.andThen(nukoProgress.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
           Effect.andThen(nukoChatLine.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
+          Effect.andThen(
+            nukoUserDelivery === null
+              ? Effect.void
+              : nukoUserDelivery.onDomainEvent(event).pipe(Effect.ignoreCause({ log: true })),
+          ), // nuko: confirm staged user deliveries as soon as events commit
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onDomainEvent(event)), // nuko:
           Effect.andThen(nukoBackup.onDomainEvent(event)), // nuko:
@@ -189,6 +206,15 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.ignoreCause({ log: true })),
     );
     yield* forkParked(nukoChatLine.backfill().pipe(Effect.ignoreCause({ log: true }))); // nuko:
+    // nuko: ensure outbox table and drain any unconfirmed Bot-to-user replies from before restart.
+    if (Option.isSome(sql) && nukoUserDelivery !== null) {
+      yield* forkParked(
+        ensureUserDeliveryOutboxTable(sql.value).pipe(
+          Effect.andThen(nukoUserDelivery.flush()),
+          Effect.ignoreCause({ log: true }),
+        ),
+      );
+    }
     // nuko: approvals startup recovery expired before this subscription leave lapse notices too.
     if (Option.isSome(sql))
       yield* forkParked(
@@ -223,6 +249,11 @@ const make = Effect.gen(function* () {
           Effect.andThen(bots.recoverWorkerEnds(applyWorkerEnd, "retry")),
           Effect.andThen(bots.flushWorkerReplies()),
           Effect.andThen(bots.flushWakeBatches()), // nuko:
+          Effect.andThen(
+            nukoUserDelivery === null
+              ? Effect.void
+              : nukoUserDelivery.flush().pipe(Effect.ignoreCause({ log: true })),
+          ), // nuko: retry unconfirmed Bot-to-user deliveries
           Effect.andThen(nukoEffectWatcher.check()), // nuko:
         ),
       ),

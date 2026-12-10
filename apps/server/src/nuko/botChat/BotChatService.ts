@@ -48,6 +48,10 @@ import {
   type NukoSubjectCardThere,
 } from "./askSource.ts";
 import { NUKO_DEFAULT_VOICE, nukoVoicePath } from "../voice/store.ts";
+import {
+  ensureUserDeliveryOutboxTable,
+  stageQuestionUserDelivery,
+} from "../notifications/userDeliveryOutbox.ts";
 import { recordMessageSeen } from "./seen.ts";
 import {
   ensureSidebarLayoutTable,
@@ -758,6 +762,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   // Present when memory is configured on this server; a card for every Bot shares through it.
   const memory = yield* Effect.serviceOption(BotMemory.BotMemory);
   yield* ensureBotChatTables(sql);
+  yield* ensureUserDeliveryOutboxTable(sql).pipe(Effect.ignore);
   yield* ensureSidebarLayoutTable(sql);
 
   const unreadable = () => failure("The Bot's chat cards could not be read.");
@@ -1056,21 +1061,35 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }
     const questionId = yield* newId;
     const createdAt = yield* now;
-    const inserted = yield* insertQuestion(sql, {
-      question_id: questionId,
-      bot_thread_id: input.botThreadId,
-      created_at: createdAt,
-      question: input.question,
-      options: input.options,
-      asked_run_id: input.runId,
-      list_only: input.listOnly === true ? 1 : 0,
-      multi_select: input.multiSelect === true ? 1 : 0,
-      source_key: sourceKey,
-      source: input.source ?? null,
-      ...(input.draft === undefined ? {} : { draft: input.draft }),
-      answeredSince,
-      announcePending: input.holdAnnounce === true,
-    }).pipe(Effect.mapError(() => failure("The question could not be saved.")));
+    const inserted = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const ok = yield* insertQuestion(sql, {
+            question_id: questionId,
+            bot_thread_id: input.botThreadId,
+            created_at: createdAt,
+            question: input.question,
+            options: input.options,
+            asked_run_id: input.runId,
+            list_only: input.listOnly === true ? 1 : 0,
+            multi_select: input.multiSelect === true ? 1 : 0,
+            source_key: sourceKey,
+            source: input.source ?? null,
+            ...(input.draft === undefined ? {} : { draft: input.draft }),
+            answeredSince,
+            announcePending: input.holdAnnounce === true,
+          });
+          if (ok && input.holdAnnounce !== true) {
+            yield* stageQuestionUserDelivery(sql, {
+              botThreadId: input.botThreadId,
+              questionId,
+              createdAt,
+            });
+          }
+          return ok;
+        }),
+      )
+      .pipe(Effect.mapError(() => failure("The question could not be saved.")));
     if (!inserted) {
       // Another Bot relayed the same worker question or subject at the same moment: its card
       // stands.
@@ -1122,11 +1141,25 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const ask: NukoBotChat["Service"]["ask"] = (input) =>
     askUnlocked(input).pipe(oneAtATime(input.botThreadId));
   const announce = Effect.fn("NukoBotChat.announce")(function* (questionId: string) {
-    const cleared = yield* clearAnnounceRow(sql, questionId).pipe(Effect.mapError(unreadable));
-    const row = yield* readQuestion(questionId);
-    if (!cleared || row?.status !== "open") return;
-    yield* notify(ThreadId.make(row.bot_thread_id));
-    yield* PubSub.publish(askedHub, askedOf(row));
+    const announced = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const cleared = yield* clearAnnounceRow(sql, questionId);
+          if (!cleared) return null;
+          const row = yield* findQuestion(sql, questionId);
+          if (row?.status !== "open") return null;
+          yield* stageQuestionUserDelivery(sql, {
+            botThreadId: ThreadId.make(row.bot_thread_id),
+            questionId: row.question_id,
+            createdAt: row.created_at,
+          });
+          return row;
+        }),
+      )
+      .pipe(Effect.mapError(unreadable));
+    if (announced === null) return;
+    yield* notify(ThreadId.make(announced.bot_thread_id));
+    yield* PubSub.publish(askedHub, askedOf(announced));
   });
 
   /** An answered card holds its subject when Julio answered it at or after this time. */
