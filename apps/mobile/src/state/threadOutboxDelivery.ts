@@ -106,6 +106,7 @@ import {
   threadOutboxShellStatusesAtom,
 } from "./use-thread-outbox";
 import { clearThreadComposerError, setThreadComposerError } from "./thread-composer-error";
+import { nukoReportSendFailed } from "@t3tools/shared/nuko/sendFailures"; // nuko:
 import { workspaceConnections } from "./workspace";
 
 const threadOutboxDebug = createDebugLogger("thread-outbox");
@@ -843,6 +844,13 @@ export function createThreadOutboxDelivery(): {
   ) {
     const result = yield* restoreRejectedQueuedMessage(queuedMessage, message);
     if (result === "retry") return yield* retryDelivery;
+    // nuko: the message did not send; a Bot's avatar shakes (once, not on each blocked retry).
+    if (
+      result === "restored" ||
+      (result === "blocked" && !blockedRecoveries.has(queuedMessage.messageId))
+    ) {
+      nukoReportSendFailed(queuedMessage.threadId);
+    }
     if (result !== "blocked" || disposed || blockedRecoveries.has(queuedMessage.messageId)) {
       return;
     }

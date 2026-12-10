@@ -4,11 +4,9 @@
  * runs as an ordinary CSS or Web Animations easing for as long as the spring takes to settle.
  */
 
-export type Spring = {
-  readonly stiffness: number;
-  readonly damping: number;
-  readonly mass?: number;
-};
+import type { NukoSpring } from "@t3tools/shared/nuko/motionTokens";
+
+export type Spring = NukoSpring;
 
 /** The spring's position at `seconds`, starting at rest at 0 and settling at 1. */
 export function springPosition(spring: Spring, seconds: number): number {

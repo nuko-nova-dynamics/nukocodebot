@@ -1,4 +1,4 @@
-import { NUKO_EASES, NUKO_SPRINGS } from "./motionTokens.ts";
+import { NUKO_EASES, NUKO_SPRINGS } from "@t3tools/shared/nuko/motionTokens";
 import { springToLinear } from "./spring.ts";
 
 /** The command that rewrites `motion.generated.css` after a token changes. */

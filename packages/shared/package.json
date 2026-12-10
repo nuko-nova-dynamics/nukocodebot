@@ -752,7 +752,9 @@
     "./nuko/chatEvent": "./src/nuko/chatEvent.ts",
     "./nuko/chatCards": "./src/nuko/chatCards.ts",
     "./nuko/draftCard": "./src/nuko/draftCard.ts",
-    "./nuko/botToolStatus": "./src/nuko/botToolStatus.ts"
+    "./nuko/botToolStatus": "./src/nuko/botToolStatus.ts",
+    "./nuko/sendFailures": "./src/nuko/sendFailures.ts",
+    "./nuko/motionTokens": "./src/nuko/motionTokens.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit",

@@ -3,7 +3,7 @@ import {
   NUKO_SPRINGS,
   type NukoEaseName,
   type NukoSpringName,
-} from "./motionTokens.ts";
+} from "@t3tools/shared/nuko/motionTokens";
 
 export const NUKO_REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 

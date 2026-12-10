@@ -139,6 +139,7 @@ import { msg, useLocale, useMessages, plural, part } from "gt-react-native";
 import { m } from "../i18n/messages";
 import { setPendingConnectionError } from "./use-remote-environment-registry";
 import { clearThreadComposerError, setThreadComposerError } from "./thread-composer-error";
+import { nukoReportSendFailed } from "@t3tools/shared/nuko/sendFailures"; // nuko:
 import {
   useSelectedThreadProjection,
   useSelectedThreadVisibleTurnItems,
@@ -961,6 +962,7 @@ export function useThreadComposerState(input: {
           threadKey,
           errorDisplayMessage(error, m) ?? m(msg("Failed to save the queued message.")),
         );
+        nukoReportSendFailed(selectedThreadShell.id); // nuko: a Bot's avatar shakes
       },
     );
     return messageId;

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { nukoCssDurationMs, nukoMotion } from "./motion.ts";
 import { NUKO_MOTION_GENERATE_COMMAND, nukoMotionCss } from "./motionCss.ts";
-import { NUKO_SPRINGS } from "./motionTokens.ts";
+import { NUKO_SPRINGS } from "@t3tools/shared/nuko/motionTokens";
 import { springPosition, springSettleMs, springToLinear } from "./spring.ts";
 
 /** The `linear()` stops as [progress, value] pairs, with the implied 0% and 100% filled in. */

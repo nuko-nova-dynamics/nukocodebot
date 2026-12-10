@@ -1,12 +1,16 @@
-import type { Spring } from "./spring.ts";
+/** A damped spring: stiffness and damping as in physics, mass 1 unless given. */
+export type NukoSpring = {
+  readonly stiffness: number;
+  readonly damping: number;
+  readonly mass?: number;
+};
 
 type Timing = { readonly easing: string; readonly durationMs: number };
 
 /**
- * Nuko's springs. Each compiles to a `linear()` curve (`--nuko-spring-<name>`) that runs for the
- * spring's settle time (`--nuko-spring-<name>-duration`). `fallback` stands in where a browser
- * lacks `linear()` (Safari before 17.2, Chrome before 113). Under Reduce Motion each runs for
- * `reducedMs` on a plain ease-out; 0 turns it off.
+ * Nuko's springs, for web and mobile. Web compiles each to a `linear()` curve (`fallback` where a
+ * browser lacks it) and, under Reduce Motion, runs it for `reducedMs` (0 turns it off). Mobile
+ * runs the same springs on React Native's native driver.
  */
 export const NUKO_SPRINGS = {
   /** Settles without overshoot: fades and content swaps. */
@@ -33,7 +37,7 @@ export const NUKO_SPRINGS = {
     fallback: { easing: "cubic-bezier(0.34, 1.56, 0.64, 1)", durationMs: 420 },
     reducedMs: 0,
   },
-} as const satisfies Record<string, { spring: Spring; fallback: Timing; reducedMs: number }>;
+} as const satisfies Record<string, { spring: NukoSpring; fallback: Timing; reducedMs: number }>;
 
 /**
  * Nuko's plain eases (`--nuko-ease-<name>` and `--nuko-ease-<name>-duration`), shortened to

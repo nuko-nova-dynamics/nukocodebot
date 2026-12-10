@@ -9,6 +9,7 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useQuietThreadShell } from "../../state/entities";
 import { BotAvatar } from "./BotAvatar";
+import { BotAvatarFeedback } from "./BotAvatarFeedback";
 import { resolveBotStatus, useBotBoard } from "./useBotBoard";
 import { useBotAvatarReaction } from "./useBotAvatarReaction";
 import { useBotPressGreet } from "./useBotFidget";
@@ -21,22 +22,36 @@ export function BotHeaderAvatar(props: {
   readonly botRef: ScopedThreadRef;
   readonly size?: number;
   readonly act?: "idle" | "greet" | null;
+  /** In the Bot's own chat: perks up, shakes and dozes, as web's chat header avatar does. */
+  readonly feedback?: boolean;
 }) {
   const bot = useQuietThreadShell(props.botRef);
   const board = useBotBoard(props.botRef);
   const status = bot?.botConfig == null ? null : resolveBotStatus(bot, board);
   const reaction = useBotAvatarReaction(scopedThreadKey(props.botRef), status?.state ?? "idle");
   if (bot?.botConfig == null || status === null) return null;
-  return (
+  const size = props.size ?? 28;
+  const avatar = (
     <BotAvatar
       threadId={bot.id}
       choice={bot.botConfig.avatar}
       state={reaction.pose}
       mood={status.mood}
-      size={props.size ?? 28}
+      size={size}
       live={reaction.reacting}
       act={props.act ?? null}
     />
+  );
+  if (props.feedback !== true) return avatar;
+  return (
+    <BotAvatarFeedback
+      threadId={bot.id}
+      idle={status.state === "idle" && status.needsYou === 0}
+      size={size}
+      poked={props.act === "greet"}
+    >
+      {avatar}
+    </BotAvatarFeedback>
   );
 }
 
@@ -66,7 +81,12 @@ export function BotHeaderTitle(props: {
     >
       <GlassSurface chrome="none" style={{ borderRadius: 999 }}>
         <View className="flex-row items-center gap-1.5 py-1 ps-2 pe-2.5">
-          <BotHeaderAvatar botRef={props.botRef} size={24} act={greeting ? "greet" : null} />
+          <BotHeaderAvatar
+            botRef={props.botRef}
+            size={24}
+            act={greeting ? "greet" : null}
+            feedback
+          />
           <Text className="shrink text-sm font-semibold text-header-foreground" numberOfLines={1}>
             {name}
           </Text>

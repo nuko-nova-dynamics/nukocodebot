@@ -27,6 +27,7 @@ const reactTests = [
   "src/features/pull-requests/usePullRequestDiff.test.tsx",
   "src/components/ui/Dialog.android.test.tsx",
   "src/features/bots/BotAvatar.test.tsx", // nuko: mobile Bot avatar rigs and acts
+  "src/features/bots/BotAvatarFeedback.test.tsx", // nuko: Bot avatar perk, shake and doze
   "src/features/bots/BotInspectorPane.test.tsx", // nuko: Bot open work on mobile
   "src/features/nuko/botChat/NukoQuestionCard.test.tsx", // nuko: question card draft targeting
   "src/features/nuko/botChat/NukoDraftCard.test.tsx", // nuko: email and message draft cards

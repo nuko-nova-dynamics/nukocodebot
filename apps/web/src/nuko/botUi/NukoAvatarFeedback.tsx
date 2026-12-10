@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { NUKO_REDUCED_MOTION_QUERY, nukoMotion } from "../motion/motion";
-import { onNukoSendFailed } from "./sendFailures";
+import { onNukoSendFailed } from "@t3tools/shared/nuko/sendFailures";
 import "./botMotion.css";
 
 /** A typing burst that starts after this long a pause perks the avatar up again. */

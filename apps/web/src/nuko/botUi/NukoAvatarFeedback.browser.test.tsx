@@ -2,7 +2,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, render } from "../../../test/render";
 import { NUKO_DOZE_AFTER_MS, NukoAvatarFeedback } from "./NukoAvatarFeedback";
-import { nukoReportSendFailed } from "./sendFailures";
+import { nukoReportSendFailed } from "@t3tools/shared/nuko/sendFailures";
 
 const BOT = "bot-feedback";
 

@@ -112,7 +112,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { threadEnvironment } from "../../state/threads";
 import { readThreadShell } from "../../state/entities";
 import { nukoBotMentionSends } from "@t3tools/client-runtime/nuko/bot-mentions";
-import { nukoReportSendFailed } from "~/nuko/botUi/sendFailures"; // nuko:
+import { nukoReportSendFailed } from "@t3tools/shared/nuko/sendFailures"; // nuko:
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
