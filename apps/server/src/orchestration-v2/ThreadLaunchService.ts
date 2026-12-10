@@ -99,6 +99,7 @@ export interface ThreadLaunchInitialMessage {
   readonly messageId?: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
+  readonly nukoSenderDevice?: string | undefined; // nuko: sender device
   readonly nukoBotTurn?: NukoBotTurn; // nuko:
   readonly linkedSender?: import("@t3tools/contracts").OrchestrationV2LinkedSender; // nuko:
   readonly text: string;

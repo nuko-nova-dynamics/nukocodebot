@@ -92,12 +92,15 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
 export const nukoCopyBotTurn = (source: {
   readonly nukoBotTurn?: NukoBotTurn | undefined;
   readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+  readonly nukoSenderDevice?: string | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoBotGroup?: NukoBotGroupMeta;
+  readonly nukoSenderDevice?: string;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
+  ...(source.nukoSenderDevice === undefined ? {} : { nukoSenderDevice: source.nukoSenderDevice }),
 });
 
 export const nukoLinkedWorkerOrigin = (

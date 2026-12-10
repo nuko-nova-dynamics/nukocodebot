@@ -31,6 +31,8 @@ export const nukoBotTurnFields = {
   nukoBotTurnNote: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
   /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
+  /** Server-stamped label of the client/device that sent Julio's message. */
+  nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };
 
 const ENVELOPE_START = /^\s*(?:[\p{Ps}\p{Pi}]\s*)?t3\s+code/u;

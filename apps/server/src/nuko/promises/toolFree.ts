@@ -65,6 +65,7 @@ export const nukoWithoutServerOnlyFields = (
   const {
     scheduledTaskId: _scheduledTaskId,
     restartContinuationOfRunId: _restartContinuationOfRunId,
+    nukoSenderDevice: _nukoSenderDevice,
     ...rest
   } = command;
   return rest;
