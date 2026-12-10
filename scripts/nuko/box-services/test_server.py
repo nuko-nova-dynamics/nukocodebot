@@ -871,6 +871,17 @@ class EgressTest(unittest.TestCase):
             self.assertEqual(status, 403, target)
         self.assertEqual(self.google.connects, [])
 
+    def test_go_module_proxy_and_checksum_database_are_allowed(self) -> None:
+        for host in ('proxy.golang.org', 'sum.golang.org'):
+            status, conn, _ = open_connect(self.h, f'{host}:443')
+            conn.close()
+            self.assertEqual(status, 200, host)
+        self.assertEqual(self.google.connects, [('proxy.golang.org', 443), ('sum.golang.org', 443)])
+        for target in ('golang.org:443', 'go.dev:443', 'proxy.golang.org:80'):
+            status, conn, _ = open_connect(self.h, target)
+            conn.close()
+            self.assertEqual(status, 403, target)
+
     def test_host_names_are_matched_without_case_or_a_final_dot(self) -> None:
         status, conn, _ = open_connect(self.h, 'Daily-CloudCode-PA.googleapis.com.:443')
         conn.close()

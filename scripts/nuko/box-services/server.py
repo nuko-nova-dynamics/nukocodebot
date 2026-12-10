@@ -16,8 +16,9 @@ Routes (see README.md):
   POST /graphiti/v1/search                                  search the shared group
   POST /graphiti/v1/episodes                                add one episode to the shared group
   CONNECT <host>:443                                        a tunnel to one of Antigravity's
-                                                            Google hosts (EGRESS_HOSTS), so Google
-                                                            sees hermes-home's address, not a box's
+                                                            Google hosts or Go's module hosts
+                                                            (EGRESS_HOSTS), so Google sees
+                                                            hermes-home's address, not a box's
 Everything else answers 403. Standard library only, Python 3.12.
 """
 
@@ -60,7 +61,9 @@ WORKER_ROLE = 'nuko-worker'
 # Every host Antigravity (agy 1.5.25) and Nuko's Antigravity code contacted in a full Neon turn
 # with a tool call, provider status, model list and usage, captured on 2026-12-09 through a
 # logging proxy with all other egress blocked (README, "Egress for Antigravity"). Exact names only.
-# A host missing here shows up in the log as `CONNECT <host> 403`.
+# Go's module proxy and checksum database are added so Go in a Neon thread's shell commands can
+# download modules (approved by Julio, 2026-12-09). A host missing here shows up in the log as
+# `CONNECT <host> 403`.
 EGRESS_HOSTS = frozenset(
     {
         'daily-cloudcode-pa.googleapis.com',  # turns, model list, usage
@@ -68,6 +71,8 @@ EGRESS_HOSTS = frozenset(
         'www.googleapis.com',  # account info for the signed-in user
         'play.googleapis.com',  # agy's own telemetry
         'lh3.googleusercontent.com',  # the account's profile picture
+        'proxy.golang.org',  # Go's default module proxy (GOPROXY)
+        'sum.golang.org',  # Go's checksum database (GOSUMDB)
     }
 )
 EGRESS_PORT = 443
@@ -1388,7 +1393,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             return b''.join(chunks) if total <= SPLICE_BUFFER else None
 
         def do_CONNECT(self) -> None:
-            """A tunnel to one Antigravity host. Logged once per connection: host, box, caller
+            """A tunnel to one allowed host (EGRESS_HOSTS). Logged once per connection: host, box, caller
             address, bytes each way and duration; never what goes through."""
             started = time.monotonic()
             self.close_connection = True
