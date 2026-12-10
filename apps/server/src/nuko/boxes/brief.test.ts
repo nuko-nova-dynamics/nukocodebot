@@ -5,11 +5,19 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { morningBriefRunText, morningBriefText } from "../morningBrief.ts";
-import { boxSpendLine, miamiYesterday, readYesterdayBoxSpend } from "./brief.ts";
+import { boxSpendLine, localYesterday, readYesterdayBoxSpend } from "./brief.ts";
 import { boxStore } from "./store.ts";
 import { ensureUsageTables, recordObservation } from "./usage.ts";
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+const localYesterdayMidnight = (ms: number) => {
+  // @effect-diagnostics-next-line globalDate:off - Independent local midnight fixture.
+  const date = new Date(ms);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() - 1);
+  return date.getTime();
+};
 
 const HOUR = 3_600_000;
 
@@ -25,18 +33,43 @@ it("says yesterday's boxes in one line, and nothing when there were none", () =>
   expect(boxSpendLine(null)).toBeNull();
 });
 
-it("takes yesterday as a Miami day", () => {
-  // 3:00 AM ET on Dec 9 is 08:00 UTC; yesterday is Dec 8 00:00 to Dec 9 00:00 ET (05:00 UTC).
-  const window = miamiYesterday(Date.parse("2026-12-09T08:00:00.000Z"));
-  expect(iso(window.fromMs)).toBe("2026-12-08T05:00:00.000Z");
-  expect(iso(window.toMs)).toBe("2026-12-09T05:00:00.000Z");
+it("slices yesterday in the given time zone instead of hardcoding Miami", () => {
+  // 08:00 UTC on Dec 9 is 3:00 AM ET (Dec 9) and 5:00 PM JST (Dec 9).
+  const now = Date.parse("2026-12-09T08:00:00.000Z");
+  const ny = localYesterday(now, DateTime.zoneMakeNamedUnsafe("America/New_York"));
+  expect(iso(ny.fromMs)).toBe("2026-12-08T05:00:00.000Z");
+  expect(iso(ny.toMs)).toBe("2026-12-09T05:00:00.000Z");
+
+  // In Tokyo (UTC+9), yesterday is Dec 8 00:00 to Dec 9 00:00 JST (Dec 7 15:00 to Dec 8 15:00 UTC).
+  const tokyo = localYesterday(now, DateTime.zoneMakeNamedUnsafe("Asia/Tokyo"));
+  expect(iso(tokyo.fromMs)).toBe("2026-12-07T15:00:00.000Z");
+  expect(iso(tokyo.toMs)).toBe("2026-12-08T15:00:00.000Z");
+
+  // Midnight spring-forward in America/Santiago (Sep 6, 2026 starts at 01:00 CLST / 04:00 UTC):
+  // yesterday (Sep 5) must still start at 00:00 CLT (04:00 UTC), not 01:00 CLT.
+  const santiago = localYesterday(
+    Date.parse("2026-09-06T12:00:00.000Z"),
+    DateTime.zoneMakeNamedUnsafe("America/Santiago"),
+  );
+  expect(iso(santiago.fromMs)).toBe("2026-09-05T04:00:00.000Z");
+  expect(iso(santiago.toMs)).toBe("2026-09-06T04:00:00.000Z");
+
+  // Late-evening spring-forward in America/Nuuk (Mar 27, 2027 skips 22:00-23:00 -> 23h day):
+  // at 23:30 WGST on Mar 28 (Mar 29 00:30 UTC), yesterday is Mar 27 02:00 UTC to Mar 28 01:00 UTC.
+  const nuuk = localYesterday(
+    Date.parse("2027-03-29T00:30:00.000Z"),
+    DateTime.zoneMakeNamedUnsafe("America/Nuuk"),
+  );
+  expect(iso(nuuk.fromMs)).toBe("2027-03-27T02:00:00.000Z");
+  expect(iso(nuuk.toMs)).toBe("2027-03-28T01:00:00.000Z");
 });
 
 it.effect("puts yesterday's box spend in the brief, and keeps it when the run finds nothing", () =>
   Effect.gen(function* () {
     const sql = yield* boxStore;
     yield* ensureUsageTables(sql);
-    const from = Date.parse("2026-12-08T05:00:00.000Z");
+    const now = Date.parse("2026-12-09T13:00:00.000Z");
+    const from = localYesterdayMidnight(now);
     // Ran from 10:00 to 12:00 UTC yesterday, then slept; created at the start of yesterday.
     const shape = { vcpus: 4, memMib: 8192, diskGib: 40, metadata: {} };
     yield* recordObservation(
@@ -65,7 +98,6 @@ it.effect("puts yesterday's box spend in the brief, and keeps it when the run fi
       },
       from + 7.1 * HOUR,
     );
-    const now = Date.parse("2026-12-09T13:00:00.000Z");
     yield* TestClock.setTime(now);
     const spend = yield* readYesterdayBoxSpend(sql, now, true);
     // Without the watcher only this server's ledger boxes count, and this box is not one.

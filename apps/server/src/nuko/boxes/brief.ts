@@ -5,9 +5,6 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { ensureUsageTables, readSpend } from "./usage.ts";
 import { boxSpendWatcherEnabled } from "./watcher.ts";
 
-/** Julio is in Miami: the brief's "yesterday" is a Miami day. */
-const BRIEF_TIME_ZONE = "America/New_York";
-
 /** The morning brief's box line: yesterday's worker boxes, their running hours and dollars. */
 export interface BoxSpendFacts {
   readonly boxes: number;
@@ -15,14 +12,17 @@ export interface BoxSpendFacts {
   readonly usd: number;
 }
 
-/** Yesterday in Miami, as `[from, to)` epoch milliseconds. */
-export const miamiYesterday = (nowMs: number) => {
-  const today = DateTime.startOf(
-    DateTime.makeZonedUnsafe(nowMs, { timeZone: BRIEF_TIME_ZONE }),
-    "day",
-  );
+/** Yesterday in the given time zone (server-local by default), as `[fromMs, toMs)` epoch milliseconds. */
+export const localYesterday = (
+  nowMs: number,
+  timeZone: DateTime.TimeZone = DateTime.zoneMakeLocal(),
+) => {
+  const today = DateTime.startOf(DateTime.makeZonedUnsafe(nowMs, { timeZone }), "day");
+  // Subtracting 12 real hours from today's start always lands mid-day yesterday, even across
+  // midnight or late-evening DST gaps (for example America/Santiago or America/Nuuk).
+  const yesterday = DateTime.startOf(DateTime.subtract(today, { hours: 12 }), "day");
   return {
-    fromMs: DateTime.toEpochMillis(DateTime.subtract(today, { days: 1 })),
+    fromMs: DateTime.toEpochMillis(yesterday),
     toMs: DateTime.toEpochMillis(today),
   };
 };
@@ -37,7 +37,7 @@ export const readYesterdayBoxSpend = Effect.fn("Nuko.boxReadYesterdaySpend")(fun
   orgWide = boxSpendWatcherEnabled(process.env),
 ) {
   yield* ensureUsageTables(sql);
-  const spend = yield* readSpend(sql, { ...miamiYesterday(nowMs), nowMs }, orgWide);
+  const spend = yield* readSpend(sql, { ...localYesterday(nowMs), nowMs }, orgWide);
   if (spend.boxes === 0) return null;
   return {
     boxes: spend.boxes,
