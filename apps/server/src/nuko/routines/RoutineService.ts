@@ -68,9 +68,10 @@ import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
 import {
   DREAM_FAILED_TEXT,
   DREAM_MANAGED_HOOKS_REASON,
-  DREAM_NEEDS_CLAUDE_REASON,
+  DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
   ensureDreamTable,
   findDreamRun,
+  nukoDreamIsolation,
   recordDreamSettlementOutcome,
   verifyDreamReplyAtSettlement,
 } from "../memory/dream.ts";
@@ -84,9 +85,9 @@ import {
   isMorningBrief,
   morningBriefText,
   morningBriefWakeText,
-  nukoBriefReadsMail,
 } from "../morningBrief.ts";
 import * as ServerConfig from "../../config.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import {
   attentionSignature,
   failureSignature,
@@ -94,6 +95,11 @@ import {
   stripWebhookData,
 } from "./checklist.ts";
 import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
+import {
+  nukoDreamFallbackDispatch,
+  nukoDreamFallbackMessageId,
+  nukoDreamFallbackSelection,
+} from "./dreamFallback.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   classifyRoutineRun,
@@ -122,6 +128,7 @@ import {
   findOccurrenceByThread,
   findRoutineOwner,
   insertRoutineOwner,
+  isDreamRunThread,
   isRoutineRunThread,
   listRoutineOwners,
   markHandled,
@@ -319,6 +326,7 @@ const make = Effect.gen(function* () {
     path: yield* Effect.serviceOption(Path.Path),
   });
   const providers = yield* Effect.serviceOption(ProviderRegistry);
+  const settings = yield* Effect.serviceOption(ServerSettingsService);
   const hookFiles = Option.all({
     fs: yield* Effect.serviceOption(FileSystem.FileSystem),
     path: yield* Effect.serviceOption(Path.Path),
@@ -1030,6 +1038,11 @@ const make = Effect.gen(function* () {
     const starts = new Map(messages.map((message) => [message.id, message]));
     const own = [sorted[first]!];
     for (const run of sorted.slice(first + 1)) {
+      // nuko: a nightly dream's retry on its fallback model is still the run, started or not.
+      if (run.userMessageId === nukoDreamFallbackMessageId(occurrence.occurrenceId)) {
+        own.push(run);
+        continue;
+      }
       if (run.startedAt === null) continue;
       // The server resuming one of the run's own turns after a restart is still the run.
       if (own.some((mine) => mine.id === run.restartContinuationOfRunId)) {
@@ -1053,6 +1066,79 @@ const make = Effect.gen(function* () {
     markOccurrence(sql, occurrence.occurrenceId, "abandoned", HANDED_OFF_REASON).pipe(
       Effect.andThen(notify),
     );
+
+  /**
+   * nuko: a nightly dream whose first run failed because its model or provider errored runs once
+   * more, in the same occurrence and worker thread, on the routine's fallback model. True when the
+   * retry was sent; its end then settles the occurrence.
+   */
+  const retryDreamOnFallback = Effect.fn("RoutineService.retryDreamOnFallback")(
+    function* (occurrence: Occurrence, run: OrchestrationV2Run) {
+      const threadId = occurrence.threadId;
+      if (threadId === null || run.status !== "failed" || Option.isNone(providers)) return false;
+      if (run.userMessageId !== occurrence.messageId) return false;
+      const owner = yield* findRoutineOwner(sql, occurrence.taskId);
+      if (owner?.kind !== "dream" || owner.fallbackModel == null) return false;
+      const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+        turnItemRunId: run.id,
+        turnItemTypes: ["error"],
+        turnItemStatuses: ["failed"],
+      });
+      const providerList = yield* providers.value.getProviders;
+      // nuko: hooks are Claude's; the fallback shares the failed run's instance.
+      const hooks =
+        nukoDreamIsolation(providerList, run.modelSelection) === "claude" && (yield* managedHooks);
+      const instanceConfig = Option.isSome(settings)
+        ? (yield* settings.value.getSettings).providerInstances[run.modelSelection.instanceId]
+            ?.config
+        : undefined;
+      const selection = nukoDreamFallbackSelection({
+        providers: providerList,
+        failedRun: run,
+        occurrenceMessageId: occurrence.messageId ?? "",
+        providerFailed: latestRootProviderFailure(run, turnItems) !== null,
+        fallbackModel: owner.fallbackModel,
+        consecutiveFailures: owner.consecutiveFailures,
+        claudeManagedHooks: () => hooks,
+        openCodeServerUrl:
+          typeof instanceConfig === "object" &&
+          instanceConfig !== null &&
+          "serverUrl" in instanceConfig &&
+          typeof instanceConfig.serverUrl === "string"
+            ? instanceConfig.serverUrl
+            : undefined,
+      });
+      if (selection === null) return false;
+      const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+        messageIds: [run.userMessageId],
+      });
+      const prompt = messages.find((message) => message.id === run.userMessageId);
+      if (prompt === undefined) return false;
+      yield* engine.dispatch(
+        nukoDreamFallbackDispatch({
+          occurrenceId: occurrence.occurrenceId,
+          taskId: occurrence.taskId,
+          threadId,
+          prompt,
+          modelSelection: selection,
+        }),
+      );
+      yield* Effect.logInfo("A nightly dream run retries on its fallback model.", {
+        taskId: occurrence.taskId,
+        occurrenceId: occurrence.occurrenceId,
+        model: selection.model,
+      });
+      return true;
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not retry a nightly dream on its fallback model.", {
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+      ),
+  );
 
   let settleAfterRestart: (
     occurrence: Occurrence,
@@ -1080,6 +1166,7 @@ const make = Effect.gen(function* () {
         );
       return;
     }
+    if (outcome === "failed" && (yield* retryDreamOnFallback(occurrence, run))) return;
     const shellOutcome = yield* ReadOutcome.fromNullable(
       Effect.suspend(() => threads.getThreadShell(threadId)),
       awaitLaterTurns
@@ -1693,12 +1780,12 @@ const make = Effect.gen(function* () {
                 abandonReason: persisted?.skipReason ?? "Dream launch snapshot is missing.",
               };
             } else {
-              const onClaude =
-                Option.isSome(providers) &&
-                nukoBriefReadsMail(yield* providers.value.getProviders, persisted.modelSelection);
-              if (!onClaude) {
-                dreamRecovery = { abandonReason: DREAM_NEEDS_CLAUDE_REASON };
-              } else if (yield* managedHooks) {
+              const isolation = Option.isSome(providers)
+                ? nukoDreamIsolation(yield* providers.value.getProviders, persisted.modelSelection)
+                : null;
+              if (isolation === null) {
+                dreamRecovery = { abandonReason: DREAM_NEEDS_ISOLATING_PROVIDER_REASON };
+              } else if (isolation === "claude" && (yield* managedHooks)) {
                 dreamRecovery = { abandonReason: DREAM_MANAGED_HOOKS_REASON };
               } else {
                 const marked = yield* markToolFreeThread(
@@ -2158,6 +2245,28 @@ const make = Effect.gen(function* () {
         nukoIsJulioMessage(event.payload)
       ) {
         return recordUserActivity(DateTime.formatIso(event.payload.createdAt));
+      }
+      // nuko: a run whose provider failed before it started, such as a session that could not
+      // open, never settles as a milestone, so its failure is read from the run itself.
+      if (
+        event.type === "run.updated" &&
+        event.payload.status === "failed" &&
+        event.payload.startedAt === null &&
+        event.payload.completedAt !== null
+      ) {
+        // Only a dream retries on its fallback; other routines keep their milestone settlement.
+        return isDreamRunThread(sql, event.threadId).pipe(
+          Effect.orElseSucceed(() => false),
+          Effect.flatMap((dream) =>
+            dream
+              ? handleRunSettled({
+                  threadId: event.threadId,
+                  runId: event.payload.id,
+                  outcome: "failed",
+                }).pipe(Effect.asVoid)
+              : Effect.void,
+          ),
+        );
       }
       // Only count explicit thread opens (payload.opens present), never passive read receipts
       // emitted by an unattended open tab when wakes or run updates arrive.

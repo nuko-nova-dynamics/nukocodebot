@@ -15,6 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
+  DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
   dreamLaunchParts,
   ensureDreamTable,
   findDreamRun,
@@ -46,6 +47,11 @@ const taskId = ScheduledTaskId.make("task:dream-rsi");
 const claudeModel: ModelSelection = {
   instanceId: ProviderInstanceId.make("claude"),
   model: "claude-sonnet-4-6",
+};
+
+const openCodeModel: ModelSelection = {
+  instanceId: ProviderInstanceId.make("opencode"),
+  model: "opencode/muse-ember-1.1-free",
 };
 
 const mockProjections = {
@@ -776,7 +782,7 @@ describe("dreamIntegration RSI bridge", () => {
           taskId,
           occurrenceId: "occ:skip-policy",
           startedAt: "2026-12-05T02:30:00.000Z",
-          onClaude: true,
+          isolationOf: () => "claude",
           managedHooks: Effect.succeed(false),
         });
         assert.isTrue("skipReason" in skippedLaunch);
@@ -803,7 +809,7 @@ describe("dreamIntegration RSI bridge", () => {
           taskId,
           occurrenceId: "occ:run-1",
           startedAt: "2026-12-05T02:30:00.000Z",
-          onClaude: true,
+          isolationOf: () => "claude",
           managedHooks: Effect.succeed(false),
         });
         assert.isFalse("skipReason" in launched);
@@ -919,7 +925,7 @@ describe("dreamIntegration RSI bridge", () => {
           taskId,
           occurrenceId: "occ:tight-budget",
           startedAt: "2026-12-06T02:30:00.000Z",
-          onClaude: true,
+          isolationOf: () => "claude",
           managedHooks: Effect.succeed(false),
         });
         assert.isFalse("skipReason" in tightLaunch);
@@ -978,5 +984,84 @@ describe("dreamIntegration RSI bridge", () => {
       assert.strictEqual(outcome.kind, "attention");
       assert.include(outcome.text, "Julio prefers short summaries.");
     }),
+  );
+
+  it.effect(
+    "launches a nightly dream on OpenCode without reading Claude hooks, refuses other providers, and rechecks on replay",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-05T02:30:00.000Z"));
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureDreamTable(sql);
+        yield* ensureRsiTables(sql);
+        for (const [idx, text] of [
+          "Prefer concise bullet lists.",
+          "Keep deploys before 16:00.",
+          "Run typecheck before pushing.",
+        ].entries()) {
+          yield* insertOwnerMessage(sql, {
+            id: `msg:oc-${idx}`,
+            text,
+            createdAt: `2026-12-04T1${idx}:00:00.000Z`,
+          });
+        }
+        const base = {
+          sql,
+          projections: mockProjections,
+          botThreadId,
+          taskId,
+          startedAt: "2026-12-05T02:30:00.000Z",
+          // Managed hooks are Claude's; an OpenCode launch must not read them.
+          managedHooks: Effect.die("managed hooks read for an OpenCode dream"),
+        } as const;
+        const isolationOf = (selection: ModelSelection) =>
+          selection.instanceId === openCodeModel.instanceId ? ("opencode" as const) : null;
+
+        const refused = yield* dreamLaunchParts({
+          ...base,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          occurrenceId: "occ:codex",
+          isolationOf,
+        });
+        assert.deepStrictEqual(refused, {
+          skipReason: DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
+          avoidedEligibleRun: false,
+        });
+
+        const launched = yield* dreamLaunchParts({
+          ...base,
+          modelSelection: openCodeModel,
+          occurrenceId: "occ:opencode",
+          isolationOf,
+        });
+        assert.isFalse("skipReason" in launched);
+        if (!("skipReason" in launched)) {
+          assert.deepStrictEqual(launched.modelSelection, openCodeModel);
+        }
+
+        // A replay checks the persisted model's provider again: it still runs while OpenCode can
+        // isolate it and is refused once it cannot.
+        const replayed = yield* dreamLaunchParts({
+          ...base,
+          modelSelection: claudeModel,
+          occurrenceId: "occ:opencode",
+          isolationOf,
+        });
+        assert.isFalse("skipReason" in replayed);
+        if (!("skipReason" in replayed) && !("skipReason" in launched)) {
+          assert.strictEqual(replayed.builtIn, launched.builtIn);
+          assert.deepStrictEqual(replayed.modelSelection, openCodeModel);
+        }
+        const replayRefused = yield* dreamLaunchParts({
+          ...base,
+          modelSelection: openCodeModel,
+          occurrenceId: "occ:opencode",
+          isolationOf: () => null,
+        });
+        assert.deepStrictEqual(replayRefused, {
+          skipReason: DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
+          avoidedEligibleRun: false,
+        });
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

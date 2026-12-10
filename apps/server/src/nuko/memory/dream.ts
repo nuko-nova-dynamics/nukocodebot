@@ -794,10 +794,32 @@ const dreamRunText = (
   return assembled;
 };
 
-export const DREAM_NEEDS_CLAUDE_REASON =
+export const DREAM_NEEDS_ISOLATING_PROVIDER_REASON =
+  "Nightly dream requires a Claude or OpenCode model so tool-free isolation can be enforced.";
+/** @deprecated The gate now admits OpenCode too; use DREAM_NEEDS_ISOLATING_PROVIDER_REASON. */
+export const DREAM_NEEDS_CLAUDE_REASON = DREAM_NEEDS_ISOLATING_PROVIDER_REASON;
+/** The reason runs skipped before OpenCode could run the dream were saved with. */
+const LEGACY_DREAM_NEEDS_CLAUDE_REASON =
   "Nightly dream requires a Claude model so tool-free isolation can be enforced.";
 export const DREAM_MANAGED_HOOKS_REASON =
   "Nightly dream was skipped because Claude managed hooks are active.";
+
+/**
+ * The providers whose sessions can run with no tool, no MCP server and no skill: Claude (no
+ * built-in tool, strict MCP config, hooks off) and OpenCode (a deny-all ruleset in an empty
+ * folder its own server serves). Null: the dream does not run there.
+ */
+export type DreamIsolation = "claude" | "opencode";
+
+export const nukoDreamIsolation = (
+  providers: ReadonlyArray<{ readonly instanceId: string; readonly driver: string }>,
+  modelSelection: { readonly instanceId: string },
+): DreamIsolation | null => {
+  const driver = providers.find(
+    (provider) => provider.instanceId === modelSelection.instanceId,
+  )?.driver;
+  return driver === "claudeAgent" ? "claude" : driver === "opencode" ? "opencode" : null;
+};
 
 /**
  * Prepares and persists a nightly dream launch decision keyed by `occurrenceId`.
@@ -811,11 +833,14 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   readonly taskId: ScheduledTaskId;
   readonly occurrenceId: string;
   readonly startedAt: string;
-  readonly onClaude: boolean;
+  /** How the provider of a selection keeps the run tool-free; null when it cannot. */
+  readonly isolationOf: (selection: ModelSelection) => DreamIsolation | null;
+  /** Read only on Claude: its managed hooks would see the dream's input. */
   readonly managedHooks: Effect.Effect<boolean>;
 }) {
   const isIneligibleSkipReason = (reason: string): boolean =>
-    reason === DREAM_NEEDS_CLAUDE_REASON ||
+    reason === DREAM_NEEDS_ISOLATING_PROVIDER_REASON ||
+    reason === LEGACY_DREAM_NEEDS_CLAUDE_REASON ||
     reason === DREAM_MANAGED_HOOKS_REASON ||
     reason === "Dream launch snapshot is incomplete.";
 
@@ -829,10 +854,15 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
       } as const;
     }
     // Always recheck current isolation constraints even when reusing a persisted launch snapshot.
-    if (!input.onClaude) {
-      return { skipReason: DREAM_NEEDS_CLAUDE_REASON, avoidedEligibleRun: false } as const;
+    // The persisted model runs, so its provider is the one checked.
+    const isolation = input.isolationOf(existing.modelSelection ?? input.modelSelection);
+    if (isolation === null) {
+      return {
+        skipReason: DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
+        avoidedEligibleRun: false,
+      } as const;
     }
-    if (yield* input.managedHooks) {
+    if (isolation === "claude" && (yield* input.managedHooks)) {
       return { skipReason: DREAM_MANAGED_HOOKS_REASON, avoidedEligibleRun: false } as const;
     }
     if (existing.builtInText !== null && existing.modelSelection !== null) {
@@ -884,10 +914,11 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
     return { skipReason, avoidedEligibleRun } as const;
   });
 
-  if (!input.onClaude) {
-    return yield* persistSkip(DREAM_NEEDS_CLAUDE_REASON, false);
+  const isolation = input.isolationOf(input.modelSelection);
+  if (isolation === null) {
+    return yield* persistSkip(DREAM_NEEDS_ISOLATING_PROVIDER_REASON, false);
   }
-  if (yield* input.managedHooks) {
+  if (isolation === "claude" && (yield* input.managedHooks)) {
     return yield* persistSkip(DREAM_MANAGED_HOOKS_REASON, false);
   }
 

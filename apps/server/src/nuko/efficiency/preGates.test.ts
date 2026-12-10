@@ -632,7 +632,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
           taskId: ScheduledTaskId.make("task:dream"),
           occurrenceId: "occ-dream-skip-1",
           startedAt: "2026-12-08T02:30:00.000Z",
-          onClaude: true,
+          isolationOf: () => "claude",
           managedHooks: Effect.succeed(false),
         });
         assert.isTrue("skipReason" in decision);

@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
+  ProviderDriverKind,
+  ProviderInstanceId,
   type OrchestrationV2TurnItem,
   RunId,
   ScheduledTaskId,
@@ -16,19 +18,25 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { nukoIsJulioMessage } from "../botCreateTool.ts";
+import { nukoDreamFallbackMessageId } from "./dreamFallback.ts";
 import { routineChatEvent } from "./handlers.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { acme, botId, commandFor, makeRoutineWorld, model, scratch } from "./RoutineTestkit.ts";
 import {
   ensureRoutineTables,
+  findOccurrence,
   findOccurrenceByThread,
   insertOccurrence,
+  insertRoutineOwner,
   lastStartedAt,
+  markOccurrence,
   recentOccurrences,
   routineRunOwner,
+  updateRoutineOwner,
 } from "./routineStore.ts";
 import { routineLaunches } from "./routineTasks.ts";
 import { decorateBots } from "./routineWakes.ts";
@@ -1195,4 +1203,118 @@ it.effect("retains newest finished runs, active runs, and lastStartedAt in routi
     assert.strictEqual(typeof routineChatEvent, "function");
     assert.strictEqual(typeof decorateBots, "function");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "retries a nightly dream whose run failed before it started, and settles the retry's own early failure",
+  () => {
+    const world = makeRoutineWorld();
+    const opencode = ProviderInstanceId.make("opencode");
+    const ember = { instanceId: opencode, model: "opencode/muse-ember-1.1-free" };
+    const flash = { instanceId: opencode, model: "px/go-deepseek-v4.1-flash" };
+    const provider = {
+      instanceId: opencode,
+      driver: ProviderDriverKind.make("opencode"),
+      enabled: true,
+      installed: true,
+      version: "1.19.5",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-10T00:00:00.000Z",
+      models: [ember.model, flash.model].map((slug) => ({ slug, name: slug, isCustom: false })),
+    };
+    const taskId = ScheduledTaskId.make("task:dream");
+    const worker = ThreadId.make("thread:dream-worker");
+    const occurrenceId = "occ:dream";
+    const promptId = MessageId.make("msg:dream");
+    world.addThread(worker, { groupedUnderThreadId: botId, modelSelection: ember });
+    world.messages.set(worker, [
+      {
+        id: promptId,
+        runId: RunId.make("run:dream:1"),
+        role: "user",
+        text: "dream prompt",
+        createdAt: DateTime.makeUnsafe(1),
+        createdBy: "user",
+        creationSource: "server",
+      } as never,
+    ]);
+    // A run whose session could not open: failed, with a provider error, never started.
+    const failBeforeStart = (id: RunId, ordinal: number, userMessageId: MessageId) => {
+      world.runs.set(worker, [
+        ...(world.runs.get(worker) ?? []),
+        {
+          id,
+          ordinal,
+          userMessageId,
+          startedAt: null,
+          status: "failed",
+          modelSelection: ordinal === 1 ? ember : flash,
+          rootNodeId: `node:${id}`,
+        },
+      ]);
+      world.turnItems.set(worker, [
+        ...(world.turnItems.get(worker) ?? []),
+        {
+          id: TurnItemId.make(`error:${id}`),
+          type: "error",
+          status: "failed",
+          runId: id,
+          nodeId: `node:${id}`,
+          ordinal: 1,
+          updatedAt: DateTime.makeUnsafe(2),
+          failure: { message: "session could not open", class: "unknown" },
+        } as never,
+      ]);
+      return world.deliverDomainEvent({
+        type: "run.updated",
+        threadId: worker,
+        payload: {
+          id,
+          status: "failed",
+          startedAt: null,
+          completedAt: DateTime.makeUnsafe(3),
+        },
+      } as never);
+    };
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* RoutineService.RoutineService;
+      yield* insertRoutineOwner(sql, taskId, botId, "dream");
+      yield* updateRoutineOwner(sql, taskId, { fallbackModel: flash });
+      yield* insertOccurrence(sql, {
+        occurrenceId,
+        taskId,
+        threadId: worker,
+        messageId: promptId,
+        state: "launching",
+        startedAt: "2026-12-10T07:30:00.000Z",
+      });
+      yield* markOccurrence(sql, occurrenceId, "running");
+      yield* world.domainEventsStarted;
+
+      yield* failBeforeStart(RunId.make("run:dream:1"), 1, promptId);
+      assert.lengthOf(world.dispatched, 1);
+      assert.strictEqual(world.dispatched[0]!.messageId, nukoDreamFallbackMessageId(occurrenceId));
+      assert.deepStrictEqual(world.dispatched[0]!.modelSelection, flash);
+      assert.strictEqual((yield* findOccurrence(sql, occurrenceId))?.state, "running");
+
+      yield* failBeforeStart(
+        RunId.make("run:dream:2"),
+        2,
+        nukoDreamFallbackMessageId(occurrenceId),
+      );
+      const settled = yield* findOccurrence(sql, occurrenceId);
+      assert.strictEqual(settled?.state, "settled");
+      assert.strictEqual(settled?.resultKind, "failed");
+      assert.lengthOf(world.dispatched, 1);
+    }).pipe(
+      Effect.provide(world.layer),
+      Effect.provideService(ServerActivation, Effect.void),
+      Effect.provideService(ProviderRegistry, {
+        getProviders: Effect.succeed([provider]),
+      } as never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
 );

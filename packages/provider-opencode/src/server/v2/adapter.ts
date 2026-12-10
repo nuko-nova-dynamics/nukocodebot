@@ -41,6 +41,7 @@ import {
   type PlanId,
   type ProviderApprovalDecision,
   mcpServerVariableRecord,
+  ProviderSetupError,
   type ProviderInstanceId,
   type RunId,
   type RuntimeRequestId,
@@ -6096,6 +6097,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     // spawned server is not idle-stopped under a long tool call.
     openSession: Effect.fn("OpenCode2Adapter.borrowAndOpenSession")(
       function* (input) {
+        // nuko: OpenCode 2.x shares one server per instance, whose MCP servers and plugins a run
+        // cannot turn off, so a tool-free run (session tools marked nukoNoTools) never opens here.
+        if ((yield* mcpSessions.read(input.threadId))?.tools?.nukoNoTools === true) {
+          return yield* new ProviderSetupError({
+            instanceId,
+            operation: "runtime",
+            detail: "A tool-free run needs OpenCode 1.x; OpenCode 2.x cannot run one.",
+          });
+        }
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
         const connection = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));

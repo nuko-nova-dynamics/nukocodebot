@@ -61,6 +61,7 @@ import * as Stream from "effect/Stream";
 import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
+import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
@@ -668,6 +669,32 @@ export function openCodePermissionRules(
   return [...openCodeRuntimePermissionRules(runtimePolicy), ...skillRules];
 }
 
+/**
+ * nuko: a tool-free run's rules. Only `read` stays (Zen refuses free-model requests with no tool);
+ * its folder is empty and `external_directory` is denied. MCP resource reads, asked as `read` of
+ * `mcp:<server>:<uri>`, are denied.
+ */
+export function openCodeToolFreePermissionRules(): PermissionRuleset {
+  return [
+    { permission: "*", pattern: "*", action: "deny" },
+    ...[...OPENCODE_RESTRICTED_PERMISSIONS, ...OPENCODE_ALWAYS_ALLOWED_PERMISSIONS].map(
+      (permission) => ({ permission, pattern: "*", action: "deny" as const }),
+    ),
+    { permission: "read", pattern: "*", action: "allow" },
+    { permission: "read", pattern: "mcp:*", action: "deny" },
+  ];
+}
+
+/** The rules for a thread's session: its runtime policy's, or none at all for a tool-free run. */
+export function openCodeSessionPermissionRules(
+  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  tools: McpProviderSession.McpProviderSessionTools | undefined,
+): PermissionRuleset {
+  return tools?.nukoNoTools === true // nuko:
+    ? openCodeToolFreePermissionRules()
+    : openCodePermissionRules(runtimePolicy, tools?.disabledSkills);
+}
+
 function openCodeRuntimePermissionRules(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
 ): PermissionRuleset {
@@ -1086,6 +1113,107 @@ function unwrapData<A>(operation: string, result: { readonly data?: A }): NonNul
   return result.data as NonNullable<A>;
 }
 
+/**
+ * nuko: the server of a tool-free run loads no external plugin, no Claude Code prompt or skill, no
+ * external skill and no project config.
+ */
+const OPENCODE_TOOL_FREE_ENVIRONMENT = {
+  OPENCODE_PURE: "1",
+  OPENCODE_DISABLE_CLAUDE_CODE: "1",
+  OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+  OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+} as const;
+
+/** nuko: variables that would add config, tools or rules to a tool-free run's server. */
+const OPENCODE_TOOL_FREE_DROPPED_VARIABLES = [
+  "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_DIR",
+  "OPENCODE_PERMISSION",
+] as const;
+
+/** nuko: the agent a tool-free run prompts with; its rules deny every tool but `read`. */
+export const OPENCODE_TOOL_FREE_AGENT = "nuko-tool-free";
+const OPENCODE_TOOL_FREE_CONFIG_PERMISSION = { "*": "deny", read: "allow" } as const;
+
+/**
+ * nuko: the whole config of a tool-free run's server, which reads no config folder of the user's.
+ * Only the model settings of the user's effective config carry over, so its providers still
+ * resolve; its MCP servers, plugins, agents, commands, skills, instructions and tools do not.
+ */
+/** nuko: a fixed title, so OpenCode never sends a tool-free prompt to a title model. */
+export const OPENCODE_TOOL_FREE_SESSION_TITLE = "Nuko tool-free run";
+
+export function openCodeToolFreeConfigContent(userConfig: {
+  readonly provider?: unknown;
+  readonly model?: unknown;
+}): string {
+  const permission = OPENCODE_TOOL_FREE_CONFIG_PERMISSION;
+  return JSON.stringify({
+    ...(userConfig.provider === undefined ? {} : { provider: userConfig.provider }),
+    ...(typeof userConfig.model === "string" ? { model: userConfig.model } : {}),
+    share: "disabled",
+    permission,
+    default_agent: OPENCODE_TOOL_FREE_AGENT,
+    agent: { [OPENCODE_TOOL_FREE_AGENT]: { mode: "primary", permission } },
+  });
+}
+
+const sameRecord = (left: unknown, right: Record<string, unknown>) =>
+  typeof left === "object" &&
+  left !== null &&
+  JSON.stringify(Object.entries(left).sort(([a], [b]) => a.localeCompare(b))) ===
+    JSON.stringify(Object.entries(right).sort(([a], [b]) => a.localeCompare(b)));
+
+/**
+ * nuko: what in a tool-free run's final config (managed config at /etc/opencode, an account's or
+ * a well-known server's config still load) could start an MCP server, list a skill, share the
+ * session or loosen the rules. Empty when the run can start.
+ */
+export function openCodeToolFreeConfigProblems(config: {
+  readonly mcp?: Readonly<Record<string, unknown>> | undefined;
+  readonly skills?: {
+    readonly paths?: ReadonlyArray<string>;
+    readonly urls?: ReadonlyArray<string>;
+  };
+  readonly share?: string | undefined;
+  readonly permission?: unknown;
+  readonly small_model?: unknown;
+  readonly agent?: Readonly<
+    Record<
+      string,
+      | { readonly permission?: unknown; readonly model?: unknown; readonly options?: unknown }
+      | undefined
+    >
+  >;
+}): ReadonlyArray<string> {
+  const problems: Array<string> = [];
+  const mcp = Object.keys(config.mcp ?? {});
+  if (mcp.length > 0) problems.push(`MCP servers ${mcp.join(", ")}`);
+  if ((config.skills?.paths?.length ?? 0) + (config.skills?.urls?.length ?? 0) > 0) {
+    problems.push("skill sources");
+  }
+  if (config.share !== "disabled") problems.push("session sharing");
+  if (!sameRecord(config.permission, OPENCODE_TOOL_FREE_CONFIG_PERMISSION)) {
+    problems.push("permission rules");
+  }
+  if (
+    !sameRecord(
+      config.agent?.[OPENCODE_TOOL_FREE_AGENT]?.permission,
+      OPENCODE_TOOL_FREE_CONFIG_PERMISSION,
+    )
+  ) {
+    problems.push(`the ${OPENCODE_TOOL_FREE_AGENT} agent's rules`);
+  }
+  // A model set for an agent (compaction, title, summary), directly or through its request
+  // options, or a small model could receive the run's transcript on another provider.
+  const otherModels = Object.entries(config.agent ?? {}).flatMap(([name, agent]) =>
+    agent?.model === undefined && agent?.options === undefined ? [] : [name],
+  );
+  if (otherModels.length > 0) problems.push(`agent models for ${otherModels.join(", ")}`);
+  if (config.small_model !== undefined) problems.push("a small model");
+  return problems;
+}
+
 export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function* (
   options: OpenCodeAdapterV2Options,
 ) {
@@ -1107,7 +1235,70 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
     while (root.parentSubagent !== null) root = root.parentSubagent.parentState;
     const appThreadId = root.providerThread.appThreadId;
     const tools = appThreadId === null ? undefined : (yield* mcpSessions.read(appThreadId))?.tools;
-    return openCodePermissionRules(policy, tools?.disabledSkills);
+    return openCodeSessionPermissionRules(policy, tools);
+  });
+
+  // nuko: a tool-free run's server, in an empty folder removed with the session, reads no config
+  // folder of the user's (custom tools there run on import, before any rule) and gets only the
+  // model settings a first server read. It fails closed when its final config could still start
+  // an MCP server, list a skill, share the session or loosen the rules.
+  const openToolFreeServer = Effect.fnUntraced(function* (scope: Scope.Scope) {
+    const setupError = (detail: string) =>
+      new ProviderSetupError({ instanceId: options.instanceId, operation: "runtime", detail });
+    if (options.settings.serverUrl.trim() !== "") {
+      return yield* setupError(
+        "A tool-free run needs an OpenCode server T3 starts; a configured server URL is shared.",
+      );
+    }
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nuko-tool-free-" });
+    const configHome = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "nuko-tool-free-config-",
+    });
+    const serverPassword = settingsSecretLiteral(options.settings.serverPassword);
+    const connect = (environment: NodeJS.ProcessEnv) =>
+      runtime.connectToOpenCodeServer({
+        binaryPath: options.settings.binaryPath,
+        directory,
+        ...(serverPassword ? { serverPassword } : {}),
+        environment,
+      });
+    const readConfig = (connection: OpenCodeRuntime.OpenCodeServerConnection) =>
+      OpenCodeRuntime.runOpenCodeSdk("config.get", (signal) =>
+        runtime
+          .createOpenCodeSdkClient({
+            baseUrl: connection.url,
+            directory,
+            ...(connection.serverPassword !== undefined
+              ? { serverPassword: connection.serverPassword }
+              : {}),
+          })
+          .config.get(undefined, { signal }),
+      );
+    const probeScope = yield* Scope.fork(scope);
+    const probe = yield* connect({
+      ...options.environment,
+      ...OPENCODE_TOOL_FREE_ENVIRONMENT,
+    }).pipe(Effect.provideService(Scope.Scope, probeScope));
+    // Reading the config imports no tool and starts no MCP server.
+    const userConfig = (yield* readConfig(probe)).data ?? {};
+    yield* Scope.close(probeScope, Exit.void);
+    const environment: NodeJS.ProcessEnv = {
+      ...options.environment,
+      ...OPENCODE_TOOL_FREE_ENVIRONMENT,
+      // OpenCode reads its config folders from these: $XDG_CONFIG_HOME/opencode and ~/.opencode.
+      XDG_CONFIG_HOME: configHome,
+      OPENCODE_TEST_HOME: configHome,
+      OPENCODE_CONFIG_CONTENT: openCodeToolFreeConfigContent(userConfig),
+    };
+    for (const name of OPENCODE_TOOL_FREE_DROPPED_VARIABLES) delete environment[name];
+    const connection = yield* connect(environment);
+    const problems = openCodeToolFreeConfigProblems((yield* readConfig(connection)).data ?? {});
+    if (problems.length > 0) {
+      return yield* setupError(
+        `A tool-free run's OpenCode config still sets ${problems.join(", ")}.`,
+      );
+    }
+    return { directory, connection };
   });
 
   return ProviderAdapter.ProviderAdapterV2.of({
@@ -1123,16 +1314,22 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
     openSession: Effect.fn("OpenCodeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const scope = yield* Effect.scope;
-        const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
-        const connection = yield* runtime.connectToOpenCodeServer({
-          binaryPath: options.settings.binaryPath,
-          directory: cwd,
-          serverUrl: options.settings.serverUrl,
-          ...(settingsSecretLiteral(options.settings.serverPassword)
-            ? { serverPassword: settingsSecretLiteral(options.settings.serverPassword) }
-            : {}),
-          environment: options.environment,
-        });
+        const mcpSession = yield* mcpSessions.read(input.threadId);
+        // nuko: a run that reads untrusted text gets no tool, no MCP server and no skill.
+        const toolFree = mcpSession?.tools?.nukoNoTools === true;
+        const toolFreeServer = toolFree ? yield* openToolFreeServer(scope) : null;
+        const cwd = toolFreeServer?.directory ?? input.runtimePolicy.cwd ?? host.paths.cwd;
+        const connection =
+          toolFreeServer?.connection ??
+          (yield* runtime.connectToOpenCodeServer({
+            binaryPath: options.settings.binaryPath,
+            directory: cwd,
+            serverUrl: options.settings.serverUrl,
+            ...(settingsSecretLiteral(options.settings.serverPassword)
+              ? { serverPassword: settingsSecretLiteral(options.settings.serverPassword) }
+              : {}),
+            environment: options.environment,
+          }));
         const broken = brokenVersionDetail({
           name: "OpenCode",
           version: connection.version,
@@ -1153,8 +1350,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             : {}),
         });
 
-        const mcpSession = yield* mcpSessions.read(input.threadId);
-        const hasT3Mcp = mcpSession !== undefined && !connection.external;
+        const hasT3Mcp = mcpSession !== undefined && !connection.external && !toolFree;
         const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
           hasT3Mcp,
           mcpSession?.capabilities?.has("device") === true,
@@ -1177,7 +1373,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         // added servers with every client in the directory, including threads
         // that switched them off, so it gets none, like T3's own. One that fails
         // to register must not stop the session.
-        for (const server of connection.external ? [] : (mcpSession?.tools?.servers ?? [])) {
+        for (const server of connection.external || toolFree
+          ? []
+          : (mcpSession?.tools?.servers ?? [])) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
               name: server.name,
@@ -3622,21 +3820,25 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         // OpenCode runs each step with the agent and system prompt of the latest
         // user message, so every prompt in a turn, steers included, repeats them.
         const turnPromptOptions = (turn: ActiveOpenCodeTurn) => {
-          const agent =
-            getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
-            (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined);
+          const agent = toolFree
+            ? OPENCODE_TOOL_FREE_AGENT // nuko:
+            : (getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
+              (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined));
           const variant = OpenCodeRuntime.openCodeVariant(turn.modelSelection);
           return {
             ...(agent === undefined ? {} : { agent }),
             ...(variant === undefined ? {} : { variant }),
             system: [
-              orchestrationSystemPrompt,
-              buildRuntimeInstructions({
-                harness: "OpenCode",
-                model: turn.modelSelection.model,
-                agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
-                runtimePolicy: turn.runtimePolicy,
-              }),
+              // nuko: a tool-free run is told of no tool, folder or sandbox it does not have.
+              toolFree ? undefined : orchestrationSystemPrompt,
+              toolFree
+                ? undefined
+                : buildRuntimeInstructions({
+                    harness: "OpenCode",
+                    model: turn.modelSelection.model,
+                    agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
+                    runtimePolicy: turn.runtimePolicy,
+                  }),
               turn.nukoSessionInstructions, // nuko:
             ]
               .filter(Boolean)
@@ -3775,12 +3977,16 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   providerThread: threadInput.existingProviderThread,
                 });
               }
-              const disabledSkills =
-                (yield* mcpSessions.read(threadInput.threadId))?.tools?.disabledSkills ?? [];
-              const permission = openCodePermissionRules(threadInput.runtimePolicy, disabledSkills);
-              // OpenCode generates a title only when session.create leaves it unset.
-              const response = yield* sdkCall("session.create", { permission }, () =>
-                client.session.create({ permission }),
+              const tools = (yield* mcpSessions.read(threadInput.threadId))?.tools;
+              const permission = openCodeSessionPermissionRules(threadInput.runtimePolicy, tools);
+              // OpenCode generates a title only when session.create leaves it unset. nuko: a
+              // tool-free session gets a fixed one, so its prompt never reaches a title model.
+              const createInput =
+                tools?.nukoNoTools === true
+                  ? { permission, title: OPENCODE_TOOL_FREE_SESSION_TITLE }
+                  : { permission };
+              const response = yield* sdkCall("session.create", createInput, () =>
+                client.session.create(createInput),
               );
               const nativeSession = unwrapData("session.create", response);
               const createdAt = yield* DateTime.now;
@@ -4524,14 +4730,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   );
                 // The fork replaces the session, so it needs the skill rules too.
                 const appThreadId = rollbackInput.providerThread.appThreadId;
-                const disabledSkills =
-                  appThreadId === null
-                    ? []
-                    : ((yield* mcpSessions.read(appThreadId))?.tools?.disabledSkills ?? []);
+                const forkTools =
+                  appThreadId === null ? undefined : (yield* mcpSessions.read(appThreadId))?.tools;
                 yield* sdkCall("session.update", { sessionID: fork.id }, () =>
                   client.session.update({
                     sessionID: fork.id,
-                    permission: openCodePermissionRules(input.runtimePolicy, disabledSkills),
+                    permission: openCodeSessionPermissionRules(input.runtimePolicy, forkTools),
                   }),
                 );
                 retainedThread = {

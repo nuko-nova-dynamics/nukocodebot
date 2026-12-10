@@ -5,6 +5,7 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2TurnItem,
@@ -20,6 +21,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -67,6 +69,8 @@ interface FakeRun {
   readonly startedAt: DateTime.Utc | null;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
   restartContinuationOfRunId?: RunId;
+  modelSelection?: ModelSelection;
+  rootNodeId?: string;
 }
 
 interface FakeMessage {
@@ -95,6 +99,12 @@ export const makeRoutineWorld = () => {
     readonly createdBy: string;
   }> = [];
   const deletedProjects = new Set<ProjectId>();
+  /** Commands the routine service dispatched to the orchestrator. */
+  const dispatched: Array<{ readonly type: string } & Record<string, unknown>> = [];
+  /** Domain events the routine service follows once the server is up. */
+  const domainEvents = Effect.runSync(Queue.unbounded<OrchestrationV2DomainEvent>());
+  /** Offered each time the service asks for its next domain event, so after the last one ended. */
+  const domainEventsIdle = Effect.runSync(Queue.unbounded<void>());
   const visited: Array<ThreadId> = [];
   /** Called after each launch, so a test can await one it did not start itself. */
   const onLaunch: Array<() => void> = [];
@@ -355,7 +365,14 @@ export const makeRoutineWorld = () => {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("env:here")),
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
-      streamDomainEvents: Stream.never,
+      streamDomainEvents: Stream.fromEffectRepeat(
+        Queue.offer(domainEventsIdle, undefined).pipe(Effect.andThen(Queue.take(domainEvents))),
+      ),
+      dispatch: (command) =>
+        Effect.sync(() => {
+          dispatched.push(command as never);
+          return { sequence: dispatched.length, storedEvents: [] } as never;
+        }),
       restartContinuationPending: (run) => Effect.succeed(restartHolds.has(run.id)),
       awaitRestartContinuation: (run) => {
         const hold = restartHolds.get(run.id);
@@ -380,6 +397,12 @@ export const makeRoutineWorld = () => {
     sent,
     deletedProjects,
     visited,
+    dispatched,
+    /** Waits until the service follows domain events, once the server is up. */
+    domainEventsStarted: Queue.take(domainEventsIdle),
+    /** Hands the service a domain event and waits until it has handled it. */
+    deliverDomainEvent: (event: OrchestrationV2DomainEvent) =>
+      Queue.offer(domainEvents, event).pipe(Effect.andThen(Queue.take(domainEventsIdle))),
     onLaunch,
     bot,
     addThread,

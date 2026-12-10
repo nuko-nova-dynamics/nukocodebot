@@ -1117,6 +1117,14 @@ export const isRoutineRunThread = (sql: SqlClient.SqlClient, threadId: string) =
     Effect.map((rows) => rows.length > 0),
   );
 
+/** Whether `threadId` is a nightly dream's worker. */
+export const isDreamRunThread = (sql: SqlClient.SqlClient, threadId: string) =>
+  sql<{ one: number }>`
+    SELECT 1 AS one FROM nuko_routine_runs r
+    INNER JOIN nuko_routines o ON o.task_id = r.task_id
+    WHERE r.thread_id = ${threadId} AND o.kind = 'dream' LIMIT 1
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
 /**
  * Safe default for whether a routine pauses automatically while the user is away.
  * Keeps urgent alerting/maintenance routines running: heartbeats (failure alerts),

@@ -53,7 +53,7 @@ import { nukoBotKnowledgeAction } from "../rsi/tools.ts";
 import {
   DREAM_FAILED_TEXT,
   DREAM_MANAGED_HOOKS_REASON,
-  DREAM_NEEDS_CLAUDE_REASON,
+  DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
   DREAM_WAKE_ID_PREFIX,
   completedRunsInWindow,
   findDreamRun,
@@ -673,7 +673,7 @@ describe("nightly dream routine", () => {
         assert.strictEqual(
           (yield* routines.list()).routines.find((r) => r.task.id === created.task.id)?.lastSkip
             ?.reason,
-          DREAM_NEEDS_CLAUDE_REASON,
+          DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
         );
 
         yield* routines.save(

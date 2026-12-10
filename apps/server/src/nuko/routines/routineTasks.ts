@@ -48,10 +48,11 @@ import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { ensureRsiTables, recordAvoidedWorkRow } from "../rsi/store.ts";
 import {
   DREAM_MANAGED_HOOKS_REASON,
-  DREAM_NEEDS_CLAUDE_REASON,
+  DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
   dreamLaunchParts,
   ensureDreamTable,
   findDreamRun,
+  nukoDreamIsolation,
 } from "../memory/dream.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { routineParts, stripWebhookData } from "./checklist.ts";
@@ -488,11 +489,11 @@ export const routineLaunches = Layer.effect(
           : launch;
       });
 
-      const isDreamModelOnClaude = (selection: ModelSelection) =>
+      const dreamIsolation = (selection: ModelSelection) =>
         Option.isNone(providers)
-          ? Effect.succeed(false)
+          ? Effect.succeed(null)
           : providers.value.getProviders.pipe(
-              Effect.map((list) => nukoBriefReadsMail(list, selection)),
+              Effect.map((list) => nukoDreamIsolation(list, selection)),
             );
 
       const resolveDreamModel = Effect.gen(function* () {
@@ -517,8 +518,9 @@ export const routineLaunches = Layer.effect(
           consecutiveFailures: owner.consecutiveFailures,
           preserveExplicitEffort: true,
         }).modelSelection;
-        const onClaude = Option.isSome(providers) && nukoBriefReadsMail(providerList, selection);
-        return { modelSelection: selection, onClaude };
+        const isolationOf = (candidate: ModelSelection) =>
+          Option.isSome(providers) ? nukoDreamIsolation(providerList, candidate) : null;
+        return { modelSelection: selection, isolationOf };
       });
 
       // Same command, same occurrence: a replayed launch reuses its worker thread and persisted dream snapshot.
@@ -540,10 +542,12 @@ export const routineLaunches = Layer.effect(
               persisted?.skipReason ?? "Dream launch snapshot is missing.",
             );
           }
-          if (!(yield* isDreamModelOnClaude(persisted.modelSelection))) {
-            return yield* refused(input, DREAM_NEEDS_CLAUDE_REASON);
+          const isolation = yield* dreamIsolation(persisted.modelSelection);
+          if (isolation === null) {
+            return yield* refused(input, DREAM_NEEDS_ISOLATING_PROVIDER_REASON);
           }
-          if (yield* managedHooks) {
+          // Managed hooks are Claude's; an OpenCode run never starts them.
+          if (isolation === "claude" && (yield* managedHooks)) {
             return yield* refused(input, DREAM_MANAGED_HOOKS_REASON);
           }
           return yield* routine(
@@ -683,7 +687,7 @@ export const routineLaunches = Layer.effect(
       const dreamPrepared =
         owner.kind === "dream" && bot !== null
           ? yield* resolveDreamModel.pipe(
-              Effect.flatMap(({ modelSelection, onClaude }) =>
+              Effect.flatMap(({ modelSelection, isolationOf }) =>
                 dreamLaunchParts({
                   sql,
                   projections,
@@ -692,7 +696,7 @@ export const routineLaunches = Layer.effect(
                   taskId,
                   occurrenceId: input.commandId,
                   startedAt,
-                  onClaude,
+                  isolationOf,
                   managedHooks,
                 }),
               ),
