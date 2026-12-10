@@ -231,6 +231,7 @@ export const nukoForwardBotTurn = Effect.fn("Nuko.forwardBotTurn")(function* (
       "t3_bot_mcp_call",
       "t3_environment_read",
       "t3_peer_worker_move",
+      "t3_bot_linked_user_activity",
     ].includes(tool)
   )
     return { nukoBotTurn: nukoUnattestedBotTurn(caller.title) };

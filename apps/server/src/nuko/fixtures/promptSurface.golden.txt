@@ -12386,6 +12386,181 @@ Check the login screen.
   }
 }
 
+=== tool t3_bot_linked_user_activity ===
+{
+  "name": "t3_bot_linked_user_activity",
+  "title": "Read linked user activity",
+  "description": "Return masked metadata for recent Julio-started threads on this machine, for a linked machine's Bot checking whether a topic was already handled here.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "lookbackDays": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "Days of recent activity to return (1-30, default 7)."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 300,
+        "description": "Maximum entries to return (1-300, default 150)."
+      }
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "machine": {
+        "type": "string"
+      },
+      "environmentId": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "collectedAt": {
+        "type": "string"
+      },
+      "entries": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "nuko",
+                "t3_official",
+                "codex_session",
+                "claude_session"
+              ]
+            },
+            "machine": {
+              "type": "string"
+            },
+            "environmentId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "link": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "branch": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pullRequests": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "type": "string"
+            },
+            "settled": {
+              "type": "boolean"
+            },
+            "createdAt": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            },
+            "firstUser": {
+              "type": "string"
+            },
+            "lastMsg": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "source",
+            "machine",
+            "environmentId",
+            "link",
+            "title",
+            "project",
+            "branch",
+            "pullRequests",
+            "model",
+            "status",
+            "settled",
+            "createdAt",
+            "updatedAt",
+            "firstUser",
+            "lastMsg"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "truncated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "machine",
+      "environmentId",
+      "collectedAt",
+      "entries",
+      "truncated"
+    ],
+    "additionalProperties": true
+  },
+  "annotations": {
+    "title": "Read linked user activity",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  }
+}
+
 === tool t3_bot_question_close ===
 {
   "name": "t3_bot_question_close",

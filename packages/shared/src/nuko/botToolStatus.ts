@@ -466,6 +466,8 @@ function mapKnownTool(
     case "t3_bot_linked_shared_ask":
     case "request_secret":
       return { phrase: resolve(msg("Waiting for you")), icon: "waiting" };
+    case "t3_bot_linked_user_activity":
+      return { phrase: resolve(msg("Checking recent threads")), icon: "search" };
     case "t3_bot_question_close":
       return { phrase: resolve(msg("Closing a question")), icon: "waiting" };
     case "send_to_user":
