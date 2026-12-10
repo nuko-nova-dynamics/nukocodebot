@@ -5,6 +5,7 @@ import {
   MessageId,
   OrchestrationV2ConversationMessageJson,
   ProviderInstanceId,
+  DEFAULT_NUKO_OWNER,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -26,6 +27,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { setNukoOwner } from "../owner.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
@@ -734,7 +736,6 @@ it("validates Hindsight and Honcho configuration URLs and workspace names", () =
   expect(warnings.every((w) => !w.includes("secret"))).toBe(true);
   expect(readHonchoConfig({ NUKO_HONCHO_URL: "http://127.0.0.1:8000" })).toMatchObject({
     workspace: "nuko",
-    userPeer: "julio",
   });
   expect(
     readHonchoConfig({
@@ -824,6 +825,11 @@ const inline = (write: Effect.Effect<void>) => write;
 
 it.live("teaches Honcho Julio's message, previous reply, and steers, never wakes or non-Bots", () =>
   Effect.gen(function* () {
+    // Julio's install: the owner migration names him, so his Honcho peer stays "julio".
+    yield* Effect.acquireRelease(
+      Effect.sync(() => setNukoOwner({ name: "Julio", pronouns: "he" })),
+      () => Effect.sync(() => setNukoOwner(DEFAULT_NUKO_OWNER)),
+    );
     const honcho = yield* honchoFixture;
     const turnMemory = makeTurnMemory({ honcho: honcho.config }, { background: inline });
     const previous = julioSays("What should you call me?", "run-1");

@@ -8,8 +8,8 @@ import type { BoxRow } from "./store.ts";
 import { liveUsageBoxIds, recordGone, recordObservation } from "./usage.ts";
 
 /**
- * The spend watcher: on only where `NUKO_BOX_SPEND_WATCHER` is `1` or `true` (hermes-home). It
- * lists every worker box in the org, whoever started it (Nuko on any device, the fleet script, the
+ * The spend watcher: on only where `NUKO_BOX_SPEND_WATCHER` is `1` or `true`, one machine per org.
+ * It lists every worker box in the org, whoever started it (Nuko on any device, the fleet script, the
  * Executor app), so the brief and the daily stop there see the whole org.
  */
 export const boxSpendWatcherEnabled = (env: Readonly<Record<string, string | undefined>>) =>

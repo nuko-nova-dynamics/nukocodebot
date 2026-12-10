@@ -826,6 +826,17 @@ it.effect("sweeps expired boxes and this server's boxes with no ledger row, noth
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("asks instabox nothing on a server that never made a box", () =>
+  Effect.gen(function* () {
+    const sql = yield* boxStore;
+    const w = world();
+    const lifetime = makeBoxLifetime(w.deps(sql));
+    yield* lifetime.init;
+    yield* lifetime.prTick();
+    expect(w.calls).toEqual([]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("resumes a delete whose instabox rm failed, without a second archive", () =>
   Effect.gen(function* () {
     const { lifetime, state, archives, calls, deps, sql } = yield* setup();

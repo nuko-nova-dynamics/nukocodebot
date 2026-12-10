@@ -63,6 +63,7 @@ import {
 } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 import { resolveServerProtectedFolders } from "./fileRead/serverProtectedFolders.ts";
+import { nukoSharedMemoryNotice } from "./memory/config.ts";
 import { getRecentAutoRetirements } from "./memory/corrections.ts";
 import { nukoReadServiceAccountsNote } from "./serviceAccounts.ts";
 import { nukoReadVoice } from "./voice/store.ts";
@@ -829,6 +830,8 @@ export const NukoMemoryReadFields = {
   chief: Schema.optional(Schema.Boolean),
   reportsTo: Schema.optional(ChainBot),
   reportsToYou: Schema.optional(Schema.Array(ChainBot)),
+  /** Present only when this machine has no shared memory engine. */
+  sharedMemory: Schema.optional(Schema.String),
   ...NukoMemoryReadProjectFields,
   ...NukoMemoryReadGoalFields,
   /** Threads you started or handed work to that you still owe Julio a result for. */
@@ -929,6 +932,8 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
     : undefined;
   const autoRetirements = want("chain") ? getRecentAutoRetirements(threadId) : [];
   return {
+    // Whatever sections were asked for, so a notes-only read still learns memory is off.
+    ...nukoSharedMemoryNotice(),
     ...(voice === undefined ? {} : { voice }),
     ...(serviceAccountsNote === undefined ? {} : { serviceAccounts: serviceAccountsNote.body }),
     ...(autoRetirements.length === 0 ? {} : { recentAutoRetirements: autoRetirements }),

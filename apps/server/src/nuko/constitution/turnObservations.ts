@@ -2,6 +2,7 @@ import type { RunId, ThreadId } from "@t3tools/contracts";
 
 import { sourceControlDefinitions } from "../../sourceControl/sourceControlDefinitions.ts";
 import { normalizeThreadPullRequestKey } from "../../sourceControl/threadPullRequests.ts";
+import { ownMachineNames } from "../machineNames.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 
 export interface PullRequestCheckObservation {
@@ -53,12 +54,26 @@ const NUKO_OBSERVATION_TOOL_NAMES: ReadonlySet<string> = new Set([
 const ZERO_RUNNING_RE =
   /\b(?:0\s+(?:of\s+\d+\s+)?(?:instabox\s+)?(?:boxes?|sandboxes?|workers?|instances?|shards?)(?:\s+(?:are\s+)?(?:running|active|online|available|ready|found))?(?!\s+(?:failed|failures?|errors?|errored|skipped|crashed|broken|remaining|left)\b)|0\s+running|no\s+(?:instabox\s+)?(?:boxes?|sandboxes?)(?:\s+(?:are\s+)?running)?(?!\s+(?:failed|failures?|errors?|errored|skipped|crashed|broken)\b))\b/iu;
 const LOCAL_FALLBACK_RE =
-  /\b(?:fell\s+back|fallback\s+to\s+local|running\s+locally|local\s+fallback|on\s+hopper\s+instead)\b/iu;
+  /\b(?:fell\s+back|fallback\s+to\s+local|running\s+locally|local\s+fallback)\b/iu;
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+/** "on <machine> instead" names one of the owner's machines, such as a linked one, not a box. */
+const ranOnOtherMachine = (summary: string): boolean => {
+  for (const name of ownMachineNames()) {
+    const label = name.split(" ").map(escapeRegExp).join("\\s+");
+    const onLabelInstead = new RegExp(
+      `(?<![\\p{L}\\p{N}])on\\s+(?:the\\s+)?${label}\\s+instead(?![\\p{L}\\p{N}])`,
+      "iu",
+    );
+    if (onLabelInstead.test(summary)) return true;
+  }
+  return false;
+};
 const FAILURE_RE =
   /\b(?:failed|failure|crashed|exit(?:ed)?\s+with\s+code\s+[1-9]\d*|exit\s*code\s*[=:]?\s*[1-9]\d*|timed\s+out|timedOut\s*=\s*true|error:)|"exitCode"\s*:\s*[1-9]\d*|"timedOut"\s*:\s*true/iu;
 
 export const observationShowsExplicitFallback = (summary: string): boolean =>
-  ZERO_RUNNING_RE.test(summary) || LOCAL_FALLBACK_RE.test(summary);
+  ZERO_RUNNING_RE.test(summary) || LOCAL_FALLBACK_RE.test(summary) || ranOnOtherMachine(summary);
 
 export const observationContradictsLiveClaim = (summary: string): boolean => {
   if (observationShowsExplicitFallback(summary)) return true;

@@ -21,12 +21,13 @@ export interface MemoryConfig {
   readonly validBanks: boolean;
 }
 
-/** Honcho: a model of Julio, built from his conversations with every bot. */
+/** Honcho: a model of the owner, built from their conversations with every bot. */
 export interface HonchoConfig {
   readonly url: URL;
   readonly key?: Redacted.Redacted<string> | undefined;
   readonly workspace: string;
-  readonly userPeer: string;
+  /** NUKO_HONCHO_USER_PEER; unset, the peer comes from the owner's name (honchoOwnerPeer). */
+  readonly userPeer?: string | undefined;
 }
 
 /** Graphiti: what changed and when, as facts with the dates they held. */
@@ -118,18 +119,31 @@ export function readHonchoConfig(
   const url = readServiceUrl(env, "NUKO_HONCHO_URL", warn);
   if (url === undefined) return undefined;
   const workspace = env.NUKO_HONCHO_WORKSPACE?.trim() || "nuko";
-  const userPeer = env.NUKO_HONCHO_USER_PEER?.trim() || "julio";
+  const userPeer = env.NUKO_HONCHO_USER_PEER?.trim() || undefined;
   for (const [name, value] of [
     ["NUKO_HONCHO_WORKSPACE", workspace],
     ["NUKO_HONCHO_USER_PEER", userPeer],
   ] as const) {
-    if (!isHonchoName(value)) {
+    if (value !== undefined && !isHonchoName(value)) {
       warn?.(`Ignoring NUKO_HONCHO_URL because ${name} may hold only letters, digits, _ and -.`);
       return undefined;
     }
   }
   return { url, key: readKey(env.NUKO_HONCHO_API_KEY), workspace, userPeer };
 }
+
+/**
+ * The owner's Honcho peer when NUKO_HONCHO_USER_PEER is unset: their name in lowercase with only
+ * the characters Honcho allows ("Julio" is "julio"), or "owner" while no name is set.
+ */
+export const honchoOwnerPeer = (ownerName: string): string =>
+  ownerName
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/gu, "-")
+    .replace(/[^a-z0-9_-]+/gu, "")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 100) || "owner";
 
 export function readGraphitiConfig(
   env: NodeJS.ProcessEnv,
@@ -151,3 +165,15 @@ export const configuredSettings: MemorySettings = {
   honcho: configuredHoncho,
   graphiti: configuredGraphiti,
 };
+
+/** No shared memory engine is set up, so a Bot has only its notes. */
+export const sharedMemoryOff = (settings: MemorySettings) =>
+  settings.hindsight === undefined &&
+  settings.honcho === undefined &&
+  settings.graphiti === undefined;
+
+/** What `t3_bot_memory_read` adds when this machine has no shared memory. */
+export const nukoSharedMemoryNotice = (settings: MemorySettings = configuredSettings) =>
+  sharedMemoryOff(settings)
+    ? { sharedMemory: "Off on this machine. Keep lasting facts in your notes (t3_bot_note_write)." }
+    : {};

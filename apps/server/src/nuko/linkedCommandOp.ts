@@ -9,6 +9,10 @@ export const isLongEnough = (value: string) => Array.from(value).length >= 8;
 export const hasOnePasswordAccess = (environment: NodeJS.ProcessEnv) =>
   Boolean(environment.OP_SERVICE_ACCOUNT_TOKEN?.trim());
 
+/** The 1Password vault a Bot's secrets are read from and saved to: `NUKO_SECRETS_VAULT`. */
+export const nukoSecretsVault = (environment: NodeJS.ProcessEnv) =>
+  environment.NUKO_SECRETS_VAULT?.trim() || "Agent Secrets";
+
 // @effect-diagnostics-next-line extendsNativeError:off - The standalone Node proof shares this process code, and the caller maps the error into a typed Effect failure.
 export class OnePasswordReadError extends Error {}
 

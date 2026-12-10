@@ -28,6 +28,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCheckProjectExists } from "../botProjectsTool.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
+import { nukoSecretsVault } from "../linkedCommandOp.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import {
   NukoDeferredBotTools,
@@ -64,10 +65,11 @@ export const NukoBotToolNamesParameters = {
       .annotate({ description: "MCP servers by name." }),
   ),
   secrets: Schema.optional(
-    Schema.Array(NukoBotSecretName).check(Schema.isMaxLength(NUKO_BOT_TOOL_SECRETS_MAX)).annotate({
-      description:
-        "Names, never values, of secrets its servers need as ${NAME}. Each machine reads them from its own 1Password vault Agent Secrets.",
-    }),
+    Schema.Array(NukoBotSecretName)
+      .check(Schema.isMaxLength(NUKO_BOT_TOOL_SECRETS_MAX))
+      .annotate({
+        description: `Names, never values, of secrets its servers need as \${NAME}. Each machine reads them from its own 1Password vault ${nukoSecretsVault(process.env)}.`,
+      }),
   ),
 };
 

@@ -117,11 +117,19 @@ export const redact = (value: string) =>
     .join(" ")
     .slice(0, 400);
 
+/** What a box tool says on a machine without a usable instabox CLI. */
+export const INSTABOX_NOT_SET_UP = "instabox is not set up on this machine";
+
 /** instabox's `{ "error": { "code", "message" } }`, or its last stderr line. */
-const failureOf = (stdout: string, stderr: string) => {
+export const failureOf = (stdout: string, stderr: string) => {
   try {
     const error = record(record(JSON.parse(stdout)).error);
     const code = text(error.code);
+    if (code === "not_logged_in")
+      return {
+        code,
+        message: `${INSTABOX_NOT_SET_UP}: its CLI is not signed in (instabox login).`,
+      };
     if (code !== "") return { code, message: redact(text(error.message) || code) };
   } catch {}
   return { code: undefined, message: redact(stderr || stdout) || "instabox failed" };
@@ -129,17 +137,24 @@ const failureOf = (stdout: string, stderr: string) => {
 
 const HOME = NodeOS.homedir();
 
+const SYSTEM_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+interface Lookup {
+  readonly env: NodeJS.ProcessEnv;
+  readonly home: string;
+  readonly systemDirs: ReadonlyArray<string>;
+}
+
 /** Where the fleet script finds the CLI: an override, PATH, then pnpm's usual folders. */
-const instaboxCandidates = (env: NodeJS.ProcessEnv, path: string, windows: boolean) => {
+const instaboxCandidates = (path: string, windows: boolean, { env, home, systemDirs }: Lookup) => {
   const dirs = [
     ...path.split(NodePath.delimiter),
-    NodePath.join(HOME, ".local", "bin"),
-    NodePath.join(HOME, ".local", "share", "pnpm"),
-    NodePath.join(HOME, ".local", "share", "pnpm", "bin"),
-    NodePath.join(HOME, "Library", "pnpm"),
-    NodePath.join(HOME, "Library", "pnpm", "bin"),
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
+    NodePath.join(home, ".local", "bin"),
+    NodePath.join(home, ".local", "share", "pnpm"),
+    NodePath.join(home, ".local", "share", "pnpm", "bin"),
+    NodePath.join(home, "Library", "pnpm"),
+    NodePath.join(home, "Library", "pnpm", "bin"),
+    ...systemDirs,
     ...(env.LOCALAPPDATA === undefined
       ? []
       : [NodePath.join(env.LOCALAPPDATA, "pnpm"), NodePath.join(env.LOCALAPPDATA, "pnpm", "bin")]),
@@ -162,8 +177,8 @@ const isFile = (path: string) => {
  * A device whose CLI is not signed in reads a workspace API key from this file (mode 600), as the
  * fleet script does; it goes to instabox only, as `INSTABOX_API_KEY`.
  */
-const keyFile = (env: NodeJS.ProcessEnv) =>
-  env.NUKO_WORKER_KEY_FILE ?? NodePath.join(HOME, ".config", "nuko-worker", "instabox-api-key");
+const keyFile = (env: NodeJS.ProcessEnv, home: string) =>
+  env.NUKO_WORKER_KEY_FILE ?? NodePath.join(home, ".config", "nuko-worker", "instabox-api-key");
 
 interface Resolved {
   readonly command: string;
@@ -171,17 +186,18 @@ interface Resolved {
   readonly env: NodeJS.ProcessEnv;
 }
 
-const resolveCli = (
+export const resolveCli = (
   path: string,
   windows: boolean,
+  lookup: Lookup = { env: process.env, home: HOME, systemDirs: SYSTEM_DIRS },
 ): Resolved | { readonly error: InstaboxError } => {
-  const env = process.env;
-  const found = instaboxCandidates(env, path, windows).find(isFile);
+  const { env, home } = lookup;
+  const found = instaboxCandidates(path, windows, lookup).find(isFile);
   if (found === undefined)
     return {
       error: new InstaboxError({
         op: "find",
-        message: "This device has no instabox CLI (pnpm add -g instabox, then sign in).",
+        message: `${INSTABOX_NOT_SET_UP}: install its CLI (pnpm add -g instabox), then sign in.`,
       }),
     };
   let command = found;
@@ -200,7 +216,7 @@ const resolveCli = (
     prefix = [NodePath.resolve(NodePath.dirname(found), match[1])];
   }
   const childEnv: NodeJS.ProcessEnv = { ...env, PATH: path, INSTABOX_NO_UPDATE_CHECK: "1" };
-  const file = keyFile(env);
+  const file = keyFile(env, home);
   if (childEnv.INSTABOX_API_KEY === undefined && isFile(file)) {
     if (!windows && (NodeFS.statSync(file).mode & 0o077) !== 0)
       return { error: new InstaboxError({ op: "find", message: `${file} must be mode 600.` }) };

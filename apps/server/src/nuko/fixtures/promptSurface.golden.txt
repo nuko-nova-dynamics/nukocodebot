@@ -952,6 +952,16 @@ Check the login screen.
           }
         ]
       },
+      "sharedMemory": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "projects": {
         "anyOf": [
           {

@@ -467,6 +467,8 @@ export const McpToolUseCase = Schema.Struct({
     ),
     /** The thread is a Bot: T3 lists Bot tools and adds Bot instructions to each turn. */
     bot: Schema.optional(Schema.Literal(true)),
+    /** nuko: no shared memory engine is set up, so T3 lists no memory tools. */
+    nukoMemoryOff: Schema.optional(Schema.Literal(true)),
     /** The thread is a side chat's first turn: T3 puts the parent's digest ahead of `prompt`. */
     sideChat: Schema.optional(
       Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
@@ -731,6 +733,12 @@ const hiddenWhileLinksOff = enabledWhen(McpInvocationContext.hiddenWhileLinksOff
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
+// nuko: T3 lists the memory tools only where a shared memory engine is set up.
+const memoryToolNames = new Set(
+  botMemoryEvalToolkits().flatMap((toolkit) =>
+    Object.values(toolkit.tools).map((tool: Tool.Any) => `${T3_PREFIX}${tool.name}`),
+  ),
+);
 // T3 lists these only to a Bot thread.
 // nuko: and these to a Bot thread and its heartbeat run.
 const heartbeatReads = enabledWhen(McpInvocationContext.hiddenFromNonBotsExceptHeartbeats);
@@ -757,6 +765,7 @@ const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly bot?: boolean;
   readonly heartbeat?: boolean; // nuko:
+  readonly memoryOff?: boolean; // nuko:
   readonly links?: boolean;
   readonly forge?: boolean;
   readonly agentFeedback?: Contracts.AgentFeedbackMode;
@@ -766,6 +775,7 @@ const visibleT3Tools = (options: {
     .filter(
       (tool) =>
         !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
+        !(options.memoryOff === true && memoryToolNames.has(tool.name)) && // nuko:
         (options.bot === true ||
           !botOnly.has(tool.name) ||
           (options.heartbeat === true && heartbeatReads.has(tool.name))) && // nuko:
@@ -900,6 +910,7 @@ export const buildBase = (
     readonly subagent?: boolean;
     readonly bot?: boolean;
     readonly heartbeat?: boolean; // nuko:
+    readonly memoryOff?: boolean; // nuko:
     readonly links?: boolean;
     readonly forge?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
@@ -1011,6 +1022,7 @@ const buildCodexBase = (
     readonly subagent?: boolean;
     readonly bot?: boolean;
     readonly heartbeat?: boolean; // nuko:
+    readonly memoryOff?: boolean; // nuko:
     readonly links?: boolean;
     readonly forge?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
@@ -3733,6 +3745,7 @@ const main = Effect.gen(function* () {
     bot: boolean,
     agentFeedback: Contracts.AgentFeedbackMode = "off",
     heartbeat = false, // nuko:
+    memoryOff = false, // nuko:
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3744,6 +3757,7 @@ const main = Effect.gen(function* () {
               subagent: role === "delegated-child",
               bot,
               heartbeat,
+              memoryOff,
               links,
               forge,
               deviceAccess,
@@ -3762,6 +3776,7 @@ const main = Effect.gen(function* () {
               nativeSubagent: role === "native-subagent",
               bot,
               heartbeat,
+              memoryOff,
               links,
               forge,
               deviceAccess,
@@ -3778,15 +3793,24 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup, nukoHeartbeat }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.bot !== undefined}:${setup.world?.agentFeedback ?? "off"}:${nukoHeartbeat !== undefined}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.bot !== undefined}:${setup.world?.agentFeedback ?? "off"}:${nukoHeartbeat !== undefined}:${setup.nukoMemoryOff === true}`;
   const base = yield* buildFor("top", true, true, false, true, false);
-  const bases = new Map<string, Base>([["top:true:true:false:true:false:off:false", base]]);
+  const bases = new Map<string, Base>([["top:true:true:false:true:false:off:false:false", base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role = "top", device, browser, links, forge, bot, feedback, heartbeat] = key.split(
-      ":",
-    ) as [McpToolUseCase["setup"]["role"], string, string, string, string, string, string, string];
+    const [role = "top", device, browser, links, forge, bot, feedback, heartbeat, memoryOff] =
+      key.split(":") as [
+        McpToolUseCase["setup"]["role"],
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
     bases.set(
       key,
       yield* buildFor(
@@ -3798,6 +3822,7 @@ const main = Effect.gen(function* () {
         bot === "true",
         feedback as Contracts.AgentFeedbackMode,
         heartbeat === "true", // nuko:
+        memoryOff === "true", // nuko:
       ),
     );
   }

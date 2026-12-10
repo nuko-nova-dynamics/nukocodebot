@@ -2,7 +2,8 @@ import type { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import type { HonchoConfig } from "./config.ts";
+import { nukoOwner } from "../owner.ts";
+import { honchoOwnerPeer, type HonchoConfig } from "./config.ts";
 import {
   type ChatLine,
   type EngineRecall,
@@ -57,6 +58,9 @@ const botSession = (threadId: ThreadId) => honchoName("chat-", threadId);
 
 export function honchoEngine(config: HonchoConfig): MemoryEngine {
   const workspace = encodeURIComponent(config.workspace);
+  // Read on each call: the owner loads after this config, and NUKO_HONCHO_USER_PEER wins.
+  const userPeer = () => config.userPeer ?? honchoOwnerPeer(nukoOwner().name);
+
   const call = (path: string, body: object, timeoutMs: number) =>
     sendJson({
       url: new URL(`v3/workspaces${path}`, config.url),
@@ -72,8 +76,8 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
         query: text,
         top_k: limit,
         filters: {
-          observer_id: config.userPeer,
-          observed_id: config.userPeer,
+          observer_id: userPeer(),
+          observed_id: userPeer(),
           ...(session === undefined ? {} : { session_id: session }),
         },
       },
@@ -120,7 +124,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
     if (ready.has(bot)) return;
     const peer = botPeer(bot);
     yield* call("", { id: config.workspace }, WRITE_TIMEOUT_MS);
-    yield* call(`/${workspace}/peers`, { id: config.userPeer }, WRITE_TIMEOUT_MS);
+    yield* call(`/${workspace}/peers`, { id: userPeer() }, WRITE_TIMEOUT_MS);
     yield* call(
       `/${workspace}/peers`,
       { id: peer, configuration: { observe_me: false } },
@@ -132,7 +136,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
       {
         id: botSession(bot),
         peers: {
-          [config.userPeer]: { observe_me: true, observe_others: false },
+          [userPeer()]: { observe_me: true, observe_others: false },
           [peer]: { observe_me: false, observe_others: false },
         },
       },
@@ -158,7 +162,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
     const messages = lines
       .filter(({ id }) => !present.has(id))
       .map(({ id, author, text }) => ({
-        peer_id: author === "julio" ? config.userPeer : botPeer(bot),
+        peer_id: author === "julio" ? userPeer() : botPeer(bot),
         content: clipMemoryText(text, MESSAGE_LIMIT),
         metadata: { nuko_message_id: id },
       }));

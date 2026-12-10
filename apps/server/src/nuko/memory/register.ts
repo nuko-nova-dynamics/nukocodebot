@@ -9,7 +9,7 @@ import { nukoMemorySaved } from "../botChat/chatEvents.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import type { BankDenied } from "./banks.ts";
-import { configuredSettings, type MemorySettings } from "./config.ts";
+import { configuredSettings, sharedMemoryOff, type MemorySettings } from "./config.ts";
 import type { MemoryUnavailable } from "./hindsight.ts";
 import { attachContentHashStore } from "./contentHashes.ts";
 import { attachExpiryStore } from "./expiries.ts";
@@ -102,9 +102,7 @@ export function registerBotMemoryTools(
   register: typeof import("../../mcp/McpHttpServer.ts").toolkitRegistration,
   settings: MemorySettings = configuredSettings,
 ) {
-  return settings.hindsight === undefined &&
-    settings.honcho === undefined &&
-    settings.graphiti === undefined
+  return sharedMemoryOff(settings)
     ? Layer.empty
     : register(BotMemoryToolkit, handlers).pipe(Layer.provide(BotMemory.layer(settings)));
 }

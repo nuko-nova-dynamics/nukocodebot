@@ -814,6 +814,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const sweepInstabox = Effect.fn("Nuko.boxSweepInstabox")(function* () {
     // Read before the listing, so a box made while it runs is never taken for a missing one.
     const rows = yield* sql<BoxRow>`SELECT * FROM nuko_boxes`;
+    // A row is written before its box and never removed: none means this server made no box.
+    if (rows.length === 0) return;
     const listed = yield* instabox
       .list({ "managed-by": "nuko", "owner-env": deps.ownerEnvironmentId })
       .pipe(Effect.result);

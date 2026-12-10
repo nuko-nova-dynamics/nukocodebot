@@ -11,8 +11,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as ServerConfig from "../../config.ts";
+import { setSettingsMachineNames } from "../machineNames.ts";
 import {
-  NUKO_DEFAULT_SERVICE_ACCOUNTS_BODY,
+  NUKO_LEGACY_KNOWN_MACHINES,
+  NUKO_LEGACY_SERVICE_ACCOUNTS_BODY,
+  nukoWriteLegacyServiceAccountsNote,
+} from "../ownerMigration.ts";
+import {
   nukoReadServiceAccountsNote,
   nukoSearchServiceAccountsNote,
   nukoWriteServiceAccountsNote,
@@ -50,10 +55,17 @@ const julioMsg = (id: string, text: string) => ({
   creationSource: "web" as const,
 });
 
+// Julio's install as the legacy migration leaves it: his machine names and service accounts.
+const seedJulioInstall = () => {
+  setSettingsMachineNames(NUKO_LEGACY_KNOWN_MACHINES);
+  resetServiceAccountMappingsCacheForTest(NUKO_LEGACY_SERVICE_ACCOUNTS_BODY);
+};
+seedJulioInstall();
+
 afterEach(() => {
   clearRecentRecallsForTest();
-  resetServiceAccountMappingsCacheForTest();
   resetRetiredObservationsForTest();
+  seedJulioInstall();
 });
 
 async function startHindsightObservationServer(initial: {
@@ -292,7 +304,7 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
 
         // 5. The seeded shared service-accounts note points Clerk -> MWA -> OLED -> Ardia
         //    and Google/YouTube/Gmail -> ops@miamiweb.ai -> OLED -> ops@ Chrome profile.
-        const mappings = parseServiceAccountMappings(NUKO_DEFAULT_SERVICE_ACCOUNTS_BODY);
+        const mappings = parseServiceAccountMappings(NUKO_LEGACY_SERVICE_ACCOUNTS_BODY);
         const clerkRow = mappings.find((row) => row.services.includes("Clerk"));
         expect(clerkRow).toMatchObject({
           account: "Miami Web AI (MWA)",
@@ -543,6 +555,8 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
             Layer.provideMerge(NodeServices.layer),
           );
 
+          // Julio's install has the legacy note the owner migration wrote.
+          yield* nukoWriteLegacyServiceAccountsNote(tmpDir).pipe(Effect.provide(testLayer));
           const initial = yield* nukoReadServiceAccountsNote().pipe(Effect.provide(testLayer));
           expect(initial.slug).toBe(SERVICE_ACCOUNTS_NOTE_SLUG);
           expect(initial.body).toContain("Clerk");

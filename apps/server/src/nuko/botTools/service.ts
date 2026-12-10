@@ -43,6 +43,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
   hasOnePasswordAccess,
+  nukoSecretsVault,
   isLongEnough,
   isUsableValue,
   OnePasswordReadError,
@@ -102,7 +103,7 @@ import {
 } from "./resolve.ts";
 
 /** secrets-env keeps one item per secret, titled with its name, in this vault. */
-const SECRETS_VAULT = "Agent Secrets";
+const SECRETS_VAULT = nukoSecretsVault(process.env);
 /** Session start, the MCP prepare and the turn check all ask within moments of each other. */
 const CACHE_MS = 30_000;
 const MAX_REMEMBERED = 500;

@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 
 import { expandEnvironmentReferences } from "../../mcp/mcpEnvironmentReferences.ts";
 import { nukoClipPlain } from "../botChat/clip.ts";
+import { nukoSecretsVault } from "../linkedCommandOp.ts";
 
 /** A skill folder holding `SKILL.md`. `folder` is the folder's own name, the link's name. */
 export interface NukoFoundSkill {
@@ -687,12 +688,12 @@ export function nukoResolveBotTools(
           ...(unnamed.length === 0
             ? []
             : [
-                `Add ${unnamed.join(", ")} to the Bot's secrets and save ${it(unnamed)} in the 1Password vault Agent Secrets.`,
+                `Add ${unnamed.join(", ")} to the Bot's secrets and save ${it(unnamed)} in the 1Password vault ${nukoSecretsVault(process.env)}.`,
               ]),
           ...(named.length === 0
             ? []
             : [
-                `${named.join(", ")} ${named.length === 1 ? "is" : "are"} not in the 1Password vault Agent Secrets on this machine; save ${it(named)} there.`,
+                `${named.join(", ")} ${named.length === 1 ? "is" : "are"} not in the 1Password vault ${nukoSecretsVault(process.env)} on this machine; save ${it(named)} there.`,
               ]),
         ].join(" "),
         undefined,

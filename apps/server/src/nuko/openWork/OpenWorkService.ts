@@ -1578,7 +1578,7 @@ const make = Effect.gen(function* () {
       }
 
       // 2. Fallback to explicit workerThreadId lookup when no local PR binding exists (e.g. linked
-      //    worker on buypower/instabox that opened the PR via gh CLI).
+      //    worker on another machine or box that opened the PR via gh CLI).
       if (input.workerThreadId !== undefined) {
         if (normalizedEnv !== undefined) {
           const row = yield* store.byKey(input.botThreadId, normalizedEnv, input.workerThreadId);

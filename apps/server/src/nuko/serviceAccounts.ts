@@ -11,22 +11,21 @@ import * as ServerConfig from "../config.ts";
 import { holdsSecret } from "./memory/secrets.ts";
 
 export const SERVICE_ACCOUNTS_NOTE_SLUG = "service-accounts";
-const SERVICE_ACCOUNTS_DEFAULT_TITLE = "Service Accounts and Browsers";
-const SERVICE_ACCOUNTS_DEFAULT_SUMMARY =
+export const SERVICE_ACCOUNTS_DEFAULT_TITLE = "Service Accounts and Browsers";
+export const SERVICE_ACCOUNTS_DEFAULT_SUMMARY =
   "Shared map of service -> account -> machine -> browser/profile; check before browser or desktop work and update on corrections.";
 
 /**
  * Shared service-to-account-to-browser map read by every Bot before browser or desktop work.
- * Seeded only with mappings verified from the Dec 7, 2026 JWC Bot incident thread.
+ * Empty until a Bot records a mapping; an install from before the owner setting gets Julio's
+ * rows written to the note once (ownerMigration.ts).
  */
-export const NUKO_DEFAULT_SERVICE_ACCOUNTS_BODY = `# Service Accounts and Browsers
+const NUKO_DEFAULT_SERVICE_ACCOUNTS_BODY = `# Service Accounts and Browsers
 
-Check this shared list before any browser or desktop work, and update it with \`t3_bot_note_write\` (\`slug: "${SERVICE_ACCOUNTS_NOTE_SLUG}"\`) when Julio corrects a mapping. Keep one row per service/account with columns: Service | Account | Machine | Browser / Profile | Notes. Never store secrets or credentials here.
+Check this shared list before any browser or desktop work, and update it with \`t3_bot_note_write\` (\`slug: "${SERVICE_ACCOUNTS_NOTE_SLUG}"\`) when a mapping is corrected. Keep one row per service/account with columns: Service | Account | Machine | Browser / Profile | Notes. Never store secrets or credentials here.
 
 | Service | Account | Machine | Browser / Profile | Notes |
 | --- | --- | --- | --- | --- |
-| Clerk | Miami Web AI (MWA) | OLED | Ardia | JWC app (Jesus Worship Center); ops@ Chrome is not signed in to dashboard.clerk.com (Julio, Dec 7, 2026). |
-| Google, YouTube, Gmail | ops@miamiweb.ai | OLED | ops@ Chrome profile | Match by extensionInstanceId and its ops@ Gmail tab; never select by a bare browser ID. |
 `;
 
 const NUKO_DEFAULT_SERVICE_ACCOUNTS_NOTE: BotNote = {
@@ -94,21 +93,23 @@ let cachedMappings: ReadonlyArray<ServiceAccountMapping> = parseServiceAccountMa
   NUKO_DEFAULT_SERVICE_ACCOUNTS_BODY,
 );
 
-/** Latest parsed shared service-account mappings (falls back to the verified seed). */
+/** Latest parsed shared service-account mappings (empty until the note is read). */
 export function cachedServiceAccountMappings(): ReadonlyArray<ServiceAccountMapping> {
   return cachedMappings;
 }
 
-export function resetServiceAccountMappingsCacheForTest(): void {
-  cachedMappings = parseServiceAccountMappings(NUKO_DEFAULT_SERVICE_ACCOUNTS_BODY);
+export function resetServiceAccountMappingsCacheForTest(
+  body: string = NUKO_DEFAULT_SERVICE_ACCOUNTS_BODY,
+): void {
+  cachedMappings = parseServiceAccountMappings(body);
 }
 
-const nukoServiceAccountsPath = (path: Path.Path, baseDir: string) =>
+export const nukoServiceAccountsPath = (path: Path.Path, baseDir: string) =>
   path.join(path.resolve(baseDir, "bots"), "_shared", "notes", `${SERVICE_ACCOUNTS_NOTE_SLUG}.md`);
 
 const writeLock = Semaphore.makeUnsafe(1);
 
-/** Reads the shared `service-accounts` note, falling back to the verified seeded default. */
+/** Reads the shared `service-accounts` note, falling back to the empty default. */
 export const nukoReadServiceAccountsNote = Effect.fn("Nuko.readServiceAccountsNote")(function* () {
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);

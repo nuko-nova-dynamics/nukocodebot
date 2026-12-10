@@ -7,6 +7,7 @@ import { type MemoryMatch, invalidateTurnRecallCache } from "./engines.ts";
 import { nearDuplicate, stripRecallMetaSuffix } from "./hygiene.ts";
 import {
   accountsMatch,
+  canonicalAccountName,
   extractAccountTokens,
   extractMachineMentions,
   extractNamedAccountMentions,
@@ -335,11 +336,7 @@ function extractAccountHint(
     const stem = candidate.toLowerCase().replace(/@$/u, "");
     return stem.length >= 2 && rejectedLower.includes(stem);
   };
-  const formatAccount = (found: string): string => {
-    if (/^miami\s+web\s+ai$/iu.test(found)) return "Miami Web AI (MWA)";
-    if (/^mwa$/iu.test(found)) return "MWA";
-    return found;
-  };
+  const formatAccount = (found: string): string => canonicalAccountName(found, mappings);
   // Only skip rejected handle echoes on bare email/handle tokens; explicit named accounts like
   // "in the JWC account" stay intact even when the rejected handle shares the same stem ("jwc@").
   for (const found of extractAccountTokens(text)) {

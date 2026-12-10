@@ -1556,6 +1556,16 @@ export const ServerSettings = Schema.Struct({
   // nuko: the Bots' owner, and whether an install that had Bots before this setting got Julio once.
   nukoOwner: NukoOwner.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_OWNER))),
   nukoOwnerMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** nuko: more names for the owner's machines in memory scope, beside NUKO_KNOWN_MACHINES. */
+  nukoKnownMachines: Schema.Array(TrimmedString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** nuko: an install from before nukoOwner got Julio's machine names once. */
+  nukoLegacyMachinesMigrated: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  /** nuko: an install from before nukoOwner got Julio's service-accounts note once. */
+  nukoLegacyInfraMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
@@ -2240,6 +2250,7 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ), // nuko:
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
+  nukoKnownMachines: Schema.optionalKey(Schema.Array(TrimmedString)), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),

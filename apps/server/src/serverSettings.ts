@@ -47,7 +47,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import { nukoInstalledBeforeOwner, nukoMigrateOwner } from "./nuko/ownerMigration.ts"; // nuko:
+import {
+  nukoInstalledBeforeOwner,
+  nukoMarkLegacyNoteMigrated,
+  nukoMigrateLegacyMachines,
+  nukoMigrateOwner,
+  nukoWriteLegacyServiceAccountsNote,
+} from "./nuko/ownerMigration.ts"; // nuko:
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
@@ -945,7 +951,7 @@ function foldLegacyProjectSettings(
 }
 
 const make = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const { settingsPath, baseDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -1079,6 +1085,7 @@ const make = Effect.gen(function* () {
 
   // nuko: by snapshot, so a reader asks about the settings it holds, not a newer load.
   const unparsedSnapshots = new WeakSet<ServerSettings>();
+  let nukoLegacyNoteTried = false; // nuko: the legacy service-accounts note, once per start.
 
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
@@ -1160,10 +1167,31 @@ const make = Effect.gen(function* () {
             ),
           );
 
+    // nuko: one check serves the owner migration and the legacy machine names and accounts.
     const nukoInstalledBefore =
-      settingsFileTrusted && !settings.nukoOwnerMigrated && settings.nukoOwner.name === "" // nuko:
+      settingsFileTrusted &&
+      ((!settings.nukoOwnerMigrated && settings.nukoOwner.name === "") ||
+        !settings.nukoLegacyMachinesMigrated ||
+        !settings.nukoLegacyInfraMigrated)
         ? yield* nukoInstalledBeforeOwner(sql)
         : undefined;
+    // The note is tried on the first load of each start only, never on a reload while Bots run;
+    // a failed write leaves its flag unset for the next start.
+    const nukoTryLegacyNote =
+      nukoInstalledBefore === true && !settings.nukoLegacyInfraMigrated && !nukoLegacyNoteTried;
+    if (nukoTryLegacyNote) nukoLegacyNoteTried = true;
+    const nukoLegacyNoteWritten = nukoTryLegacyNote
+      ? yield* nukoWriteLegacyServiceAccountsNote(baseDir).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, pathService),
+          Effect.as(true),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("could not write the legacy service-accounts note", {
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        )
+      : false;
     const loaded = migrateProviderDisplayNames(
       normalizeProviderInstances(
         legacyProviders === undefined
@@ -1171,9 +1199,17 @@ const make = Effect.gen(function* () {
           : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
       ),
     );
-    const folded = settingsFileTrusted
+    const ownerMigrated = settingsFileTrusted
       ? nukoMigrateOwner(foldLegacyProjectSettings(loaded, legacyProjectRows), nukoInstalledBefore) // nuko:
       : loaded;
+    // nuko: the machine names are saved whether or not the note was written.
+    const machinesMigrated =
+      nukoInstalledBefore === true && !settings.nukoLegacyMachinesMigrated
+        ? nukoMigrateLegacyMachines(ownerMigrated)
+        : ownerMigrated;
+    const folded = nukoLegacyNoteWritten
+      ? nukoMarkLegacyNoteMigrated(machinesMigrated)
+      : machinesMigrated; // nuko:
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(
       settingsFileTrusted

@@ -28,6 +28,7 @@ import { nukoBoxDelegationLayer, nukoBoxesLayer } from "./nuko/boxes/service.ts"
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
 import { withBotToolsElsewhere } from "./nuko/botTools/runtime.ts"; // nuko:
 import { withNukoOwner } from "./nuko/owner.ts"; // nuko:
+import { withMachineNames, withSettingsMachineNames } from "./nuko/machineNamesLayer.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -341,6 +342,7 @@ const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(SqlitePersistence.layerConfig),
   withNukoOwner, // nuko: Bot text names the owner from these settings
+  withSettingsMachineNames, // nuko: memory scope's machine names from these settings
 );
 
 const layerNativeTelemetry = NativeTelemetryClient.layer.pipe(
@@ -1045,6 +1047,7 @@ const layerMakeRoutes = Layer.mergeAll(
   .pipe(
     withStandbyCopy, // nuko:
     withBotToolsElsewhere, // nuko: a Bot's tools on its other machines
+    withMachineNames, // nuko: machine names for memory scope, from this server and its links
     withCatchUpRoutine, // nuko: register the local catch-up setup command
   )
   .pipe(

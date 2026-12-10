@@ -1,3 +1,4 @@
+import { knownMachineNames } from "../machineNames.ts";
 import { cachedServiceAccountMappings, type ServiceAccountMapping } from "../serviceAccounts.ts";
 
 export interface MemoryScope {
@@ -206,15 +207,6 @@ const KNOWN_SERVICES: ReadonlyArray<string> = [
   "revenuecat",
 ];
 
-const KNOWN_MACHINES: ReadonlyArray<string> = [
-  "oled",
-  "buypower",
-  "vostro",
-  "hermes-home",
-  "hopper",
-  "old mac",
-];
-
 const DOMAIN_SERVICE_RE =
   /\b(?:dashboard|console|app|admin|portal|studio|mail|accounts)\.(?<host>[a-z0-9-]{2,32})\.(?:com|io|ai|dev|app|org|net)\b/giu;
 const EMAIL_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/giu;
@@ -276,7 +268,7 @@ const collectKnownServices = (
 const collectKnownMachines = (
   mappings: ReadonlyArray<ServiceAccountMapping>,
 ): ReadonlySet<string> => {
-  const set = new Set<string>(KNOWN_MACHINES);
+  const set = new Set<string>(knownMachineNames());
   for (const row of mappings) {
     const normalized = row.machine.trim().toLowerCase();
     if (normalized.length >= 2) set.add(normalized);
@@ -325,25 +317,132 @@ const isFullEmail = (token: string): boolean => token.includes("@") && !token.en
 
 const accountTokenMatches = (left: string, right: string): boolean => {
   if (left === right) return true;
-  // Two complete email addresses must match exactly; never treat `ops@example.com` as `ops@miamiweb.ai`.
+  // Two complete email addresses must match exactly; never treat `ops@example.com` as `ops@example.org`.
   if (isFullEmail(left) && isFullEmail(right)) return false;
   if (left.endsWith("@") && isFullEmail(right)) return right.startsWith(left);
   if (right.endsWith("@") && isFullEmail(left)) return left.startsWith(right);
   return false;
 };
 
-/** Compares two account strings (email, bare handle, or named account like MWA vs JWC). */
-export function accountsMatch(left: string, right: string): boolean {
+// "Name (ALIAS)" or "ALIAS (Name)" in a shared-map cell.
+const PARENTHESIZED_RE = /([^()]+?)\s*\(([^()]+)\)/gu;
+
+const nameWords = (phrase: string): ReadonlyArray<string> => phrase.match(/[\p{L}\p{N}]+/gu) ?? [];
+
+const initialsOf = (phrase: string): string =>
+  nameWords(phrase)
+    .map((word) => word[0] ?? "")
+    .join("")
+    .toLowerCase();
+
+interface AccountAlias {
+  readonly long: string;
+  readonly short: string;
+}
+
+/**
+ * Alias pairs the owner wrote in the shared service-accounts map: an account cell such as
+ * "Acme Labs (AL)", or an acronym spelled out in any cell, such as "AL app (Acme Labs)".
+ */
+const accountAliasesFrom = (
+  mappings: ReadonlyArray<ServiceAccountMapping>,
+): ReadonlyArray<AccountAlias> => {
+  const aliases: AccountAlias[] = [];
+  const add = (long: string, short: string) => {
+    const l = long.trim().toLowerCase();
+    const s = short.trim().toLowerCase();
+    if (l.length >= 2 && s.length >= 2 && l !== s) aliases.push({ long: l, short: s });
+  };
+  for (const row of mappings) {
+    for (const cell of [row.account, row.service, row.machine, row.browser, row.notes]) {
+      for (const match of cell.matchAll(PARENTHESIZED_RE)) {
+        const outside = match[1] ?? "";
+        const inside = match[2] ?? "";
+        if (cell === row.account && !cell.includes("@")) {
+          const [long, short] =
+            nameWords(outside).length >= nameWords(inside).length
+              ? [outside, inside]
+              : [inside, outside];
+          add(long, short);
+          continue;
+        }
+        const insideInitials = initialsOf(inside);
+        const acronym = nameWords(outside).find(
+          (word) => word.length >= 2 && word.toLowerCase() === insideInitials,
+        );
+        if (nameWords(inside).length >= 2 && acronym !== undefined) add(inside, acronym);
+        else if (nameWords(inside).length === 1 && initialsOf(outside) === inside.toLowerCase()) {
+          add(outside, inside);
+        }
+      }
+    }
+  }
+  return aliases.toSorted((a, b) => b.long.length - a.long.length);
+};
+
+/** Named accounts in the shared map, with each alias of a "Name (ALIAS)" account cell. */
+const namedAccountsFrom = (
+  mappings: ReadonlyArray<ServiceAccountMapping>,
+): ReadonlyMap<string, string> => {
+  const known = new Map<string, string>();
+  const add = (display: string) => {
+    const clean = display.trim();
+    const key = clean.toLowerCase();
+    if (key.length >= 2 && !key.includes("@") && !known.has(key)) known.set(key, clean);
+  };
+  for (const row of mappings) {
+    for (const match of row.account.matchAll(PARENTHESIZED_RE)) {
+      add(match[2] ?? "");
+      add(match[1] ?? "");
+    }
+    add(row.account);
+  }
+  return known;
+};
+
+/**
+ * The form a correction records for a named account: the whole map cell for its long name
+ * ("Acme Labs" becomes "Acme Labs (AL)"), the map's spelling for its alias.
+ */
+export function canonicalAccountName(
+  found: string,
+  mappings: ReadonlyArray<ServiceAccountMapping> = cachedServiceAccountMappings(),
+): string {
+  const key = found.trim().toLowerCase();
+  for (const row of mappings) {
+    for (const match of row.account.matchAll(PARENTHESIZED_RE)) {
+      if ((match[1] ?? "").trim().toLowerCase() === key) return row.account.trim();
+      if ((match[2] ?? "").trim().toLowerCase() === key) return (match[2] ?? "").trim();
+    }
+  }
+  return found;
+}
+
+/** Compares two account strings (email, bare handle, or a named account from the shared map). */
+export function accountsMatch(
+  left: string,
+  right: string,
+  mappings: ReadonlyArray<ServiceAccountMapping> = cachedServiceAccountMappings(),
+): boolean {
   const leftTokens = extractAccountTokens(left);
   const rightTokens = extractAccountTokens(right);
   if (leftTokens.length > 0 && rightTokens.length > 0) {
     return leftTokens.some((lt) => rightTokens.some((rt) => accountTokenMatches(lt, rt)));
   }
+  const aliases = accountAliasesFrom(mappings);
   const normalizeAcct = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/miami\s+web\s+ai/gu, "mwa")
-      .replace(/jesus\s+worship\s+center/gu, "jwc")
+    aliases
+      .reduce(
+        (text, { long, short }) =>
+          text.replace(
+            new RegExp(
+              `(?<![\\p{L}\\p{N}])${nameWords(long).map(escapeRegExp).join("[^\\p{L}\\p{N}]+")}(?![\\p{L}\\p{N}])`,
+              "giu",
+            ),
+            short,
+          ),
+        s.toLowerCase(),
+      )
       .replace(/[^a-z0-9@._-]+/gu, " ")
       .trim();
   const a = normalizeAcct(left);
@@ -358,12 +457,16 @@ export function accountsMatch(left: string, right: string): boolean {
   return false;
 }
 
-const accountsOverlap = (queryAccounts: ReadonlyArray<string>, scopeAccount: string): boolean => {
+const accountsOverlap = (
+  queryAccounts: ReadonlyArray<string>,
+  scopeAccount: string,
+  mappings: ReadonlyArray<ServiceAccountMapping>,
+): boolean => {
   const scopeTokens = extractAccountTokens(scopeAccount);
   if (scopeTokens.length > 0) {
     return queryAccounts.some((qt) => scopeTokens.some((st) => accountTokenMatches(qt, st)));
   }
-  return queryAccounts.some((qt) => accountsMatch(qt, scopeAccount));
+  return queryAccounts.some((qt) => accountsMatch(qt, scopeAccount, mappings));
 };
 
 // Leading or trailing prose service restrictions, e.g. "For Gmail work, ..." or "... for Gmail and YouTube."
@@ -456,8 +559,6 @@ export function scopeFromEngineMetadata(
 const NAMED_ACCOUNT_PREP_RE =
   /\b(?:in|for|on|under|using)\s+(?:the\s+)?([a-z0-9._-]{2,24})\s+(?:(?:clerk|google|gmail|youtube|github|stripe|aws)\s+)?(?:account|workspace)\b/giu;
 const NAMED_ACCOUNT_BARE_RE = /\b([a-z0-9._-]{2,24})\s+(?:account|workspace)\b/giu;
-
-const KNOWN_NAMED_ACCOUNTS = new Set(["mwa", "miami web ai"]);
 
 const ACCOUNT_NON_NAMES = new Set([
   "the",
@@ -601,14 +702,7 @@ export function extractNamedAccountMentions(
   for (const match of text.matchAll(NAMED_ACCOUNT_BARE_RE)) {
     addIfAccountName(match[1], match[0], match.index ?? 0);
   }
-  const known = new Map<string, string>();
-  for (const acct of KNOWN_NAMED_ACCOUNTS) known.set(acct, acct === "mwa" ? "MWA" : "Miami Web AI");
-  for (const row of mappings) {
-    const clean = row.account.trim();
-    const key = clean.toLowerCase();
-    if (key.length >= 2 && !key.includes("@") && !known.has(key)) known.set(key, clean);
-  }
-  for (const [key, display] of known) {
+  for (const [key, display] of namedAccountsFrom(mappings)) {
     if (hasWordMatch(text, key) && !found.has(key)) found.set(key, display);
   }
   return [...found.values()];
@@ -813,7 +907,7 @@ export function evaluateMemoryScope(
       ...extractNamedAccountMentions(query, mappings),
     ];
     if (queryAccounts.length > 0) {
-      if (!accountsOverlap(queryAccounts, scope.account)) {
+      if (!accountsOverlap(queryAccounts, scope.account, mappings)) {
         return {
           status: "out_of_scope",
           scope,
