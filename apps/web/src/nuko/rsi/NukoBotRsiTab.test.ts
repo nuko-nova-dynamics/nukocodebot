@@ -6,7 +6,6 @@ import {
   type RsiHillClimbPoint,
   type RsiImprovement,
   type RsiKnowledgeEntry,
-  type RsiPolicyCheckpoint,
   type RsiTelemetryCategorySummary,
   type RsiWeakness,
 } from "@t3tools/contracts";
@@ -18,15 +17,12 @@ vi.mock("gt-react", async () => await import("gt-react/testing"));
 
 import {
   buildRsiTelemetryShares,
-  canApproveOrRejectImprovement,
   collectPendingImprovementIds,
   createBudgetDraft,
   filterRsiImprovements,
   filterRsiKnowledge,
-  groupPolicyCheckpoints,
   isBudgetDraftDirty,
   isSafeExternalUrl,
-  partitionRsiImprovements,
   sortRsiWeaknesses,
   summarizeKnowledgeCounts,
   validateRsiBudgetDraft,
@@ -231,7 +227,7 @@ describe("RsiHillClimbChart series and rendering", () => {
 });
 
 describe("NukoBotRsiObservatory view-model helpers", () => {
-  it("partitions and filters improvements across awaiting, active, adopted, rejected, and rolled_back", () => {
+  it("filters improvements across awaiting, active, adopted, rejected, and rolled_back", () => {
     const items = [
       makeImprovement({
         id: "awaiting",
@@ -245,13 +241,6 @@ describe("NukoBotRsiObservatory view-model helpers", () => {
       makeImprovement({ id: "reverted", stage: "rolled_back" }),
     ];
 
-    const partitioned = partitionRsiImprovements(items);
-    expect(partitioned.awaitingApproval.map((i) => i.id)).toEqual(["awaiting"]);
-    expect(partitioned.activeLearning.map((i) => i.id)).toEqual(["exp"]);
-    expect(partitioned.adopted.map((i) => i.id)).toEqual(["adopted"]);
-    expect(partitioned.rejected.map((i) => i.id)).toEqual(["rejected"]);
-    expect(partitioned.rolledBack.map((i) => i.id)).toEqual(["reverted"]);
-
     expect(filterRsiImprovements(items, "all")).toHaveLength(5);
     expect(filterRsiImprovements(items, "awaiting").map((i) => i.id)).toEqual(["awaiting"]);
     expect(filterRsiImprovements(items, "active").map((i) => i.id)).toEqual(["awaiting", "exp"]);
@@ -259,8 +248,6 @@ describe("NukoBotRsiObservatory view-model helpers", () => {
     expect(filterRsiImprovements(items, "rejected").map((i) => i.id)).toEqual(["rejected"]);
     expect(filterRsiImprovements(items, "rolled_back").map((i) => i.id)).toEqual(["reverted"]);
 
-    expect(canApproveOrRejectImprovement(items[0]!)).toBe(true);
-    expect(canApproveOrRejectImprovement(items[2]!)).toBe(false);
     expect([...collectPendingImprovementIds(items)]).toEqual(["awaiting", "exp"]);
   });
 
@@ -318,37 +305,6 @@ describe("NukoBotRsiObservatory view-model helpers", () => {
     expect(filterRsiKnowledge(entries, "private").map((e) => e.id)).toEqual(["k4", "k1"]);
     expect(filterRsiKnowledge(entries, "shared").map((e) => e.id)).toEqual(["k3"]);
     expect(filterRsiKnowledge(entries, "all").map((e) => e.id)).toEqual(["k4", "k1", "k2", "k3"]);
-  });
-
-  it("groups policy checkpoints by kind and excludes active version from rollback targets", () => {
-    const checkpoints: RsiPolicyCheckpoint[] = [
-      {
-        botThreadId: BOT_ID,
-        policyKind: "memory",
-        version: 1,
-        policyJson: "{}",
-        improvementId: null,
-        reason: "initial",
-        active: false,
-        createdAt: "2026-12-07T10:00:00.000Z",
-      },
-      {
-        botThreadId: BOT_ID,
-        policyKind: "memory",
-        version: 2,
-        policyJson: "{}",
-        improvementId: "imp-2",
-        reason: "tighten stale cutoff",
-        active: true,
-        createdAt: "2026-12-08T00:00:00.000Z",
-      },
-    ];
-
-    const grouped = groupPolicyCheckpoints(checkpoints);
-    expect(grouped.memory.activeCheckpoint?.version).toBe(2);
-    expect(grouped.memory.priorCheckpoints.map((c) => c.version)).toEqual([1]);
-    expect(grouped.dream.activeCheckpoint).toBeNull();
-    expect(grouped.behavior.priorCheckpoints).toEqual([]);
   });
 
   it("computes normalized telemetry spend shares across all six categories", () => {

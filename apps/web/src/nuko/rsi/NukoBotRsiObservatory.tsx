@@ -1,7 +1,11 @@
 import {
+  canApproveOrRejectImprovement,
   formatRsiDelta,
   formatRsiPercent,
+  groupPolicyCheckpoints,
   isRsiAwaitingOwnerDecision,
+  partitionRsiImprovements,
+  rsiRowCacheHitRate,
   summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "@t3tools/client-runtime/nuko/rsi";
@@ -20,7 +24,6 @@ import type {
   RsiKnowledgeScope,
   RsiKnowledgeSourceType,
   RsiKnowledgeStatus,
-  RsiPolicyCheckpoint,
   RsiPolicyKind,
   RsiRecipeStatus,
   RsiRiskTier,
@@ -174,38 +177,6 @@ export function collectPendingImprovementIds(
   return ids;
 }
 
-export function partitionRsiImprovements(improvements: ReadonlyArray<RsiImprovement>): {
-  readonly awaitingApproval: readonly RsiImprovement[];
-  readonly activeLearning: readonly RsiImprovement[];
-  readonly adopted: readonly RsiImprovement[];
-  readonly rejected: readonly RsiImprovement[];
-  readonly rolledBack: readonly RsiImprovement[];
-} {
-  const awaitingApproval: RsiImprovement[] = [];
-  const activeLearning: RsiImprovement[] = [];
-  const adopted: RsiImprovement[] = [];
-  const rejected: RsiImprovement[] = [];
-  const rolledBack: RsiImprovement[] = [];
-
-  for (const item of improvements) {
-    if (isRsiAwaitingOwnerDecision(item)) {
-      awaitingApproval.push(item);
-      continue;
-    }
-    if (item.stage === "adopted") {
-      adopted.push(item);
-    } else if (item.stage === "rejected") {
-      rejected.push(item);
-    } else if (item.stage === "rolled_back") {
-      rolledBack.push(item);
-    } else {
-      activeLearning.push(item);
-    }
-  }
-
-  return { awaitingApproval, activeLearning, adopted, rejected, rolledBack };
-}
-
 export function filterRsiImprovements(
   improvements: ReadonlyArray<RsiImprovement>,
   filter: RsiImprovementFilter,
@@ -224,10 +195,6 @@ export function filterRsiImprovements(
     case "rolled_back":
       return improvements.filter((item) => item.stage === "rolled_back");
   }
-}
-
-export function canApproveOrRejectImprovement(item: RsiImprovement): boolean {
-  return item.stage === "verified";
 }
 
 export function sortRsiWeaknesses(weaknesses: ReadonlyArray<RsiWeakness>): {
@@ -288,34 +255,6 @@ export function filterRsiKnowledge(
       right.effectiveConfidence - left.effectiveConfidence ||
       right.updatedAt.localeCompare(left.updatedAt),
   );
-}
-
-export interface PolicyCheckpointSummary {
-  readonly policyKind: RsiPolicyKind;
-  readonly activeCheckpoint: RsiPolicyCheckpoint | null;
-  readonly priorCheckpoints: readonly RsiPolicyCheckpoint[];
-  readonly allCheckpoints: readonly RsiPolicyCheckpoint[];
-}
-
-export function groupPolicyCheckpoints(
-  checkpoints: ReadonlyArray<RsiPolicyCheckpoint>,
-): Record<RsiPolicyKind, PolicyCheckpointSummary> {
-  const build = (policyKind: RsiPolicyKind): PolicyCheckpointSummary => {
-    const matching = checkpoints
-      .filter((checkpoint) => checkpoint.policyKind === policyKind)
-      .toSorted((left, right) => right.version - left.version);
-    const activeCheckpoint =
-      matching.find((checkpoint) => checkpoint.active) ?? matching[0] ?? null;
-    const priorCheckpoints = matching.filter(
-      (checkpoint) => activeCheckpoint === null || checkpoint.version !== activeCheckpoint.version,
-    );
-    return { policyKind, activeCheckpoint, priorCheckpoints, allCheckpoints: matching };
-  };
-  return {
-    memory: build("memory"),
-    dream: build("dream"),
-    behavior: build("behavior"),
-  };
 }
 
 export interface TelemetryCategoryShare {
@@ -2619,12 +2558,7 @@ function CostsPanel(props: {
                   </thead>
                   <tbody className="divide-y divide-border/35 tabular-nums">
                     {byTrigger.map((row) => {
-                      const hit =
-                        row.cacheHitRate !== undefined
-                          ? row.cacheHitRate
-                          : row.cachedTokens > 0 && row.inputTokens > 0
-                            ? Math.min(1, row.cachedTokens / row.inputTokens)
-                            : null;
+                      const hit = rsiRowCacheHitRate(row);
                       return (
                         <tr key={row.triggerKind}>
                           <td className="py-1.5 pr-2 font-medium text-foreground">
@@ -2673,12 +2607,7 @@ function CostsPanel(props: {
                   </thead>
                   <tbody className="divide-y divide-border/35 tabular-nums">
                     {byModel.map((row) => {
-                      const hit =
-                        row.cacheHitRate !== undefined
-                          ? row.cacheHitRate
-                          : row.cachedTokens > 0 && row.inputTokens > 0
-                            ? Math.min(1, row.cachedTokens / row.inputTokens)
-                            : null;
+                      const hit = rsiRowCacheHitRate(row);
                       return (
                         <tr key={row.model}>
                           <td className="max-w-[11rem] truncate py-1.5 pr-2 font-mono text-foreground">

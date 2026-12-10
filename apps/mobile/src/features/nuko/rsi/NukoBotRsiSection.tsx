@@ -4,6 +4,7 @@ import {
   formatRsiDelta,
   formatRsiPercent,
   isRsiAwaitingOwnerDecision,
+  summarizeRsiBehaviorRules,
   summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "@t3tools/client-runtime/nuko/rsi";
@@ -37,6 +38,7 @@ import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import * as Dialog from "../../../components/ui/Dialog";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
+import { ListRow } from "../../../components/ui/ListRow";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { ListSection } from "../../../components/ui/ListSection";
 import { ListToggleRow } from "../../../components/ui/ListToggleRow";
@@ -48,8 +50,8 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { NukoUsageReviewSheet } from "./NukoUsageReviewSheet";
 import { rsiEnvironment } from "./state";
 
-type GtTranslator = ReturnType<typeof useGT>;
-type BadgeTone = "neutral" | "info" | "positive" | "warning" | "danger";
+export type GtTranslator = ReturnType<typeof useGT>;
+export type BadgeTone = "neutral" | "info" | "positive" | "warning" | "danger";
 
 const BADGE_CLASSES: Record<BadgeTone, readonly [string, string]> = {
   neutral: ["border border-border bg-subtle", "text-foreground-muted"],
@@ -59,7 +61,7 @@ const BADGE_CLASSES: Record<BadgeTone, readonly [string, string]> = {
   danger: ["bg-danger", "text-danger-foreground"],
 };
 
-function Badge(props: { readonly label: string; readonly tone?: BadgeTone }) {
+export function Badge(props: { readonly label: string; readonly tone?: BadgeTone }) {
   const [containerClass, textClass] = BADGE_CLASSES[props.tone ?? "neutral"];
   return (
     <View className={cn("rounded-full px-2 py-0.5", containerClass)}>
@@ -70,7 +72,7 @@ function Badge(props: { readonly label: string; readonly tone?: BadgeTone }) {
   );
 }
 
-function alertOnFailure(title: string, result: AtomCommandResult<unknown, unknown>): void {
+export function alertOnFailure(title: string, result: AtomCommandResult<unknown, unknown>): void {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
   Dialog.alert(title, errorDisplayMessage(error, m) ?? m(msg("An error occurred.")));
@@ -90,14 +92,14 @@ function formatUsd(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
-function deltaTone(delta: number | null | undefined): BadgeTone {
+export function deltaTone(delta: number | null | undefined): BadgeTone {
   if (delta === null || delta === undefined || !Number.isFinite(delta) || delta === 0) {
     return "neutral";
   }
   return delta > 0 ? "positive" : "danger";
 }
 
-function domainLabel(domain: RsiDomain, gt: GtTranslator): string {
+export function domainLabel(domain: RsiDomain, gt: GtTranslator): string {
   switch (domain) {
     case "software":
       return gt`Software`;
@@ -114,7 +116,7 @@ function domainLabel(domain: RsiDomain, gt: GtTranslator): string {
   }
 }
 
-function stageLabel(stage: RsiStage, gt: GtTranslator): string {
+export function stageLabel(stage: RsiStage, gt: GtTranslator): string {
   switch (stage) {
     case "observed":
       return gt`Observed`;
@@ -139,7 +141,7 @@ function stageLabel(stage: RsiStage, gt: GtTranslator): string {
   }
 }
 
-function stageTone(stage: RsiStage): BadgeTone {
+export function stageTone(stage: RsiStage): BadgeTone {
   switch (stage) {
     case "adopted":
       return "positive";
@@ -159,7 +161,7 @@ function stageTone(stage: RsiStage): BadgeTone {
   }
 }
 
-function riskTierLabel(tier: RsiRiskTier, gt: GtTranslator): string {
+export function riskTierLabel(tier: RsiRiskTier, gt: GtTranslator): string {
   switch (tier) {
     case "auto_safe":
       return gt`Auto safe`;
@@ -170,7 +172,7 @@ function riskTierLabel(tier: RsiRiskTier, gt: GtTranslator): string {
   }
 }
 
-function riskTierTone(tier: RsiRiskTier): BadgeTone {
+export function riskTierTone(tier: RsiRiskTier): BadgeTone {
   switch (tier) {
     case "protected_control":
       return "danger";
@@ -181,7 +183,7 @@ function riskTierTone(tier: RsiRiskTier): BadgeTone {
   }
 }
 
-function verifierVerdictLabel(verdict: RsiVerifierVerdict, gt: GtTranslator): string {
+export function verifierVerdictLabel(verdict: RsiVerifierVerdict, gt: GtTranslator): string {
   switch (verdict) {
     case "approved":
       return gt`Verifier approved`;
@@ -192,7 +194,7 @@ function verifierVerdictLabel(verdict: RsiVerifierVerdict, gt: GtTranslator): st
   }
 }
 
-function verifierVerdictTone(verdict: RsiVerifierVerdict): BadgeTone {
+export function verifierVerdictTone(verdict: RsiVerifierVerdict): BadgeTone {
   switch (verdict) {
     case "approved":
       return "positive";
@@ -309,8 +311,14 @@ const MAX_RECENT_IMPROVEMENTS = 20;
 const MAX_DREAM_REPORTS = 5;
 const MAX_KNOWLEDGE_ITEMS = 20;
 
+/** The RSI pages the Growth & learning page links to. */
+export type NukoRsiPage = "behaviorRules" | "observatory";
+
 /** Recursive self-improvement observability and owner controls for a Bot. */
-export function NukoBotRsiSection(props: { readonly threadRef: ScopedThreadRef }) {
+export function NukoBotRsiSection(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onOpenPage?: (page: NukoRsiPage) => void;
+}) {
   const gt = useGT();
   const { environmentId, threadId } = props.threadRef;
   const live = useEnvironmentQuery(rsiEnvironment.live({ environmentId, input: { threadId } }));
@@ -457,8 +465,31 @@ export function NukoBotRsiSection(props: { readonly threadRef: ScopedThreadRef }
 
   const autonomousEnabled = pendingAutonomous ?? snapshot.budget.autonomousEnabled;
 
+  const onOpenPage = props.onOpenPage;
+  const activeRules = summarizeRsiBehaviorRules(snapshot.behaviorPolicy).active.length;
+
   return (
     <>
+      {onOpenPage === undefined ? null : (
+        <ListSection>
+          <ListRow
+            icon="chart.bar.xaxis"
+            label={gt`Observatory`}
+            description={gt`Scores, recipes, routing and efficiency.`}
+            onPress={() => onOpenPage("observatory")}
+          />
+          <View className="border-t border-separator">
+            <ListRow
+              icon="list.number"
+              label={gt`Behavior rules`}
+              detail={gt({
+                context: "count of active behavior rules",
+              })`${{ count: activeRules }} active`}
+              onPress={() => onOpenPage("behaviorRules")}
+            />
+          </View>
+        </ListSection>
+      )}
       <ListSection title={gt`Summary & eval`}>
         <ListRowLayout
           icon="chart.bar.xaxis"

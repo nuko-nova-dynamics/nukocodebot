@@ -1,10 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  canApproveOrRejectImprovement,
   formatRsiDelta,
   formatRsiPercent,
+  groupPolicyCheckpoints,
   isRsiAwaitingOwnerDecision,
+  partitionRsiImprovements,
   summarizeRsiEfficiency,
   summarizeRsiSnapshot,
+  type PolicyCheckpointSummary,
 } from "@t3tools/client-runtime/nuko/rsi";
 import type {
   NukoRsiUpdateBudgetInput,
@@ -51,11 +55,8 @@ import { cn } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
-  canApproveOrRejectImprovement,
-  groupPolicyCheckpoints,
   isSafeExternalUrl,
   NukoBotRsiObservatory,
-  partitionRsiImprovements,
   RSI_POLICY_KINDS,
   rsiDeltaToneClass,
   rsiDomainLabel,
@@ -69,7 +70,6 @@ import {
   rsiWeaknessSourceLabel,
   sortRsiWeaknesses,
   summarizeKnowledgeCounts,
-  type PolicyCheckpointSummary,
   type RsiActions,
   type RsiObservatoryTab,
   type RsiPermissions,

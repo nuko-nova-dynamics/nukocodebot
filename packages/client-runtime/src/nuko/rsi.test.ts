@@ -4,14 +4,23 @@ import {
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
   type RsiBotSnapshot,
+  type RsiImprovement,
+  type RsiPolicyCheckpoint,
   ThreadId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  canApproveOrRejectImprovement,
+  canRollbackRsiImprovement,
   formatRsiDelta,
   formatRsiPercent,
+  groupPolicyCheckpoints,
   isRsiAwaitingOwnerDecision,
+  isRsiBehaviorRuleChange,
+  partitionRsiImprovements,
+  rsiRowCacheHitRate,
+  summarizeRsiBehaviorRules,
   summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "./rsi.ts";
@@ -55,6 +64,42 @@ const makeSnapshot = (overrides?: Partial<RsiBotSnapshot>): RsiBotSnapshot => ({
   dreamReports: [],
   ...overrides,
 });
+
+function makeImprovement(overrides: Partial<RsiImprovement> & { id: string }): RsiImprovement {
+  return {
+    botThreadId: BOT_ID,
+    weaknessId: null,
+    domain: "memory",
+    stage: "experimenting",
+    riskTier: "auto_safe",
+    requiresOwnerApproval: false,
+    title: `Improvement ${overrides.id}`,
+    hypothesis: "Improves recall quality",
+    targetArtifact: "policy:memory",
+    changeSummary: "24h -> 16h",
+    changePayloadJson: "{}",
+    baselineMetrics: null,
+    candidateMetrics: null,
+    baselineScore: 0.7,
+    candidateScore: 0.82,
+    deltaScore: 0.12,
+    holdoutPassed: true,
+    verifierThreadId: "verifier-1",
+    verifierModel: "gpt-5",
+    verifierVerdict: "approved",
+    verifierNotes: null,
+    workerThreadId: null,
+    worktreePath: null,
+    prUrl: null,
+    commitSha: null,
+    rollbackSnapshotJson: null,
+    decisionReason: null,
+    createdAt: "2026-12-08T00:00:00.000Z",
+    updatedAt: "2026-12-08T00:10:00.000Z",
+    decidedAt: null,
+    ...overrides,
+  };
+}
 
 describe("client-runtime RSI helpers", () => {
   it("computes empty summary safely when snapshot is absent", () => {
@@ -262,5 +307,150 @@ describe("client-runtime RSI helpers", () => {
     expect(uncappedSummary.totalRecipesCount).toBe(41);
     expect(uncappedSummary.activeRecipesCount).toBe(41);
     expect(uncappedSummary.recipeUnchangedCount).toBe(120);
+  });
+
+  it("partitions improvements across awaiting, active, adopted, rejected, and rolled_back", () => {
+    const items = [
+      makeImprovement({
+        id: "awaiting",
+        stage: "verified",
+        riskTier: "protected_control",
+        requiresOwnerApproval: true,
+      }),
+      makeImprovement({ id: "exp", stage: "experimenting" }),
+      makeImprovement({ id: "adopted", stage: "adopted" }),
+      makeImprovement({ id: "rejected", stage: "rejected" }),
+      makeImprovement({ id: "reverted", stage: "rolled_back" }),
+    ];
+
+    const partitioned = partitionRsiImprovements(items);
+    expect(partitioned.awaitingApproval.map((i) => i.id)).toEqual(["awaiting"]);
+    expect(partitioned.activeLearning.map((i) => i.id)).toEqual(["exp"]);
+    expect(partitioned.adopted.map((i) => i.id)).toEqual(["adopted"]);
+    expect(partitioned.rejected.map((i) => i.id)).toEqual(["rejected"]);
+    expect(partitioned.rolledBack.map((i) => i.id)).toEqual(["reverted"]);
+    expect(canApproveOrRejectImprovement(items[0]!)).toBe(true);
+    expect(canApproveOrRejectImprovement(items[2]!)).toBe(false);
+  });
+
+  it("groups policy checkpoints by kind and excludes active version from rollback targets", () => {
+    const checkpoints: RsiPolicyCheckpoint[] = [
+      {
+        botThreadId: BOT_ID,
+        policyKind: "memory",
+        version: 1,
+        policyJson: "{}",
+        improvementId: null,
+        reason: "initial",
+        active: false,
+        createdAt: "2026-12-07T10:00:00.000Z",
+      },
+      {
+        botThreadId: BOT_ID,
+        policyKind: "memory",
+        version: 2,
+        policyJson: "{}",
+        improvementId: "imp-2",
+        reason: "tighten stale cutoff",
+        active: true,
+        createdAt: "2026-12-08T00:00:00.000Z",
+      },
+    ];
+
+    const grouped = groupPolicyCheckpoints(checkpoints);
+    expect(grouped.memory.activeCheckpoint?.version).toBe(2);
+    expect(grouped.memory.priorCheckpoints.map((c) => c.version)).toEqual([1]);
+    expect(grouped.dream.activeCheckpoint).toBeNull();
+    expect(grouped.behavior.priorCheckpoints).toEqual([]);
+  });
+
+  it("splits behavior rules into active and retired in policy order", () => {
+    const summary = summarizeRsiBehaviorRules({
+      ...DEFAULT_RSI_BEHAVIOR_POLICY,
+      strategies: [
+        { id: "a", area: "planning", rule: "Plan first", evidenceCount: 2, verified: true },
+        {
+          id: "b",
+          area: "recovery",
+          rule: "Retry once",
+          evidenceCount: 1,
+          verified: false,
+          retiredAt: "2026-12-09T00:00:00.000Z",
+          retiredReason: "harmful",
+        },
+        {
+          id: "c",
+          area: "context",
+          rule: "Read notes",
+          evidenceCount: 1,
+          verified: false,
+          retiredAt: null,
+        },
+      ],
+    });
+    expect(summary.active.map((s) => s.id)).toEqual(["a", "c"]);
+    expect(summary.retired.map((s) => s.id)).toEqual(["b"]);
+    expect(summary.maxActive).toBe(DEFAULT_RSI_BEHAVIOR_POLICY.maxActiveStrategies);
+  });
+
+  it("tells behavior rule changes apart from other improvements", () => {
+    expect(
+      isRsiBehaviorRuleChange(
+        makeImprovement({ id: "beh", domain: "behavior", targetArtifact: "policy:behavior" }),
+      ),
+    ).toBe(true);
+    expect(isRsiBehaviorRuleChange(makeImprovement({ id: "m" }))).toBe(false);
+  });
+
+  it("offers rollback only while the improvement's policy checkpoint is active", () => {
+    const checkpoint = (version: number, improvementId: string | null, active: boolean) =>
+      ({
+        botThreadId: BOT_ID,
+        policyKind: "behavior",
+        version,
+        policyJson: "{}",
+        improvementId,
+        reason: "adopted",
+        active,
+        createdAt: "2026-12-08T00:00:00.000Z",
+      }) satisfies RsiPolicyCheckpoint;
+    const adopted = makeImprovement({
+      id: "imp-1",
+      stage: "adopted",
+      rollbackSnapshotJson: JSON.stringify({
+        kind: "policy",
+        policyKind: "behavior",
+        previousVersion: 1,
+      }),
+    });
+
+    expect(canRollbackRsiImprovement(adopted, [checkpoint(2, "imp-1", true)])).toBe(true);
+    expect(
+      canRollbackRsiImprovement(adopted, [
+        checkpoint(2, "imp-1", false),
+        checkpoint(3, "imp-2", true),
+      ]),
+    ).toBe(false);
+    // No active checkpoint in the snapshot's list: leave the call to the server.
+    expect(canRollbackRsiImprovement(adopted, [])).toBe(true);
+    // Not a policy change: the server rolls back any adopted improvement.
+    expect(
+      canRollbackRsiImprovement(makeImprovement({ id: "imp-3", stage: "adopted" }), [
+        checkpoint(3, "imp-2", true),
+      ]),
+    ).toBe(true);
+    expect(
+      canRollbackRsiImprovement({ ...adopted, stage: "rolled_back" }, [
+        checkpoint(2, "imp-1", true),
+      ]),
+    ).toBe(false);
+  });
+
+  it("uses a row's own cache hit rate, else derives it from cached over input tokens", () => {
+    expect(rsiRowCacheHitRate({ cacheHitRate: 0.4, cachedTokens: 900, inputTokens: 1_000 })).toBe(
+      0.4,
+    );
+    expect(rsiRowCacheHitRate({ cachedTokens: 750, inputTokens: 1_000 })).toBe(0.75);
+    expect(rsiRowCacheHitRate({ cachedTokens: 0, inputTokens: 1_000 })).toBeNull();
   });
 });

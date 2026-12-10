@@ -1,9 +1,15 @@
 import {
   NUKO_RSI_WS_METHODS,
+  type RsiBehaviorPolicy,
+  type RsiBehaviorStrategy,
   type RsiBotSnapshot,
   type RsiFleetUsageReview,
   type RsiImprovement,
+  type RsiPolicyCheckpoint,
+  RsiPolicyKind,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type { Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -215,6 +221,141 @@ export function summarizeRsiEfficiency(
     recipeUnchangedCount:
       recipeTotals?.unchangedCount ?? recipes.reduce((sum, r) => sum + r.unchangedCount, 0),
   };
+}
+
+/**
+ * Cache hit rate for one trigger or model telemetry row: the server's rate when it sent one,
+ * otherwise cached over input tokens, or null when nothing was cached.
+ */
+export function rsiRowCacheHitRate(row: {
+  readonly cacheHitRate?: number | undefined;
+  readonly cachedTokens: number;
+  readonly inputTokens: number;
+}): number | null {
+  if (row.cacheHitRate !== undefined) return row.cacheHitRate;
+  return row.cachedTokens > 0 && row.inputTokens > 0
+    ? Math.min(1, row.cachedTokens / row.inputTokens)
+    : null;
+}
+
+export function partitionRsiImprovements(improvements: ReadonlyArray<RsiImprovement>): {
+  readonly awaitingApproval: readonly RsiImprovement[];
+  readonly activeLearning: readonly RsiImprovement[];
+  readonly adopted: readonly RsiImprovement[];
+  readonly rejected: readonly RsiImprovement[];
+  readonly rolledBack: readonly RsiImprovement[];
+} {
+  const awaitingApproval: RsiImprovement[] = [];
+  const activeLearning: RsiImprovement[] = [];
+  const adopted: RsiImprovement[] = [];
+  const rejected: RsiImprovement[] = [];
+  const rolledBack: RsiImprovement[] = [];
+
+  for (const item of improvements) {
+    if (isRsiAwaitingOwnerDecision(item)) {
+      awaitingApproval.push(item);
+      continue;
+    }
+    if (item.stage === "adopted") {
+      adopted.push(item);
+    } else if (item.stage === "rejected") {
+      rejected.push(item);
+    } else if (item.stage === "rolled_back") {
+      rolledBack.push(item);
+    } else {
+      activeLearning.push(item);
+    }
+  }
+
+  return { awaitingApproval, activeLearning, adopted, rejected, rolledBack };
+}
+
+export function canApproveOrRejectImprovement(item: RsiImprovement): boolean {
+  return item.stage === "verified";
+}
+
+const decodeRollbackPolicyKind = Schema.decodeUnknownOption(RsiPolicyKind);
+
+/**
+ * True when the server would roll back this improvement: it is adopted and, when it changed a
+ * policy, that policy's active checkpoint is the one it created. When the snapshot's checkpoint
+ * list does not include an active checkpoint for that policy, the server decides.
+ */
+export function canRollbackRsiImprovement(
+  item: RsiImprovement,
+  checkpoints: ReadonlyArray<RsiPolicyCheckpoint>,
+): boolean {
+  if (item.stage !== "adopted") return false;
+  if (item.rollbackSnapshotJson === null) return true;
+  let snapshot: unknown;
+  try {
+    snapshot = JSON.parse(item.rollbackSnapshotJson);
+  } catch {
+    return true;
+  }
+  if (snapshot === null || typeof snapshot !== "object") return true;
+  if (!("kind" in snapshot) || snapshot.kind !== "policy" || !("policyKind" in snapshot)) {
+    return true;
+  }
+  const policyKind = decodeRollbackPolicyKind(snapshot.policyKind);
+  if (Option.isNone(policyKind)) return true;
+  const active = checkpoints.find(
+    (checkpoint) => checkpoint.policyKind === policyKind.value && checkpoint.active,
+  );
+  return active === undefined || active.improvementId === item.id;
+}
+
+export interface PolicyCheckpointSummary {
+  readonly policyKind: RsiPolicyKind;
+  readonly activeCheckpoint: RsiPolicyCheckpoint | null;
+  readonly priorCheckpoints: readonly RsiPolicyCheckpoint[];
+  readonly allCheckpoints: readonly RsiPolicyCheckpoint[];
+}
+
+export function groupPolicyCheckpoints(
+  checkpoints: ReadonlyArray<RsiPolicyCheckpoint>,
+): Record<RsiPolicyKind, PolicyCheckpointSummary> {
+  const build = (policyKind: RsiPolicyKind): PolicyCheckpointSummary => {
+    const matching = checkpoints
+      .filter((checkpoint) => checkpoint.policyKind === policyKind)
+      .sort((left, right) => right.version - left.version);
+    const activeCheckpoint =
+      matching.find((checkpoint) => checkpoint.active) ?? matching[0] ?? null;
+    const priorCheckpoints = matching.filter(
+      (checkpoint) => activeCheckpoint === null || checkpoint.version !== activeCheckpoint.version,
+    );
+    return { policyKind, activeCheckpoint, priorCheckpoints, allCheckpoints: matching };
+  };
+  return {
+    memory: build("memory"),
+    dream: build("dream"),
+    behavior: build("behavior"),
+  };
+}
+
+export function isRsiBehaviorRuleRetired(strategy: RsiBehaviorStrategy): boolean {
+  return typeof strategy.retiredAt === "string" && strategy.retiredAt.trim() !== "";
+}
+
+export interface RsiBehaviorRulesSummary {
+  readonly active: readonly RsiBehaviorStrategy[];
+  readonly retired: readonly RsiBehaviorStrategy[];
+  readonly maxActive: number;
+}
+
+/** Splits a Bot's saved behavior rules into active and retired, keeping the policy's order. */
+export function summarizeRsiBehaviorRules(policy: RsiBehaviorPolicy): RsiBehaviorRulesSummary {
+  const active: RsiBehaviorStrategy[] = [];
+  const retired: RsiBehaviorStrategy[] = [];
+  for (const strategy of policy.strategies) {
+    (isRsiBehaviorRuleRetired(strategy) ? retired : active).push(strategy);
+  }
+  return { active, retired, maxActive: policy.maxActiveStrategies };
+}
+
+/** True when an improvement proposes a change to the Bot's saved behavior rules. */
+export function isRsiBehaviorRuleChange(item: RsiImprovement): boolean {
+  return item.targetArtifact === "policy:behavior" || item.domain === "behavior";
 }
 
 export function formatRsiPercent(score: number | null | undefined): string {

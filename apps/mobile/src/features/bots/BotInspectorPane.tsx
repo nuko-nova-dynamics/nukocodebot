@@ -65,6 +65,8 @@ import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotP
 import { NukoBackGuardContext, useNukoBackGuardHolder } from "../nuko/details/backGuard"; // nuko:
 import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
 import { NukoBotRsiSection } from "../nuko/rsi/NukoBotRsiSection"; // nuko: RSI observability
+import { NukoBotBehaviorRulesSection } from "../nuko/rsi/NukoBotBehaviorRulesSection"; // nuko:
+import { NukoBotRsiObservatorySection } from "../nuko/rsi/NukoBotRsiObservatorySection"; // nuko:
 import { rsiEnvironment } from "../nuko/rsi/state"; // nuko: RSI observability
 import { nukoBotPageScrollRef, useNukoRoutineFocus } from "../nuko/routines/routineFocus"; // nuko:
 import { useNukoWorkerTools } from "../nuko/workers/workerTools"; // nuko: the tools a Bot handed each worker
@@ -167,6 +169,8 @@ type DetailsPage =
   | "edit"
   | "goals"
   | "learning"
+  | "behaviorRules" // nuko: RSI pages reached from Growth & learning
+  | "observatory" // nuko:
   | "openWork"
   | "routines"
   | "computer"
@@ -222,6 +226,8 @@ function BotOverview(props: {
       edit: gt({ context: "title of the page that edits a Bot's look and place" })`Edit`,
       goals: gt`Goals`,
       learning: gt`Growth & learning`,
+      behaviorRules: gt`Behavior rules`, // nuko:
+      observatory: gt`Observatory`, // nuko:
       openWork: gt`Open work`,
       routines: gt`Routines`,
       computer: gt({ context: "the machine a Bot runs on" })`Computer`,
@@ -235,11 +241,17 @@ function BotOverview(props: {
       <SheetPane surface="screen">
         <AppBar
           title={titles[page]}
-          onBack={() => (backGuardRef.current === null ? setPage(null) : backGuardRef.current())}
+          onBack={() =>
+            backGuardRef.current !== null
+              ? backGuardRef.current()
+              : // nuko: the RSI pages go back to Growth & learning.
+                setPage(page === "behaviorRules" || page === "observatory" ? "learning" : null)
+          }
           guardBack
         />
         <NukoBackGuardContext value={backGuardRef}>
           <PaneScroll
+            key={page} /* nuko: each page opens at the top, Back to Growth & learning included */
             ref={
               page === "routines" ? nukoBotPageScrollRef(props.threadRef) : undefined
             } /* nuko: a chat row scrolls to a routine */
@@ -263,7 +275,15 @@ function BotOverview(props: {
             ) : null}
             {page === "learning" ? (
               // nuko: the Bot's recursive self-improvement observability and controls.
-              <NukoBotRsiSection threadRef={props.threadRef} />
+              <NukoBotRsiSection threadRef={props.threadRef} onOpenPage={setPage} />
+            ) : null}
+            {page === "behaviorRules" ? (
+              // nuko: the Bot's behavior rules and the changes it proposes.
+              <NukoBotBehaviorRulesSection threadRef={props.threadRef} />
+            ) : null}
+            {page === "observatory" ? (
+              // nuko: the phone RSI Observatory.
+              <NukoBotRsiObservatorySection threadRef={props.threadRef} />
             ) : null}
             {page === "openWork" ? (
               <NukoBotOpenWorkSection
