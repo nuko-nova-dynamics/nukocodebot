@@ -65,6 +65,12 @@ export function expiryFromText(text: string): number | undefined {
   return match === null ? undefined : isoDayEndMs(match[1] ?? "");
 }
 
+/** nuko: The valid `YYYY-MM-DD` of a trailing `(until …)` suffix, as remember and share write it. */
+export function untilDayFromText(text: string): string | undefined {
+  const day = UNTIL_SUFFIX.exec(text.replace(DATE_SUFFIX, ""))?.[1];
+  return day !== undefined && isoDayEndMs(day) !== undefined ? day : undefined;
+}
+
 /** Appends `(until YYYY-MM-DD)` when `until` is a valid ISO day not already carried in `text`. */
 export function formatWithUntil(text: string, until?: string | undefined): string | undefined {
   if (until === undefined) return text;

@@ -20,6 +20,11 @@ import {
   type QuoteCandidates,
   type QuoteResolution,
   type RecallScope,
+  type ListedLine,
+  type EngineLocation,
+  type EngineRead,
+  type CurationState,
+  type CurateAnswer,
 } from "./engines.ts";
 import { recordMemoryExpiry } from "./expiries.ts";
 import { recordRecentRecall } from "./corrections.ts";
@@ -159,6 +164,14 @@ export interface BotMemorySaveOptions {
   readonly durable?: boolean | undefined;
 }
 
+/** nuko: What one engine holds in one memory, for the nightly cleanup. */
+export interface MemoryListing {
+  readonly engine: EngineName;
+  readonly lines: ReadonlyArray<ListedLine>;
+  readonly unavailable?: string | undefined;
+  readonly truncated?: boolean | undefined;
+}
+
 export class BotMemory extends Context.Service<
   BotMemory,
   {
@@ -196,6 +209,69 @@ export class BotMemory extends Context.Service<
       reason: string,
       options?: ForgetOptions,
     ) => Effect.Effect<ForgetReceipt, BankDenied>;
+    /**
+     * nuko: Every current line each listing engine holds in `bot`'s own memory or the shared
+     * one, up to `limit` per engine. Read-only; for the nightly cleanup.
+     */
+    readonly list: (
+      bot: ThreadId,
+      memory: "own" | "shared",
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<MemoryListing>, BankDenied>;
+    /**
+     * nuko: The stored lines each searching engine returns for `query` in `bot`'s own memory or
+     * the shared one, with their ids. Read-only; for the nightly cleanup's repeat rounds.
+     */
+    readonly search: (
+      bot: ThreadId,
+      memory: "own" | "shared",
+      query: string,
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<MemoryListing>, BankDenied>;
+    /**
+     * nuko: These stored facts read one by one by id from `engine` in `bot`'s own memory or the
+     * shared one: each with its state, text and expiry, `gone`, or left out when not answered.
+     * Read-only; for the nightly cleanup's checks before and after each change.
+     */
+    readonly read: (
+      bot: ThreadId,
+      memory: "own" | "shared",
+      engine: EngineName,
+      ids: ReadonlyArray<string>,
+    ) => Effect.Effect<EngineRead, BankDenied>;
+    /**
+     * nuko: Sets one stored fact's curation state by id (`invalidated` retires it, `valid` brings
+     * it back), in `bot`'s own memory or the shared one. The engine's answer only: the caller
+     * reads the fact back to know what happened.
+     */
+    readonly curate: (
+      bot: ThreadId,
+      memory: "own" | "shared",
+      engine: EngineName,
+      id: string,
+      state: CurationState,
+      reason: string,
+    ) => Effect.Effect<CurateAnswer, BankDenied>;
+    /**
+     * nuko: Where `engine` keeps `bot`'s own memory or the shared one, or undefined when it has no
+     * bank or cannot say. For the nightly cleanup's log.
+     */
+    readonly locate: (
+      bot: ThreadId,
+      memory: "own" | "shared",
+      engine: EngineName,
+    ) => Effect.Effect<EngineLocation | undefined, BankDenied>;
+    /**
+     * nuko: Whether `engine`'s own ingest-time filter proves it ingested `fact` before `beforeMs`.
+     * False when the engine cannot prove it. Read-only; for the nightly cleanup's day-review rule.
+     */
+    readonly ingestedBefore: (
+      bot: ThreadId,
+      memory: "own" | "shared",
+      engine: EngineName,
+      fact: Pick<ListedLine, "id" | "documentId">,
+      beforeMs: number,
+    ) => Effect.Effect<boolean, BankDenied>;
   }
 >()("t3/nuko/memory/BotMemory") {}
 
@@ -246,6 +322,10 @@ export function make(
   const savers = engines.flatMap(({ save }) => (save === undefined ? [] : [save]));
   const retirers = engines.flatMap(({ name, retire }) =>
     retire === undefined ? [] : [{ name, retire }],
+  );
+  const listers = engines.flatMap(({ name, list }) => (list === undefined ? [] : [{ name, list }]));
+  const searchers = engines.flatMap(({ name, search }) =>
+    search === undefined ? [] : [{ name, search }],
   );
   const saverNames = engines.flatMap(({ name, save }) => (save === undefined ? [] : [name]));
 
@@ -628,7 +708,120 @@ export function make(
     } satisfies ForgetReceipt;
   });
 
-  return BotMemory.of({ recall, remember, share, forget });
+  const list = Effect.fn("BotMemory.list")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    limit: number,
+  ) {
+    yield* authorize(bot);
+    return yield* Effect.forEach(
+      listers,
+      ({ name, list: listIn }) =>
+        listIn(bot, memory, limit).pipe(
+          Effect.map((listing): MemoryListing => ({
+            engine: name,
+            lines: listing.lines,
+            ...(listing.unavailable === undefined ? {} : { unavailable: listing.unavailable }),
+            ...(listing.truncated === true ? { truncated: true } : {}),
+          })),
+        ),
+      { concurrency: "unbounded" },
+    );
+  });
+
+  const search = Effect.fn("BotMemory.search")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    query: string,
+    limit: number,
+  ) {
+    yield* authorize(bot);
+    if (holdsSecret(query)) return [] as ReadonlyArray<MemoryListing>;
+    return yield* Effect.forEach(
+      searchers,
+      ({ name, search: searchIn }) =>
+        searchIn(bot, memory, query, limit).pipe(
+          Effect.map((listing): MemoryListing => ({
+            engine: name,
+            lines: listing.lines,
+            ...(listing.unavailable === undefined ? {} : { unavailable: listing.unavailable }),
+          })),
+        ),
+      { concurrency: "unbounded" },
+    );
+  });
+
+  const read = Effect.fn("BotMemory.read")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    engine: EngineName,
+    ids: ReadonlyArray<string>,
+  ) {
+    yield* authorize(bot);
+    const found = engines.find(({ name }) => name === engine)?.read;
+    if (found === undefined) {
+      return { facts: new Map(), unavailable: `${engine}: cannot read facts by id` } as EngineRead;
+    }
+    return yield* found(bot, memory, ids);
+  });
+
+  const curate = Effect.fn("BotMemory.curate")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    engine: EngineName,
+    id: string,
+    state: CurationState,
+    reason: string,
+  ) {
+    yield* authorize(bot);
+    const found = engines.find(({ name }) => name === engine)?.curate;
+    if (found === undefined) return "unanswered" as CurateAnswer;
+    const answer = yield* found(bot, memory, id, state, reason);
+    invalidateTurnRecallCache(bot, memory);
+    return answer;
+  });
+
+  const locate = Effect.fn("BotMemory.locate")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    engine: EngineName,
+  ) {
+    yield* authorize(bot);
+    return engines.find(({ name }) => name === engine)?.locate?.(bot, memory);
+  });
+
+  const ingestedBefore = Effect.fn("BotMemory.ingestedBefore")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    engine: EngineName,
+    fact: Pick<ListedLine, "id" | "documentId">,
+    beforeMs: number,
+  ) {
+    yield* authorize(bot);
+    const found = engines.find(({ name }) => name === engine)?.ingestedBefore;
+    return found === undefined ? false : yield* found(bot, memory, fact, beforeMs);
+  });
+
+  return BotMemory.of({
+    recall,
+    remember,
+    share,
+    forget,
+    list,
+    search,
+    read,
+    curate,
+    locate,
+    ingestedBefore,
+  });
+}
+
+/** nuko: Bot memory over the projection's Bots, as the tools' layer builds it. */
+export function makeFromProjection(
+  settings: MemorySettings,
+  projection: ProjectionStore.ProjectionStoreV2["Service"],
+): BotMemory["Service"] {
+  return makeWithProjection(settings, projection);
 }
 
 export function layer(settings: MemorySettings) {
@@ -636,34 +829,36 @@ export function layer(settings: MemorySettings) {
     BotMemory,
     Effect.gen(function* () {
       const projection = yield* ProjectionStore.ProjectionStoreV2;
-      return make(
-        settings,
-        Effect.fn("BotMemory.findBotConfig")(function* (
-          threadId: ThreadId,
-          includeArchived = false,
-        ) {
-          const thread = yield* projection
-            .findThread(threadId)
-            .pipe(Effect.orElseSucceed(() => null));
-          return nukoIsBot(thread) &&
-            thread.deletedAt === null &&
-            (includeArchived || thread.archivedAt === null)
-            ? (thread.botConfig ?? undefined)
-            : undefined;
-        }),
-        {
-          listBots: () =>
-            nukoBotRoster(projection).pipe(
-              Effect.map((bots) => bots.map(({ id }) => id)),
-              Effect.orElseSucceed(() => []),
-            ),
-          botName: (threadId) =>
-            projection.findThread(threadId).pipe(
-              Effect.map((thread) => thread?.title),
-              Effect.orElseSucceed(() => undefined),
-            ),
-        },
-      );
+      return makeWithProjection(settings, projection);
     }),
+  );
+}
+
+function makeWithProjection(
+  settings: MemorySettings,
+  projection: ProjectionStore.ProjectionStoreV2["Service"],
+): BotMemory["Service"] {
+  return make(
+    settings,
+    Effect.fn("BotMemory.findBotConfig")(function* (threadId: ThreadId, includeArchived = false) {
+      const thread = yield* projection.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
+      return nukoIsBot(thread) &&
+        thread.deletedAt === null &&
+        (includeArchived || thread.archivedAt === null)
+        ? (thread.botConfig ?? undefined)
+        : undefined;
+    }),
+    {
+      listBots: () =>
+        nukoBotRoster(projection).pipe(
+          Effect.map((bots) => bots.map(({ id }) => id)),
+          Effect.orElseSucceed(() => []),
+        ),
+      botName: (threadId) =>
+        projection.findThread(threadId).pipe(
+          Effect.map((thread) => thread?.title),
+          Effect.orElseSucceed(() => undefined),
+        ),
+    },
   );
 }

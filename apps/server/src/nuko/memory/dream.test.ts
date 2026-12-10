@@ -13,6 +13,7 @@ import {
   ThreadId,
   TurnItemId,
   type ModelSelection,
+  type ThreadBotConfig,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -47,7 +48,10 @@ import { botId, makeRoutineWorld } from "../routines/RoutineTestkit.ts";
 import { RoutineToolkit } from "../routines/tools.ts";
 import * as WaitService from "../waits/WaitService.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
+import * as BotMemory from "./BotMemory.ts";
+import type { MemoryEngine } from "./engines.ts";
 import * as HistorySearchService from "./HistorySearchService.ts";
+import { NightlyCleanupMemory } from "./nightlyCleanup/routine.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { nukoBotKnowledgeAction } from "../rsi/tools.ts";
 import {
@@ -926,6 +930,78 @@ describe("nightly dream routine", () => {
       assert.strictEqual(reviews.length, 1);
     }).pipe(Effect.provide(dreamTestLayer(world)));
   });
+
+  it.effect(
+    "runs the nightly memory cleanup after the day review, even when the dream skips",
+    () => {
+      const world = makeRoutineWorld();
+      const retired: Array<string> = [];
+      const engine: MemoryEngine = {
+        name: "hindsight",
+        recall: () => Effect.succeed({ groups: [], unavailable: [], down: false }),
+        list: (_bot, memory) =>
+          Effect.succeed({
+            lines:
+              memory === "own" && retired.length === 0
+                ? [
+                    {
+                      id: "h1",
+                      text: "The Vercel release freeze is on (until 2026-12-01)",
+                      expiresAtMs: Date.parse("2026-12-02T12:00:00Z"),
+                    },
+                  ]
+                : [],
+          }),
+        read: (_bot, _memory, ids) =>
+          Effect.succeed({
+            facts: new Map(
+              ids.map((id) => [
+                id,
+                {
+                  id,
+                  text: "The Vercel release freeze is on (until 2026-12-01)",
+                  // The fact's `nuko_until` metadata, as the adapter reads it.
+                  expiresAtMs: Date.parse("2026-12-02T12:00:00Z"),
+                  state: retired.includes(id) ? ("invalidated" as const) : ("valid" as const),
+                },
+              ]),
+            ),
+          }),
+        curate: (_bot, _memory, id, state) =>
+          Effect.sync(() => {
+            if (state === "invalidated") retired.push(id);
+            return "accepted" as const;
+          }),
+        locate: (bot, memory) => ({
+          destination: "https://hindsight.invalid/",
+          bank: memory === "own" ? `bank-${bot}` : "team",
+        }),
+      };
+      const memory = BotMemory.make({}, () => Effect.succeed({} as ThreadBotConfig), {
+        engines: [engine],
+      });
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+        const sql = yield* SqlClient.SqlClient;
+        const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+        const taskId = yield* startDreamRoutine;
+        yield* Effect.ignore(scheduled.runNow({ id: taskId }));
+        // Fewer than three owner messages: the dream skipped, the cleanup still ran.
+        assert.strictEqual(world.launched.length, 0);
+        assert.deepStrictEqual(retired, ["h1"]);
+        const runs = yield* sql<{ readonly night_key: string; readonly removed: number }>`
+        SELECT night_key, removed FROM nuko_memory_cleanup_runs
+      `;
+        assert.deepInclude(runs, { night_key: `memory-cleanup:2026-12-03:${botId}`, removed: 1 });
+      }).pipe(
+        Effect.provide(
+          dreamTestLayer(world).pipe(
+            Layer.provideMerge(Layer.succeed(NightlyCleanupMemory, memory)),
+          ),
+        ),
+      );
+    },
+  );
 
   it.effect(
     "puts the day review in the dream's material, and an unavailable review keeps the dream running",

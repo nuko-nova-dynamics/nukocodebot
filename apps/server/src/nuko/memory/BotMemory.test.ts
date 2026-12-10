@@ -30,6 +30,8 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { setNukoOwner } from "../owner.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
+import { recordMemoryExpiry, resetMemoryExpiriesForTest } from "./expiries.ts";
+import { isoDayEndMs } from "./hygiene.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { retireInBank } from "./hindsight.ts";
 import { resetRetiredObservationsForTest } from "./retiredObservations.ts";
@@ -110,6 +112,10 @@ async function startHindsight() {
   const { promise: stalledRequest, resolve: markStalled } = Promise.withResolvers<void>();
   const unavailable = new Set<string>();
   const missing = new Set<string>();
+  /** Ids the ingest-time window (`time_field=created_at`) returns per bank, for any end date. */
+  const ingestWindow = new Map<string, string[]>();
+  /** Banks whose server ignores the time window, as one without the filter does. */
+  const ignoresTimeFilter = new Set<string>();
   let available = true;
   const server = NodeHttp.createServer(async (request, response) => {
     if (!available) {
@@ -160,10 +166,38 @@ async function startHindsight() {
           ...(sourceFacts.has(bank) ? { source_facts: sourceFacts.get(bank) } : {}),
         }),
       );
+    } else if (path.includes("/memories/list?state=valid")) {
+      // The nightly cleanup's listing: every fact in the bank, with its id.
+      const items = (texts.get(bank) ?? []).map((result, index) =>
+        typeof result === "string"
+          ? { id: String(index), text: result }
+          : { id: String(index), ...result },
+      );
+      response.end(JSON.stringify({ items, total: items.length }));
+    } else if (path.includes("time_field=created_at")) {
+      const endDate = new URL(path, "http://fixture").searchParams.get("end_date") ?? "";
+      const ids =
+        endDate.startsWith("1970") && !ignoresTimeFilter.has(bank)
+          ? []
+          : (ingestWindow.get(bank) ?? []);
+      const items = ids.map((id) => ({ id, text: "A fact." }));
+      response.end(JSON.stringify({ items, total: items.length }));
     } else if (path.includes("/memories/list?")) {
       response.end(JSON.stringify({ items: [], total: 0 }));
     } else if (request.method === "GET") {
-      response.end(JSON.stringify({ source_memories: sources.get(path.split("/").at(-1) ?? "") }));
+      // One memory unit by id: the fact it names, valid, with an observation's sources.
+      const id = path.split("/").at(-1) ?? "";
+      const fact = (texts.get(bank) ?? [])[Number(id)];
+      response.end(
+        JSON.stringify({
+          ...(fact === undefined
+            ? {}
+            : typeof fact === "string"
+              ? { id, text: fact, state: "valid" }
+              : { id, state: "valid", ...fact }),
+          source_memories: sources.get(id),
+        }),
+      );
     } else if (request.method === "PATCH") {
       if (refused.has(path.split("/").at(-1) ?? "")) response.writeHead(503).end();
       else response.end(JSON.stringify({ state: "invalidated" }));
@@ -207,6 +241,8 @@ async function startHindsight() {
     stalledRequest,
     unavailable,
     missing,
+    ingestWindow,
+    ignoresTimeFilter,
     setAvailable: (value: boolean) => {
       available = value;
     },
@@ -242,6 +278,128 @@ it.live(
         unavailable: [],
       });
     }),
+);
+
+it.live("lists a bank's facts, reads one by id, and curates only that fact by id", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.texts.set("acme", [
+      "Deploys go through the land skill.",
+      { text: "Deploys go through the land skill", created_at: "2026-12-01T10:00:00Z" },
+    ]);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+
+    expect(yield* memory.list(threadId, "own", 100)).toEqual([
+      {
+        engine: "hindsight",
+        lines: [
+          { id: "0", text: "Deploys go through the land skill." },
+          {
+            id: "1",
+            text: "Deploys go through the land skill",
+            ingestedAt: Date.parse("2026-12-01T10:00:00Z"),
+          },
+        ],
+      },
+    ]);
+    const read = yield* memory.read(threadId, "own", "hindsight", ["1"]);
+    expect(read.facts.get("1")).toMatchObject({
+      text: "Deploys go through the land skill",
+      state: "valid",
+    });
+    expect(
+      yield* memory.curate(
+        threadId,
+        "own",
+        "hindsight",
+        "1",
+        "invalidated",
+        "Nightly memory cleanup",
+      ),
+    ).toBe("accepted");
+    const patched = hindsight.calls.filter(({ method }) => method === "PATCH");
+    expect(patched.map(({ path, body }) => [path.split("/").at(-1), body])).toEqual([
+      ["1", { state: "invalidated", reason: "Nightly memory cleanup" }],
+    ]);
+    // Nothing was searched, deleted, or touched in the shared bank.
+    expect(hindsight.calls.some(({ path }) => path.endsWith("/recall"))).toBe(false);
+    expect(hindsight.calls.some(({ method }) => method === "DELETE")).toBe(false);
+    expect(hindsight.calls.some(({ path }) => path.includes("/banks/team/"))).toBe(false);
+  }),
+);
+
+it.live("lists a fact's expiry only from its metadata or its exact document's expiry row", () =>
+  Effect.gen(function* () {
+    resetMemoryExpiriesForTest();
+    const hindsight = yield* hindsightFixture;
+    const text = "The Vercel release freeze is on";
+    const exact = Date.parse("2026-12-02T12:00:00Z");
+    yield* recordMemoryExpiry({
+      bot: threadId,
+      memory: "own",
+      text,
+      expiresAtMs: exact,
+      documentId: "doc-exact",
+    });
+    // A row for the same wording from another save: it proves nothing about these facts.
+    yield* recordMemoryExpiry({
+      bot: threadId,
+      memory: "own",
+      text: `${text}.`,
+      expiresAtMs: Date.parse("2026-12-01T12:00:00Z"),
+      saveId: "save-other",
+    });
+    hindsight.texts.set("acme", [
+      { text, document_id: "doc-exact" },
+      { text, document_id: "doc-other" },
+      { text },
+      { text, metadata: { nuko_until: "2026-12-05" } },
+    ]);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+    const [listing] = yield* memory.list(threadId, "own", 100);
+    resetMemoryExpiriesForTest();
+    expect(listing!.lines.map((line) => [line.id, line.expiresAtMs])).toEqual([
+      ["0", exact],
+      ["1", undefined],
+      ["2", undefined],
+      ["3", isoDayEndMs("2026-12-05")],
+    ]);
+  }),
+);
+
+it.live("proves a fact's ingest time only through Hindsight's honoured ingest-time window", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.ingestWindow.set("acme", ["7"]);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+    const merged = Date.parse("2026-12-08T15:00:00.000Z");
+    const proved = (fact: { id: string; documentId?: string }) =>
+      memory.ingestedBefore(threadId, "own", "hindsight", fact, merged);
+    expect(yield* proved({ id: "7", documentId: "doc-7" })).toBe(true);
+    expect(
+      hindsight.calls
+        .filter(({ path }) => path.includes("time_field=created_at"))
+        .map(({ path }) => Object.fromEntries(new URL(path, "http://fixture").searchParams)),
+    ).toEqual([
+      {
+        time_field: "created_at",
+        end_date: "1970-01-01T00:00:00Z",
+        limit: "1",
+        document_id: "doc-7",
+      },
+      {
+        time_field: "created_at",
+        end_date: "2026-12-08T15:00:00.000Z",
+        limit: "1000",
+        document_id: "doc-7",
+      },
+    ]);
+    // A fact the window does not hold is not proved.
+    expect(yield* proved({ id: "8" })).toBe(false);
+    // A server that ignores the filter returns rows for the epoch window too: no proof.
+    hindsight.ignoresTimeFilter.add("acme");
+    expect(yield* proved({ id: "7" })).toBe(false);
+  }),
 );
 
 it.live("lets the chief, and only the chief, recall another bot's own bank", () =>

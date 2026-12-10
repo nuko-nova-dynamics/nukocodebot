@@ -7,6 +7,8 @@ export interface DayReviewPullRequest {
   readonly number: number | null;
   readonly state: "open" | "closed" | "merged" | "unknown";
   readonly watched: boolean;
+  /** nuko: When it merged or closed, from its synced snapshot; absent when unknown. */
+  readonly resolvedAt?: string | null | undefined;
 }
 
 /** One routine or heartbeat run that started in the window. */
@@ -125,6 +127,25 @@ export interface DayReviewMachineCount {
   readonly findings: number;
 }
 
+/**
+ * nuko: A pull request the review saw merge or close in its window. The nightly memory cleanup
+ * reads these to remove pending status lines that name the PR canonically (`owner/repo#N` or its
+ * URL) and were saved before it settled.
+ */
+export interface DayReviewResolved {
+  readonly kind: "pr_merged" | "pr_closed";
+  readonly machine: string;
+  readonly threadId: string | null;
+  /** The thread's title, already masked. */
+  readonly title: string | null;
+  readonly number: number | null;
+  /** `owner/repo` of a GitHub PR. */
+  readonly repo: string | null;
+  readonly url: string | null;
+  /** When it merged or closed, ISO; null when the snapshot did not say. */
+  readonly resolvedAt: string | null;
+}
+
 export interface DayReviewRecord {
   readonly occurrenceId: string;
   readonly taskId: string;
@@ -139,4 +160,6 @@ export interface DayReviewRecord {
   readonly calls: ReadonlyArray<DayReviewCall>;
   readonly machines: ReadonlyArray<DayReviewMachineCount>;
   readonly notChecked: ReadonlyArray<string>;
+  /** Absent on records saved before the nightly memory cleanup. */
+  readonly resolved?: ReadonlyArray<DayReviewResolved>;
 }

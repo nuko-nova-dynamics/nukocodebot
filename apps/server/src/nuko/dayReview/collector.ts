@@ -103,13 +103,21 @@ const pullRequestsOf = (payload: Record<string, unknown>): Array<DayReviewPullRe
     const url = asString(link.url);
     // A dismissed stack member stays only as a tombstone (see visibleThreadPullRequests).
     if (url === null || link.source === "stack-dismissed") return [];
-    const state = asString(asRecord(link.snapshot).state);
+    const snapshot = asRecord(link.snapshot);
+    const state = asString(snapshot.state);
+    const resolvedAt =
+      state === "merged"
+        ? asString(snapshot.mergedAt)
+        : state === "closed"
+          ? asString(snapshot.closedAt)
+          : null;
     return [
       {
         url: reviewField(url, 300) ?? "(withheld)",
         number: typeof link.number === "number" ? link.number : null,
         state: state === "open" || state === "closed" || state === "merged" ? state : "unknown",
         watched: link.watch !== undefined && link.watch !== null,
+        ...(resolvedAt === null ? {} : { resolvedAt }),
       },
     ];
   });

@@ -162,6 +162,131 @@ export interface MemoryEngine {
         options?: RetireOptions,
       ) => Effect.Effect<RetireResult>)
     | undefined;
+  /**
+   * nuko: Every current line this engine holds in one Bot's own memory or the shared one, newest
+   * first, up to `limit`, for the nightly cleanup. Read-only. Never fails: what it could not read
+   * is `unavailable`.
+   */
+  readonly list?:
+    | ((bot: ThreadId, memory: "own" | "shared", limit: number) => Effect.Effect<EngineListing>)
+    | undefined;
+  /**
+   * nuko: The stored lines this engine's search returns for `query` in one memory, with their ids,
+   * at most `limit`. The nightly cleanup searches again for each claim it removed, since a search
+   * shows only its top results and more copies can sit behind them. Read-only; never fails.
+   */
+  readonly search?:
+    | ((
+        bot: ThreadId,
+        memory: "own" | "shared",
+        query: string,
+        limit: number,
+      ) => Effect.Effect<EngineListing>)
+    | undefined;
+  /**
+   * nuko: These stored facts in one memory, each read by id: its state, text and expiry, `gone`
+   * when the engine holds no such fact, or left out when it did not answer. Read-only; never fails.
+   */
+  readonly read?:
+    | ((
+        bot: ThreadId,
+        memory: "own" | "shared",
+        ids: ReadonlyArray<string>,
+      ) => Effect.Effect<EngineRead>)
+    | undefined;
+  /**
+   * nuko: Sets one stored fact's curation state by id: `invalidated` retires it (kept for audit,
+   * reversible), `valid` brings it back. Says whether the engine accepted it, held no such fact,
+   * or gave no answer (the change may still land). Never fails.
+   */
+  readonly curate?:
+    | ((
+        bot: ThreadId,
+        memory: "own" | "shared",
+        id: string,
+        state: CurationState,
+        reason: string,
+      ) => Effect.Effect<CurateAnswer>)
+    | undefined;
+  /**
+   * nuko: Whether the engine's own ingest-time filter proves it ingested this fact before
+   * `beforeMs`. False on any error, or when the engine does not honour the filter. Read-only.
+   */
+  readonly ingestedBefore?:
+    | ((
+        bot: ThreadId,
+        memory: "own" | "shared",
+        fact: Pick<ListedLine, "id" | "documentId">,
+        beforeMs: number,
+      ) => Effect.Effect<boolean>)
+    | undefined;
+  /**
+   * nuko: Where this engine keeps one Bot's own memory or the shared one: its service and bank.
+   * The nightly cleanup logs it with each removal, and reconciles or restores only while it is
+   * unchanged. Undefined when the memory has no bank.
+   */
+  readonly locate?:
+    | ((bot: ThreadId, memory: "own" | "shared") => EngineLocation | undefined)
+    | undefined;
+}
+
+/** nuko: The service and bank one memory lives in. */
+export interface EngineLocation {
+  /** The engine's service address, without credentials. */
+  readonly destination: string;
+  readonly bank: string;
+}
+
+/** nuko: A stored fact's curation state. */
+export type CurationState = "valid" | "invalidated";
+
+/** nuko: An engine's answer to a curation change. Only a read-back says what happened. */
+export type CurateAnswer = "accepted" | "gone" | "unanswered";
+
+/** nuko: One stored fact read by id, valid or invalidated. */
+export interface StoredFact extends ListedLine {
+  readonly state: CurationState;
+}
+
+/** nuko: Facts read by id: each id answered maps to its fact or `gone`; one not answered is absent. */
+export interface EngineRead {
+  readonly facts: ReadonlyMap<string, StoredFact | "gone">;
+  readonly unavailable?: string | undefined;
+}
+
+/** nuko: One stored line, as the nightly cleanup reads it. */
+export interface ListedLine {
+  /** The engine's own id for it: Hindsight's memory id. */
+  readonly id: string;
+  /** The line with its `[Scope: …]` header recovered, as recall shows it. */
+  readonly text: string;
+  readonly source?: string | undefined;
+  /** When it was said or learned, in epoch ms. */
+  readonly savedAt?: number | undefined;
+  /** When the engine ingested it (Hindsight's `created_at`), in epoch ms; unset when not returned. */
+  readonly ingestedAt?: number | undefined;
+  /**
+   * The engine proved, by its own ingest-time filter, that it ingested the line before this
+   * instant (epoch ms). Set only by the nightly cleanup when `ingestedAt` is not returned.
+   */
+  readonly ingestedBeforeMs?: number | undefined;
+  /** The engine's source document id (Hindsight's `document_id`), when it returns one. */
+  readonly documentId?: string | undefined;
+  /** Authoritative expiry from the engine or the expiry store, in epoch ms. */
+  readonly expiresAtMs?: number | undefined;
+  /**
+   * The engine and the expiry store both hold no expiry for it, and the store was read: it never
+   * ends. Unset with no `expiresAtMs`, its expiry is unknown.
+   */
+  readonly permanent?: true | undefined;
+}
+
+export interface EngineListing {
+  readonly lines: ReadonlyArray<ListedLine>;
+  /** Why some or all of it could not be read. */
+  readonly unavailable?: string | undefined;
+  /** More lines exist past `limit`. */
+  readonly truncated?: boolean | undefined;
 }
 
 export interface RetireOptions {

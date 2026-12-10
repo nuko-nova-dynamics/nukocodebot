@@ -40,6 +40,7 @@ import type {
   DayReviewFinding,
   DayReviewMachine,
   DayReviewRecord,
+  DayReviewResolved,
   DayReviewStatus,
 } from "./types.ts";
 
@@ -194,7 +195,38 @@ const buildRecord = (
         ? [`not model-reviewed: ${progress.omittedThreads} threads over the call budget`]
         : []),
     ],
+    resolved: resolvedWork(progress.machines),
   };
+};
+
+const GITHUB_PR = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/iu;
+
+/** nuko: The PRs that merged or closed in the window, for the nightly memory cleanup. */
+export const resolvedWork = (
+  machines: ReadonlyArray<DayReviewMachine>,
+): ReadonlyArray<DayReviewResolved> => {
+  const resolved: Array<DayReviewResolved> = [];
+  for (const machine of machines) {
+    for (const thread of machine.threads) {
+      for (const pr of thread.pullRequests) {
+        if (pr.state !== "merged" && pr.state !== "closed") continue;
+        const parsed = GITHUB_PR.exec(pr.url);
+        const number = pr.number ?? (parsed === null ? null : Number(parsed[2]));
+        if (number === null) continue;
+        resolved.push({
+          kind: pr.state === "merged" ? "pr_merged" : "pr_closed",
+          machine: machine.machine,
+          threadId: thread.threadId,
+          title: thread.title,
+          number,
+          repo: parsed?.[1] ?? null,
+          url: pr.url,
+          resolvedAt: pr.resolvedAt ?? null,
+        });
+      }
+    }
+  }
+  return resolved;
 };
 
 /** Reads every machine in the window. A machine that does not answer is a finding. */

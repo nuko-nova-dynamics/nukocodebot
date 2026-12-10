@@ -3,9 +3,11 @@ import {
   NukoRsiError,
   type NukoRsiDecideImprovementInput,
   type NukoRsiDismissWeaknessInput,
+  type NukoRsiMemoryCleanupLogInput,
   type NukoRsiRollbackPolicyInput,
   type NukoRsiRunEvalInput,
   type NukoRsiSubscribeInput,
+  type NukoRsiUndoMemoryCleanupInput,
   type NukoRsiUpdateBudgetInput,
   type NukoRsiUsageReviewInput,
 } from "@t3tools/contracts";
@@ -13,12 +15,14 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { memoryCleanupRpc } from "../memory/nightlyCleanup/rpc.ts";
 import { RsiService } from "./RsiService.ts";
 
 /** WebSocket RPC handlers for Nuko's native RSI observability and owner controls. */
 export const nukoRsiRpcHandlers = Effect.fn("NukoRsi.rpcHandlers")(function* () {
   const rsi = yield* Effect.serviceOption(RsiService);
   const unavailable = new NukoRsiError({ message: "RSI service is not available on this server." });
+  const memoryCleanup = yield* memoryCleanupRpc;
 
   return {
     [NUKO_RSI_WS_METHODS.subscribe]: (input: NukoRsiSubscribeInput) =>
@@ -83,5 +87,9 @@ export const nukoRsiRpcHandlers = Effect.fn("NukoRsi.rpcHandlers")(function* () 
             suite: input.suite,
             ...(input.improvementId === undefined ? {} : { improvementId: input.improvementId }),
           }),
+    [NUKO_RSI_WS_METHODS.memoryCleanupLog]: (input: NukoRsiMemoryCleanupLogInput) =>
+      memoryCleanup.log(input.nightKey),
+    [NUKO_RSI_WS_METHODS.undoMemoryCleanup]: (input: NukoRsiUndoMemoryCleanupInput) =>
+      memoryCleanup.undo(input.entryId),
   };
 });

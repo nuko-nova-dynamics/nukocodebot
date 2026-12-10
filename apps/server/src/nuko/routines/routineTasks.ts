@@ -53,6 +53,7 @@ import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { ensureRsiTables, recordAvoidedWorkRow } from "../rsi/store.ts";
 import { makeDayReviewRunner } from "../dayReview/routine.ts";
+import { makeNightlyCleanupRunner } from "../memory/nightlyCleanup/routine.ts";
 import {
   DREAM_MANAGED_HOOKS_REASON,
   DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
@@ -232,6 +233,7 @@ export const routineLaunches = Layer.effect(
     };
     const providers = yield* Effect.serviceOption(ProviderRegistry);
     const dayReview = yield* makeDayReviewRunner;
+    const nightlyCleanup = yield* makeNightlyCleanupRunner;
     yield* ensureRoutineTables(sql);
     yield* ensureDreamTable(sql);
     yield* ensureMorningBriefTable(sql);
@@ -754,7 +756,19 @@ export const routineLaunches = Layer.effect(
                     isClaude: (selection) =>
                       Effect.map(dreamIsolation(selection), (isolation) => isolation === "claude"),
                     managedHooks,
-                  }),
+                  }).pipe(
+                    // nuko: the nightly memory cleanup runs after the day review, even when the
+                    // dream then skips, and reads what the review saw settle.
+                    Effect.tap(() =>
+                      nightlyCleanup({
+                        sql,
+                        occurrenceId: input.commandId,
+                        startedAt,
+                        ownerBotThreadId: owner.botThreadId,
+                        ownerProviderInstanceId: bot.modelSelection.instanceId,
+                      }),
+                    ),
+                  ),
                 }),
               ),
             )

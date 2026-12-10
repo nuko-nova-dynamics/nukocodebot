@@ -49,6 +49,7 @@ import {
 } from "./pullRequests/github.ts";
 import { ownerWords, renderOwnerText } from "./owner.ts";
 import { listRoutineOwners } from "./routines/routineStore.ts";
+import { listCleanupRunsSince } from "./memory/nightlyCleanup/store.ts";
 
 const MORNING_BRIEF_TITLE = "Morning brief";
 /** Server-local time; Nuko's home server runs on Julio's time zone. Julio changes it on the tab. */
@@ -214,6 +215,15 @@ export interface MorningBriefFacts {
   } | null;
   /** Yesterday's instabox worker boxes, from the spend looks; null or absent when none existed. */
   readonly boxSpend?: BoxSpendFacts | null;
+  /** nuko: The nightly memory cleanup's runs since the previous brief, each with its log key. */
+  readonly memoryCleanup?: ReadonlyArray<{
+    readonly nightKey: string;
+    readonly bot: string;
+    readonly memory: "own" | "shared";
+    readonly removed: number;
+    readonly capped: number;
+    readonly failed: number;
+  }>;
 }
 
 export interface WorkPullRequest {
@@ -484,6 +494,20 @@ export const readMorningBriefFacts = Effect.fn("NukoMorningBrief.readFacts")(fun
     boxSpend: yield* readYesterdayBoxSpend(input.sql, DateTime.toEpochMillis(now)).pipe(
       Effect.orElseSucceed(() => null),
     ),
+    memoryCleanup: yield* listCleanupRunsSince(input.sql, cutoff).pipe(
+      Effect.map((runs) =>
+        runs.map((run) => ({
+          nightKey: run.nightKey,
+          bot: run.botName,
+          memory: run.memory,
+          removed: run.removed,
+          capped: run.capped,
+          failed: run.failed,
+        })),
+      ),
+      // No table: this server has not run a memory cleanup yet.
+      Effect.orElseSucceed(() => []),
+    ),
   } satisfies MorningBriefFacts;
 });
 
@@ -723,7 +747,26 @@ export const morningBriefRunText = (facts: MorningBriefFacts): string => {
       ),
     ),
     ...sentMailSections(facts),
+    ...memoryCleanupSection(facts),
   ].join("\n");
+};
+
+/** nuko: The nightly memory cleanup's removals, one line per Bot with its log key. */
+const memoryCleanupSection = (facts: MorningBriefFacts): ReadonlyArray<string> => {
+  const runs = (facts.memoryCleanup ?? []).filter(
+    (run) => run.removed + run.capped + run.failed > 0,
+  );
+  if (runs.length === 0) return [];
+  return [
+    "",
+    section(
+      "Memory cleanup last night (stale or duplicate lines removed; each can be undone from its log):",
+      runs.map(
+        (run) =>
+          `- ${run.memory === "shared" ? "Shared memory" : run.bot}: removed ${run.removed}${run.capped > 0 ? `, ${run.capped} left at the nightly cap` : ""}${run.failed > 0 ? `, ${run.failed} not removed (engine error)` : ""}; log ${run.nightKey}`,
+      ),
+    ),
+  ];
 };
 
 const section = (title: string, lines: ReadonlyArray<string>) =>

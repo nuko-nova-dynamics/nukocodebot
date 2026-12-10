@@ -57,6 +57,9 @@ const classifyReplacement = (
   return "keep";
 };
 
+/** nuko: Whether the expiry store was read, so a line it holds no expiry for is known permanent. */
+export const expiryStoreAttached = (): boolean => attachedSql !== undefined;
+
 export const attachExpiryStore = Effect.fn("MemoryExpiries.attachStore")(function* (
   sql: SqlClient.SqlClient,
 ) {
@@ -266,6 +269,21 @@ export function expiryForRecalledMemory(input: {
       nearDuplicate(entry.text, input.text),
   );
   return byText?.expiresAtMs;
+}
+
+/**
+ * nuko: The expiry store's expiry for one stored fact by its exact document id only, for the
+ * nightly cleanup; a row matched by wording never counts as proof that a fact ends.
+ */
+export function expiryForDocument(input: {
+  readonly memory: "own" | "shared";
+  readonly bot: ThreadId;
+  readonly documentId: string | null | undefined;
+}): number | undefined {
+  if (input.documentId == null) return undefined;
+  return entries.find(
+    (entry) => sameScope(entry, input.memory, input.bot) && entry.documentId === input.documentId,
+  )?.expiresAtMs;
 }
 
 export type EpisodeExpiry =

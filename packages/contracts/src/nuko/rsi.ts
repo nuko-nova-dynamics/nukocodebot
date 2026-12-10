@@ -743,6 +743,54 @@ export const NukoRsiRunEvalInput = Schema.Struct({
 });
 export type NukoRsiRunEvalInput = typeof NukoRsiRunEvalInput.Type;
 
+/** nuko: One night's memory cleanup log (see `memory-cleanup:<night>:<bot | shared>`). */
+export const NukoRsiMemoryCleanupLogInput = Schema.Struct({
+  nightKey: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+});
+export type NukoRsiMemoryCleanupLogInput = typeof NukoRsiMemoryCleanupLogInput.Type;
+
+export const NukoRsiMemoryCleanupEntry = Schema.Struct({
+  id: Schema.String,
+  botThreadId: Schema.String,
+  botName: Schema.String,
+  engine: Schema.Literals(["hindsight", "honcho", "graphiti"]),
+  memory: Schema.Literals(["own", "shared"]),
+  text: Schema.String,
+  reason: Schema.String,
+  detail: Schema.String,
+  keptText: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["pending", "removed", "failed", "restored"]),
+  error: Schema.NullOr(Schema.String),
+  removedAt: Schema.String,
+  restoredAt: Schema.NullOr(Schema.String),
+});
+export type NukoRsiMemoryCleanupEntry = typeof NukoRsiMemoryCleanupEntry.Type;
+
+export const NukoRsiMemoryCleanupLog = Schema.Struct({
+  nightKey: Schema.String,
+  entries: Schema.Array(NukoRsiMemoryCleanupEntry),
+});
+export type NukoRsiMemoryCleanupLog = typeof NukoRsiMemoryCleanupLog.Type;
+
+export const NukoRsiUndoMemoryCleanupInput = Schema.Struct({
+  entryId: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+});
+export type NukoRsiUndoMemoryCleanupInput = typeof NukoRsiUndoMemoryCleanupInput.Type;
+
+export const NukoRsiUndoMemoryCleanupResult = Schema.Struct({
+  result: Schema.Literals([
+    "restored",
+    "already_restored",
+    "not_removed",
+    "not_found",
+    "busy",
+    "unavailable",
+  ]),
+  entryId: Schema.String,
+  message: Schema.optional(Schema.String),
+});
+export type NukoRsiUndoMemoryCleanupResult = typeof NukoRsiUndoMemoryCleanupResult.Type;
+
 export const NUKO_RSI_WS_METHODS = {
   subscribe: "nuko.rsi.subscribe",
   fleetOverview: "nuko.rsi.fleetOverview",
@@ -752,6 +800,8 @@ export const NUKO_RSI_WS_METHODS = {
   dismissWeakness: "nuko.rsi.dismissWeakness",
   rollbackPolicy: "nuko.rsi.rollbackPolicy",
   runEval: "nuko.rsi.runEval",
+  memoryCleanupLog: "nuko.rsi.memoryCleanupLog",
+  undoMemoryCleanup: "nuko.rsi.undoMemoryCleanup",
 } as const;
 
 const rsiRpcError = Schema.Union([NukoRsiError, EnvironmentAuthorizationError]);
@@ -798,6 +848,16 @@ export const NUKO_RSI_RPCS = [
     success: RsiEvaluationRun,
     error: rsiRpcError,
   }),
+  Rpc.make(NUKO_RSI_WS_METHODS.memoryCleanupLog, {
+    payload: NukoRsiMemoryCleanupLogInput,
+    success: NukoRsiMemoryCleanupLog,
+    error: rsiRpcError,
+  }),
+  Rpc.make(NUKO_RSI_WS_METHODS.undoMemoryCleanup, {
+    payload: NukoRsiUndoMemoryCleanupInput,
+    success: NukoRsiUndoMemoryCleanupResult,
+    error: rsiRpcError,
+  }),
 ] as const;
 
 export const NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES = {
@@ -806,12 +866,14 @@ export const NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_RSI_WS_METHODS.dismissWeakness]: AuthOrchestrationOperateScope,
   [NUKO_RSI_WS_METHODS.rollbackPolicy]: AuthOrchestrationOperateScope,
   [NUKO_RSI_WS_METHODS.runEval]: AuthOrchestrationOperateScope,
+  [NUKO_RSI_WS_METHODS.undoMemoryCleanup]: AuthOrchestrationOperateScope,
 } as const;
 
 export const NUKO_RSI_RPC_SCOPES = {
   [NUKO_RSI_WS_METHODS.subscribe]: AuthOrchestrationReadScope,
   [NUKO_RSI_WS_METHODS.fleetOverview]: AuthOrchestrationReadScope,
   [NUKO_RSI_WS_METHODS.usageReview]: AuthOrchestrationReadScope,
+  [NUKO_RSI_WS_METHODS.memoryCleanupLog]: AuthOrchestrationReadScope,
   ...NUKO_RSI_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
@@ -824,4 +886,6 @@ export const NUKO_RSI_RPC_AGGREGATES = {
   [NUKO_RSI_WS_METHODS.dismissWeakness]: "nukoRsi",
   [NUKO_RSI_WS_METHODS.rollbackPolicy]: "nukoRsi",
   [NUKO_RSI_WS_METHODS.runEval]: "nukoRsi",
+  [NUKO_RSI_WS_METHODS.memoryCleanupLog]: "nukoRsi",
+  [NUKO_RSI_WS_METHODS.undoMemoryCleanup]: "nukoRsi",
 } as const;

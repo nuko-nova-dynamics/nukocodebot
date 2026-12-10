@@ -7,6 +7,7 @@ import type {
   DayReviewFinding,
   DayReviewMachineCount,
   DayReviewRecord,
+  DayReviewResolved,
   DayReviewStatus,
 } from "./types.ts";
 
@@ -39,6 +40,13 @@ export const ensureDayReviewTable = Effect.fn("DayReview.ensureTable")(function*
     CREATE INDEX IF NOT EXISTS nuko_day_reviews_task_started_idx
     ON nuko_day_reviews (task_id, started_at)
   `;
+  // nuko: what settled in the window, for the nightly memory cleanup; added after the table.
+  const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(nuko_day_reviews)`;
+  if (!columns.some((column) => column.name === "resolved_json")) {
+    yield* sql.unsafe(
+      "ALTER TABLE nuko_day_reviews ADD COLUMN resolved_json TEXT NOT NULL DEFAULT '[]'",
+    );
+  }
 });
 
 interface DayReviewRow {
@@ -56,6 +64,7 @@ interface DayReviewRow {
   readonly machines_json: string;
   readonly not_checked_json: string;
   readonly rsi_sent_json: string;
+  readonly resolved_json?: string | null;
 }
 
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -83,6 +92,7 @@ const fromRow = (row: DayReviewRow): DayReviewRecord => ({
   calls: parseArray<DayReviewCall>(row.calls_json),
   machines: parseArray<DayReviewMachineCount>(row.machines_json),
   notChecked: parseArray<string>(row.not_checked_json),
+  resolved: parseArray<DayReviewResolved>(row.resolved_json ?? "[]"),
 });
 
 export const findDayReview = (sql: SqlClient.SqlClient, occurrenceId: string) =>
@@ -125,7 +135,7 @@ export const saveDayReview = Effect.fn("DayReview.save")(function* (
     INSERT INTO nuko_day_reviews (
       occurrence_id, task_id, bot_thread_id, window_start, window_end, started_at, finished_at,
       status, error, findings_json, calls_json, machines_json, not_checked_json,
-      input_tokens, output_tokens, cost_usd
+      input_tokens, output_tokens, cost_usd, resolved_json
     ) VALUES (
       ${record.occurrenceId}, ${record.taskId}, ${record.botThreadId}, ${record.windowStart},
       ${record.windowEnd}, ${record.startedAt}, ${record.finishedAt}, ${record.status},
@@ -133,7 +143,8 @@ export const saveDayReview = Effect.fn("DayReview.save")(function* (
       ${encodeJson(record.machines)}, ${encodeJson(record.notChecked)},
       ${sum(record.calls.map((call) => call.inputTokens))},
       ${sum(record.calls.map((call) => call.outputTokens))},
-      ${sum(record.calls.map((call) => call.costUsd))}
+      ${sum(record.calls.map((call) => call.costUsd))},
+      ${encodeJson(record.resolved ?? [])}
     )
     ON CONFLICT (occurrence_id) DO NOTHING
   `;

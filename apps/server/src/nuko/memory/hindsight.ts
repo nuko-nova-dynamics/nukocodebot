@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -8,8 +9,15 @@ import * as Digest from "effect/crypto/Digest";
 import { banksForBot } from "./banks.ts";
 import type { MemoryConfig } from "./config.ts";
 import {
+  type EngineListing,
+  type EngineLocation,
+  type CurateAnswer,
+  type CurationState,
+  type EngineRead,
+  type StoredFact,
   type EngineMemoryMatch,
   type ForgetResult,
+  type ListedLine,
   type MemoryEngine,
   type MemoryMatch,
   type SavedMemory,
@@ -22,7 +30,7 @@ import {
   withinDeadline,
 } from "./engines.ts";
 import { MEMORY_HTTP_503, sendJson } from "./http.ts";
-import { expiryForRecalledMemory } from "./expiries.ts";
+import { expiryForDocument, expiryForRecalledMemory, expiryStoreAttached } from "./expiries.ts";
 import {
   expiryFromText,
   isoDayEndMs,
@@ -535,6 +543,28 @@ const invalidate = (config: MemoryConfig, bank: string, id: string, reason: stri
     emptyOn404: {},
   });
 
+/** nuko: Sets one stored fact's curation state through Hindsight's curation PATCH. */
+const curateFact = (
+  config: MemoryConfig,
+  bank: string,
+  id: string,
+  state: CurationState,
+  reason: string,
+) =>
+  sendJson({
+    url: memoryUrl(config, bank, id),
+    key: config.key,
+    body: state === "invalidated" ? { state, reason } : { state },
+    method: "PATCH",
+    timeoutMs: 10_000,
+    emptyOn404: { gone: true },
+  }).pipe(
+    Effect.map((body): CurateAnswer =>
+      typeof body === "object" && body !== null && "gone" in body ? "gone" : "accepted",
+    ),
+    Effect.orElseSucceed((): CurateAnswer => "unanswered"),
+  );
+
 /**
  * Invalidates facts that repeat `text`; Hindsight keeps them, restorable, and redraws observations.
  * A summary that matches is retired in Nuko, since Hindsight cannot retire an observation, and its
@@ -854,8 +884,307 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     );
   });
 
-  return { name: "hindsight", recall, forget, retire };
+  /**
+   * nuko: A bank's current facts, newest first, for the nightly cleanup. Summaries are left out:
+   * Hindsight redraws them from the facts, so retiring a fact retires what it supports.
+   */
+  const list = Effect.fn("Hindsight.list")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    limit: number,
+  ) {
+    const bank = memory === "own" ? banksForBot(config, bot)?.own : config.shared;
+    if (bank === undefined) return { lines: [] } satisfies EngineListing;
+    const lines: Array<ListedLine> = [];
+    let offset = 0;
+    let total = 0;
+    while (lines.length < limit) {
+      const page = Math.min(LIST_PAGE_SIZE, limit - lines.length);
+      const response = yield* sendJson({
+        url: new URL(
+          `v1/default/banks/${encodeURIComponent(bank)}/memories/list?state=valid&limit=${page}&offset=${offset}`,
+          config.url,
+        ),
+        key: config.key,
+        body: {},
+        method: "GET",
+        timeoutMs: 15_000,
+        emptyOn404: { items: [], total: 0 },
+      }).pipe(
+        Effect.filterOrFail(isListedPage, () => new MemoryUnavailable()),
+        Effect.option,
+      );
+      if (response._tag === "None") {
+        return {
+          lines,
+          unavailable: `hindsight: ${bank} did not answer`,
+        } satisfies EngineListing;
+      }
+      total = response.value.total ?? 0;
+      for (const item of response.value.items) {
+        if (item.fact_type === "observation" || item.state === "invalidated") continue;
+        lines.push(listedFromUnit(item, memory, bot));
+      }
+      offset += response.value.items.length;
+      if (response.value.items.length < page || offset >= total) break;
+    }
+    return {
+      lines: lines.slice(0, limit),
+      ...(offset < total ? { truncated: true } : {}),
+    } satisfies EngineListing;
+  });
+
+  /** nuko: Raw facts a recall returns for `query` in one bank, with ids, for the cleanup's rounds. */
+  const search = Effect.fn("Hindsight.search")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    query: string,
+    limit: number,
+  ) {
+    const bank = memory === "own" ? banksForBot(config, bot)?.own : config.shared;
+    if (bank === undefined) return { lines: [] } satisfies EngineListing;
+    const response = yield* post(
+      config,
+      bank,
+      true,
+      {
+        query: stripMemoryEnvelope(stripQuoteContext(query)) || query,
+        budget: "low",
+        max_tokens: 2_000,
+        types: ["world", "experience"],
+        prefer_observations: false,
+      },
+      10_000,
+    ).pipe(
+      Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()),
+      Effect.option,
+    );
+    if (response._tag === "None") {
+      return {
+        lines: [],
+        unavailable: `hindsight: ${bank} did not answer`,
+      } satisfies EngineListing;
+    }
+    const sourceFacts = response.value.source_facts ?? undefined;
+    const lines = response.value.results
+      .filter((match) => match.type !== "observation")
+      .slice(0, limit)
+      .map((match): ListedLine => {
+        const merged = mergeRecoveredScope(match.text, resolveMatchScope(match, sourceFacts));
+        const mentioned = Date.parse(match.mentioned_at ?? "");
+        const savedAt =
+          metadataOccurredAtMs(match.metadata) ??
+          (Number.isFinite(mentioned) ? mentioned : undefined);
+        return {
+          id: match.id,
+          text: merged.text,
+          ...(merged.source === undefined ? {} : { source: merged.source }),
+          ...(savedAt === undefined ? {} : { savedAt }),
+          ...(match.document_id == null ? {} : { documentId: match.document_id }),
+          ...cleanupExpiry(match.metadata, match.document_id, match.text, memory, bot),
+        };
+      });
+    return { lines } satisfies EngineListing;
+  });
+
+  /**
+   * nuko: Facts read one by one by id: an observation or a 404 is `gone` (only facts are curated);
+   * an id Hindsight did not answer for is left out.
+   */
+  const read = Effect.fn("Hindsight.read")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    ids: ReadonlyArray<string>,
+  ) {
+    const bank = memory === "own" ? banksForBot(config, bot)?.own : config.shared;
+    if (bank === undefined) return { facts: new Map() } satisfies EngineRead;
+    const facts = new Map<string, StoredFact | "gone">();
+    let unanswered = false;
+    for (const id of new Set(ids)) {
+      const body = yield* sendJson({
+        url: memoryUrl(config, bank, id),
+        key: config.key,
+        body: {},
+        method: "GET",
+        timeoutMs: 10_000,
+        emptyOn404: { gone: true },
+      }).pipe(Effect.option);
+      if (body._tag === "None") {
+        unanswered = true;
+        continue;
+      }
+      const unit = body.value;
+      if (isMemoryUnit(unit) && unit.id === id) {
+        const kind = unit.fact_type ?? unit.type;
+        facts.set(
+          id,
+          kind === "observation"
+            ? "gone"
+            : {
+                ...listedFromUnit(unit, memory, bot),
+                state: unit.state === "invalidated" ? "invalidated" : "valid",
+              },
+        );
+      } else if (typeof unit === "object" && unit !== null && "gone" in unit) facts.set(id, "gone");
+      else unanswered = true;
+    }
+    return {
+      facts,
+      ...(unanswered ? { unavailable: `hindsight: ${bank} did not answer for every fact` } : {}),
+    } satisfies EngineRead;
+  });
+
+  /**
+   * nuko: Proves a fact was ingested before `beforeMs` through the list endpoint's ingest-time
+   * window (`time_field=created_at`, `end_date` exclusive; vectorize-io/hindsight `api_list`). A
+   * control window ending at the epoch must come back empty first, so a server that ignores the
+   * filter proves nothing. The fact's id must be in the window. Any error is no proof.
+   */
+  const ingestedBefore = Effect.fn("Hindsight.ingestedBefore")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    fact: Pick<ListedLine, "id" | "documentId">,
+    beforeMs: number,
+  ) {
+    const bank = memory === "own" ? banksForBot(config, bot)?.own : config.shared;
+    if (bank === undefined || !Number.isFinite(beforeMs)) return false;
+    const window = (endIso: string, limit: number) => {
+      const params = new URLSearchParams({
+        time_field: "created_at",
+        end_date: endIso,
+        limit: String(limit),
+        ...(fact.documentId === undefined ? {} : { document_id: fact.documentId }),
+      });
+      return sendJson({
+        url: new URL(
+          `v1/default/banks/${encodeURIComponent(bank)}/memories/list?${params.toString()}`,
+          config.url,
+        ),
+        key: config.key,
+        body: {},
+        method: "GET",
+        timeoutMs: 10_000,
+      }).pipe(
+        Effect.filterOrFail(isListedPage, () => new MemoryUnavailable()),
+        Effect.option,
+      );
+    };
+    const control = yield* window("1970-01-01T00:00:00Z", 1);
+    if (control._tag === "None" || control.value.items.length > 0) return false;
+    const found = yield* window(
+      DateTime.formatIso(DateTime.makeUnsafe(beforeMs)),
+      LIST_PAGE_SIZE * 5,
+    );
+    return found._tag === "Some" && found.value.items.some((item) => item.id === fact.id);
+  });
+
+  /** nuko: Sets one fact's curation state by id through Hindsight's curation PATCH. */
+  const curate = (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    id: string,
+    state: CurationState,
+    reason: string,
+  ) => {
+    const bank = memory === "own" ? banksForBot(config, bot)?.own : config.shared;
+    return bank === undefined
+      ? Effect.succeed<CurateAnswer>("unanswered")
+      : curateFact(config, bank, id, state, reason);
+  };
+
+  /** nuko: The service and bank one memory lives in, as the cleanup logs it. */
+  const locate = (bot: ThreadId, memory: "own" | "shared"): EngineLocation | undefined => {
+    const bank = memory === "own" ? banksForBot(config, bot)?.own : config.shared;
+    if (bank === undefined) return undefined;
+    const destination = new URL(config.url);
+    destination.username = "";
+    destination.password = "";
+    return { destination: destination.href, bank };
+  };
+
+  return {
+    name: "hindsight",
+    recall,
+    forget,
+    retire,
+    list,
+    search,
+    read,
+    curate,
+    locate,
+    ingestedBefore,
+  };
 }
+
+/**
+ * nuko: A stored fact's expiry for the nightly cleanup, proved only by the fact's own metadata
+ * (`nuko_until`) or the expiry store's row for its exact document id. Permanent when neither holds
+ * one, the store was read, no store row shares its wording and its text carries no `(until …)`;
+ * otherwise unknown (unset), which never makes it expired.
+ */
+const cleanupExpiry = (
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+  documentId: string | null | undefined,
+  text: string,
+  memory: "own" | "shared",
+  bot: ThreadId,
+): Pick<ListedLine, "expiresAtMs" | "permanent"> => {
+  const expiresAtMs = metadataUntil(metadata) ?? expiryForDocument({ memory, bot, documentId });
+  if (expiresAtMs !== undefined) return { expiresAtMs };
+  const wordingRow = expiryForRecalledMemory({ memory, bot, text, documentId }) !== undefined;
+  return expiryStoreAttached() && !wordingRow && expiryFromText(text) === undefined
+    ? { permanent: true }
+    : {};
+};
+
+const LIST_PAGE_SIZE = 200;
+/** One memory unit as Hindsight's listing or its read by id returns it. */
+const MemoryUnitFields = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  fact_type: OptionalText,
+  type: OptionalText,
+  document_id: OptionalText,
+  mentioned_at: OptionalText,
+  created_at: OptionalText,
+  state: OptionalText,
+  metadata: MetadataRecord,
+});
+const isMemoryUnit = Schema.is(MemoryUnitFields);
+const isListedPage = Schema.is(
+  Schema.Struct({
+    items: Schema.Array(MemoryUnitFields),
+    total: Schema.optional(Schema.NullOr(Schema.Number)),
+  }),
+);
+
+const parsedMs = (iso: string | null | undefined) => {
+  const ms = Date.parse(iso ?? "");
+  return Number.isFinite(ms) ? ms : undefined;
+};
+
+/**
+ * nuko: A memory unit as the cleanup reads it: its scope header recovered, its save time, the
+ * ingest time Hindsight records (`created_at`, only when it returns one), and its expiry.
+ */
+const listedFromUnit = (
+  item: typeof MemoryUnitFields.Type,
+  memory: "own" | "shared",
+  bot: ThreadId,
+): ListedLine => {
+  const merged = mergeRecoveredScope(item.text, scopeFromEngineMetadata(item.metadata));
+  const savedAt = metadataOccurredAtMs(item.metadata) ?? parsedMs(item.mentioned_at);
+  const ingestedAt = parsedMs(item.created_at);
+  return {
+    id: item.id,
+    text: merged.text,
+    ...(merged.source === undefined ? {} : { source: merged.source }),
+    ...(savedAt === undefined ? {} : { savedAt }),
+    ...(ingestedAt === undefined ? {} : { ingestedAt }),
+    ...(item.document_id == null ? {} : { documentId: item.document_id }),
+    ...cleanupExpiry(item.metadata, item.document_id, item.text, memory, bot),
+  };
+};
 
 const isDeleted = Schema.is(Schema.Struct({ success: Schema.Literal(true) }));
 
