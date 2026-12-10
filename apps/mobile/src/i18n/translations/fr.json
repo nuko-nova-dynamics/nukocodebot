@@ -15631,5 +15631,30 @@
   "d741516a1e9aeb6b": "Répondu",
   "d94f9647937fa101": "Supprimé. En attente du Bot.",
   "dbf02a24dea3b8bb": "Trop long pour être envoyé.",
-  "e2c2c843f4aa24b3": "Corps de l'e-mail"
+  "e2c2c843f4aa24b3": "Corps de l'e-mail",
+  "17910e5d9290ee10": "Box instabox",
+  "6ed2fe256080ed9c": "Instabox",
+  "f9649beeafec6e58": "Continuer à utiliser des instaboxes pour son nouveau travail",
+  "80f48b43a49cbd81": "Ne plus utiliser d’instaboxes",
+  "335d21b11e974789": "démarre",
+  "50230e9a77e41e42": "en cours",
+  "c52b09f0a9881cb4": "en veille",
+  "2d79bb3bc5bedf62": "suppression en cours",
+  "6e44e88dbebc3a27": "supprimée",
+  "5c02c1086c74999c": [["box"], " · ", ["vcpus"], " vCPU · ", ["state"], " · ", ["cost"]],
+  "cc85fb5289233456": [
+    "Tourne sur la box instabox ",
+    ["box"],
+    " (",
+    ["vcpus"],
+    " vCPU, ",
+    ["memory"],
+    " Gio), ",
+    ["state"],
+    ". Coût jusqu'ici ",
+    ["cost"],
+    "; maintenant ",
+    ["hourly"],
+    " de l'heure."
+  ]
 }

@@ -16695,5 +16695,30 @@
   "d741516a1e9aeb6b": "Odpowiedziano",
   "d94f9647937fa101": "Odrzucono. Czeka na Bota.",
   "dbf02a24dea3b8bb": "Za długie, by wysłać.",
-  "e2c2c843f4aa24b3": "Treść e-maila"
+  "e2c2c843f4aa24b3": "Treść e-maila",
+  "17910e5d9290ee10": "Boks instabox",
+  "6ed2fe256080ed9c": "Instabox",
+  "f9649beeafec6e58": "Używaj dalej instaboxów do nowej pracy",
+  "80f48b43a49cbd81": "Przestań używać instaboxów",
+  "335d21b11e974789": "startuje",
+  "50230e9a77e41e42": "działa",
+  "c52b09f0a9881cb4": "uśpiona",
+  "2d79bb3bc5bedf62": "usuwanie",
+  "6e44e88dbebc3a27": "usunięta",
+  "5c02c1086c74999c": [["box"], " · ", ["vcpus"], " vCPU · ", ["state"], " · ", ["cost"]],
+  "cc85fb5289233456": [
+    "Działa na boksie instabox ",
+    ["box"],
+    " (",
+    ["vcpus"],
+    " vCPU, ",
+    ["memory"],
+    " GiB), ",
+    ["state"],
+    ". Dotychczasowy koszt ",
+    ["cost"],
+    "; teraz ",
+    ["hourly"],
+    " za godzinę."
+  ]
 }

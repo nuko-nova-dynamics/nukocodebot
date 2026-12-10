@@ -15431,5 +15431,30 @@
   "d741516a1e9aeb6b": "Besvarad",
   "d94f9647937fa101": "Kastat. Väntar på boten.",
   "dbf02a24dea3b8bb": "För långt för att skicka.",
-  "e2c2c843f4aa24b3": "E-posttext"
+  "e2c2c843f4aa24b3": "E-posttext",
+  "17910e5d9290ee10": "instabox-box",
+  "6ed2fe256080ed9c": "Instabox",
+  "f9649beeafec6e58": "Fortsätt använda instaboxar för nytt arbete",
+  "80f48b43a49cbd81": "Sluta använda instaboxar",
+  "335d21b11e974789": "startar",
+  "50230e9a77e41e42": "körs",
+  "c52b09f0a9881cb4": "vilar",
+  "2d79bb3bc5bedf62": "tas bort",
+  "6e44e88dbebc3a27": "borttagen",
+  "5c02c1086c74999c": [["box"], " · ", ["vcpus"], " vCPU · ", ["state"], " · ", ["cost"]],
+  "cc85fb5289233456": [
+    "Körs på instabox-boxen ",
+    ["box"],
+    " (",
+    ["vcpus"],
+    " vCPU, ",
+    ["memory"],
+    " GiB), ",
+    ["state"],
+    ". Kostnad hittills ",
+    ["cost"],
+    "; nu ",
+    ["hourly"],
+    " i timmen."
+  ]
 }

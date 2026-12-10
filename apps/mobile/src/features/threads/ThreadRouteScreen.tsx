@@ -53,6 +53,8 @@ import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
 import { recoverFailedThreadDraft } from "../../state/recover-failed-thread-draft";
 import { useEnvironmentQuery } from "../../state/query";
+import { useThreadBoxSummary } from "../../state/boxes"; // nuko:
+import { nukoBoxBadgeText } from "../nuko/boxes/boxes"; // nuko:
 import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
 import { vcsEnvironment } from "../../state/vcs";
 import { LoadingScreen } from "../../components/LoadingScreen";
@@ -700,11 +702,20 @@ function ThreadRouteHeader(
   // nuko: a Bot's bar drops the project; a worker's shows its Bot where the project would be.
   const bot = headerProps.bot ?? null;
   const projectLabel = bot === null ? projectTitle : bot.isWorker ? bot.name : null;
+  // nuko: a thread on an instabox box names the box, its state and cost where the machine would be.
+  const resolve = useMessages();
+  const focused = useIsFocused();
+  const box = useThreadBoxSummary(
+    EnvironmentId.make(String(headerProps.gitControls.environmentId)),
+    focused,
+  );
+  const machineLabel = box === null ? environmentLabel : nukoBoxBadgeText(box, resolve).line;
   const subtitle =
-    statusLabel ?? [projectLabel, environmentLabel, originLabel].filter(Boolean).join(" · ");
+    statusLabel ?? [projectLabel, machineLabel, originLabel].filter(Boolean).join(" · ");
   return (
     <ThreadHeader
       {...headerProps}
+      box={box}
       subtitle={subtitle}
       subtitleAccent={statusLabel !== null && statusAccent}
     />

@@ -754,7 +754,8 @@
     "./nuko/draftCard": "./src/nuko/draftCard.ts",
     "./nuko/botToolStatus": "./src/nuko/botToolStatus.ts",
     "./nuko/sendFailures": "./src/nuko/sendFailures.ts",
-    "./nuko/motionTokens": "./src/nuko/motionTokens.ts"
+    "./nuko/motionTokens": "./src/nuko/motionTokens.ts",
+    "./nuko/boxBadge": "./src/nuko/boxBadge.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsrs --noEmit",

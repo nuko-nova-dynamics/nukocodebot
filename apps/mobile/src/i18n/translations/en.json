@@ -15371,5 +15371,30 @@
   "d741516a1e9aeb6b": "Answered",
   "d94f9647937fa101": "Discarded. Waiting for the Bot.",
   "dbf02a24dea3b8bb": "Too long to send.",
-  "e2c2c843f4aa24b3": "Email body"
+  "e2c2c843f4aa24b3": "Email body",
+  "17910e5d9290ee10": "Instabox box",
+  "6ed2fe256080ed9c": "Instabox",
+  "f9649beeafec6e58": "Keep using instaboxes for its new work",
+  "80f48b43a49cbd81": "Stop using instaboxes",
+  "335d21b11e974789": "starting",
+  "50230e9a77e41e42": "running",
+  "c52b09f0a9881cb4": "asleep",
+  "2d79bb3bc5bedf62": "deleting",
+  "6e44e88dbebc3a27": "deleted",
+  "5c02c1086c74999c": [["box"], " · ", ["vcpus"], " vCPU · ", ["state"], " · ", ["cost"]],
+  "cc85fb5289233456": [
+    "Runs on instabox box ",
+    ["box"],
+    " (",
+    ["vcpus"],
+    " vCPU, ",
+    ["memory"],
+    " GiB), ",
+    ["state"],
+    ". Cost so far ",
+    ["cost"],
+    "; now ",
+    ["hourly"],
+    " an hour."
+  ]
 }

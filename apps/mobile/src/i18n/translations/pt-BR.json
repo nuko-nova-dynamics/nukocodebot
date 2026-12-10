@@ -15574,5 +15574,30 @@
   "d741516a1e9aeb6b": "Respondida",
   "d94f9647937fa101": "Descartado. Aguardando o Bot.",
   "dbf02a24dea3b8bb": "Longo demais para enviar.",
-  "e2c2c843f4aa24b3": "Corpo do e-mail"
+  "e2c2c843f4aa24b3": "Corpo do e-mail",
+  "17910e5d9290ee10": "Caixa do instabox",
+  "6ed2fe256080ed9c": "Instabox",
+  "f9649beeafec6e58": "Continuar usando instaboxes no trabalho novo",
+  "80f48b43a49cbd81": "Parar de usar instaboxes",
+  "335d21b11e974789": "iniciando",
+  "50230e9a77e41e42": "em execução",
+  "c52b09f0a9881cb4": "dormindo",
+  "2d79bb3bc5bedf62": "excluindo",
+  "6e44e88dbebc3a27": "excluída",
+  "5c02c1086c74999c": [["box"], " · ", ["vcpus"], " vCPU · ", ["state"], " · ", ["cost"]],
+  "cc85fb5289233456": [
+    "Roda na caixa do instabox ",
+    ["box"],
+    " (",
+    ["vcpus"],
+    " vCPU, ",
+    ["memory"],
+    " GiB), ",
+    ["state"],
+    ". Custo até agora ",
+    ["cost"],
+    "; agora ",
+    ["hourly"],
+    " por hora."
+  ]
 }

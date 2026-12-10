@@ -15631,5 +15631,30 @@
   "d741516a1e9aeb6b": "Beantwortet",
   "d94f9647937fa101": "Verworfen. Wartet auf den Bot.",
   "dbf02a24dea3b8bb": "Zu lang zum Senden.",
-  "e2c2c843f4aa24b3": "E-Mail-Text"
+  "e2c2c843f4aa24b3": "E-Mail-Text",
+  "17910e5d9290ee10": "instabox-Box",
+  "6ed2fe256080ed9c": "Instabox",
+  "f9649beeafec6e58": "Für neue Arbeit weiter Instaboxen nutzen",
+  "80f48b43a49cbd81": "Keine Instaboxen mehr nutzen",
+  "335d21b11e974789": "startet",
+  "50230e9a77e41e42": "läuft",
+  "c52b09f0a9881cb4": "schlafend",
+  "2d79bb3bc5bedf62": "wird gelöscht",
+  "6e44e88dbebc3a27": "gelöscht",
+  "5c02c1086c74999c": [["box"], " · ", ["vcpus"], " vCPU · ", ["state"], " · ", ["cost"]],
+  "cc85fb5289233456": [
+    "Läuft auf der instabox-Box ",
+    ["box"],
+    " (",
+    ["vcpus"],
+    " vCPU, ",
+    ["memory"],
+    " GiB), ",
+    ["state"],
+    ". Bisherige Kosten ",
+    ["cost"],
+    "; jetzt ",
+    ["hourly"],
+    " pro Stunde."
+  ]
 }

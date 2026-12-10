@@ -1,4 +1,5 @@
 import type { EnvironmentId, NukoBoxBadgeState, NukoBoxSummary } from "@t3tools/contracts";
+import { nukoBoxMemoryGib, nukoBoxUsd as usd } from "@t3tools/shared/nuko/boxBadge";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { BoxIcon } from "lucide-react";
 
@@ -7,8 +8,6 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useEnvironments } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { boxEnvironment } from "./state";
-
-const usd = (value: number) => (value > 0 && value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`);
 
 const VARIANT: Record<NukoBoxBadgeState, "success" | "secondary" | "warning" | "outline"> = {
   starting: "warning",
@@ -28,7 +27,7 @@ function BoxBadgeView(props: { readonly summary: NukoBoxSummary }) {
     deleting: gt`deleting`,
     deleted: gt`deleted`,
   };
-  const memory = Math.round(summary.memMib / 1024);
+  const memory = nukoBoxMemoryGib(summary.memMib);
   return (
     <SharedTooltipTrigger
       render={
