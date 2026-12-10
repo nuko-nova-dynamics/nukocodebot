@@ -19,7 +19,8 @@ const MAX_TOTAL_ADVERTISED_SCHEMA_CHARS = 92_000;
 // Applies to the longer, 1Password variant too. Codex's hard limit is per rule chunk, checked below.
 const MAX_SESSION_INSTRUCTIONS_CHARS = 16_000;
 
-const TOOL_NAME_PATTERN = /^t3_(?:bot|peer)_[a-z0-9_]+$/u;
+// t3_box_* tools (the instabox switch) are offered to every thread, not only Bots.
+const TOOL_NAME_PATTERN = /^t3_(?:bot|peer|box)_[a-z0-9_]+$/u;
 
 const VOLATILE_PATTERNS: ReadonlyArray<{ readonly label: string; readonly regex: RegExp }> = [
   { label: "ISO calendar date", regex: /\b20\d{2}-\d{2}-\d{2}\b/u },

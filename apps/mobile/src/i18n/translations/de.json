@@ -8087,6 +8087,17 @@
       }
     ]
   ],
+  "feb928d0c217dea2": "Systemaktivität · Sichern vor dem Komprimieren",
+  "d4ee3b35a7abc777": "Systemaktivität · Automatische Komprimierung",
+  "b2906af9c2ddefe0": "Systemaktivität · Automatisch fortsetzen",
+  "cb86f025db026d43": "Systemaktivität · Fortsetzung über Ersatzanbieter",
+  "321b93dcd7d3cf15": "Systemaktivität · Einrichtungs-Prompt",
+  "b0e498d041da44b0": "Systemaktivität · Routine-Prompt",
+  "f30a0a4b1f3719f2": "Systemaktivität · System-Prompt",
+  "13d6861113f9f45e": "Systemaktivität · Antwort im Hintergrund",
+  "c6cc0ba30e36e9fa": "Systemaktivität · Systembenachrichtigung",
+  "8c5d71a623ab4169": "Systemaktivität · Hintergrundaktivität",
+  "29a0ef2e54ca8aec": "Systemaktivität · Kontextkomprimierung",
   "51414a3775da96a0": "Läuft",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -13324,6 +13335,8 @@
     }
   ],
   "d3284a7eb4a66f1b": "Aktualisiere diesen Anbieter auf dem Rechner der Umgebung.",
+  "eb45e19a495fd34c": "Bot-Entwickleransicht",
+  "6d70045199325a62": "Nuko-Hintergrundaktivität in Bot-Chats anzeigen, einschließlich Sicherungen vor dem Komprimieren, automatischer Komprimierungen, Systemweckrufen und ihrer Antworten.",
   "c44d11fba59128ae": [
     "Drücke lange auf die Senden-Schaltfläche, um für eine einzelne Nachricht die andere Option zu verwenden. Mit einer Hardware-Tastatur halte beim Senden ",
     {
@@ -13587,6 +13600,12 @@
   "c574c9ec59fa6145": "nutzungslimits",
   "0fd8b9a4441ca901": "automatisch fortsetzen",
   "4fa5f8de74277060": "thread-verhalten",
+  "59a99f3a0d54c07e": "bot-entwickleransicht",
+  "1fb0d2a80e5c772d": "systemaktivität",
+  "bf0f1e07c44c72e9": "vor dem komprimieren",
+  "04e12c095de320ac": "komprimieren",
+  "8b935b60775a3f12": "protokollierung",
+  "33d80eb00f882358": "debug",
   "71f9ecae9e2b676f": "co-autoren",
   "b97458947ebf9019": "in host-ordner klonen",
   "a9030c9eba6d00fd": "rechner verknüpfen",

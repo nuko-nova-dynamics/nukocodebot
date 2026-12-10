@@ -8837,6 +8837,17 @@
       }
     ]
   ],
+  "feb928d0c217dea2": "Aktywność systemu · Zapis przed kompaktowaniem",
+  "d4ee3b35a7abc777": "Aktywność systemu · Automatyczne kompaktowanie",
+  "b2906af9c2ddefe0": "Aktywność systemu · Automatyczne wznawianie",
+  "cb86f025db026d43": "Aktywność systemu · Kontynuacja u zapasowego dostawcy",
+  "321b93dcd7d3cf15": "Aktywność systemu · Prompt konfiguracji",
+  "b0e498d041da44b0": "Aktywność systemu · Prompt rutyny",
+  "f30a0a4b1f3719f2": "Aktywność systemu · Prompt systemowy",
+  "13d6861113f9f45e": "Aktywność systemu · Odpowiedź w tle",
+  "c6cc0ba30e36e9fa": "Aktywność systemu · Powiadomienie systemowe",
+  "8c5d71a623ab4169": "Aktywność systemu · Aktywność w tle",
+  "29a0ef2e54ca8aec": "Aktywność systemu · Kompaktowanie kontekstu",
   "51414a3775da96a0": "Działa",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -14327,6 +14338,8 @@
     }
   ],
   "d3284a7eb4a66f1b": "Zaktualizuj tego dostawcę na maszynie środowiska.",
+  "eb45e19a495fd34c": "Widok dewelopera Bota",
+  "6d70045199325a62": "Pokazuje aktywność Nuko w tle w czatach z Botami, w tym zapisy przed kompaktowaniem, automatyczne kompaktowania, wybudzenia systemowe i odpowiedzi na nie.",
   "c44d11fba59128ae": [
     "Przytrzymaj długo przycisk wysyłania, aby użyć drugiej opcji dla pojedynczej wiadomości. Na klawiaturze sprzętowej przytrzymaj ",
     {
@@ -14591,6 +14604,12 @@
   "c574c9ec59fa6145": "limity użycia",
   "0fd8b9a4441ca901": "automatyczne wznawianie",
   "4fa5f8de74277060": "zachowanie wątków",
+  "59a99f3a0d54c07e": "widok dewelopera bota",
+  "1fb0d2a80e5c772d": "aktywność systemu",
+  "bf0f1e07c44c72e9": "przed kompaktowaniem",
+  "04e12c095de320ac": "kompaktowanie",
+  "8b935b60775a3f12": "logowanie",
+  "33d80eb00f882358": "debugowanie",
   "71f9ecae9e2b676f": "współautorzy",
   "b97458947ebf9019": "klonuj do folderów hosta",
   "a9030c9eba6d00fd": "połącz maszynę",

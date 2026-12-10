@@ -8124,6 +8124,17 @@
       }
     ]
   ],
+  "feb928d0c217dea2": "Activité système · Enregistrement avant compactage",
+  "d4ee3b35a7abc777": "Activité système · Compactage automatique",
+  "b2906af9c2ddefe0": "Activité système · Reprise automatique",
+  "cb86f025db026d43": "Activité système · Poursuite avec le fournisseur de secours",
+  "321b93dcd7d3cf15": "Activité système · Prompt de configuration",
+  "b0e498d041da44b0": "Activité système · Prompt de routine",
+  "f30a0a4b1f3719f2": "Activité système · Prompt système",
+  "13d6861113f9f45e": "Activité système · Réponse en arrière-plan",
+  "c6cc0ba30e36e9fa": "Activité système · Notification système",
+  "8c5d71a623ab4169": "Activité système · Activité en arrière-plan",
+  "29a0ef2e54ca8aec": "Activité système · Compactage du contexte",
   "51414a3775da96a0": "En cours",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -13346,6 +13357,8 @@
     }
   ],
   "d3284a7eb4a66f1b": "Mettez à jour ce fournisseur sur la machine de l’environnement.",
+  "eb45e19a495fd34c": "Vue développeur des Bots",
+  "6d70045199325a62": "Affiche l’activité de Nuko en arrière-plan dans les discussions avec les Bots, y compris les enregistrements avant compactage, les compactages automatiques, les réveils système et leurs réponses.",
   "c44d11fba59128ae": [
     "Appuyez longuement sur le bouton d’envoi pour utiliser l’autre option pour un seul message. Avec un clavier physique, maintenez ",
     {
@@ -13605,6 +13618,12 @@
   "c574c9ec59fa6145": "limites d’utilisation",
   "0fd8b9a4441ca901": "reprise automatique",
   "4fa5f8de74277060": "comportement des fils",
+  "59a99f3a0d54c07e": "vue développeur des bots",
+  "1fb0d2a80e5c772d": "activité système",
+  "bf0f1e07c44c72e9": "avant compactage",
+  "04e12c095de320ac": "compacter",
+  "8b935b60775a3f12": "journalisation",
+  "33d80eb00f882358": "débogage",
   "71f9ecae9e2b676f": "co-auteurs",
   "b97458947ebf9019": "cloner dans des dossiers par hôte",
   "a9030c9eba6d00fd": "associer une machine",

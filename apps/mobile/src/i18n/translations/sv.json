@@ -8046,6 +8046,17 @@
       }
     ]
   ],
+  "feb928d0c217dea2": "Systemaktivitet · Sparande före komprimering",
+  "d4ee3b35a7abc777": "Systemaktivitet · Automatisk komprimering",
+  "b2906af9c2ddefe0": "Systemaktivitet · Återuppta automatiskt",
+  "cb86f025db026d43": "Systemaktivitet · Fortsättning hos reservleverantör",
+  "321b93dcd7d3cf15": "Systemaktivitet · Konfigurationsprompt",
+  "b0e498d041da44b0": "Systemaktivitet · Rutinprompt",
+  "f30a0a4b1f3719f2": "Systemaktivitet · Systemprompt",
+  "13d6861113f9f45e": "Systemaktivitet · Svar i bakgrunden",
+  "c6cc0ba30e36e9fa": "Systemaktivitet · Systemavisering",
+  "8c5d71a623ab4169": "Systemaktivitet · Bakgrundsaktivitet",
+  "29a0ef2e54ca8aec": "Systemaktivitet · Kontextkomprimering",
   "51414a3775da96a0": "Körs",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -13191,6 +13202,8 @@
     }
   ],
   "d3284a7eb4a66f1b": "Uppdatera leverantören på miljöns dator.",
+  "eb45e19a495fd34c": "Utvecklarvy för botar",
+  "6d70045199325a62": "Visa Nukos bakgrundsaktivitet i botchattar, inklusive sparanden före komprimering, automatiska komprimeringar, systemväckningar och svaren på dem.",
   "c44d11fba59128ae": [
     "Tryck länge på skicka-knappen för att använda det andra alternativet för ett enskilt meddelande. Med ett fysiskt tangentbord håller du ned ",
     {
@@ -13450,6 +13463,12 @@
   "c574c9ec59fa6145": "användningsgränser",
   "0fd8b9a4441ca901": "återuppta automatiskt",
   "4fa5f8de74277060": "trådbeteende",
+  "59a99f3a0d54c07e": "utvecklarvy för botar",
+  "1fb0d2a80e5c772d": "systemaktivitet",
+  "bf0f1e07c44c72e9": "före komprimering",
+  "04e12c095de320ac": "komprimera",
+  "8b935b60775a3f12": "loggning",
+  "33d80eb00f882358": "felsökning",
   "71f9ecae9e2b676f": "medförfattare",
   "b97458947ebf9019": "klona till värdmappar",
   "a9030c9eba6d00fd": "länka dator",

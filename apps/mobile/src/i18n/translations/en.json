@@ -7968,6 +7968,17 @@
       }
     ]
   ],
+  "feb928d0c217dea2": "System activity · Pre-compaction flush",
+  "d4ee3b35a7abc777": "System activity · Auto-compaction",
+  "b2906af9c2ddefe0": "System activity · Auto-resume",
+  "cb86f025db026d43": "System activity · Backup continuation",
+  "321b93dcd7d3cf15": "System activity · Setup prompt",
+  "b0e498d041da44b0": "System activity · Routine prompt",
+  "f30a0a4b1f3719f2": "System activity · System prompt",
+  "13d6861113f9f45e": "System activity · Background reply",
+  "c6cc0ba30e36e9fa": "System activity · System notification",
+  "8c5d71a623ab4169": "System activity · Background activity",
+  "29a0ef2e54ca8aec": "System activity · Context compaction",
   "51414a3775da96a0": "Running",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -13106,6 +13117,8 @@
     }
   ],
   "d3284a7eb4a66f1b": "Update this provider on the environment's machine.",
+  "eb45e19a495fd34c": "Bot developer view",
+  "6d70045199325a62": "Show background Nuko activity in Bot chats, including pre-compaction flushes, auto-compactions, system wakes, and their replies.",
   "c44d11fba59128ae": [
     "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold ",
     {
@@ -13360,6 +13373,12 @@
   "c574c9ec59fa6145": "usage limits",
   "0fd8b9a4441ca901": "auto-resume",
   "4fa5f8de74277060": "thread behavior",
+  "59a99f3a0d54c07e": "bot developer view",
+  "1fb0d2a80e5c772d": "system activity",
+  "bf0f1e07c44c72e9": "pre-compaction",
+  "04e12c095de320ac": "compact",
+  "8b935b60775a3f12": "logging",
+  "33d80eb00f882358": "debug",
   "71f9ecae9e2b676f": "co-authors",
   "b97458947ebf9019": "clone into host folders",
   "a9030c9eba6d00fd": "link machine",

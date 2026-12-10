@@ -8073,6 +8073,17 @@
       }
     ]
   ],
+  "feb928d0c217dea2": "Atividade do sistema · Salvamento antes da compactação",
+  "d4ee3b35a7abc777": "Atividade do sistema · Compactação automática",
+  "b2906af9c2ddefe0": "Atividade do sistema · Retomada automática",
+  "cb86f025db026d43": "Atividade do sistema · Continuação no provedor reserva",
+  "321b93dcd7d3cf15": "Atividade do sistema · Prompt de configuração",
+  "b0e498d041da44b0": "Atividade do sistema · Prompt de rotina",
+  "f30a0a4b1f3719f2": "Atividade do sistema · Prompt do sistema",
+  "13d6861113f9f45e": "Atividade do sistema · Resposta em segundo plano",
+  "c6cc0ba30e36e9fa": "Atividade do sistema · Notificação do sistema",
+  "8c5d71a623ab4169": "Atividade do sistema · Atividade em segundo plano",
+  "29a0ef2e54ca8aec": "Atividade do sistema · Compactação do contexto",
   "51414a3775da96a0": "Em execução",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -13279,6 +13290,8 @@
     }
   ],
   "d3284a7eb4a66f1b": "Atualize este provedor na máquina do ambiente.",
+  "eb45e19a495fd34c": "Visualização de desenvolvedor do Bot",
+  "6d70045199325a62": "Mostra a atividade do Nuko em segundo plano nos chats com Bots, incluindo salvamentos antes da compactação, compactações automáticas, despertares do sistema e suas respostas.",
   "c44d11fba59128ae": [
     "Mantenha pressionado o botão de enviar para usar a outra opção em uma única mensagem. Com um teclado físico, segure ",
     {
@@ -13538,6 +13551,12 @@
   "c574c9ec59fa6145": "limites de uso",
   "0fd8b9a4441ca901": "retomada automática",
   "4fa5f8de74277060": "comportamento das threads",
+  "59a99f3a0d54c07e": "visualização de desenvolvedor do bot",
+  "1fb0d2a80e5c772d": "atividade do sistema",
+  "bf0f1e07c44c72e9": "antes da compactação",
+  "04e12c095de320ac": "compactar",
+  "8b935b60775a3f12": "registro",
+  "33d80eb00f882358": "depuração",
   "71f9ecae9e2b676f": "coautores",
   "b97458947ebf9019": "clonar em pastas por host",
   "a9030c9eba6d00fd": "vincular máquina",

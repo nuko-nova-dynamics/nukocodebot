@@ -2653,6 +2653,7 @@ it.effect(
           "t3_bot_watch_batch", // nuko: one wake for a set of workers
           "t3_bot_watch_remove",
           "t3_bot_worker_move", // nuko:
+          "t3_box_switch", // nuko: the instabox switch, offered to every thread
         ];
         const bot = yield* session("bot");
         const botDeferred = yield* session("botDeferred", "deferred");
@@ -2693,6 +2694,7 @@ it.effect(
           "t3_bot_open_work_task_claim_update",
           "t3_bot_open_work_task_create",
           "t3_bot_open_work_task_manage",
+          "t3_box_switch",
         ];
         expect(yield* plain.listed).toEqual(anyThread);
         expect(yield* plainDeferred.listed).toEqual(["tool_search"]);

@@ -8093,6 +8093,17 @@
       }
     ]
   ],
+  "feb928d0c217dea2": "Actividad del sistema · Guardado previo a la compactación",
+  "d4ee3b35a7abc777": "Actividad del sistema · Compactación automática",
+  "b2906af9c2ddefe0": "Actividad del sistema · Reanudación automática",
+  "cb86f025db026d43": "Actividad del sistema · Continuación con el proveedor de respaldo",
+  "321b93dcd7d3cf15": "Actividad del sistema · Prompt de configuración",
+  "b0e498d041da44b0": "Actividad del sistema · Prompt de rutina",
+  "f30a0a4b1f3719f2": "Actividad del sistema · Prompt del sistema",
+  "13d6861113f9f45e": "Actividad del sistema · Respuesta en segundo plano",
+  "c6cc0ba30e36e9fa": "Actividad del sistema · Notificación del sistema",
+  "8c5d71a623ab4169": "Actividad del sistema · Actividad en segundo plano",
+  "29a0ef2e54ca8aec": "Actividad del sistema · Compactación del contexto",
   "51414a3775da96a0": "En ejecución",
   "d6c12805cbc810bc": "Nothing new",
   "7e4b85f12199216e": "Reported",
@@ -13296,6 +13307,8 @@
     }
   ],
   "d3284a7eb4a66f1b": "Actualiza este proveedor en la máquina del entorno.",
+  "eb45e19a495fd34c": "Vista de desarrollador del Bot",
+  "6d70045199325a62": "Muestra la actividad de Nuko en segundo plano en los chats de Bots, incluidos los guardados previos a la compactación, las compactaciones automáticas, los despertares del sistema y sus respuestas.",
   "c44d11fba59128ae": [
     "Mantén pulsado el botón de enviar para usar la otra opción con un solo mensaje. Con un teclado físico, mantén ",
     {
@@ -13559,6 +13572,12 @@
   "c574c9ec59fa6145": "límites de uso",
   "0fd8b9a4441ca901": "reanudación automática",
   "4fa5f8de74277060": "comportamiento de los hilos",
+  "59a99f3a0d54c07e": "vista de desarrollador del bot",
+  "1fb0d2a80e5c772d": "actividad del sistema",
+  "bf0f1e07c44c72e9": "antes de compactar",
+  "04e12c095de320ac": "compactar",
+  "8b935b60775a3f12": "registro",
+  "33d80eb00f882358": "depuración",
   "71f9ecae9e2b676f": "coautores",
   "b97458947ebf9019": "clonar en carpetas por host",
   "a9030c9eba6d00fd": "vincular máquina",
