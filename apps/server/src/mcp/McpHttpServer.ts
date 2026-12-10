@@ -65,6 +65,7 @@ import {
   toolOutcome,
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { nukoOwnerToolText } from "../nuko/ownerToolText.ts"; // nuko:
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { registerNukoMaintenance } from "../nuko/maintenanceStatus.ts";
@@ -1537,11 +1538,13 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
 >(toolkit: Toolkit.Toolkit<Tools>, registration: Effect.Effect<A, E, R>) {
   const server = yield* McpServer.McpServer;
   const tools: Record<string, Tool.Any> = toolkit.tools;
+  const owner = nukoOwnerToolText((options) => server.addTool(options)); // nuko: owner-aware tool text
   const advertisingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const tool = tools[options.tool.name];
-      return server.addTool(
+      return owner.register(
+        // nuko:
         tool === undefined
           ? options
           : {
@@ -1554,7 +1557,11 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
       );
     }),
   });
-  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, advertisingServer));
+  const result = yield* registration.pipe(
+    Effect.provideService(McpServer.McpServer, advertisingServer),
+  );
+  yield* owner.followOwner; // nuko:
+  return result;
 });
 
 /** Hands each call the services its registration was built with; the request's own still win. */

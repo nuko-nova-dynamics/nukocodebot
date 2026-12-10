@@ -48,7 +48,7 @@ const Parameters = Schema.Struct({
     .annotate({ description: "2 to 6 choices, most likely first." }),
   multiSelect: Schema.optional(Schema.Boolean).annotate({
     description:
-      "true when more than one option can be right at once, such as which features to show or which files to keep; Julio ticks any number and presses Send. Leave it out for one decision.",
+      "true when more than one option can be right at once, such as which features to show or which files to keep; {{owner}} ticks any number and presses Send. Leave it out for one decision.",
   }),
   source: Schema.optional(
     Schema.Struct({
@@ -58,15 +58,15 @@ const Parameters = Schema.Struct({
     }),
   ).annotate({
     description:
-      "When you bring a worker's pending question (t3_pending_request) to Julio: its threadId, requestId, and environmentId when it is on another machine. Use the worker's option labels. His answer goes to the worker, an answer in the worker's thread closes the card, and a second card for it, from any Bot, is refused.",
+      "When you bring a worker's pending question (t3_pending_request) to {{owner}}: its threadId, requestId, and environmentId when it is on another machine. Use the worker's option labels. {{Their}} answer goes to the worker, an answer in the worker's thread closes the card, and a second card for it, from any Bot, is refused.",
   }),
   subject: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(500))).annotate({
     description:
-      "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. If another Bot, here or on a linked machine, already asks Julio about it, your card is refused and his answer on that card comes to you too.",
+      "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. If another Bot, here or on a linked machine, already asks {{owner}} about it, your card is refused and {{their}} answer on that card comes to you too.",
   }),
   draft: Schema.optional(NukoBotDraft).annotate({
     description:
-      "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for Julio to edit, with the options Send and Discard. Send reaches you with the text to send exactly as written.",
+      "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for {{owner}} to edit, with the options Send and Discard. Send reaches you with the text to send exactly as written.",
   }),
 });
 
@@ -80,7 +80,9 @@ const SharedCard = Schema.Struct({
   questionId: Schema.String,
   bot: Schema.String,
   machine: Schema.optional(Schema.String),
-}).annotate({ description: "The other Bot's card that asks Julio this; his answer comes to you." });
+}).annotate({
+  description: "The other Bot's card that asks {{owner}} this; {{their}} answer comes to you.",
+});
 
 /** Listed to Bots only, like upstream's t3_bot_ tools. */
 export const NukoBotAsk = Tool.make("t3_bot_ask", {
@@ -92,7 +94,7 @@ export const NukoBotAsk = Tool.make("t3_bot_ask", {
     BotService.BotService,
   ],
   description:
-    "Ask Julio a decision that is his as a question card in your chat, from any turn, including one a watch update or routine started. He taps one of your 2 to 6 options, or ticks several when you set multiSelect, or types his own answer, now or later; several cards can be open at once, and each stays open until he answers. His answer reaches you as his own message quoting the question. The card is the question: do not repeat it in your reply or with send_to_user, and do not wait for the answer.",
+    "Ask {{owner}} a decision that is {{theirs}} as a question card in your chat, from any turn, including one a watch update or routine started. {{They}} {{verb:taps|tap}} one of your 2 to 6 options, or {{verb:ticks|tick}} several when you set multiSelect, or {{verb:types|type}} {{their}} own answer, now or later; several cards can be open at once, and each stays open until {{they}} {{verb:answers|answer}}. {{Their}} answer reaches you as {{their}} own message quoting the question. The card is the question: do not repeat it in your reply or with send_to_user, and do not wait for the answer.",
   parameters: Parameters,
   success: Schema.Struct({
     next: Schema.String,
@@ -100,7 +102,7 @@ export const NukoBotAsk = Tool.make("t3_bot_ask", {
     ...NukoChatOutputFields,
   }),
 })
-  .annotate(Tool.Title, "Ask Julio a question")
+  .annotate(Tool.Title, "Ask {{owner}} a question")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
@@ -390,7 +392,7 @@ export const NukoBotQuestionClose = Tool.make("t3_bot_question_close", {
     BotService.BotService,
   ],
   description:
-    "Close one of your open question cards with a short reason when Julio answered it in plain chat or the question no longer applies. Julio decides; never use this to make a decision for him.",
+    "Close one of your open question cards with a short reason when {{owner}} answered it in plain chat or the question no longer applies. {{Owner}} decides; never use this to make a decision for {{them}}.",
   parameters: CloseParameters,
   success: Schema.Struct({ closed: Schema.Boolean, next: Schema.String }),
 })

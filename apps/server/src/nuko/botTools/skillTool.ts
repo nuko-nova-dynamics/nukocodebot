@@ -21,7 +21,7 @@ export const NukoBotSkill = Tool.make("t3_bot_skill", {
   failureMode: "return",
   dependencies: [McpInvocationContext.McpInvocationContext, BotService.BotService],
   description:
-    'Load one of your skills that your provider does not load itself (your turn lists them under "Your skills, carried by Nuko"; Julio may name others). Returns its SKILL.md text, the folder that holds its scripts and reference files, and some of their full paths. Follow the text; read more files from the folder when it says to.',
+    'Load one of your skills that your provider does not load itself (your turn lists them under "Your skills, carried by Nuko"; {{owner}} may name others). Returns its SKILL.md text, the folder that holds its scripts and reference files, and some of their full paths. Follow the text; read more files from the folder when it says to.',
   parameters: SkillParameters,
   success: Schema.Struct({
     name: Schema.String,

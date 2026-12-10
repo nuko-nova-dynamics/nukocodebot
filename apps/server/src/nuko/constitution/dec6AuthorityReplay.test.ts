@@ -12,7 +12,7 @@ import { botSessionInstructions } from "../../bots/botInstructions.ts";
 import { makeClaudeQueryOptions } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { appendRecall, TURN_RECALL_FRAME } from "../memory/turnMemory.ts";
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../sessionRules.ts";
-import { BOT_AUTHORITY_HEADER, verifyLineageBundle } from "./lineage.ts";
+import { botAuthorityHeader, verifyLineageBundle } from "./lineage.ts";
 import {
   nukoForwardRuleBundlePayload,
   nukoPeerRuleBundleHeader,
@@ -185,10 +185,10 @@ describe("Dec 6 replay eval (real production code, PR 1 Authority & Lineage)", (
         const hop2BundleForCheck = liveStore.getVerifiedThreadBundle(worker2Id);
         const afterResults = {
           postCompactionPrefsAboveBaseRules:
-            resumedSystem.includes(BOT_AUTHORITY_HEADER) &&
+            resumedSystem.includes(botAuthorityHeader()) &&
             resumedSystem.includes("No context caps") &&
             resumedSystem.includes("Rule provenance:") &&
-            resumedSystem.indexOf(BOT_AUTHORITY_HEADER) < resumedSystem.indexOf("[Nuko Bot rules]"),
+            resumedSystem.indexOf(botAuthorityHeader()) < resumedSystem.indexOf("[Nuko Bot rules]"),
           attestedSharedRuleNotUntrusted:
             !afterSharedRecall.includes(TURN_RECALL_FRAME.heading.trim()) &&
             resumedSystem.includes("Public repos use free GitHub Actions"),
@@ -277,7 +277,7 @@ describe("Dec 6 replay eval (real production code, PR 1 Authority & Lineage)", (
             untrustedExternalRecall.includes("Unattested repo README text"),
           botForkRemainsIsolated:
             (forkOfNico.nukoSessionInstructions ?? "").includes("they no longer apply") &&
-            !(forkOfNico.nukoSessionInstructions ?? "").includes(BOT_AUTHORITY_HEADER),
+            !(forkOfNico.nukoSessionInstructions ?? "").includes(botAuthorityHeader()),
           wrongSigningKeyFailsClosed: forgedKeyCheck.valid === false,
           readOnlyPeerCannotInjectBundle: downgradedPeerRead === undefined,
         };

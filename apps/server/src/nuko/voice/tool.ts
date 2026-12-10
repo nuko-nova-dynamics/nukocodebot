@@ -34,7 +34,7 @@ const Parameters = Schema.Struct({
   }),
   reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)).annotate({
     description:
-      'One line for Julio: what his edits to drafts showed, such as "You cut every sign-off."',
+      'One line for {{owner}}: what {{their}} edits to drafts showed, such as "You cut every sign-off."',
   }),
 });
 
@@ -48,11 +48,11 @@ export const NukoBotVoice = Tool.make("t3_bot_voice", {
     BotService.BotService,
   ],
   description:
-    "Propose a change to Julio's voice profile, the one every Bot follows when it drafts something he sends as his own. Julio sees it as a card with Update and Not now; nothing changes until he picks Update. Keep the profile to style: plain rules, and at most a few short examples in his words with names and details taken out. Never copy mail into it.",
+    "Propose a change to {{owner's}} voice profile, the one every Bot follows when it drafts something {{they}} {{verb:sends|send}} as {{their}} own. {{Owner}} sees it as a card with Update and Not now; nothing changes until {{they}} {{verb:picks|pick}} Update. Keep the profile to style: plain rules, and at most a few short examples in {{their}} words with names and details taken out. Never copy mail into it.",
   parameters: Parameters,
   success: Schema.Struct({ next: Schema.String, ...NukoChatOutputFields }),
 })
-  .annotate(Tool.Title, "Propose a change to Julio's voice")
+  .annotate(Tool.Title, "Propose a change to {{owner's}} voice")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)

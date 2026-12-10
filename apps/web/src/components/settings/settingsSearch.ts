@@ -1004,6 +1004,21 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "project-defaults",
     searchTerms: [msg("new worktrees start remote origin latest fetched branch local")],
   },
+  // nuko: the Bots' owner
+  {
+    id: "nuko-owner-name",
+    title: msg("Your name"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("bots owner name call me user")],
+  },
+  {
+    id: "nuko-owner-pronouns",
+    title: msg("Your pronouns"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("bots owner pronouns he she they")],
+  },
   {
     id: "add-project-starts-in",
     title: msg("Add project starts in"),

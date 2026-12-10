@@ -15,6 +15,7 @@ import { memoryFolderName } from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { holdsSecret } from "../memory/secrets.ts";
+import { ownerWords } from "../owner.ts";
 import {
   type AttestationSource,
   type AttestedRuleRecord,
@@ -38,7 +39,8 @@ import {
 } from "./lineage.ts";
 
 const SIGNING_KEY_ID = "lineage-hmac-v1";
-const RETIRED_BY_JULIO = "Retired by Julio";
+// A tombstone's default reason, shown in session rules as "(Reason: Retired by Julio)".
+const retiredByOwner = () => `Retired by ${ownerWords().name}`;
 
 interface StoredThreadBundle {
   readonly parentThreadId: ThreadId | null;
@@ -373,7 +375,7 @@ function makeInternalConstitutionStore(
       .map((record) => ({
         id: record.ruleId,
         text: record.text,
-        reason: record.tombstoneReason ?? RETIRED_BY_JULIO,
+        reason: record.tombstoneReason ?? retiredByOwner(),
       }));
 
   const hasJulioAttestedRule = (text: string, botThreadId?: ThreadId): boolean => {
@@ -427,7 +429,7 @@ function makeInternalConstitutionStore(
       text,
       status: "tombstoned",
       attestation: "julio_tombstone",
-      tombstoneReason: input.reason.trim() || RETIRED_BY_JULIO,
+      tombstoneReason: input.reason.trim() || retiredByOwner(),
       createdAtMs: rules.get(ruleId)?.createdAtMs ?? nowMs,
       updatedAtMs: nowMs,
     };
@@ -484,7 +486,7 @@ function makeInternalConstitutionStore(
       if (kept.has(text) || holdsSecret(text)) continue;
       upsert("bot", text, "tombstoned", "Removed from preferences.md");
       if (input.retireShared && isAttestedSharedRule(text)) {
-        upsert("shared", text, "tombstoned", RETIRED_BY_JULIO);
+        upsert("shared", text, "tombstoned", retiredByOwner());
       }
     }
 

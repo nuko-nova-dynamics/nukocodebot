@@ -47,6 +47,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import { nukoInstalledBeforeOwner, nukoMigrateOwner } from "./nuko/ownerMigration.ts"; // nuko:
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
@@ -1159,6 +1160,10 @@ const make = Effect.gen(function* () {
             ),
           );
 
+    const nukoInstalledBefore =
+      settingsFileTrusted && !settings.nukoOwnerMigrated && settings.nukoOwner.name === "" // nuko:
+        ? yield* nukoInstalledBeforeOwner(sql)
+        : undefined;
     const loaded = migrateProviderDisplayNames(
       normalizeProviderInstances(
         legacyProviders === undefined
@@ -1167,7 +1172,7 @@ const make = Effect.gen(function* () {
       ),
     );
     const folded = settingsFileTrusted
-      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
+      ? nukoMigrateOwner(foldLegacyProjectSettings(loaded, legacyProjectRows), nukoInstalledBefore) // nuko:
       : loaded;
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(

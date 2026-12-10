@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { NukoOwnerSettings } from "~/nuko/NukoOwnerSettings"; // nuko:
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
@@ -2104,6 +2105,8 @@ export function ThreadsSettingsPanel() {
       </SettingsSection>
 
       <ProjectDefaultsSettings category="general" />
+
+      {!isProjectScope ? <NukoOwnerSettings /> : null /* nuko: the Bots' owner */}
 
       {!isProjectScope ? (
         <SettingsSection id="snooze" title={gt`Snooze`}>

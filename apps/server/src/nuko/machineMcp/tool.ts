@@ -62,7 +62,7 @@ const ListParameters = Schema.Struct({
   signIn: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "With an HTTP server that needs a sign-in: start Nuko's OAuth sign-in on that machine and return the link Julio opens once.",
+        "With an HTTP server that needs a sign-in: start Nuko's OAuth sign-in on that machine and return the link {{owner}} opens once.",
     }),
   ),
   signInCallback: Schema.optional(

@@ -77,7 +77,7 @@ export const NukoPeerSharedAsk = Tool.make("t3_bot_linked_shared_ask", {
     ThreadManagementService.ThreadManagementService,
   ],
   description:
-    "Find or read a question card here about the subject a Bot on your machine asks Julio about, or offer your machine's card about it.",
+    "Find or read a question card here about the subject a Bot on your machine asks {{owner}} about, or offer your machine's card about it.",
   parameters: PeerParameters,
   success: Schema.Struct({
     card: Schema.optional(NukoSubjectCardSchema),

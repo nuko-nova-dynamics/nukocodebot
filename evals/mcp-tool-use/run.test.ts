@@ -29,6 +29,7 @@ import {
 } from "./run.ts";
 import { briefRoute, gradeDevice } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import { hasOwnerTokens, nukoOwner, setNukoOwner } from "../../apps/server/src/nuko/owner.ts";
 
 it("grades Codex shell and subagent calls with the shared rules", () => {
   const calls = [
@@ -324,6 +325,24 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   const prompt = buildMessages(makeSample(childCase, base)).at(-1)?.content.at(-1);
   assert.equal(prompt?.text, taskPrompt({ task: childCase.prompt, role: "implementation" }));
   assert.notEqual(prompt?.text, childCase.prompt);
+});
+
+it("renders owner tokens in a Bot's rules and tools, as the server does", () => {
+  const before = nukoOwner();
+  try {
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    const base = buildBase(template, {
+      model: "claude-sonnet-5-5",
+      keepUserInstructions: false,
+      bot: true,
+    });
+    assert.isFalse(hasOwnerTokens(JSON.stringify([base.system, base.t3])));
+    const ask = base.t3.find((tool) => tool.name === "mcp__t3-code__t3_bot_ask");
+    assert.include(String(ask?.description), "Ask Alex a decision that is theirs");
+    assert.include(t3SystemAppend("claude-sonnet-5-5", true, true, "off", true), "Alex talks to");
+  } finally {
+    setNukoOwner(before);
+  }
 });
 
 it("answers simple mocked commands itself and gives the simulator the sample's history", () => {

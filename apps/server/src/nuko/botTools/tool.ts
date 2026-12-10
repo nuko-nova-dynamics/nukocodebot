@@ -172,7 +172,7 @@ export const nukoNoteMovedChecks = (
 const ToolsUpdateParameters = Schema.Struct({
   action: Schema.Literals(["check", "add", "remove"]).annotate({
     description:
-      "check: see whether each name is on this machine, and what you can pick. add or remove: only when Julio asks, in a turn his own message started.",
+      "check: see whether each name is on this machine, and what you can pick. add or remove: only when {{owner}} asks, in a turn {{their}} own message started.",
   }),
   botThreadId: Schema.optional(
     ThreadId.annotate({

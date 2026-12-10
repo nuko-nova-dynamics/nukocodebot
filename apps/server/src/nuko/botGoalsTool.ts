@@ -83,7 +83,7 @@ export const NukoBotGoalsUpdate = Tool.make("t3_bot_goals_update", {
     BotService.BotService,
   ],
   description:
-    "Add, update, complete or remove one of your standing goals (listed by t3_bot_memory_read). Add a goal when Julio gives you a lasting aim, not for work you are about to do now. Complete it once it is met. Remove clears a done or dropped goal from the list. A goal Julio set changes, drops or is removed only in a turn his own message started.",
+    "Add, update, complete or remove one of your standing goals (listed by t3_bot_memory_read). Add a goal when {{owner}} gives you a lasting aim, not for work you are about to do now. Complete it once it is met. Remove clears a done or dropped goal from the list. A goal {{owner}} set changes, drops or is removed only in a turn {{their}} own message started.",
   parameters: GoalsUpdateParameters,
   success: Schema.Struct({ goals: Schema.Array(NukoBotGoalSchema) }),
 })
