@@ -751,6 +751,7 @@
     "./nuko/identity": "./src/nuko/identity.ts",
     "./nuko/chatEvent": "./src/nuko/chatEvent.ts",
     "./nuko/chatCards": "./src/nuko/chatCards.ts",
+    "./nuko/draftCard": "./src/nuko/draftCard.ts",
     "./nuko/botToolStatus": "./src/nuko/botToolStatus.ts"
   },
   "scripts": {

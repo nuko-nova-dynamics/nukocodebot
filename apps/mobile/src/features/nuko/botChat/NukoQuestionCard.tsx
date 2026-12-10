@@ -51,6 +51,7 @@ import {
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
 import { botChatEnvironment } from "./botChatState";
+import { NukoDraftCard } from "./NukoDraftCard";
 import { persistNukoQuestionTicks } from "./questionTicksFile";
 import {
   deriveNukoComposerCardsMaxHeight,
@@ -160,6 +161,17 @@ export function NukoQuestionCard(props: {
   readonly botThreadId: ThreadId;
   readonly event: Extract<NukoBotChatEvent, { kind: "question" }>;
 }) {
+  if (props.event.draft !== undefined) {
+    return (
+      <NukoDraftCard
+        environmentId={props.environmentId}
+        botThreadId={props.botThreadId}
+        questionId={props.event.questionId}
+        question={props.event.question}
+        draft={props.event.draft}
+      />
+    );
+  }
   return (
     <QuestionCard
       environmentId={props.environmentId}
@@ -543,17 +555,28 @@ export function NukoComposerQuestionCards(props: {
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
       >
-        {cards.map((card) => (
-          <QuestionCard
-            key={card.questionId}
-            environmentId={props.environmentId}
-            botThreadId={props.botThreadId}
-            questionId={card.questionId}
-            question={card.question}
-            options={nukoQuestionOptions(card)}
-            multiSelect={card.multiSelect === true}
-          />
-        ))}
+        {cards.map((card) =>
+          card.draft !== undefined ? (
+            <NukoDraftCard
+              key={card.questionId}
+              environmentId={props.environmentId}
+              botThreadId={props.botThreadId}
+              questionId={card.questionId}
+              question={card.question}
+              draft={card.draft}
+            />
+          ) : (
+            <QuestionCard
+              key={card.questionId}
+              environmentId={props.environmentId}
+              botThreadId={props.botThreadId}
+              questionId={card.questionId}
+              question={card.question}
+              options={nukoQuestionOptions(card)}
+              multiSelect={card.multiSelect === true}
+            />
+          ),
+        )}
       </ScrollView>
     </Animated.View>
   );

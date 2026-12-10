@@ -8,7 +8,7 @@ import {
   nukoDraftEdited,
   nukoDraftSendAnswer,
   nukoDraftSendBlock,
-} from "./draftCard.logic";
+} from "./draftCard.ts";
 
 const draft: NukoBotDraft = {
   kind: "email",

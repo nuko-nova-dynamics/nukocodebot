@@ -7,7 +7,7 @@ import {
   type NukoBotQuestion,
   type NukoBotQuestionAnswer,
 } from "@t3tools/contracts";
-import { nukoQuestionCardView } from "@t3tools/shared/nuko/chatCards";
+import { nukoQuestionCardView } from "./chatCards.ts";
 
 /** What Julio can change on a draft card: the subject, when the draft has one, and the body. */
 export interface NukoDraftEdit {

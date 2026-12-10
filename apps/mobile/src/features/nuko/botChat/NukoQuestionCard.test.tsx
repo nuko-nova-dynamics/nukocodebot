@@ -162,6 +162,11 @@ vi.mock("@effect/atom-react", async (orig) => {
   };
 });
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: vi.fn() }));
+vi.mock("./NukoDraftCard", () => ({
+  NukoDraftCard: (p: { questionId: string; question: string }) => (
+    <div data-draft-card={p.questionId}>{p.question}</div>
+  ),
+}));
 vi.mock("./questionTicksFile", () => ({ persistNukoQuestionTicks: async () => undefined }));
 const haptics = vi.hoisted(() => ({
   selectionAsync: vi.fn(async () => undefined),
@@ -775,6 +780,54 @@ describe("Multiple-choice cards on mobile", () => {
       expect(mocks.dismissals).toEqual([{ threadId, questionId: "card-d" }]);
       expect(mocks.answers).toEqual([]);
       await vi.waitFor(() => expect(haptics.notificationAsync).toHaveBeenCalledWith("success"));
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+  it("draws a card that carries a draft as a draft card, in the chat and above the message box", () => {
+    const threadId = ThreadId.make("bot-mobile-draft-dispatch");
+    const draft = { kind: "email" as const, to: "dana@acme.example", body: "Hi Dana." };
+    const stranded: NukoBotQuestion = {
+      ...makeCard("card-draft-stranded", "Send this one?", "2026-12-09T01:00:00.000Z"),
+      options: [{ label: "Send" }, { label: "Discard" }],
+      draft,
+      unanchored: true,
+    };
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [stranded] });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <NukoComposerQuestionCards
+            environmentId={envId}
+            botThreadId={threadId}
+            maxHeight={{ value: 400 } as never}
+          />
+          <NukoQuestionCard
+            environmentId={envId}
+            botThreadId={threadId}
+            event={{
+              kind: "question",
+              questionId: "card-draft-feed",
+              question: "Send this to Dana?",
+              options: [{ label: "Send" }, { label: "Discard" }],
+              draft,
+            }}
+          />
+        </RegistryContext.Provider>,
+      ),
+    );
+    try {
+      expect(
+        [...container.querySelectorAll("[data-draft-card]")].map((node) =>
+          node.getAttribute("data-draft-card"),
+        ),
+      ).toEqual(["card-draft-stranded", "card-draft-feed"]);
+      // No lettered option rows or "Something else" for a draft.
+      expect(container.textContent).not.toContain("Something else");
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();

@@ -25,7 +25,7 @@ import {
   nukoDraftSendBlock,
   type NukoDraftCardView,
   type NukoDraftEdit,
-} from "./draftCard.logic";
+} from "@t3tools/shared/nuko/draftCard";
 import { botChatEnvironment } from "./state";
 
 const CLIENT = isElectron ? "desktop" : "web";
