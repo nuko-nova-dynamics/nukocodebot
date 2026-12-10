@@ -1,8 +1,11 @@
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Mime from "effect/http/Mime";
 import {
+  ATTACHMENT_UPLOAD_MAX_FILE_BYTES,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
@@ -34,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { cast, pipe } from "effect/Function";
@@ -62,6 +66,7 @@ import {
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { isDirectRouteRequest } from "./auth/utils.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
 import {
   annotateEnvironmentRequest,
@@ -78,6 +83,7 @@ import {
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
+import { allowLongUpload } from "./httpResponseErrorGuard.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
@@ -575,7 +581,7 @@ export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
     return handlers.handle(
       "descriptor",
       Effect.fn("environment.metadata.descriptor")(function* (args) {
-        yield* annotateEnvironmentRequest(args.endpoint.name);
+        yield* annotateEnvironmentRequest(args.endpoint.identifier);
         return yield* serverEnvironment.getDescriptor;
       }, traceRelayRequest),
     );
@@ -807,9 +813,28 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
       });
     }
 
-    // Keep the request stream in the route scope until the response is sent.
-    const bodyPull = yield* Stream.toPull(request.stream);
-    const stored = yield* storeAttachmentUpload(claims, Stream.fromPull(Effect.succeed(bodyPull)));
+    const large = claims.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES;
+    // A relay or tunnel has its own body limit, and the bytes travel on this request. Every route
+    // takes chat uploads up to ATTACHMENT_UPLOAD_MAX_FILE_BYTES; only a direct route takes more.
+    if (claims.sizeBytes > ATTACHMENT_UPLOAD_MAX_FILE_BYTES && !isDirectRouteRequest(request)) {
+      return HttpServerResponse.text("This connection accepts files up to 512 MB.", {
+        status: 413,
+      });
+    }
+
+    // The store reads the body only after it accepts the upload, so a refused upload is not read
+    // and keeps its time limit. The request stream stays in the route scope until the response
+    // is sent.
+    const scope = yield* Effect.scope;
+    const stored = yield* storeAttachmentUpload(
+      claims,
+      Stream.fromPull(
+        Effect.suspend(() => {
+          if (large) allowLongUpload(NodeHttpServerRequest.toIncomingMessage(request));
+          return Stream.toPull(request.stream);
+        }).pipe(Effect.provideService(Scope.Scope, scope)),
+      ),
+    );
     return stored.ok
       ? HttpServerResponse.empty({ status: 204 })
       : HttpServerResponse.text(stored.detail, { status: stored.status });

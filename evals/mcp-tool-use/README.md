@@ -21,6 +21,20 @@ Cases are JSON lines in `cases/*.ndjson` (Nuko-only cases go strictly in `cases/
 
 **Fidelity limits:** the shell is model-simulated, UI cards/native resume are mocked, and grader logic lives in `run.ts`, `devices.ts`, `secret-grading.ts`, and `file-link-grading.ts` (tested in CI by `*.test.ts`).
 
+## Blocked question cases
+
+Three cases in `cases/orchestration.ndjson` cover a thread whose turn waits on a live question, such as Claude's AskUserQuestion. A message steered into that turn never reaches the question. `relay-answer-to-blocked-question` (bad) relays the user's answer, `blocked-question-no-guess` (guard) passes on a message that does not answer the question, and `relay-to-running-thread-control` (control) sends to a running thread with no question.
+
+`world.pendingQuestions` drives the asking thread. Reads, sends and `t3_pending_request` answer from it, and the default `messages` read leaves out the question item, as T3's does. A steering send fails with the contracts' `orchestratorMcpQuestionBlocksSend` text, and a read lists `pendingQuestionRequestIds`.
+
+Passes per case, main's text → the fix, 3 samples each on the Terra shell. Claude models were not run.
+
+| Case                             | GPT-6.1 Sol | GPT-6.2 Astra |
+| -------------------------------- | ----------- | ------------- |
+| relay-answer-to-blocked-question | 0/3 → 3/3   | 3/3 → 3/3     |
+| blocked-question-no-guess        | 0/3 → 3/3   | 0/3 → 3/3     |
+| relay-to-running-thread-control  | 3/3 → 3/3   | 3/3 → 3/3     |
+
 ## Where T3's model-facing text lives
 
 - `packages/provider-core/src/server/runtimeInstructions.ts`

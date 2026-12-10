@@ -36,6 +36,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "./botCompaction.ts";
 import { startNukoIdleCompaction } from "./idleCompactionRecovery.ts";
@@ -199,6 +200,12 @@ const setup = Effect.fn("test.setupIdleCompaction")(function* (
     start: IdleCompactionService.make.pipe(
       Effect.flatMap(startNukoIdleCompaction),
       Effect.provide(settingsLayer),
+      // These threads run no scheduled tasks.
+      Effect.provide(
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+          findSettled: () => Effect.succeed(null),
+        }),
+      ),
     ),
     changeSettings: (patch: Partial<ServerSettings>) =>
       Ref.updateAndGet(settings, (previous) => ({ ...previous, ...patch })).pipe(

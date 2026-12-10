@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { NonNegativeInt, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 import {
   ATTACHMENT_UPLOAD_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
 } from "./chatAttachment.ts";
@@ -119,19 +120,26 @@ const ImageAttachmentCreateUploadUrlInput = Schema.Struct({
   ),
 });
 
-const FileAttachmentCreateUploadUrlInput = Schema.Struct({
-  type: Schema.Literal("file"),
-  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
-  mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
-  sizeBytes: NonNegativeInt.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(ATTACHMENT_UPLOAD_MAX_FILE_BYTES),
-  ),
-});
+const fileAttachmentCreateUploadUrlInput = (maxBytes: number) =>
+  Schema.Struct({
+    type: Schema.Literal("file"),
+    name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+    mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+    sizeBytes: NonNegativeInt.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(maxBytes),
+    ),
+  });
 
+/** The server refuses a file past the route-independent cap unless the upload arrives on a direct route. */
 export const AttachmentCreateUploadUrlInput = Schema.Union([
   ImageAttachmentCreateUploadUrlInput,
-  FileAttachmentCreateUploadUrlInput,
+  fileAttachmentCreateUploadUrlInput(PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES),
+]);
+/** Uploads an agent tool prepares stay within the cap every route accepts. */
+export const AgentAttachmentCreateUploadUrlInput = Schema.Union([
+  ImageAttachmentCreateUploadUrlInput,
+  fileAttachmentCreateUploadUrlInput(ATTACHMENT_UPLOAD_MAX_FILE_BYTES),
 ]);
 export type AttachmentCreateUploadUrlInput = typeof AttachmentCreateUploadUrlInput.Type;
 

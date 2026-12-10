@@ -59,6 +59,7 @@ import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import {
   allowSlowRequestBodies,
+  exemptLongUploadsFromRequestTimeout,
   guardHttpResponseWriteErrors,
   keepIdleConnections,
   rejectRequestsUntilServing,
@@ -441,7 +442,9 @@ const layerHttpServer = Layer.unwrap(
       () => {
         const server = rejectRequestsUntilServing(
           allowSlowRequestBodies(
-            keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+            exemptLongUploadsFromRequestTimeout(
+              keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+            ),
             { exemptPostPath: (path) => path.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`) },
           ),
           () => Ref.getUnsafe(migrationProgress.current),

@@ -10633,6 +10633,68 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
+  it.effect("rejects moving a queued message ahead of a queued wake notification", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("queue-reorder-ahead-of-wake");
+      const messageId = (key: string) => MessageId.make(`${threadId}:${key}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId: ProjectId.make(`${threadId}:project`),
+        title: "Reorder ahead of a wake",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      for (const key of ["active", "wake", "queued"]) {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:message:${key}`),
+          threadId,
+          messageId: messageId(key),
+          text: key,
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
+          ...(key === "wake"
+            ? {
+                createdBy: "agent" as const,
+                creationSource: "provider" as const,
+                notification: {
+                  source: { kind: "background_task" as const },
+                  outcome: "updated" as const,
+                  summary: "Background activity updated",
+                },
+              }
+            : { createdBy: "user" as const, creationSource: "web" as const }),
+        });
+      }
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const runFor = (key: string) =>
+        before.runs.find((run) => run.userMessageId === messageId(key))!;
+      const rejected = yield* orchestrator
+        .dispatch({
+          type: "queued-run.reorder",
+          commandId: CommandId.make(`${threadId}:reorder`),
+          threadId,
+          runId: runFor("queued").id,
+          beforeRunId: runFor("wake").id,
+        })
+        .pipe(Effect.flip);
+      assert.equal(
+        rejected.cause,
+        "Queued messages cannot be reordered ahead of automatic completion delivery.",
+      );
+      assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, before.runs);
+    }),
+  );
+
   it.effect("starts a provider wake queued behind a run that fails, holding the rest", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -14004,7 +14066,8 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
               (err as { readonly error?: { readonly _tag?: string } }).error?._tag,
               "OrchestratorNewerMessageError",
             );
-            const msg = (err as { readonly error?: { readonly message?: string } }).error?.message ?? "";
+            const msg =
+              (err as { readonly error?: { readonly message?: string } }).error?.message ?? "";
             assert.include(msg, `${threadId}:m-ui`);
             assert.include(msg, "[withheld]");
             assert.notInclude(msg, "topSecretTok");
@@ -14052,8 +14115,16 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
           // Idempotent replay of the winning commandId succeeds without self-conflicting.
           const winningCmd =
             bot1Exit._tag === "Success"
-              ? { cmd: `${threadId}:bot-concurrent-1`, msg: `${threadId}:m-c1`, text: "Bot 1 answer" }
-              : { cmd: `${threadId}:bot-concurrent-2`, msg: `${threadId}:m-c2`, text: "Bot 2 answer" };
+              ? {
+                  cmd: `${threadId}:bot-concurrent-1`,
+                  msg: `${threadId}:m-c1`,
+                  text: "Bot 1 answer",
+                }
+              : {
+                  cmd: `${threadId}:bot-concurrent-2`,
+                  msg: `${threadId}:m-c2`,
+                  text: "Bot 2 answer",
+                };
           const replay = yield* orchestrator.dispatch({
             type: "message.dispatch",
             commandId: CommandId.make(winningCmd.cmd),
