@@ -4,6 +4,7 @@ import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 const EMAIL_PATTERN = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu;
 const PHONE_PATTERN = /\+?\d[\d ().-]{7,}\d/gu;
 const SSN_PATTERN = /\b\d{3}-\d{2}-\d{4}\b/gu;
+const HOME_PATH_PATTERN = /(?:\/(?:Users|home)\/|C:\\Users\\)[^\s/\\"'<>|,;)]+/giu;
 const PO_BOX_PATTERN = /\bP\.?\s*O\.?\s*Box\s+\d+(?:-[\dA-Z]+)?\b/giu;
 const UNIT_PART =
   "(?:(?:Apt|Apartment|Suite|Ste|Unit|Fl|Floor)\\b\\.?\\s*#?\\s*[\\p{L}\\p{N}-]+|#\\s*[\\p{L}\\p{N}-]+)";
@@ -43,12 +44,30 @@ const stripCitationUrls = (text: string): string =>
 const maskPersonalContacts = (text: string): string =>
   text
     .normalize("NFC")
+    .replace(HOME_PATH_PATTERN, "~")
     .replace(EMAIL_PATTERN, "[email]")
     .replace(SSN_PATTERN, "[ssn]")
     .replace(PO_BOX_PATTERN, "[address]")
     .replace(CITY_STATE_ZIP_ADDRESS_PATTERN, "[address]")
     .replace(STREET_ADDRESS_PATTERN, "[address]")
     .replace(PHONE_PATTERN, (match) => (match.replace(/\D/gu, "").length >= 9 ? "[phone]" : match));
+
+/**
+ * Strips query parameters, fragments, and embedded credentials from PR URLs before masking.
+ */
+export const sanitizePullRequestUrl = (raw: string | null | undefined): string | null => {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const clean = `${parsed.origin}${parsed.pathname}`;
+    return maskActivityField(clean, 260);
+  } catch {
+    return null;
+  }
+};
 
 /**
  * Strips citation URLs that carry URL-encoded text, withholds detected secrets whole, masks

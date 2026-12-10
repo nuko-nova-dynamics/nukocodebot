@@ -16,6 +16,7 @@ import {
   makeUserActivityAggregator,
   type PeerLinkSummary,
 } from "./collector.ts";
+import { ExternalSessionConfig } from "./externalSessions.ts";
 import { maskActivityText } from "./masking.ts";
 import { NukoPeerUserActivity, nukoPeerUserActivityAction } from "./peerTool.ts";
 import type { UserActivitySnapshot } from "./types.ts";
@@ -478,6 +479,7 @@ describe("AlreadyHandled user-activity collector", () => {
           Layer.mergeAll(
             makeSqliteLayer(),
             envLayer,
+            Layer.succeed(ExternalSessionConfig, { paths: null }),
             Layer.succeed(
               McpInvocationContext.McpInvocationContext,
               botScope as unknown as McpInvocationContext.McpInvocationScope,

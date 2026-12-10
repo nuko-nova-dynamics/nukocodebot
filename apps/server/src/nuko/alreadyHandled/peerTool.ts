@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, Tool } from "effect/ai";
 
+import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
@@ -19,6 +20,12 @@ import {
   MAX_ENTRIES_PER_MACHINE,
   MAX_LOOKBACK_DAYS,
 } from "./collector.ts";
+import {
+  defaultExternalSessionPaths,
+  excludeStateDirFromExternalPaths,
+  ExternalSessionConfig,
+  makeExternalSessionCollectors,
+} from "./externalSessions.ts";
 import { UserActivitySnapshot } from "./types.ts";
 
 const PeerParameters = Schema.Struct({
@@ -106,11 +113,22 @@ export const nukoPeerUserActivityAction = Effect.fn("Nuko.peerUserActivity")(fun
     onNone: () => scope.environmentId ?? null,
     onSome: (value) => value.environmentId,
   });
+  const externalConfigOpt = yield* Effect.serviceOption(ExternalSessionConfig);
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const rawPaths = Option.match(externalConfigOpt, {
+    onNone: () => defaultExternalSessionPaths(),
+    onSome: (config) => config.paths,
+  });
+  const resolvedPaths = excludeStateDirFromExternalPaths(
+    rawPaths,
+    Option.isSome(serverConfigOpt) ? serverConfigOpt.value.stateDir : undefined,
+  );
   return yield* collectLocalUserActivity(sqlOpt.value, {
     machine,
     environmentId,
     lookbackDays: input.lookbackDays,
     limit: input.limit,
+    extraCollectors: makeExternalSessionCollectors(resolvedPaths),
   }).pipe(
     Effect.mapError(() =>
       mcpFailure(

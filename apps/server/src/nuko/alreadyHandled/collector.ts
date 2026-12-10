@@ -16,7 +16,12 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
-import { isAutomatedActivity, maskActivityField, maskActivityText } from "./masking.ts";
+import {
+  isAutomatedActivity,
+  maskActivityField,
+  maskActivityText,
+  sanitizePullRequestUrl,
+} from "./masking.ts";
 import {
   UserActivityEntry,
   UserActivitySnapshot,
@@ -85,7 +90,7 @@ const pullRequestsOf = (payload: Record<string, unknown>): Array<string> => {
   for (const raw of links) {
     const link = asRecord(raw);
     if (link.source === "stack-dismissed") continue;
-    const url = maskActivityField(asString(link.url), 260);
+    const url = sanitizePullRequestUrl(asString(link.url));
     if (url === null) continue;
     const state = asString(asRecord(link.snapshot).state) ?? "unknown";
     out.push(`${url} (${state})`);
@@ -105,22 +110,124 @@ const formatThreadLink = (
   );
 };
 
+export interface ExtraActivityResult {
+  readonly entries: ReadonlyArray<UserActivityEntry>;
+  readonly truncated: boolean;
+}
+
+export type ExtraActivityCollector = (input: {
+  readonly machine: string;
+  readonly environmentId: string | null;
+  readonly sinceIso: string;
+  readonly limit: number;
+}) => Effect.Effect<ExtraActivityResult>;
+
 export interface LocalUserActivityInput {
   readonly machine: string;
   readonly environmentId: string | null;
   readonly lookbackDays?: number | undefined;
   readonly limit?: number | undefined;
   readonly nowMs?: number | undefined;
-  /** Optional hook for PR 2's read-only external session scanners (Codex, Claude, official T3). */
-  readonly extraCollectors?: ReadonlyArray<
-    (input: {
-      readonly machine: string;
-      readonly environmentId: string | null;
-      readonly sinceIso: string;
-      readonly limit: number;
-    }) => Effect.Effect<ReadonlyArray<UserActivityEntry>>
-  >;
+  /** Optional hook for read-only external session scanners (Codex, Claude, official T3). */
+  readonly extraCollectors?: ReadonlyArray<ExtraActivityCollector>;
 }
+
+const SOURCE_PRIORITY: Readonly<Record<UserActivityEntry["source"], number>> = {
+  nuko: 0,
+  t3_official: 1,
+  codex_session: 2,
+  claude_session: 3,
+};
+
+const DEDUPE_WINDOW_MS = 15 * 60_000;
+const DEDUPE_MIN_PREFIX_CHARS = 24;
+const DEDUPE_PREFIX_CHARS = 120;
+
+const normalizePromptPrefix = (text: string): string => {
+  const collapsed = text.toLowerCase().replace(/\s+/gu, " ").trim();
+  if (collapsed.length < DEDUPE_MIN_PREFIX_CHARS || collapsed === "[withheld: secret]") return "";
+  return collapsed.slice(0, DEDUPE_PREFIX_CHARS);
+};
+
+const timeDistanceMs = (a: UserActivityEntry, b: UserActivityEntry): number => {
+  const createdA = Date.parse(a.createdAt);
+  const createdB = Date.parse(b.createdAt);
+  if (Number.isFinite(createdA) && Number.isFinite(createdB)) {
+    return Math.abs(createdA - createdB);
+  }
+  const updatedA = Date.parse(a.updatedAt);
+  const updatedB = Date.parse(b.updatedAt);
+  if (Number.isFinite(updatedA) && Number.isFinite(updatedB)) {
+    return Math.abs(updatedA - updatedB);
+  }
+  return Number.POSITIVE_INFINITY;
+};
+
+/**
+ * Deduplicates entries across Nuko, official T3, Codex, and Claude transcripts so Nuko threads
+ * (with clickable links) win over duplicate standalone transcripts of the same conversation.
+ * Only deduplicates across different sources, matching each higher-priority entry to at most one
+ * closest-in-time lower-source copy within the 15-minute window.
+ */
+export const dedupeUserActivityEntries = (
+  entries: ReadonlyArray<UserActivityEntry>,
+): ReadonlyArray<UserActivityEntry> => {
+  const ordered = [...entries].toSorted((a, b) => {
+    const prioDiff = SOURCE_PRIORITY[a.source] - SOURCE_PRIORITY[b.source];
+    if (prioDiff !== 0) return prioDiff;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+
+  // First remove exact (source, id) duplicates.
+  const seenKeys = new Set<string>();
+  const unique: Array<UserActivityEntry> = [];
+  for (const entry of ordered) {
+    const key = `${entry.source}:${entry.id}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    unique.push(entry);
+  }
+
+  // Group by normalized prompt prefix and match each higher-priority entry to at most one closest
+  // lower-priority entry per distinct source within DEDUPE_WINDOW_MS.
+  const byPrefix = new Map<string, Array<UserActivityEntry>>();
+  for (const entry of unique) {
+    const prefix = normalizePromptPrefix(entry.firstUser);
+    if (prefix === "") continue;
+    const list = byPrefix.get(prefix) ?? [];
+    list.push(entry);
+    byPrefix.set(prefix, list);
+  }
+
+  const suppressed = new Set<string>();
+  for (const group of byPrefix.values()) {
+    if (group.length < 2) continue;
+    for (const higher of group) {
+      const higherKey = `${higher.source}:${higher.id}`;
+      if (suppressed.has(higherKey)) continue;
+      const bestByLowerSource = new Map<
+        UserActivityEntry["source"],
+        { readonly key: string; readonly dist: number }
+      >();
+      for (const candidate of group) {
+        if (SOURCE_PRIORITY[candidate.source] <= SOURCE_PRIORITY[higher.source]) continue;
+        const candKey = `${candidate.source}:${candidate.id}`;
+        if (suppressed.has(candKey)) continue;
+        const dist = timeDistanceMs(higher, candidate);
+        if (dist > DEDUPE_WINDOW_MS) continue;
+        const prev = bestByLowerSource.get(candidate.source);
+        if (prev === undefined || dist < prev.dist) {
+          bestByLowerSource.set(candidate.source, { key: candKey, dist });
+        }
+      }
+      for (const match of bestByLowerSource.values()) {
+        suppressed.add(match.key);
+      }
+    }
+  }
+
+  return unique.filter((entry) => !suppressed.has(`${entry.source}:${entry.id}`));
+};
 
 interface ThreadRow {
   readonly thread_id: string;
@@ -434,25 +541,32 @@ export const collectLocalUserActivity = Effect.fn("AlreadyHandled.collectLocalUs
       });
     }
 
-    const extraResults =
+    const extraBatches =
       input.extraCollectors === undefined || input.extraCollectors.length === 0
         ? []
-        : (yield* Effect.forEach(
+        : yield* Effect.forEach(
             input.extraCollectors,
             (collector) =>
               collector({
                 machine: machineLabel,
                 environmentId: input.environmentId,
                 sinceIso,
-                limit,
-              }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<UserActivityEntry>)),
+                limit: limit + 1,
+              }).pipe(
+                Effect.orElseSucceed((): ExtraActivityResult => ({
+                  entries: [],
+                  truncated: false,
+                })),
+              ),
             { concurrency: 3 },
-          )).flat();
+          );
+    const extraResults = extraBatches.flatMap((batch) => batch.entries);
+    const extraTruncated = extraBatches.some((batch) => batch.truncated);
 
-    const combined = [...nukoEntries, ...extraResults].toSorted((a, b) =>
+    const combined = dedupeUserActivityEntries([...nukoEntries, ...extraResults]).toSorted((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt),
     );
-    const truncated = hasMoreEligible || combined.length > limit;
+    const truncated = hasMoreEligible || extraTruncated || combined.length > limit;
     return {
       machine: machineLabel,
       environmentId: input.environmentId,
