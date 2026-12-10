@@ -234,6 +234,21 @@ export const findBehestServer = (
   );
 };
 
+/**
+ * Whether `servers` has a Behest MCP server at all, usable or not: one named `behest` or
+ * `behest-reader`, or one at atmybehest.com.
+ */
+export const hasBehestServer = (mcpServers: Readonly<Record<string, McpServerConfig>>): boolean =>
+  Object.entries(mcpServers).some(([name, server]) => {
+    if (/^behest(?:-reader)?$/iu.test(name)) return true;
+    if (server.transport.type !== "http") return false;
+    try {
+      return new URL(server.transport.url).hostname === BEHEST_HOST;
+    } catch {
+      return false;
+    }
+  });
+
 /** Behest's API, signed in with the agent token saved for its MCP server. */
 export const behestAccess = (
   mcpServers: Readonly<Record<string, McpServerConfig>>,

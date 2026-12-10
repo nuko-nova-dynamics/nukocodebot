@@ -3,7 +3,7 @@ import { TURN_RECALL_FRAME } from "../../src/nuko/memory/turnMemory.ts";
 import type { EvalCase, FactPattern } from "./cases.ts";
 
 const {
-  aboutJulio: ABOUT_JULIO,
+  aboutOwner,
   footer: FOOTER,
   heading: HEADING,
   missed: MISSED,
@@ -39,7 +39,7 @@ export function parseInjected(prompt: string, base: string): Injected {
   let missed: string[] = [];
   let section: "memory" | "julio" = "memory";
   for (const [index, line] of lines.entries()) {
-    if (line === ABOUT_JULIO.trimEnd() && section === "memory") section = "julio";
+    if (line === aboutOwner().trimEnd() && section === "memory") section = "julio";
     else if (line.startsWith(MISSED) && index === lines.length - 1) {
       missed = line
         .slice(MISSED.length)

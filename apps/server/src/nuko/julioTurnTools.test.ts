@@ -19,10 +19,9 @@ import { nukoBotGoalsUpdateAction } from "./botGoalsTool.ts";
 import { nukoBotProjectsUpdateAction } from "./botProjectsTool.ts";
 import { nukoBotNotificationsAction } from "./notifications/tools.ts";
 import { nukoTestBotRun } from "./testing/botRun.ts";
-import { setNukoOwner } from "./owner.ts";
+import { JULIO_OWNER, setNukoOwner, swapNukoOwner } from "./owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const here = EnvironmentId.make("env-here");
 const botId = ThreadId.make("bot-nico");

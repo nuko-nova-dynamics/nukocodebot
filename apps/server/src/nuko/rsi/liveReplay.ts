@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 
 import { clipMemoryText } from "../memory/hygiene.ts";
+import { ownerWords } from "../owner.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import type { RsiBenchmarkDomain } from "./holdoutCases.ts";
 import { detectClaimRelationship, tokenizeForMatching } from "./knowledge.ts";
@@ -313,10 +314,10 @@ export const evaluateLiveMemoryReplayCase = (
   });
 
   // Match turnMemory.ts prompt framing overhead (HEADING 83 + FOOTER 19 = 102 chars;
-  // ABOUT_JULIO 13 chars; JSON-quoted clipped line + newline) so memories that fit the
+  // ABOUT_JULIO "About <owner>:\n", 13 chars for Julio; JSON-quoted clipped line + newline) so memories that fit the
   // optimizer's raw budget but get dropped during rendering are not credited by replay.
   const RECALL_FRAME_OVERHEAD_CHARS = 102;
-  const ABOUT_JULIO_HEADER_CHARS = 13;
+  const ABOUT_JULIO_HEADER_CHARS = `About ${ownerWords().name}:\n`.length;
   const memoryRenderBudget = Math.max(0, policy.promptBudgetChars - RECALL_FRAME_OVERHEAD_CHARS);
   const julioRenderBudget = Math.max(0, policy.aboutJulioBudgetChars - ABOUT_JULIO_HEADER_CHARS);
   let memoryRenderedChars = 0;

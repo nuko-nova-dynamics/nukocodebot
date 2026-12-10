@@ -1,6 +1,5 @@
 import {
   type EnvironmentId,
-  NUKO_DREAM_CHECKLIST,
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
   NUKO_HEARTBEAT_CHECKLIST,
@@ -12,9 +11,9 @@ import {
   type RoutineListResult,
   type RoutineRun,
   type RoutineSaveInput,
-  ROUTINE_NEEDS_JULIO_NOW,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
-  routineNeedsJulioNow,
+  isRoutineNeedsNowLine,
+  routineNeedsOwnerNow,
   type ScheduledTaskId,
   type ScheduledTaskUpsertSchedule,
   type ThreadId,
@@ -273,7 +272,10 @@ export function heartbeatSaveInput(
   };
 }
 
-/** Turns on a Bot's nightly dream reflection; null once it has one. */
+/**
+ * Turns on a Bot's nightly dream reflection; null once it has one. The prompt is left to the
+ * server, which fills in the default checklist naming its owner.
+ */
 export function dreamSaveInput(
   botThreadId: RoutineSaveInput["botThreadId"],
   routines: ReadonlyArray<Routine>,
@@ -282,7 +284,6 @@ export function dreamSaveInput(
   return {
     botThreadId,
     title: NUKO_DREAM_TITLE,
-    prompt: NUKO_DREAM_CHECKLIST,
     enabled: true,
     schedule: { type: "fixed_time", timeOfDay: NUKO_DREAM_TIME },
     projectId: null,
@@ -322,14 +323,26 @@ export interface RoutineRunView {
 const MARKDOWN_LEAD = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/u;
 
 /**
- * The first line of a result worth showing, without the NEEDS JULIO NOW marker or markdown. A
- * heading such as "## Heartbeat" names the report, so the line after it says more.
+ * Whether a run's result needs the owner now. The server decides it with the owner it knows; a
+ * run settled before it recorded that counts only the fixed markers (NEEDS JULIO NOW, NEEDS OWNER
+ * NOW), since this client does not know the owner's name.
  */
-function routineRunSummary(text: string): string | null {
-  const lines = text
+function runNeedsOwnerNow(run: RoutineRun): boolean {
+  return run.needsOwnerNow ?? routineNeedsOwnerNow(run.text, null);
+}
+
+/**
+ * The first line of a result worth showing, without its needs-now marker or markdown. A heading
+ * such as "## Heartbeat" names the report, so the line after it says more.
+ */
+function routineRunSummary(run: RoutineRun): string | null {
+  const nonEmpty = run.text
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line !== "" && line !== ROUTINE_NEEDS_JULIO_NOW);
+    .filter((line) => line !== "");
+  const lines = (runNeedsOwnerNow(run) ? nonEmpty.slice(1) : nonEmpty).filter(
+    (line) => !isRoutineNeedsNowLine(line, null),
+  );
   const line = lines.find((candidate) => !candidate.startsWith("#")) ?? lines[0];
   const first = line?.replace(MARKDOWN_LEAD, "").replaceAll("**", "").trim();
   return first === undefined || first === "" ? null : first;
@@ -352,7 +365,7 @@ export function routineRunStatus(
 ): RoutineRunView {
   const handled = run.handled === true;
   const superseded = run.resultKind === "failed" && options.laterRunSucceeded === true;
-  const summary = routineRunSummary(run.text);
+  const summary = routineRunSummary(run);
   const view = (status: RoutineRunStatus, attention = false): RoutineRunView => ({
     status,
     needsYou: null,
@@ -370,7 +383,7 @@ export function routineRunStatus(
   if (run.state === "abandoned") return view("abandoned");
   if (run.resultKind === "nothing") return view("nothing");
   if (run.resultKind === "attention") {
-    return routineNeedsJulioNow(run.text) && !handled
+    return runNeedsOwnerNow(run) && !handled
       ? { ...view("needsYou", true), needsYou: "result" }
       : view("reported");
   }

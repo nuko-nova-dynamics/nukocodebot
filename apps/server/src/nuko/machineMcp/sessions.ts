@@ -13,6 +13,7 @@ import {
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 import type { NukoMachineMcpServer } from "./discovery.ts";
+import { ownerWords } from "../owner.ts";
 import {
   NukoMcpOAuthProvider,
   type NukoMcpOAuthStore,
@@ -125,7 +126,7 @@ const isUnauthorized = (error: unknown) => {
 const signInError = (name: string) =>
   new NukoMachineMcpError(
     "needs-sign-in",
-    `${name} needs a sign-in on this machine: it refused Nuko's request as unauthorized. Call t3_bot_mcp_list with server ${name} and signIn true here for a link Julio opens once; Nuko then keeps the sign-in on this machine, and other machines call ${name} through it.`,
+    `${name} needs a sign-in on this machine: it refused Nuko's request as unauthorized. Call t3_bot_mcp_list with server ${name} and signIn true here for a link ${ownerWords().name} opens once; Nuko then keeps the sign-in on this machine, and other machines call ${name} through it.`,
   );
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));

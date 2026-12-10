@@ -35,6 +35,7 @@ import {
 import { boxClosing, managedBoxes } from "./registry.ts";
 import { readBoxUsage, recordGone, windowUsage } from "./usage.ts";
 import { boxesIn, type BoxRow, readBox, updateBox } from "./store.ts";
+import { renderOwnerText } from "../owner.ts";
 
 /** A box thread is read this often while a turn runs there; never while idle. */
 export const WATCH_EVERY_MS = 60_000;
@@ -360,8 +361,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       text: [
         question,
         questionId === null
-          ? "No Bot here can hold the question: tell Julio, and delete the box by hand once he decides (unlink its environment, then instabox rm by id)."
-          : "Julio has a card for it on his Needs you list; Nuko acts on his answer.",
+          ? renderOwnerText(
+              "No Bot here can hold the question: tell {{owner}}, and delete the box by hand once {{they}} {{verb:decides|decide}} (unlink its environment, then instabox rm by id).",
+            )
+          : renderOwnerText(
+              "{{Owner}} has a card for it on {{their}} Needs you list; Nuko acts on {{their}} answer.",
+            ),
       ].join("\n"),
     });
   });

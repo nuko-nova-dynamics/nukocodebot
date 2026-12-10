@@ -21,6 +21,19 @@ export const setNukoOwner = (owner: NukoOwner): void => {
   for (const listener of listeners) listener(owner);
 };
 
+/**
+ * Sets the owner and returns a function that puts the previous one back. Tests use it as
+ * `beforeEach(() => swapNukoOwner(JULIO_OWNER))`, which restores after each test.
+ */
+export const swapNukoOwner = (owner: NukoOwner): (() => void) => {
+  const previous = current;
+  setNukoOwner(owner);
+  return () => setNukoOwner(previous);
+};
+
+/** The owner Julio's installs have. Tests that pin his text set it. */
+export const JULIO_OWNER: NukoOwner = { name: "Julio", pronouns: "he" };
+
 /** Each owner change, starting from the current owner. */
 export const nukoOwnerChanges: Stream.Stream<NukoOwner> = Stream.callback<NukoOwner>(
   Effect.fnUntraced(function* (queue) {
@@ -175,3 +188,12 @@ export const renderOwnerJson = <A>(value: A, who: NukoOwner = current): A => {
   }
   return value;
 };
+
+/**
+ * Whether text is the template itself or the template as rendered for an owner Nuko has issued it
+ * for: Julio (installs from before the owner setting), no owner yet ("the user"), or today's owner.
+ * Any other text, even one that differs only in the name, was edited.
+ */
+export const isRenderedForKnownOwner = (text: string, template: string): boolean =>
+  text === template ||
+  [JULIO_OWNER, DEFAULT_NUKO_OWNER, current].some((who) => renderOwnerText(template, who) === text);

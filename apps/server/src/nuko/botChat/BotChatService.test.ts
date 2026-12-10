@@ -23,7 +23,8 @@ import * as NukoBotChat from "./BotChatService.ts";
 import { nukoMemorySaved } from "./chatEvents.ts";
 import { nukoClip } from "./clip.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
-import { NUKO_DEFAULT_VOICE } from "../voice/store.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { NUKO_DEFAULT_VOICE, NUKO_LEGACY_VOICE } from "../voice/store.ts";
 
 const botId = ThreadId.make("bot-acme");
 const isChatEvent = Schema.is(NukoBotChatEvent);
@@ -441,6 +442,70 @@ describe("a change to Julio's voice", () => {
         assert.strictEqual(yield* fileSystem.readFileString(yield* voiceFile), proposed);
         assert.strictEqual(yield* file.read, before);
       }).pipe(withChat()),
+  );
+
+  it.effect(
+    "keeps a card built on the old profile open on an install from before the owner setting",
+    () =>
+      Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        const sql = yield* SqlClient.SqlClient;
+        const fileSystem = yield* FileSystem.FileSystem;
+        // A thread from before the owner setting: this install upgraded and never saved a voice.
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+          thread_id: "bot-old",
+          project_id: "project-1",
+          title: "bot-old",
+          default_provider: "codex",
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_at: "2026-11-20T00:00:00.000Z",
+          updated_at: "2026-11-20T00:00:00.000Z",
+          payload_json: JSON.stringify({ botConfig: { enabled: true } }),
+        })}`;
+        const proposed = `${NUKO_LEGACY_VOICE}- No sign-off.\n`;
+        const voice = yield* chat.propose({
+          botThreadId: botId,
+          base: NUKO_LEGACY_VOICE,
+          proposed,
+          reason: "You cut every sign-off.",
+          target: "voice",
+        });
+        // Opening Bot Chat before anything reads the voice must not mark the card outdated.
+        const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+        const card = (state._tag === "Some" ? state.value.proposals : []).find(
+          (proposal) => proposal.proposalId === voice,
+        );
+        assert.strictEqual(card?.status, "open");
+        assert.isFalse(yield* fileSystem.exists(yield* voiceFile));
+        const decided = yield* chat.decide({
+          threadId: botId,
+          proposalId: voice,
+          decision: "update",
+        });
+        assert.strictEqual(decided.status, "applied");
+        assert.strictEqual(yield* fileSystem.readFileString(yield* voiceFile), proposed);
+      }).pipe(withChat()),
+  );
+
+  it.effect("names the owner when a voice card's base is out of date", () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+      const refused = yield* Effect.flip(
+        chat.propose({
+          botThreadId: botId,
+          base: "# Voice\n\n- Old.\n",
+          proposed: NUKO_DEFAULT_VOICE,
+          reason: "",
+          target: "voice",
+        }),
+      ).pipe(Effect.ensuring(Effect.sync(restore)));
+      assert.strictEqual(
+        refused.message,
+        "Alex's voice profile changed while you were proposing. Read it again with t3_bot_memory_read and retry.",
+      );
+    }).pipe(withChat()),
   );
 
   it.effect("rolls back question creation and announcement when durable outbox staging fails", () =>

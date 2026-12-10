@@ -30,6 +30,7 @@ import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoGoalSecretRefusal } from "./botGoals.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
+import { renderOwnerText } from "./owner.ts";
 import { resolveServerProtectedFolders } from "./fileRead/serverProtectedFolders.ts";
 
 const GoalsUpdateParameters = Schema.Struct({
@@ -119,7 +120,9 @@ export function nukoBotGoalToolEdit(input: {
     const secretRefusal = nukoGoalSecretRefusal(params, protectedPaths);
     if (secretRefusal !== null) return secretRefusal;
     if (input.mixed === true)
-      return "This turn holds Julio's message and another thread's, so it cannot tell who set the goal. Ask Julio to add it on your page or in a message of his own.";
+      return renderOwnerText(
+        "This turn holds {{owner's}} message and another thread's, so it cannot tell who set the goal. Ask {{owner}} to add it on your page or in a message of {{their}} own.",
+      );
     return {
       addGoal: {
         id: input.newId,
@@ -144,7 +147,9 @@ export function nukoBotGoalToolEdit(input: {
     if (goal.state === "open")
       return "This goal is still open. Complete or drop it first, then remove it.";
     if (goal.setBy === "julio" && !input.byJulio)
-      return "Julio set this goal, so only a turn his own message started can remove it.";
+      return renderOwnerText(
+        "{{Owner}} set this goal, so only a turn {{their}} own message started can remove it.",
+      );
     return { removeGoal: goal.id };
   }
   const change: NukoBotGoalChange =
@@ -174,7 +179,9 @@ export function nukoBotGoalToolEdit(input: {
     }
   }
   if (goal.setBy === "julio" && !input.byJulio && params.action !== "complete") {
-    return "Julio set this goal, so only a turn his own message started can change, drop or reopen it. You may complete it once it is met.";
+    return renderOwnerText(
+      "{{Owner}} set this goal, so only a turn {{their}} own message started can change, drop or reopen it. You may complete it once it is met.",
+    );
   }
   return { changeGoal: change };
 }

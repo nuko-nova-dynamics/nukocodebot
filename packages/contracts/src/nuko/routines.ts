@@ -52,13 +52,16 @@ export const NUKO_DREAM_TITLE = "Nightly dream";
 /** Server-local time well clear of the 04:00 update and 08:00 morning brief. */
 export const NUKO_DREAM_TIME = "02:30";
 
-/** Default reflection prompt for a Bot's nightly dream routine. */
+/**
+ * Default reflection prompt for a Bot's nightly dream routine. It names the owner with tokens such
+ * as {{owner's}}; the server renders them for the current owner when it saves the routine.
+ */
 export const NUKO_DREAM_CHECKLIST = `Nightly dream reflection. Review the snapshot of recent conversations, notes, and preferences below.
-1. Identify lasting preferences, corrections, or recurring patterns shown in Julio's own words (never from single hypotheticals, questions, tool errors, or secrets).
-2. Flag any line in preferences.md or a Bot note that Julio explicitly contradicted or superseded.
-3. Propose at most 3 high-value standing routines or notes if Julio repeated the same request across turns.
+1. Identify lasting preferences, corrections, or recurring patterns shown in {{owner's}} own words (never from single hypotheticals, questions, tool errors, or secrets).
+2. Flag any line in preferences.md or a Bot note that {{owner}} explicitly contradicted or superseded.
+3. Propose at most 3 high-value standing routines or notes if {{owner}} repeated the same request across turns.
 4. Never propose saving secrets, negative tool/capability failures, or unverified guesses; never auto-write shared memory across Bots.
-5. For every learned or outdated item, quote Julio's exact words from the numbered messages below and keep every number, path, and URL grounded in those quotes.
+5. For every learned or outdated item, quote {{owner's}} exact words from the numbered messages below and keep every number, path, and URL grounded in those quotes.
 If nothing durable emerged, end with NOTHING TO REPORT.`;
 
 /** The checklist a new heartbeat starts with. The Bot and Julio can change it like any prompt. */
@@ -71,14 +74,44 @@ export const NUKO_HEARTBEAT_CHECKLIST = `Heartbeat checklist. Check each line. R
 6. Standing goals: an overdue or stale open goal, an unblocked active or heartbeat-cadence goal with no open work advancing it, or an open goal whose criteria are already met.`;
 
 /**
- * The first line of a heartbeat's result when Julio must hear now: a failure, a decision that is
- * his, or a result he asked for. Without it, what the heartbeat raises only goes on his list.
+ * The first line of a heartbeat's result when the owner must hear now: a failure, a decision that
+ * is theirs, or a result they asked for. Without it, what the heartbeat raises only goes on their
+ * list. This is Julio's marker, which results saved before the owner setting carry; see
+ * {@link routineNeedsNowMarker} for the owner's.
  */
 export const ROUTINE_NEEDS_JULIO_NOW = "NEEDS JULIO NOW";
 
-/** Whether a result's first line is exactly the NEEDS JULIO NOW marker. */
-export const routineNeedsJulioNow = (text: string): boolean =>
-  text.trim().split("\n")[0]?.trim() === ROUTINE_NEEDS_JULIO_NOW;
+/** The needs-now marker when no plain owner name is set. */
+const ROUTINE_NEEDS_OWNER_NOW = "NEEDS OWNER NOW";
+
+const PLAIN_MARKER_NAME = /^[A-Z]+(?: [A-Z]+)*$/u;
+
+/**
+ * The needs-now marker for an owner: NEEDS <NAME> NOW with the name uppercased (NEEDS JULIO NOW for
+ * Julio), or NEEDS OWNER NOW when no name is set or the uppercased name is not plain letters.
+ */
+export const routineNeedsNowMarker = (ownerName: string): string => {
+  const name = ownerName.trim().toUpperCase();
+  return PLAIN_MARKER_NAME.test(name) ? `NEEDS ${name} NOW` : ROUTINE_NEEDS_OWNER_NOW;
+};
+
+/**
+ * Whether a line is exactly a needs-now marker Nuko issues: NEEDS JULIO NOW, NEEDS OWNER NOW, or
+ * the marker for `ownerName`. A null owner (a client that does not know it) matches only the first
+ * two. Any other NEEDS ... NOW line, such as NEEDS REVIEW NOW, is not one.
+ */
+export const isRoutineNeedsNowLine = (line: string, ownerName: string | null): boolean => {
+  const trimmed = line.trim();
+  return (
+    trimmed === ROUTINE_NEEDS_JULIO_NOW ||
+    trimmed === ROUTINE_NEEDS_OWNER_NOW ||
+    (ownerName !== null && trimmed === routineNeedsNowMarker(ownerName))
+  );
+};
+
+/** Whether a result's first line is exactly a needs-now marker for `ownerName`. */
+export const routineNeedsOwnerNow = (text: string, ownerName: string | null): boolean =>
+  isRoutineNeedsNowLine(text.trim().split("\n")[0] ?? "", ownerName);
 
 export const NUKO_ROUTINE_WS_METHODS = {
   routinesSubscribe: "nuko.routines.subscribe",
@@ -124,6 +157,11 @@ export const RoutineRun = Schema.Struct({
    * its wake started. Absent from servers before this field.
    */
   handled: Schema.optional(Schema.Boolean),
+  /**
+   * The server read the result's first line as a needs-now marker for the owner it had then.
+   * Absent from servers before this field and on runs settled before it.
+   */
+  needsOwnerNow: Schema.optional(Schema.Boolean),
 });
 export type RoutineRun = typeof RoutineRun.Type;
 

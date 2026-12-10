@@ -2,6 +2,7 @@ import type { ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { ownerWords } from "../owner.ts";
 import { cachedServiceAccountMappings, type ServiceAccountMapping } from "../serviceAccounts.ts";
 import { type MemoryMatch, invalidateTurnRecallCache } from "./engines.ts";
 import { nearDuplicate, stripRecallMetaSuffix } from "./hygiene.ts";
@@ -973,7 +974,7 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
           });
           const narrowedText = formatMemoryWithScope(cleanBody, {
             scope: mergedNarrowScope,
-            source: "Julio",
+            source: ownerWords().name,
           });
           for (const bank of retiredBanks) {
             const pendingKey = `${bank}\0${narrowedText}`;
@@ -1033,7 +1034,7 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
       }
       const scopedFact = formatMemoryWithScope(correction.correctedFact, {
         scope: replacementScope,
-        source: "Julio",
+        source: ownerWords().name,
       });
       if (!holdsSecret(scopedFact) && !alreadyHeld("own", scopedFact)) {
         const ok = yield* input.memory.remember(input.botThreadId, scopedFact).pipe(

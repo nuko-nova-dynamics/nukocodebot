@@ -1,8 +1,11 @@
 import type { NukoBotGoal, NukoNamedChainBot } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { nukoMemoryReadGoals } from "./botGoals.ts";
 import { nukoBotGoalToolEdit } from "./botGoalsTool.ts";
+import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const at = "2026-11-30T12:00:00.000Z";
 const julioGoal: NukoBotGoal = {
@@ -85,6 +88,24 @@ describe("nukoBotGoalToolEdit", () => {
       });
     expect(remove(false)).toContain("Julio set this goal");
     expect(remove(true)).toEqual({ removeGoal: "g1" });
+  });
+
+  it("names the owner who set a goal in its refusals", () => {
+    swapNukoOwner({ name: "Alex", pronouns: "they" });
+    expect(edit({ action: "update", goalId: "g1", state: "dropped" }, false)).toBe(
+      "Alex set this goal, so only a turn their own message started can change, drop or reopen it. You may complete it once it is met.",
+    );
+    const mixed = nukoBotGoalToolEdit({
+      params: { action: "add", text: "Tidy notes" },
+      goals: [],
+      byJulio: false,
+      mixed: true,
+      at,
+      newId: "new2",
+    });
+    expect(mixed).toBe(
+      "This turn holds Alex's message and another thread's, so it cannot tell who set the goal. Ask Alex to add it on your page or in a message of their own.",
+    );
   });
 
   it("refuses secrets in goal fields and credential paths in verifyCommand", () => {

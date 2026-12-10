@@ -407,7 +407,7 @@ describe("RSI Recursive Memory Optimizer", () => {
       });
 
       expect(out).toContain("Staging server listens on port 4000");
-      expect(out).toContain(TURN_RECALL_FRAME.aboutJulio);
+      expect(out).toContain(TURN_RECALL_FRAME.aboutOwner());
       expect(out).toContain("Julio prefers concise bullet summaries.");
       expect(out).not.toContain("Old staging port note");
       expect(out).not.toContain("gardening reminder");

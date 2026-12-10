@@ -1,5 +1,6 @@
 import type { RsiDomain } from "@t3tools/contracts";
 
+import { ownerWords } from "../owner.ts";
 import { holdsSecret } from "./secrets.ts";
 
 /**
@@ -662,8 +663,8 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
   ) {
     return null;
   }
-  const intro =
-    "Each item below cites unclipped attested message(s) sent by Julio. Candidate memories and outdated-entry proposals are pre-filtered for question marks, truncation, and common conditional wording; recurring ideas cite unclipped messages without conditional filtering. Read Julio's full message(s) below to confirm they state a settled fact rather than a question, condition, or caveat before saving. Dream summaries and ideas are unverified model proposals; never write shared memory during a dream wake.";
+  const { name, possessive } = ownerWords();
+  const intro = `Each item below cites unclipped attested message(s) sent by ${name}. Candidate memories and outdated-entry proposals are pre-filtered for question marks, truncation, and common conditional wording; recurring ideas cite unclipped messages without conditional filtering. Read ${possessive} full message(s) below to confirm they state a settled fact rather than a question, condition, or caveat before saving. Dream summaries and ideas are unverified model proposals; never write shared memory during a dream wake.`;
 
   const includedMessages = new Map<number, string>();
   const keptLearned: Array<string> = [];
@@ -737,22 +738,23 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
     const sorted = Array.from(includedMessages.entries()).toSorted((a, b) => a[0] - b[0]);
     sections.push(
       [
-        "Full attested messages from Julio:",
+        `Full attested messages from ${name}:`,
         ...sorted.map(([idx, msg]) => formatAttestedMessageLine(idx, msg)),
       ].join("\n"),
     );
   }
   if (keptLearned.length > 0) {
     sections.push(
-      ["Candidate memories (check Julio's full message above before saving):", ...keptLearned].join(
-        "\n",
-      ),
+      [
+        `Candidate memories (check ${possessive} full message above before saving):`,
+        ...keptLearned,
+      ].join("\n"),
     );
   }
   if (keptOutdated.length > 0) {
     sections.push(
       [
-        "Possibly outdated preferences or notes (check Julio's full message above before editing):",
+        `Possibly outdated preferences or notes (check ${possessive} full message above before editing):`,
         ...keptOutdated,
       ].join("\n"),
     );
@@ -760,7 +762,7 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
   if (keptIdeas.length > 0) {
     sections.push(
       [
-        "Unverified recurring workflow ideas (propose to Julio only if helpful):",
+        `Unverified recurring workflow ideas (propose to ${name} only if helpful):`,
         ...keptIdeas,
       ].join("\n"),
     );

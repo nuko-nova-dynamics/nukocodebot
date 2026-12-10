@@ -25,15 +25,17 @@ import {
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   loadNukoCompactionState,
-  NUKO_BOT_COMPACTION_INSTRUCTIONS,
+  nukoBotCompactionInstructions,
   NUKO_BOT_COMPACTION_MAX_BYTES,
-  NUKO_BOT_COMPACTION_PROMPT,
-  NUKO_PRE_COMPACTION_FLUSH_TEXT,
+  nukoBotCompactionPrompt,
+  nukoPreCompactionFlushText,
   nukoClaudeCompactionText,
   nukoCompactionCommand,
+  isServerPreCompactionFlushMessage,
   nukoGuardSendToUser,
   nukoShouldDropMaintenanceDispatch,
 } from "./botCompaction.ts";
+import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
 
 const NOW_MS = Date.parse("2026-11-29T12:00:00.000Z");
 const MINUTE_MS = 60_000;
@@ -170,11 +172,32 @@ const serverCompaction = {
 } as const;
 
 describe("Nuko Bot compaction", () => {
+  it("still recognizes a flush written for another owner", () => {
+    const restore = swapNukoOwner(JULIO_OWNER);
+    const writtenForJulio = nukoPreCompactionFlushText();
+    try {
+      swapNukoOwner({ name: "Alex", pronouns: "they" });
+      const flush = {
+        id: "pre-compact-flush:thread-1:run-1",
+        text: writtenForJulio,
+        createdBy: "agent",
+        creationSource: "server",
+      };
+      expect(isServerPreCompactionFlushMessage(flush)).toBe(true);
+      expect(isServerPreCompactionFlushMessage({ ...flush, creationSource: "user" })).toBe(false);
+      expect(isServerPreCompactionFlushMessage({ ...flush, id: "other:thread-1:run-1" })).toBe(
+        false,
+      );
+    } finally {
+      restore();
+    }
+  });
+
   it("sends the Bot's instructions for a server compaction on a Bot thread only", () => {
     expect(
       nukoClaudeCompactionText({ appThread: { botConfig, lineage }, message: serverCompaction }),
-    ).toBe(NUKO_BOT_COMPACTION_PROMPT);
-    expect(NUKO_BOT_COMPACTION_PROMPT.startsWith("/compact ")).toBe(true);
+    ).toBe(nukoBotCompactionPrompt());
+    expect(nukoBotCompactionPrompt().startsWith("/compact ")).toBe(true);
     expect(
       nukoClaudeCompactionText({
         appThread: { botConfig: null, lineage },
@@ -197,7 +220,28 @@ describe("Nuko Bot compaction", () => {
         message: { ...serverCompaction, text: "Open work update." },
       }),
     ).toBe("Open work update.");
-    expect(new TextEncoder().encode(NUKO_BOT_COMPACTION_INSTRUCTIONS).length).toBeLessThanOrEqual(
+    expect(new TextEncoder().encode(nukoBotCompactionInstructions()).length).toBeLessThanOrEqual(
+      NUKO_BOT_COMPACTION_MAX_BYTES,
+    );
+  });
+
+  it("names the owner in the compaction instructions and the pre-compaction flush", () => {
+    const restore = swapNukoOwner(JULIO_OWNER);
+    expect(nukoBotCompactionInstructions()).toContain(
+      "- Every question you asked Julio that he has not answered yet, with its Yes / No wording.",
+    );
+    expect(nukoBotCompactionInstructions()).toContain("- What Julio last asked for, in his words.");
+    expect(nukoPreCompactionFlushText()).toContain("Do not call send_to_user or message Julio.");
+    swapNukoOwner({ name: "Alex", pronouns: "they" });
+    const alex = nukoBotCompactionInstructions();
+    restore();
+    expect(alex).toContain(
+      "- Every question you asked Alex that they have not answered yet, with its Yes / No wording.",
+    );
+    expect(alex).toContain("- Approvals waiting on Alex, and what each one is for.");
+    expect(alex).toContain("- What Alex last asked for, in their words.");
+    expect(alex).not.toContain("Julio");
+    expect(new TextEncoder().encode(alex).length).toBeLessThanOrEqual(
       NUKO_BOT_COMPACTION_MAX_BYTES,
     );
   });
@@ -240,7 +284,7 @@ describe("Nuko Bot compaction", () => {
       alreadyFlushed: false,
     });
     expect(flush.kind).toBe("flush");
-    expect(flush.command.text).toBe(NUKO_PRE_COMPACTION_FLUSH_TEXT);
+    expect(flush.command.text).toBe(nukoPreCompactionFlushText());
     expect(flush.command.text).toContain("t3_bot_remember");
     expect(flush.command.text).not.toContain("t3_bot_memory_save");
 
@@ -342,7 +386,7 @@ describe("Nuko Bot compaction", () => {
           initialWindow,
           NOW_MS,
         );
-        expect(flushCmd.text).toBe(NUKO_PRE_COMPACTION_FLUSH_TEXT);
+        expect(flushCmd.text).toBe(nukoPreCompactionFlushText());
 
         const afterRestart = yield* loadNukoCompactionState;
         const failedFlushRun = {
@@ -416,7 +460,7 @@ describe("Nuko Bot compaction", () => {
               {
                 id: flushMessageId,
                 runId,
-                text: NUKO_PRE_COMPACTION_FLUSH_TEXT,
+                text: nukoPreCompactionFlushText(),
                 createdBy: "agent",
                 creationSource: "server",
               },

@@ -13,10 +13,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { botSessionInstructions } from "../../bots/botInstructions.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { makeClaudeQueryOptions } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import {
-  NUKO_BOT_COMPACTION_INSTRUCTIONS,
-  NUKO_BOT_COMPACTION_MAX_BYTES,
-} from "../botCompaction.ts";
+import { nukoBotCompactionInstructions, NUKO_BOT_COMPACTION_MAX_BYTES } from "../botCompaction.ts";
 import { appendRecall, TURN_RECALL_FRAME } from "../memory/turnMemory.ts";
 import { setNukoOwner } from "../owner.ts";
 import {
@@ -177,7 +174,7 @@ describe("Nuko constitution authority and lineage", () => {
             .map((entry) => entry.value)
             .join("\n"),
         ).toBe(updated);
-        expect(Buffer.byteLength(NUKO_BOT_COMPACTION_INSTRUCTIONS, "utf8")).toBeLessThanOrEqual(
+        expect(Buffer.byteLength(nukoBotCompactionInstructions(), "utf8")).toBeLessThanOrEqual(
           NUKO_BOT_COMPACTION_MAX_BYTES,
         );
       }),

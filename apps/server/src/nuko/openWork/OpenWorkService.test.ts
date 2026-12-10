@@ -1,5 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -58,6 +58,9 @@ import * as OpenWork from "./OpenWorkService.ts";
 import { ensureOpenWorkTable, makeOpenWorkStore } from "./openWorkStore.ts";
 import { bindingKey, claimReportedPullRequests } from "./reportedPullRequests.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const bot = ThreadId.make("thread-bot");
 const other = ThreadId.make("thread-other-bot");
@@ -1480,6 +1483,16 @@ it.effect("reminds as Julio's request unless the work was attested as someone el
     assert.notInclude(unknown, "Julio asked for it");
     assert.include(unknown, "Tell him the outcome with send_to_user");
     assert.include(yield* reminder("wake"), "A routine result nobody asked for");
+
+    // Another owner's reminders name them, with their pronouns.
+    swapNukoOwner({ name: "Alex", pronouns: "they" });
+    const alex = yield* reminder("julio");
+    assert.include(alex, "Alex asked for it, and they have not heard from you since.");
+    assert.include(alex, "Tell them the outcome with send_to_user");
+    const alexWake = yield* reminder("wake");
+    assert.include(alexWake, "If they asked for it or it needs them, tell them with send_to_user");
+    assert.include(alexWake, "and send them nothing.");
+    assert.notInclude(alex + alexWake, "Julio");
   }).pipe(provideSql),
 );
 

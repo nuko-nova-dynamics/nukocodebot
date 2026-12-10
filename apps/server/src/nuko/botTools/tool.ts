@@ -30,6 +30,7 @@ import { nukoCheckProjectExists } from "../botProjectsTool.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
 import { nukoSecretsVault } from "../linkedCommandOp.ts";
 import * as ReadOutcome from "../readOutcome.ts";
+import { ownerWords, renderOwnerText } from "../owner.ts";
 import {
   NukoDeferredBotTools,
   nukoHomeSkillsHere,
@@ -221,9 +222,12 @@ export const NukoBotToolsUpdate = Tool.make("t3_bot_tools_update", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-const notFromJulio = failure(
-  "Only a turn Julio's own message started can change a Bot's skills and tools. Ask Julio, and change them when he says so.",
-);
+const notFromJulio = () =>
+  failure(
+    renderOwnerText(
+      "Only a turn {{owner's}} own message started can change a Bot's skills and tools. Ask {{owner}}, and change them when {{they}} {{verb:says|say}} so.",
+    ),
+  );
 
 /** Whether `botId` reports to `managerId`, directly or through other Bots. */
 const reportsUpTo = Effect.fn("Nuko.reportsUpTo")(function* (
@@ -262,7 +266,7 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
   if (targetId !== callerId && !(yield* reportsUpTo(targetId, callerId, bots, threads)))
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: `Bot ${targetId} does not report to you, so you can't change its tools. Ask Julio to change them on its page.`,
+      message: `Bot ${targetId} does not report to you, so you can't change its tools. Ask ${ownerWords().name} to change them on its page.`,
     });
 
   // A session keeps its tools, so a change waits for the Bot's turn to settle (botHomeMoves.ts).
@@ -282,7 +286,7 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
   if (input.action !== "check") {
     const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
     if (caller === null || !nukoIsBot(caller)) return yield* unreadable();
-    if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio;
+    if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio();
     const target =
       targetId === callerId
         ? caller

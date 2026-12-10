@@ -11,7 +11,7 @@ import { NukoBotToolsService } from "./tag.ts";
 
 const SkillParameters = Schema.Struct({
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
-    description: "The skill's name, as your turn lists it or Julio names it.",
+    description: "The skill's name, as your turn lists it or {{owner}} names it.",
   }),
 });
 

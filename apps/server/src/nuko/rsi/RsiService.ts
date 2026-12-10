@@ -149,6 +149,7 @@ import {
   recordTurnTelemetryAndDetectWeaknesses,
 } from "./telemetry.ts";
 import { readFleetUsageReview } from "./usageReview.ts";
+import { ownerWords } from "../owner.ts";
 
 const decodeMemoryPolicy = Schema.decodeUnknownOption(RsiMemoryPolicy);
 const decodeDreamPolicy = Schema.decodeUnknownOption(RsiDreamPolicy);
@@ -2655,7 +2656,7 @@ const make = Effect.gen(function* () {
       `queued proposals=${queued.length}`,
       `active experiments=${active.length}`,
       `ready for independent review=${awaitingReview.length}`,
-      `awaiting Julio=${awaiting.length}`,
+      `awaiting ${ownerWords().name}=${awaiting.length}`,
       `24h spend=$${telemetry.todayUsdCost.toFixed(2)}/$${budget.dailyUsdBudget.toFixed(2)}`,
     ];
     const reviewNote =

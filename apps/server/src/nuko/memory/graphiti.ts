@@ -49,6 +49,7 @@ import {
   type StalenessFact,
   stripQuoteContext,
 } from "./hygiene.ts";
+import { ownerWords } from "../owner.ts";
 import { makeOutboxes } from "./outbox.ts";
 import {
   consensusScope,
@@ -406,11 +407,10 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
                 id,
                 body:
                   author === "julio"
-                    ? `Julio: ${clipMemoryText(text, LINE_LIMIT)}`
+                    ? `${ownerWords().Name}: ${clipMemoryText(text, LINE_LIMIT)}`
                     : `Bot: ${clipMemoryText(text, BOT_LINE_LIMIT)}`,
                 source: "message" as const,
-                description:
-                  "Julio's chat with a Nuko bot (preserve service, account, machine, purpose scope and speaker)",
+                description: `${ownerWords().Possessive} chat with a Nuko bot (preserve service, account, machine, purpose scope and speaker)`,
                 author: bot,
                 at: at ?? now,
               },

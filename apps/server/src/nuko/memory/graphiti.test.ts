@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "@effect/vitest";
+import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -11,6 +11,9 @@ import { readMemoryConfig } from "./config.ts";
 import { resetMemoryContentHashesForTest } from "./contentHashes.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { makeTurnMemory } from "./turnMemory.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 afterEach(() => {
   resetMemoryContentHashesForTest();

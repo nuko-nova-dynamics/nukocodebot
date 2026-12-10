@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
@@ -23,6 +23,9 @@ import {
   nukoToolFreeThreadStays,
   nukoWithoutServerOnlyFields,
 } from "./toolFree.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 class Refused extends Schema.TaggedError<Refused>()("Refused", {
   commandId: Schema.String,

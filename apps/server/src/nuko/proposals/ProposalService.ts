@@ -19,6 +19,7 @@ import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import { deliverNukoBotWake } from "../wakeDelivery.ts";
+import { ownerWords, renderOwnerText } from "../owner.ts";
 import {
   type BotProposalRecord,
   decideBotProposal,
@@ -160,13 +161,15 @@ const make = Effect.gen(function* () {
       threads: threads.value,
       botThreadId: row.botThreadId,
       wakeId: `nuko:proposal:accepted:${row.proposalId}`,
-      summary: `Julio accepted proposal: ${row.title}`,
+      summary: `${ownerWords().Name} accepted proposal: ${row.title}`,
       outcome: "completed",
       checkExistingFirst: true,
       text: [
-        `Proposal accepted. Julio clicked Accept on your proposal "${row.title}" (${row.proposalId}, key ${row.dedupKey}).`,
+        `Proposal accepted. ${ownerWords().Name} clicked Accept on your proposal "${row.title}" (${row.proposalId}, key ${row.dedupKey}).`,
         `Proposed action: ${row.proposedAction}`,
-        "Carry out this proposed action now and report back to Julio if needed. Note: this wake does not grant owner-only privileges (creating Bots or changing Bot projects/tools/notifications); if any step requires Julio's own message, ask him directly in chat instead.",
+        renderOwnerText(
+          "Carry out this proposed action now and report back to {{owner}} if needed. Note: this wake does not grant owner-only privileges (creating Bots or changing Bot projects/tools/notifications); if any step requires {{owner's}} own message, ask {{them}} directly in chat instead.",
+        ),
       ].join("\n"),
     });
     if (outcome === "sent" || outcome === "dropped") {
@@ -241,7 +244,9 @@ const make = Effect.gen(function* () {
       }
       if (OWNER_ONLY_TOOL_PATTERN.test(title) || OWNER_ONLY_TOOL_PATTERN.test(proposedAction)) {
         return yield* fail(
-          "Owner-only Bot changes (creating Bots or changing Bot projects, tools, or notifications) require Julio's own message and cannot be queued as proactive proposals. Ask Julio directly in chat.",
+          renderOwnerText(
+            "Owner-only Bot changes (creating Bots or changing Bot projects, tools, or notifications) require {{owner's}} own message and cannot be queued as proactive proposals. Ask {{owner}} directly in chat.",
+          ),
         );
       }
       const nowIso = DateTime.formatIso(yield* DateTime.now);
@@ -289,12 +294,14 @@ const make = Effect.gen(function* () {
       }
       if (outcome._tag === "dismissed") {
         return yield* fail(
-          `Julio permanently dismissed proposal '${dedupKey}'. Do not re-propose it.`,
+          `${ownerWords().Name} permanently dismissed proposal '${dedupKey}'. Do not re-propose it.`,
         );
       }
       if (outcome._tag === "same_dismissed_proposal") {
         return yield* fail(
-          "Julio already dismissed this exact proposal. No new proposal was queued.",
+          renderOwnerText(
+            "{{Owner}} already dismissed this exact proposal. No new proposal was queued.",
+          ),
         );
       }
       if (outcome._tag === "duplicate") {
@@ -304,7 +311,7 @@ const make = Effect.gen(function* () {
       }
       if (outcome._tag === "cap_reached") {
         return yield* fail(
-          `At most ${MAX_PENDING_PROPOSALS_PER_BOT} pending proposals per Bot. Wait for Julio to accept or dismiss existing ones first.`,
+          `At most ${MAX_PENDING_PROPOSALS_PER_BOT} pending proposals per Bot. Wait for ${ownerWords().name} to accept or dismiss existing ones first.`,
         );
       }
       const proposals = yield* list(input.botThreadId);

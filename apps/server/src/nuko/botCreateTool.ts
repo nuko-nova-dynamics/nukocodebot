@@ -27,21 +27,22 @@ import { nukoPlaceToolNames } from "./botTools/place.ts";
 import { NukoBotToolsService } from "./botTools/tag.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
+import { renderOwnerText } from "./owner.ts";
 
 const Section = (max: number) => TrimmedNonEmptyString.check(Schema.isMaxLength(max));
 
 const BotCreateParameters = Schema.Struct({
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(60)).annotate({
-    description: "The name Julio gave it.",
+    description: "The name {{owner}} gave it.",
   }),
-  title: Schema.optional(NukoBotTitle.annotate({ description: "The title Julio gave it." })),
+  title: Schema.optional(NukoBotTitle.annotate({ description: "The title {{owner}} gave it." })),
   job: Section(4_000).annotate({ description: "What it looks after and does." }),
   mustNot: Section(4_000).annotate({ description: "What it must not do." }),
   tools: Section(2_000).annotate({ description: "The tools and access it needs." }),
   homeProjectId: Schema.optional(
     ProjectId.annotate({
       description:
-        "Only when Julio gave it one: a project on this machine, from t3_project_list, that it runs in and reads. Omit for a scratch folder.",
+        "Only when {{owner}} gave it one: a project on this machine, from t3_project_list, that it runs in and reads. Omit for a scratch folder.",
     }),
   ),
   ...NukoBotToolNamesParameters,
@@ -79,9 +80,12 @@ const failure = (message: string) =>
 
 export { nukoIsJulioMessage };
 
-const notFromJulio = failure(
-  "Only a turn Julio's own message started can create a Bot. Ask Julio in your reply, and create it when he says yes.",
-);
+const notFromJulio = () =>
+  failure(
+    renderOwnerText(
+      "Only a turn {{owner's}} own message started can create a Bot. Ask {{owner}} in your reply, and create it when {{they}} {{verb:says|say}} yes.",
+    ),
+  );
 
 export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
   input: typeof BotCreateParameters.Type,
@@ -99,7 +103,7 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
   const unreadable = () => failure("Your thread could not be read.");
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
-  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio;
+  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio();
   const homeProject =
     input.homeProjectId === undefined
       ? undefined

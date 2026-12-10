@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import { ownerWords } from "../owner.ts";
 import { recordOrEmpty } from "../records.ts";
 import type { BehestAccess } from "../watchers/sources.ts";
 
@@ -154,7 +155,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
     return {
       threads: [],
       events: [],
-      gap: "no Behest server is set up on this server.",
+      gap: "the Behest server set up here has no usable agent token.",
     } satisfies SentMail as SentMail;
   }
   const now = yield* DateTime.now;
@@ -207,7 +208,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
       const asking = found.success.mailboxesNeedingApproval;
       if (page === 0 && typeof asking === "number" && asking > 0) {
         mailNotes.push(
-          `Sent mail in ${asking} mailbox(es) was skipped: reading it needs Julio's approval.`,
+          `Sent mail in ${asking} mailbox(es) was skipped: reading it needs ${ownerWords().possessive} approval.`,
         );
       }
       const batch = (Array.isArray(found.success.threads) ? found.success.threads : []).map(record);
@@ -324,7 +325,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
           );
           if (readable.length < all.length) {
             calendarNotes.push(
-              `${all.length - readable.length} calendar(s) were skipped: reading them needs Julio's approval.`,
+              `${all.length - readable.length} calendar(s) were skipped: reading them needs ${ownerWords().possessive} approval.`,
             );
           }
           return readable.map((mailbox) => text(mailbox.id)).filter((id) => id !== "");

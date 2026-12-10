@@ -22,6 +22,7 @@ import { readOpenedDirectoryPage, verifyOpenedFdPath } from "../fileProbe.ts";
 import { enabledForBotOrLinked, mcpFailure } from "../mcpHelpers.ts";
 import { refusedPathReason } from "./refusedPaths.ts";
 import { resolveServerProtectedFolders } from "./serverProtectedFolders.ts";
+import { ownerWords } from "../owner.ts";
 import {
   DEFAULT_MAX_MATCHES,
   FILE_READ_MAX_BYTES,
@@ -577,7 +578,7 @@ const readLinked = Effect.fn("Nuko.botFileReadLinked")(function* (
       Effect.fnUntraced(function* () {
         const machine = yield* resolveMachineLabel;
         return yield* failure(
-          `${machine}'s Nuko is too old to read files. Start a worker there with t3_thread_launch to read the file, or ask Julio to update Nuko on ${machine}.`,
+          `${machine}'s Nuko is too old to read files. Start a worker there with t3_thread_launch to read the file, or ask ${ownerWords().name} to update Nuko on ${machine}.`,
           "capability_denied",
         );
       }),
@@ -587,7 +588,7 @@ const readLinked = Effect.fn("Nuko.botFileReadLinked")(function* (
       Effect.fnUntraced(function* () {
         const machine = yield* resolveMachineLabel;
         return yield* failure(
-          `${machine}'s Nuko is on an older version that does not support targeted file reads (tailBytes, startLine, endLine, pattern). Retry with offset/limit paging or ask Julio to update Nuko on ${machine}.`,
+          `${machine}'s Nuko is on an older version that does not support targeted file reads (tailBytes, startLine, endLine, pattern). Retry with offset/limit paging or ask ${ownerWords().name} to update Nuko on ${machine}.`,
           "invalid_request",
         );
       }),

@@ -29,6 +29,7 @@ import { chiefLinkHealth, checkLinkHealth, NukoLinkHealth } from "./linkHealth.t
 import { NUKO_MAINTENANCE_MESSAGE_PREFIX } from "./notifications/messagedKind.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { previousHeartbeatStart } from "./routines/routineStore.ts";
+import { ownerWords } from "./owner.ts";
 
 const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/));
 const Result = Schema.Struct({
@@ -404,7 +405,7 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
             commandId: CommandId.make(key),
             messageId: id,
             // A later run can replace last.json, so the notice carries this failure's details.
-            text: `${summary}${upstream}${failed && result.reason ? ` Reason: ${result.reason}` : ""} Log: ${result.logPath}. Read t3_bot_nuko_status for the latest result, then use send_to_user to tell Julio.`,
+            text: `${summary}${upstream}${failed && result.reason ? ` Reason: ${result.reason}` : ""} Log: ${result.logPath}. Read t3_bot_nuko_status for the latest result, then use send_to_user to tell ${ownerWords().name}.`,
             notification: {
               source: { kind: "system" },
               outcome: failed ? "failed" : "updated",

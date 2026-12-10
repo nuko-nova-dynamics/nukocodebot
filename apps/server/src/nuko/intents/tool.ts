@@ -9,6 +9,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
+import { renderOwnerText } from "../owner.ts";
 import * as IntentService from "./IntentService.ts";
 import {
   INTENT_DEFAULT_COOLDOWN_SECONDS,
@@ -163,7 +164,9 @@ const nukoBotIntentAction = Effect.fn("Nuko.botIntent")(function* (input: typeof
   const turn = yield* nukoCallerTurn(threads, callerId);
   if (turn.someByJulio && !turn.byJulio) {
     return yield* invalid(
-      "This turn holds Julio's message and another thread's, so it cannot tell who set the intent.",
+      renderOwnerText(
+        "This turn holds {{owner's}} message and another thread's, so it cannot tell who set the intent.",
+      ),
     );
   }
   const result = yield* intents

@@ -30,13 +30,13 @@ const Parameters = Schema.Struct({
   ),
   rationale: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(500)).annotate({
-      description: "propose: why this would help Julio and what pattern you noticed.",
+      description: "propose: why this would help {{owner}} and what pattern you noticed.",
     }),
   ),
   proposedAction: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(400)).annotate({
       description:
-        "propose: concrete action you can perform on a wake turn if Julio accepts (not owner-only changes like creating Bots or changing Bot projects/tools/notifications).",
+        "propose: concrete action you can perform on a wake turn if {{owner}} accepts (not owner-only changes like creating Bots or changing Bot projects/tools/notifications).",
     }),
   ),
   proposalId: Schema.optional(

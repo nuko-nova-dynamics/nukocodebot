@@ -20,6 +20,7 @@ import {
   nukoRemovesMost,
 } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
+import { ownerWords, renderOwnerText } from "../owner.ts";
 import { nukoReadVoice } from "./store.ts";
 
 const Edit = Schema.Struct({
@@ -83,7 +84,7 @@ export const nukoVoiceEditProblem = (added: ReadonlyArray<string>): string | nul
     }
     for (const quote of line.match(/"[^"]*"|“[^”]*”/g) ?? []) {
       if (quote.length > MAX_EXAMPLE_CHARS) {
-        return `Keep examples under ${MAX_EXAMPLE_CHARS} characters, in his words with names and details taken out.`;
+        return `Keep examples under ${MAX_EXAMPLE_CHARS} characters, in ${ownerWords().their} words with names and details taken out.`;
       }
     }
   }
@@ -102,7 +103,7 @@ export const nukoBotVoiceAction = Effect.fn("Nuko.botVoice")(function* (
   if (callerId === undefined || !(yield* bots.isBot(callerId))) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: "Only a Bot proposes changes to Julio's voice.",
+      message: renderOwnerText("Only a Bot proposes changes to {{owner's}} voice."),
     });
   }
   const chat = yield* Effect.serviceOption(NukoBotChat);
@@ -132,7 +133,9 @@ export const nukoBotVoiceAction = Effect.fn("Nuko.botVoice")(function* (
     .pipe(Effect.mapError((error) => failure(error.message)));
   return {
     nukoChat: { kind: "instructions" as const, proposalId, reason, target: "voice" as const },
-    next: "Julio sees the change with Update and Not now in your chat. Do not apply it another way.",
+    next: renderOwnerText(
+      "{{Owner}} sees the change with Update and Not now in your chat. Do not apply it another way.",
+    ),
   };
 });
 

@@ -47,7 +47,8 @@ import {
   type NukoSubjectCard,
   type NukoSubjectCardThere,
 } from "./askSource.ts";
-import { NUKO_DEFAULT_VOICE, nukoVoicePath } from "../voice/store.ts";
+import { nukoStartingVoice, nukoVoicePath } from "../voice/store.ts";
+import { ownerWords } from "../owner.ts";
 import {
   ensureUserDeliveryOutboxTable,
   stageQuestionUserDelivery,
@@ -119,7 +120,6 @@ import {
   supersedeOpenProposals,
   updateSave,
 } from "./store.ts";
-import { ownerWords } from "../owner.ts";
 
 /** A Bot's question card, as the answer flow and notifications read it. */
 export interface NukoAskedQuestion {
@@ -866,13 +866,17 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const targetPath = (botThreadId: ThreadId, target: NukoProposalTarget) =>
     target === "voice" ? nukoVoicePath(path, baseDir) : preferencesPath(botThreadId);
 
-  // A voice profile never saved reads as the starting one, which a first card is built on.
+  // A voice profile never saved reads as the starting one (the same one every Bot reads), which
+  // a first card is built on.
+  const startingVoice = nukoStartingVoice(sql);
   const readTarget = (botThreadId: ThreadId, target: NukoProposalTarget) =>
     fileSystem.readFileString(targetPath(botThreadId, target)).pipe(
       Effect.catchTags({
         PlatformError: (error) =>
           error.reason._tag === "NotFound"
-            ? Effect.succeed(target === "voice" ? NUKO_DEFAULT_VOICE : "")
+            ? target === "voice"
+              ? startingVoice
+              : Effect.succeed("")
             : Effect.fail(error),
       }),
       Effect.mapError(unreadable),
@@ -931,7 +935,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       // A voice profile never saved is written from the starting text its card was built on.
       const base =
         row.target === "voice" &&
-        row.base_text === NUKO_DEFAULT_VOICE &&
+        row.base_text === (yield* startingVoice) &&
         !(yield* fileSystem
           .exists(nukoVoicePath(path, baseDir))
           .pipe(Effect.orElseSucceed(() => true)))

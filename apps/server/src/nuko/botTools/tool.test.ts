@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import {
   applyNukoBotChainUpdate,
   EnvironmentId,
@@ -29,6 +29,9 @@ import { nukoPlaceBotTools, type NukoToolInventory } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
 import { nukoBotToolsUpdateAction } from "./tool.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const here = EnvironmentId.make("env:here");
 const chiefId = ThreadId.make("bot-chief");

@@ -26,7 +26,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { BotToolkit } from "../../mcp/toolkits/bot/tools.ts";
-import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
+import { nukoPreCompactionFlushText } from "../botCompaction.ts";
 import { NUKO_CORE_EAGER_BOT_TOOLS, nukoIsEagerBotTool } from "../botTools/eagerTools.ts";
 import { createConstitutionStore } from "../constitution/store.ts";
 import { nukoBotFileRead } from "../fileRead/tool.ts";
@@ -205,7 +205,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
         const flushMsg = {
           id: MessageId.make("pre-compact-flush:run-1"),
           role: "user" as const,
-          text: NUKO_PRE_COMPACTION_FLUSH_TEXT,
+          text: nukoPreCompactionFlushText(),
           runId: null,
           streaming: false,
           createdBy: "agent" as const,

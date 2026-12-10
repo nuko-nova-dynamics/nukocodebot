@@ -23,6 +23,7 @@ import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as Project from "../project/ProjectService.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
 import { NukoListedProject, makeProjectDescriber } from "./botProjects.ts";
+import { renderOwnerText } from "./owner.ts";
 
 // Not the linked-environment target: these calls stay here and only name where the project is.
 const ProjectLocation = {
@@ -92,9 +93,12 @@ export const NukoBotProjectLookup = Tool.make("t3_bot_project_lookup", {
 const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-const notFromJulio = failure(
-  "Only a turn Julio's own message started can change a Bot's projects. Ask Julio, and change it when he says so.",
-);
+const notFromJulio = () =>
+  failure(
+    renderOwnerText(
+      "Only a turn {{owner's}} own message started can change a Bot's projects. Ask {{owner}}, and change it when {{they}} {{verb:says|say}} so.",
+    ),
+  );
 
 const notABot = new OrchestratorMcpFailure({
   code: "capability_denied",
@@ -165,7 +169,7 @@ export const nukoBotProjectsUpdateAction = Effect.fn("Nuko.botProjectsUpdate")(f
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
   const turn = yield* nukoCallerTurn(threads, callerId);
-  if (!turn.byJulio) return yield* notFromJulio;
+  if (!turn.byJulio) return yield* notFromJulio();
 
   const targetId = input.botThreadId ?? callerId;
   if (targetId !== callerId) {

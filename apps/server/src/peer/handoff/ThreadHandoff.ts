@@ -18,7 +18,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
-import { NUKO_TOOL_FREE_REFUSED, nukoToolFreeThreadStays } from "../../nuko/promises/toolFree.ts"; // nuko:
+import { nukoToolFreeRefused, nukoToolFreeThreadStays } from "../../nuko/promises/toolFree.ts"; // nuko:
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -989,7 +989,7 @@ const make = Effect.gen(function* () {
         // nuko: its transcript holds Julio's mail
         return yield* new ThreadHandoffError({
           reason: "refused",
-          message: NUKO_TOOL_FREE_REFUSED,
+          message: nukoToolFreeRefused(),
         });
       }
       const current = thread.handoff?.state ?? null;
@@ -1068,7 +1068,7 @@ const make = Effect.gen(function* () {
         // nuko: its transcript holds Julio's mail
         return yield* new ThreadHandoffError({
           reason: "refused",
-          message: NUKO_TOOL_FREE_REFUSED,
+          message: nukoToolFreeRefused(),
         });
       }
       const current = thread.handoff?.state ?? null;

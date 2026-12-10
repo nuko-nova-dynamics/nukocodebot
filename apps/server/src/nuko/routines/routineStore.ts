@@ -57,6 +57,8 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_sig", "TEXT"],
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
+  // 1: the result's first line was a needs-now marker for the owner at settlement. Null before.
+  ["needs_owner_now", "INTEGER"],
 ];
 
 export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(function* (
@@ -689,6 +691,8 @@ export const settleOccurrence = (
     readonly listOnly?: boolean;
     /** Marks a nightly dream wake with a durable server-attested prefix. */
     readonly dream?: boolean;
+    /** The result's first line is a needs-now marker for the owner; shown as "Needs you". */
+    readonly needsOwnerNow?: boolean;
     /** Normalized failure signature for countable failures; null for non-failures/interruptions. */
     readonly failureSig?: string | null;
     /** Auto-pause threshold for custom routines; null/undefined for built-in routines. */
@@ -750,6 +754,7 @@ export const settleOccurrence = (
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             failure_sig = ${failureSig},
+            needs_owner_now = ${result.needsOwnerNow === true ? 1 : 0},
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
             handled_at = NULL,
@@ -968,9 +973,11 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
     result_text: string | null;
     wake_state: WakeState;
     handled_at: string | null;
+    needs_owner_now: number | null;
   }>`
     SELECT task_id, thread_id, state, started_at, settled_at, skip_reason, result_kind,
-      substr(result_text, 1, ${RUN_TEXT_MAX_CHARS}) AS result_text, wake_state, handled_at
+      substr(result_text, 1, ${RUN_TEXT_MAX_CHARS}) AS result_text, wake_state, handled_at,
+      needs_owner_now
     FROM (
       SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC) AS position
       FROM nuko_routine_runs
@@ -994,6 +1001,7 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
       threadId: row.thread_id === null ? null : ThreadId.make(row.thread_id),
       // A result with no wake never waited on the Bot: it found nothing, or went to Julio directly.
       handled: row.handled_at !== null || (row.state === "settled" && row.wake_state === "none"),
+      ...(row.needs_owner_now === null ? {} : { needsOwnerNow: row.needs_owner_now === 1 }),
     });
     byTask.set(row.task_id, runs);
   }

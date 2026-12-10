@@ -37,6 +37,7 @@ import {
   nukoRemovesMost,
 } from "./instructionsChange.ts";
 import { nukoGuardDreamPreferencesChange, nukoRecordDreamWakeApplication } from "./memory/dream.ts";
+import { renderOwnerText } from "./owner.ts";
 
 const Edit = Schema.Struct({
   oldText: Schema.String.check(
@@ -200,11 +201,16 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
     callerTurn(threads, callerId).pipe(
       Effect.map((now): typeof Success.Type =>
         turn.byJulio && now.runId === turn.runId
-          ? { instructions: next, next: "Tell Julio in one line what you changed." }
+          ? {
+              instructions: next,
+              next: renderOwnerText("Tell {{owner}} in one line what you changed."),
+            }
           : {
               instructions: next,
               sentMessage: nukoInstructionsChangeNotice(before, next),
-              next: "Julio was shown this change in your chat. Do not send it again.",
+              next: renderOwnerText(
+                "{{Owner}} was shown this change in your chat. Do not send it again.",
+              ),
             },
       ),
     );
@@ -281,7 +287,9 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
             : { corrections: input.corrections.map((quote) => nukoClip(quote, 300)) }),
           ...(forAllBots ? { forAllBots: true } : {}),
         },
-        next: "Julio sees the change with Update and Not now in your chat. Do not apply it yourself; your instructions stay as they are until he picks Update.",
+        next: renderOwnerText(
+          "{{Owner}} sees the change with Update and Not now in your chat. Do not apply it yourself; your instructions stay as they are until {{they}} {{verb:picks|pick}} Update.",
+        ),
       };
     }
     // Freeze pre-edit preferences before a Bot tool rewrites preferences.md so unapproved edits

@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -6,6 +6,9 @@ import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { readDraftReplies, readSentMail, type SentMail } from "./sentMail.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const access = { apiBase: "https://behest.test/api", authorization: "Bearer agent-token" };
 

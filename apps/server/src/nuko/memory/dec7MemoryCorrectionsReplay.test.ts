@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Uses loopback HTTP fixtures and temp dirs for replay tests.
 import { NodeServices } from "@effect/platform-node";
-import { afterEach, describe, expect, it } from "@effect/vitest";
+import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { MessageId, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -40,6 +40,9 @@ import { supportsObservationSummary } from "./hygiene.ts";
 import { resetRetiredObservationsForTest } from "./retiredObservations.ts";
 import { evaluateMemoryScope, formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
 import { appendRecall, makeTurnMemory, nukoPrepareTurnPrompt } from "./turnMemory.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const jwcBotId = ThreadId.make("bot-jwc-dec7");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };
@@ -475,6 +478,44 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
         expect(clerkCorrection).not.toBeNull();
         expect(memoryContradictsCorrection(receipt.narrowed[0]!, clerkCorrection!)).toBe(false);
       }),
+  );
+
+  it.live("credits a correction's saved and narrowed facts to the owner by name, as written", () =>
+    Effect.gen(function* () {
+      const restore = swapNukoOwner({ name: "alex", pronouns: "they" });
+      try {
+        const graphiti = yield* graphitiFixture;
+        graphiti.facts.set("nuko-shared", []);
+        graphiti.facts.set(`nuko-bot-${jwcBotId}`, [
+          {
+            uuid: "edge-blanket",
+            fact: "Run cua.getState() before browser actions and select the ops@ Chrome profile.",
+            valid_at: "2026-12-06T12:00:00+00:00",
+            invalid_at: null,
+            created_at: "2026-12-06T12:00:00+00:00",
+          },
+        ]);
+        const memory = BotMemory.make(
+          { graphiti: graphiti.config },
+          () => Effect.succeed(botConfig),
+          { background: inline },
+        );
+
+        const receipt = yield* reconcileOwnerMemoryCorrection({
+          botThreadId: jwcBotId,
+          messageText:
+            "ops@ Chrome is only for Google, YouTube and Gmail on the OLED; for Clerk use Ardia.",
+          messageId: "narrow-alex",
+          memory,
+        });
+
+        expect(receipt.narrowed[0]).toContain("Source: alex");
+        expect(receipt.saved[0]).toContain("Source: alex");
+        expect([...receipt.narrowed, ...receipt.saved].join("\n")).not.toContain("Julio");
+      } finally {
+        restore();
+      }
+    }),
   );
 
   it.live(

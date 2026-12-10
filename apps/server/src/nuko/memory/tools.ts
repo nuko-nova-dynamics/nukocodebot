@@ -85,7 +85,7 @@ const write = {
     ),
     source: Schema.optional(
       TrimmedNonEmptyString.check(Schema.isMaxLength(160)).annotate({
-        description: "Who said or confirmed it (e.g. 'Julio, Dec 7, 2026').",
+        description: "Who said or confirmed it (e.g. '{{Owner}}, Dec 7, 2026').",
       }),
     ),
     until: Schema.optional(

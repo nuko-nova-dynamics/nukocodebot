@@ -27,6 +27,7 @@ import { enabledForBotOrLinked, mcpFailure } from "../mcpHelpers.ts";
 import * as Project from "../../project/ProjectService.ts";
 import { refusedHomePath, refusedWritePath } from "./refusedPaths.ts";
 import { errno, isWriteRefusal, prepareChange, realOrSelf, writeRefusal } from "./change.ts";
+import { ownerWords } from "../owner.ts";
 
 const target = {
   path: TrimmedNonEmptyString,
@@ -218,7 +219,7 @@ const writeLinked = Effect.fn("Nuko.botFileWriteLinked")(function* (
           : yield* links.value.get(environmentId).pipe(Effect.orElseSucceed(Option.none));
         const machine = Option.isSome(link) ? link.value.label : environmentId;
         return yield* failure(
-          `${machine}'s Nuko is too old to write files. Start a worker there with t3_thread_launch to change the file, or ask Julio to update Nuko on ${machine}.`,
+          `${machine}'s Nuko is too old to write files. Start a worker there with t3_thread_launch to change the file, or ask ${ownerWords().name} to update Nuko on ${machine}.`,
           "capability_denied",
         );
       }),

@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EnvironmentId,
   ProjectId,
@@ -20,6 +20,9 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as Project from "../project/ProjectService.ts";
 import { nukoBotCreateAction, nukoIsJulioMessage } from "./botCreateTool.ts";
 import { nukoTestBotRun } from "./testing/botRun.ts";
+import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 describe("t3_bot_create", () => {
   it("counts only a message Julio typed as one that may create a Bot", () => {

@@ -1,6 +1,7 @@
 import { assert, describe, expect, it } from "vite-plus/test";
 
-import { nukoDraftOfToolItem } from "./check.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { nukoDraftOfToolItem, voiceCheckRunText, voiceCheckSkippedText } from "./check.ts";
 import { nukoBotVoiceAction, nukoVoiceEditProblem } from "./tool.ts";
 
 const saved = {
@@ -10,6 +11,34 @@ const saved = {
 };
 
 describe("voice check and privacy guards", () => {
+  it("names the owner whose edits the voice check learns from", () => {
+    const replies = {
+      pairs: [
+        { bot: "Nico", thread: "thr_1", draftAt: "2026-12-06T10:00:00Z", draft: "Hi", sent: "Hey" },
+      ],
+      skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+      gap: null,
+    };
+    const restore = swapNukoOwner(JULIO_OWNER);
+    const julio = voiceCheckRunText({ voice: "# Voice", replies });
+    swapNukoOwner({ name: "Alex", pronouns: "they" });
+    const alex = voiceCheckRunText({ voice: "# Voice", replies });
+    const skipped = voiceCheckSkippedText("no pairs");
+    restore();
+    expect(julio).toContain(
+      "Learn how Julio edits what his Bots draft before he sends it, and propose changes to his voice profile only when they are clear.",
+    );
+    expect(alex).toContain(
+      "Learn how Alex edits what their Bots draft before they send it, and propose changes to their voice profile only when they are clear.",
+    );
+    expect(alex).toContain("- Note how they changed each draft:");
+    expect(alex).toContain("at most one short example per rule in their words");
+    expect(alex).toContain("Alex's voice profile now:");
+    expect(alex).toContain("  Alex sent:");
+    expect(alex).not.toContain("Julio");
+    expect(skipped).toContain("so Alex learns it was skipped:");
+  });
+
   it("extracts saved Behest drafts across args, command, stdin, JSON, and Claude output shapes, and ignores non-drafts/held", () => {
     const claudeText = `exit code: 0 (ok)\n--- stdout\n${saved.stdout}`;
     const cases: ReadonlyArray<

@@ -24,7 +24,7 @@ import {
   ROUTINE_FASTEST_INTERVAL_MS,
   ROUTINE_RECENT_RUNS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
-  routineNeedsJulioNow,
+  routineNeedsOwnerNow,
   type RunId,
   ScheduledTaskId,
   type ScheduledTask,
@@ -100,6 +100,7 @@ import {
   nukoDreamFallbackMessageId,
   nukoDreamFallbackSelection,
 } from "./dreamFallback.ts";
+import { nukoOwner, renderOwnerText } from "../owner.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   classifyRoutineRun,
@@ -297,12 +298,16 @@ const wakeText = (input: {
     ...(input.heartbeat === "listOnly"
       ? [
           "",
-          "This is your heartbeat. What you send Julio from this turn goes on his list without a notification. Act on what is yours to do; tell him only what he would want to know.",
+          renderOwnerText(
+            "This is your heartbeat. What you send {{owner}} from this turn goes on {{their}} list without a notification. Act on what is yours to do; tell {{them}} only what {{they}} would want to know.",
+          ),
         ]
       : input.heartbeat === "now"
         ? [
             "",
-            "This is your heartbeat, and Julio needs to hear this now if it is a failure, a decision that is his, or a result he asked for. Check that before you tell him.",
+            renderOwnerText(
+              "This is your heartbeat, and {{owner}} needs to hear this now if it is a failure, a decision that is {{theirs}}, or a result {{they}} asked for. Check that before you tell {{them}}.",
+            ),
           ]
         : []),
   ].join("\n");
@@ -511,7 +516,11 @@ const make = Effect.gen(function* () {
     const prompt =
       request.prompt ??
       existing?.prompt ??
-      (heartbeat ? NUKO_HEARTBEAT_CHECKLIST : dream ? NUKO_DREAM_CHECKLIST : undefined);
+      (heartbeat
+        ? NUKO_HEARTBEAT_CHECKLIST
+        : dream
+          ? renderOwnerText(NUKO_DREAM_CHECKLIST)
+          : undefined);
     // A Bot never grants its own outside-event runs its servers and secrets.
     if (request.botServers !== undefined && actor.kind === "bot")
       return yield* fail(
@@ -1330,10 +1339,11 @@ const make = Effect.gen(function* () {
     const title = shell?.title ?? "A routine";
     // What a Bot raises on its own waits on Julio's list unless the run says he is needed now. A
     // heartbeat that fails is a failure too, but only its first failure in a row interrupts him.
+    const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
     const heartbeat =
       owner?.kind !== "heartbeat"
         ? undefined
-        : routineNeedsJulioNow(result.text) ||
+        : needsOwnerNow ||
             (result.kind === "failed" &&
               !(yield* previousRunFailed(sql, occurrence).pipe(Effect.orElseSucceed(() => false))))
           ? ("now" as const)
@@ -1375,10 +1385,7 @@ const make = Effect.gen(function* () {
     // past the 4,000-character clip boundary (or classification warnings) never collide.
     const unclippedAttention = (finalReply ?? "").trim();
     const dedupAttentionSig =
-      result.kind === "attention" &&
-      !brief &&
-      owner?.kind !== "dream" &&
-      !routineNeedsJulioNow(result.text)
+      result.kind === "attention" && !brief && owner?.kind !== "dream" && !needsOwnerNow
         ? attentionSignature(`${result.text}\n---\n${unclippedAttention}`)
         : null;
     const settlement = yield* saveLock.withPermit(
@@ -1398,6 +1405,7 @@ const make = Effect.gen(function* () {
                   ? `Routine ${title} failed`
                   : `Routine ${title} needs attention`,
           listOnly: text !== null && (heartbeat === "listOnly" || owner?.kind === "dream"),
+          needsOwnerNow,
           dream: owner?.kind === "dream",
           failureSig,
           autoPauseAt: !isBuiltIn && owner !== null ? ROUTINE_AUTO_PAUSE_FAILURES : null,

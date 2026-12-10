@@ -38,7 +38,7 @@ import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderRepl
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "./botCompaction.ts";
+import { nukoPreCompactionFlushText } from "./botCompaction.ts";
 import { startNukoIdleCompaction } from "./idleCompactionRecovery.ts";
 
 const minute = 60_000;
@@ -304,7 +304,7 @@ const completeFlushRun = Effect.fn("test.completeFlushRun")(function* (
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const sink = yield* EventSink.EventSinkV2;
   const { runs, messages } = yield* store.getThreadRecords(threadId, ["runs", "messages"]);
-  const flushMessage = messages.find((message) => message.text === NUKO_PRE_COMPACTION_FLUSH_TEXT);
+  const flushMessage = messages.find((message) => message.text === nukoPreCompactionFlushText());
   const queued = runs.find((run) => run.userMessageId === flushMessage?.id);
   assert.isDefined(queued);
   const now = yield* DateTime.now;

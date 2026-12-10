@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, beforeEach, describe, it } from "@effect/vitest";
 import {
   BotError,
   EnvironmentId,
@@ -35,7 +35,7 @@ import { ServerActivation } from "../../serverActivation.ts";
 import { nukoRunLive } from "../botCallsInFlight.ts";
 import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { ensureBotChatTables } from "../botChat/store.ts";
-import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
+import { nukoPreCompactionFlushText } from "../botCompaction.ts";
 import * as CheckBackService from "../checkBacks/CheckBackService.ts";
 import * as IntentService from "../intents/IntentService.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
@@ -65,6 +65,9 @@ import {
   nukoSkipRestartContinuation,
   verifyDreamReply,
 } from "./dream.ts";
+import { JULIO_OWNER, renderOwnerText, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const claudeModel: ModelSelection = {
   instanceId: ProviderInstanceId.make("claude"),
@@ -633,7 +636,8 @@ describe("nightly dream routine", () => {
           { kind: "user" },
         );
         assert.strictEqual(created.task.title, NUKO_DREAM_TITLE);
-        assert.strictEqual(created.task.prompt, NUKO_DREAM_CHECKLIST);
+        assert.strictEqual(created.task.prompt, renderOwnerText(NUKO_DREAM_CHECKLIST));
+        assert.include(created.task.prompt, "shown in Julio's own words");
         assert.deepStrictEqual(created.task.schedule, {
           type: "fixed_time",
           timeOfDay: NUKO_DREAM_TIME,
@@ -827,7 +831,7 @@ describe("nightly dream routine", () => {
         assert.isTrue(
           yield* nukoSkipRestartContinuation(botId, {
             id: `pre-compact-flush:${botId}:run-1`,
-            text: NUKO_PRE_COMPACTION_FLUSH_TEXT,
+            text: nukoPreCompactionFlushText(),
             createdBy: "agent",
             creationSource: "server",
           }),

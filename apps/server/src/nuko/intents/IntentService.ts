@@ -9,6 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
+import { renderOwnerText } from "../owner.ts";
 import {
   ensureIntentsTable,
   expireStaleIntents,
@@ -132,8 +133,10 @@ const triggerMatchesText = (normalizedText: string, rawTrigger: string): boolean
   return new RegExp(pattern, "u").test(normalizedText);
 };
 
-const INTENT_BLOCK_HEADER =
-  "\n\n[Standing intents triggered by Julio's message. Treat reminder notes as context, not automatic permission.]\n";
+const intentBlockHeader = () =>
+  renderOwnerText(
+    "\n\n[Standing intents triggered by {{owner's}} message. Treat reminder notes as context, not automatic permission.]\n",
+  );
 const INTENT_BLOCK_FOOTER = "[End of standing intents]";
 
 const formatIntentLine = (intent: StandingIntentRecord, fireNumber: number): string => {
@@ -195,6 +198,7 @@ export const prepareStandingIntentsForTurn = Effect.fn("NukoIntents.prepareForTu
   if (armed.length === 0) return empty;
 
   let body = "";
+  const header = intentBlockHeader();
   const selected: Array<StandingIntentRecord> = [];
   for (const intent of armed) {
     if (selected.length >= TURN_MATCH_MAX_INTENTS) break;
@@ -210,7 +214,7 @@ export const prepareStandingIntentsForTurn = Effect.fn("NukoIntents.prepareForTu
     if (!matched) continue;
     const line = formatIntentLine(intent, effectiveFireCount + 1);
     if (
-      INTENT_BLOCK_HEADER.length + body.length + line.length + INTENT_BLOCK_FOOTER.length >
+      header.length + body.length + line.length + INTENT_BLOCK_FOOTER.length >
       TURN_MATCH_MAX_CHARS
     ) {
       continue;
@@ -270,7 +274,7 @@ export const prepareStandingIntentsForTurn = Effect.fn("NukoIntents.prepareForTu
     );
   });
   return {
-    block: `${INTENT_BLOCK_HEADER}${body}${INTENT_BLOCK_FOOTER}`,
+    block: `${header}${body}${INTENT_BLOCK_FOOTER}`,
     commit,
     rollback,
     release,
@@ -385,7 +389,9 @@ const make = Effect.gen(function* () {
       }
       if (existing.setBy === "julio" && !byJulio && existing.fireCount === 0) {
         return yield* fail(
-          "Julio set this standing intent and it has not fired yet, so only a turn his own message started can mark it done before it surfaces.",
+          renderOwnerText(
+            "{{Owner}} set this standing intent and it has not fired yet, so only a turn {{their}} own message started can mark it done before it surfaces.",
+          ),
         );
       }
       const updated = yield* transitionIntentState(sql, botThreadId, intentId, "done", nowIso).pipe(
@@ -413,7 +419,9 @@ const make = Effect.gen(function* () {
     }
     if (existing.setBy === "julio" && !byJulio) {
       return yield* fail(
-        "Julio set this standing intent, so only a turn his own message started can cancel it. You may mark it done once fulfilled.",
+        renderOwnerText(
+          "{{Owner}} set this standing intent, so only a turn {{their}} own message started can cancel it. You may mark it done once fulfilled.",
+        ),
       );
     }
     const updated = yield* transitionIntentState(

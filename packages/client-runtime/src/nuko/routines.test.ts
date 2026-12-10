@@ -62,6 +62,40 @@ describe("routineRunStatus", () => {
       },
     ],
     [
+      "another owner's NEEDS ALEX NOW, as the server decided",
+      {
+        resultKind: "attention" as const,
+        text: "NEEDS ALEX NOW\nWaiting on signing key.",
+        handled: false,
+        needsOwnerNow: true,
+      },
+      undefined,
+      { status: "needsYou", needsYou: "result", summary: "Waiting on signing key." },
+    ],
+    [
+      "NEEDS REVIEW NOW, not a marker",
+      { resultKind: "attention" as const, text: "NEEDS REVIEW NOW\nPR #5 waits.", handled: false },
+      undefined,
+      { status: "reported", attention: false, summary: "NEEDS REVIEW NOW" },
+    ],
+    [
+      "NEEDS REVIEW NOW the server read as not urgent",
+      {
+        resultKind: "attention" as const,
+        text: "NEEDS REVIEW NOW\nPR #5 waits.",
+        handled: false,
+        needsOwnerNow: false,
+      },
+      undefined,
+      { status: "reported", attention: false },
+    ],
+    [
+      "NEEDS OWNER NOW, for an owner with no plain name",
+      { resultKind: "attention" as const, text: "NEEDS OWNER NOW\nKey needed.", handled: false },
+      undefined,
+      { status: "needsYou", needsYou: "result", summary: "Key needed." },
+    ],
+    [
       "handled NEEDS JULIO NOW",
       {
         resultKind: "attention" as const,

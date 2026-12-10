@@ -79,6 +79,7 @@ import { effectiveSwitch, readSelf, readSwitch, switchStore, writeSwitch } from 
 import { ensureUsageTables, OBSERVE_EVERY_MS } from "./usage.ts";
 import { BoxReaderCall } from "./wake.ts";
 import { boxSpendWatcherEnabled, observeLedger, observeOrg } from "./watcher.ts";
+import { ownerWords } from "../owner.ts";
 
 type LaunchParams = Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>;
 const ProjectCreate = ProjectToolkit.tools.t3_project_create;
@@ -704,7 +705,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           })
           .pipe(Effect.result);
         if (asked._tag === "Failure") {
-          yield* Effect.logWarning("Could not put a box card on Julio's list.", {
+          yield* Effect.logWarning(`Could not put a box card on ${ownerWords().possessive} list.`, {
             error: asked.failure.message,
           });
           return null;

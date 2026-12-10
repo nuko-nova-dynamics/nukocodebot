@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 
 import { diskHourlyUsd, runningHourlyUsd } from "./cost.ts";
 import type { InstaboxBox } from "./instabox.ts";
+import { ownerWords } from "../owner.ts";
 import type { BoxRow } from "./store.ts";
 
 /** Live worker boxes in the org, from every device and Executor (one `ls --meta role=nuko-worker`). */
@@ -74,6 +75,6 @@ export const limitRefusal = (input: {
   if (input.liveBoxes >= MAX_LIVE_BOXES)
     return `The org already has ${input.liveBoxes} worker boxes (limit ${MAX_LIVE_BOXES}). Delete one first, or launch without a box.`;
   if (input.spendTodayUsd >= input.spendStopUsd)
-    return `Today's box spend is $${input.spendTodayUsd.toFixed(2)}, at the $${input.spendStopUsd.toFixed(2)} daily stop. Ask Julio to raise NUKO_BOX_DAILY_SPEND_USD, or launch without a box.`;
+    return `Today's box spend is $${input.spendTodayUsd.toFixed(2)}, at the $${input.spendStopUsd.toFixed(2)} daily stop. Ask ${ownerWords().name} to raise NUKO_BOX_DAILY_SPEND_USD, or launch without a box.`;
   return null;
 };

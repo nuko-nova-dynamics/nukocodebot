@@ -16,6 +16,7 @@ import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import { deliverNukoBotWake, deliverNukoThreadReminder } from "../wakeDelivery.ts";
+import { renderOwnerText } from "../owner.ts";
 import {
   cancelCheckBack,
   CHECK_BACK_LATE_THRESHOLD_MS,
@@ -89,9 +90,7 @@ export const isSilentThreadReminderRun = Effect.fn("CheckBackService.isSilentThr
     threadId: ThreadId,
     runId: RunId,
   ): Effect.fn.Return<boolean> {
-    const thread = yield* projections
-      .findThread(threadId)
-      .pipe(Effect.orElseSucceed(() => null));
+    const thread = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
     if (thread === null || nukoIsBot(thread)) return false;
     const records = yield* projections
       .getThreadRecords(threadId, ["runs", "messages"], { runIds: [runId] })
@@ -194,7 +193,9 @@ const formatCheckBackWakeText = (row: CheckBackRecord, nowMs: number): string =>
       ? `Thread reminder (${row.checkBackId}, thread ${row.targetThreadId}, set by ${row.setBy} at ${row.createdAt}).`
       : `Scheduled check-back (${row.checkBackId}, set by ${row.setBy} at ${row.createdAt}).`;
   const silentLine = row.noSync
-    ? "Silent reminder (noSync): stay on this thread and do not message Julio unless something needs him."
+    ? renderOwnerText(
+        "Silent reminder (noSync): stay on this thread and do not message {{owner}} unless something needs {{them}}.",
+      )
     : null;
   const safeNote = maskSecretsIn(nukoClip(row.note, 500)).text;
   return [
@@ -237,7 +238,10 @@ const make = Effect.gen(function* () {
             botThreadId: row.botThreadId,
             wakeId: row.wakeId,
             text,
-            summary: row.targetThreadId !== null ? `Thread reminder: ${row.note}` : `Check-back: ${row.note}`,
+            summary:
+              row.targetThreadId !== null
+                ? `Thread reminder: ${row.note}`
+                : `Check-back: ${row.note}`,
             outcome: "completed",
             checkExistingFirst: true,
           });
@@ -279,9 +283,7 @@ const make = Effect.gen(function* () {
     targetThreadId: ThreadId,
   ) {
     if (targetThreadId === botThreadId) return;
-    const target = yield* projections
-      .findThread(targetThreadId)
-      .pipe(Effect.mapError(storageFail));
+    const target = yield* projections.findThread(targetThreadId).pipe(Effect.mapError(storageFail));
     if (target === null || target.deletedAt !== null || target.archivedAt !== null) {
       return yield* fail(`Thread ${targetThreadId} was not found or is archived.`);
     }
@@ -337,12 +339,9 @@ const make = Effect.gen(function* () {
       if (input.targetThreadId !== undefined) {
         yield* verifyOwnedTargetThread(input.botThreadId, input.targetThreadId);
       }
-      const timingCount = [
-        input.inDuration,
-        input.delayMinutes,
-        input.at,
-        input.runAt,
-      ].filter((value) => value !== undefined).length;
+      const timingCount = [input.inDuration, input.delayMinutes, input.at, input.runAt].filter(
+        (value) => value !== undefined,
+      ).length;
       if (timingCount !== 1) {
         return yield* fail("schedule requires exactly one of in, delayMinutes, at, or runAt.");
       }

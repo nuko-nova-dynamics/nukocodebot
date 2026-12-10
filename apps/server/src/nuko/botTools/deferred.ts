@@ -31,6 +31,7 @@ import type { ReadOutcome } from "../readOutcome.ts";
 import type { NukoPlacedAdd } from "./place.ts";
 import { nukoHomeSkillClash } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
+import { ownerWords } from "../owner.ts";
 
 /** Names to add to or remove from a Bot's tools, waiting to be saved. */
 export interface NukoQueuedToolChange {
@@ -509,7 +510,7 @@ export const nukoToolsRefusalTeller =
               "[Tool change not saved]",
               `${waited}, and was then not saved: ${outcome.refused}`,
               `It was: ${describeChange(notice.change)}.`,
-              "Tell Julio what was not saved and why.",
+              `Tell ${ownerWords().name} what was not saved and why.`,
             ]
           : [
               "[Tool change saved differently]",
@@ -525,7 +526,7 @@ export const nukoToolsRefusalTeller =
                 : [
                     `Found nowhere on this machine now, so saved as named and shown as missing: ${nowhere}.`,
                   ]),
-              "Tell Julio what changed.",
+              `Tell ${ownerWords().name} what changed.`,
             ];
       const unique = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
         Effect.provide(SecureRandom.layerWebCrypto),

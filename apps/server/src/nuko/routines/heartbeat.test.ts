@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EnvironmentId,
   NUKO_HEARTBEAT_CHECKLIST,
@@ -37,6 +37,9 @@ import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
 import { RoutineToolkit, routineToolHandlers } from "./mcp.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { botId, makeRoutineWorld, model } from "./RoutineTestkit.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const run = <A, E>(
   world: ReturnType<typeof makeRoutineWorld>,
@@ -372,6 +375,56 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
       const urgent = world.sent.at(-1)!;
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
       assert.include(urgent.text, "Julio needs to hear this now");
+
+      // Another owner: the same wakes name them, with their pronouns.
+      const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+      yield* runOnce(world, heartbeat.task.id, "Line 5: PR #4 waits for a review.");
+      assert.include(
+        world.sent.at(-1)!.text,
+        "What you send Alex from this turn goes on their list without a notification. Act on what is yours to do; tell them only what they would want to know.",
+      );
+      // A result saved with the legacy marker or the owner's own one wakes them now.
+      const latestRun = routines
+        .list()
+        .pipe(
+          Effect.map(
+            ({ routines: listed }) =>
+              listed.find((routine) => routine.task.id === heartbeat.task.id)!.recentRuns?.[0],
+          ),
+        );
+      yield* runOnce(world, heartbeat.task.id, "NEEDS ALEX NOW\nLine 1: the deploy failed.");
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
+      assert.isTrue((yield* latestRun)?.needsOwnerNow);
+      yield* runOnce(world, heartbeat.task.id, "NEEDS OWNER NOW\nLine 1: the deploy failed.");
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
+      // Any other NEEDS ... NOW first line is an ordinary finding: it only goes on the list.
+      yield* runOnce(world, heartbeat.task.id, "NEEDS REVIEW NOW\nLine 5: PR #5 waits.");
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+      assert.isFalse((yield* latestRun)?.needsOwnerNow);
+      yield* runOnce(world, heartbeat.task.id, "NEEDS JULIO NOW\nLine 1: the deploy failed.");
+      assert.include(
+        world.sent.at(-1)!.text,
+        "Alex needs to hear this now if it is a failure, a decision that is theirs, or a result they asked for. Check that before you tell them.",
+      );
+      const snapshot = heartbeatRunText({
+        at: "2026-12-04T01:00:00.000Z",
+        today: "2026-12-03",
+        openWork: [],
+        openWorkHidden: 0,
+        goals: [],
+        projects: [],
+        routines: [],
+        lastHeartbeat: null,
+        nuko: null,
+      });
+      restore();
+      assert.include(
+        snapshot,
+        "What you report goes on Alex's list without a notification. Only when a finding is a failure, a decision that is Alex's, or a result they asked for",
+      );
+      assert.include(snapshot, "make the first line of your reply exactly NEEDS ALEX NOW, alone.");
+      assert.notInclude(snapshot, "Julio");
+      assert.notInclude(snapshot, "JULIO");
 
       const other = yield* routines.save(
         { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },

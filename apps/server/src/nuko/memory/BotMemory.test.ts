@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Serve Hindsight and Honcho responses on a loopback socket.
-import { afterEach, expect, it } from "@effect/vitest";
+import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
@@ -37,6 +37,9 @@ import { formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
 import { registerBotMemoryTools } from "./register.ts";
 import { makeSteerObserver, makeTurnMemory, nukoTurnPrompt } from "./turnMemory.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 afterEach(() => {
   resetRetiredObservationsForTest();

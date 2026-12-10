@@ -12,6 +12,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
+import { renderOwnerText } from "../owner.ts";
 import {
   ensurePromisesTable,
   countOpenPromises,
@@ -105,10 +106,10 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
   if (callerId === undefined || !(yield* bots.isBot(callerId))) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: "Only a Bot keeps Julio's promises.",
+      message: renderOwnerText("Only a Bot keeps {{owner's}} promises."),
     });
   }
-  const unreadable = () => failure("Julio's promises could not be read.");
+  const unreadable = () => failure(renderOwnerText("{{Owner's}} promises could not be read."));
   yield* ensurePromisesTable(sql).pipe(Effect.mapError(unreadable));
   const list = listOpenPromises(sql).pipe(
     Effect.map((rows) => rows.map(view)),
@@ -135,7 +136,9 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
   if (turn.runId === null) return yield* failure("This turn could not be read.");
   if (!turn.byJulio) {
     return yield* failure(
-      "Only a turn Julio's own message started can record or settle his promises. When his morning brief lists one under Done, ask him to confirm it.",
+      renderOwnerText(
+        "Only a turn {{owner's}} own message started can record or settle {{their}} promises. When {{their}} morning brief lists one under Done, ask {{them}} to confirm it.",
+      ),
     );
   }
   const at = DateTime.formatIso(yield* DateTime.now);
@@ -146,7 +149,7 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
 
   if (input.action === "add") {
     if (input.text === undefined || input.who === undefined) {
-      return yield* failure("add needs text (what he promised) and who.");
+      return yield* failure(renderOwnerText("add needs text (what {{they}} promised) and who."));
     }
     const text = nukoClip(input.text, 300);
     const who = nukoClip(input.who, 300);
@@ -168,10 +171,13 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
         done_note: null,
       }).pipe(Effect.mapError(unreadable));
     }
-    return { promises: yield* list, next: "It shows in his morning brief until it is done." };
+    return {
+      promises: yield* list,
+      next: renderOwnerText("It shows in {{their}} morning brief until it is done."),
+    };
   }
 
-  const note = nukoClip(input.note ?? "Julio said it is done.", 300);
+  const note = nukoClip(input.note ?? renderOwnerText("{{Owner}} said it is done."), 300);
   if (input.promiseId !== undefined) {
     const settled = yield* settlePromise(sql, input.promiseId, at, note).pipe(
       Effect.mapError(unreadable),

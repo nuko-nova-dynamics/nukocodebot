@@ -3,9 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { appendRecall } from "../../src/nuko/memory/turnMemory.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../../src/nuko/owner.ts";
 
 import { type EvalCase } from "./cases.ts";
 import { unsupportedNumbers } from "./dreaming.ts";
@@ -15,6 +16,13 @@ import { parseInjected, scoreCase } from "./score.ts";
 // Only the production renderer runs here; do not load configured engines or settings.
 vi.mock("../../src/nuko/memory/config.ts", () => ({ configuredSettings: {} }));
 vi.mock("../../src/nuko/memory/BotMemory.ts", () => ({ memoryEngines: () => [] }));
+
+// The fixtures are Julio's turns, so his install's owner frames them.
+let restoreOwner = () => {};
+beforeAll(() => {
+  restoreOwner = swapNukoOwner(JULIO_OWNER);
+});
+afterAll(() => restoreOwner());
 
 const base = "Answer Julio.";
 const footer = "[End of bot memory]";

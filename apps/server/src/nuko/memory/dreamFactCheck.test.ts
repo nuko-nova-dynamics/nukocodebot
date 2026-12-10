@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
   checkDreamShrinkGuard,
@@ -7,6 +7,9 @@ import {
   statedInOwnerMessage,
   verifyDreamClaim,
 } from "./dreamFactCheck.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 describe("dreamFactCheck", () => {
   const ownerMessages = [
@@ -208,6 +211,15 @@ describe("dreamFactCheck", () => {
     const summary = formatVerifiedDreamSummary(parsed)!;
     expect(summary).toContain("Full attested messages from Julio:");
     expect(summary).toContain("Unverified proposal: Julio wants PR summaries under 100 words.");
+
+    // Another owner's summary names them; the quoted proposal (data) keeps its own words.
+    const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+    const alex = formatVerifiedDreamSummary(parsed)!;
+    restore();
+    expect(alex).toContain("cites unclipped attested message(s) sent by Alex.");
+    expect(alex).toContain("Read Alex's full message(s) below");
+    expect(alex).toContain("Full attested messages from Alex:");
+    expect(alex).toContain("Candidate memories (check Alex's full message above before saving):");
     expect(summary).toContain("Target: ops-runbook | Cites [1]");
     expect(summary).not.toContain("unknown-note");
     expect(summary).not.toContain("closing caveat was clipped");

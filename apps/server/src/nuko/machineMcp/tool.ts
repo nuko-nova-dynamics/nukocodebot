@@ -23,6 +23,7 @@ import { enabledForThreadOrLinked, mcpFailure } from "../mcpHelpers.ts";
 import { nukoMachineMcpServers, type NukoMachineMcpServer } from "./discovery.ts";
 import { NukoMcpOAuthStore } from "./oauth.ts";
 import { NukoMachineMcpError, NukoMachineMcpPool } from "./sessions.ts";
+import { ownerWords } from "../owner.ts";
 
 const MACHINE_MCP_DEFAULT_TIMEOUT_SECONDS = 60;
 const MACHINE_MCP_MAX_TIMEOUT_SECONDS = 600;
@@ -68,7 +69,7 @@ const ListParameters = Schema.Struct({
   signInCallback: Schema.optional(
     TrimmedNonEmptyString.annotate({
       description:
-        "With server: the address the browser landed on after Julio approved the sign-in on another device.",
+        "With server: the address the browser landed on after {{owner}} approved the sign-in on another device.",
     }),
   ),
 });
@@ -290,7 +291,7 @@ const listHere = Effect.fn("Nuko.machineMcpListHere")(function* (input: ListPara
       return {
         servers: [row(server)],
         signInUrl,
-        note: "Julio opens signInUrl once and approves. In a browser on this machine it finishes by itself. From another device the page it lands on (http://127.0.0.1...) does not load: pass that page's whole address as signInCallback. The link works for 15 minutes.",
+        note: `${ownerWords().Name} opens signInUrl once and approves. In a browser on this machine it finishes by itself. From another device the page it lands on (http://127.0.0.1...) does not load: pass that page's whole address as signInCallback. The link works for 15 minutes.`,
       };
   }
   const listed = yield* fromPromise((signal) => pool.tools(server, signal)).pipe(Effect.result);
@@ -424,7 +425,7 @@ const forward = Effect.fn("Nuko.machineMcpForward")(function* <
           : yield* links.value.get(environmentId).pipe(Effect.orElseSucceed(Option.none));
         const machine = Option.isSome(link) ? link.value.label : environmentId;
         return yield* failure(
-          `${machine}'s Nuko is too old to reach its MCP servers. Ask Julio to update Nuko on ${machine}, or use t3_bot_run there.`,
+          `${machine}'s Nuko is too old to reach its MCP servers. Ask ${ownerWords().name} to update Nuko on ${machine}, or use t3_bot_run there.`,
           "capability_denied",
         );
       }),

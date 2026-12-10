@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -11,6 +11,7 @@ import { ServerActivation } from "../serverActivation.ts";
 import {
   BRIEF_MAIL_NEEDS_CLAUDE,
   ensureMorningBriefTable,
+  type MorningBriefFacts,
   morningBriefRunText,
   morningBriefText,
   nukoBriefReadsMail,
@@ -24,6 +25,9 @@ import * as RoutineService from "./routines/RoutineService.ts";
 import { nukoBriefMail, nukoVoiceReplies } from "./routines/routineTasks.ts";
 import { botId, makeRoutineWorld } from "./routines/RoutineTestkit.ts";
 import { VOICE_REPLIES_MANAGED_HOOKS } from "./voice/check.ts";
+import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const noPullRequests = '{"data":{"search":{"issueCount":0,"nodes":[]}}}';
 
@@ -406,7 +410,7 @@ it.effect("calls an update news only when it installed a build the last brief ha
 );
 
 it("formats brief sections: routine age, last night, guest waits, promises, and sent mail/calendar", () => {
-  const text = morningBriefRunText({
+  const facts: MorningBriefFacts = {
     now: "2026-12-03T08:00:00.000Z",
     since: "2026-12-02T08:00:00.000Z",
     bots: [
@@ -488,7 +492,8 @@ it("formats brief sections: routine age, last night, guest waits, promises, and 
       update: null,
       newBuild: false,
     },
-  });
+  };
+  const text = morningBriefRunText(facts);
   assert.include(text, "text left out: the previous brief already had it");
   assert.include(text, '(3 h old): attention, "PR #240 pending."');
   assert.include(text, "2 guest message(s) wait to be sent or dismissed.");
@@ -496,6 +501,24 @@ it("formats brief sections: routine age, last night, guest waits, promises, and 
   assert.include(text, 'Promise p1 to Ana: "Send Ana the pricing deck"');
   assert.include(text, '- "Pricing" ([mail](https://atmybehest.com/threads/thr_ana)):');
   assert.include(text, "- 2026-12-01T15:00:00Z: Call with Dana");
+  assert.include(text, "Julio's promises from his chats with Bots:");
+
+  // Another owner's brief names them, with their pronouns; only the settled note (data) says Julio.
+  const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+  try {
+    const alex = morningBriefRunText(facts);
+    assert.notInclude(alex.replaceAll("Julio said it is done.", ""), "Julio");
+    assert.include(
+      alex,
+      "Write Alex's morning brief from the facts below. The chief sends your final reply to them as written.",
+    );
+    assert.include(alex, "holds what Alex told someone they would do and has not done");
+    assert.include(alex, "A promise is done when a later message of theirs delivers it");
+    assert.include(alex, "Alex's promises from their chats with Bots:");
+    assert.include(alex, "    Alex to Ana Ruiz <ana@ruiz.test> at");
+  } finally {
+    restore();
+  }
 });
 
 it("gates mail reads on Claude and preserves server Gap lines across quiet, failed, and clipped briefs", () => {
@@ -561,6 +584,29 @@ it.effect(
       yield* nukoVoiceReplies(drafts, true, Effect.succeed(false), read);
       assert.strictEqual(reads, 1);
     }),
+);
+
+it.effect("brief mail stays quiet without Behest and reports a Behest server it cannot use", () =>
+  Effect.gen(function* () {
+    type Settings = Parameters<typeof nukoBriefMail>[0] extends Option.Option<infer S> ? S : never;
+    const withServers = (mcpServers: Record<string, unknown>) =>
+      Option.some({ getSettings: Effect.succeed({ mcpServers }) } as unknown as Settings);
+
+    const none = yield* nukoBriefMail(withServers({}), true, Effect.succeed(false));
+    assert.deepStrictEqual(none, {});
+
+    const broken = yield* nukoBriefMail(
+      withServers({
+        behest: { transport: { type: "http", url: "https://atmybehest.com/mcp", headers: [] } },
+      }),
+      true,
+      Effect.succeed(false),
+    );
+    assert.strictEqual(
+      broken.sentMail?.gap,
+      "the Behest server set up here has no usable agent token.",
+    );
+  }),
 );
 
 it.effect(

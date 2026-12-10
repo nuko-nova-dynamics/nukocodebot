@@ -1,4 +1,9 @@
-import { type ModelSelection, nukoIsBot, type ServerSettings } from "@t3tools/contracts";
+import {
+  type ModelSelection,
+  NUKO_DREAM_CHECKLIST,
+  nukoIsBot,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import {
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   ScheduledTaskError,
@@ -30,6 +35,7 @@ import {
   ensureMorningBriefTable,
   isMorningBrief,
   lastBriefAt,
+  MORNING_BRIEF_PROMPT,
   morningBriefRunText,
   nukoBriefReadsMail,
   BRIEF_MAIL_MANAGED_HOOKS,
@@ -40,7 +46,7 @@ import {
 import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
 import { type DraftReplies, readDraftReplies, readSentMail } from "../promises/sentMail.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
-import { behestAccess, findBehestServer } from "../watchers/sources.ts";
+import { behestAccess, findBehestServer, hasBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
@@ -80,12 +86,14 @@ import {
   isVoiceCheck,
   readVoiceDrafts,
   shouldSkipVoiceCheck,
+  VOICE_CHECK_PROMPT,
   VOICE_REPLIES_MANAGED_HOOKS,
   VOICE_REPLIES_NEED_CLAUDE,
   voiceCheckRunText,
   voiceCheckSkippedText,
 } from "../voice/check.ts";
 import { nukoReadVoice } from "../voice/store.ts";
+import { isRenderedForKnownOwner, renderOwnerText } from "../owner.ts";
 
 // A launch claimed this long ago that never reached a worker died with its server.
 const STALE_LAUNCH_MS = 10 * 60_000;
@@ -108,6 +116,28 @@ const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =
  * and only the routine service may change it. Every other scheduled task passes through.
  */
 /** Launches through `ThreadLaunchService`, deciding for each routine run whether and where it runs. */
+
+/**
+ * The prompt a built-in routine runs with. One still on its default, saved for Julio or for no
+ * owner yet, runs on the default for today's owner, so the prompt and the run's instructions name
+ * the same person. Any other prompt, an edited one included, runs as written.
+ */
+export const routineRunPrompt = (
+  text: string,
+  kind: "brief" | "voice" | "dream" | null,
+): string => {
+  const template =
+    kind === "brief"
+      ? MORNING_BRIEF_PROMPT
+      : kind === "voice"
+        ? VOICE_CHECK_PROMPT
+        : kind === "dream"
+          ? NUKO_DREAM_CHECKLIST
+          : null;
+  return template !== null && isRenderedForKnownOwner(text, template)
+    ? renderOwnerText(template)
+    : text;
+};
 
 /**
  * The Behest server mail is read from: an agent of its own with a reader policy, when Julio saved
@@ -136,8 +166,12 @@ export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
     managedHooks: Effect.Effect<boolean>,
   ) {
     if (Option.isNone(settings)) return {};
+    const current = yield* settings.value.getSettings;
+    // An install without Behest has no mail to read, which is not a gap worth a daily line. A
+    // Behest server that is set up but unusable still reports one.
+    if (!hasBehestServer(current.mcpServers)) return {};
     // Links point at the server that was read.
-    const { access, server } = behestReader(yield* settings.value.getSettings);
+    const { access, server } = behestReader(current);
     if (access !== null && !onClaude) return { sentMail: BRIEF_MAIL_NEEDS_CLAUDE };
     // The run turns hooks off, but Claude's managed hooks still run and would see the mail.
     if (access !== null && (yield* managedHooks)) {
@@ -302,6 +336,11 @@ export const routineLaunches = Layer.effect(
           ? { ownModel: input.modelSelection, fallbackModel: owner.fallbackModel }
           : {};
       const brief = yield* isMorningBrief(sql, taskId).pipe(Effect.orElseSucceed(() => false));
+      const voice = yield* isVoiceCheck(sql, taskId).pipe(Effect.orElseSucceed(() => false));
+      const prompt = routineRunPrompt(
+        message.text,
+        brief ? "brief" : voice ? "voice" : owner.kind === "dream" ? "dream" : null,
+      );
       // Sent mail is untrusted text: only a Claude run, which gets no tool at all, reads it.
       const briefText = Effect.fn("RoutineLaunch.briefText")(
         function* (modelSelection: ModelSelection) {
@@ -322,15 +361,14 @@ export const routineLaunches = Layer.effect(
             ),
             managedHooks,
           );
-          return `${message.text}\n\n${morningBriefRunText({ ...facts, ...mail })}`;
+          return `${prompt}\n\n${morningBriefRunText({ ...facts, ...mail })}`;
         },
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not read the morning brief's facts.", { cause }).pipe(
-            Effect.as(message.text),
+            Effect.as(prompt),
           ),
         ),
       );
-      const voice = yield* isVoiceCheck(sql, taskId).pipe(Effect.orElseSucceed(() => false));
       const readVoiceRepliesForModel = Effect.fn("RoutineLaunch.readVoiceReplies")(function* (
         modelSelection: ModelSelection,
       ) {
@@ -357,12 +395,12 @@ export const routineLaunches = Layer.effect(
       const voiceText = Effect.fn("RoutineLaunch.voiceText")(
         function* (modelSelection: ModelSelection, preloadedReplies?: DraftReplies) {
           const replies = preloadedReplies ?? (yield* readVoiceRepliesForModel(modelSelection));
-          return `${message.text}\n\n${voiceCheckRunText({ voice: yield* nukoReadVoice(), replies })}`;
+          return `${prompt}\n\n${voiceCheckRunText({ voice: yield* nukoReadVoice(), replies })}`;
         },
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not read this week's drafts.", { cause }).pipe(
             Effect.as(
-              `${message.text}\n\n${voiceCheckSkippedText("this week's drafts could not be read")}`,
+              `${prompt}\n\n${voiceCheckSkippedText("this week's drafts could not be read")}`,
             ),
           ),
         ),
@@ -460,7 +498,7 @@ export const routineLaunches = Layer.effect(
           ? yield* briefText(modelSelection)
           : voice
             ? yield* voiceText(modelSelection, preloadedVoice?.replies)
-            : catchUpRunText(message.text);
+            : catchUpRunText(prompt);
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
           {

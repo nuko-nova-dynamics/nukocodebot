@@ -30,7 +30,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
+import { nukoPreCompactionFlushText } from "../botCompaction.ts";
 import { DREAM_WAKE_ID_PREFIX } from "../memory/dream.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import { nukoBotAskAction, nukoBotQuestionCloseAction } from "./askTool.ts";
@@ -747,7 +747,7 @@ it.effect("t3_bot_ask posts no card during a silent pre-compaction flush", () =>
       id: `pre-compact-flush:${botId}:run-1`,
       role: "user",
       runId: "run-1",
-      text: NUKO_PRE_COMPACTION_FLUSH_TEXT,
+      text: nukoPreCompactionFlushText(),
       createdBy: "agent",
       creationSource: "server",
     };

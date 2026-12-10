@@ -8,6 +8,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { renderOwnerText } from "../owner.ts";
+
 /**
  * Threads whose transcript holds Julio's mail, such as a morning-brief run. A row outlives the
  * routine that made it, because the mail stays in the transcript: every session on the thread
@@ -71,8 +73,10 @@ export const nukoWithoutServerOnlyFields = (
   return rest;
 };
 
-export const NUKO_TOOL_FREE_REFUSED =
-  "This thread read Julio's mail, so it stays closed: it cannot be continued, sent to another model or machine, or forked. Ask the Bot in its own chat instead.";
+export const nukoToolFreeRefused = () =>
+  renderOwnerText(
+    "This thread read {{owner's}} mail, so it stays closed: it cannot be continued, sent to another model or machine, or forked. Ask the Bot in its own chat instead.",
+  );
 
 /**
  * The session settings a marked thread keeps when the normal lookup fails, as when Settings can't be
@@ -133,7 +137,10 @@ export const guardToolFreeDispatch = Effect.fn("Nuko.guardToolFreeDispatch")(fun
       if (source !== null) {
         const mark = yield* toolFreeMark(sql, source).pipe(
           Effect.mapError(() =>
-            refuse(command, "Whether this thread read Julio's mail could not be checked."),
+            refuse(
+              command,
+              renderOwnerText("Whether this thread read {{owner's}} mail could not be checked."),
+            ),
           ),
         );
         // Its routine's prompt, or the server's own continuation of a run a restart cut short (a
@@ -146,7 +153,7 @@ export const guardToolFreeDispatch = Effect.fn("Nuko.guardToolFreeDispatch")(fun
           (command.modelSelection === undefined ||
             command.modelSelection.instanceId === mark.provider_instance_id);
         if (mark !== null && !ownPrompt) {
-          return yield* Effect.fail(refuse(command, NUKO_TOOL_FREE_REFUSED));
+          return yield* Effect.fail(refuse(command, nukoToolFreeRefused()));
         }
       }
       return yield* dispatch(command);

@@ -83,34 +83,25 @@ Check this shared list before any browser or desktop work, and update it with \`
 `;
 
 /**
- * Writes the legacy note when this install has no `service-accounts` note yet. The whole note goes
- * to an owner-only temp file first and is hard-linked into place, which fails when the note exists,
- * so a note a Bot wrote meanwhile is never replaced and no reader sees a partial file.
+ * Writes `contents` to `target` unless a file is already there. The whole text goes to an
+ * owner-only temp file in the same folder first and is hard-linked into place, which fails when
+ * the target exists, so a file written meanwhile is never replaced and no reader sees a partial
+ * one. An interrupted write leaves only the temp folder.
  */
-export const nukoWriteLegacyServiceAccountsNote = Effect.fn(
-  "NukoOwner.writeLegacyServiceAccountsNote",
-)(function* (baseDir: string) {
+export const nukoWriteNewFile = Effect.fn("Nuko.writeNewFile")(function* (
+  target: string,
+  contents: string,
+  tempPrefix: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const target = nukoServiceAccountsPath(path, baseDir);
   if (yield* fs.exists(target)) return;
   const directory = path.dirname(target);
   yield* fs.makeDirectory(directory, { recursive: true });
-  const tempDir = yield* fs.makeTempDirectory({
-    directory,
-    prefix: `.${SERVICE_ACCOUNTS_NOTE_SLUG}-`,
-  });
-  const temp = path.join(tempDir, "note.tmp");
+  const tempDir = yield* fs.makeTempDirectory({ directory, prefix: tempPrefix });
+  const temp = path.join(tempDir, "file.tmp");
   yield* Effect.gen(function* () {
-    yield* fs.writeFileString(
-      temp,
-      serializeNote({
-        title: SERVICE_ACCOUNTS_DEFAULT_TITLE,
-        summary: SERVICE_ACCOUNTS_DEFAULT_SUMMARY,
-        body: NUKO_LEGACY_SERVICE_ACCOUNTS_BODY,
-      }),
-      { flag: "wx", mode: 0o600 },
-    );
+    yield* fs.writeFileString(temp, contents, { flag: "wx", mode: 0o600 });
     yield* fs.chmod(temp, 0o600);
     yield* fs.link(temp, target).pipe(
       Effect.catchIf(
@@ -119,6 +110,22 @@ export const nukoWriteLegacyServiceAccountsNote = Effect.fn(
       ),
     );
   }).pipe(Effect.ensuring(fs.remove(tempDir, { recursive: true }).pipe(Effect.ignore)));
+});
+
+/** Writes the legacy note when this install has no `service-accounts` note yet. */
+export const nukoWriteLegacyServiceAccountsNote = Effect.fn(
+  "NukoOwner.writeLegacyServiceAccountsNote",
+)(function* (baseDir: string) {
+  const path = yield* Path.Path;
+  yield* nukoWriteNewFile(
+    nukoServiceAccountsPath(path, baseDir),
+    serializeNote({
+      title: SERVICE_ACCOUNTS_DEFAULT_TITLE,
+      summary: SERVICE_ACCOUNTS_DEFAULT_SUMMARY,
+      body: NUKO_LEGACY_SERVICE_ACCOUNTS_BODY,
+    }),
+    `.${SERVICE_ACCOUNTS_NOTE_SLUG}-`,
+  );
 });
 
 /** Julio's machine names, unless the install already lists its own, and the flag set. */

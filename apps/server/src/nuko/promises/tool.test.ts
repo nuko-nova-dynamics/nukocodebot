@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EnvironmentId,
   type OrchestrationV2ConversationMessage,
@@ -16,6 +16,9 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
 import { nukoBotPromisesAction } from "./tool.ts";
+import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+
+beforeEach(() => swapNukoOwner(JULIO_OWNER));
 
 const botId = ThreadId.make("bot-nico");
 type Starter = Pick<

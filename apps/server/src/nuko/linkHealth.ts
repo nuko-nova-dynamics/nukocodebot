@@ -13,6 +13,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { isManagedBox } from "./boxes/registry.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
+import { ownerWords } from "./owner.ts";
 
 /**
  * A link's session ends 30 days after an authenticated call renews it (at most once a day, on the
@@ -152,7 +153,7 @@ export const linkWarning = (
     const when = expiresAt <= now ? "has expired" : `expires ${link.expiresAt}`;
     return {
       key: `nuko-link-expiry:${link.environmentId}:${link.expiresAt}`,
-      text: `The link to ${link.name} (environmentId ${link.environmentId}) ${when}. Bots cannot reach that machine once it ends. Tell Julio, so he can link it again from Settings.`,
+      text: `The link to ${link.name} (environmentId ${link.environmentId}) ${when}. Bots cannot reach that machine once it ends. Tell ${ownerWords().name}, so ${ownerWords().they} can link it again from Settings.`,
     };
   }
   if (
@@ -161,7 +162,7 @@ export const linkWarning = (
   ) {
     return {
       key: `nuko-link-down:${link.environmentId}:${link.unreachableSince}`,
-      text: `${link.name} (environmentId ${link.environmentId}) has been unreachable since ${link.unreachableSince}. Work on it cannot be followed. Tell Julio.`,
+      text: `${link.name} (environmentId ${link.environmentId}) has been unreachable since ${link.unreachableSince}. Work on it cannot be followed. Tell ${ownerWords().name}.`,
     };
   }
   return null;
