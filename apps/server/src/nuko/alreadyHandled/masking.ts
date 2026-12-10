@@ -4,6 +4,9 @@ import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 const EMAIL_PATTERN = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu;
 const PHONE_PATTERN = /\+?\d[\d ().-]{7,}\d/gu;
 const SSN_PATTERN = /\b\d{3}-\d{2}-\d{4}\b/gu;
+// Standard 17-character vehicle identification numbers (no I, O, Q; mixed letters and digits, not hex).
+const VIN_PATTERN = /(?<![A-Za-z0-9])[A-HJ-NPR-Za-hj-npr-z0-9]{17}(?![A-Za-z0-9])/gu;
+const PURE_HEX_PATTERN = /^[0-9A-Fa-f]{17}$/u;
 const HOME_PATH_PATTERN = /(?:\/(?:Users|home)\/|C:\\Users\\)[^\s/\\"'<>|,;)]+/giu;
 const PO_BOX_PATTERN = /\bP\.?\s*O\.?\s*Box\s+\d+(?:-[\dA-Z]+)?\b/giu;
 const UNIT_PART =
@@ -47,6 +50,13 @@ const maskPersonalContacts = (text: string): string =>
     .replace(HOME_PATH_PATTERN, "~")
     .replace(EMAIL_PATTERN, "[email]")
     .replace(SSN_PATTERN, "[ssn]")
+    .replace(VIN_PATTERN, (match) => {
+      if (PURE_HEX_PATTERN.test(match)) return match;
+      const upper = match.toUpperCase();
+      const digits = upper.replace(/[^0-9]/gu, "").length;
+      const letters = upper.replace(/[^A-Z]/gu, "").length;
+      return digits >= 4 && letters >= 3 ? "[vin]" : match;
+    })
     .replace(PO_BOX_PATTERN, "[address]")
     .replace(CITY_STATE_ZIP_ADDRESS_PATTERN, "[address]")
     .replace(STREET_ADDRESS_PATTERN, "[address]")

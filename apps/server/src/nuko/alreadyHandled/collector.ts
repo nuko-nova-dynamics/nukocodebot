@@ -618,7 +618,10 @@ export interface FleetActivityDeps {
     readonly environmentId: EnvironmentId;
     readonly lookbackDays: number;
     readonly limit: number;
-  }) => Effect.Effect<UserActivitySnapshot, { readonly message: string }>;
+  }) => Effect.Effect<
+    UserActivitySnapshot,
+    { readonly code?: string | undefined; readonly message: string }
+  >;
 }
 
 interface CachedEntry {
@@ -856,8 +859,32 @@ export const makeUserActivityAggregator = (deps: FleetActivityDeps): UserActivit
               };
             };
 
+            const purgePeerCache = Effect.gen(function* () {
+              const prefix = `peer:${peer.environmentId}:`;
+              for (const key of memoryCache.keys()) {
+                if (key.startsWith(prefix)) memoryCache.delete(key);
+              }
+              yield* ensureTable();
+              yield* deps.sql`
+                DELETE FROM nuko_user_activity_cache WHERE cache_key LIKE ${`${prefix}%`}
+              `.pipe(Effect.orElseSucceed(() => undefined));
+            });
+
             if (peer.status === "expired") {
-              return fallbackStale("link expired");
+              yield* purgePeerCache;
+              return {
+                entries: [],
+                status: {
+                  machine: peerLabel,
+                  environmentId: peer.environmentId,
+                  reachable: false,
+                  cached: false,
+                  truncated: false,
+                  collectedAt: null,
+                  entryCount: 0,
+                  error: "link expired",
+                } satisfies MachineActivityStatus,
+              };
             }
             if (!forceRefresh && cached !== null && nowMs - cached.fetchedAtMs < ttlMs) {
               const entries = filterEntriesForRequest(
@@ -891,18 +918,46 @@ export const makeUserActivityAggregator = (deps: FleetActivityDeps): UserActivit
               .pipe(
                 Effect.timeoutOption(peerTimeoutMs),
                 Effect.match({
-                  onFailure: (error) => ({
-                    ok: false as const,
-                    error: maskActivityText(error.message, 160) || "peer error",
-                  }),
+                  onFailure: (error) => {
+                    const accessDenied =
+                      error.code === "capability_denied" ||
+                      /\b(?:capability_denied|revoked|unauthorized|forbidden|access denied|linked environments turned off)\b/iu.test(
+                        error.message,
+                      );
+                    return {
+                      ok: false as const,
+                      accessDenied,
+                      error: maskActivityText(error.message, 160) || "peer error",
+                    };
+                  },
                   onSuccess: (opt) =>
                     Option.isSome(opt)
                       ? { ok: true as const, snapshot: opt.value }
-                      : { ok: false as const, error: `timed out after ${peerTimeoutMs} ms` },
+                      : {
+                          ok: false as const,
+                          accessDenied: false,
+                          error: `timed out after ${peerTimeoutMs} ms`,
+                        },
                 }),
               );
 
             if (!fetched.ok) {
+              if (fetched.accessDenied) {
+                yield* purgePeerCache;
+                return {
+                  entries: [],
+                  status: {
+                    machine: peerLabel,
+                    environmentId: peer.environmentId,
+                    reachable: false,
+                    cached: false,
+                    truncated: false,
+                    collectedAt: null,
+                    entryCount: 0,
+                    error: fetched.error,
+                  } satisfies MachineActivityStatus,
+                };
+              }
               return fallbackStale(fetched.error);
             }
             const labeledSnapshot: UserActivitySnapshot = {

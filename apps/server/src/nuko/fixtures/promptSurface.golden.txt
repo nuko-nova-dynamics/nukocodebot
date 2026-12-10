@@ -12561,6 +12561,393 @@ Check the login screen.
   }
 }
 
+=== tool t3_bot_already_handled ===
+{
+  "name": "t3_bot_already_handled",
+  "title": "Check if topic was already handled",
+  "description": "Check cheaply whether Julio already handled or is currently handling a topic in his own threads or CLI sessions across linked machines. Runs code-first BM25 scoring (<1 ms) and escalates only gray-zone matches to a cheap tool-free model. Never blocks silently.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "topic": {
+        "type": "string"
+      },
+      "lookbackDays": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "Days of recent activity to search (1-30, default 7)."
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "full",
+          "code_only"
+        ],
+        "description": "\"full\" (default) runs fast code scoring first and escalates only gray-zone matches to a cheap tool-free model; \"code_only\" skips any model call."
+      },
+      "forceRefresh": {
+        "type": "boolean",
+        "description": "Bypass the 60-second snapshot cache and re-query linked machines now."
+      }
+    },
+    "required": [
+      "topic"
+    ]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "already_handled",
+          "in_progress",
+          "related_but_different",
+          "new"
+        ]
+      },
+      "stage": {
+        "type": "string",
+        "enum": [
+          "code_strong",
+          "code_none",
+          "code_only",
+          "model_primary",
+          "model_fallback",
+          "fail_open"
+        ]
+      },
+      "confidence": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+            ]
+          }
+        ]
+      },
+      "reason": {
+        "type": "string"
+      },
+      "topScore": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+            ]
+          }
+        ]
+      },
+      "matched": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "nuko",
+                  "t3_official",
+                  "codex_session",
+                  "claude_session"
+                ]
+              },
+              "machine": {
+                "type": "string"
+              },
+              "link": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "branch": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pullRequests": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "model": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "settled": {
+                "type": "boolean"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "updatedAtEt": {
+                "type": "string"
+              },
+              "score": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "Infinity",
+                      "-Infinity",
+                      "NaN"
+                    ]
+                  }
+                ]
+              },
+              "firstUser": {
+                "type": "string"
+              },
+              "lastMsg": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "source",
+              "machine",
+              "link",
+              "title",
+              "project",
+              "branch",
+              "pullRequests",
+              "model",
+              "status",
+              "settled",
+              "updatedAt",
+              "updatedAtEt",
+              "score",
+              "firstUser",
+              "lastMsg"
+            ],
+            "additionalProperties": true
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "candidates": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "nuko",
+                "t3_official",
+                "codex_session",
+                "claude_session"
+              ]
+            },
+            "machine": {
+              "type": "string"
+            },
+            "link": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "branch": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pullRequests": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "type": "string"
+            },
+            "settled": {
+              "type": "boolean"
+            },
+            "updatedAt": {
+              "type": "string"
+            },
+            "updatedAtEt": {
+              "type": "string"
+            },
+            "score": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "Infinity",
+                    "-Infinity",
+                    "NaN"
+                  ]
+                }
+              ]
+            },
+            "firstUser": {
+              "type": "string"
+            },
+            "lastMsg": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "source",
+            "machine",
+            "link",
+            "title",
+            "project",
+            "branch",
+            "pullRequests",
+            "model",
+            "status",
+            "settled",
+            "updatedAt",
+            "updatedAtEt",
+            "score",
+            "firstUser",
+            "lastMsg"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "unreachableMachines": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "truncated": {
+        "type": "boolean"
+      },
+      "modelUsed": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "durationMs": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+            ]
+          }
+        ]
+      }
+    },
+    "required": [
+      "verdict",
+      "stage",
+      "confidence",
+      "reason",
+      "topScore",
+      "matched",
+      "candidates",
+      "unreachableMachines",
+      "truncated",
+      "modelUsed",
+      "durationMs"
+    ],
+    "additionalProperties": true
+  },
+  "annotations": {
+    "title": "Check if topic was already handled",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  }
+}
+
 === tool t3_bot_question_close ===
 {
   "name": "t3_bot_question_close",
