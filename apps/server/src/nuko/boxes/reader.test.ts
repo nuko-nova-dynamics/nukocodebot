@@ -5,9 +5,10 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import type { InstaboxClientShape } from "./instabox.ts";
+import { ensureLifetimeTables, readLifetime, updateLifetime } from "./lifetimeStore.ts";
 import type { PeerBoxRequestsResult } from "./peer.ts";
 import { IDLE_READ_MS, makeBoxReader } from "./reader.ts";
-import { boxStore, insertBox, updateBox } from "./store.ts";
+import { boxStore, insertBox, readBox, updateBox } from "./store.ts";
 
 const owner = EnvironmentId.make("owner-env");
 
@@ -170,4 +171,64 @@ it.effect("a nested box goes when its parent box is gone, and stays while the pa
     yield* reader.tick();
     expect(retired).toEqual(["box-child"]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a nested box learns its thread and its task's end from its parent box, and still goes with it",
+  () =>
+    Effect.gen(function* () {
+      const delegated = {
+        ...pending,
+        id: "box-child",
+        state: "delegated" as const,
+        environmentId: "env-c",
+        childThreadId: "t-on-c",
+      };
+      const { reader, retired, sql } = yield* setup("running", [
+        { turnRunning: false, requests: [delegated] },
+        { turnRunning: true, requests: [{ ...delegated, taskEndedAt: "2026-12-09T20:30:00Z" }] },
+        { turnRunning: false, requests: [{ ...delegated, taskEndedAt: "2026-12-09T20:30:00Z" }] },
+      ]);
+      yield* ensureLifetimeTables(sql);
+      yield* insertBox(sql, {
+        id: "box-child",
+        box_name: "nuko-box-child",
+        size: 4,
+        owner_environment: owner,
+        caller_thread_id: "caller",
+        kind: "nested",
+        parent_thread_id: "t-on-a",
+        parent_environment_id: "env-a",
+        depth: 2,
+        expires_at: "2099-01-01T00:00:00Z",
+        created_at: "2026-12-09T20:01:00Z",
+      });
+      yield* updateBox(sql, "box-child", {
+        state: "ready",
+        box_id: "m_child",
+        environment_id: "env-c",
+      });
+      // A rule pass made its lifetime row before the thread was known: it starts as watching.
+      assert.equal((yield* readLifetime(sql, "box-child")).watching, 1);
+      yield* reader.tick();
+      assert.equal((yield* readBox(sql, "box-child"))?.thread_id, "t-on-c");
+      const running = yield* readLifetime(sql, "box-child");
+      assert.equal(running.watching, 0, "its end comes from the parent box, not a watch");
+      assert.isNull(running.turn_ended_at);
+      yield* TestClock.adjust(IDLE_READ_MS);
+      yield* reader.tick();
+      assert.equal((yield* readLifetime(sql, "box-child")).turn_ended_at, "2026-12-09T20:30:00Z");
+      // A delete found the thread running later and cleared the clock: it starts from that change.
+      yield* updateLifetime(sql, "box-child", {
+        turn_ended_at: null,
+        thread_updated_at: "2026-12-09T21:10:00Z",
+      });
+      yield* TestClock.adjust(IDLE_READ_MS);
+      yield* reader.tick();
+      assert.equal((yield* readLifetime(sql, "box-child")).turn_ended_at, "2026-12-09T21:10:00Z");
+      // The parent box going first still retires it.
+      yield* updateBox(sql, "box-a", { state: "deleted" });
+      yield* reader.tick();
+      expect(retired).toEqual(["box-child"]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

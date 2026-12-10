@@ -29,6 +29,14 @@ import { boxSpec, limitRefusal, liveBoxCount } from "./limits.ts";
 import { managedBoxes } from "./registry.ts";
 import { boxesIn, type BoxKind, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
 import { gitCheckCommand, lostWork, parseGitCheck } from "./boxGit.ts";
+import { type BoxLifetimeRow, ensureLifetimeTables } from "./lifetimeStore.ts";
+import {
+  boxThreadsCommand,
+  closeBoxCommand,
+  openBoxCommand,
+  parseBoxThreads,
+  threadsUnchanged,
+} from "./boxThreads.ts";
 import { todaySpendUsd } from "./usage.ts";
 
 const BOX_SNAPSHOT = "nuko-worker";
@@ -42,6 +50,7 @@ const PUBLISH_TIMEOUT_MS = 4 * 60_000;
 const POLL = Duration.seconds(3);
 const CLONE_TIMEOUT_MS = 15 * 60_000;
 const GIT_CHECK_TIMEOUT_MS = 2 * 60_000;
+const BOX_SSH_TIMEOUT_MS = 60_000;
 const BOX_NODE = "/data/home/.local/share/fnm/node-versions/v26.13.1/installation/bin/node";
 const BOX_HOME = "/data/home";
 /** The scopes the fleet script's pairing code carries: a full-access link. */
@@ -921,6 +930,29 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     const row = yield* readBox(sql, id);
     if (row?.kind !== "nested" || row.state !== "ready" || row.box_id === null) return;
     if (row.last_error?.startsWith("kept: ") === true) return;
+    const onBox = (command: string, marker: string) =>
+      instabox.ssh(row.box_id as string, command, BOX_SSH_TIMEOUT_MS).pipe(
+        Effect.map((result) => result.stdout.includes(marker)),
+        Effect.orElseSucceed(() => false),
+      );
+    yield* ensureLifetimeTables(sql);
+    const life = (yield* sql<BoxLifetimeRow>`
+      SELECT * FROM nuko_box_lifetime WHERE box_row_id = ${id}
+    `)[0];
+    // Julio said keep it, or it waits for his answer: the fallback never removes it.
+    if (life !== undefined && (life.kept_by_julio === 1 || life.held_reason !== null)) return;
+    // The guarded delete stopped after it closed the box (its checkpoint): from here the box
+    // stays closed and is never opened again. It may have restarted since, which opens it, so it
+    // is closed first and every check below runs again before removal.
+    const checkpointed = life?.delete_reason != null;
+    if (checkpointed && !(yield* onBox(closeBoxCommand, "@@CLOSED"))) return;
+    // A run or background work on any thread there, side chats included, waits for the next
+    // pass, as does a list that did not finish: git alone cannot see running work.
+    const listed = yield* instabox
+      .ssh(row.box_id, boxThreadsCommand, BOX_SSH_TIMEOUT_MS)
+      .pipe(Effect.result);
+    const threads = listed._tag === "Success" ? parseBoxThreads(listed.success.stdout) : null;
+    if (threads === null || threads.some((thread) => thread.busy)) return;
     const checked = yield* instabox
       .ssh(row.box_id, gitCheckCommand(row.id, null), GIT_CHECK_TIMEOUT_MS)
       .pipe(Effect.result);
@@ -938,9 +970,29 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
       });
       return;
     }
+    const reopen = checkpointed
+      ? Effect.void
+      : onBox(openBoxCommand, "@@OPENED").pipe(
+          Effect.flatMap((opened) =>
+            opened ? Effect.void : Effect.logWarning("Could not open a nested box again.", { id }),
+          ),
+        );
+    if (!checkpointed) {
+      // Closed to every client, then listed again: a side chat a paired client started after the
+      // first look keeps the box, which opens again and waits for the next pass.
+      if (!(yield* onBox(closeBoxCommand, "@@CLOSED"))) return yield* reopen;
+      const relisted = yield* instabox
+        .ssh(row.box_id, boxThreadsCommand, BOX_SSH_TIMEOUT_MS)
+        .pipe(Effect.result);
+      const after = relisted._tag === "Success" ? parseBoxThreads(relisted.success.stdout) : null;
+      if (after === null || !threadsUnchanged(threads, after)) return yield* reopen;
+    }
     const problems = yield* cleanUp(row);
     if (problems.length === 0) yield* updateBox(sql, id, { state: "deleted" });
-    else yield* Effect.logWarning("A nested box could not be deleted yet.", { id, problems });
+    else {
+      yield* reopen;
+      yield* Effect.logWarning("A nested box could not be deleted yet.", { id, problems });
+    }
   });
 
   /** Tells the parent box again that its child box failed, when it did not hear it the first time. */

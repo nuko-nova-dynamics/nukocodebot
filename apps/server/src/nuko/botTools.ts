@@ -82,8 +82,10 @@ import {
 
 import {
   NukoPeerBoxAttach,
+  NukoPeerBoxChild,
   NukoPeerBoxRequests,
   nukoPeerBoxAttachHandler,
+  nukoPeerBoxChildHandler,
   nukoPeerBoxRequestsHandler,
 } from "./boxes/peer.ts";
 import { NukoBoxSwitch, nukoBoxSwitchHandler } from "./boxes/switchTool.ts";
@@ -138,6 +140,7 @@ export const NukoBotTools = [
   NukoBoxSwitch,
   NukoPeerBoxRequests,
   NukoPeerBoxAttach,
+  NukoPeerBoxChild,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -185,4 +188,5 @@ export const nukoBotHandlers = {
   t3_box_switch: nukoBoxSwitchHandler,
   t3_peer_box_requests: nukoPeerBoxRequestsHandler,
   t3_peer_box_attach: nukoPeerBoxAttachHandler,
+  t3_peer_box_child: nukoPeerBoxChildHandler,
 };

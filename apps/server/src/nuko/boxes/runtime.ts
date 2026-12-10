@@ -42,6 +42,19 @@ export interface BoxRuntime {
   readonly deliver: (request: BoxDelegateRequest, place: BoxPlace) => Effect.Effect<boolean>;
   readonly link: (input: PeerLinkCreateInput) => Effect.Effect<unknown, PeerLinkError>;
   readonly unlink: (environmentId: EnvironmentId) => Effect.Effect<unknown, PeerLinkError>;
+  /** Whether this server still holds a link to the environment. */
+  readonly isLinked: (environmentId: EnvironmentId) => Effect.Effect<boolean, PeerLinkError>;
+  /** A T3 tool on a linked environment as this server, with full access; its answer undecoded. */
+  readonly callLinked: (
+    environmentId: EnvironmentId,
+    tool: string,
+    args: Readonly<Record<string, unknown>>,
+  ) => Effect.Effect<unknown, OrchestratorMcpFailure>;
+  /**
+   * When a task delegated from a thread here reached completed, failed or cancelled, as ISO;
+   * null while it runs or when its record cannot be read.
+   */
+  readonly taskEndedAt: (threadId: string, taskId: string) => Effect.Effect<string | null>;
   /** Calls a T3 tool on a linked environment as this server, with full access. */
   readonly callAsServer: <T extends Tool.Any>(
     environmentId: EnvironmentId,

@@ -14,6 +14,8 @@ import * as TestClock from "effect/testing/TestClock";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { type BoxControllerDeps, makeBoxController } from "./controller.ts";
+import { boxThreadsCommand, closeBoxCommand, openBoxCommand } from "./boxThreads.ts";
+import { ensureLifetimeTables, updateLifetime } from "./lifetimeStore.ts";
 import { type InstaboxBox, type InstaboxClientShape, InstaboxError } from "./instabox.ts";
 import { daySpendUsd, hourlyCostUsd, limitRefusal, MAX_LIVE_BOXES } from "./limits.ts";
 import { isManagedBox, managedBoxes } from "./registry.ts";
@@ -895,12 +897,14 @@ it.effect("a nested box with unsaved work is kept when its parent goes, and its 
     const dirty: InstaboxClientShape = {
       ...instabox.client,
       ssh: (id, command, timeoutMs) =>
-        command.includes("@@DONE")
-          ? Effect.succeed({
-              exitCode: 0,
-              stdout: "@@REPO /data/home/work/x/app\nS /w: M a.ts\n@@DONE\n",
-            })
-          : instabox.client.ssh(id, command, timeoutMs),
+        command === boxThreadsCommand
+          ? Effect.succeed({ exitCode: 0, stdout: "@@THREADSDONE\n" })
+          : command.includes("@@DONE")
+            ? Effect.succeed({
+                exitCode: 0,
+                stdout: "@@REPO /data/home/work/x/app\nS /w: M a.ts\n@@DONE\n",
+              })
+            : instabox.client.ssh(id, command, timeoutMs),
     };
     const { controller, sql, wakes } = yield* harness(dirty);
     yield* controller.nested({
@@ -923,15 +927,25 @@ it.effect("a nested box with unsaved work is kept when its parent goes, and its 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("a clean nested box is deleted when its parent goes", () =>
+it.effect("a clean nested box is deleted when its parent goes, once nothing runs there", () =>
   Effect.gen(function* () {
     const instabox = fakeInstabox();
+    const threads = { busy: 0 };
     const clean: InstaboxClientShape = {
       ...instabox.client,
       ssh: (id, command, timeoutMs) =>
-        command.includes("@@DONE")
-          ? Effect.succeed({ exitCode: 0, stdout: "@@REPO /data/home/work/x/app\n@@DONE\n" })
-          : instabox.client.ssh(id, command, timeoutMs),
+        command === boxThreadsCommand
+          ? Effect.succeed({
+              exitCode: 0,
+              stdout: `@@THREAD\tside-chat\t2026-12-09T20:00:00Z\t${threads.busy}\n@@THREADSDONE\n`,
+            })
+          : command.includes("@@DONE")
+            ? Effect.succeed({ exitCode: 0, stdout: "@@REPO /data/home/work/x/app\n@@DONE\n" })
+            : command === closeBoxCommand
+              ? Effect.succeed({ exitCode: 0, stdout: "@@CLOSED\n" })
+              : command === openBoxCommand
+                ? Effect.succeed({ exitCode: 0, stdout: "@@OPENED\n" })
+                : instabox.client.ssh(id, command, timeoutMs),
     };
     const { controller, sql } = yield* harness(clean);
     yield* controller.nested({
@@ -942,8 +956,176 @@ it.effect("a clean nested box is deleted when its parent goes", () =>
       size: 4,
       repository: null,
     });
+    // A side chat runs there: git is clean, but the box waits for the next pass.
+    threads.busy = 1;
+    yield* controller.retireNested("box-nested-4");
+    assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "ready");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);
+    threads.busy = 0;
     yield* controller.retireNested("box-nested-4");
     assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "deleted");
     expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a nested box stays when a side chat starts between its parent-gone checks", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const box = { lists: 0, open: true, opened: 0 };
+    const racing: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: (id, command, timeoutMs) =>
+        command === boxThreadsCommand
+          ? Effect.sync(() => {
+              box.lists += 1;
+              // A paired client starts a side chat after the first look.
+              const side = box.lists > 1 ? "@@THREAD\tside-chat\t2026-12-09T20:05:00Z\t1\n" : "";
+              return { exitCode: 0, stdout: `${side}@@THREADSDONE\n` };
+            })
+          : command.includes("@@DONE")
+            ? Effect.succeed({ exitCode: 0, stdout: "@@REPO /data/home/work/x/app\n@@DONE\n" })
+            : command === closeBoxCommand
+              ? Effect.sync(() => {
+                  box.open = false;
+                  return { exitCode: 0, stdout: "@@CLOSED\n" };
+                })
+              : command === openBoxCommand
+                ? Effect.sync(() => {
+                    box.open = true;
+                    box.opened += 1;
+                    return { exitCode: 0, stdout: "@@OPENED\n" };
+                  })
+                : instabox.client.ssh(id, command, timeoutMs),
+    };
+    const { controller, sql } = yield* harness(racing);
+    yield* controller.nested({
+      parent: parentRow(1),
+      id: "box-nested-5",
+      threadId: "thread-on-parent",
+      boxName: "nuko-box-n5",
+      size: 4,
+      repository: null,
+    });
+    yield* controller.retireNested("box-nested-5");
+    assert.equal((yield* readBox(sql, "box-nested-5"))?.state, "ready");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);
+    assert.isTrue(box.open);
+    assert.equal(box.opened, 1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const nestedBoxWithFront = (instabox: ReturnType<typeof fakeInstabox>, removeFails: boolean) => {
+  const front = { open: true, opened: 0 };
+  const client: InstaboxClientShape = {
+    ...instabox.client,
+    ssh: (id, command, timeoutMs) =>
+      command === boxThreadsCommand
+        ? Effect.succeed({ exitCode: 0, stdout: "@@THREADSDONE\n" })
+        : command.includes("@@DONE")
+          ? Effect.succeed({ exitCode: 0, stdout: "@@REPO /data/home/work/x/app\n@@DONE\n" })
+          : command === closeBoxCommand
+            ? Effect.sync(() => {
+                front.open = false;
+                return { exitCode: 0, stdout: "@@CLOSED\n" };
+              })
+            : command === openBoxCommand
+              ? Effect.sync(() => {
+                  front.open = true;
+                  front.opened += 1;
+                  return { exitCode: 0, stdout: "@@OPENED\n" };
+                })
+              : instabox.client.ssh(id, command, timeoutMs),
+    remove: (id) =>
+      removeFails
+        ? Effect.fail(new InstaboxError({ op: "rm", message: "busy" }))
+        : instabox.client.remove(id),
+  };
+  return { client, front };
+};
+
+it.effect("a nested box Julio chose to keep stays when its parent goes", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { client, front } = nestedBoxWithFront(instabox, false);
+    const { controller, sql } = yield* harness(client);
+    yield* controller.nested({
+      parent: parentRow(1),
+      id: "box-nested-6",
+      threadId: "thread-on-parent",
+      boxName: "nuko-box-n6",
+      size: 4,
+      repository: null,
+    });
+    yield* ensureLifetimeTables(sql);
+    yield* updateLifetime(sql, "box-nested-6", { kept_by_julio: 1 });
+    yield* controller.retireNested("box-nested-6");
+    assert.equal((yield* readBox(sql, "box-nested-6"))?.state, "ready");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);
+    assert.isTrue(front.open);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a nested box past its delete checkpoint stays closed when the fallback's removal fails",
+  () =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const { client, front } = nestedBoxWithFront(instabox, true);
+      const { controller, sql } = yield* harness(client);
+      yield* controller.nested({
+        parent: parentRow(1),
+        id: "box-nested-7",
+        threadId: "thread-on-parent",
+        boxName: "nuko-box-n7",
+        size: 4,
+        repository: null,
+      });
+      yield* ensureLifetimeTables(sql);
+      yield* updateLifetime(sql, "box-nested-7", {
+        delete_reason: "task-ended",
+        archive_path: "/tmp/archive.json",
+      });
+      yield* controller.retireNested("box-nested-7");
+      assert.notEqual((yield* readBox(sql, "box-nested-7"))?.state, "deleted");
+      assert.isFalse(front.open);
+      assert.equal(front.opened, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a nested box past its delete checkpoint that restarted with a running chat stays, closed",
+  () =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const { client: base, front } = nestedBoxWithFront(instabox, false);
+      const client: InstaboxClientShape = {
+        ...base,
+        ssh: (id, command, timeoutMs) =>
+          command === boxThreadsCommand
+            ? Effect.succeed({
+                exitCode: 0,
+                stdout: "@@THREAD\tside-chat\t2026-12-09T21:00:00Z\t1\n@@THREADSDONE\n",
+              })
+            : base.ssh(id, command, timeoutMs),
+      };
+      const { controller, sql } = yield* harness(client);
+      yield* controller.nested({
+        parent: parentRow(1),
+        id: "box-nested-8",
+        threadId: "thread-on-parent",
+        boxName: "nuko-box-n8",
+        size: 4,
+        repository: null,
+      });
+      yield* ensureLifetimeTables(sql);
+      yield* updateLifetime(sql, "box-nested-8", {
+        delete_reason: "task-ended",
+        archive_path: "/tmp/archive.json",
+      });
+      yield* controller.retireNested("box-nested-8");
+      assert.equal((yield* readBox(sql, "box-nested-8"))?.state, "ready");
+      expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);
+      assert.isFalse(front.open);
+      assert.equal(front.opened, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

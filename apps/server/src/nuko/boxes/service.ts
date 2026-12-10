@@ -7,6 +7,7 @@ import {
   CommandId,
   type EnvironmentId,
   MessageId,
+  type NodeId,
   type NukoBoxOption,
   nukoBoxSize,
   nukoIsBot,
@@ -62,7 +63,13 @@ import { dailySpendStopUsd } from "./limits.ts";
 import { managedBoxes, setBoxForwardedListener } from "./registry.ts";
 import { NukoGh } from "../pullRequests/github.ts";
 import { BoxPairingCode } from "./pairing.ts";
-import { NukoPeerBoxAttach, NukoPeerBoxRequests, sweepInterruptedAttaches } from "./peer.ts";
+import {
+  NukoPeerBoxAttach,
+  NukoPeerBoxChild,
+  NukoPeerBoxRequests,
+  type PeerBoxChildInput,
+  sweepInterruptedAttaches,
+} from "./peer.ts";
 import { makeBoxReader, BUSY_READ_MS } from "./reader.ts";
 import { readCheckout } from "./repository.ts";
 import { attachedRequests, requestStore, updateRequest } from "./requests.ts";
@@ -84,6 +91,7 @@ const encodeFailed = (name: string) =>
 const encodeProjectCreate = Schema.encodeUnknownEffect(ProjectCreate.parametersSchema);
 const encodeBoxRequests = Schema.encodeUnknownEffect(NukoPeerBoxRequests.parametersSchema);
 const encodeBoxAttach = Schema.encodeUnknownEffect(NukoPeerBoxAttach.parametersSchema);
+const encodeBoxChild = Schema.encodeUnknownEffect(NukoPeerBoxChild.parametersSchema);
 
 // Set by the layer at start: pull request 2's lifetime, which delegation and launches tell about
 // new boxes and turns (`nukoBoxLifetime()`).
@@ -100,6 +108,8 @@ const serverCallEncoders: Record<
     encodeBoxRequests(params).pipe(Effect.mapError(() => encodeFailed(NukoPeerBoxRequests.name))),
   [NukoPeerBoxAttach.name]: (params) =>
     encodeBoxAttach(params).pipe(Effect.mapError(() => encodeFailed(NukoPeerBoxAttach.name))),
+  [NukoPeerBoxChild.name]: (params) =>
+    encodeBoxChild(params).pipe(Effect.mapError(() => encodeFailed(NukoPeerBoxChild.name))),
 };
 const missingEncoder = () => Effect.fail(encodeFailed("server call"));
 
@@ -345,6 +355,9 @@ const answersAs = (httpClient: HttpClient.HttpClient) => (url: string) =>
 /** Thread statuses with a turn under way, background work included: such a box is not deleted. */
 const BOX_THREAD_LIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
+/** A delegated task in one of these has ended: its box child goes by the lifetime's rules. */
+const TASK_ENDED = new Set(["completed", "failed", "cancelled"]);
+
 /**
  * Starts the box controller: ensures the ledger, sweeps what a restart cut short, and lets
  * `t3_thread_launch` make boxes. Provisioning runs in this layer's scope.
@@ -535,29 +548,70 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       return null;
     });
 
+    /**
+     * A nested box is linked to its parent box, not here: the parent box environment that holds
+     * its link, or null for a box linked here.
+     */
+    const linkHolder = (environmentId: EnvironmentId) =>
+      sql<{ readonly parent_environment_id: string | null }>`
+        SELECT parent_environment_id FROM nuko_boxes
+        WHERE environment_id = ${environmentId} AND kind = 'nested'
+        ORDER BY created_at DESC LIMIT 1
+      `.pipe(
+        Effect.map((rows) => (rows[0]?.parent_environment_id ?? null) as EnvironmentId | null),
+        Effect.mapError((error) => ({ message: `box ledger: ${error.message}` })),
+      );
+
+    /** One `t3_peer_box_child` call on the parent box that holds a nested box's link. */
+    const throughParent = (
+      parent: EnvironmentId,
+      environmentId: EnvironmentId,
+      call: PeerBoxChildInput["call"],
+      args?: Record<string, unknown>,
+    ) =>
+      callAsServer(parent, NukoPeerBoxChild, {
+        environmentId,
+        call,
+        ...(args === undefined ? {} : { arguments: args }),
+      }).pipe(Effect.map((answer) => answer.result));
+
+    /** A T3 tool on a box as this server: directly, or through the parent box of a nested one. */
+    const callBox = <A>(
+      environmentId: EnvironmentId,
+      tool: "t3_thread_read" | "t3_thread_list" | "list_thread_pull_requests",
+      args: Record<string, unknown>,
+      success: Schema.Decoder<A>,
+    ): Effect.Effect<A, { readonly message: string }> =>
+      linkHolder(environmentId).pipe(
+        Effect.flatMap((parent): Effect.Effect<A, { readonly message: string }> =>
+          parent === null
+            ? peers.call({ environmentId, tool, arguments: args, limits: ownLink, success })
+            : throughParent(parent, environmentId, tool, args).pipe(
+                Effect.flatMap((result) =>
+                  Schema.decodeUnknownEffect(success)(result).pipe(
+                    Effect.mapError((error) => ({ message: `${tool}: ${error.message}` })),
+                  ),
+                ),
+              ),
+        ),
+      );
+
     const lifetime = makeBoxLifetime({
       sql,
       instabox,
       ownerEnvironmentId,
       readThread: (environmentId, input) =>
-        peers.call({
-          environmentId,
-          tool: "t3_thread_read",
-          arguments: { ...input },
-          limits: ownLink,
-          success: OrchestratorMcpThreadReadResult,
-        }),
+        callBox(environmentId, "t3_thread_read", { ...input }, OrchestratorMcpThreadReadResult),
       listPullRequests: Effect.fn("Nuko.boxListPullRequests")(function* (environmentId, threadId) {
         const all: Array<{ readonly url: string; readonly state: string | null }> = [];
         let cursor: string | null = null;
         for (let page = 0; page < 20; page++) {
-          const result: ListThreadPullRequestsResult = yield* peers.call({
+          const result: ListThreadPullRequestsResult = yield* callBox(
             environmentId,
-            tool: "list_thread_pull_requests",
-            arguments: { threadId, ...(cursor === null ? {} : { cursor }) },
-            limits: ownLink,
-            success: ListThreadPullRequestsResult,
-          });
+            "list_thread_pull_requests",
+            { threadId, ...(cursor === null ? {} : { cursor }) },
+            ListThreadPullRequestsResult,
+          );
           for (const pr of result.pullRequests) all.push({ url: pr.url, state: pr.state });
           cursor = result.nextCursor;
           if (cursor === null) break;
@@ -565,24 +619,39 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         return all;
       }),
       gh: gh.run,
-      unlink: links.unlink,
-      isLinked: (environmentId) => links.get(environmentId).pipe(Effect.map(Option.isSome)),
+      unlink: (environmentId) =>
+        linkHolder(environmentId).pipe(
+          Effect.flatMap((parent): Effect.Effect<unknown, { readonly message: string }> =>
+            parent === null
+              ? links.unlink(environmentId)
+              : throughParent(parent, environmentId, "unlink"),
+          ),
+        ),
+      isLinked: (environmentId) =>
+        linkHolder(environmentId).pipe(
+          Effect.flatMap((parent): Effect.Effect<boolean, { readonly message: string }> =>
+            parent === null
+              ? links.get(environmentId).pipe(Effect.map(Option.isSome))
+              : throughParent(parent, environmentId, "linked").pipe(
+                  Effect.map((result) => result === true),
+                ),
+          ),
+        ),
       listThreads: Effect.fn("Nuko.boxListThreads")(function* (environmentId) {
         const all: Array<{ threadId: string; updatedAt: string; busy: boolean }> = [];
         let cursor: number | null = null;
         for (let page = 0; page < 20; page++) {
-          const result: OrchestratorMcpThreadListResult = yield* peers.call({
+          const result: OrchestratorMcpThreadListResult = yield* callBox(
             environmentId,
-            tool: "t3_thread_list",
-            arguments: {
+            "t3_thread_list",
+            {
               allProjects: true,
               includeSubagents: true,
               limit: 100,
               ...(cursor === null ? {} : { cursor }),
             },
-            limits: ownLink,
-            success: OrchestratorMcpThreadListResult,
-          });
+            OrchestratorMcpThreadListResult,
+          );
           for (const thread of result.threads)
             all.push({
               threadId: thread.threadId,
@@ -746,6 +815,29 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       deliver,
       link: links.link,
       unlink: links.unlink,
+      isLinked: (environmentId) => links.get(environmentId).pipe(Effect.map(Option.isSome)),
+      callLinked: (environmentId, tool, args) =>
+        peers.call({
+          environmentId,
+          tool,
+          arguments: { ...args },
+          limits: ownLink,
+          success: Schema.Unknown,
+        }),
+      taskEndedAt: (threadId, taskId) =>
+        threads
+          .getThreadRecords(threadId as ThreadId, ["subagents"], {
+            subagentIds: [taskId as NodeId],
+          })
+          .pipe(
+            Effect.map(({ subagents }) => {
+              const task = subagents[0];
+              return task !== undefined && TASK_ENDED.has(task.status)
+                ? DateTime.formatIso(task.completedAt ?? task.updatedAt)
+                : null;
+            }),
+            Effect.orElseSucceed(() => null),
+          ),
       callAsServer,
       fork,
       requestIdFor: (requestNamespace, clientRequestId) =>
@@ -773,7 +865,11 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       sql,
       instabox,
       ownerEnvironmentId,
-      controller,
+      // The parent-gone fallback shares the lifetime lock with the guarded delete.
+      controller: {
+        ...controller,
+        retireNested: (id: string) => lifetime.exclusive(controller.retireNested(id)),
+      },
       read: (environmentId, identify) =>
         callAsServer(environmentId, NukoPeerBoxRequests, { identify }).pipe(
           Effect.provideService(BoxReaderCall, true),

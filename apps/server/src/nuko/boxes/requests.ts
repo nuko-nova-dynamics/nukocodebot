@@ -89,13 +89,24 @@ export const readRequest = (sql: SqlClient.SqlClient, id: string) =>
     Effect.map((rows) => rows[0]),
   );
 
-/** Requests the owner still has to act on or finish: everything not yet settled for a day. */
+/**
+ * Requests the owner still has to act on or finish: everything not yet settled for a day, and a
+ * delegated task's box while it is linked here, so the owner hears when a long task ends.
+ */
 export const openRequests = (sql: SqlClient.SqlClient, sinceIso: string) =>
   sql<BoxRequestRow>`
     SELECT * FROM nuko_box_requests
     WHERE state IN ('pending', 'attaching') OR updated_at > ${sinceIso}
+      OR (state = 'delegated' AND box_url IS NOT NULL)
     ORDER BY created_at
   `;
+
+/** The request whose child box has this environment, any state. */
+export const requestForChild = (sql: SqlClient.SqlClient, environmentId: string) =>
+  sql<BoxRequestRow>`
+    SELECT * FROM nuko_box_requests WHERE environment_id = ${environmentId}
+    ORDER BY created_at DESC LIMIT 1
+  `.pipe(Effect.map((rows) => rows[0]));
 
 /** Attached boxes, so a restart marks them managed again. */
 export const attachedRequests = (sql: SqlClient.SqlClient) =>

@@ -6,6 +6,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { BoxController } from "./controller.ts";
 import type { InstaboxClientShape } from "./instabox.ts";
+import { readLifetime, updateLifetime } from "./lifetimeStore.ts";
 import type { PeerBoxRequest, PeerBoxRequestsResult } from "./peer.ts";
 import { boxUsedSince } from "./registry.ts";
 import { boxesIn, type BoxRow, readBox, updateBox } from "./store.ts";
@@ -68,8 +69,25 @@ export const makeBoxReader = (deps: {
       );
       return;
     }
-    if (request.childThreadId !== null && mine.thread_id === null)
+    if (request.childThreadId !== null && mine.thread_id === null) {
+      // The lifetime takes the box once it has a thread. It hears the task's end from this
+      // ledger, not by reading the box through its parent every minute, so it starts idle.
+      yield* updateLifetime(deps.sql, mine.id, { watching: 0, tail_read: 0 });
       yield* updateBox(deps.sql, mine.id, { thread_id: request.childThreadId });
+    }
+    // The task ended (completed, failed or cancelled on the parent box): the lifetime's rules and
+    // its guarded delete take it from here. This is the only start of a nested box's clock. A
+    // delete that found the thread running cleared it; it starts again from the later of the
+    // task's end and the thread's last change that delete saw.
+    const ended = request.taskEndedAt ?? null;
+    if (ended !== null && mine.state === "ready" && request.childThreadId !== null) {
+      const life = yield* readLifetime(deps.sql, mine.id);
+      if (life.turn_ended_at === null) {
+        const seen = life.thread_updated_at;
+        const from = seen !== null && Date.parse(seen) > Date.parse(ended) ? seen : ended;
+        yield* updateLifetime(deps.sql, mine.id, { turn_ended_at: from });
+      }
+    }
   });
 
   /** One pass: retires nested boxes whose parent box is gone, then reads every awake box due. */

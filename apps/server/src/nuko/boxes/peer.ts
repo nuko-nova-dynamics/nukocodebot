@@ -22,7 +22,13 @@ import type { BoxDelegateInput, BoxRepository } from "./controller.ts";
 import { rebuiltScope } from "./delegate.ts";
 import { NUKO_PEER_BOX_ATTACH, readBoxPairingCode } from "./pairing.ts";
 import { managedBoxes } from "./registry.ts";
-import { type BoxRequestRow, openRequests, readRequest, updateRequest } from "./requests.ts";
+import {
+  type BoxRequestRow,
+  openRequests,
+  readRequest,
+  requestForChild,
+  updateRequest,
+} from "./requests.ts";
 import { boxRuntime, type BoxRuntime } from "./runtime.ts";
 import { readSelf, writeSelf } from "./switches.ts";
 
@@ -43,6 +49,11 @@ const PeerBoxRequest = Schema.Struct({
   environmentId: Schema.NullOr(Schema.String),
   childThreadId: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
+  /**
+   * When the delegated task reached completed, failed or cancelled here, from its subagent
+   * record; null while it runs. Absent from a box on an older Nuko.
+   */
+  taskEndedAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type PeerBoxRequest = typeof PeerBoxRequest.Type;
 
@@ -79,6 +90,26 @@ export type PeerBoxAttachInput = typeof PeerBoxAttachInput.Type;
 
 export const PeerBoxAttachResult = Schema.Struct({ accepted: Schema.Boolean });
 
+/**
+ * What the owner asks of a child box this box linked: the reads its delete makes (a child box's
+ * link lives here, not on the owner), or this box's link to it.
+ */
+export const PeerBoxChildInput = Schema.Struct({
+  environmentId: Schema.String,
+  call: Schema.Literals([
+    "t3_thread_read",
+    "t3_thread_list",
+    "list_thread_pull_requests",
+    "unlink",
+    "linked",
+  ]),
+  arguments: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type PeerBoxChildInput = typeof PeerBoxChildInput.Type;
+
+/** The child box's answer as it gave it (the owner decodes it), or the link's state. */
+export const PeerBoxChildResult = Schema.Struct({ result: Schema.Unknown });
+
 const linkedOnly = () => {
   const fiber = Fiber.getCurrent();
   const scope =
@@ -108,6 +139,15 @@ export const NukoPeerBoxAttach = Tool.make(NUKO_PEER_BOX_ATTACH, {
   failureMode: "return",
   dependencies: peerDependencies,
 }).annotate(McpSchema.EnabledWhen, linkedOnly);
+
+export const NukoPeerBoxChild = Tool.make("t3_peer_box_child", {
+  description: "Internal linked-server box protocol.",
+  parameters: PeerBoxChildInput,
+  success: PeerBoxChildResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: peerDependencies,
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
 const denied = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
@@ -154,7 +194,7 @@ const decodeRepository = (json: string) => {
   }
 };
 
-const toPeerRequest = (row: BoxRequestRow): PeerBoxRequest => {
+const toPeerRequest = (row: BoxRequestRow, taskEndedAt: string | null): PeerBoxRequest => {
   const repository = decodeRepository(row.repository_json);
   return {
     id: row.id,
@@ -169,8 +209,15 @@ const toPeerRequest = (row: BoxRequestRow): PeerBoxRequest => {
     environmentId: row.environment_id,
     childThreadId: row.child_thread_id,
     error: row.last_error,
+    taskEndedAt,
   };
 };
+
+/** When a delegated request's task ended here, or null while it runs or was never recorded. */
+const taskEndedAt = (runtime: BoxRuntime, row: BoxRequestRow) =>
+  row.state !== "delegated" || row.task_id === null
+    ? Effect.succeed(null)
+    : runtime.taskEndedAt(row.thread_id, row.task_id);
 
 /** On the box: records who it is (once), and lists its open child-box requests for the owner. */
 export const nukoPeerBoxRequestsHandler = McpToolAccess.writes(
@@ -197,8 +244,89 @@ export const nukoPeerBoxRequestsHandler = McpToolAccess.writes(
     );
     return {
       turnRunning: yield* runtime.anyTurnRunning,
-      requests: rows.map(toPeerRequest),
+      requests: yield* Effect.forEach(rows, (row) =>
+        taskEndedAt(runtime, row).pipe(Effect.map((ended) => toPeerRequest(row, ended))),
+      ),
     };
+  }),
+  { linkedCallers: "allowed" },
+);
+
+const childFailure = (message: string) =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message: redact(message) });
+
+/**
+ * Stricter than `requireOwner`, since this reaches the child boxes: the box knows its owner and
+ * the caller's link names that environment. Anything else, a failed read included, is refused.
+ */
+export const requireBoundOwner = Effect.fn("Nuko.boxRequireBoundOwner")(function* (
+  runtime: BoxRuntime,
+) {
+  const { self, peer } = yield* requireOwner(runtime);
+  if (self === undefined || peer === undefined || self.owner_environment !== peer)
+    return yield* denied("Only the environment that owns this box may reach its child boxes.");
+});
+
+/**
+ * The arguments each relayed read may carry, and no others: an `environmentId` would let the
+ * child box forward the call to an environment it linked.
+ */
+const CHILD_READ_ARGUMENTS: Record<string, ReadonlyArray<string>> = {
+  t3_thread_read: ["threadId", "view", "limit", "afterPosition", "maxCharsPerItem"],
+  t3_thread_list: ["allProjects", "includeSubagents", "limit", "cursor"],
+  list_thread_pull_requests: ["threadId", "cursor"],
+};
+
+const childReadArguments = (call: string, args: Readonly<Record<string, unknown>>) =>
+  Object.fromEntries(
+    (CHILD_READ_ARGUMENTS[call] ?? []).flatMap((key) =>
+      args[key] === undefined ? [] : [[key, args[key]]],
+    ),
+  );
+
+/**
+ * On the box, for its owner: one call on a child box this box linked. The owner's delete of a
+ * finished child box reads it, and removes the link, through here.
+ */
+export const childBoxCall = Effect.fn("Nuko.boxChildCall")(function* (
+  runtime: BoxRuntime,
+  input: PeerBoxChildInput,
+) {
+  const row = yield* requestForChild(runtime.sql, input.environmentId).pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (row === undefined) return yield* denied("This box linked no such child box.");
+  const target = input.environmentId as EnvironmentId;
+  if (input.call === "linked")
+    return {
+      result: yield* runtime
+        .isLinked(target)
+        .pipe(Effect.mapError((error) => childFailure(error.message))),
+    };
+  if (input.call === "unlink") {
+    managedBoxes.delete(target);
+    yield* runtime.unlink(target).pipe(Effect.mapError((error) => childFailure(error.message)));
+    // Gone from the owner's list once unlinked, and not marked managed again at a restart.
+    yield* updateRequest(runtime.sql, row.id, {
+      box_url: null,
+      updated_at: iso(yield* Clock.currentTimeMillis),
+    }).pipe(Effect.ignore);
+    return { result: null };
+  }
+  return {
+    result: yield* runtime.callLinked(
+      target,
+      input.call,
+      childReadArguments(input.call, input.arguments ?? {}),
+    ),
+  };
+});
+
+export const nukoPeerBoxChildHandler = McpToolAccess.writes(
+  Effect.fn("Nuko.peerBoxChild")(function* (input: PeerBoxChildInput) {
+    const runtime = yield* requireRuntime;
+    yield* requireBoundOwner(runtime);
+    return yield* childBoxCall(runtime, input);
   }),
   { linkedCallers: "allowed" },
 );

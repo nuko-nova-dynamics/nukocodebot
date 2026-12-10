@@ -11,6 +11,7 @@ import { formatGitState, gitCheckCommand, lostWork, parseGitCheck } from "./boxG
 import {
   boxThreadsCommand,
   closeBoxCommand,
+  threadsUnchanged,
   openBoxCommand,
   parseBoxThreads,
 } from "./boxThreads.ts";
@@ -46,6 +47,8 @@ const GIT_CHECK_TIMEOUT_MS = 2 * 60_000;
 const BOX_SSH_TIMEOUT_MS = 60_000;
 /** How long a delete waits for calls already on their way to a box. */
 const DRAIN_MAX_MS = 60_000;
+/** A nested box whose delete had to try again waits this long before the next try. */
+const NESTED_RETRY_MS = 60 * 60_000;
 
 interface Failure {
   readonly message: string;
@@ -127,16 +130,6 @@ export interface BoxThreadState {
   readonly busy: boolean;
 }
 
-/** No thread on the box runs, and none appeared or changed since `before`. */
-const threadsUnchanged = (
-  before: ReadonlyArray<BoxThreadState>,
-  after: ReadonlyArray<BoxThreadState>,
-) => {
-  if (after.some((thread) => thread.busy) || after.length !== before.length) return false;
-  const seen = new Map(before.map((thread) => [thread.threadId, thread.updatedAt]));
-  return after.every((thread) => seen.get(thread.threadId) === thread.updatedAt);
-};
-
 export const NEEDS_JULIO_OPTIONS = [
   { label: "Delete the box", detail: "Archive the thread and git state, then delete it" },
   { label: "Keep it", detail: "Nuko stops deleting it; delete it by hand later" },
@@ -182,10 +175,11 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const now = Clock.currentTimeMillis;
   const env = (row: BoxRow) => row.environment_id as EnvironmentId;
 
-  // A nested box is linked to its parent box, not here: the owner's reader retires it with its
-  // parent (reader.ts), since none of these reads can reach it.
+  // A nested box is linked to its parent box, not here: the deps reach it through that box, and
+  // it joins once the reader learned its thread (reader.ts). The reader also retires it with its
+  // parent box, which these reads can no longer reach then.
   const ready = boxesIn(sql, "ready").pipe(
-    Effect.map((rows) => rows.filter((row) => row.kind !== "nested")),
+    Effect.map((rows) => rows.filter((row) => row.kind !== "nested" || row.thread_id !== null)),
   );
 
   /**
@@ -287,11 +281,15 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       thread_updated_at: thread.updatedAt,
       settled_at: settledAt,
       last_error: null,
-      ...(running
-        ? { watching: 1, tail_read: 0, turn_ended_at: null }
-        : life.watching === 1
-          ? { watching: 0, tail_read: 1, turn_ended_at: life.turn_ended_at ?? turnEnded }
-          : { tail_read: 0, turn_ended_at: life.turn_ended_at ?? turnEnded }),
+      // A nested box is never watched, and its task's end comes only from its parent box's
+      // ledger (reader.ts): a read here can stop its delete, never start its clock.
+      ...(row.kind === "nested"
+        ? { watching: 0, tail_read: 0, ...(running ? { turn_ended_at: null } : {}) }
+        : running
+          ? { watching: 1, tail_read: 0, turn_ended_at: null }
+          : life.watching === 1
+            ? { watching: 0, tail_read: 1, turn_ended_at: life.turn_ended_at ?? turnEnded }
+            : { tail_read: 0, turn_ended_at: life.turn_ended_at ?? turnEnded }),
     });
   });
 
@@ -304,6 +302,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     if (row === null || row.thread_id === null || row.environment_id === null) return;
     const life = yield* readLifetime(sql, row.id);
     if (life.watching === 0 && life.tail_read === 0) return;
+    // A nested box is read through its parent box, which would wake that box every minute, and
+    // its end comes from that box's ledger. A row an older Nuko made as watching stops here.
+    if (row.kind === "nested") {
+      yield* updateLifetime(sql, row.id, { watching: 0, tail_read: 0 });
+      return;
+    }
     const read = yield* readOnce(row).pipe(Effect.result);
     if (read._tag === "Failure") {
       yield* afterReadFailure(row, read.failure.message);
@@ -324,6 +328,9 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       if (parentRow.state === "deleted" || parentRow.state === "failed") return true;
       return (yield* readLifetime(sql, parentRow.id)).settled_at !== null;
     }
+    // A nested box's parent thread is on its parent box, not here; reading it there would wake
+    // that box at every rule pass. Its task's end, and its parent box's delete, cover it.
+    if (row.kind === "nested") return false;
     return yield* deps.localThreadSettled(parent);
   });
 
@@ -681,6 +688,27 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     ),
   );
 
+  /**
+   * When a nested box's delete last had to stop and try again. Its reads go through its parent
+   * box and wake it, so a parent box or child link that cannot answer is asked once an hour, not
+   * at every rule pass.
+   */
+  const nestedRetryAt = new Map<string, number>();
+
+  const deleteNestedAware = Effect.fn("Nuko.boxDeleteNestedAware")(function* (
+    row: BoxRow,
+    reason: DeleteReason,
+  ) {
+    if (row.kind !== "nested") return yield* deleteBox(row, reason);
+    const failedAt = nestedRetryAt.get(row.id);
+    if (failedAt !== undefined && (yield* now) - failedAt < NESTED_RETRY_MS)
+      return "skipped" as Outcome;
+    const outcome = yield* deleteBox(row, reason);
+    if (outcome === "retry") nestedRetryAt.set(row.id, yield* now);
+    else nestedRetryAt.delete(row.id);
+    return outcome;
+  });
+
   /** Applies the rules to one idle box, and Julio's answer to one he was asked about. */
   const evaluate = Effect.fn("Nuko.boxEvaluate")(function* (stale: BoxRow) {
     const row = yield* stillReady(stale);
@@ -699,13 +727,13 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         return "skipped" as const;
       }
       const answer = yield* deps.needsJulioAnswer(life.held_question_id);
-      if (answer === "delete") return yield* deleteBox(row, "julio");
+      if (answer === "delete") return yield* deleteNestedAware(row, "julio");
       if (answer === "keep" || answer === "closed")
         yield* updateLifetime(sql, row.id, { kept_by_julio: 1 });
       return "skipped" as const;
     }
     if (life.delete_reason !== null && life.archive_path !== null)
-      return yield* deleteBox(row, life.delete_reason as DeleteReason);
+      return yield* deleteNestedAware(row, life.delete_reason as DeleteReason);
     if (life.watching === 1 || life.tail_read === 1) return "skipped" as const;
     const reason = deleteReason({
       row,
@@ -722,7 +750,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       (yield* now) - failedAt < PR_CHECK_EVERY_MS
     )
       return "skipped" as const;
-    return yield* deleteBox(row, reason);
+    return yield* deleteNestedAware(row, reason);
   });
 
   /** Child boxes of a box that just went: their parent thread is gone with it. */
@@ -822,7 +850,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       // A box Julio keeps, or one waiting on his answer, stays his call.
       if (life.kept_by_julio === 1 || life.held_reason !== null) continue;
       const current = yield* readBox(sql, row.id);
-      if (current?.state === "ready") yield* deleteBox(current, "expired");
+      if (current?.state === "ready") yield* deleteNestedAware(current, "expired");
     }
 
     for (const box of mine) {
@@ -1004,6 +1032,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     childBoxesOf,
     /** Exposed for tests and a hand-run delete; takes the lifetime lock. */
     deleteBox: (row: BoxRow, reason: DeleteReason) => lock.withPermits(1)(deleteBox(row, reason)),
+    /**
+     * Runs another step on box rows (the parent-gone fallback) only while no lifetime step runs,
+     * so it never acts between a delete's checks and its checkpoint; skipped when one runs.
+     */
+    exclusive: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      lock.withPermitsIfAvailable(1)(effect).pipe(Effect.asVoid),
   };
 };
 

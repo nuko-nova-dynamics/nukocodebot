@@ -3,10 +3,17 @@ import { assert, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { attachChild, sweepInterruptedAttaches } from "./peer.ts";
-import { insertRequest, readRequest, requestStore, updateRequest } from "./requests.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import { attachChild, childBoxCall, requireBoundOwner, sweepInterruptedAttaches } from "./peer.ts";
+import {
+  insertRequest,
+  openRequests,
+  readRequest,
+  requestStore,
+  updateRequest,
+} from "./requests.ts";
 import type { BoxRuntime } from "./runtime.ts";
-import { switchStore } from "./switches.ts";
+import { switchStore, writeSelf } from "./switches.ts";
 
 it.effect("a child box that cannot be told it is one gets no task", () =>
   Effect.gen(function* () {
@@ -100,4 +107,106 @@ it.effect(
       expect(unlinked).toEqual(["env-c"]);
       assert.include(wakes[0] ?? "", "restarted");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a box reaches only the child boxes it linked for its owner, and forgets an unlinked one",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* requestStore;
+      yield* insertRequest(sql, {
+        id: "box-n3",
+        thread_id: "thread-on-a",
+        box_name: "nuko-box-d",
+        size: 4,
+        input_json: "{}",
+        scope_json: "{}",
+        repository_json: "null",
+        switch_size: null,
+        created_at: "2026-12-01T21:00:00Z",
+      });
+      yield* updateRequest(sql, "box-n3", {
+        state: "delegated",
+        environment_id: "env-d",
+        box_url: "https://d.example",
+        updated_at: "2026-12-01T21:01:00Z",
+      });
+      const called: Array<string> = [];
+      const unlinked: Array<string> = [];
+      const runtime = {
+        sql,
+        isLinked: () => Effect.succeed(true),
+        unlink: (environmentId: string) => Effect.sync(() => void unlinked.push(environmentId)),
+        callLinked: (environmentId: string, tool: string, args: Record<string, unknown>) =>
+          Effect.sync(
+            () => (
+              called.push(`${tool} ${environmentId} ${JSON.stringify(args)}`),
+              { thread: "read" }
+            ),
+          ),
+      } as unknown as BoxRuntime;
+      // A delegated task's box stays on the owner's list past a day while it is linked here.
+      expect((yield* openRequests(sql, "2026-12-09T00:00:00Z")).map((row) => row.id)).toEqual([
+        "box-n3",
+      ]);
+      const read = yield* childBoxCall(runtime, {
+        environmentId: "env-d",
+        call: "t3_thread_read",
+        // A read cannot name an environment the child box would forward it to.
+        arguments: { threadId: "t-on-d", limit: 1, environmentId: "env-grandchild" },
+      });
+      expect(read.result).toEqual({ thread: "read" });
+      expect(called).toEqual(['t3_thread_read env-d {"threadId":"t-on-d","limit":1}']);
+      const other = yield* childBoxCall(runtime, {
+        environmentId: "env-elsewhere",
+        call: "unlink",
+      }).pipe(Effect.flip);
+      assert.equal(other.code, "capability_denied");
+      expect(unlinked).toEqual([]);
+      yield* childBoxCall(runtime, { environmentId: "env-d", call: "unlink" });
+      expect(unlinked).toEqual(["env-d"]);
+      assert.isNull((yield* readRequest(sql, "box-n3"))?.box_url ?? null);
+      expect(yield* openRequests(sql, "2026-12-09T00:00:00Z")).toEqual([]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("only the environment the box recorded as its owner may reach its child boxes", () =>
+  Effect.gen(function* () {
+    const sql = yield* switchStore;
+    const runtime = { sql } as unknown as BoxRuntime;
+    const as = (peerEnvironmentId: string | undefined) =>
+      requireBoundOwner(runtime).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("box-a"),
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 1,
+          requestNamespace: "peer-test",
+          thread: undefined,
+          client: {
+            sessionId: "session-1",
+            label: "peer",
+            access: "full-access",
+            linked: true,
+            ...(peerEnvironmentId === undefined
+              ? {}
+              : { peerEnvironmentId: EnvironmentId.make(peerEnvironmentId) }),
+          },
+        }),
+        Effect.flip,
+        Effect.map((failure) => failure.code),
+        Effect.orElseSucceed(() => "allowed"),
+      );
+    // Before the box knows its owner, no one may.
+    assert.equal(yield* as("owner-env"), "capability_denied");
+    yield* writeSelf(sql, {
+      box_name: "nuko-box-a",
+      owner_environment: "owner-env",
+      depth: 1,
+      switch_size: null,
+      set_at: "2026-12-09T21:00:00Z",
+    });
+    assert.equal(yield* as(undefined), "capability_denied");
+    assert.equal(yield* as("other-env"), "capability_denied");
+    assert.equal(yield* as("owner-env"), "allowed");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

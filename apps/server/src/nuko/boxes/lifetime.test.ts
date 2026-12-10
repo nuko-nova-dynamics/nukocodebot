@@ -184,7 +184,12 @@ const world = () => {
 };
 
 const setup = Effect.fn(function* (
-  options: { readonly parent?: string; readonly expiresAt?: string } = {},
+  options: {
+    readonly parent?: string;
+    readonly expiresAt?: string;
+    /** A child of a thread on the parent box `parent-env`, linked there and not here. */
+    readonly nested?: boolean;
+  } = {},
 ) {
   const sql = yield* boxStore;
   const w = world();
@@ -198,15 +203,16 @@ const setup = Effect.fn(function* (
     depth: options.parent === undefined ? 1 : 2,
     expires_at: options.expiresAt ?? "2099-01-01T00:00:00.000Z",
     created_at: "1970-01-01T00:00:00.000Z",
+    ...(options.nested === true ? { kind: "nested", parent_environment_id: "parent-env" } : {}),
   });
   yield* updateBox(sql, "row-1", {
     state: "ready",
     box_id: "m_box1",
     environment_id: "box-env",
-    box_url: "https://box.example",
+    ...(options.nested === true ? {} : { box_url: "https://box.example" }),
     thread_id: "box-thread",
   });
-  managedBoxes.set("box-env", "https://box.example");
+  if (options.nested !== true) managedBoxes.set("box-env", "https://box.example");
   const lifetime = makeBoxLifetime(w.deps(sql));
   yield* lifetime.init;
   return { sql, lifetime, ...w };
@@ -416,6 +422,34 @@ it.effect("a delete stops when a call on its way to the box does not finish", ()
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("the parent-gone fallback is skipped while a delete runs, and runs after it", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, sql } = yield* setup();
+    state.running = false;
+    state.settled = true;
+    yield* updateLifetime(sql, "row-1", {
+      watching: 0,
+      thread_updated_at: "2026-12-09T18:00:00.000Z",
+    });
+    const stuck = yield* Effect.forkChild(
+      nukoBoxForward("box-env", "t3_thread_send", {}, Effect.never),
+    );
+    yield* Effect.yieldNow;
+    const deleting = yield* Effect.forkChild(
+      lifetime.deleteBox((yield* readBox(sql, "row-1"))!, "settled"),
+    );
+    yield* Effect.yieldNow;
+    let ran = 0;
+    yield* lifetime.exclusive(Effect.sync(() => void (ran += 1)));
+    assert.equal(ran, 0);
+    yield* TestClock.adjust(61_000);
+    yield* Fiber.join(deleting);
+    yield* lifetime.exclusive(Effect.sync(() => void (ran += 1)));
+    assert.equal(ran, 1);
+    yield* Fiber.interrupt(stuck);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a child's pull request that GitHub says reopened keeps its box", () =>
   Effect.gen(function* () {
     const { lifetime, state, calls, sql } = yield* setup({ parent: "live-parent" });
@@ -604,6 +638,112 @@ it.effect("deletes a child box two hours after its run ended with no open pull r
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
     assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "child-finished");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+/** A nested box as the reader leaves it: its thread known, its task ended at 18:04 on the parent box. */
+const nestedTaskEnded = (sql: BoxLifetimeDeps["sql"]) =>
+  updateLifetime(sql, "row-1", {
+    watching: 0,
+    tail_read: 0,
+    turn_ended_at: "2026-12-09T18:04:00.000Z",
+  });
+
+it.effect("deletes a nested box two hours after its task ended, through the guarded delete", () =>
+  Effect.gen(function* () {
+    // Its parent thread is on the parent box: a thread of that id here says nothing about it.
+    const { lifetime, state, calls, archives, sql } = yield* setup({
+      parent: "settled-parent",
+      nested: true,
+    });
+    state.running = false;
+    yield* nestedTaskEnded(sql);
+    yield* TestClock.setTime(Date.parse("2026-12-09T19:05:00.000Z"));
+    yield* lifetime.watchTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+    assert.equal(reads(calls), 0, "an idle nested box is not read before the rules say so");
+    yield* TestClock.adjust(HOUR);
+    yield* lifetime.watchTick(); // the delete's re-read records the thread as it is now
+    yield* lifetime.watchTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
+    const life = yield* readLifetime(sql, "row-1");
+    assert.equal(life.delete_reason, "child-finished");
+    assert.equal(life.archive_path, "/base/boxes/archive/nuko-box-1");
+    expect(calls).toContain("ssh m_box1"); // the git check
+    expect(calls).toContain("close m_box1");
+    assert.isAbove(calls.indexOf("rm m_box1"), calls.indexOf("unlink box-env"));
+    assert.equal(archives.length, 1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("keeps a nested box whose task ended when deleting it would lose work", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, calls, archives, cards, sql } = yield* setup({
+      parent: "t-on-parent-box",
+      nested: true,
+    });
+    state.running = false;
+    state.git = DIRTY_GIT;
+    yield* nestedTaskEnded(sql);
+    yield* TestClock.setTime(Date.parse("2026-12-09T20:05:00.000Z"));
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+    assert.isNotNull((yield* readLifetime(sql, "row-1")).held_reason);
+    assert.equal(cards[0]?.key, "nuko-box-kept/row-1");
+    expect(calls).not.toContain("unlink box-env");
+    expect(calls).not.toContain("rm m_box1");
+    assert.equal(archives.length, 0);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a nested box's clock starts only from its parent box's ledger, never from a read", () =>
+  Effect.gen(function* () {
+    // An older Nuko made its lifetime row as watching, and its thread looks idle.
+    const { lifetime, state, calls, sql } = yield* setup({ parent: "t-on-a", nested: true });
+    state.running = false;
+    yield* TestClock.setTime(Date.parse("2026-12-09T18:10:00.000Z"));
+    yield* lifetime.watchTick();
+    const life = yield* readLifetime(sql, "row-1");
+    assert.equal(life.watching, 0);
+    assert.isNull(life.turn_ended_at);
+    yield* TestClock.adjust(3 * HOUR);
+    yield* lifetime.watchTick();
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+    assert.equal(reads(calls), 0, "no read through the parent box");
+    // The task ended, but the thread runs again: the delete's read stops the clock, no watch.
+    yield* nestedTaskEnded(sql);
+    state.running = true;
+    yield* lifetime.watchTick();
+    const stopped = yield* readLifetime(sql, "row-1");
+    assert.equal(stopped.watching, 0);
+    assert.isNull(stopped.turn_ended_at);
+    const after = reads(calls);
+    yield* TestClock.adjust(10 * 60_000);
+    yield* lifetime.watchTick();
+    assert.equal(reads(calls), after);
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a nested box whose parent box cannot answer is asked again after an hour", () =>
+  Effect.gen(function* () {
+    const { lifetime, state, calls, sql } = yield* setup({ parent: "t-on-a", nested: true });
+    state.running = false;
+    state.readFails = true;
+    yield* nestedTaskEnded(sql);
+    yield* TestClock.setTime(Date.parse("2026-12-09T20:05:00.000Z"));
+    yield* lifetime.watchTick();
+    assert.equal(reads(calls), 1);
+    for (let minute = 0; minute < 30; minute++) {
+      yield* TestClock.adjust(60_000);
+      yield* lifetime.watchTick();
+    }
+    assert.equal(reads(calls), 1, "no read, so no wake of the parent box, every minute");
+    yield* TestClock.adjust(HOUR);
+    yield* lifetime.watchTick();
+    assert.equal(reads(calls), 2);
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

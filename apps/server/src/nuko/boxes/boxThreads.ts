@@ -46,3 +46,13 @@ export const parseBoxThreads = (stdout: string): ReadonlyArray<BoxThreadState> |
 export const closeBoxCommand = "sudo -n systemctl stop nginx && echo @@CLOSED";
 /** Opens the box again when its delete stops before the checkpoint. */
 export const openBoxCommand = "sudo -n systemctl start nginx && echo @@OPENED";
+
+/** No thread on the box runs, and none appeared or changed since `before`. */
+export const threadsUnchanged = (
+  before: ReadonlyArray<BoxThreadState>,
+  after: ReadonlyArray<BoxThreadState>,
+) => {
+  if (after.some((thread) => thread.busy) || after.length !== before.length) return false;
+  const seen = new Map(before.map((thread) => [thread.threadId, thread.updatedAt]));
+  return after.every((thread) => seen.get(thread.threadId) === thread.updatedAt);
+};
