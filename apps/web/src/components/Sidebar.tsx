@@ -763,7 +763,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     isWorking: inboxObservation.isWorking,
     inboxReturnAt: inboxObservation.returnedAt,
     overrideThread: (thread, threadKey) => {
-      if (optimisticDrop?.key === threadKey) {
+      if (optimisticDrop !== null && optimisticDrop.key === threadKey) {
         const projected = applySidebarThreadDrop(
           thread,
           optimisticDrop.section,
@@ -787,6 +787,24 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             ? grouped
             : { ...grouped, snoozedAt: thread.snoozedAt, snoozedUntil: thread.snoozedUntil },
         };
+      }
+      if (optimisticDrop !== null) {
+        // A drop can pin a member of the thread's group. Hold it in Pinned until that lands.
+        const orderKey = optimisticDrop.assignedKeys.get(threadKey);
+        if (
+          optimisticDrop.section === "pinned" &&
+          orderKey !== undefined &&
+          thread.pinnedAt == null
+        ) {
+          return {
+            section: "pinned",
+            thread: {
+              ...thread,
+              pinnedAt: optimisticDrop.occurredAt,
+              pinOrderKey: orderKey,
+            },
+          };
+        }
       }
       // nuko: workers at work keep their group in view, even when the leader is settled or snoozed.
       if (grouping.groupByLeaderKey.get(threadKey)?.live !== true) return null;
@@ -2466,6 +2484,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeOrder: activeKeys,
       activeKeysById,
     });
+    // A pin with no key goes to the top of Pinned, and the thread's group would go with it.
+    if (
+      (listed === "pinned" || target.group !== null) &&
+      plan.kind === "pin" &&
+      plan.orderKey === undefined
+    )
+      return null;
     const from = thread.group?.id ?? null;
     const to = target.group === null ? null : groupOutlinesByGroup.get(target.group)?.group;
     // A thread that comes back from Snoozed or Settled keeps its group wherever it lands.
@@ -2625,12 +2650,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       for (const assignment of keyWrites) {
         const thread = threadByKey.get(assignment.id);
         if (thread === undefined) continue;
+        const ref = scopeThreadRef(thread.environmentId, thread.id);
         if (
           !(await run(
-            (plan.kind === "move-active" ? reorderActiveThread : reorderPinnedThread)(
-              scopeThreadRef(thread.environmentId, thread.id),
-              assignment.orderKey,
-            ),
+            plan.kind === "move-active"
+              ? reorderActiveThread(ref, assignment.orderKey)
+              : // An unpinned member of a pinned group has no key to reorder. The key pins it.
+                thread.pinnedAt == null
+                ? pinThread(ref, { orderKey: assignment.orderKey })
+                : reorderPinnedThread(ref, assignment.orderKey),
             plan.kind === "move-active"
               ? gt`Failed to reorder active threads`
               : gt`Failed to reorder pinned threads`,

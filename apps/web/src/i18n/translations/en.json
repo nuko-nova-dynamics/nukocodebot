@@ -16618,16 +16618,17 @@
   "e15dec65e9af7991": "No archived threads",
   "d0091af66f464127": "Checking connected environments.",
   "733f2678bd120c7e": "Archived threads will appear here.",
-  "d0f1c09ce8cffc05": [
-    "Archived ",
+  "5792186af998d39a": [
+    "Archived",
+    " ",
     {
       "i": 1,
-      "v": "rt"
+      "v": "v"
     },
     " · Created ",
     {
       "i": 2,
-      "v": "rt"
+      "v": "v"
     }
   ],
   "71b051cc106b540c": [
@@ -18495,6 +18496,7 @@
   "c684ff9c409fc8c0": "Client secret",
   "2645be659a9140fb": "Issuer, if not the server's own",
   "7cdd2d273988c65d": "Token endpoint, if not on the issuer's address",
+  "ef9d2fa913e924e7": "This MCP server no longer exists.",
   "27b44316eab62b46": "Add server",
   "be730e828b03fafe": "Nuko already has a server with this name.",
   "d5ae1220fef464ca": "Use lowercase letters, digits, - and _, starting with a letter.",
@@ -19752,6 +19754,7 @@
   "a844a27ea5562bea": "Coalescing runs the latest payload once when the window from the first delivery closes. Empty keys run normally.",
   "3251afd79525a3fd": "Require signature",
   "c44384bc2871dca0": "Reject requests without a valid HMAC-SHA256 signature of the body.",
+  "b2c855fe7aff25cf": "Run on",
   "aceef99b454c3fd2": "Run at",
   "06c1387ed52a09c7": "on",
   "c252355a8f2e8f2d": "Run every",
@@ -20605,6 +20608,16 @@
     ]
   ],
   "10a85bb6ce4c7947": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "day",
+        "other": "days"
+      }
+    ]
+  ],
+  "4982cc81f15d2b83": [
     [
       "count",
       "plural",
