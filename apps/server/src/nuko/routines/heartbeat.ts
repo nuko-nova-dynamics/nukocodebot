@@ -26,6 +26,7 @@ import type * as ProjectService from "../../project/ProjectService.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { heartbeatMaintenanceResults, type NukoMaintenanceResult } from "../maintenanceStatus.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
@@ -686,8 +687,9 @@ const readPeerLinkStates = Effect.fn("Heartbeat.readPeerLinkStates")(function* (
 });
 
 /**
- * What a heartbeat run adds to its routine's launch: the snapshot of the Bot's area and the model
- * Settings name now. Scheduled launches and restart recovery both use it.
+ * What a heartbeat run adds to its routine's launch: the snapshot of the Bot's area and its model:
+ * the heartbeat's own model when the Bot set one, else the model Settings name now. Scheduled
+ * launches and restart recovery both use it.
  */
 export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function* (input: {
   readonly sql: SqlClient.SqlClient;
@@ -696,6 +698,10 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   readonly botThreadId: ThreadId;
   readonly botModel: ModelSelection;
   readonly taskId: ScheduledTaskId;
+  /** The heartbeat's own model, set with t3_bot_routine_save; absent: the Settings model. */
+  readonly ownModel?: ModelSelection | undefined;
+  /** Where an own model that is no longer offered runs instead; absent: the Bot's model. */
+  readonly fallbackModel?: ModelSelection | null | undefined;
   readonly models?: Parameters<typeof heartbeatModel>[1];
   readonly providers?: ReadonlyArray<ServerProvider> | undefined;
   readonly consecutiveFailures?: number | undefined;
@@ -737,7 +743,7 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   ) {
     return { skipReason: HEARTBEAT_UNCHANGED_SKIP_REASON, snapshotHash } as const;
   }
-  const baseHeartbeatModel = yield* heartbeatModel(input.botModel, input.models);
+  const settingsHeartbeatModel = yield* heartbeatModel(input.botModel, input.models);
   const providerList =
     input.providers !== undefined
       ? input.providers
@@ -748,6 +754,18 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
               : Effect.undefined,
           ),
         );
+  const ownModelFallback =
+    input.ownModel === undefined || providerList === undefined
+      ? null
+      : nukoRoutineModelFallback(providerList, input.ownModel, input.botModel, input.fallbackModel);
+  // No notice in the run's text: a heartbeat's first line is kept for NEEDS JULIO NOW.
+  if (ownModelFallback !== null)
+    yield* Effect.logInfo("A heartbeat's own model is gone; it runs on its fallback.", {
+      taskId: input.taskId,
+      model: ownModelFallback.modelSelection.model,
+    });
+  const baseHeartbeatModel =
+    ownModelFallback?.modelSelection ?? input.ownModel ?? settingsHeartbeatModel;
   const isCustomChecklist = checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim();
   const hadPriorGap =
     snapshot.lastHeartbeat !== null && /(?:^|\n)\s*Gap:/iu.test(snapshot.lastHeartbeat.text);

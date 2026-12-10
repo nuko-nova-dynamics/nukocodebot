@@ -64,7 +64,7 @@ Make the line above the first line of your final reply, word for word.`
 
 // The note and its instruction close the text Nuko writes, so nothing earlier can pose as them.
 const MODEL_FALLBACK_TRAILER =
-  /\n(This routine's model, .+, is no longer offered, so this run used the Bot's model, .+\.)\nMake the line above the first line of your final reply, word for word\.$/u;
+  /\n(This routine's model, .+, is no longer offered, so this run used (?:the Bot's|its fallback) model, .+\.)\nMake the line above the first line of your final reply, word for word\.$/u;
 
 /**
  * The result a run records, starting with the line saying its routine's model was gone when the

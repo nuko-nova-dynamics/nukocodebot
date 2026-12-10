@@ -1035,17 +1035,46 @@ it.effect(
         assert.isFalse(reset.ownModel);
         assert.deepStrictEqual(reset.pendingChange?.schedule, fifteenMinutes);
 
+        // A heartbeat takes a model of its own, apart from the Settings model, and gives it back.
+        world.bot.modelSelection = model;
         const heartbeat = yield* routines.save(
           { botThreadId: botId, kind: "heartbeat" },
           { kind: "user" },
         );
-        const refused = yield* routines
+        assert.isFalse(heartbeat.ownModel);
+        const heartbeatUnasked = yield* routines
           .save(
             { id: heartbeat.task.id, botThreadId: botId, modelSelection: cheaper },
-            { kind: "user" },
+            { kind: "bot" },
           )
           .pipe(Effect.flip);
-        assert.include(refused.message, "heartbeat model in Settings");
+        assert.include(heartbeatUnasked.message, "user's own message");
+        const ownHeartbeat = yield* routines.save(
+          {
+            id: heartbeat.task.id,
+            botThreadId: botId,
+            modelSelection: cheaper,
+            fallbackModelSelection: model,
+          },
+          { kind: "bot", julioMessageId: "message:julio" },
+        );
+        assert.isTrue(ownHeartbeat.ownModel);
+        assert.deepStrictEqual(ownHeartbeat.task.modelSelection, cheaper);
+        assert.deepStrictEqual(ownHeartbeat.fallbackModel, model);
+        yield* scheduled.runNow({ id: heartbeat.task.id });
+        assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, cheaper);
+        const settingsHeartbeat = yield* routines.save(
+          {
+            id: heartbeat.task.id,
+            botThreadId: botId,
+            modelSelection: null,
+            fallbackModelSelection: null,
+          },
+          { kind: "user" },
+        );
+        assert.isFalse(settingsHeartbeat.ownModel);
+        assert.isUndefined(settingsHeartbeat.fallbackModel);
+        assert.deepStrictEqual(settingsHeartbeat.task.modelSelection, model);
       }),
     );
   },

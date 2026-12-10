@@ -72,17 +72,29 @@ const modelName = (providers: ReadonlyArray<ServerProvider>, selection: ModelSel
   selection.model;
 
 /**
- * The model a routine with its own model runs on: the Bot's, when the routine's provider no
- * longer offers that model and the Bot's model can answer. Null: the routine's model stands.
+ * The model a routine with its own model runs on when the routine's provider no longer offers
+ * that model: the routine's fallback when it can answer, else the Bot's when it can. Null: the
+ * routine's model stands.
  */
 export const nukoRoutineModelFallback = (
   providers: ReadonlyArray<ServerProvider>,
   routineModel: ModelSelection,
   botModel: ModelSelection,
+  routineFallback?: ModelSelection | null,
 ): { readonly modelSelection: ModelSelection; readonly note: string } | null => {
-  if (modelSelectionsEqual(routineModel, botModel)) return null;
   if (nukoProviderTrouble(find(providers, routineModel), routineModel.model) !== "model_removed")
     return null;
+  if (
+    routineFallback != null &&
+    !modelSelectionsEqual(routineModel, routineFallback) &&
+    nukoProviderTrouble(find(providers, routineFallback), routineFallback.model) === null
+  ) {
+    return {
+      modelSelection: routineFallback,
+      note: `This routine's model, ${routineModel.model}, is no longer offered, so this run used its fallback model, ${modelName(providers, routineFallback)}.`,
+    };
+  }
+  if (modelSelectionsEqual(routineModel, botModel)) return null;
   if (nukoProviderTrouble(find(providers, botModel), botModel.model) !== null) return null;
   return {
     modelSelection: botModel,

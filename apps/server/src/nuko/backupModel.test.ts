@@ -344,6 +344,21 @@ it("runs a routine whose model is gone on its Bot's model, and says so", () => {
     ),
   );
   assert.isNull(nukoRoutineModelFallback(providers, main, backup));
+
+  // A routine's own fallback wins over the Bot's model while it can answer.
+  const ownFallback = nukoRoutineModelFallback(providers, routineModel, main, backup);
+  assert.deepEqual(ownFallback?.modelSelection, backup);
+  assert.include(ownFallback?.note ?? "", "fallback model");
+  assert.deepEqual(
+    nukoRoutineModelFallback(
+      [provider(claude, [main.model]), provider(codex, [backup.model], "unauthenticated")],
+      routineModel,
+      main,
+      backup,
+    )?.modelSelection,
+    main,
+  );
+  assert.isNull(nukoRoutineModelFallback(providers, main, main, backup));
 });
 
 it.effect("moves the queue on once the backup's turn finishes", () =>

@@ -32,6 +32,7 @@ import {
   type ScheduledTaskUpsertSchedule,
   type ThreadId,
 } from "@t3tools/contracts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -59,6 +60,7 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import { isSameSchedule } from "../../scheduledTasks/Schedule.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../../serverActivation.ts";
+import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { nukoBotRoster } from "../botRoster.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
@@ -158,8 +160,13 @@ export interface RoutineSaveRequest {
   readonly kind?: RoutineKind | undefined;
   /** A webhook routine: start at most once per this many ms. Omitted: keep the current limit. */
   readonly webhookEveryMs?: number | undefined;
-  /** The routine's own model; null follows the Bot's model again. Omitted: unchanged. */
+  /**
+   * The routine's own model; null follows the Bot's model again (a heartbeat's: the heartbeat
+   * model in Settings). Omitted: unchanged.
+   */
   readonly modelSelection?: ModelSelection | null | undefined;
+  /** Where a run goes when the own model is no longer offered; null: the Bot's. Omitted: unchanged. */
+  readonly fallbackModelSelection?: ModelSelection | null | undefined;
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. Omitted: unchanged. */
   readonly botServers?: boolean | undefined;
   /** Override whether this routine pauses automatically while the user is away; null uses the default. */
@@ -169,6 +176,9 @@ export interface RoutineSaveRequest {
 /** Whether a routine's stored model is its Bot's: the same provider instance and model. */
 const sameRoutineModel = (left: ModelSelection, right: ModelSelection) =>
   left.instanceId === right.instanceId && left.model === right.model;
+
+const sameFallback = (left: ModelSelection | null, right: ModelSelection | null) =>
+  left === null || right === null ? left === right : modelSelectionsEqual(left, right);
 
 /**
  * Who asks. The user saves anything from the Bot's page (`by` says where they approved a Bot's
@@ -387,8 +397,9 @@ const make = Effect.gen(function* () {
           activeRunThreadId: (activeThread ?? null) as ThreadId | null,
           recentRuns: runsByTask.get(task.id) ?? [],
           ...(owner.kind === null ? {} : { kind: owner.kind }),
-          // A heartbeat's model comes from Settings at each run.
-          ...(owner.kind === "heartbeat" ? {} : { ownModel: owner.ownModel ?? true }),
+          // A heartbeat's model comes from Settings at each run unless the Bot gave it one.
+          ownModel: owner.kind === "heartbeat" ? owner.ownModel === true : (owner.ownModel ?? true),
+          ...(owner.fallbackModel === null ? {} : { fallbackModel: owner.fallbackModel }),
           // Shown while it is on too, so a routine moved off a webhook can still take it back from
           // its earlier outside-event runs.
           ...(task.schedule.type === "webhook" || owner.botServers
@@ -502,12 +513,7 @@ const make = Effect.gen(function* () {
         request.id,
       );
     const isHeartbeat = heartbeat || owner?.kind === "heartbeat";
-    if (request.modelSelection !== undefined) {
-      if (isHeartbeat)
-        return yield* fail(
-          "A heartbeat runs on the heartbeat model in Settings, not a model of its own.",
-          request.id,
-        );
+    if (request.modelSelection !== undefined || request.fallbackModelSelection !== undefined) {
       // A model is a cost, so a Bot sets one only when the user's own message asked for it
       // (directly or through an attested message from its manager Bot).
       if (
@@ -526,7 +532,7 @@ const make = Effect.gen(function* () {
         : request.modelSelection !== null;
     const modelSelection =
       request.modelSelection ??
-      (heartbeat
+      (heartbeat || (isHeartbeat && request.modelSelection === null)
         ? yield* heartbeatModel(bot.modelSelection)
         : existing === null
           ? bot.modelSelection
@@ -678,6 +684,9 @@ const make = Effect.gen(function* () {
     const deferredPauseWhenAway = existing !== null && asksUser && clockFaster;
     const setOwnModel = updateRoutineOwner(sql, id, {
       ...(existing !== null && request.modelSelection !== undefined ? { ownModel } : {}),
+      ...(request.fallbackModelSelection === undefined
+        ? {}
+        : { fallbackModel: request.fallbackModelSelection }),
       ...(request.botServers === undefined ? {} : { botServers: request.botServers }),
       ...(deferredPauseWhenAway
         ? {}
@@ -689,9 +698,11 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.mapError(saveFailed));
     const modelChanged =
       existing !== null &&
-      request.modelSelection !== undefined &&
-      (!sameRoutineModel(modelSelection, existing.modelSelection) ||
-        ownModel !== (owner?.ownModel ?? true));
+      ((request.modelSelection !== undefined &&
+        (!sameRoutineModel(modelSelection, existing.modelSelection) ||
+          ownModel !== (owner?.ownModel ?? true))) ||
+        (request.fallbackModelSelection !== undefined &&
+          !sameFallback(request.fallbackModelSelection, owner?.fallbackModel ?? null)));
     const botServersChanged =
       existing !== null &&
       request.botServers !== undefined &&
@@ -701,6 +712,7 @@ const make = Effect.gen(function* () {
     if (
       existing !== null &&
       (request.modelSelection !== undefined ||
+        request.fallbackModelSelection !== undefined ||
         request.botServers !== undefined ||
         request.pauseWhenAway !== undefined) &&
       [
@@ -1660,6 +1672,9 @@ const make = Effect.gen(function* () {
                   botThreadId: owner.botThreadId,
                   botModel: bot.modelSelection,
                   taskId: task.id,
+                  ...(owner.ownModel === true
+                    ? { ownModel: task.modelSelection, fallbackModel: owner.fallbackModel }
+                    : {}),
                   isManual: true,
                 }).pipe(
                   Effect.map((res) =>
@@ -1756,7 +1771,14 @@ const make = Effect.gen(function* () {
                             builtInLaunch?.modelSelection ??
                             (owner.ownModel === false && nukoIsBot(bot)
                               ? bot.modelSelection
-                              : task.modelSelection),
+                              : ((Option.isSome(providers)
+                                  ? nukoRoutineModelFallback(
+                                      yield* providers.value.getProviders,
+                                      task.modelSelection,
+                                      bot.modelSelection,
+                                      owner.fallbackModel,
+                                    )?.modelSelection
+                                  : undefined) ?? task.modelSelection)),
                           runtimeMode: task.runtimeMode,
                           interactionMode: task.interactionMode,
                           workspaceStrategy: task.workspaceStrategy,

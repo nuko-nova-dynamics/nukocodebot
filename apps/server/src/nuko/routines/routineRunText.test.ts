@@ -58,4 +58,8 @@ it("keeps the line saying a routine's model was gone, even when the run failed f
     withModelFallback(failed, routineRunText({ botName: "S", title: line, prompt: line })),
     failed,
   );
+  const own =
+    "This routine's model, muse-ember-1.1-free, is no longer offered, so this run used its fallback model, DeepSeek V4.1 Flash.";
+  const ownText = routineRunText({ botName: "S", title: "T", prompt: "P", modelFallback: own });
+  assert.equal(withModelFallback(failed, ownText).text, `${own}\n${failed.text}`);
 });

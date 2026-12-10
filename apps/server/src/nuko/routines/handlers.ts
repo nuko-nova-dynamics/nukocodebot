@@ -174,6 +174,7 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
     ...(routine.kind === "heartbeat" ? { heartbeat: true as const } : {}),
     ...(routine.kind === "dream" ? { dream: true as const } : {}),
     ...(routine.ownModel === true ? { ownModel: task.modelSelection } : {}),
+    ...(routine.fallbackModel === undefined ? {} : { fallbackModel: routine.fallbackModel }),
   };
   return summary;
 });
@@ -239,7 +240,9 @@ export const layer = McpToolAccess.toLayer(
                   : { webhookEveryMs: minIntervalMinutes * 60_000 }),
               },
               yield* botActor(botThreadId, {
-                checkManagerJulioTurn: fields.modelSelection !== undefined,
+                checkManagerJulioTurn:
+                  fields.modelSelection !== undefined ||
+                  fields.fallbackModelSelection !== undefined,
               }),
             )
             .pipe(Effect.mapError(routineFailure));

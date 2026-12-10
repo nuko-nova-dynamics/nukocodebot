@@ -1,4 +1,5 @@
 import {
+  ModelSelection,
   RoutineApproval,
   type RoutineKind,
   RoutinePendingChange,
@@ -31,6 +32,8 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["approval_json", "TEXT"],
   // Null on routines made before this column: `settleRoutineModels` decides them once.
   ["own_model", "INTEGER"],
+  // JSON ModelSelection: the model a run takes when the routine's own model is no longer offered.
+  ["fallback_model_json", "TEXT"],
   // A webhook routine's runs get the Bot's MCP servers and secrets only when this is on.
   ["bot_servers", "INTEGER NOT NULL DEFAULT 0"],
   ["consecutive_failures", "INTEGER NOT NULL DEFAULT 0"],
@@ -139,6 +142,7 @@ interface RoutineRow {
   readonly kind: string | null;
   readonly approval_json: string | null;
   readonly own_model: number | null;
+  readonly fallback_model_json?: string | null;
   readonly bot_servers: number;
   readonly consecutive_failures: number;
   readonly last_failure_sig: string | null;
@@ -171,6 +175,8 @@ export interface RoutineOwnerRow {
    * routines followed their Bot and not settled yet, so it keeps its task's model meanwhile.
    */
   readonly ownModel: boolean | null;
+  /** The model a run takes when the routine's own model is no longer offered; null: the Bot's. */
+  readonly fallbackModel: ModelSelection | null;
   /** A webhook routine's runs may use the Bot's MCP servers and secrets. */
   readonly botServers: boolean;
   /** Count of consecutive identical failures on this routine. */
@@ -199,6 +205,9 @@ const encodePending = Schema.encodeEffect(PendingJson);
 const ApprovalJson = Schema.fromJsonString(RoutineApproval);
 const decodeApproval = Schema.decodeUnknownOption(ApprovalJson);
 const encodeApproval = Schema.encodeEffect(ApprovalJson);
+const FallbackModelJson = Schema.fromJsonString(ModelSelection);
+const decodeFallbackModel = Schema.decodeUnknownOption(FallbackModelJson);
+const encodeFallbackModel = Schema.encodeEffect(FallbackModelJson);
 const ChecklistPartsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeChecklistParts = Schema.decodeUnknownOption(ChecklistPartsJson);
 
@@ -224,6 +233,10 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   pausedWithBot: row.paused_with_bot === 1,
   kind: row.kind === "heartbeat" || row.kind === "dream" ? row.kind : null,
   ownModel: row.own_model === null ? null : row.own_model === 1,
+  fallbackModel:
+    row.fallback_model_json == null
+      ? null
+      : Option.getOrNull(decodeFallbackModel(row.fallback_model_json)),
   botServers: row.bot_servers === 1,
   consecutiveFailures: row.consecutive_failures ?? 0,
   lastFailureSig: row.last_failure_sig ?? null,
@@ -284,6 +297,7 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
     readonly disabledReason?: string | null;
     readonly pausedWithBot?: boolean;
     readonly ownModel?: boolean;
+    readonly fallbackModel?: ModelSelection | null;
     readonly botServers?: boolean;
     readonly pauseWhenAway?: boolean | null;
     readonly pausedWhileAway?: boolean;
@@ -308,6 +322,11 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
   }
   if (fields.ownModel !== undefined) {
     yield* sql`UPDATE nuko_routines SET own_model = ${fields.ownModel ? 1 : 0} WHERE task_id = ${taskId}`;
+  }
+  if (fields.fallbackModel !== undefined) {
+    const json =
+      fields.fallbackModel === null ? null : yield* encodeFallbackModel(fields.fallbackModel);
+    yield* sql`UPDATE nuko_routines SET fallback_model_json = ${json} WHERE task_id = ${taskId}`;
   }
   if (fields.botServers !== undefined) {
     yield* sql`UPDATE nuko_routines SET bot_servers = ${fields.botServers ? 1 : 0} WHERE task_id = ${taskId}`;

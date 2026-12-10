@@ -295,6 +295,11 @@ export const routineLaunches = Layer.effect(
       const bot = yield* projections
         .findThread(owner.botThreadId)
         .pipe(Effect.orElseSucceed(() => null));
+      // A heartbeat the Bot gave a model of its own runs on its task's model, not the Settings one.
+      const heartbeatOwnModel =
+        owner.kind === "heartbeat" && owner.ownModel === true
+          ? { ownModel: input.modelSelection, fallbackModel: owner.fallbackModel }
+          : {};
       const brief = yield* isMorningBrief(sql, taskId).pipe(Effect.orElseSucceed(() => false));
       // Sent mail is untrusted text: only a Claude run, which gets no tool at all, reads it.
       const briefText = Effect.fn("RoutineLaunch.briefText")(
@@ -397,6 +402,7 @@ export const routineLaunches = Layer.effect(
                   botThreadId: owner.botThreadId,
                   botModel: bot.modelSelection,
                   taskId,
+                  ...heartbeatOwnModel,
                   models,
                   providers: providerListForHeartbeat,
                   consecutiveFailures: owner.consecutiveFailures,
@@ -422,6 +428,7 @@ export const routineLaunches = Layer.effect(
                 yield* providers.value.getProviders,
                 input.modelSelection,
                 bot.modelSelection,
+                owner.fallbackModel,
               )
             : null;
         const modelSelection =
@@ -492,7 +499,12 @@ export const routineLaunches = Layer.effect(
         const providerList = Option.isNone(providers) ? [] : yield* providers.value.getProviders;
         const fallback =
           owner.ownModel !== false && bot !== null && Option.isSome(providers)
-            ? nukoRoutineModelFallback(providerList, input.modelSelection, bot.modelSelection)
+            ? nukoRoutineModelFallback(
+                providerList,
+                input.modelSelection,
+                bot.modelSelection,
+                owner.fallbackModel,
+              )
             : null;
         const rawSelection =
           fallback?.modelSelection ??
@@ -611,6 +623,7 @@ export const routineLaunches = Layer.effect(
               botThreadId: owner.botThreadId,
               botModel: bot.modelSelection,
               taskId,
+              ...heartbeatOwnModel,
               models,
               providers: heartbeatProviders,
               consecutiveFailures: owner.consecutiveFailures,
@@ -638,7 +651,12 @@ export const routineLaunches = Layer.effect(
         const providerList = Option.isNone(providers) ? [] : yield* providers.value.getProviders;
         const voiceFallback =
           owner.ownModel !== false && bot !== null && Option.isSome(providers)
-            ? nukoRoutineModelFallback(providerList, input.modelSelection, bot.modelSelection)
+            ? nukoRoutineModelFallback(
+                providerList,
+                input.modelSelection,
+                bot.modelSelection,
+                owner.fallbackModel,
+              )
             : null;
         const resolvedVoiceModel =
           voiceFallback?.modelSelection ??

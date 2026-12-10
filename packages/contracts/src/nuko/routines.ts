@@ -190,6 +190,8 @@ export const Routine = Schema.Struct({
    * Bot's model as it is then. Absent from older servers, whose routines keep their own model.
    */
   ownModel: Schema.optional(Schema.Boolean),
+  /** Where a run goes when the routine's own model is no longer offered. Absent: the Bot's model. */
+  fallbackModel: Schema.optional(ModelSelection),
   /**
    * A webhook routine's runs use the Bot's MCP servers and secrets. Off by default, since a run
    * started by an outside event carries text from outside. Present for a webhook routine, or

@@ -372,6 +372,24 @@ it.effect(
         savedFromDirectManager.isError,
         JSON.stringify(savedFromDirectManager.content),
       );
+      // A fallback-only change takes the same attested delegation.
+      const fallbackFromDirectManager = yield* callSaveAs(
+        jwcId,
+        singleMessageScenario("jwc-fallback-from-manager-julio", {
+          text: "Give Church inbox routine a fallback model.",
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: managerId,
+          ...(managerJulioTurn.nukoBotTurn === undefined
+            ? {}
+            : { nukoBotTurn: managerJulioTurn.nukoBotTurn }),
+        }),
+        { routineId: routine.task.id, fallbackModelSelection: model },
+      );
+      assert.isNotTrue(
+        fallbackFromDirectManager.isError,
+        JSON.stringify(fallbackFromDirectManager.content),
+      );
 
       // 2. Manager Bot in a non-Julio turn (e.g. heartbeat/wake) -> refused.
       const nicoWakeTurn = yield* botTurnFor(

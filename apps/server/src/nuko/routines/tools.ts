@@ -87,8 +87,13 @@ export const RoutineSummary = Schema.Struct({
   heartbeat: Schema.optional(Schema.Literal(true)),
   /** Your nightly dream reflection routine (off by default). */
   dream: Schema.optional(Schema.Literal(true)),
-  /** The model this routine keeps whatever yours is. Absent: each run uses your model. */
+  /**
+   * The model this routine keeps whatever yours is. Absent: each run uses your model (a
+   * heartbeat's: the heartbeat model in Settings).
+   */
   ownModel: Schema.optional(ModelSelection),
+  /** The model a run takes when ownModel is no longer offered. Absent: your model. */
+  fallbackModel: Schema.optional(ModelSelection),
 });
 export type RoutineSummary = typeof RoutineSummary.Type;
 
@@ -161,7 +166,13 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
     modelSelection: Schema.optional(
       Schema.NullOr(ModelSelection).annotate({
         description:
-          "Omit unless the user asks: each run uses your model as it is then. A model here stays with this routine (values from orchestrator_capabilities); null makes it follow yours again. Only in a turn the user's own message started. Not for your heartbeat.",
+          "Omit unless the user asks: each run uses your model as it is then (your heartbeat: the Settings heartbeat model). A model here stays with this routine (values from orchestrator_capabilities); null makes it follow yours (or Settings) again. Only in a turn the user's own message started.",
+      }),
+    ),
+    fallbackModelSelection: Schema.optional(
+      Schema.NullOr(ModelSelection).annotate({
+        description:
+          "Omit unless the user asks: where runs go when this routine's own model is no longer offered (values from orchestrator_capabilities); null: your model. Same rule as modelSelection.",
       }),
     ),
     pauseWhenAway: Schema.optional(
