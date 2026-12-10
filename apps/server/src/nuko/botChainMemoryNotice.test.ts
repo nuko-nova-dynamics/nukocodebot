@@ -11,7 +11,7 @@ import { nukoMemoryReadChain } from "./botChain.ts";
 // This machine may have a memory engine in its env; the test needs one without.
 vi.mock("./memory/config.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./memory/config.ts")>();
-  return { ...actual, nukoSharedMemoryNotice: () => actual.nukoSharedMemoryNotice({}) };
+  return { ...actual, configuredSettings: {} };
 });
 
 const threadId = ThreadId.make("thread:bot");
@@ -39,10 +39,7 @@ const scope = {
 it.effect("says shared memory is off on a notes-only memory read", () =>
   Effect.gen(function* () {
     const read = yield* nukoMemoryReadChain(threadId, bots, threads, new Set(["notes"]));
-    assert.strictEqual(
-      read.sharedMemory,
-      "Off on this machine. Keep lasting facts in your notes (t3_bot_note_write).",
-    );
+    assert.match(read.sharedMemory ?? "", /^Off on this machine.*t3_bot_note_write/u);
     assert.isUndefined(read.name);
   }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope)),
 );

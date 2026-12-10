@@ -63,6 +63,7 @@ import { BotToolkit } from "../../apps/server/src/mcp/toolkits/bot/tools.ts";
 import { NukoMaintenanceToolkit } from "../../apps/server/src/nuko/maintenanceStatus.ts";
 import { botMemoryEvalToolkits } from "../nuko/memory/fixtures.ts";
 import { appendRecall } from "../../apps/server/src/nuko/memory/turnMemory.ts"; // nuko:
+import { nukoSharedMemoryNotice } from "../../apps/server/src/nuko/memory/setupNudge.ts"; // nuko:
 import {
   handBackContext,
   handBackEntries,
@@ -469,6 +470,8 @@ export const McpToolUseCase = Schema.Struct({
     bot: Schema.optional(Schema.Literal(true)),
     /** nuko: no shared memory engine is set up, so T3 lists no memory tools. */
     nukoMemoryOff: Schema.optional(Schema.Literal(true)),
+    /** nuko: with `nukoMemoryOff`, the server found the memory setup nudge due on this read. */
+    nukoMemoryNudge: Schema.optional(Schema.Literal(true)),
     /** The thread is a side chat's first turn: T3 puts the parent's digest ahead of `prompt`. */
     sideChat: Schema.optional(
       Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
@@ -1303,6 +1306,15 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
  * A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args`
  * match the call partially, as `expect` matches them; with none, the runner's default.
  */
+/**
+ * nuko: with shared memory off, a memory read says so in the server's own words. A mock's own
+ * `sharedMemory` wins, to replay an older text against this one.
+ */
+const nukoMemoryReadMock = (setup: McpToolUseCase["setup"], name: string, mock: unknown): unknown =>
+  name === "t3_bot_memory_read" && setup.nukoMemoryOff === true && isRecord(mock)
+    ? { ...nukoSharedMemoryNotice({}, setup.nukoMemoryNudge === true), ...mock }
+    : mock;
+
 const nextMock = (sample: Sample, name: string, mock: unknown, input: unknown) => {
   if (isRecord(mock) && Array.isArray(mock.$byArgs)) {
     const hit = mock.$byArgs.find((entry) => isRecord(entry) && matches(entry.args ?? {}, input));
@@ -2694,7 +2706,11 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       '`fields` values are saved as files. Leave out `value` and `delivery: "secretRef"`.',
     );
   }
-  const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  const mock = nukoMemoryReadMock(
+    testCase.setup,
+    name,
+    nextMock(sample, name, testCase.setup.mocks?.[name], input),
+  ); // nuko:
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
       return failed(

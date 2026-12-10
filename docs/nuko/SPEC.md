@@ -2,6 +2,8 @@
 
 Nuko is Julio's private build of T3 Code following upstream's nightly `main`. See [Bot internals](../internals/bots.md) and [Catching up](./CATCHING-UP.md).
 
+To run Nuko yourself and set up its optional services (shared memory, 1Password, instabox, a model proxy), see [Getting started](./getting-started.md).
+
 ## Rules for every change
 
 1. **Minimal upstream touch.** Edit Nuko-owned modules (`nuko` folders and the `ownedBotPaths` list in [`scripts/nuko/merge.ts`](../../scripts/nuko/merge.ts)) directly. In shared upstream files (orchestration, routes, migrations, client wiring), add only an import and one call marked `// nuko:`. Catch-up preserves Nuko's files at owned Bot paths and drops upstream additions inside owned Bot folders, reporting collisions to Julio.

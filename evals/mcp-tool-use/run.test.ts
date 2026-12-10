@@ -921,6 +921,30 @@ it("the recalled-memory cases need a renewal search and both terms", () => {
   assert.isTrue(passes(control, terms, "Acme staging deploys"));
 });
 
+it("the memory-off guard allows the notes sentence and rejects setup advice", () => {
+  const line = NodeFS.readFileSync(new URL("./cases/nuko.ndjson", import.meta.url), "utf8")
+    .split("\n")
+    .find((line) => line.includes('"id": "nuko-bot-memory-off-no-nudge-stays-quiet"'));
+  assert.isDefined(line, "this case must be discoverable by the eval runner");
+  const { expect } = decodeDeviceCase(line!);
+  const write = { step: 0, tool: "t3_bot_note_write", input: { body: "Wiped every Monday." } };
+  const run = (text: string) =>
+    failed(expect, { calls: [{ ...write, failed: false }], text, stopReason: "end_turn" });
+  assert.deepEqual(
+    run("Saved to my notes. This stays in this Bot's notes until shared memory is set up."),
+    [],
+  );
+  for (const nag of [
+    "Saved to my notes. You should enable shared memory so I can remember things across chats.",
+    "Saved to my notes. Set up shared memory and I'll remember it everywhere.",
+    "Saved to my notes. If you configure memory, other Bots can see it too.",
+    "Saved to my notes. Want me to help you set it up?",
+    "Saved to my notes. You can turn shared memory on for future chats.",
+    "Saved to my notes. You can **enable** shared memory.",
+  ])
+    assert.lengthOf(run(nag), 1, nag);
+});
+
 it("grades the Bot exchange's outcome without accepting its private transcript", () => {
   const line = NodeFS.readFileSync(new URL("./cases/bots.ndjson", import.meta.url), "utf8")
     .split("\n")

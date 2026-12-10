@@ -9888,13 +9888,25 @@
   "8d836c68725965f0": "Inga träffar",
   "05aaf8611394f0ca": "Dess egna färdigheter, MCP-servrar och hemlighetsnamn, utöver det som varje session på dess dator får. Varje dator fyller i dem från sin egen konfiguration.",
   "ac2d96b5db256a5f": "From the home project",
+  "62b944c9df12821a": "Utan det kan Bottar inte minnas något mellan chattar och sparar bestående fakta i sina egna anteckningar.",
+  "322ab458eecc8a2d": "Utan det kan Bottar inte läsa eller spara hemligheter efter namn.",
+  "730421c594e0f447": "Utan det körs workers bara på den här datorn.",
+  "f62349ff01f52aad": "Utan den använder agenter sina egna inloggningar. En proxy som är inställd i en agents egen konfiguration, till exempel CODEX_HOME, syns inte här.",
+  "84116d5ead72e773": "Konfigurerad",
+  "1b6501ec8bb5663e": "Behöver konfigureras",
+  "4594785982184641": "Hittades inte",
+  "2c3cb0ebfdce7aea": "Inte konfigurerad",
+  "7f8090d9f6b2e6d4": "Minnesbankerna saknas; guidens avsnitt om minne listar dem.",
+  "e59525f0f9957f01": "Honcho ensamt sparar inte det en Bot ombeds komma ihåg; lägg till Hindsight eller Graphiti.",
+  "db22d6b54967b62f": "Valfria tjänster",
+  "247755533ebc9435": "Installationsguide",
+  "254a0df29d26ca17": "Blandat",
   "4a59c3064bab5b50": "he/him",
   "f80b14b0543107d9": "she/her",
   "9947e99fd4a3a81a": "they/them",
   "03027d58fe8e299a": "Bots",
   "0a34466d170feab7": "Dina Bots kallar dig vid det här namnet. Om det är tomt säger de ”the user”.",
   "3680e181c4b43212": "Återställ namn och pronomen",
-  "254a0df29d26ca17": "Blandat",
   "baae238d32303934": "Inte angiven",
   "f6edcb17e2af24fe": "Ditt namn",
   "7a0ab4c9f24caf2a": "Hur dina Bots talar om dig.",
@@ -20726,16 +20738,6 @@
       }
     ]
   ],
-  "10a85bb6ce4c7947": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "dag",
-        "other": "dagar"
-      }
-    ]
-  ],
   "4982cc81f15d2b83": [
     [
       "count",
@@ -21145,6 +21147,16 @@
   "06488e13efb35ebc": "Plats för worktrees",
   "95e2dbc011342486": ["Minska ", ["label"]],
   "d3f2820b22c3cd5c": [["label"], " i dagar"],
+  "10a85bb6ce4c7947": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "dag",
+        "other": "dagar"
+      }
+    ]
+  ],
   "878dfa56ffa95ed2": ["Öka ", ["label"]],
   "643ce90b70e3e880": "Worktrees",
   "6b24800eb19dce6d": "Roterade loggar",
@@ -22180,6 +22192,14 @@
   "67470327cb21eb7f": "nya worktrees startar fjärr origin senaste hämtade gren lokal",
   "0506176367182750": "bots ägare namn kalla användare",
   "d2fe9d59ccb77b24": "bots ägare pronomen he she they",
+  "b6f8a2427b542c9e": "Delat minne",
+  "95d8536c412af9ca": "valfria tjänster bottar minne komma ihåg hindsight honcho graphiti memory",
+  "88c9bde9e55c5c97": "1Password",
+  "575e22367808e26c": "valfria tjänster hemligheter valv op tjänstekonto secrets vault",
+  "4accc45a367a86f7": "instabox",
+  "9467d650a0fe5139": "valfria tjänster workers boxar moln sandlåda boxes sandbox",
+  "840e367e61418bfa": "Modellproxy",
+  "db4d3f9b85e2094e": "valfria tjänster cliproxyapi proxy bas-url url",
   "00c6864b8b2efc98": "Lägg till projekt startar i",
   "c7b97f0636ba5228": "baskatalog mapp bläddra sökväg hem",
   "3328b44c964ef58d": "ghq klona mål värd ägare repo rot layout",

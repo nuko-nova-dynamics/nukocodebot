@@ -51,13 +51,34 @@ Click **New Bot** in the Bots rail, pick a model from a provider you are signed 
 
 ## 5. Optional services
 
-Each of these is off until you configure it. Nuko and its Bots run without any of them, and none of them contacts another member's machines.
+Each of these is off until you configure it. Nuko and its Bots run without any of them, and none of them contacts another member's machines. **Settings → Threads → Optional services** shows which of shared memory, 1Password, instabox and a model proxy this machine has set up, with a link to each section below.
 
 ### Shared Bot memory
 
-Without it, Bots keep lasting facts in their own notes: `t3_bot_memory_read` says memory is off on this machine, and the recall and remember tools are not offered.
+Without it, Bots can't remember anything across chats. `t3_bot_memory_read` says memory is off on this machine, the recall and remember tools are not offered, and Bots keep lasting facts in their own notes. Each Bot tells you so in its first chat with you, and after that a Bot mentions it at most once a week per machine.
 
-To turn it on, run the engines you want on hosts you control (each is optional and independent) and set their addresses and keys:
+The quickest setup is Hindsight on this machine. You need Docker and an LLM API key for Hindsight's fact extraction (OpenAI by default; Hindsight's [models page](https://hindsight.ai/oss/developer/models) lists others). This is the command from Hindsight's [installation guide](https://hindsight.ai/oss/developer/installation#docker), detached and bound to this machine only:
+
+```sh
+docker run -d --pull always --name hindsight --restart unless-stopped --shm-size=1g --stop-timeout 75 \
+  -p 127.0.0.1:8888:8888 -p 127.0.0.1:9999:9999 \
+  -e HINDSIGHT_API_LLM_API_KEY="$OPENAI_API_KEY" \
+  -e HINDSIGHT_API_WORKER_ID=hindsight-nuko \
+  -v hindsight-data:/home/hindsight/.pg0 \
+  images.hindsight.ai/hindsight:latest
+```
+
+Then add these lines to `~/.nuko/service.env` and restart the service (for `vp run dev`, export them first):
+
+```sh
+NUKO_HINDSIGHT_URL=http://127.0.0.1:8888
+NUKO_HINDSIGHT_SHARED_BANK=nuko-shared
+NUKO_HINDSIGHT_BANK_PREFIX=nuko-bot-
+```
+
+Hindsight creates each bank the first time a Bot writes to it. Its full image needs 1.5 to 2 GB of memory, and its web UI is at `http://127.0.0.1:9999`.
+
+To run the engines elsewhere, run the ones you want on hosts you control (each is optional and independent) and set their addresses and keys:
 
 - Hindsight: `NUKO_HINDSIGHT_URL`, `NUKO_HINDSIGHT_API_KEY`, plus banks: `NUKO_HINDSIGHT_SHARED_BANK` for memory every Bot shares, and `NUKO_HINDSIGHT_BANK_PREFIX` (each Bot gets its own bank under that prefix) or an explicit `NUKO_HINDSIGHT_BOT_BANKS` map. Without banks, remember and share fail with "no memory bank assigned" and never reach Honcho or Graphiti.
 - Honcho: `NUKO_HONCHO_URL`, `NUKO_HONCHO_API_KEY`, and optionally `NUKO_HONCHO_WORKSPACE`. Your messages are stored under the peer `NUKO_HONCHO_USER_PEER`. Left unset, the peer is your owner name in lowercase, with spaces as hyphens and other unsupported characters removed (`owner` when nothing is left).

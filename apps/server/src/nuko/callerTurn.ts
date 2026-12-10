@@ -4,7 +4,13 @@ import * as Effect from "effect/Effect";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoAttestedTurn, nukoCallerRunFor } from "./botTurnNote.ts";
 
-const UNATTESTED = { runId: null, byJulio: false, someByJulio: false, julioMessageId: null };
+const UNATTESTED = {
+  runId: null,
+  byJulio: false,
+  startedByJulio: false,
+  someByJulio: false,
+  julioMessageId: null,
+};
 
 /**
  * The run the caller's call arrived in and whether it is Julio's turn: his own message started it
@@ -24,6 +30,8 @@ export const nukoCallerTurn = Effect.fn("Nuko.callerTurn")(function* (
   return {
     runId: turn.runId,
     byJulio: turn.byJulio,
+    /** Julio's own message started the run, before the call, whoever steered it since. */
+    startedByJulio: turn.starter !== undefined,
     /** At least one message, though maybe not all, is Julio's. */
     someByJulio: turn.someByJulio,
     /** When Julio started the turn: his latest message in it. */

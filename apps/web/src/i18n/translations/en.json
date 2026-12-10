@@ -9786,13 +9786,25 @@
   "8d836c68725965f0": "Nothing matches",
   "05aaf8611394f0ca": "Its own skills, MCP servers and secret names, on top of what every session on its machine gets. Each machine fills them in from its own setup.",
   "ac2d96b5db256a5f": "From the home project",
+  "62b944c9df12821a": "Without it, Bots can't remember anything across chats and keep lasting facts in their own notes.",
+  "322ab458eecc8a2d": "Without it, Bots can't read or save secrets by name.",
+  "730421c594e0f447": "Without it, workers run only on this machine.",
+  "f62349ff01f52aad": "Without it, agents use their own sign-ins. A proxy set in an agent's own config, such as CODEX_HOME, doesn't show here.",
+  "84116d5ead72e773": "Set up",
+  "1b6501ec8bb5663e": "Needs setup",
+  "4594785982184641": "Not detected",
+  "2c3cb0ebfdce7aea": "Not set up",
+  "7f8090d9f6b2e6d4": "Its memory banks are missing; the guide's memory section lists them.",
+  "e59525f0f9957f01": "Honcho alone doesn't save what a Bot is asked to remember; add Hindsight or Graphiti.",
+  "db22d6b54967b62f": "Optional services",
+  "247755533ebc9435": "Set-up guide",
+  "254a0df29d26ca17": "Mixed",
   "4a59c3064bab5b50": "he/him",
   "f80b14b0543107d9": "she/her",
   "9947e99fd4a3a81a": "they/them",
   "03027d58fe8e299a": "Bots",
   "0a34466d170feab7": "Your Bots call you by this name. Left empty, they say \"the user\".",
   "3680e181c4b43212": "Reset your name and pronouns",
-  "254a0df29d26ca17": "Mixed",
   "baae238d32303934": "Not set",
   "f6edcb17e2af24fe": "Your name",
   "7a0ab4c9f24caf2a": "How your Bots refer to you.",
@@ -20614,16 +20626,6 @@
       }
     ]
   ],
-  "10a85bb6ce4c7947": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "day",
-        "other": "days"
-      }
-    ]
-  ],
   "4982cc81f15d2b83": [
     [
       "count",
@@ -21033,6 +21035,16 @@
   "06488e13efb35ebc": "Worktree location",
   "95e2dbc011342486": ["Decrease ", ["label"]],
   "d3f2820b22c3cd5c": [["label"], " in days"],
+  "10a85bb6ce4c7947": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "day",
+        "other": "days"
+      }
+    ]
+  ],
   "878dfa56ffa95ed2": ["Increase ", ["label"]],
   "643ce90b70e3e880": "Worktrees",
   "6b24800eb19dce6d": "Rotated logs",
@@ -22032,6 +22044,14 @@
   "67470327cb21eb7f": "new worktrees start remote origin latest fetched branch local",
   "0506176367182750": "bots owner name call me user",
   "d2fe9d59ccb77b24": "bots owner pronouns he she they",
+  "b6f8a2427b542c9e": "Shared memory",
+  "95d8536c412af9ca": "optional services bots memory remember hindsight honcho graphiti",
+  "88c9bde9e55c5c97": "1Password",
+  "575e22367808e26c": "optional services secrets vault op service account",
+  "4accc45a367a86f7": "instabox",
+  "9467d650a0fe5139": "optional services worker boxes cloud sandbox",
+  "840e367e61418bfa": "Model proxy",
+  "db4d3f9b85e2094e": "optional services cliproxyapi proxy base url",
   "00c6864b8b2efc98": "Add project starts in",
   "c7b97f0636ba5228": "base directory folder browser path home",
   "3328b44c964ef58d": "ghq clone destination host owner repository root layout",

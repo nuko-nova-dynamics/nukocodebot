@@ -171,9 +171,3 @@ export const sharedMemoryOff = (settings: MemorySettings) =>
   settings.hindsight === undefined &&
   settings.honcho === undefined &&
   settings.graphiti === undefined;
-
-/** What `t3_bot_memory_read` adds when this machine has no shared memory. */
-export const nukoSharedMemoryNotice = (settings: MemorySettings = configuredSettings) =>
-  sharedMemoryOff(settings)
-    ? { sharedMemory: "Off on this machine. Keep lasting facts in your notes (t3_bot_note_write)." }
-    : {};

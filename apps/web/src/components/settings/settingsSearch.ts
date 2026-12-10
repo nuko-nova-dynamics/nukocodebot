@@ -1019,6 +1019,35 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "environment",
     searchTerms: [msg("bots owner pronouns he she they")],
   },
+  // nuko: optional services
+  {
+    id: "nuko-optional-shared-memory",
+    title: msg("Shared memory"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("optional services bots memory remember hindsight honcho graphiti")],
+  },
+  {
+    id: "nuko-optional-1password",
+    title: msg("1Password"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("optional services secrets vault op service account")],
+  },
+  {
+    id: "nuko-optional-instabox",
+    title: msg("instabox"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("optional services worker boxes cloud sandbox")],
+  },
+  {
+    id: "nuko-optional-model-proxy",
+    title: msg("Model proxy"),
+    to: "/settings/threads",
+    scope: "environment",
+    searchTerms: [msg("optional services cliproxyapi proxy base url")],
+  },
   {
     id: "add-project-starts-in",
     title: msg("Add project starts in"),

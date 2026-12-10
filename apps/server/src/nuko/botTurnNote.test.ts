@@ -304,7 +304,12 @@ it.effect(
         "t3_bot_open_work_reported",
         nukoCallerTurn(service, caller.id),
       ).pipe(Effect.provideService(McpInvocationContext, unstamped));
-      expect(turn).toMatchObject({ runId: typed.runId, byJulio: true, julioMessageId: typed.id });
+      expect(turn).toMatchObject({
+        runId: typed.runId,
+        byJulio: true,
+        startedByJulio: true,
+        julioMessageId: typed.id,
+      });
     }),
 );
 
@@ -344,7 +349,13 @@ it.effect("withholds attestation from a call that arrived in the run before the 
     const turn = yield* nukoCallerTurn(service, caller.id).pipe(
       Effect.provideService(McpInvocationContext, stamped),
     );
-    expect(turn).toEqual({ runId: null, byJulio: false, someByJulio: false, julioMessageId: null });
+    expect(turn).toEqual({
+      runId: null,
+      byJulio: false,
+      startedByJulio: false,
+      someByJulio: false,
+      julioMessageId: null,
+    });
   }),
 );
 

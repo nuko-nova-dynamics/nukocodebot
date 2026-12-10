@@ -1,4 +1,5 @@
 import { NukoUpdateCapability } from "./nuko/serverUpdate.ts"; // nuko:
+import { NukoOptionalServices } from "./nuko/optionalServices.ts"; // nuko:
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -170,6 +171,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server answers server.getNpmRelease using its configured npm registry. */
   nukoUpdate: Schema.optionalKey(NukoUpdateCapability), // nuko:
   npmReleaseLookup: Schema.optionalKey(Schema.Boolean),
+  nukoOptionalServices: Schema.optionalKey(NukoOptionalServices), // nuko:
   /** Manual commands must update this install, not the host's default global prefix. */
   serverInstallation: ForwardCompatibleOptional(ServerInstallation),
   serverSelfUpdateProgress: Schema.optionalKey(Schema.Boolean),

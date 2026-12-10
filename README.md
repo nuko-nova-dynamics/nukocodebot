@@ -91,6 +91,7 @@ We wanted something performant, remote-ready, and truly open. If we ever go the 
 - [Source control](./docs/user/source-control.md)
 - [Connect outside agents over MCP](./docs/user/outside-agents.md)
 - [FAQ](./docs/user/faq.md)
+- [Getting started with Nuko](./docs/nuko/getting-started.md): run it with yourself as the owner, and set up its optional services <!-- nuko: -->
 
 [All docs](./docs/README.md) has the full list.
 

@@ -175,6 +175,10 @@ import {
 import { routineRpcHandlers } from "./nuko/routines/routineRpc.ts";
 import { captureStandbyRpc, standbyRpcHandlers } from "./nuko/standby/rpc.ts"; // nuko:
 import { nukoBoxRpcHandlers } from "./nuko/boxes/badge.ts"; // nuko:
+import {
+  nukoOptionalServicesRpcHandlers,
+  withNukoOptionalServices,
+} from "./nuko/optionalServices.ts"; // nuko:
 import { threadMoveRpcHandlers } from "./nuko/threadProjectMove/rpc.ts"; // nuko:
 import { captureNukoOtherMachines, nukoBotChatRpcHandlers } from "./nuko/botChat/rpc.ts"; // nuko:
 import { nukoRsiRpcHandlers } from "./nuko/rsi/rpc.ts"; // nuko:
@@ -2490,6 +2494,7 @@ export const layerWsRpc = (
               Effect.flatMap((descriptor) =>
                 withNukoUpdateCapability(descriptor, serverSelfUpdate.nuko),
               ),
+              Effect.flatMap(withNukoOptionalServices),
             ), // nuko:
             auth: serverAuth.getDescriptor(),
             scratchWorkspaceRoot: managedFolders.scratchRoot,
@@ -3537,6 +3542,7 @@ export const layerWsRpc = (
         ...(yield* nukoRsiRpcHandlers()), // nuko:
         ...(yield* nukoBoxRpcHandlers), // nuko:
         ...(yield* nukoBoxSwitchRpcHandlers), // nuko:
+        ...(yield* nukoOptionalServicesRpcHandlers), // nuko:
         [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
         [WS_METHODS.mcpGatewayServers]: () => mcpSignIn.gatewayServers,

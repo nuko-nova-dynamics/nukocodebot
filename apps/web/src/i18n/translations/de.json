@@ -10026,13 +10026,25 @@
   "8d836c68725965f0": "Keine Treffer",
   "05aaf8611394f0ca": "Eigene Skills, MCP-Server und Geheimnisnamen, zusätzlich zu dem, was jede Sitzung auf ihrem Rechner bekommt. Jeder Rechner richtet sie aus seiner eigenen Konfiguration ein.",
   "ac2d96b5db256a5f": "From the home project",
+  "62b944c9df12821a": "Ohne ihn können sich Bots über Chats hinweg an nichts erinnern und halten dauerhafte Fakten in ihren eigenen Notizen fest.",
+  "322ab458eecc8a2d": "Ohne es können Bots keine Geheimnisse per Name lesen oder speichern.",
+  "730421c594e0f447": "Ohne es laufen Worker nur auf diesem Rechner.",
+  "f62349ff01f52aad": "Ohne ihn nutzen Agenten ihre eigenen Anmeldungen. Ein Proxy, der in der eigenen Konfiguration eines Agenten gesetzt ist, etwa CODEX_HOME, erscheint hier nicht.",
+  "84116d5ead72e773": "Eingerichtet",
+  "1b6501ec8bb5663e": "Einrichtung nötig",
+  "4594785982184641": "Nicht erkannt",
+  "2c3cb0ebfdce7aea": "Nicht eingerichtet",
+  "7f8090d9f6b2e6d4": "Die Speicherbänke fehlen; der Abschnitt zum Speicher in der Anleitung nennt sie.",
+  "e59525f0f9957f01": "Honcho allein speichert nicht, was sich ein Bot merken soll; füge Hindsight oder Graphiti hinzu.",
+  "db22d6b54967b62f": "Optionale Dienste",
+  "247755533ebc9435": "Einrichtungsanleitung",
+  "254a0df29d26ca17": "Gemischt",
   "4a59c3064bab5b50": "he/him",
   "f80b14b0543107d9": "she/her",
   "9947e99fd4a3a81a": "they/them",
   "03027d58fe8e299a": "Bots",
   "0a34466d170feab7": "Deine Bots nennen dich bei diesem Namen. Bleibt er leer, sagen sie „the user“.",
   "3680e181c4b43212": "Namen und Pronomen zurücksetzen",
-  "254a0df29d26ca17": "Gemischt",
   "baae238d32303934": "Nicht festgelegt",
   "f6edcb17e2af24fe": "Dein Name",
   "7a0ab4c9f24caf2a": "Wie deine Bots über dich sprechen.",
@@ -20914,16 +20926,6 @@
       }
     ]
   ],
-  "10a85bb6ce4c7947": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "Tag",
-        "other": "Tage"
-      }
-    ]
-  ],
   "4982cc81f15d2b83": [
     [
       "count",
@@ -21333,6 +21335,16 @@
   "06488e13efb35ebc": "Worktree-Speicherort",
   "95e2dbc011342486": [["label"], " verringern"],
   "d3f2820b22c3cd5c": [["label"], " in Tagen"],
+  "10a85bb6ce4c7947": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tag",
+        "other": "Tage"
+      }
+    ]
+  ],
   "878dfa56ffa95ed2": [["label"], " erhöhen"],
   "643ce90b70e3e880": "Worktrees",
   "6b24800eb19dce6d": "Rotierte Logs",
@@ -22372,6 +22384,14 @@
   "67470327cb21eb7f": "neue worktrees starten remote origin neuester gefetchter branch lokal",
   "0506176367182750": "bots besitzer name nennen nutzer",
   "d2fe9d59ccb77b24": "bots besitzer pronomen he she they",
+  "b6f8a2427b542c9e": "Gemeinsamer Speicher",
+  "95d8536c412af9ca": "optionale dienste bots speicher erinnern hindsight honcho graphiti memory",
+  "88c9bde9e55c5c97": "1Password",
+  "575e22367808e26c": "optionale dienste geheimnisse tresor op dienstkonto secrets vault",
+  "4accc45a367a86f7": "instabox",
+  "9467d650a0fe5139": "optionale dienste worker boxen cloud sandbox",
+  "840e367e61418bfa": "Modell-Proxy",
+  "db4d3f9b85e2094e": "optionale dienste cliproxyapi proxy basis url",
   "00c6864b8b2efc98": "„Projekt hinzufügen“ startet in",
   "c7b97f0636ba5228": "basisverzeichnis ordner browser pfad home",
   "3328b44c964ef58d": "ghq klonen ziel host besitzer repository wurzel layout",

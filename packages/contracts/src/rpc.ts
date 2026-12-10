@@ -537,6 +537,7 @@ import { NUKO_STANDBY_CHAT_RPCS } from "./nuko/standbyChat.ts"; // nuko:
 import { NUKO_BOT_CHAT_RPCS } from "./nuko/botChat.ts"; // nuko:
 import { NUKO_RSI_RPCS } from "./nuko/rsi.ts"; // nuko:
 import { NUKO_BOX_RPCS } from "./nuko/boxes.ts"; // nuko:
+import { NUKO_OPTIONAL_SERVICES_RPCS } from "./nuko/optionalServices.ts"; // nuko:
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -3058,4 +3059,5 @@ export const WsRpcGroup = RpcGroup.make(
   ...NUKO_THREAD_MOVE_RPCS, // nuko:
   ...NUKO_RSI_RPCS, // nuko:
   ...NUKO_BOX_RPCS, // nuko:
+  ...NUKO_OPTIONAL_SERVICES_RPCS, // nuko:
 ).middleware(RpcScopeAuthorization);

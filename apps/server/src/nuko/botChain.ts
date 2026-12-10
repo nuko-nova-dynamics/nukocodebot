@@ -63,7 +63,7 @@ import {
 } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 import { resolveServerProtectedFolders } from "./fileRead/serverProtectedFolders.ts";
-import { nukoSharedMemoryNotice } from "./memory/config.ts";
+import { nukoMemoryOffNotice } from "./memory/setupNudge.ts";
 import { getRecentAutoRetirements } from "./memory/corrections.ts";
 import { nukoReadServiceAccountsNote } from "./serviceAccounts.ts";
 import { nukoReadVoice } from "./voice/store.ts";
@@ -942,7 +942,7 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   const autoRetirements = want("chain") ? getRecentAutoRetirements(threadId) : [];
   return {
     // Whatever sections were asked for, so a notes-only read still learns memory is off.
-    ...nukoSharedMemoryNotice(),
+    ...(yield* nukoMemoryOffNotice(threadId, threads)),
     ...(voice === undefined ? {} : { voice }),
     ...(serviceAccountsNote === undefined ? {} : { serviceAccounts: serviceAccountsNote.body }),
     ...(autoRetirements.length === 0 ? {} : { recentAutoRetirements: autoRetirements }),
