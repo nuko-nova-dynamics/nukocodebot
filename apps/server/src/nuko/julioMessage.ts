@@ -7,6 +7,7 @@ import {
 import * as Effect from "effect/Effect";
 
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { renderOwnerText } from "./owner.ts";
 
 /**
  * Julio typed it: not a wake, a scheduled task, a message from another thread or machine, or one
@@ -62,8 +63,9 @@ export const nukoKeepJulioWords = Effect.fn("Nuko.keepJulioWords")(function* (
   if (message !== undefined && nukoIsJulioMessage(message)) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
-      message:
-        "Julio wrote this queued message, so its words stay his. Cancel it, or leave it and send your own message.",
+      message: renderOwnerText(
+        "{{Owner}} wrote this queued message, so its words stay {{theirs}}. Cancel it, or leave it and send your own message.",
+      ),
     });
   }
 });

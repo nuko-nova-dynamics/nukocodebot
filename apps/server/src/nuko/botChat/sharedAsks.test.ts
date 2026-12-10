@@ -35,6 +35,11 @@ import * as NukoBotChat from "./BotChatService.ts";
 import { insertQuestion } from "./store.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./linkedReply.ts";
 import { makeNukoQuestionDelivery } from "./questions.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "../owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const home = EnvironmentId.make("env-hermes-home");
 const oled = EnvironmentId.make("env-oled");

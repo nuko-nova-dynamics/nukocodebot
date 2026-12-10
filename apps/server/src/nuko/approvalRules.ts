@@ -9,6 +9,7 @@ import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.t
 import { ServerSettingsService } from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { chooseToolFreeModel } from "./standby/generation.ts";
+import { ownerWords } from "./owner.ts";
 
 /**
  * What Julio's saved rules say about one action the server already lets the Bot decide.
@@ -201,7 +202,7 @@ export const nukoJudgeApprovalRules = Effect.fn("Nuko.judgeApprovalRules")(funct
         : nukoDecideFromRuleAnswer(rules, answer.value),
     ),
     Effect.catchCause((cause) =>
-      Effect.logWarning("Approval rule check failed; asking Julio", { cause }).pipe(
+      Effect.logWarning(`Approval rule check failed; asking ${ownerWords().name}`, { cause }).pipe(
         Effect.as({ kind: "ask", reason: "The rule check failed." } as NukoRuleDecision),
       ),
     ),

@@ -57,6 +57,7 @@ import {
 } from "./answerTaken.ts";
 import { nukoStopRequestedSince } from "./stopHeld.ts";
 import { NukoBotChat, type NukoStoredQuestion, nukoSubjectCardOf } from "./BotChatService.ts";
+import { ownerWords } from "../owner.ts";
 
 /**
  * How long an answer may wait for something no stored event ends (its send to commit, or a held
@@ -96,8 +97,8 @@ function nukoSentDraftText(sent: NukoBotDraft, asked: NukoBotDraft | null): stri
     asked === null
       ? `The Bot whose card showed it sends it; do not send it yourself.`
       : asked.subject !== sent.subject || asked.body !== sent.body
-        ? "Julio edited it. Send it exactly as written below, once."
-        : "Julio did not change it. Send it exactly as written below, once.";
+        ? `${ownerWords().Name} edited it. Send it exactly as written below, once.`
+        : `${ownerWords().Name} did not change it. Send it exactly as written below, once.`;
   const subject = sent.subject === undefined ? "" : `\nSubject: ${sent.subject}`;
   // Nuko's line picks the form before any of the draft, so nothing in the draft can change it. A
   // body with only "\n" breaks is quoted line by line, trailing spaces too; quoting would turn
@@ -118,7 +119,7 @@ function nukoSentDraftText(sent: NukoBotDraft, asked: NukoBotDraft | null): stri
     .split(/\r\n|[\r\n\u0085\u2028\u2029]/u)
     .map((line) => (line === "" ? ">" : `> ${line}`))
     .join("\n");
-  return `${quote(`Nuko: Julio pressed Send on this ${what}. ${act}${how}`)}\n${exact}`;
+  return `${quote(`Nuko: ${ownerWords().Name} pressed Send on this ${what}. ${act}${how}`)}\n${exact}`;
 }
 
 /**
@@ -164,7 +165,8 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
     const where = shared.machine === undefined ? "" : ` on ${shared.machine}`;
     const subject =
       question.subjectKey === null ? "" : ` (${nukoSubjectOfKey(question.subjectKey)})`;
-    return `Julio answered this on ${shared.owner}'s card${where}, which asked him about the same item you asked about${subject}. ${shared.owner} got this answer too; leave its part to it, and do not ask him again.`;
+    const owner = ownerWords();
+    return `${owner.Name} answered this on ${shared.owner}'s card${where}, which asked ${owner.them} about the same item you asked about${subject}. ${shared.owner} got this answer too; leave its part to it, and do not ask ${owner.them} again.`;
   }
   const { source, answer } = question;
   if (source === null || answer === null) return undefined;

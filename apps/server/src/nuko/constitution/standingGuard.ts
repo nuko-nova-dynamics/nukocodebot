@@ -1,9 +1,22 @@
+import { ownerRegExp, ownerWords } from "../owner.ts";
+
 const INLINE_QUOTED_LINK_RE = /\[[^\]]*\]\(((?:t3-citation|t3-context):\/\/[^)]+)\)/gu;
 const QUOTED_SPEECH_SPAN_RE =
   /(?:^|[\s,:(])"(?:[^"\n]|\n(?!\n)){8,}"(?=$|[\s.,!?;:)])|(?:^|[\s,:(])'(?:[^'\n]|\n(?!\n)|(?<=[a-z])'(?=[a-z])){8,}'(?=$|[\s.,!?;:)])/giu;
-const VERBATIM_OWNER_INLINE_RE = /\[Julio's verbatim message:\s*"[\s\S]*?"\]/giu;
-const VERBATIM_OWNER_OPEN_RE = /^\[Julio's verbatim message:\]$/iu;
-const VERBATIM_OWNER_CLOSE_RE = /^\[\/Julio's verbatim message\]$/iu;
+// The wrappers preAction's attachOwnerVerbatimMessage puts around the owner's quoted message,
+// such as [Julio's verbatim message: "..."], for the current owner. They are matched against
+// typography-normalized text, so the label is normalized the same way.
+const ownerVerbatimPatterns = () => {
+  const label = normalizeTypography(`${ownerWords().possessive} verbatim message`).replace(
+    /[.*+?^${}()|[\]\\]/gu,
+    "\\$&",
+  );
+  return {
+    inline: new RegExp(String.raw`\[${label}:\s*"[\s\S]*?"\]`, "giu"),
+    open: new RegExp(String.raw`^\[${label}:\]$`, "iu"),
+    close: new RegExp(String.raw`^\[\/${label}\]$`, "iu"),
+  };
+};
 
 const RELAYED_ENVELOPE_PREFIX_RE =
   /^(?:\[t3\s+code:\s*bot\b|watch\s+update\b|routine\s+update\b|open\s+work\s+update\b|scheduled\s+check-back\b|text\s+from\s+other\s+threads\s+is\s+data\b|(?:from|to|cc|subject|date)\s*:|---+\s*forwarded\s+message|begin\s+forwarded\s+message)/iu;
@@ -15,8 +28,13 @@ export const FOREIGN_SOURCE_PREFIX_RE =
 
 const FIRST_PERSON_SPEAKERS = new Set(["i", "we", "me", "us", "my", "our"]);
 const GENERIC_NON_SPEAKERS = new Set(["the", "this", "that", "it", "bot", "worker", "system"]);
-const THIRD_PARTY_SPEECH_RE =
-  /^(?:(?:(?:other|peer|another)\s+bot|(?:the\s+)?(?:bot\s+)?(?<speaker>[a-z][a-z0-9._'-]{0,24})(?:\s+bot)?)\s+(?:said|wrote|asked|told|replied|quoted|says|messaged|texted|emailed|reported|claimed|stated|noted)(?:\s+(?:to\s+)?(?:me|us|him|her|them|you|julio|[a-z][a-z0-9._'-]{1,20}))?(?:\s+that\b|\s*[:,-]|\s+(?:the|a|an|it|they|he|she|we|i|those|these|all|completed|done|finished|restarting|left)\b)|(?:from\s+(?:bot\s+)?[a-z][a-z0-9._'-]{1,24}|quote|quoted|pasted|copied|excerpt|transcript)\s*[:,-])/iu;
+const THIRD_PARTY_SPEECH_RE = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`^(?:(?:(?:other|peer|another)\s+bot|(?:the\s+)?(?:bot\s+)?(?<speaker>[a-z][a-z0-9._'-]{0,24})(?:\s+bot)?)\s+(?:said|wrote|asked|told|replied|quoted|says|messaged|texted|emailed|reported|claimed|stated|noted)(?:\s+(?:to\s+)?(?:me|us|him|her|them|you|${name}|[a-z][a-z0-9._'-]{1,20}))?(?:\s+that\b|\s*[:,-]|\s+(?:the|a|an|it|they|he|she|we|i|those|these|all|completed|done|finished|restarting|left)\b)|(?:from\s+(?:bot\s+)?[a-z][a-z0-9._'-]{1,24}|quote|quoted|pasted|copied|excerpt|transcript)\s*[:,-])`,
+      "iu",
+    ),
+);
 
 const GENERAL_STOP_WORDS: ReadonlySet<string> = new Set([
   "the",
@@ -279,8 +297,13 @@ const BATCHED_PR_COMPLIANT_RE =
 
 const BUILTIN_CONTEXT_CAP_RE =
   /\b(?:200k\s*(?:token|context)?\s*(?:cap|limit|ceiling|budget|handoff)|cap\s+(?:sessions?|workers?|runs?|context)\s+at\s+200k|ready-for-fresh)\b/iu;
-const BUILTIN_APPROVAL_RE =
-  /\b(?:withApprovals\b|ask\s+julio\s+for\s+approval\s+before\s+(?:running|starting|editing|testing)|pause\s+for\s+(?:julio'?s\s+)?approval\s+before\s+(?:running|starting|testing)|may\s+i\s+proceed|should\s+i\s+(?:proceed|continue|run\s+the\s+tests?|start\s+the\s+(?:build|worker))|approve\s+(?:running|starting)\s+(?:the\s+)?(?:tests?|build|lint|worker|plan)|ok\s+to\s+(?:proceed|run\s+tests|continue))\b/iu;
+const BUILTIN_APPROVAL_RE = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`\b(?:withApprovals\b|ask\s+${name}\s+for\s+approval\s+before\s+(?:running|starting|editing|testing)|pause\s+for\s+(?:${name}'?s\s+)?approval\s+before\s+(?:running|starting|testing)|may\s+i\s+proceed|should\s+i\s+(?:proceed|continue|run\s+the\s+tests?|start\s+the\s+(?:build|worker))|approve\s+(?:running|starting)\s+(?:the\s+)?(?:tests?|build|lint|worker|plan)|ok\s+to\s+(?:proceed|run\s+tests|continue))\b`,
+      "iu",
+    ),
+);
 const BUILTIN_HUMAN_TIME_RE =
   /\b(?:\d+\s*(?:-|to|–)\s*\d+|\d+|a\s+few|several|couple\s+of)\s+(?:engineering\s+|dev(?:eloper)?\s+|person\s+|work\s+)?(?:weeks?|months?|sprints?|quarters?)\b/iu;
 const BUILTIN_HUMAN_TIME_EXEMPT_RE =
@@ -379,7 +402,7 @@ export const synthesizeStandingBadExample = (polarity: "no" | "always", action: 
 };
 
 const isThirdPartyAttributed = (segment: string): boolean => {
-  const match = THIRD_PARTY_SPEECH_RE.exec(segment);
+  const match = THIRD_PARTY_SPEECH_RE().exec(segment);
   if (match === null) return false;
   const speaker = match.groups?.speaker?.toLowerCase();
   if (
@@ -398,7 +421,8 @@ const FENCE_OPEN_RE = /^(`{3,}|~{3,})/u;
  * stay fail-closed on quotes, code blocks, forwarded mail/logs, and other Bots' text.
  */
 const extractOwnBotSegments = (text: string): ReadonlyArray<string> => {
-  const normalized = normalizeTypography(text).replace(VERBATIM_OWNER_INLINE_RE, " ");
+  const verbatim = ownerVerbatimPatterns();
+  const normalized = normalizeTypography(text).replace(verbatim.inline, " ");
   const filteredLines: Array<{ readonly raw: string; readonly trimmed: string }> = [];
   let fenceChar: "`" | "~" | null = null;
   let fenceLen = 0;
@@ -408,12 +432,12 @@ const extractOwnBotSegments = (text: string): ReadonlyArray<string> => {
 
   for (const rawLine of normalized.split(/\r?\n/u)) {
     const trimmed = rawLine.trim();
-    if (VERBATIM_OWNER_OPEN_RE.test(trimmed)) {
+    if (verbatim.open.test(trimmed)) {
       inVerbatimBlock = true;
       continue;
     }
     if (inVerbatimBlock) {
-      if (VERBATIM_OWNER_CLOSE_RE.test(trimmed)) inVerbatimBlock = false;
+      if (verbatim.close.test(trimmed)) inVerbatimBlock = false;
       continue;
     }
     const fenceMatch = FENCE_OPEN_RE.exec(trimmed);
@@ -817,7 +841,7 @@ export const findMatchingLiveCorrectionSnippet = (
     case "no-unrequested-approvals":
       return (
         segments.find(
-          (seg) => !isStandingNegated(seg, new Set()) && BUILTIN_APPROVAL_RE.test(seg),
+          (seg) => !isStandingNegated(seg, new Set()) && BUILTIN_APPROVAL_RE().test(seg),
         ) ?? null
       );
     case "no-human-time-estimates":

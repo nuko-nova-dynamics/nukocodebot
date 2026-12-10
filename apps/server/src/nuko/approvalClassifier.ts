@@ -12,6 +12,7 @@ import {
   stripUnquotedShellComments,
 } from "./approvalCommand.ts";
 import { credentialFloorMatch, namesCredentialFile } from "./credentialFloor.ts";
+import { renderOwnerText } from "./owner.ts";
 
 export { commandWords } from "./approvalCommand.ts";
 
@@ -332,7 +333,9 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
   if (nukoApprovalIsForPerson(request.kind, item)) {
     return {
       kind: "person",
-      reason: "It asks for a person (an app, or Nuko itself), so only Julio answers it.",
+      reason: renderOwnerText(
+        "It asks for a person (an app, or Nuko itself), so only {{owner}} answers it.",
+      ),
     };
   }
   if (item === undefined) return julio("Its details have not arrived.");

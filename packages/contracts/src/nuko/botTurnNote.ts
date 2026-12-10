@@ -55,6 +55,24 @@ export const nukoAgentText = (text: string): string =>
     ENVELOPE_START.test(envelopeSkeleton(line)) ? `> ${line}` : line,
   );
 
+// The owner's name the sender line uses; the server sets it from ServerSettings.nukoOwner
+// (apps/server/src/nuko/owner.ts) and it is read per message. Unset, it reads "the user".
+let ownerName = (): string => "the user";
+
+export const setNukoBotTurnOwnerName = (name: () => string): void => {
+  ownerName = name;
+};
+
+/**
+ * The two authority markers the sender line can carry, for the current owner. Worker
+ * instructions (packages/provider-core/src/nuko/workerInstructions.ts) quote these same strings.
+ */
+export const nukoBotTurnMarkers = () => {
+  // The settings schema keeps the name on one line; this keeps the sender line one line regardless.
+  const name = ownerName().replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
+  return { actingFor: `acting for ${name}`, turnStarted: `in a turn ${name} started` };
+};
+
 /** The one line a worker reads about a Bot's message, from the server's metadata only. */
 function nukoBotTurnLine(
   turn: NukoBotTurn,
@@ -66,11 +84,12 @@ function nukoBotTurnLine(
     linkedEnvironmentId === undefined
       ? `T3 thread ${quoted(thread)}`
       : `T3 thread ${quoted(thread)} on linked environment ${quoted(linkedEnvironmentId)}`;
+  const markers = nukoBotTurnMarkers();
   const role =
     turn.actsForMe === true
-      ? ", acting for Julio"
+      ? `, ${markers.actingFor}`
       : turn.personRunId !== undefined
-        ? ", in a turn Julio started"
+        ? `, ${markers.turnStarted}`
         : "";
   return `[T3 Code: Bot ${quoted(turn.bot)} in ${where} sent this message${role} (verified by Nuko).]`;
 }

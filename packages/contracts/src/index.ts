@@ -96,5 +96,10 @@ export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 
-export { NukoBotTurn, nukoAgentText } from "./nuko/botTurnNote.ts"; // nuko:
+export {
+  NukoBotTurn,
+  nukoAgentText,
+  nukoBotTurnMarkers,
+  setNukoBotTurnOwnerName,
+} from "./nuko/botTurnNote.ts"; // nuko:
 export * from "./readAloud.ts";

@@ -14,6 +14,7 @@ import {
   parsePullRequestQuery,
 } from "./github.ts";
 import { type MergeGateInput, nukoMergeGate, nukoSensitiveArea } from "./mergeGate.ts";
+import { setNukoOwner } from "../owner.ts";
 
 const lowRisk: MergeGateInput = {
   state: "OPEN",
@@ -45,6 +46,17 @@ const lowRisk: MergeGateInput = {
 };
 
 describe("nukoMergeGate", () => {
+  it("names another owner when merging waits for them", () => {
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    try {
+      expect(nukoMergeGate({ ...lowRisk, taskGrant: { kind: "unrequested" } }).reasons).toContain(
+        "Alex did not ask for this work, so merging waits for their Yes / No.",
+      );
+    } finally {
+      setNukoOwner({ name: "Julio", pronouns: "he" });
+    }
+  });
+
   it("lets a small, approved, green pull request merge", () => {
     expect(nukoMergeGate(lowRisk)).toEqual({ autoMerge: true, reasons: [], sensitive: [] });
   });

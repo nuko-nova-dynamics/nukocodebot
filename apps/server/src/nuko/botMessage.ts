@@ -48,6 +48,7 @@ import {
 import { nukoLinkedBot } from "./botTurnNote.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { RsiService } from "./rsi/RsiService.ts";
+import { ownerWords } from "./owner.ts";
 
 export const BotEntry = Schema.Struct({
   name: Schema.String,
@@ -425,7 +426,8 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
     if (!pingPong.allowed) {
       return yield* failure(
         "invalid_request",
-        pingPong.reason ?? "Bot-to-Bot message rate limit reached; wait or ask Julio.",
+        pingPong.reason ??
+          `Bot-to-Bot message rate limit reached; wait or ask ${ownerWords().name}.`,
       );
     }
   }

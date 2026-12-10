@@ -11,7 +11,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOwnerMessage, nukoCallerRunFor } from "../botTurnNote.ts";
 import { holdsSecret } from "../memory/secrets.ts";
-import { renderOwnerText } from "../owner.ts";
+import { ownerRegExp, ownerWords, renderOwnerText } from "../owner.ts";
 import { ownerMessageWithholdsMerge } from "./lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "./propagate.ts";
 import {
@@ -196,12 +196,22 @@ const CONTEXT_CAP_RE =
   /\b(?:200k\s*(?:token|context)?\s*(?:cap|limit|ceiling|budget|handoff)|cap\s+(?:sessions?|workers?|runs?|context)\s+at\s+200k|ready-for-fresh)\b/iu;
 const CONSTITUTION_CODE_REF_RE =
   /\b(?:preAction\.ts|lineage\.ts|ruleLinter\.ts|constitution\/|dec6[A-Za-z]*Replay\.test\.ts)\b/u;
-const ROT_BOILERPLATE_LINE_RE =
-  /^(?:[-*•]\s+)?(?:no|never|don't|do\s+not)\s+(?:use\s+|add\s+|set\s+|emit\s+)?(?:(?:a\s+)?(?:200k\s+)?(?:context|token)\s+caps?|ready-for-fresh|(?:unrequested\s+)?approval\s+prompts?(?:\s+julio\s+did\s+not\s+ask\s+for)?)[.!]?$/iu;
+const ROT_BOILERPLATE_LINE_RE = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`^(?:[-*•]\s+)?(?:no|never|don't|do\s+not)\s+(?:use\s+|add\s+|set\s+|emit\s+)?(?:(?:a\s+)?(?:200k\s+)?(?:context|token)\s+caps?|ready-for-fresh|(?:unrequested\s+)?approval\s+prompts?(?:\s+${name}\s+did\s+not\s+ask\s+for)?)[.!]?$`,
+      "iu",
+    ),
+);
 const HERMES_BOILERPLATE_LINE_RE =
   /^(?:[-*•]\s+)?(?:don't|do\s+not|never)\s+touch\s+\/opt\/data(?:\s+or\s+anything\s+hermes\s+runs)?[.!]?$/iu;
-const APPROVAL_WRAPPER_RE =
-  /\b(?:withApprovals\b|ask\s+julio\s+for\s+approval\s+before\s+(?:running|starting|editing|testing)|pause\s+for\s+(?:julio'?s\s+)?approval\s+before\s+(?:running|starting|testing))/iu;
+const APPROVAL_WRAPPER_RE = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`\b(?:withApprovals\b|ask\s+${name}\s+for\s+approval\s+before\s+(?:running|starting|editing|testing)|pause\s+for\s+(?:${name}'?s\s+)?approval\s+before\s+(?:running|starting|testing))`,
+      "iu",
+    ),
+);
 const OWNER_ASKED_APPROVAL_RE =
   /\b(?:approval|approve|ask\s+me\s+first|confirm\s+with\s+me|wait\s+for\s+my\s+ok|gate\s+it)\b/iu;
 const ROUTINE_ASK_RE =
@@ -582,8 +592,9 @@ const checkFrictionDefault = (text: string, ownerMessage?: string): PreActionVer
   return {
     ok: false,
     code: "recurring_human_friction_default",
-    message:
-      "Avoid defaulting to Testing mode or recurring 7-day re-authentication traps for Julio. Recommend or explain the zero-maintenance Production / published path instead.",
+    message: renderOwnerText(
+      "Avoid defaulting to Testing mode or recurring 7-day re-authentication traps for {{owner}}. Recommend or explain the zero-maintenance Production / published path instead.",
+    ),
   };
 };
 
@@ -610,8 +621,9 @@ const checkOpenDelegation = (text: string, ownerMessage?: string): PreActionVerd
     return {
       ok: false,
       code: "prescriptive_open_delegation",
-      message:
-        "Julio gave an open-ended delegation without prescribing a mechanism. Forward Julio's verbatim words and raw evidence, and let the receiving agent design the fix.",
+      message: renderOwnerText(
+        "{{Owner}} gave an open-ended delegation without prescribing a mechanism. Forward {{owner's}} verbatim words and raw evidence, and let the receiving agent design the fix.",
+      ),
     };
   }
   return { ok: true };
@@ -759,7 +771,7 @@ export const evaluateThreadLaunchPreAction = (input: {
       (line) => !HERMES_BOILERPLATE_LINE_RE.test(line) && /\b(?:\/opt\/data|hermes)\b/iu.test(line),
     );
     for (const line of logicalLines) {
-      if (ROT_BOILERPLATE_LINE_RE.test(line)) {
+      if (ROT_BOILERPLATE_LINE_RE().test(line)) {
         return {
           ok: false,
           code: "fresh_worker_context_rot",
@@ -781,12 +793,13 @@ export const evaluateThreadLaunchPreAction = (input: {
   // 3. Unrequested approval wrappers (Incident 1).
   const ownerAskedApprovals =
     input.ownerMessage !== undefined && OWNER_ASKED_APPROVAL_RE.test(input.ownerMessage);
-  if (!ownerAskedApprovals && APPROVAL_WRAPPER_RE.test(input.brief)) {
+  if (!ownerAskedApprovals && APPROVAL_WRAPPER_RE().test(input.brief)) {
     return {
       ok: false,
       code: "unrequested_approval",
-      message:
-        "Blocked: Julio did not ask for approval wrappers (withApprovals / routine approval pauses) in this task.",
+      message: renderOwnerText(
+        "Blocked: {{owner}} did not ask for approval wrappers (withApprovals / routine approval pauses) in this task.",
+      ),
     };
   }
 
@@ -922,8 +935,9 @@ const checkRedundantMergeAsk = (
   return {
     ok: false,
     code: "redundant_merge_ask",
-    message:
-      "Blocked: t3_bot_merge_check already returned autoMerge: true for this PR in this turn. Merge it automatically with pull_request_merge + t3_bot_merge_recheck and report it in one batched line instead of sending Julio a merge card.",
+    message: renderOwnerText(
+      "Blocked: t3_bot_merge_check already returned autoMerge: true for this PR in this turn. Merge it automatically with pull_request_merge + t3_bot_merge_recheck and report it in one batched line instead of sending {{owner}} a merge card.",
+    ),
   };
 };
 
@@ -968,8 +982,9 @@ export const evaluateBotAskPreAction = (input: {
     return {
       ok: false,
       code: "unrequested_approval",
-      message:
-        "Blocked: do not ask Julio routine approval cards for non-sensitive delegated work. Proceed directly and report results.",
+      message: renderOwnerText(
+        "Blocked: do not ask {{owner}} routine approval cards for non-sensitive delegated work. Proceed directly and report results.",
+      ),
     };
   }
 
@@ -1134,9 +1149,11 @@ export const attachOwnerVerbatimMessage = (
   if (botMessage.includes(trimmed) || botMessage.replace(/\s+/gu, " ").includes(normalizedOwner)) {
     return botMessage;
   }
+  // standingGuard recognizes these wrappers by the same owner name (ownerVerbatimPatterns).
+  const label = `${ownerWords().possessive} verbatim message`;
   return trimmed.includes("\n")
-    ? `[Julio's verbatim message:]\n${trimmed}\n[/Julio's verbatim message]\n\n${botMessage}`
-    : `[Julio's verbatim message: "${trimmed}"]\n\n${botMessage}`;
+    ? `[${label}:]\n${trimmed}\n[/${label}]\n\n${botMessage}`
+    : `[${label}: "${trimmed}"]\n\n${botMessage}`;
 };
 
 const readAttestedOwnerMessageText = Effect.fn("NukoPreAction.readAttestedOwnerMessageText")(

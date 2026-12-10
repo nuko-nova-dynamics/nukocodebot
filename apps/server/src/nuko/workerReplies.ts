@@ -19,6 +19,7 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts";
 import type { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { OWNER_NAME_END, ownerRegExp, ownerWords, renderOwnerText } from "./owner.ts";
 
 export type WorkerReplyOrigin = NonNullable<OrchestratorMcpThreadRun["nukoReplyOrigin"]>;
 export interface WorkerReply {
@@ -63,10 +64,20 @@ const ACTION_VERBS =
   "(?:apply|add|run|update|change|approve|confirm|decide|check|send|pass|forward|relay|share|give|grant|enable|create|delete|merge|deploy|review|finish|paste|submit|open|provide|make|fix|set|unblock|handle|tell|ask|let)";
 
 /** Direct request asking the Bot to relay something to the user or take an action now. */
-const RELAY_REQUEST =
-  /\b(?:please\s+)?(?:pass|forward|relay|hand|share)\s+(?:this|that|it|the\s+(?:link|code|answer|message|update|summary|url|sign[- ]?in\s+link))\s+(?:on\s+)?to\s+(?:[A-Z][a-z]+|julio|the\s+user|him|her)\b/u;
-const RELAY_REQUEST_LOWER =
-  /\b(?:please\s+)?(?:pass|forward|relay|hand|share)\s+(?:this|that|it|the\s+(?:link|code|answer|message|update|summary|url|sign[- ]?in\s+link))\s+(?:on\s+)?to\s+(?:julio|the\s+user|him|her)\b/iu;
+const RELAY_REQUEST = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`\b(?:please\s+)?(?:pass|forward|relay|hand|share)\s+(?:this|that|it|the\s+(?:link|code|answer|message|update|summary|url|sign[- ]?in\s+link))\s+(?:on\s+)?to\s+(?:(?:[A-Z][a-z]+|the\s+user|him|her)\b|${name}${OWNER_NAME_END})`,
+      "u",
+    ),
+);
+const RELAY_REQUEST_LOWER = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`\b(?:please\s+)?(?:pass|forward|relay|hand|share)\s+(?:this|that|it|the\s+(?:link|code|answer|message|update|summary|url|sign[- ]?in\s+link))\s+(?:on\s+)?to\s+(?:(?:the\s+user|him|her)\b|${name}${OWNER_NAME_END})`,
+      "iu",
+    ),
+);
 
 const DIRECT_ACTION_REQUEST = new RegExp(
   `\\b(?:please|could\\s+you|can\\s+you|would\\s+you)\\s+${ACTION_VERBS}\\b`,
@@ -82,21 +93,44 @@ const EXTERNAL_CHANGE_NOUN =
   "(?:tailscale|policy|dns|firewall|account|auth|billing|permission|access|grant|admin)\\s+change";
 
 /** Requests needing someone else's action or external change; excludes self-work like "I need a small code change". */
-const EXPLICIT_NEED = new RegExp(
-  `\\b(?:(?:i|we)\\s+need\\s+(?:(?:you|julio|the\\s+user)\\s+to\\b|(?:a|an|the|your|some)\\s+(?:${EXTERNAL_CHANGE_NOUN}\\b|(?:(?!to\\b)[\\w-]+\\s+){0,2}${EXTERNAL_NEED_NOUNS}\\b))|needs?\\s+(?:your|julio's|the\\s+user's)\\s+(?:(?!to\\b)[\\w-]+\\s+){0,2}(?:change|${EXTERNAL_NEED_NOUNS})\\b)`,
-  "iu",
+const EXPLICIT_NEED = ownerRegExp(
+  (name) =>
+    new RegExp(
+      `\\b(?:(?:i|we)\\s+need\\s+(?:(?:you|${name}|the\\s+user)\\s+to\\b|(?:a|an|the|your|some)\\s+(?:${EXTERNAL_CHANGE_NOUN}\\b|(?:(?!to\\b)[\\w-]+\\s+){0,2}${EXTERNAL_NEED_NOUNS}\\b))|needs?\\s+(?:your|${name}'s|the\\s+user's)\\s+(?:(?!to\\b)[\\w-]+\\s+){0,2}(?:change|${EXTERNAL_NEED_NOUNS})\\b)`,
+      "iu",
+    ),
 );
 
-const WORKER_BLOCKED =
-  /\b(?:(?:one\s+thing\s+)?blocks?\s+me|i(?:'m|\s+am)\s+blocked\s+(?:on|by)|blocked\s+on\s+(?:you|your|julio|the\s+user|approval|a\s+decision|permission|access|sign[- ]?in|login|policy))\b/iu;
+// Wake patterns end the owner's name with OWNER_NAME_END, not `\b`, so "Blocked on 林." and
+// "Blocked on Avery (QA)." wake the Bot too.
+const WORKER_BLOCKED = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`\b(?:(?:one\s+thing\s+)?blocks?\s+me|i(?:'m|\s+am)\s+blocked\s+(?:on|by)|blocked\s+on\s+(?:${name}${OWNER_NAME_END}|(?:you|your|the\s+user|approval|a\s+decision|permission|access|sign[- ]?in|login|policy)\b))`,
+      "iu",
+    ),
+);
 
-const NEEDS_SECTION_HEADER =
-  /^\s*(?:[-*]\s+)?(?:\*\*)?(?:blocker|blocked|needs?\s+(?:julio|your|decision|approval|input)|decision\s+needed|action\s+needed)\b(?:\*\*)?\s*[:—-]/imu;
+// The owner's name ends at the header's delimiter, not at a word boundary, so a name such as 林
+// or "Avery (QA)" still ends a "Needs <name>:" header.
+const NEEDS_SECTION_HEADER = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`^\s*(?:[-*]\s+)?(?:\*\*)?(?:(?:blocker|blocked|needs?\s+(?:your|decision|approval|input)|decision\s+needed|action\s+needed)\b|needs?\s+${name})(?:\*\*)?\s*` +
+        /[:—-]/u.source,
+      "imu",
+    ),
+);
 
 const ANSWER_DELIVERY = /\bhere(?:'s|\s+is)\s+the\s+answer\s+(?:to|for)\b/iu;
 
-const ADDRESSED_DELIVERY_CUE =
-  /\b(?:here(?:'s|\s+is)\s+the\s+answer|(?:the\s+)?answer\s+(?:is|to|for)\b|is\s+ready\b|ready\s+for\b|for\s+julio\b|needs?\s+your\b|waiting\s+on\s+you\b)/iu;
+const ADDRESSED_DELIVERY_CUE = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`\b(?:here(?:'s|\s+is)\s+the\s+answer|(?:the\s+)?answer\s+(?:is|to|for)\b|is\s+ready\b|ready\s+for\b|for\s+${name}${OWNER_NAME_END}|needs?\s+your\b|waiting\s+on\s+you\b)`,
+      "iu",
+    ),
+);
 
 /**
  * Whether a still-working worker's reply needs its watching Bot to wake now rather than waiting
@@ -122,13 +156,13 @@ export function replyNeedsBot(raw: string, botName?: string): boolean {
     return true;
   if (EXPIRY_PHRASE.test(text) && TIME_LIMITED_ARTIFACT.test(text)) return true;
   if (
-    RELAY_REQUEST.test(text) ||
-    RELAY_REQUEST_LOWER.test(text) ||
+    RELAY_REQUEST().test(text) ||
+    RELAY_REQUEST_LOWER().test(text) ||
     DIRECT_ACTION_REQUEST.test(text) ||
     SEND_ME_REQUEST.test(text) ||
-    EXPLICIT_NEED.test(text) ||
-    WORKER_BLOCKED.test(text) ||
-    NEEDS_SECTION_HEADER.test(text) ||
+    EXPLICIT_NEED().test(text) ||
+    WORKER_BLOCKED().test(text) ||
+    NEEDS_SECTION_HEADER().test(text) ||
     ANSWER_DELIVERY.test(text)
   )
     return true;
@@ -137,7 +171,7 @@ export function replyNeedsBot(raw: string, botName?: string): boolean {
     if (
       new RegExp(`^\\s*@?${escaped}[,:]\\s+${ACTION_VERBS}\\b`, "imu").test(text) ||
       (new RegExp(`^\\s*@?${escaped}[,:]\\s+`, "imu").test(text) &&
-        ADDRESSED_DELIVERY_CUE.test(text))
+        ADDRESSED_DELIVERY_CUE().test(text))
     )
       return true;
   }
@@ -432,7 +466,7 @@ export const nukoRunAsks = Effect.fn("Nuko.runAsks")(function* (
 export const replyOriginText = (origin: WorkerReplyOrigin) =>
   origin === "watcher"
     ? "It replied to your message."
-    : "It replied to a message Julio typed in the worker’s thread.";
+    : `It replied to a message ${ownerWords().name} typed in the worker’s thread.`;
 
 export function workerReplyUpdate(
   thread: Pick<OrchestratorMcpThreadDetail, "pendingBackgroundTasks">,
@@ -458,9 +492,12 @@ export function workerReplyUpdate(
   return `${worker} replied and is still working.${reason}`;
 }
 
-export const WORKER_REPLY_GUIDANCE =
-  "If this answers something Julio is waiting for, tell him the answer and say the worker is still working. Keep the work open and leave it unreported.";
+export const workerReplyGuidance = () =>
+  renderOwnerText(
+    "If this answers something {{owner}} is waiting for, tell {{them}} the answer and say the worker is still working. Keep the work open and leave it unreported.",
+  );
 
 export function foldedWorkerReply(reply: WorkerReply) {
-  return `Earlier reply in run ${reply.ordinal}. ${replyOriginText(reply.origin)} Read that reply and tell Julio the answer if he is waiting for it.`;
+  const owner = ownerWords();
+  return `Earlier reply in run ${reply.ordinal}. ${replyOriginText(reply.origin)} Read that reply and tell ${owner.name} the answer if ${owner.they} ${owner.verb("is", "are")} waiting for it.`;
 }

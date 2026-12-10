@@ -1,6 +1,7 @@
 import type { ReadOutcome } from "../readOutcome.ts";
 import { isProtectedRsiPath } from "../rsi/guardrails.ts";
 import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
+import { renderOwnerText } from "../owner.ts";
 
 /**
  * Julio's standing approval lets a worker's pull request merge without him when Codex approved it
@@ -290,9 +291,9 @@ const isAnchoredTestCheck = (check: {
 
 const checkMentionsHeadSha = (name: string, fullHead: string): boolean => {
   if (!/^[0-9a-f]{40}$/u.test(fullHead)) return false;
-  const hexTokens = [...name.toLowerCase().matchAll(/(?<![0-9a-f])([0-9a-f]{7,})(?![0-9a-f])/gu)].map(
-    (match) => match[1]!,
-  );
+  const hexTokens = [
+    ...name.toLowerCase().matchAll(/(?<![0-9a-f])([0-9a-f]{7,})(?![0-9a-f])/gu),
+  ].map((match) => match[1]!);
   return hexTokens.length > 0 && hexTokens.every((token) => fullHead.startsWith(token));
 };
 
@@ -390,10 +391,18 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     );
   }
   if (input.taskGrant?.kind === "unrequested") {
-    reasons.push("Julio did not ask for this work, so merging waits for his Yes / No.");
+    reasons.push(
+      renderOwnerText(
+        "{{Owner}} did not ask for this work, so merging waits for {{their}} Yes / No.",
+      ),
+    );
   }
   if (input.taskGrant?.kind === "withheld") {
-    reasons.push("Julio asked not to merge this automatically, so it waits for his Yes / No.");
+    reasons.push(
+      renderOwnerText(
+        "{{Owner}} asked not to merge this automatically, so it waits for {{their}} Yes / No.",
+      ),
+    );
   }
   if (!input.codexApproved) reasons.push("The Codex review has not approved it.");
   // A base moved since the review (a stacked pull request retargeted) brings changes nobody reviewed.
@@ -403,10 +412,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
     input.taskGrant?.kind === "julio" &&
     input.baseRef !== "" &&
     (input.taskGrant.allowedBaseBranches ?? []).includes(input.baseRef);
-  if (
-    !grantedBaseBranch &&
-    (input.defaultBranch === "" || input.baseRef !== input.defaultBranch)
-  ) {
+  if (!grantedBaseBranch && (input.defaultBranch === "" || input.baseRef !== input.defaultBranch)) {
     reasons.push(
       `It merges into ${input.baseRef || "an unknown branch"}, not the default branch${input.defaultBranch === "" ? "" : ` ${input.defaultBranch}`}.`,
     );

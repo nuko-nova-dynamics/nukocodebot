@@ -4,9 +4,13 @@ import {
   ThreadId,
   withMessageSenderNote,
 } from "@t3tools/contracts";
-import { expect, it } from "vite-plus/test";
+import { beforeEach, expect, it } from "vite-plus/test";
 
 import { makeClaudeUserMessage } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { setNukoOwner } from "./owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const sender = {
   createdBy: "agent" as const,

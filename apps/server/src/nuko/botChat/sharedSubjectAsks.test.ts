@@ -28,6 +28,11 @@ import { nukoBotAskAction } from "./askTool.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import { makeNukoQuestionDelivery } from "./questions.ts";
 import { nukoPeerSharedAskAction } from "./sharedAskPeer.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "../owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 type Chat = NukoBotChat.NukoBotChat["Service"];
 
@@ -330,6 +335,28 @@ it.effect(
       yield* delivery.reconcile;
       assert.lengthOf(onServer.sent, 2);
     }).pipe(Effect.scoped),
+);
+
+it.effect("a named owner with they pronouns reads singular verbs after the name", () =>
+  Effect.gen(function* () {
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    const chat = yield* chatOnServer;
+    const first = yield* asBot(
+      home,
+      jwc,
+      chat,
+    )(nukoBotAskAction({ question, options, subject: mailThread }));
+    assert.include(
+      first.next,
+      "Alex sees the card in your chat; their answer arrives as their message.",
+    );
+    const second = yield* asBot(
+      home,
+      mwai,
+      chat,
+    )(nukoBotAskAction({ question, options, subject: mailThread }));
+    assert.include(second.next, "Alex is already asked about this on JWC's card");
+  }).pipe(Effect.scoped),
 );
 
 // Sol round 1 on U5: Julio's answer about a mail held the draft reply to it for a day.

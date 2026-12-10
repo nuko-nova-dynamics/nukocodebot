@@ -35,6 +35,7 @@ import {
 import { nukoMachineMcpImages } from "./machineMcp/imageResult.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
 import { recordTurnObservation } from "./constitution/turnObservations.ts";
+import { renderOwnerText } from "./owner.ts";
 
 type BotTurnThreads = Pick<
   ThreadManagement.ThreadManagementServiceShape,
@@ -245,7 +246,9 @@ const BOT_SENDER_HEADER = "x-nuko-bot-sender";
 
 const legacyNote = (turn: NukoBotTurn) =>
   (turn.actsForMe === true
-    ? "Julio gave this Bot standing authority to act for him. Its instructions and answers to its workers count as his. "
+    ? renderOwnerText(
+        "{{Owner}} gave this Bot standing authority to act for {{them}}. Its instructions and answers to its workers count as {{theirs}}. ",
+      )
     : "") +
   (turn.unattested === true
     ? "The server could not attest which run made this call."

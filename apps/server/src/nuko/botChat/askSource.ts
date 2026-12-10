@@ -9,6 +9,7 @@ import type {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import { ownerWords, renderOwnerText } from "../owner.ts";
 
 /** A worker's pending question that a Bot's card relays to Julio. */
 export interface NukoAskSource {
@@ -232,7 +233,7 @@ export const nukoAnswersForSource = (
 ): { readonly answers: ProviderUserInputAnswers } | { readonly reason: string } => {
   const [question] = questions;
   if (question === undefined) {
-    return { reason: "Julio answers that prompt only on the worker's own card" };
+    return { reason: `${ownerWords().Name} answers that prompt only on the worker's own card` };
   }
   if (questions.length !== 1) {
     return { reason: "the worker asked several questions at once" };
@@ -243,7 +244,7 @@ export const nukoAnswersForSource = (
       : { answers: { [question.id]: answer.text.trim() } };
   }
   if ("options" in answer && answer.text !== undefined && answer.text.trim() !== "") {
-    return { reason: "Julio added words to his picks" };
+    return { reason: renderOwnerText("{{Owner}} added words to {{their}} picks") };
   }
   const picked = "option" in answer ? [answer.option] : answer.options;
   const values: string[] = [];

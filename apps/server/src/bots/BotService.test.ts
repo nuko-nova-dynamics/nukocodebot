@@ -43,6 +43,11 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import * as BotService from "./BotService.ts";
 import { botLayer, makeOrchestration, model, provideBots } from "./BotTestkit.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "../nuko/owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const bot = { enabled: true, muteChildren: false } as const;
 

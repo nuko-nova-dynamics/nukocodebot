@@ -119,6 +119,7 @@ import {
   supersedeOpenProposals,
   updateSave,
 } from "./store.ts";
+import { ownerWords } from "../owner.ts";
 
 /** A Bot's question card, as the answer flow and notifications read it. */
 export interface NukoAskedQuestion {
@@ -825,7 +826,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if ((yield* readTarget(input.botThreadId, target)) !== input.base) {
       return yield* failure(
         target === "voice"
-          ? "Julio's voice profile changed while you were proposing. Read it again with t3_bot_memory_read and retry."
+          ? `${ownerWords().Possessive} voice profile changed while you were proposing. Read it again with t3_bot_memory_read and retry.`
           : "Your instructions changed while you were proposing. Read them again with t3_bot_memory_read and retry.",
       );
     }
@@ -1056,7 +1057,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     `.pipe(Effect.mapError(unreadable));
     if ((open[0]?.count ?? 0) >= NUKO_OPEN_QUESTIONS_MAX) {
       return yield* failure(
-        `You have ${NUKO_OPEN_QUESTIONS_MAX} question cards Julio has not answered. Wait for his answers before you ask more.`,
+        `You have ${NUKO_OPEN_QUESTIONS_MAX} question cards ${ownerWords().name} has not answered. Wait for ${ownerWords().their} answers before you ask more.`,
       );
     }
     const questionId = yield* newId;
@@ -1229,7 +1230,10 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
             Effect.gen(function* () {
               const closed = yield* yieldSubjectCardRow(sql, {
                 questionId,
-                reason: nukoClip(`${shared.owner}'s card${where} asks Julio about this`, 300),
+                reason: nukoClip(
+                  `${shared.owner}'s card${where} asks ${ownerWords().name} about this`,
+                  300,
+                ),
                 at: yield* now,
                 to: shared,
               }).pipe(Effect.mapError(unreadable));

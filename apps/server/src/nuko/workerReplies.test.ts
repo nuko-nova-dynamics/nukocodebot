@@ -13,6 +13,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { nukoWorkerReplyFields, replyNeedsBot } from "./workerReplies.ts";
+import { setNukoOwner } from "./owner.ts";
 
 const TS = "2026-12-09T22:14:02.096Z";
 
@@ -517,4 +518,63 @@ describe("nukoWorkerReplyFields", () => {
         });
       }).pipe(Effect.provide(Sqlite.layerMemory)),
   );
+});
+
+describe("replyNeedsBot matches the owner's name", () => {
+  it("wakes the Bot for a Needs section naming the current owner", () => {
+    const reply = "Needs Alex: pick the staging region.";
+    try {
+      setNukoOwner({ name: "Julio", pronouns: "he" });
+      expect(replyNeedsBot(reply)).toBe(false);
+      expect(replyNeedsBot("Needs Julio: pick the staging region.")).toBe(true);
+      setNukoOwner({ name: "Alex", pronouns: "they" });
+      expect(replyNeedsBot(reply)).toBe(true);
+      expect(replyNeedsBot("I'm still blocked on alex.")).toBe(true);
+    } finally {
+      setNukoOwner({ name: "Julio", pronouns: "he" });
+    }
+  });
+});
+
+it("wakes the Bot for a Needs header naming an owner whose name does not end in a letter", () => {
+  try {
+    for (const name of ["林", "Avery (QA)"]) {
+      setNukoOwner({ name, pronouns: "they" });
+      expect(replyNeedsBot(`Needs ${name}: pick the staging region.`)).toBe(true);
+      expect(replyNeedsBot(`**Needs ${name}** — pick the staging region.`)).toBe(true);
+      expect(replyNeedsBot(`Blocked on ${name}.`)).toBe(true);
+      expect(replyNeedsBot(`Please relay the link to ${name}.`)).toBe(true);
+    }
+  } finally {
+    setNukoOwner({ name: "Julio", pronouns: "he" });
+  }
+});
+
+it("ends the owner's name at full-width punctuation but not at a longer name", () => {
+  try {
+    setNukoOwner({ name: "林", pronouns: "they" });
+    expect(replyNeedsBot("Blocked on 林。")).toBe(true);
+    expect(replyNeedsBot("Blocked on 林2.")).toBe(false);
+    expect(replyNeedsBot("Blocked on 林子.")).toBe(false);
+    setNukoOwner({ name: "Avery (QA)", pronouns: "they" });
+    expect(replyNeedsBot("Blocked on Avery (QA)。")).toBe(true);
+    setNukoOwner({ name: "Julio", pronouns: "he" });
+    expect(replyNeedsBot("Blocked on Julio。")).toBe(true);
+    expect(replyNeedsBot("Blocked on Julio_ops.")).toBe(false);
+    expect(replyNeedsBot("Blocked on Julioé.")).toBe(false);
+    expect(replyNeedsBot("Blocked on Julio\u02BCs review.")).toBe(true);
+    expect(replyNeedsBot("Blocked on Julio's review.")).toBe(true);
+  } finally {
+    setNukoOwner({ name: "Julio", pronouns: "he" });
+  }
+});
+
+it("wakes the Bot for an owner whose name lowercases to more letters, spelled as configured", () => {
+  try {
+    setNukoOwner({ name: "İpek", pronouns: "she" });
+    expect(replyNeedsBot("Blocked on İpek.")).toBe(true);
+    expect(replyNeedsBot("Needs İpek: pick the staging region.")).toBe(true);
+  } finally {
+    setNukoOwner({ name: "Julio", pronouns: "he" });
+  }
 });

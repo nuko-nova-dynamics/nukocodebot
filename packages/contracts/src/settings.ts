@@ -1456,7 +1456,19 @@ export const CloudSpeechCredentials = Schema.Struct({
 export const NUKO_OWNER_NAME_MAX_LENGTH = 64;
 export const NukoOwnerPronouns = Schema.Literals(["he", "she", "they"]);
 export type NukoOwnerPronouns = typeof NukoOwnerPronouns.Type;
-export const NukoOwnerName = TrimmedString.check(Schema.isMaxLength(NUKO_OWNER_NAME_MAX_LENGTH));
+// One line: control characters and line or paragraph separators become spaces, since the name
+// goes into the verified sender line on a Bot's message (contracts/nuko/botTurnNote.ts).
+const NUKO_OWNER_NAME_BREAKS = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
+const singleLineOwnerName = (value: string) => value.replace(NUKO_OWNER_NAME_BREAKS, " ");
+export const NukoOwnerName = Schema.String.pipe(
+  Schema.decodeTo(
+    TrimmedString,
+    SchemaTransformation.transformEffect({
+      decode: (value) => Effect.succeed(singleLineOwnerName(value)),
+      encode: (value) => Effect.succeed(singleLineOwnerName(value)),
+    }),
+  ),
+).check(Schema.isMaxLength(NUKO_OWNER_NAME_MAX_LENGTH));
 export const NukoOwner = Schema.Struct({
   name: NukoOwnerName.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
   pronouns: NukoOwnerPronouns.pipe(Schema.withDecodingDefaultKey(Effect.succeed("they" as const))),

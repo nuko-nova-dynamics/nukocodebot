@@ -24,6 +24,11 @@ import { descriptorOf, layerLinkingEnvironment, servePeer } from "../peer/PeerLi
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ScheduledTaskService } from "../scheduledTasks/ScheduledTaskService.ts";
 import { nukoQuestionAnswerContext } from "./questionAnswerPrompt.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "./owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 it.effect("delivers an attested Bot answer through the linked MCP question route", () =>
   Effect.gen(function* () {

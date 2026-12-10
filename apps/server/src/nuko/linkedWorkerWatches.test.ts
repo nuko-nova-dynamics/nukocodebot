@@ -25,6 +25,11 @@ import {
 import { managedBoxes } from "./boxes/registry.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { makeWorkerStallTracker, WORKER_STALL_THRESHOLD_MS } from "./workerStallWatch.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "./owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const botThreadId = ThreadId.make("bot");
 const target = { environmentId: EnvironmentId.make("remote"), threadId: ThreadId.make("worker") };

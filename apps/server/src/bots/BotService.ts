@@ -25,8 +25,8 @@ import {
   localWorkerReply,
   replyOriginText,
   type WorkerReply,
+  workerReplyGuidance,
   workerReplyUpdate,
-  WORKER_REPLY_GUIDANCE,
 } from "../nuko/workerReplies.ts";
 import {
   NukoAuthorityEditor,
@@ -1074,7 +1074,7 @@ const make = Effect.gen(function* () {
       pending.summary,
       replyOriginText(pending.origin),
       `Read run ${pending.ordinal} with t3_thread_read using threadId "${entry.threadId}"${target}.`,
-      WORKER_REPLY_GUIDANCE,
+      workerReplyGuidance(),
     ].join("\n");
     yield* deliverLinkedWake({
       botThreadId: entry.botThreadId,

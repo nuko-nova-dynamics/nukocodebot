@@ -13,6 +13,11 @@ import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoGh, NukoGhError } from "./github.ts";
 import { NukoMergeLagRetryDelaysMs } from "./recheck.ts";
 import { nukoBotMergeCheckAction, nukoBotMergeRecheckAction } from "./tools.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "../owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const BASE = "b".repeat(40);
 const LANDED = "c".repeat(40);
@@ -550,7 +555,10 @@ it.effect(
           Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
           Effect.provideService(OpenWork, {
             resolveMergeGrant: () =>
-              Effect.succeed({ source: "worker" as const, grant: { kind: "unrequested" as const } }),
+              Effect.succeed({
+                source: "worker" as const,
+                grant: { kind: "unrequested" as const },
+              }),
           } as unknown as OpenWork["Service"]),
         );
         assert.isFalse(routineRefused.autoMerge);
@@ -622,8 +630,7 @@ it.effect(
           withGh(answers("apps/web/src/components/Footer.tsx")).provide,
           Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
           Effect.provideService(OpenWork, {
-            resolveMergeGrant: () =>
-              Effect.succeed({ source: "pr_binding" as const, grant: null }),
+            resolveMergeGrant: () => Effect.succeed({ source: "pr_binding" as const, grant: null }),
           } as unknown as OpenWork["Service"]),
         );
         assert.isFalse(unknownProvenanceRefused.autoMerge);

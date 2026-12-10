@@ -12,6 +12,8 @@ import {
   commandWords,
 } from "./approvalClassifier.ts";
 import { approvalPathIsUnaliased } from "./approvalPathScope.ts";
+import { setNukoOwner } from "./owner.ts";
+import { nukoWorkerApprovalWake } from "./approvalWake.ts";
 
 const workspace = "/Users/julio/code/app";
 const home = "/Users/julio";
@@ -164,6 +166,22 @@ describe("a Bot may accept only what the server can classify", () => {
     ],
   ])("leaves %s to a person", (_name, facts) => {
     expect(verdict(facts as BotApprovalFacts)).toBe("person");
+  });
+
+  it("names another owner as the one who answers", () => {
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    try {
+      const facts = { ...commandFacts("x"), request: { kind: "mcp-elicitation" as const } };
+      expect(classifyBotApproval(facts as BotApprovalFacts)).toEqual({
+        kind: "person",
+        reason: "It asks for a person (an app, or Nuko itself), so only Alex answers it.",
+      });
+      expect(nukoWorkerApprovalWake("Fix footer", "worker-1")).toBe(
+        "Fix footer: waits for an approval. Read it with t3_bot_approval (action list) and answer it (threadId worker-1), or ask Alex first if it is their call.",
+      );
+    } finally {
+      setNukoOwner({ name: "Julio", pronouns: "he" });
+    }
   });
 
   it("reads a command's words the way a shell splits them", () => {

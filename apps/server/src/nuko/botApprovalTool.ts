@@ -72,6 +72,7 @@ import { nukoBotApprovalCommandId } from "./botChain.ts";
 import { nukoIsLinkedWorker } from "./botTurnNote.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 import { linkedApprovalLock, linkedApprovalQuestion } from "./linkedApprovalQuestions.ts";
+import { ownerWords, renderOwnerText } from "./owner.ts";
 
 /** A Bot answers one request at a time: never a grant for the session or for good. */
 const BotDecision = Schema.Literals(["accept", "decline"]);
@@ -111,7 +112,7 @@ const Parameters = Schema.Struct({
   ),
   question: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(NUKO_APPROVAL_QUESTION_MAX_CHARS)).annotate({
-      description: "ask: the Yes / No question for Julio, with plain context.",
+      description: "ask: the Yes / No question for {{owner}}, with plain context.",
     }),
   ),
 });
@@ -264,7 +265,7 @@ const isOpen = (questions: ReadonlyArray<NukoApprovalQuestion>, requestId: strin
 
 const tooManyQuestions = () =>
   failure(
-    `You have ${NUKO_APPROVAL_QUESTIONS_MAX} approvals waiting on Julio already. Wait for his answers, or decline one, before you ask about another.`,
+    `You have ${NUKO_APPROVAL_QUESTIONS_MAX} approvals waiting on ${ownerWords().name} already. ${renderOwnerText("Wait for {{their}} answers, or decline one, before you ask about another.")}`,
   );
 
 /** The calling thread, while it is a live Bot. */
@@ -679,7 +680,8 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
     ? Option.none()
     : yield* links.value.get(environmentId).pipe(Effect.orElseSucceed(Option.none));
   const machine = Option.isSome(link) ? link.value.label : environmentId;
-  const fallback = `Tell Julio the approval is waiting on ${machine}, ask him to answer on that worker, and end your turn.`;
+  const owner = ownerWords();
+  const fallback = `Tell ${owner.name} the approval is waiting on ${machine}, ask ${owner.them} to answer on that worker, and end your turn.`;
   const approvalProjectIds = approvalProjects(yield* botConfig(botId), environmentId);
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const botMessages = yield* threads
@@ -975,11 +977,13 @@ const pendingApproval = Effect.fn("Nuko.pendingWorkerApproval")(function* (
   return { worker, rules, ...found };
 });
 
-const forPerson = (verdict: BotApprovalVerdict) =>
-  failure(
-    `This approval is for Julio: ${verdict.kind === "person" ? verdict.reason : ""} Leave it to him.`,
+const forPerson = (verdict: BotApprovalVerdict) => {
+  const owner = ownerWords();
+  return failure(
+    `This approval is for ${owner.name}: ${verdict.kind === "person" ? verdict.reason : ""} Leave it to ${owner.them}.`,
     "capability_denied",
   );
+};
 
 const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Parameters) {
   const botId = yield* callerBot;
@@ -997,7 +1001,9 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
   );
   if (decision === "accept" && asked) {
     return yield* failure(
-      "You asked Julio about this approval, so only he can accept it. Wait for his answer, or decline it with what he said.",
+      renderOwnerText(
+        "You asked {{owner}} about this approval, so only {{they}} can accept it. Wait for {{their}} answer, or decline it with what {{they}} said.",
+      ),
       "capability_denied",
     );
   }
@@ -1017,10 +1023,11 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
             askedAt,
           }),
     );
+    const owner = ownerWords();
     return yield* failure(
       isOpen(after, request.id)
-        ? `Only Julio can accept this approval. ${verdict.reason} It is his now and his list shows it with Yes and No. You may still decline it.`
-        : `Only Julio can accept this approval. ${verdict.reason} It reaches his list on its own; you may still decline it.`,
+        ? `Only ${owner.name} can accept this approval. ${verdict.reason} It is ${owner.theirs} now and ${owner.their} list shows it with Yes and No. You may still decline it.`
+        : `Only ${owner.name} can accept this approval. ${verdict.reason} It reaches ${owner.their} list on its own; you may still decline it.`,
       "capability_denied",
     );
   }
@@ -1073,7 +1080,9 @@ const ask = Effect.fn("Nuko.askJulioAboutApproval")(function* (input: Parameters
   if (!isOpen(after, request.id)) return yield* tooManyQuestions();
   return {
     asked: true as const,
-    next: "The approval is Julio's now: his list shows your question with Yes and No, and you cannot accept it. Tell him (in your reply, or with send_to_user in a private turn) and end your turn. You are woken when it is answered. If he answers you in his own words, you may decline it with what he said or tell the worker what to do.",
+    next: renderOwnerText(
+      "The approval is {{owner's}} now: {{their}} list shows your question with Yes and No, and you cannot accept it. Tell {{them}} (in your reply, or with send_to_user in a private turn) and end your turn. You are woken when it is answered. If {{they}} {{verb:answers|answer}} you in {{their}} own words, you may decline it with what {{they}} said or tell the worker what to do.",
+    ),
   };
 });
 
@@ -1178,12 +1187,14 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
       yield* question.write(text).pipe(Effect.mapError(linkedHandoffStorageError));
     return {
       asked: true as const,
-      next: "Tell Julio this approval waits on the linked worker, ask him to answer there, and end your turn.",
+      next: renderOwnerText(
+        "Tell {{owner}} this approval waits on the linked worker, ask {{them}} to answer there, and end your turn.",
+      ),
     };
   }
   const decision = yield* required(input.decision, "decision");
   if (decision === "accept" && asked !== undefined)
-    return yield* failure("You handed this approval to Julio.", "capability_denied");
+    return yield* failure(`You handed this approval to ${ownerWords().name}.`, "capability_denied");
   if (decision === "accept" && verdict.kind === "julio") {
     yield* question.write(verdict.reason).pipe(Effect.mapError(linkedHandoffStorageError));
     return yield* failure(verdict.reason, "capability_denied");

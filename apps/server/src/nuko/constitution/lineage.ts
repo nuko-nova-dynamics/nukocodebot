@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
-import { renderOwnerText } from "../owner.ts";
+import { ownerRegExp, renderOwnerText } from "../owner.ts";
 
 export type AttestedRuleScope = "shared" | "bot";
 export type AttestationSource = "julio_card_update" | "julio_preferences" | "julio_tombstone";
@@ -100,8 +100,13 @@ const SAFE_BRANCH_RE = /^(?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*$/iu;
 /** Only explicit merge/port/target directives authorize a non-default release/hotfix base branch. */
 const TARGET_BRANCH_DIRECTIVE_RE =
   /\b(?:merge(?:d|s|ing)?\s+(?:(?:this|it|the\s+pr|pr\s+#?\d+)\s+)?into|port(?:ing)?\s+(?:(?:this|it|the\s+fix|the\s+change|the\s+prayer\s+fix)\s+)?(?:into|to)|backport(?:ing)?\s+(?:(?:this|it)\s+)?(?:into|to)|ship(?:ping)?\s+(?:(?:this|it|the\s+\S+\s+hotfix)\s+)?into|target(?:ing)?\s+(?:branch\s+)?|open\s+(?:(?:a|the)\s+)?pr\s+(?:into|against|targeting))\s+[`"']?((?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*)[`"']?/giu;
-const MERGE_WITHHELD_RE =
-  /\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:after|until)\s+(?:i|julio)\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b/iu;
+const MERGE_WITHHELD_RE = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b`,
+      "iu",
+    ),
+);
 const CARD_PROMISED_MANUAL_MERGE_RE =
   /\b(?:nothing\s+merges?\s+without\s+(?:you|your\s+(?:ok|yes|approval))|you(?:'d|\s+would)?\s+(?:still\s+)?approve\s+the\s+merge|open\s+the\s+pr\s*\(not\s+merged\)|merges?\s+without\s+your\s+(?:ok|yes|approval))\b/iu;
 const EXPLICIT_MERGE_OVERRIDE_RE =
@@ -217,8 +222,8 @@ const evaluateSingleOwnerMessage = (
       (pickedOptions.length > 0 && EXPLICIT_MERGE_OVERRIDE_RE.test(pickedJoined)));
   const cardWithheld =
     isCardAnswer && CARD_PROMISED_MANUAL_MERGE_RE.test(quotedQuestion) && !explicitLift;
-  const optionWithheld = pickedJoined !== "" && MERGE_WITHHELD_RE.test(pickedJoined);
-  const replyWithheld = MERGE_WITHHELD_RE.test(typedReply);
+  const optionWithheld = pickedJoined !== "" && MERGE_WITHHELD_RE().test(pickedJoined);
+  const replyWithheld = MERGE_WITHHELD_RE().test(typedReply);
   const mergeWithheld =
     declinedPicked || declinedTyped || cardWithheld || optionWithheld || replyWithheld;
 

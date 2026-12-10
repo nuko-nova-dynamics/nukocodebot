@@ -14,13 +14,16 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
+import { ownerWords } from "./owner.ts";
 
 /**
  * The watch update a Bot gets when one of its workers waits on a permission approval. Upstream's
  * says Julio answers it in the Bot's chat; in Nuko the Bot answers it with t3_bot_approval.
  */
-export const nukoWorkerApprovalWake = (thread: string | null, threadId: string | null): string =>
-  `${thread}: waits for an approval. Read it with t3_bot_approval (action list) and answer it (threadId ${threadId}), or ask Julio first if it is his call.`;
+export const nukoWorkerApprovalWake = (thread: string | null, threadId: string | null): string => {
+  const owner = ownerWords();
+  return `${thread}: waits for an approval. Read it with t3_bot_approval (action list) and answer it (threadId ${threadId}), or ask ${owner.name} first if it is ${owner.their} call.`;
+};
 
 /** Milestones the Bot wake reactor hears beyond upstream's: an approval a Bot asked about ending. */
 export const NUKO_WAKE_MILESTONES = ["thread.input_resolved"] as const satisfies ReadonlyArray<
@@ -42,7 +45,7 @@ export const nukoAnsweredWake = (
         ? "lapsed"
         : "was cancelled";
   return isWorker
-    ? `${thread}: the approval you asked Julio about ${outcome}. It is no longer yours to answer; follow the thread from here.`
+    ? `${thread}: the approval you asked ${ownerWords().name} about ${outcome}. It is no longer yours to answer; follow the thread from here.`
     : `${thread}: an approval ${outcome}.`;
 };
 

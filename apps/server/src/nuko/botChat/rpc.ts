@@ -36,6 +36,7 @@ import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { ProposalService } from "../proposals/ProposalService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 import { NukoQuestionDelivery } from "./questions.ts";
+import { ownerWords } from "../owner.ts";
 
 /** The other-machines service, which only the routes get, for each connection's handlers. */
 export const captureNukoOtherMachines = Effect.serviceOption(NukoOtherMachines).pipe(
@@ -197,7 +198,7 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
             .close({
               botThreadId: input.threadId,
               id: input.itemId,
-              reason: "Dismissed by Julio.",
+              reason: `Dismissed by ${ownerWords().name}.`,
               by: "julio",
             })
             .pipe(Effect.map((closed) => ({ closed }))),

@@ -1,5 +1,6 @@
 import type { ApprovalAction, ApprovalItem } from "./approvalClassifier.ts";
 import { commandParts, readCommandPart, stripUnquotedShellComments } from "./approvalCommand.ts";
+import { ownerWords, renderOwnerText } from "./owner.ts";
 
 export interface ExternalTarget {
   readonly kind: "host" | "email";
@@ -1305,15 +1306,16 @@ export function evaluateApprovalTaint(input: {
   if (repeatsDeniedAction(fingerprint, input.deniedFingerprints)) {
     return {
       escalate: true,
-      reason:
-        "A previous approval for this exact action was already declined on this worker; only Julio can accept a retry.",
+      reason: renderOwnerText(
+        "A previous approval for this exact action was already declined on this worker; only {{owner}} can accept a retry.",
+      ),
       outsideOnlyTargets: outside,
     };
   }
   if (outside.length > 0) {
     return {
       escalate: true,
-      reason: `It reaches external targets not named in Julio's messages: ${outside.join(", ")}.`,
+      reason: `It reaches external targets not named in ${ownerWords().possessive} messages: ${outside.join(", ")}.`,
       outsideOnlyTargets: outside,
     };
   }

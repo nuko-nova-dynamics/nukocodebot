@@ -34,6 +34,7 @@ import {
   type NukoSubjectCardThere,
 } from "./askSource.ts";
 import { NukoBotChat, nukoSubjectCardOf } from "./BotChatService.ts";
+import { ownerWords, renderOwnerText } from "../owner.ts";
 
 const AskOption = NukoBotQuestionOption.annotate({
   description: "label: a short choice, such as Yes, test it. detail: optional, one line on it.",
@@ -41,7 +42,7 @@ const AskOption = NukoBotQuestionOption.annotate({
 
 const Parameters = Schema.Struct({
   question: TrimmedNonEmptyString.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)).annotate({
-    description: "One question with the plain context Julio needs to answer it.",
+    description: "One question with the plain context {{owner}} needs to answer it.",
   }),
   options: Schema.Array(AskOption)
     .check(Schema.isMinLength(2), Schema.isMaxLength(NUKO_BOT_QUESTION_OPTIONS_MAX))
@@ -112,7 +113,9 @@ export const NukoBotAsk = Tool.make("t3_bot_ask", {
 const failure = mcpFailure;
 
 export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeof Parameters.Type) {
-  const { callerId } = yield* requireBotCaller("Only a Bot asks Julio with a question card.");
+  const { callerId } = yield* requireBotCaller(
+    `Only a Bot asks ${ownerWords().name} with a question card.`,
+  );
   // A pre-compaction flush turn posts no card, as it sends no message; a dream's wake only lists it.
   const { suppressUrgent: listOnly } = yield* nukoGuardSendToUser;
   const chat = yield* Effect.serviceOption(NukoBotChat);
@@ -167,10 +170,11 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       .follow(callerId, subject!, shared)
       .pipe(Effect.mapError((error) => failure(error.message)));
     const where = shared.machine === undefined ? "" : ` on ${shared.machine}`;
+    const owner = ownerWords();
     return {
       next: answered
-        ? `Julio already answered this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); his answer comes to you as his message. Do not ask it again or another way.`
-        : `Julio is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); his answer comes to you too, as his message. Do not ask it again or another way.`,
+        ? `${owner.Name} already answered this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you as ${owner.their} message. Do not ask it again or another way.`
+        : `${owner.Name} is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you too, as ${owner.their} message. Do not ask it again or another way.`,
       sharedCard: {
         questionId: shared.questionId,
         bot: shared.owner,
@@ -258,7 +262,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       );
     if (read.kind === "settled") {
       return {
-        next: "That worker question is no longer pending: it was answered or closed. Do not ask Julio about it.",
+        next: `That worker question is no longer pending: it was answered or closed. Do not ask ${ownerWords().name} about it.`,
       };
     }
     source = { ...target, title: read.title, questions: read.questions };
@@ -299,16 +303,18 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       if (relayedBy.botThreadId !== callerId) {
         return yield* follow({ questionId, owner: name }, relayedBy.answered);
       }
+      const owner = ownerWords();
       return {
-        next: `Julio already answered this on your card (questionId ${questionId}); his answer reaches you as his message. Do not ask it again.`,
+        next: `${owner.Name} already answered this on your card (questionId ${questionId}); ${owner.their} answer reaches you as ${owner.their} message. Do not ask it again.`,
       };
     }
+    const owner = ownerWords();
     return {
       next: relayedBy.answered
         ? relayedBy.botThreadId === callerId
-          ? `Julio already answered this worker question on your card (questionId ${questionId}); his answer reaches you as his message. Do not ask it again.`
-          : `Julio already answered this worker question on ${name}'s card. Do not ask it again.`
-        : `This worker question is already with Julio on ${name}'s card (questionId ${questionId}); his answer goes to the worker from there. Do not ask it again or another way.`,
+          ? `${owner.Name} already answered this worker question on your card (questionId ${questionId}); ${owner.their} answer reaches you as ${owner.their} message. Do not ask it again.`
+          : `${owner.Name} already answered this worker question on ${name}'s card. Do not ask it again.`
+        : `This worker question is already with ${owner.name} on ${name}'s card (questionId ${questionId}); ${owner.their} answer goes to the worker from there. Do not ask it again or another way.`,
     };
   }
   if (subject !== undefined && card === undefined && !drawn) {
@@ -346,7 +352,9 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   }
   if (drawn) {
     return {
-      next: "That question is already open on a card in your chat; Julio's answer arrives as his message. Do not ask it again.",
+      next: renderOwnerText(
+        "That question is already open on a card in your chat; {{owner's}} answer arrives as {{their}} message. Do not ask it again.",
+      ),
     };
   }
   // A card asked before draws as it was stored: Julio's tap is read against those options.
@@ -365,7 +373,9 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       ...(shown.multiSelect === true ? { multiSelect: true } : {}),
       ...(shown.draft === undefined ? {} : { draft: shown.draft }),
     },
-    next: "Julio sees the card in your chat; his answer arrives as his message. Do not repeat the question.",
+    next: renderOwnerText(
+      "{{Owner}} sees the card in your chat; {{their}} answer arrives as {{their}} message. Do not repeat the question.",
+    ),
   };
 });
 
@@ -378,7 +388,7 @@ const CloseParameters = Schema.Struct({
   }),
   reason: TrimmedNonEmptyString.check(Schema.isMaxLength(300)).annotate({
     description:
-      "Short reason the card is no longer open, such as that Julio answered in chat or the question no longer applies.",
+      "Short reason the card is no longer open, such as that {{owner}} answered in chat or the question no longer applies.",
   }),
 });
 
@@ -424,7 +434,7 @@ export const nukoBotQuestionCloseAction = Effect.fn("Nuko.botQuestionClose")(fun
     next:
       question.closed !== undefined
         ? "That question card is already closed."
-        : "Julio already answered that question card.",
+        : `${ownerWords().Name} already answered that question card.`,
   };
 });
 

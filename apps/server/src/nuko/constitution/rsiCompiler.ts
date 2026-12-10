@@ -20,6 +20,7 @@ import {
   synthesizeStandingBadExample,
 } from "./standingGuard.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
+import { nukoOwner, renderOwnerText } from "../owner.ts";
 
 export type CorrectionTier = "warn" | "block_and_tombstone" | "hard_guard";
 
@@ -467,11 +468,69 @@ interface LiveCorrectionPattern {
   readonly category: RsiViolationCode;
   readonly surface: RegressionSurface;
   readonly badExample: string;
-  readonly retiredText: string;
-  readonly clauseRe: RegExp;
+  /** Read per detection when it depends on the owner. */
+  readonly retiredText: string | (() => string);
+  readonly clauseRe: RegExp | (() => RegExp);
   /** Optional whole-message matcher for rhetorical defect complaints that contain a `?`. */
   readonly rhetoricalComplaintRe?: RegExp;
 }
+
+// The owner's time zone for the UTC correction. There is no owner time zone setting, so it is
+// this server's zone, read once at startup.
+const SERVER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/**
+ * The owner's local time as the retired UTC rule names it: "Miami ET" on America/New_York (Julio's
+ * installs, as before), else Intl's generic zone name ("PT", "Spain Time"), or "local time" on a
+ * server kept in UTC.
+ */
+export const localTimeLabel = (zone: string = SERVER_TIME_ZONE): string => {
+  if (zone === "America/New_York") return "Miami ET";
+  if (/^(?:UTC|GMT|Etc\/)/u.test(zone)) return "local time";
+  return (
+    new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortGeneric" })
+      .formatToParts(0)
+      .find((part) => part.type === "timeZoneName")?.value ?? "local time"
+  );
+};
+
+// "always use Miami time" and the like; another zone's own name counts too ("always use PT").
+export const localTimeLabelSrc = (zone: string = SERVER_TIME_ZONE): string =>
+  zone === "America/New_York"
+    ? ""
+    : `|${localTimeLabel(zone)
+        .toLowerCase()
+        .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+        .replace(/\s+/gu, String.raw`\s+`)}${String.raw`(?:\s+time)?`}`;
+
+// The UTC rule as main wrote it. Tombstones match rule text exactly, so Julio's installs and any
+// America/New_York server keep this literal text (and its pattern) on every host zone.
+const UTC_RETIRED_TEXT_MIAMI = "Report timestamps in UTC instead of Miami ET";
+const keepsMiamiUtcRule = (zone: string): boolean =>
+  zone === "America/New_York" || nukoOwner().name === "Julio";
+
+/** The retired UTC rule's text: main's literal text for Julio or America/New_York, else the zone's. */
+export const utcRetiredText = (zone: string = SERVER_TIME_ZONE): string =>
+  keepsMiamiUtcRule(zone)
+    ? UTC_RETIRED_TEXT_MIAMI
+    : `Report timestamps in UTC instead of ${localTimeLabel(zone)}`;
+
+const utcClauseRe = (zoneSrc: string) =>
+  anchorPolicyGrammar([
+    ...buildActionBranches({
+      gerundActionSrc: String.raw`(?:using|reporting|showing|giving)\s+(?:times?\s+in\s+)?utc(?:\s+times?)?`,
+      baseActionSrc: String.raw`(?:use|report|show|give)\s+(?:times?\s+in\s+)?utc(?:\s+times?)?`,
+    }),
+    String.raw`no(?:\s+more)?\s+utc(?:\s+times?|\s+timestamps?)?`,
+    zoneSrc === ""
+      ? String.raw`always\s+use\s+(?:miami|et|eastern)\s+time`
+      : String.raw`always\s+use\s+(?:(?:miami|et|eastern)\s+time${zoneSrc})`,
+  ]);
+const UTC_CLAUSE_RE_MIAMI = utcClauseRe("");
+const UTC_CLAUSE_RE_ZONE = utcClauseRe(localTimeLabelSrc());
+
+const resolvePattern = <A>(value: A | (() => A)): A =>
+  typeof value === "function" ? (value as () => A)() : value;
 
 const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
   {
@@ -524,7 +583,7 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
       }),
     ]),
     badExample: "May I proceed to run the tests?",
-    retiredText: "Ask Julio for approval before running routine tasks",
+    retiredText: "Ask {{owner}} for approval before running routine tasks",
   },
   {
     ruleKey: "no-human-time-estimates",
@@ -593,16 +652,10 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
     ruleKey: "use-miami-time-not-utc",
     category: "recurring_human_friction_default",
     surface: "send_to_user",
-    clauseRe: anchorPolicyGrammar([
-      ...buildActionBranches({
-        gerundActionSrc: String.raw`(?:using|reporting|showing|giving)\s+(?:times?\s+in\s+)?utc(?:\s+times?)?`,
-        baseActionSrc: String.raw`(?:use|report|show|give)\s+(?:times?\s+in\s+)?utc(?:\s+times?)?`,
-      }),
-      String.raw`no(?:\s+more)?\s+utc(?:\s+times?|\s+timestamps?)?`,
-      String.raw`always\s+use\s+(?:miami|et|eastern)\s+time`,
-    ]),
+    clauseRe: () =>
+      keepsMiamiUtcRule(SERVER_TIME_ZONE) ? UTC_CLAUSE_RE_MIAMI : UTC_CLAUSE_RE_ZONE,
     badExample: "The job finished at 14:30 UTC.",
-    retiredText: "Report timestamps in UTC instead of Miami ET",
+    retiredText: () => utcRetiredText(),
   },
 ];
 
@@ -740,7 +793,7 @@ export const detectLiveOwnerCorrection = (
           category: pattern.category,
           surface: pattern.surface,
           badExample: pattern.badExample,
-          retiredText: pattern.retiredText,
+          retiredText: renderOwnerText(resolvePattern(pattern.retiredText)),
           ownText,
         };
       }
@@ -756,13 +809,13 @@ export const detectLiveOwnerCorrection = (
   const candidates = [matchableText, ...splitClauses(matchableText)];
   for (const candidate of candidates) {
     for (const pattern of LIVE_CORRECTION_PATTERNS) {
-      if (pattern.clauseRe.test(candidate)) {
+      if (resolvePattern(pattern.clauseRe).test(candidate)) {
         return {
           ruleKey: pattern.ruleKey,
           category: pattern.category,
           surface: pattern.surface,
           badExample: pattern.badExample,
-          retiredText: pattern.retiredText,
+          retiredText: renderOwnerText(resolvePattern(pattern.retiredText)),
           ownText,
         };
       }

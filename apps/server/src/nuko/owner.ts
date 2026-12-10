@@ -1,4 +1,4 @@
-import { DEFAULT_NUKO_OWNER, type NukoOwner } from "@t3tools/contracts";
+import { DEFAULT_NUKO_OWNER, type NukoOwner, setNukoBotTurnOwnerName } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -86,6 +86,9 @@ export const ownerWords = (who: NukoOwner = current) => {
 // The standing Bot messages guidance every T3 thread's provider gets (provider-core's
 // orchestration instructions) names the owner through this, read each time it is built.
 setNukoOwnerWords(() => ownerWords());
+// The sender line on a Bot's message to a worker ("acting for Julio", "in a turn Julio started"),
+// which that guidance quotes, names the owner the same way.
+setNukoBotTurnOwnerName(() => ownerWords().name);
 
 // Text that leaves the server names the owner with tokens, rendered by renderOwnerText:
 // {{owner}} {{Owner}} {{owner's}} {{Owner's}} {{they}} {{They}} {{them}} {{their}} {{Their}}
@@ -120,6 +123,45 @@ export const renderOwnerText = (text: string, who: NukoOwner = current): string 
       ? words.verb(singular ?? "", plural ?? "")
       : words[WORD_TOKENS[word as keyof typeof WORD_TOKENS]],
   );
+};
+
+/**
+ * The owner's name as a pattern for `/iu`: escaped, any whitespace, apostrophe and hyphen variant,
+ * so it matches text before and after standingGuard's normalizeTypography. A letter is lowercased
+ * only to one code point ("julio"); "İ" stays, since its "i̇" never matches "İ".
+ * Unset, it never matches: "the user" is ordinary prose ("after the user check completes").
+ */
+const ownerNameSource = (who: NukoOwner = current): string =>
+  who.name === ""
+    ? "(?!)"
+    : Array.from(who.name, (char) => {
+        const lower = char.toLowerCase();
+        return Array.from(lower).length === 1 ? lower : char;
+      })
+        .join("")
+        .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+        .replace(/\s+/gu, String.raw`\s+`)
+        .replace(/['\u2018\u2019\u201B\u2032\u02BC]/gu, "['\u2018\u2019\u201B\u2032\u02BC]")
+        .replace(/[-\u2010-\u2015]/gu, String.raw`[-\u2010-\u2015]`);
+
+/**
+ * Ends the owner's name in a pattern (needs `/u`): not before a letter, digit, mark or "_" ("林2",
+ * "Julio_ops", "Julioé" are other names); end of text, space, punctuation ("。") and symbols end it.
+ * U+02BC counts as an apostrophe ("Julioʼs"), as in ownerNameSource.
+ */
+export const OWNER_NAME_END = String.raw`(?!(?!ʼ)[\p{L}\p{N}\p{M}_])`;
+
+export const ownerRegExp = (build: (name: string) => RegExp): (() => RegExp) => {
+  let builtFor: string | undefined;
+  let built: RegExp | undefined;
+  return () => {
+    const name = ownerNameSource();
+    if (built === undefined || name !== builtFor) {
+      built = build(name);
+      builtFor = name;
+    }
+    return built;
+  };
 };
 
 /** Every string in a JSON value (such as a tool's input schema), rendered for this owner. */

@@ -289,13 +289,10 @@ describe("Nuko prompt surface golden", () => {
       `${words.possessive} own decisions still need ${words.their} approval`,
     );
     expect(rendered).toContain(`never carries ${words.their} authority`);
-    // The two sender markers quote the line T3 writes today (nukoBotTurnLine), which still says
-    // Julio; they change with it. No other Julio is left.
-    const markers = ["acting for Julio", "in a turn Julio started"];
-    for (const marker of markers) expect(rendered).toContain(marker);
-    expect(markers.reduce((text, marker) => text.replaceAll(marker, ""), rendered)).not.toMatch(
-      /\bJulio\b/u,
-    );
+    // The two sender markers quote the line T3 writes (nukoBotTurnLine) and name the same owner.
+    expect(rendered).toContain(`"acting for ${words.name}"`);
+    expect(rendered).toContain(`"in a turn ${words.name} started"`);
+    expect(rendered).not.toMatch(/\bJulio\b/u);
     expect(hasOwnerTokens(rendered)).toBe(false);
     // The surface has no other "he" in it, so any left over would be the owner's.
     expect(rendered.match(/\b(?:[Hh]e|[Hh]is|[Hh]im|[Hh]imself)\b/gu) ?? []).toEqual([]);

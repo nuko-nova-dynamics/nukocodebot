@@ -13,6 +13,11 @@ import {
 } from "./preAction.ts";
 import { createConstitutionStore } from "./store.ts";
 import { evaluateWorkerEffectItems, extractLaunchEffectExpectation } from "./verifyEffect.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "../owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const cmd = (id: string, input: string): OrchestrationV2TurnItem =>
   ({

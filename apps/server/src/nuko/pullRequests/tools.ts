@@ -18,6 +18,7 @@ import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
 import { type MergeTaskGrant, nukoMergeGate } from "./mergeGate.ts";
 import { mergeRecheck } from "./recheck.ts";
+import { ownerWords, renderOwnerText } from "../owner.ts";
 
 const dependencies = [McpInvocationContext.McpInvocationContext, BotService.BotService];
 
@@ -197,8 +198,10 @@ const callerIsBot = Effect.gen(function* () {
   }
 });
 
-const WAITS_FOR_JULIO =
-  "It waits for Julio. Ask him one Yes / No question with t3_bot_ask: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until he says yes.";
+const waitsForOwner = () =>
+  renderOwnerText(
+    "It waits for {{owner}}. Ask {{them}} one Yes / No question with t3_bot_ask: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until {{they}} {{verb:says|say}} yes.",
+  );
 
 const ghFailure = (error: { readonly message: string }) =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
@@ -379,7 +382,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       grantStatus,
       reasons: [`It could not be read from GitHub: ${read.failure.message}`],
       proof: input.proof,
-      next: WAITS_FOR_JULIO,
+      next: waitsForOwner(),
     };
   }
   const facts = read.success;
@@ -408,8 +411,10 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     reasons: gate.reasons,
     proof: input.proof,
     next: gate.autoMerge
-      ? "Julio's approval covers it. Merge automatically without asking Julio (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR."
-      : WAITS_FOR_JULIO,
+      ? renderOwnerText(
+          "{{Owner's}} approval covers it. Merge automatically without asking {{owner}} (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.",
+        )
+      : waitsForOwner(),
   };
 });
 
@@ -422,8 +427,10 @@ export const nukoBotOpenPullRequestsHandler = McpToolAccess.readsAsCaller(() =>
   callerIsBot.pipe(Effect.andThen(openPullRequests.pipe(Effect.mapError(ghFailure)))),
 );
 
-const ASK_JULIO =
-  "Tell Julio now, as a Needs you item, and ask whether to keep it or revert it. Do not revert it yourself, and do not report it verified until he answers.";
+const askOwner = () =>
+  renderOwnerText(
+    "Tell {{owner}} now, as a Needs you item, and ask whether to keep it or revert it. Do not revert it yourself, and do not report it verified until {{they}} {{verb:answers|answer}}.",
+  );
 
 export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(function* (
   input: typeof MergeRecheckParameters.Type,
@@ -444,7 +451,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
       baseMoveDisjoint: null,
       landedBetween: [],
       landedCount: 0,
-      next: `It merged (pull_request_merge said so), but GitHub could not be read (${read.failure.message}), so its base and head are not checked. Run t3_bot_merge_recheck again shortly with the same arguments; if it still fails, report it merged with its base and head unverified, and tell Julio.`,
+      next: `It merged (pull_request_merge said so), but GitHub could not be read (${read.failure.message}), so its base and head are not checked. Run t3_bot_merge_recheck again shortly with the same arguments; if it still fails, report it merged with its base and head unverified, and tell ${ownerWords().name}.`,
     };
   }
   if (read._tag === "Failure") {
@@ -458,7 +465,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
       baseMoveDisjoint: null,
       landedBetween: [],
       landedCount: 0,
-      next: `GitHub could not be read (${read.failure.message}), so neither the merge nor its base is confirmed. Try again shortly; if it still fails, tell Julio that, and do not report it merged or verified.`,
+      next: `GitHub could not be read (${read.failure.message}), so neither the merge nor its base is confirmed. Try again shortly; if it still fails, tell ${ownerWords().name} that, and do not report it merged or verified.`,
     };
   }
   const { intoCheckedBranch, headIsApproved, baseRewritten, ...shown } = read.success;
@@ -467,7 +474,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
     return {
       ...withUrl,
       merged: true,
-      next: "pull_request_merge said it merged, but GitHub does not show it yet. Run t3_bot_merge_recheck again shortly with the same arguments; if GitHub still disagrees, report it merged with its base and head unverified, and tell Julio.",
+      next: `pull_request_merge said it merged, but GitHub does not show it yet. Run t3_bot_merge_recheck again shortly with the same arguments; if GitHub still disagrees, report it merged with its base and head unverified, and tell ${ownerWords().name}.`,
     };
   }
   if (!shown.merged) {
@@ -479,7 +486,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
   if (intoCheckedBranch === false) {
     return {
       ...withUrl,
-      next: `It merged into ${shown.mergedInto ?? "another branch"}, not ${input.baseRef}, the branch the check allowed. ${ASK_JULIO}`,
+      next: `It merged into ${shown.mergedInto ?? "another branch"}, not ${input.baseRef}, the branch the check allowed. ${askOwner()}`,
     };
   }
   if (headIsApproved !== true) {
@@ -487,8 +494,8 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
       ...withUrl,
       next:
         headIsApproved === false
-          ? `The head that merged (${shown.mergedHead?.slice(0, 12)}) is not ${input.headSha.slice(0, 12)}, the head the check approved: commits nobody reviewed merged with it. ${ASK_JULIO}`
-          : `GitHub did not say which head merged, so it may not be the one the check approved. ${ASK_JULIO}`,
+          ? `The head that merged (${shown.mergedHead?.slice(0, 12)}) is not ${input.headSha.slice(0, 12)}, the head the check approved: commits nobody reviewed merged with it. ${askOwner()}`
+          : `GitHub did not say which head merged, so it may not be the one the check approved. ${askOwner()}`,
     };
   }
   if (shown.baseMoved === false && intoCheckedBranch === true) {
@@ -513,11 +520,11 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
     next:
       shown.baseMoved === true
         ? baseRewritten
-          ? `It merged onto a base that was force-pushed after the check (rewound or rewritten), so the commit the check saw is no longer under it. ${ASK_JULIO}`
+          ? `It merged onto a base that was force-pushed after the check (rewound or rewritten), so the commit the check saw is no longer under it. ${askOwner()}`
           : shown.landedCount === null
-            ? `It merged onto a base that changed after the check; GitHub could not list the commits that landed in between, so that list is unavailable. ${ASK_JULIO}`
-            : `It merged onto a base that changed after the check; these commits landed in between. ${ASK_JULIO}`
-        : `Whether the base moved could not be worked out (GitHub did not return the merge commit, a rebase of several commits, or a history that does not fit). ${ASK_JULIO}`,
+            ? `It merged onto a base that changed after the check; GitHub could not list the commits that landed in between, so that list is unavailable. ${askOwner()}`
+            : `It merged onto a base that changed after the check; these commits landed in between. ${askOwner()}`
+        : `Whether the base moved could not be worked out (GitHub did not return the merge commit, a rebase of several commits, or a history that does not fit). ${askOwner()}`,
   };
 });
 

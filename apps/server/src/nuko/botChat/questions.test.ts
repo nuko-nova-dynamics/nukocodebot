@@ -42,6 +42,11 @@ import {
 } from "./questions.ts";
 import { nukoAnswersHeldByStop } from "./stopHeld.ts";
 import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "../owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const botId = ThreadId.make("bot-nico");
 const isChatEvent = Schema.is(NukoBotChatEvent);
@@ -1293,3 +1298,18 @@ it.effect("a delegated child's background work does not hold a refused answer", 
     assert.lengthOf(sent(), 2);
   }).pipe(Effect.provide(chatLayer())),
 );
+
+it("names another owner in the draft they sent", () => {
+  setNukoOwner({ name: "Alex", pronouns: "they" });
+  const text = nukoQuestionAnswerText(
+    "Send this reply to Dana?",
+    [{ label: "Send" }, { label: "Discard" }],
+    { option: 0, draft },
+    undefined,
+    draft,
+  );
+  assert.include(
+    text,
+    "> Nuko: Alex pressed Send on this email. Alex did not change it. Send it exactly as written below, once.",
+  );
+});

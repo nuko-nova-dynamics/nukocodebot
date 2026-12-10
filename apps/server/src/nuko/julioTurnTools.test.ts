@@ -10,7 +10,7 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { describe } from "vite-plus/test";
+import { beforeEach, describe } from "vite-plus/test";
 
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -19,6 +19,10 @@ import { nukoBotGoalsUpdateAction } from "./botGoalsTool.ts";
 import { nukoBotProjectsUpdateAction } from "./botProjectsTool.ts";
 import { nukoBotNotificationsAction } from "./notifications/tools.ts";
 import { nukoTestBotRun } from "./testing/botRun.ts";
+import { setNukoOwner } from "./owner.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const here = EnvironmentId.make("env-here");
 const botId = ThreadId.make("bot-nico");
@@ -136,3 +140,16 @@ describe("tools that act only in a turn Julio's own message started", () => {
       }),
   );
 });
+
+it.effect("names another owner when it refuses a notification change", () =>
+  Effect.gen(function* () {
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    const refused = yield* Effect.flip(
+      world("onlySteered").run(Effect.asVoid(nukoBotNotificationsAction({ message: "list" }))),
+    );
+    assert.strictEqual(
+      refused.message,
+      "Only a turn Alex's own message started can change notification settings. Tell them what you would change and change it when they ask.",
+    );
+  }),
+);

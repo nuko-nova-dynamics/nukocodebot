@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import type { NukoLinkedBotReply } from "./linkedReply.ts";
 import { LINKED_REPLY_GIVE_UP_MS, makeLinkedReplyOutbox } from "./linkedReplyOutbox.ts";
+import * as Logger from "effect/Logger";
 
 const mac = EnvironmentId.make("env-mac");
 const film = ThreadId.make("thread-film");
@@ -33,6 +34,23 @@ const refused = new OrchestratorMcpFailure({
 });
 
 describe("makeLinkedReplyOutbox", () => {
+  it.effect("starts empty without a warning when the file is missing, and warns on a bad one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const warnings: Array<string> = [];
+      const logger = Logger.make((options) => void warnings.push(String(options.message)));
+      const open = makeLinkedReplyOutbox(dir, () => Effect.void).pipe(
+        Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+      );
+      assert.deepStrictEqual((yield* open).pending(), []);
+      assert.deepStrictEqual(warnings, []);
+      yield* fs.writeFileString(`${dir}/linked-bot-replies.json`, "{not json");
+      assert.deepStrictEqual((yield* open).pending(), []);
+      assert.lengthOf(warnings, 1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("keeps an answer through a restart while its machine is offline", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

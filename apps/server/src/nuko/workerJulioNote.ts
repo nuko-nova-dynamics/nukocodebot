@@ -5,6 +5,7 @@ import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 import { maskSecretsIncludingCitations } from "./memory/secrets.ts";
+import { ownerWords } from "./owner.ts";
 
 const QUOTE_MAX_CHARS = 300;
 const MAX_QUOTES = 3;
@@ -23,7 +24,9 @@ export const nukoWorkerJulioLine = (
     .filter((text) => text !== "")
     .slice(-MAX_QUOTES)
     .map((text) => `"${nukoClip(text, QUOTE_MAX_CHARS)}"`);
-  return quotes.length === 0 ? "" : `\n  Julio wrote to it in that turn: ${quotes.join(" then ")}`;
+  return quotes.length === 0
+    ? ""
+    : `\n  ${ownerWords().Name} wrote to it in that turn: ${quotes.join(" then ")}`;
 };
 
 /**

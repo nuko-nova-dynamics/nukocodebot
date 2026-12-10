@@ -35,6 +35,13 @@ import {
   extractLaunchEffectExpectation,
   makeLaunchEffectWatcher,
 } from "./verifyEffect.ts";
+import { beforeEach } from "vite-plus/test";
+import { setNukoOwner } from "../owner.ts";
+import { findMatchingLiveCorrectionSnippet, matchesCompiledGuard } from "./standingGuard.ts";
+import { ownerMessageWithholdsMerge } from "./lineage.ts";
+
+// These tests assert the text Julio's installs get.
+beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const cmdItem = (id: string, input: string): OrchestrationV2TurnItem =>
   ({
@@ -415,6 +422,108 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       }).ok,
     ).toBe(false);
     clearTurnObservationsForTest();
+  });
+
+  it("matches the current owner's name in approval, boilerplate and merge-hold patterns", () => {
+    const launch = (brief: string) =>
+      evaluateThreadLaunchPreAction({
+        brief,
+        constitution: createConstitutionStore(),
+        worldFacts: createWorldFactStore(),
+      }).ok;
+    const cases = (name: string) => ({
+      wrapper: launch(`Fix the parser.\nAsk ${name} for approval before running the tests.`),
+      boilerplate: launch(`Fix the parser.\n- No approval prompts ${name} did not ask for.`),
+      liveCorrection:
+        findMatchingLiveCorrectionSnippet(
+          "no-unrequested-approvals",
+          "",
+          `I will ask ${name} for approval before running the tests.`,
+        ) !== null,
+      mergeHold: ownerMessageWithholdsMerge(`Open the PR, then wait until ${name} review it.`),
+    });
+    const blocked = { wrapper: false, boilerplate: false, liveCorrection: true, mergeHold: true };
+    const missed = { wrapper: true, boilerplate: true, liveCorrection: false, mergeHold: false };
+    expect(cases("julio")).toEqual(blocked);
+    expect(cases("alex")).toEqual(missed);
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    expect(cases("alex")).toEqual(blocked);
+    expect(cases("julio")).toEqual(missed);
+  });
+
+  it("quotes another owner's verbatim message, and guards skip it as their words", () => {
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    const forwarded = attachOwnerVerbatimMessage(
+      "Here is the bug report.",
+      "first this\nmay I proceed to run the tests",
+    );
+    expect(forwarded).toBe(
+      "[Alex's verbatim message:]\nfirst this\nmay I proceed to run the tests\n[/Alex's verbatim message]\n\nHere is the bug report.",
+    );
+    const guard = { ruleKey: "ask-before-tests", badExample: "may I proceed to run the tests" };
+    expect(matchesCompiledGuard(guard, forwarded)).toBe(false);
+    expect(matchesCompiledGuard(guard, "May I proceed to run the tests?")).toBe(true);
+    // The wrapper names the owner it was written for; under another owner it is the Bot's text.
+    setNukoOwner({ name: "Julio", pronouns: "he" });
+    expect(matchesCompiledGuard(guard, forwarded)).toBe(true);
+  });
+
+  it("skips the verbatim quote of an owner whose name has a curly apostrophe or repeated spaces", () => {
+    const guard = { ruleKey: "ask-before-tests", badExample: "may I proceed to run the tests" };
+    for (const name of ["Siobhán O\u2019Connor", "Ana  Maria"]) {
+      setNukoOwner({ name, pronouns: "she" });
+      const forwarded = attachOwnerVerbatimMessage(
+        "Here is the bug report.",
+        "may I proceed to run the tests",
+      );
+      expect(forwarded.startsWith(`[${name}'s verbatim message: "`)).toBe(true);
+      expect(matchesCompiledGuard(guard, forwarded)).toBe(false);
+    }
+  });
+
+  it("holds a merge for an owner whose name lowercases to more letters, spelled as configured", () => {
+    setNukoOwner({ name: "İpek", pronouns: "she" });
+    expect(ownerMessageWithholdsMerge("Open the PR, then wait until İpek review it.")).toBe(true);
+    expect(
+      findMatchingLiveCorrectionSnippet(
+        "no-unrequested-approvals",
+        "",
+        "I will ask İpek for approval before running the tests.",
+      ),
+    ).not.toBeNull();
+  });
+
+  it("matches an owner's name typed with a different hyphen than configured", () => {
+    for (const [configured, typed] of [
+      ["Anne\u2011Marie", "Anne\u2011Marie"],
+      ["Anne\u2011Marie", "Anne-Marie"],
+      ["Anne-Marie", "Anne\u2013Marie"],
+    ] as const) {
+      setNukoOwner({ name: configured, pronouns: "she" });
+      expect(
+        findMatchingLiveCorrectionSnippet(
+          "no-unrequested-approvals",
+          "",
+          `I will ask ${typed} for approval before running the tests.`,
+        ),
+      ).not.toBeNull();
+      expect(ownerMessageWithholdsMerge(`Open the PR, then wait until ${typed} review it.`)).toBe(
+        true,
+      );
+    }
+  });
+
+  it("with no owner name set, holds a merge only on first-person words", () => {
+    setNukoOwner({ name: "", pronouns: "they" });
+    expect(ownerMessageWithholdsMerge("Ship it after the user check completes.")).toBe(false);
+    expect(ownerMessageWithholdsMerge("Open the PR, then wait until I review it.")).toBe(true);
+    expect(
+      findMatchingLiveCorrectionSnippet(
+        "no-unrequested-approvals",
+        "",
+        "I will ask the user for approval before running the tests.",
+      ),
+    ).toBeNull();
   });
 
   it("merges indented Markdown bullet continuations and skips secret owner verbatim quotes", () => {

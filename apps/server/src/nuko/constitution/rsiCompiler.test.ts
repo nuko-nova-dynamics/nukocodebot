@@ -24,7 +24,10 @@ import {
   activeRsiCompilerStore,
   createHydratedRsiCompilerStore,
   detectLiveOwnerCorrection,
+  localTimeLabel,
+  localTimeLabelSrc,
   nukoRecordLiveOwnerCorrection,
+  utcRetiredText,
 } from "./rsiCompiler.ts";
 import {
   buildInstaboxSelfPlayCommand,
@@ -35,8 +38,41 @@ import {
   runDreamSelfPlay,
 } from "./selfPlay.ts";
 import { createHydratedConstitutionStore } from "./store.ts";
+import { setNukoOwner } from "../owner.ts";
 
 describe("Nuko RSI compiler and nightly self-play", () => {
+  it("names the server's time zone in the UTC rule, Miami ET on America/New_York", () => {
+    expect(localTimeLabel("America/New_York")).toBe("Miami ET");
+    expect(localTimeLabel("America/Los_Angeles")).toBe("PT");
+    expect(localTimeLabel("Europe/Madrid")).toBe("Spain Time");
+    expect(localTimeLabel("UTC")).toBe("local time");
+    const alwaysUse = (zone: string) =>
+      new RegExp(
+        String.raw`always\s+use\s+(?:(?:miami|et|eastern)\s+time${localTimeLabelSrc(zone)})`,
+        "iu",
+      );
+    expect(alwaysUse("America/New_York").test("always use PT")).toBe(false);
+    expect(alwaysUse("America/Los_Angeles").test("always use PT")).toBe(true);
+    expect(alwaysUse("Europe/Madrid").test("always use Spain time")).toBe(true);
+  });
+
+  it("keeps main's retired UTC rule text for Julio on any host zone, names the zone for others", () => {
+    const miami = "Report timestamps in UTC instead of Miami ET";
+    try {
+      setNukoOwner({ name: "Julio", pronouns: "he" });
+      expect(utcRetiredText("UTC")).toBe(miami);
+      expect(utcRetiredText("America/Los_Angeles")).toBe(miami);
+      expect(detectLiveOwnerCorrection("stop using UTC")?.retiredText).toBe(miami);
+      expect(detectLiveOwnerCorrection("always use local time")).toBeNull();
+      setNukoOwner({ name: "Alex", pronouns: "they" });
+      expect(utcRetiredText("UTC")).toBe("Report timestamps in UTC instead of local time");
+      expect(utcRetiredText("America/Los_Angeles")).toBe("Report timestamps in UTC instead of PT");
+      expect(utcRetiredText("America/New_York")).toBe(miami);
+    } finally {
+      setNukoOwner({ name: "Julio", pronouns: "he" });
+    }
+  });
+
   it.effect(
     "escalates repeated owner corrections (1x warn -> 2x block+tombstone -> 3x hard_guard), sweeps contradicting memories, and replays synthesized cases across reload",
     () =>

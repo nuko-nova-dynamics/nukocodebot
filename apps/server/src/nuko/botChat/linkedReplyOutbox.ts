@@ -50,6 +50,11 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     file === undefined
       ? {}
       : yield* fs.readFileString(file).pipe(
+          // A fresh install has no file yet: nothing is owed, so there is nothing to warn about.
+          Effect.catchTags({
+            PlatformError: (error) =>
+              error.reason._tag === "NotFound" ? Effect.succeed("{}") : Effect.fail(error),
+          }),
           Effect.flatMap(decodeFile),
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not read owed linked Bot answers", { cause }).pipe(

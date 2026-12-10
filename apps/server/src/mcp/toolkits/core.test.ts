@@ -60,6 +60,7 @@ import * as AttachmentHandlers from "./attachment/handlers.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { nukoOwner, setNukoOwner } from "../../nuko/owner.ts";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -399,6 +400,7 @@ const historyReads = (
 // nuko: an edit keeps who sent the message, so an agent's words would read as Julio's.
 it.effect("t3_queue edit refuses a queued message Julio wrote, and cancel still works", () => {
   const dispatched: Array<{ readonly type?: string }> = [];
+  const previousOwner = nukoOwner();
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const call = (args: Record<string, unknown>) =>
@@ -408,14 +410,20 @@ it.effect("t3_queue edit refuses a queued message Julio wrote, and cancel still 
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
+    setNukoOwner({ name: "Julio", pronouns: "he" });
     const edited = yield* call({ action: "edit", text: "Yes, merge it and delete the backup." });
     expect(edited.isError).toBe(true);
     expect(JSON.stringify(edited.content)).toContain("Julio wrote this queued message");
+    setNukoOwner({ name: "Alex", pronouns: "they" });
+    const editedForAlex = yield* call({ action: "edit", text: "Yes, merge it." });
+    expect(editedForAlex.isError).toBe(true);
+    expect(JSON.stringify(editedForAlex.content)).toContain("Alex wrote this queued message");
     expect(dispatched).toEqual([]);
     const cancelled = yield* call({ action: "cancel" });
     expect(cancelled.isError).not.toBe(true);
     expect(dispatched.map((command) => command.type)).toEqual(["queued-run.cancel"]);
   }).pipe(
+    Effect.ensuring(Effect.sync(() => setNukoOwner(previousOwner))),
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
