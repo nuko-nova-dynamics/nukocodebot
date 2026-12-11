@@ -691,4 +691,270 @@ describe("nukoExtractPeerChat", () => {
       anchorMessageId: "g-in-1",
     });
   });
+
+  it("keeps the Bot's final reply in main chat when a worker or peer message arrives mid-run before Julio is answered", () => {
+    const rHuman = RunId.make("run-1441");
+    const workerId = ThreadId.make("mcp:launch:audit-lead");
+    const entries: NukoPeerScanEntry[] = [
+      {
+        kind: "user",
+        id: "u-julio",
+        messageId: "u-julio",
+        runId: rHuman,
+        text: "Figure it out - who is it",
+        createdAt: at(1),
+        createdBy: "user",
+        creationSource: "mobile",
+      },
+      { kind: "work", runId: rHuman },
+      {
+        kind: "user",
+        id: "w-reply",
+        messageId: "w-reply",
+        runId: rHuman,
+        text: "No. No reader signed in.",
+        createdAt: at(2),
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: {
+          environmentId: remoteEnv,
+          threadId: workerId,
+          title: "JWC facts audit",
+        },
+      },
+      {
+        kind: "assistant",
+        id: "a-julio-final",
+        runId: rHuman,
+        text: "It's Google Play reviewing the new Android build.",
+        createdAt: at(3),
+      },
+    ];
+
+    const extracted = nukoExtractPeerChat(entries, {
+      activeRunId: null,
+      homeEnvironmentId: homeEnv,
+    });
+    expect(extracted.peerMessageIds.has("w-reply")).toBe(true);
+    expect(extracted.entryPeerMessage.has("a-julio-final")).toBe(false);
+    expect(extracted.humanFinalReplyIds.has("a-julio-final")).toBe(true);
+
+    // Once Julio has received send_to_user in the run, a later linked worker steer still moves its reply out of main chat.
+    const rSentThenWorker = RunId.make("run-sent-then-worker");
+    const afterSent = nukoExtractPeerChat(
+      [
+        {
+          kind: "user",
+          id: "u-2",
+          messageId: "u-2",
+          runId: rSentThenWorker,
+          text: "did you get it?",
+          createdAt: at(1),
+          createdBy: "user",
+        },
+        { kind: "sent-to-user", runId: rSentThenWorker },
+        {
+          kind: "user",
+          id: "w-2",
+          messageId: "w-2",
+          runId: rSentThenWorker,
+          text: "Reader 13 done.",
+          createdAt: at(2),
+          createdBy: "agent",
+          creationSource: "mcp",
+          linkedSender: {
+            environmentId: remoteEnv,
+            threadId: workerId,
+            title: "JWC facts audit",
+          },
+        },
+        {
+          kind: "assistant",
+          id: "a-worker-2",
+          runId: rSentThenWorker,
+          text: "Logged reader 13 internally.",
+          createdAt: at(3),
+        },
+      ],
+      { activeRunId: null, homeEnvironmentId: homeEnv },
+    );
+    expect(afterSent.entryPeerMessage.has("a-worker-2")).toBe(true);
+    expect(afterSent.humanFinalReplyIds.has("a-worker-2")).toBe(false);
+
+    // A peer Bot steering before Julio is answered still takes reply ownership (matching OpenWorkService).
+    const rPeerTakeover = RunId.make("run-peer-takeover");
+    const peerTakeover = nukoExtractPeerChat(
+      [
+        {
+          kind: "user",
+          id: "u-peer-takeover",
+          messageId: "u-peer-takeover",
+          runId: rPeerTakeover,
+          text: "How did the login fix go?",
+          createdAt: at(1),
+          createdBy: "user",
+        },
+        {
+          kind: "user",
+          id: "p-takeover",
+          messageId: "p-takeover",
+          runId: rPeerTakeover,
+          text: "Peer question",
+          createdAt: at(2),
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: miamiId,
+        },
+        {
+          kind: "assistant",
+          id: "a-peer-takeover",
+          runId: rPeerTakeover,
+          text: "Private peer answer.",
+          createdAt: at(3),
+        },
+      ],
+      { activeRunId: null, homeEnvironmentId: homeEnv },
+    );
+    expect(peerTakeover.entryPeerMessage.has("a-peer-takeover")).toBe(true);
+    expect(peerTakeover.humanFinalReplyIds.has("a-peer-takeover")).toBe(false);
+
+    // After a peer Bot takes over, a subsequent linked worker steer switches peer ownership to the worker.
+    const rPeerThenWorker = RunId.make("run-peer-then-worker");
+    const peerThenWorker = nukoExtractPeerChat(
+      [
+        {
+          kind: "user",
+          id: "u-ptw",
+          messageId: "u-ptw",
+          runId: rPeerThenWorker,
+          text: "Check status",
+          createdAt: at(1),
+          createdBy: "user",
+        },
+        {
+          kind: "user",
+          id: "p-ptw",
+          messageId: "p-ptw",
+          runId: rPeerThenWorker,
+          text: "Peer question",
+          createdAt: at(2),
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: miamiId,
+        },
+        {
+          kind: "user",
+          id: "w-ptw",
+          messageId: "w-ptw",
+          runId: rPeerThenWorker,
+          text: "Worker note",
+          createdAt: at(3),
+          createdBy: "agent",
+          creationSource: "mcp",
+          linkedSender: {
+            environmentId: remoteEnv,
+            threadId: workerId,
+            title: "JWC facts audit",
+          },
+        },
+        {
+          kind: "assistant",
+          id: "a-ptw",
+          runId: rPeerThenWorker,
+          text: "Worker reply.",
+          createdAt: at(4),
+        },
+      ],
+      { activeRunId: null, homeEnvironmentId: homeEnv },
+    );
+    expect(peerThenWorker.entryPeerMessage.get("a-ptw")?.peer.key).toBe(`${remoteEnv}:${workerId}`);
+
+    // Once a provider-labelled final_answer ran for Julio, trailing work before a linked worker steer still hands off.
+    const rFinalThenWork = RunId.make("run-final-then-work");
+    const afterFinal = nukoExtractPeerChat(
+      [
+        {
+          kind: "user",
+          id: "u-3",
+          messageId: "u-3",
+          runId: rFinalThenWork,
+          text: "Status?",
+          createdAt: at(1),
+          createdBy: "user",
+        },
+        {
+          kind: "assistant",
+          id: "a-final",
+          runId: rFinalThenWork,
+          text: "All green.",
+          createdAt: at(2),
+          phase: "final_answer",
+        },
+        { kind: "work", runId: rFinalThenWork },
+        {
+          kind: "user",
+          id: "w-3",
+          messageId: "w-3",
+          runId: rFinalThenWork,
+          text: "Worker ping",
+          createdAt: at(3),
+          createdBy: "agent",
+          creationSource: "mcp",
+          linkedSender: {
+            environmentId: remoteEnv,
+            threadId: workerId,
+            title: "JWC facts audit",
+          },
+        },
+        {
+          kind: "assistant",
+          id: "a-peer-3",
+          runId: rFinalThenWork,
+          text: "Worker wrap-up.",
+          createdAt: at(4),
+          phase: "final_answer",
+        },
+      ],
+      { activeRunId: null, homeEnvironmentId: homeEnv },
+    );
+    expect(afterFinal.humanAnsweredReplyIds.has("a-final")).toBe(true);
+    expect(afterFinal.entryPeerMessage.has("a-peer-3")).toBe(true);
+    expect(afterFinal.humanFinalReplyIds.has("a-peer-3")).toBe(false);
+
+    // Without a peer steer, a pre-hook final_answer followed by work stays suppressed when a later reply finishes the run.
+    const rStopHook = RunId.make("run-stop-hook");
+    const stopHook = nukoExtractPeerChat(
+      [
+        {
+          kind: "user",
+          id: "u-hook",
+          messageId: "u-hook",
+          runId: rStopHook,
+          text: "Check status",
+          createdAt: at(1),
+          createdBy: "user",
+        },
+        {
+          kind: "assistant",
+          id: "a-pre-hook",
+          runId: rStopHook,
+          text: "Initial check.",
+          createdAt: at(2),
+          phase: "final_answer",
+        },
+        { kind: "work", runId: rStopHook },
+        {
+          kind: "assistant",
+          id: "a-post-hook",
+          runId: rStopHook,
+          text: "Final verified answer.",
+          createdAt: at(3),
+          phase: "final_answer",
+        },
+      ],
+      { activeRunId: null, homeEnvironmentId: homeEnv },
+    );
+    expect(stopHook.humanAnsweredReplyIds.has("a-pre-hook")).toBe(false);
+    expect(stopHook.humanFinalReplyIds.has("a-post-hook")).toBe(true);
+  });
 });

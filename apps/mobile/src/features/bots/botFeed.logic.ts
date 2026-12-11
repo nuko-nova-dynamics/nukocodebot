@@ -389,10 +389,12 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
       if (sawWork) result.push({ kind: "work", runId: entry.runId ?? null });
       continue;
     }
+    if (entry.type === "sent-message") {
+      result.push({ kind: "sent-to-user", runId: entry.runId ?? null });
+      continue;
+    }
     const workRunId =
-      entry.type === "sent-message" || entry.type === "html-render" || entry.type === "mcp-app"
-        ? (entry.runId ?? null)
-        : null;
+      entry.type === "html-render" || entry.type === "mcp-app" ? (entry.runId ?? null) : null;
     result.push({ kind: "work", runId: workRunId });
   }
   return result;

@@ -949,4 +949,65 @@ describe("createBotFeedDeriver", () => {
       ["a-routine-private", "system-reply"],
     ]);
   });
+
+  it("shows the Bot's final reply in mobile chat when a worker message steers into an unanswered human run", () => {
+    const derive = createBotFeedDeriver();
+    const runId = RunId.make("run-1441");
+    const workerReply: ThreadFeedEntry = {
+      type: "message",
+      id: "w-reply",
+      createdAt: at(2),
+      message: {
+        id: MessageId.make("w-reply"),
+        role: "user",
+        text: "No. No reader signed in.",
+        attachments: [],
+        runId,
+        streaming: false,
+        visibility: "local",
+        sourceThreadId: threadId,
+        createdAt: at(2),
+        updatedAt: at(2),
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: {
+          environmentId: EnvironmentId.make("env:buypower"),
+          threadId: ThreadId.make("mcp:launch:audit-lead"),
+          title: "JWC facts audit",
+        },
+      },
+    };
+    const feed: ThreadFeedEntry[] = [
+      {
+        type: "message",
+        id: "u-julio",
+        createdAt: at(1),
+        message: {
+          id: MessageId.make("u-julio"),
+          role: "user",
+          text: "Figure it out - who is it",
+          attachments: [],
+          runId,
+          streaming: false,
+          visibility: "local",
+          sourceThreadId: threadId,
+          createdAt: at(1),
+          updatedAt: at(1),
+          createdBy: "user",
+          creationSource: "mobile",
+        },
+      },
+      workerReply,
+      message(
+        "a-julio",
+        "assistant",
+        3,
+        "It's Google Play reviewing the new Android build.",
+        runId,
+      ),
+    ];
+
+    const { rows } = derive(feed, { ...settled, greeting: null });
+    expect(rows.map((row) => row.id)).toEqual(["u-julio", "nuko-peer-chat:w-reply", "a-julio"]);
+  });
 });

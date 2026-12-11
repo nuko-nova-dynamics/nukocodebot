@@ -849,6 +849,47 @@ describe("deriveBotTimelineRows", () => {
     ]);
   });
 
+  it("keeps the Bot's final reply in main chat when a worker message steers into an unanswered human run", () => {
+    const humanRun = RunId.make("run-1441");
+    const workerBase = message("worker-reply", "user", 2, "No. No reader signed in.", humanRun);
+    if (workerBase.kind !== "message") throw new Error("expected message");
+    const workerMsg: TimelineEntry = {
+      ...workerBase,
+      message: {
+        ...workerBase.message,
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: {
+          environmentId: "env:buypower" as never,
+          threadId: "mcp:launch:audit-lead" as never,
+          title: "JWC facts audit",
+        },
+      },
+    };
+    const rows = chatRows({
+      timelineEntries: [
+        message("setup", "user", 0),
+        message("u-julio", "user", 1, "Figure it out - who is it", humanRun),
+        workerMsg,
+        message(
+          "a-julio",
+          "assistant",
+          3,
+          "It's Google Play reviewing the new Android build.",
+          humanRun,
+        ),
+      ],
+      isWorking: false,
+    });
+    expect(
+      rows.map((row) =>
+        row.kind === "nuko-peer-chat"
+          ? `peer:${row.marker.peer.key}:${row.marker.messageCount}`
+          : row.id,
+      ),
+    ).toEqual(["u-julio", "peer:env:buypower:mcp:launch:audit-lead:1", "a-julio"]);
+  });
+
   it("keeps the reply to a folded user_input_request questionAnswer in main chat during a peer-started run", () => {
     const peerRun = RunId.make("run-peer-q");
     const fromNicoBase = message("from-nico", "user", 1, "Check Joel's email.", peerRun);

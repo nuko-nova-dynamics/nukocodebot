@@ -210,6 +210,26 @@ export function isBotPeerMessage(message: {
 }
 
 /**
+ * Whether a peer-shaped user-role message came from a linked non-Bot worker thread (`linkedSender`
+ * without `nukoBot` and outside a named Bot group) rather than from a peer Bot.
+ */
+export function isBotLinkedWorkerMessage(message: {
+  readonly id?: string | undefined;
+  readonly scheduledTaskId?: string | undefined;
+  readonly senderThreadId?: string | undefined;
+  readonly linkedSender?: { readonly nukoBot?: unknown } | undefined;
+  readonly nukoBotGroup?: unknown;
+}): boolean {
+  return (
+    isBotPeerMessage(message) &&
+    message.nukoBotGroup === undefined &&
+    message.senderThreadId === undefined &&
+    message.linkedSender !== undefined &&
+    message.linkedSender.nukoBot === undefined
+  );
+}
+
+/**
  * Classifies a Nuko/server housekeeping user-role message in a Bot's thread (pre-compaction
  * memory flush, idle/on-return `/compact`, usage-limit auto-resume, system backup continuation,
  * or other non-peer server/system prompts) using message metadata rather than text matching.

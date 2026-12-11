@@ -18,6 +18,7 @@ import {
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { type NukoBotAction, nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput"; // nuko:
 import {
   createPeerGapBuffer,
   nukoExtractPeerChat,
@@ -274,10 +275,11 @@ function toPeerScanEntries(timelineEntries: ReadonlyArray<TimelineEntry>): NukoP
       result.push({ kind: "work", runId: entry.projectedItem.item.runId ?? null });
       continue;
     }
-    const workRunId =
-      entry.kind === "sent-message" || entry.kind === "html-render" || entry.kind === "mcp-app"
-        ? entry.runId
-        : null;
+    if (entry.kind === "sent-message") {
+      result.push({ kind: "sent-to-user", runId: entry.runId });
+      continue;
+    }
+    const workRunId = entry.kind === "html-render" || entry.kind === "mcp-app" ? entry.runId : null;
     result.push({ kind: "work", runId: workRunId });
   }
   return result;
@@ -374,6 +376,12 @@ export function deriveBotPeerConversationsFromItems(
           createdAt: DateTime.formatIso(item.completedAt ?? item.updatedAt),
         });
       } else if (
+        item.type === "dynamic_tool" &&
+        item.status === "completed" &&
+        sentMessageFromToolItem({ toolName: item.toolName, output: item.output }) !== undefined
+      ) {
+        entries.push({ kind: "sent-to-user", runId: item.runId });
+      } else if (
         item.type !== "reasoning" &&
         item.type !== "todo_list" &&
         item.type !== "checkpoint"
@@ -462,6 +470,9 @@ export function deriveBotTimelineRows(
             createdBy: "user",
           },
         ];
+      }
+      if (entry.kind === "sent-message") {
+        return [{ role: "sent-to-user", runId: entry.runId }];
       }
       const quiet =
         entry.kind === "work" &&
@@ -1045,7 +1056,10 @@ export interface BotChatLine {
 }
 
 /** A message, or anything else the Bot did except thinking and plan updates. */
-export type BotChatEntry = BotChatLine | { readonly role: "work" };
+export type BotChatEntry =
+  | BotChatLine
+  | { readonly role: "sent-to-user"; readonly runId: string | null }
+  | { readonly role: "work" };
 
 /**
  * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
@@ -1071,6 +1085,7 @@ export function botChatRules(
   }
   const classified = nukoExtractPeerChat(
     lines.map((line): NukoPeerScanEntry => {
+      if (line.role === "sent-to-user") return { kind: "sent-to-user", runId: line.runId };
       if (line.role === "work") return { kind: "work" };
       if (line.role === "user") {
         return {

@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   applyNukoBotChainUpdate,
+  EnvironmentId,
   MessageId,
   type NukoBotChainUpdate,
   type OrchestrationV2DomainEvent,
@@ -113,7 +114,13 @@ const world = (
   input: {
     readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
     readonly turnItemsByRun?: Readonly<Record<string, ReadonlyArray<OrchestrationV2TurnItem>>>;
-    readonly runs?: ReadonlyArray<{ readonly id: RunId; readonly ordinal: number }>;
+    readonly runs?: ReadonlyArray<{
+      readonly id: RunId;
+      readonly ordinal: number;
+      readonly userMessageId?: MessageId;
+      readonly restartContinuationOfRunId?: RunId;
+      readonly backgroundContinuationOfRunId?: RunId;
+    }>;
     readonly replies?: ReadonlyArray<{ readonly at: number; readonly text: string }>;
     readonly activeRunId?: RunId | null;
     readonly initialChatLine?: {
@@ -643,5 +650,232 @@ it.effect(
       });
       yield* urgentWorld.reactor.backfill();
       assert.strictEqual(urgentWorld.config().messagePreview, "Action needed.");
+    }),
+);
+
+it.effect(
+  "keeps the Bot's sidebar line on its reply to Julio when a worker steers into an unanswered human run",
+  () =>
+    Effect.gen(function* () {
+      const { reactor, config } = world({
+        turnItems: [
+          userItem("julio-1441", 1_000, "Figure it out - who is it", { ordinal: 1 }),
+          userItem("worker-1441", 2_000, "No. No reader signed in.", {
+            ordinal: 2,
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender: {
+              environmentId: EnvironmentId.make("env:buypower"),
+              threadId: ThreadId.make("mcp:launch:audit-lead"),
+              title: "JWC facts audit",
+            },
+          }),
+          assistantItem("reply-1441", 3_000, "It's Google Play reviewing the new Android build.", {
+            ordinal: 3,
+          }),
+        ],
+      });
+      yield* reactor.onRunSettled(settled);
+      assert.deepStrictEqual(config().chatLine, {
+        at: iso(3_000),
+        text: "It's Google Play reviewing the new Android build.",
+      });
+
+      // Restarting after the worker steer before the Bot replied must still inherit human ownership.
+      const resumedRunId = RunId.make("run-1441-resumed");
+      const resumedWorld = world({
+        runs: [
+          { id: runId, ordinal: 2, userMessageId: MessageId.make("julio-1441") },
+          {
+            id: resumedRunId,
+            ordinal: 3,
+            restartContinuationOfRunId: runId,
+            userMessageId: MessageId.make("message:restart-continuation:run-2"),
+          },
+        ],
+        turnItemsByRun: {
+          [runId]: [
+            userItem("julio-1441", 1_000, "Figure it out - who is it", { ordinal: 1 }),
+            userItem("worker-1441", 2_000, "No. No reader signed in.", {
+              ordinal: 2,
+              createdBy: "agent",
+              creationSource: "mcp",
+              linkedSender: {
+                environmentId: EnvironmentId.make("env:buypower"),
+                threadId: ThreadId.make("mcp:launch:audit-lead"),
+                title: "JWC facts audit",
+              },
+            }),
+          ],
+          [resumedRunId]: [
+            userItem("message:restart-continuation:run-2", 3_000, "Continue where you left off.", {
+              runId: resumedRunId,
+              ordinal: 1,
+              createdBy: "agent",
+              creationSource: "server",
+            }),
+            assistantItem(
+              "reply-1441-resumed",
+              4_000,
+              "It's Google Play reviewing the new Android build.",
+              { runId: resumedRunId, ordinal: 2 },
+            ),
+          ],
+        },
+      });
+      yield* resumedWorld.reactor.onRunSettled({
+        type: "thread.run_settled",
+        threadId: botId,
+        runId: resumedRunId,
+      });
+      assert.deepStrictEqual(resumedWorld.config().chatLine, {
+        at: iso(4_000),
+        text: "It's Google Play reviewing the new Android build.",
+      });
+
+      // When Julio was already answered via send_to_user before a restart, a linked worker steer in
+      // the resumed run must NOT overwrite Julio's sidebar line with a private worker wrap-up.
+      const answeredCutRun = RunId.make("run-answered-cut");
+      const answeredResumedRun = RunId.make("run-answered-resumed");
+      const answeredWorld = world({
+        runs: [
+          { id: answeredCutRun, ordinal: 4, userMessageId: MessageId.make("julio-answered") },
+          {
+            id: answeredResumedRun,
+            ordinal: 5,
+            restartContinuationOfRunId: answeredCutRun,
+            userMessageId: MessageId.make("message:restart-continuation:run-answered-cut"),
+          },
+        ],
+        initialChatLine: { at: iso(2_000), text: "Both items are moving." },
+        turnItemsByRun: {
+          [answeredCutRun]: [
+            userItem("julio-answered", 1_000, "Did you get it?", {
+              runId: answeredCutRun,
+              ordinal: 1,
+            }),
+            {
+              ...sendItem("sent-before-restart", 2_000, "Both items are moving."),
+              runId: answeredCutRun,
+              ordinal: 2,
+            } as unknown as OrchestrationV2TurnItem,
+          ],
+          [answeredResumedRun]: [
+            userItem(
+              "message:restart-continuation:run-answered-cut",
+              3_000,
+              "Continue where you left off.",
+              {
+                runId: answeredResumedRun,
+                ordinal: 1,
+                createdBy: "agent",
+                creationSource: "server",
+              },
+            ),
+            userItem("worker-after-restart", 4_000, "Reader 13 finished.", {
+              runId: answeredResumedRun,
+              ordinal: 2,
+              createdBy: "agent",
+              creationSource: "mcp",
+              linkedSender: {
+                environmentId: EnvironmentId.make("env:buypower"),
+                threadId: ThreadId.make("mcp:launch:audit-lead"),
+                title: "JWC facts audit",
+              },
+            }),
+            assistantItem("private-worker-wrap", 5_000, "Logged reader 13 internally.", {
+              runId: answeredResumedRun,
+              ordinal: 3,
+            }),
+          ],
+        },
+      });
+      yield* answeredWorld.reactor.onRunSettled({
+        type: "thread.run_settled",
+        threadId: botId,
+        runId: answeredResumedRun,
+      });
+      assert.deepStrictEqual(answeredWorld.config().chatLine, {
+        at: iso(2_000),
+        text: "Both items are moving.",
+      });
+
+      // A human-origin background wake that restarts and is steered by a linked worker must not
+      // treat the wake as an unanswered human turn, so the worker wrap-up stays private.
+      const bgHumanRun = RunId.make("run-bg-human");
+      const bgWakeRun = RunId.make("run-bg-wake");
+      const bgResumedRun = RunId.make("run-bg-resumed");
+      const bgWorld = world({
+        runs: [
+          { id: bgHumanRun, ordinal: 6, userMessageId: MessageId.make("julio-bg") },
+          {
+            id: bgWakeRun,
+            ordinal: 7,
+            backgroundContinuationOfRunId: bgHumanRun,
+          },
+          {
+            id: bgResumedRun,
+            ordinal: 8,
+            restartContinuationOfRunId: bgWakeRun,
+            userMessageId: MessageId.make("message:restart-continuation:run-bg-wake"),
+          },
+        ],
+        initialChatLine: { at: iso(2_000), text: "Watching the deploy." },
+        turnItemsByRun: {
+          [bgHumanRun]: [
+            userItem("julio-bg", 1_000, "Watch the deploy.", {
+              runId: bgHumanRun,
+              ordinal: 1,
+            }),
+            assistantItem("reply-bg-human", 2_000, "Watching the deploy.", {
+              runId: bgHumanRun,
+              ordinal: 2,
+            }),
+          ],
+          [bgWakeRun]: [
+            notificationItem("bg-wake-note", 3_000, "Background command finished", {
+              runId: bgWakeRun,
+              ordinal: 1,
+            }),
+          ],
+          [bgResumedRun]: [
+            userItem(
+              "message:restart-continuation:run-bg-wake",
+              4_000,
+              "Continue where you left off.",
+              {
+                runId: bgResumedRun,
+                ordinal: 1,
+                createdBy: "agent",
+                creationSource: "server",
+              },
+            ),
+            userItem("worker-after-bg-restart", 5_000, "Audit chunk 2 finished.", {
+              runId: bgResumedRun,
+              ordinal: 2,
+              createdBy: "agent",
+              creationSource: "mcp",
+              linkedSender: {
+                environmentId: EnvironmentId.make("env:buypower"),
+                threadId: ThreadId.make("mcp:launch:audit-lead"),
+                title: "JWC facts audit",
+              },
+            }),
+            assistantItem("private-bg-worker-wrap", 6_000, "Logged audit chunk 2 internally.", {
+              runId: bgResumedRun,
+              ordinal: 3,
+            }),
+          ],
+        },
+      });
+      yield* bgWorld.reactor.onRunSettled({
+        type: "thread.run_settled",
+        threadId: botId,
+        runId: bgResumedRun,
+      });
+      assert.deepStrictEqual(bgWorld.config().chatLine, {
+        at: iso(2_000),
+        text: "Watching the deploy.",
+      });
     }),
 );

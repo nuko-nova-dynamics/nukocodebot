@@ -172,9 +172,15 @@ export const makeNukoBotChatLine = (
             chain: [],
             effectiveStartedBy: undefined,
             inheritedOwner: undefined,
+            inheritedHumanUnanswered: undefined,
           })),
         )
-      : { chain: [], effectiveStartedBy: undefined, inheritedOwner: undefined };
+      : {
+          chain: [],
+          effectiveStartedBy: undefined,
+          inheritedOwner: undefined,
+          inheritedHumanUnanswered: undefined,
+        };
     const chatRun = localChatRun || continuation.inheritedOwner === "human";
     let reply: ShownLine | null = null;
     if (ended && chatRun) {
@@ -202,6 +208,7 @@ export const makeNukoBotChatLine = (
               );
         last = nukoRunHumanRepliesFromTurnItems(turnItems, {
           initialOwner: continuation.inheritedOwner,
+          initialHumanUnanswered: continuation.inheritedHumanUnanswered,
           messageTextById,
         }).at(-1);
       } else {
@@ -226,6 +233,7 @@ export const makeNukoBotChatLine = (
         );
         last = nukoRunHumanReplies(continuation.effectiveStartedBy, runUsers, messages, {
           initialOwner: continuation.inheritedOwner,
+          initialHumanUnanswered: continuation.inheritedHumanUnanswered,
         }).at(-1);
       }
       if (last !== undefined)
@@ -302,6 +310,7 @@ export const makeNukoBotChatLine = (
           turnItemTypes: [
             "user_message",
             "assistant_message",
+            "dynamic_tool",
             "user_input_request",
             "notification",
           ],
