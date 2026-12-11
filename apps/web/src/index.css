@@ -1289,7 +1289,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 :root {
   color-scheme: light;
   --radius: 0.5rem;
-  --background: var(--color-zinc-25);
+  --background: var(--nk-ground-top);
   --app-chrome-background: var(--background);
   --toolbar-background: var(--app-chrome-background);
   --toolbar-foreground: var(--foreground);
@@ -1298,35 +1298,35 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --toolbar-control-foreground: var(--foreground);
   --toolbar-control-hover: var(--accent);
   --surface-raised: color-mix(in srgb, var(--card) 20%, transparent);
-  --foreground: var(--color-zinc-900);
-  --card: var(--color-white);
-  --card-foreground: var(--color-zinc-900);
-  --popover: var(--color-white);
-  --popover-foreground: var(--color-zinc-900);
-  --primary: oklch(0.488 0.217 264);
+  --foreground: #131a2b;
+  --card: #ffffff;
+  --card-foreground: #131a2b;
+  --popover: #ffffff;
+  --popover-foreground: #131a2b;
+  --primary: #2f55d4;
   --primary-foreground: var(--color-white);
-  --secondary: var(--color-zinc-50);
-  --secondary-foreground: var(--color-zinc-800);
-  --muted: var(--color-zinc-50);
-  --muted-foreground: var(--color-zinc-500);
+  --secondary: rgb(19 26 43 / 4%);
+  --secondary-foreground: #1d2538;
+  --muted: rgb(19 26 43 / 4%);
+  --muted-foreground: #475269;
   --placeholder: var(--muted-foreground);
-  --secondary-label: var(--muted-foreground);
-  --icon-muted: var(--muted-foreground);
+  --secondary-label: #535d75;
+  --icon-muted: #5c6680;
   /* One step past the accent, so a user turn stands off the near-white canvas. */
-  --message-surface: color-mix(in srgb, var(--color-zinc-200) 55%, var(--color-zinc-100));
+  --message-surface: #e1e7f0;
   --message-foreground: var(--foreground);
   --message-action: var(--primary);
   --message-action-foreground: var(--primary-foreground);
   --message-action-hover: color-mix(in srgb, var(--primary) 90%, var(--background));
-  --accent: var(--color-zinc-100);
-  --accent-foreground: var(--color-zinc-900);
+  --accent: rgb(19 26 43 / 5%);
+  --accent-foreground: #131a2b;
   --error: var(--color-red-500);
   --error-foreground: var(--color-red-700);
   --tool-error-icon: var(--error);
   --error-surface: color-mix(in srgb, var(--error) 8%, transparent);
   --destructive: var(--error);
-  --border: var(--color-zinc-200);
-  --input: var(--color-zinc-300);
+  --border: rgb(19 26 43 / 10%);
+  --input: rgb(19 26 43 / 16%);
   --ring: var(--primary);
   --destructive-foreground: var(--error-foreground);
   --info: var(--color-blue-500);
@@ -1347,13 +1347,13 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --update-foreground: var(--primary);
   /* Keep every sidebar primitive on the same light surface hierarchy, including
      portaled mobile sheets and settings navigation outside the app sidebar. */
-  --sidebar: var(--color-zinc-50);
+  --sidebar: var(--nk-ground-top);
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: var(--color-zinc-100);
-  --sidebar-row-hover: var(--color-zinc-25);
-  --sidebar-row-active: var(--color-white);
-  --sidebar-row-selected: var(--color-white);
+  --sidebar-control-surface: rgb(19 26 43 / 5%);
+  --sidebar-row-hover: rgb(19 26 43 / 5%);
+  --sidebar-row-active: rgb(19 26 43 / 8%);
+  --sidebar-row-selected: rgb(19 26 43 / 8%);
   --sidebar-border: var(--border);
   --sidebar-stage-fade: var(--sidebar);
   --code-background: color-mix(in srgb, var(--card) 90%, var(--background));
@@ -1368,28 +1368,28 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     /* The canvas is true black, matching the sidebar. Raised surfaces keep the tone they had
        over neutral-950, so cards, popovers, and the composer still lift. Borders and hover
        states provide separation without milky gray fills. */
-    --background: #000;
-    --surface-raised: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
-    --foreground: var(--color-neutral-100);
-    --card: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
-    --card-foreground: var(--color-neutral-100);
-    --popover: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
-    --popover-foreground: var(--color-neutral-100);
-    --primary: oklch(0.571 0.21 264);
-    --secondary: --alpha(var(--color-white) / 3%);
+    --background: var(--nk-ground-top);
+    --surface-raised: #222a3f;
+    --foreground: #edf1f8;
+    --card: #222a3f;
+    --card-foreground: #edf1f8;
+    --popover: #222a3f;
+    --popover-foreground: #edf1f8;
+    --primary: #8aa6ff;
+    --secondary: rgb(255 255 255 / 4%);
     --secondary-foreground: var(--color-neutral-100);
-    --muted: --alpha(var(--color-white) / 3%);
-    --muted-foreground: var(--color-neutral-400);
-    --accent: --alpha(var(--color-white) / 4%);
+    --muted: rgb(255 255 255 / 4%);
+    --muted-foreground: #aeb8cb;
+    --accent: rgb(255 255 255 / 5%);
     --accent-foreground: var(--color-neutral-100);
     /* A user turn sits above the composer tone, level with the selected sidebar row. */
-    --message-surface: color-mix(in srgb, var(--color-neutral-950) 92%, var(--color-white));
+    --message-surface: #2a3350;
     --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
     --error-foreground: var(--color-red-400);
     --tool-error-icon: #fca5a5;
     --error-surface: color-mix(in srgb, var(--error) 16%, transparent);
-    --border: --alpha(var(--color-white) / 8%);
-    --input: --alpha(var(--color-white) / 11%);
+    --border: rgb(255 255 255 / 8%);
+    --input: rgb(255 255 255 / 13%);
     --info-foreground: var(--color-blue-400);
     --read-aloud-block: color-mix(in srgb, var(--info) 22%, transparent);
     --read-aloud-word: color-mix(in srgb, var(--info) 55%, transparent);
@@ -1398,14 +1398,17 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --warning-foreground: var(--color-amber-400);
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
     --update-foreground: var(--color-blue-400);
-    --sidebar: var(--card);
-    --sidebar-control-surface: var(--muted);
-    --sidebar-row-hover: var(--accent);
-    --sidebar-row-active: var(--accent);
-    --sidebar-row-selected: var(--muted);
-    --sidebar-stage-fade: var(--card);
+    --sidebar: var(--nk-ground-top);
+    --sidebar-control-surface: rgb(255 255 255 / 5%);
+    --sidebar-row-hover: rgb(255 255 255 / 5%);
+    --sidebar-row-active: rgb(255 255 255 / 9%);
+    --sidebar-row-selected: rgb(255 255 255 / 9%);
+    --sidebar-stage-fade: var(--sidebar);
     --terminal-cursor: rgb(180 203 255);
     --terminal-selection-background: rgb(180 203 255 / 25%);
+    --primary-foreground: #0c1220;
+    --secondary-label: #939eb3;
+    --icon-muted: #98a3b8;
   }
 }
 
@@ -1413,48 +1416,48 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
    zinc hierarchy: zinc-50 navigation, zinc-25 hover, and white selected/raised
    surfaces. */
 [data-app-sidebar] {
-  --background: var(--color-zinc-25);
-  --foreground: var(--color-zinc-900);
-  --card: var(--color-white);
-  --card-foreground: var(--color-zinc-900);
-  --accent: var(--color-zinc-100);
-  --accent-foreground: var(--color-zinc-900);
-  --muted: var(--color-zinc-50);
-  --muted-foreground: var(--color-zinc-500);
-  --border: var(--color-zinc-200);
-  --input: var(--color-zinc-300);
-  --sidebar: var(--color-zinc-50);
-  --sidebar-foreground: var(--color-zinc-900);
-  --sidebar-muted-foreground: var(--color-zinc-500);
-  --sidebar-control-surface: var(--color-zinc-100);
-  --sidebar-row-hover: var(--color-zinc-25);
-  --sidebar-row-active: var(--color-white);
-  --sidebar-row-selected: var(--color-white);
-  --sidebar-border: var(--color-zinc-200);
+  --background: var(--nk-ground-top);
+  --foreground: #131a2b;
+  --card: #ffffff;
+  --card-foreground: #131a2b;
+  --accent: rgb(19 26 43 / 5%);
+  --accent-foreground: #131a2b;
+  --muted: rgb(19 26 43 / 4%);
+  --muted-foreground: #475269;
+  --border: rgb(19 26 43 / 10%);
+  --input: rgb(19 26 43 / 16%);
+  --sidebar: var(--nk-ground-top);
+  --sidebar-foreground: #131a2b;
+  --sidebar-muted-foreground: #475269;
+  --sidebar-control-surface: rgb(19 26 43 / 5%);
+  --sidebar-row-hover: rgb(19 26 43 / 5%);
+  --sidebar-row-active: rgb(19 26 43 / 8%);
+  --sidebar-row-selected: rgb(19 26 43 / 8%);
+  --sidebar-border: rgb(19 26 43 / 10%);
   --sidebar-stage-fade: var(--sidebar);
 
   @variant dark {
-    --background: #000;
-    --foreground: #f1f3f7;
-    --card: #000;
+    --background: var(--nk-ground-top);
+    --foreground: #edf1f8;
+    --card: #222a3f;
     --card-foreground: var(--foreground);
-    --accent: #191a1d;
-    --accent-foreground: #f7f9ff;
-    --muted: #0a0a0a;
-    --muted-foreground: #a3a3a3;
+    --accent: rgb(255 255 255 / 5%);
+    --accent-foreground: #edf1f8;
+    --muted: rgb(255 255 255 / 4%);
+    --muted-foreground: #aeb8cb;
     --border: rgb(255 255 255 / 8%);
-    --input: rgb(255 255 255 / 18%);
-    --sidebar: var(--card);
+    --input: rgb(255 255 255 / 13%);
+    --sidebar: var(--nk-ground-top);
     --sidebar-foreground: var(--foreground);
     --sidebar-muted-foreground: var(--muted-foreground);
     --sidebar-control-surface: var(--muted);
-    --sidebar-row-hover: color-mix(in srgb, var(--contrast-foreground) 8%, transparent);
-    --sidebar-row-active: color-mix(in srgb, var(--contrast-foreground) 11%, transparent);
-    --sidebar-row-selected: color-mix(in srgb, var(--contrast-foreground) 7%, transparent);
+    --sidebar-row-hover: rgb(255 255 255 / 5%);
+    --sidebar-row-active: rgb(255 255 255 / 9%);
+    --sidebar-row-selected: rgb(255 255 255 / 9%);
     --sidebar-border: var(--border);
-    --sidebar-stage-fade: var(--card);
+    --sidebar-stage-fade: var(--sidebar);
     /* Row metadata sits a step below read titles (75% white). */
-    --secondary-label: #8f8f8f;
+    --secondary-label: #939eb3;
   }
 }
 
@@ -2932,4 +2935,126 @@ code {
 
 .messages-timeline-scroll:focus-visible {
   outline: none;
+}
+
+/* Nuko glass. Three layers carry meaning: the sky ground, glass for anything that floats over
+   moving content (navigation, headers, the composer, sheets), and solid raised surfaces for
+   decisions. The accent is reserved for what needs the user. The --nk-* roles alias the app's
+   semantic tokens, so built-in and custom themes restyle them too; the default theme above sets
+   the Nuko palette. Contrast over the glass as composited on the ground (nukoGlassTokens.test.ts):
+   light ink 15.9:1, ink-2 7.2:1, ink-3 5.5:1 (4.8:1 on bare ground), accent 5.7:1;
+   dark ink 14:1, ink-2 7.9:1, ink-3 5.9:1, accent 6.8:1. */
+:root {
+  --nk-ground-top: #eef2f7;
+  --nk-ground-bottom: #dce3ee;
+  --nk-ground: linear-gradient(180deg, var(--nk-ground-top) 0%, var(--nk-ground-bottom) 100%);
+  --nk-ink: var(--contrast-foreground);
+  --nk-ink-2: var(--contrast-muted-foreground);
+  --nk-ink-3: var(--contrast-secondary-label);
+  --nk-accent: var(--primary);
+  --nk-accent-ink: var(--primary-foreground);
+  --nk-accent-soft: color-mix(in srgb, var(--nk-accent) 10%, transparent);
+  --nk-glass: color-mix(in srgb, var(--card) 66%, transparent);
+  --nk-glass-strong: color-mix(in srgb, var(--card) 86%, transparent);
+  --nk-glass-blur: 24px;
+  --nk-glass-saturate: 1.4;
+  --nk-glass-edge: rgb(255 255 255 / 75%);
+  --nk-glass-line: rgb(19 26 43 / 7%);
+  --nk-glass-shadow: 0 1px 2px rgb(19 26 43 / 5%), 0 14px 36px -18px rgb(19 26 43 / 24%);
+  --nk-raised: var(--card);
+  --nk-raised-line: rgb(19 26 43 / 6%);
+  --nk-raised-shadow: 0 1px 2px rgb(19 26 43 / 7%), 0 12px 28px -16px rgb(19 26 43 / 30%);
+  --nk-hover: rgb(19 26 43 / 5%);
+  --nk-selected: rgb(19 26 43 / 8%);
+  --nk-radius-control: 10px;
+  --nk-radius-card: 16px;
+  --nk-radius-panel: 22px;
+  --nk-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  @variant dark {
+    --nk-ground-top: #0c1220;
+    --nk-ground-bottom: #151c2e;
+    --nk-accent-soft: color-mix(in srgb, var(--nk-accent) 16%, transparent);
+    --nk-glass: color-mix(in srgb, #1e263a 62%, transparent);
+    --nk-glass-strong: color-mix(in srgb, #1e263a 84%, transparent);
+    --nk-glass-edge: rgb(255 255 255 / 9%);
+    --nk-glass-line: rgb(255 255 255 / 7%);
+    --nk-glass-shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 18px 44px -20px rgb(0 0 0 / 70%);
+    --nk-raised-line: rgb(255 255 255 / 8%);
+    --nk-raised-shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 14px 32px -16px rgb(0 0 0 / 75%);
+    --nk-hover: rgb(255 255 255 / 5%);
+    --nk-selected: rgb(255 255 255 / 9%);
+  }
+}
+
+/* A chosen theme keeps its own flat canvas instead of the Nuko sky. */
+html[data-theme-id]:not([data-theme-id=""]) {
+  --nk-ground-top: var(--app-theme-canvas);
+  --nk-ground-bottom: var(--app-theme-canvas);
+  --nk-glass: color-mix(in srgb, var(--card) 72%, transparent);
+}
+
+/* The sky shows behind the app and the main pane; floating layers frost over it. The root
+   selectors outrank the boot rule in index.html (`html.dark body`), which paints black. */
+:root:not([data-theme-id]) body,
+:root[data-theme-id=""] body,
+[data-slot="sidebar-inset"] {
+  background: var(--nk-ground-bottom) var(--nk-ground) fixed;
+}
+
+@utility nk-ground {
+  background: var(--nk-ground-bottom) var(--nk-ground) fixed;
+}
+
+/* Only for layers that float over content that moves underneath them. */
+@utility nk-glass {
+  background: var(--nk-glass);
+  -webkit-backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
+  backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
+  box-shadow:
+    inset 0 1px 0 var(--nk-glass-edge),
+    0 0 0 1px var(--nk-glass-line),
+    var(--nk-glass-shadow);
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--nk-glass-strong);
+  }
+}
+
+/* Solid surface for decisions and content: its contrast never depends on what is behind it. */
+@utility nk-raised {
+  background: var(--nk-raised);
+  box-shadow:
+    0 0 0 1px var(--nk-raised-line),
+    var(--nk-raised-shadow);
+}
+
+@utility nk-title {
+  font-size: 1.75rem;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--nk-ink);
+}
+
+@utility nk-heading {
+  font-size: 1.0625rem;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--nk-ink);
+}
+
+@utility nk-body {
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--nk-ink);
+}
+
+@utility nk-meta {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--nk-ink-3);
+  font-variant-numeric: tabular-nums;
 }
