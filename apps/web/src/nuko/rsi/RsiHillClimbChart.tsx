@@ -265,7 +265,9 @@ const STATUS_TEXT_CLASS: Record<RsiHillClimbDotStatus, string> = {
 };
 
 function deltaToneClass(delta: number | null): string {
-  if (delta === null || delta === 0) return "text-muted-foreground";
+  if (delta === null || !Number.isFinite(delta) || Math.round(delta * 1000) === 0) {
+    return "text-muted-foreground";
+  }
   return delta > 0 ? "text-success-foreground" : "text-destructive-foreground";
 }
 
@@ -390,7 +392,7 @@ export function RsiHillClimbChart({
                 deltaToneClass(series.overallDelta),
               )}
             >
-              {formatRsiDelta(series.overallDelta)}
+              {formatRsiDelta(series.overallDelta, gt`no measurable change`)}
             </span>
           ) : null}
         </div>
@@ -526,7 +528,7 @@ export function RsiHillClimbChart({
               {/* Interactive dot overlay positioned in CSS percentage space so circles never distort under preserveAspectRatio="none". */}
               {series.plotted.map((entry) => {
                 const isActive = hoveredIndex === entry.index;
-                const summaryLine = gt`${{ suite: suiteText(entry.point.suite, gt) }} (${{ split: splitText(entry.point.split, gt) }}): ${{ baseline: formatRsiPercent(entry.point.baselineScore) }} to ${{ candidate: formatRsiPercent(entry.point.score) }} (${{ delta: formatRsiDelta(entry.point.deltaScore) }})`;
+                const summaryLine = gt`${{ suite: suiteText(entry.point.suite, gt) }} (${{ split: splitText(entry.point.split, gt) }}): ${{ baseline: formatRsiPercent(entry.point.baselineScore) }} to ${{ candidate: formatRsiPercent(entry.point.score) }} (${{ delta: formatRsiDelta(entry.point.deltaScore, gt`no measurable change`) }})`;
                 return (
                   <button
                     key={`${entry.point.at}:${entry.index}`}
@@ -617,7 +619,7 @@ export function RsiHillClimbChart({
                         deltaToneClass(activePoint.point.deltaScore),
                       )}
                     >
-                      {formatRsiDelta(activePoint.point.deltaScore)}
+                      {formatRsiDelta(activePoint.point.deltaScore, gt`no measurable change`)}
                     </span>
                   </div>
                 </div>
@@ -631,8 +633,8 @@ export function RsiHillClimbChart({
                 Single data point at <Var>{formatTimestamp(series.sorted[0].at)}</Var>: baseline{" "}
                 <Var>{formatRsiPercent(series.sorted[0].baselineScore)}</Var>, candidate{" "}
                 <Var>{formatRsiPercent(series.sorted[0].score)}</Var> (
-                <Var>{formatRsiDelta(series.sorted[0].deltaScore)}</Var>). Run another evaluation to
-                plot progression.
+                <Var>{formatRsiDelta(series.sorted[0].deltaScore, gt`no measurable change`)}</Var>).
+                Run another evaluation to plot progression.
               </T>
             </p>
           ) : (
@@ -691,7 +693,7 @@ export function RsiHillClimbChart({
                     <td>{splitText(entry.point.split, gt)}</td>
                     <td>{formatRsiPercent(entry.point.baselineScore)}</td>
                     <td>{formatRsiPercent(entry.point.score)}</td>
-                    <td>{formatRsiDelta(entry.point.deltaScore)}</td>
+                    <td>{formatRsiDelta(entry.point.deltaScore, gt`no measurable change`)}</td>
                     <td>{dotStatusText(entry.status, gt)}</td>
                   </tr>
                 ))}

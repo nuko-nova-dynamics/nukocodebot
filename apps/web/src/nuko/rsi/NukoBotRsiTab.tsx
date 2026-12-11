@@ -220,7 +220,7 @@ function useRsiActionsAndPermissions(threadRef: ScopedThreadRef): {
         toastManager.add({
           type: "success",
           title: gt`${{ suite: rsiEvalSuiteLabel(suite, gt) }} eval finished`,
-          description: gt`Score ${{ score: formatRsiPercent(result.value.candidateScore) }} (${{ delta: formatRsiDelta(result.value.deltaScore) }})`,
+          description: gt`Score ${{ score: formatRsiPercent(result.value.candidateScore) }} (${{ delta: formatRsiDelta(result.value.deltaScore, gt`no measurable change`) }})`,
         });
         return true;
       })
@@ -369,7 +369,7 @@ function ImprovementDetailPopover(props: {
                 <T>Delta</T>
               </span>
               <span className={cn("font-medium tabular-nums", rsiDeltaToneClass(item.deltaScore))}>
-                {formatRsiDelta(item.deltaScore)}
+                {formatRsiDelta(item.deltaScore, gt`no measurable change`)}
               </span>
             </div>
           </div>
@@ -504,7 +504,7 @@ function ApprovalRow(props: {
                   rsiDeltaToneClass(item.deltaScore),
                 )}
               >
-                {formatRsiDelta(item.deltaScore)}
+                {formatRsiDelta(item.deltaScore, gt`no measurable change`)}
               </span>
             ) : null}
           </div>
@@ -589,7 +589,7 @@ function ExperimentRow(props: {
                 rsiDeltaToneClass(item.deltaScore),
               )}
             >
-              {formatRsiDelta(item.deltaScore)}
+              {formatRsiDelta(item.deltaScore, gt`no measurable change`)}
             </span>
           ) : null}
         </PopoverTrigger>
@@ -962,7 +962,7 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
                       rsiDeltaToneClass(badges.scoreDelta),
                     )}
                   >
-                    {formatRsiDelta(badges.scoreDelta)}
+                    {formatRsiDelta(badges.scoreDelta, gt`no measurable change`)}
                   </span>
                 ) : null}
               </div>
@@ -1213,7 +1213,7 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
           <div className="flex flex-col gap-2 rounded-xl border border-border/45 bg-foreground/[0.02] px-2.5 py-2 text-2xs dark:bg-white/[0.025]">
             <div className="flex items-center justify-between gap-2 tabular-nums">
               <span className="text-muted-foreground">
-                <T>24h spend</T>
+                <T>24h est. spend</T>
               </span>
               <span className="font-medium text-foreground">
                 {formatTokens(snapshot.telemetry.todayTokens, locale)} ·{" "}
@@ -1222,20 +1222,35 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
             </div>
             <div className="flex items-center justify-between gap-2 tabular-nums">
               <span className="text-muted-foreground">
-                <T>7d spend</T>
+                <T>7d est. spend</T>
               </span>
               <span className="font-medium text-foreground">
                 {formatTokens(snapshot.telemetry.totalTokens, locale)} ·{" "}
                 {formatUsd(snapshot.telemetry.totalUsdCost, locale)}
               </span>
             </div>
+            <div className="flex items-center justify-between gap-2 tabular-nums">
+              <span className="text-muted-foreground">
+                <T>Daily RSI exp. limit</T>
+              </span>
+              <span className="font-medium text-foreground">
+                {formatTokens(snapshot.budget.dailyTokenBudget, locale)} ·{" "}
+                {formatUsd(snapshot.budget.dailyUsdBudget, locale)}
+              </span>
+            </div>
+            <p className="text-3xs leading-snug text-muted-foreground/85">
+              <T>
+                Dollar figures are API list-price estimates. Daily limits cap RSI experiment spend
+                only.
+              </T>
+            </p>
             {(() => {
               const eff = summarizeRsiEfficiency(snapshot);
               return (
                 <>
                   <div className="flex items-center justify-between gap-2 tabular-nums">
                     <span className="text-muted-foreground">
-                      <T>Cache hit & saved</T>
+                      <T>Cache hit & est. saved</T>
                     </span>
                     <span className="font-medium text-success-foreground">
                       {formatRsiPercent(eff.cacheHitRate)} ·{" "}

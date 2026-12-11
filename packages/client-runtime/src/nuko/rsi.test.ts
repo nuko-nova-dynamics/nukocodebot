@@ -241,7 +241,9 @@ describe("client-runtime RSI helpers", () => {
     expect(formatRsiPercent(null)).toBe("-");
     expect(formatRsiDelta(0.125)).toBe("+12.5%");
     expect(formatRsiDelta(-0.04)).toBe("-4.0%");
-    expect(formatRsiDelta(0)).toBe("0.0%");
+    expect(formatRsiDelta(0)).toBe("no measurable change");
+    expect(formatRsiDelta(0.0001)).toBe("no measurable change");
+    expect(formatRsiDelta(0, "sin cambio medible")).toBe("sin cambio medible");
   });
 
   it("summarizes cache efficiency, avoided work split, and active recipes cleanly", () => {

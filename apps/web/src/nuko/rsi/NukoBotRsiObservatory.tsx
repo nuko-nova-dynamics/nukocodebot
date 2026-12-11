@@ -636,7 +636,14 @@ export function rsiStageDotClass(stage: RsiStage, awaitingApproval = false): str
 }
 
 export function rsiDeltaToneClass(delta: number | null | undefined): string {
-  if (delta === null || delta === undefined || delta === 0) return "text-muted-foreground";
+  if (
+    delta === null ||
+    delta === undefined ||
+    !Number.isFinite(delta) ||
+    Math.round(delta * 1000) === 0
+  ) {
+    return "text-muted-foreground";
+  }
   return delta > 0 ? "text-success-foreground" : "text-destructive-foreground";
 }
 
@@ -736,7 +743,9 @@ function OverviewPanel(props: {
           detail={
             badges.scoreDelta === null
               ? gt`No eval delta yet`
-              : gt`Delta ${{ delta: formatRsiDelta(badges.scoreDelta) }}`
+              : Math.round(badges.scoreDelta * 1000) === 0
+                ? gt`No measurable change`
+                : gt`Delta ${{ delta: formatRsiDelta(badges.scoreDelta) }}`
           }
           valueToneClass={rsiDeltaToneClass(badges.scoreDelta)}
         />
@@ -755,9 +764,9 @@ function OverviewPanel(props: {
           detail={gt`${{ count: partitioned.rejected.length }} rejected`}
         />
         <KpiCard
-          label={gt`7d spend`}
+          label={gt`7d est. spend`}
           value={formatUsd(snapshot.telemetry.totalUsdCost, locale)}
-          detail={gt`${{ tokens: formatTokens(snapshot.telemetry.totalTokens, locale) }} tokens`}
+          detail={gt`${{ tokens: formatTokens(snapshot.telemetry.totalTokens, locale) }} tokens · list-price est.`}
         />
       </div>
 
@@ -841,7 +850,7 @@ function OverviewPanel(props: {
                     <T>Status</T>
                   </th>
                   <th className="px-3 py-2 font-medium">
-                    <T>Cost</T>
+                    <T>Est. cost (list)</T>
                   </th>
                 </tr>
               </thead>
@@ -882,7 +891,7 @@ function OverviewPanel(props: {
                         rsiDeltaToneClass(run.deltaScore),
                       )}
                     >
-                      {formatRsiDelta(run.deltaScore)}
+                      {formatRsiDelta(run.deltaScore, gt`no measurable change`)}
                     </td>
                     <td className="px-3 py-2 whitespace-nowrap tabular-nums text-muted-foreground">
                       {run.casesPassed}/{run.casesTotal}
@@ -956,7 +965,7 @@ function DreamingPanel(props: {
                     <T>Usefulness</T>
                   </th>
                   <th className="px-3 py-2 font-medium">
-                    <T>Cost</T>
+                    <T>Est. cost (list)</T>
                   </th>
                 </tr>
               </thead>
@@ -1650,7 +1659,7 @@ function ImprovementsPanel(props: {
                         rsiDeltaToneClass(item.deltaScore),
                       )}
                     >
-                      {formatRsiDelta(item.deltaScore)}
+                      {formatRsiDelta(item.deltaScore, gt`no measurable change`)}
                     </span>
                   </div>
                 </div>
@@ -1782,9 +1791,9 @@ function budgetErrorMessage(
   const fieldLabel = (field: RsiBudgetField): string => {
     switch (field) {
       case "dailyTokenBudget":
-        return gt`Daily token budget`;
+        return gt`Daily RSI experiment token limit`;
       case "dailyUsdBudget":
-        return gt`Daily USD budget`;
+        return gt`Daily RSI experiment USD limit`;
       case "maxConcurrentExperiments":
         return gt`Max concurrent experiments`;
       case "maxDailyAdoptions":
@@ -1829,8 +1838,9 @@ function RsiBudgetEditorForm(props: {
           </h4>
           <p className="text-2xs text-muted-foreground">
             <T>
-              Owner-controlled safety limits. The Bot cannot raise its own budgets or bypass these
-              caps.
+              Owner-controlled safety limits. Daily token and USD limits cap RSI experiment spend
+              only (at API list-price estimates), not normal Bot chat or routines. The Bot cannot
+              raise or bypass these caps.
             </T>
           </p>
         </div>
@@ -1884,7 +1894,7 @@ function RsiBudgetEditorForm(props: {
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="flex flex-col gap-1">
           <Label htmlFor="rsi-daily-token-budget">
-            <T>Daily token budget</T>
+            <T>Daily RSI experiment token limit</T>
           </Label>
           <Input
             id="rsi-daily-token-budget"
@@ -1904,7 +1914,7 @@ function RsiBudgetEditorForm(props: {
 
         <div className="flex flex-col gap-1">
           <Label htmlFor="rsi-daily-usd-budget">
-            <T>Daily USD budget</T>
+            <T>Daily RSI experiment USD limit (est. list)</T>
           </Label>
           <Input
             id="rsi-daily-usd-budget"
@@ -2155,16 +2165,16 @@ function DailyEfficiencyChart(props: {
     <div className="flex flex-col gap-2 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-foreground">
-          <T>Daily spend vs cache hit rate</T>
+          <T>Daily est. spend (list) vs cache hit rate</T>
         </h4>
         <div className="flex items-center gap-3 text-2xs text-muted-foreground">
           <span className="inline-flex items-center gap-1">
             <span aria-hidden className="size-2 rounded-xs bg-info" />
-            <T>Spend (USD)</T>
+            <T>Est. spend (list USD)</T>
           </span>
           <span className="inline-flex items-center gap-1">
             <span aria-hidden className="size-2 rounded-xs bg-success opacity-75" />
-            <T>Cache discount</T>
+            <T>Est. cache discount</T>
           </span>
           <span className="inline-flex items-center gap-1">
             <span aria-hidden className="h-0.5 w-3 bg-warning" />
@@ -2248,7 +2258,7 @@ function DailyEfficiencyChart(props: {
       <div className="overflow-x-auto border-t border-border/45 pt-2">
         <table className="w-full text-left text-2xs">
           <caption className="sr-only">
-            <T>Daily spend and prompt cache hit trend</T>
+            <T>Daily estimated list-price spend and prompt cache hit trend</T>
           </caption>
           <thead>
             <tr className="border-b border-border/45 text-muted-foreground">
@@ -2256,10 +2266,10 @@ function DailyEfficiencyChart(props: {
                 <T>Day</T>
               </th>
               <th scope="col" className="px-1.5 pb-1 text-right font-medium">
-                <T>Spend</T>
+                <T>Est. spend (list)</T>
               </th>
               <th scope="col" className="px-1.5 pb-1 text-right font-medium">
-                <T>Cache discount</T>
+                <T>Est. cache discount</T>
               </th>
               <th scope="col" className="px-1.5 pb-1 text-right font-medium">
                 <T>Cache hit</T>
@@ -2347,14 +2357,14 @@ function CostsPanel(props: {
     <div className="flex flex-col gap-5">
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         <KpiCard
-          label={gt`24h spend`}
+          label={gt`24h est. spend`}
           value={formatUsd(telemetry.todayUsdCost, locale)}
-          detail={gt`${{ tokens: formatTokens(telemetry.todayTokens, locale) }} tokens`}
+          detail={gt`${{ tokens: formatTokens(telemetry.todayTokens, locale) }} tokens · list-price est.`}
         />
         <KpiCard
-          label={gt`7d spend`}
+          label={gt`7d est. spend`}
           value={formatUsd(telemetry.totalUsdCost, locale)}
-          detail={gt`${{ tokens: formatTokens(telemetry.totalTokens, locale) }} tokens`}
+          detail={gt`${{ tokens: formatTokens(telemetry.totalTokens, locale) }} tokens · list-price est.`}
         />
         <KpiCard
           label={gt`Cache hit rate`}
@@ -2369,9 +2379,9 @@ function CostsPanel(props: {
           }
         />
         <KpiCard
-          label={gt`Cache billing savings`}
+          label={gt`Est. cache savings`}
           value={formatUsd(efficiency.cacheSavingsUsd, locale)}
-          detail={gt`Provider prompt-cache discount`}
+          detail={gt`List-price prompt-cache discount`}
           valueToneClass={efficiency.cacheSavingsUsd > 0 ? "text-success-foreground" : undefined}
         />
       </div>
@@ -2386,7 +2396,7 @@ function CostsPanel(props: {
         <KpiCard
           label={gt`Est. avoided spend`}
           value={formatUsd(efficiency.estimatedUsdSaved, locale)}
-          detail={gt`Skipped runs & deduped wakes`}
+          detail={gt`List-price est. · skipped runs & wakes`}
         />
         <KpiCard
           label={gt`Tool error rate`}
@@ -2443,10 +2453,10 @@ function CostsPanel(props: {
       <div className="flex flex-col gap-3 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-xs font-semibold text-foreground">
-            <T>Spend by category</T>
+            <T>Est. spend by category</T>
           </h4>
           <span className="text-2xs text-muted-foreground tabular-nums">
-            {gt`Last ${{ hours: telemetry.windowHours }}h`}
+            {gt`Last ${{ hours: telemetry.windowHours }}h · API list-price estimates`}
           </span>
         </div>
 
@@ -2487,7 +2497,7 @@ function CostsPanel(props: {
                   <T>Share</T>
                 </th>
                 <th className="px-2 py-1.5 text-right font-medium">
-                  <T>USD</T>
+                  <T>Est. USD</T>
                 </th>
                 <th className="py-1.5 pl-2 text-right font-medium">
                   <T>Errors</T>
@@ -2552,7 +2562,7 @@ function CostsPanel(props: {
                         <T>Cache %</T>
                       </th>
                       <th className="py-1 pl-1.5 text-right font-medium">
-                        <T>USD</T>
+                        <T>Est. USD</T>
                       </th>
                     </tr>
                   </thead>
@@ -2585,7 +2595,7 @@ function CostsPanel(props: {
           {byModel.length > 0 ? (
             <div className="flex flex-col gap-2 rounded-xl border border-border/55 bg-foreground/[0.02] p-3.5 dark:bg-white/[0.025]">
               <h4 className="text-xs font-semibold text-foreground">
-                <T>Spend by model</T>
+                <T>Est. spend by model</T>
               </h4>
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-2xs">
@@ -2601,7 +2611,7 @@ function CostsPanel(props: {
                         <T>Cache %</T>
                       </th>
                       <th className="py-1 pl-1.5 text-right font-medium">
-                        <T>USD</T>
+                        <T>Est. USD</T>
                       </th>
                     </tr>
                   </thead>
@@ -2721,13 +2731,13 @@ function CostsPanel(props: {
                     <T>Bot</T>
                   </th>
                   <th className="px-1.5 py-1 text-right font-medium">
-                    <T>24h USD</T>
+                    <T>24h est. USD</T>
                   </th>
                   <th className="px-1.5 py-1 text-right font-medium">
                     <T>Cache %</T>
                   </th>
                   <th className="px-1.5 py-1 text-right font-medium">
-                    <T>Cache saved</T>
+                    <T>Est. cache saved</T>
                   </th>
                   <th className="px-1.5 py-1 text-right font-medium">
                     <T>Avoided</T>

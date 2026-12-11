@@ -228,7 +228,9 @@ export function NukoBotRsiObservatorySection(props: { readonly threadRef: Scoped
   const byModel = telemetry.byModel ?? [];
   const byTrigger = telemetry.byTrigger ?? [];
   const scoreTone =
-    badges.scoreDelta === null || badges.scoreDelta === 0
+    badges.scoreDelta === null ||
+    !Number.isFinite(badges.scoreDelta) ||
+    Math.round(badges.scoreDelta * 1000) === 0
       ? undefined
       : badges.scoreDelta > 0
         ? ("positive" as const)
@@ -249,7 +251,9 @@ export function NukoBotRsiObservatorySection(props: { readonly threadRef: Scoped
       detail:
         badges.scoreDelta === null
           ? gt`No eval delta yet`
-          : gt`Delta ${{ delta: formatRsiDelta(badges.scoreDelta) }}`,
+          : Math.round(badges.scoreDelta * 1000) === 0
+            ? gt`No measurable change`
+            : gt`Delta ${{ delta: formatRsiDelta(badges.scoreDelta) }}`,
       ...(scoreTone === undefined ? {} : { tone: scoreTone }),
     },
     {
@@ -266,17 +270,17 @@ export function NukoBotRsiObservatorySection(props: { readonly threadRef: Scoped
       detail: gt`${{ count: partitioned.rejected.length }} rejected`,
     },
     {
-      label: gt`7d spend`,
+      label: gt`7d est. spend`,
       value: formatUsd(telemetry.totalUsdCost, locale),
-      detail: gt`${{ tokens: formatTokens(telemetry.totalTokens, locale) }} tokens`,
+      detail: gt`${{ tokens: formatTokens(telemetry.totalTokens, locale) }} tokens · list-price est.`,
     },
   ];
 
   const efficiencyFigures: Figure[] = [
     {
-      label: gt`24h spend`,
+      label: gt`24h est. spend`,
       value: formatUsd(telemetry.todayUsdCost, locale),
-      detail: gt`${{ tokens: formatTokens(telemetry.todayTokens, locale) }} tokens`,
+      detail: gt`${{ tokens: formatTokens(telemetry.todayTokens, locale) }} tokens · list-price est.`,
     },
     {
       label: gt`Cache hit rate`,
@@ -285,9 +289,9 @@ export function NukoBotRsiObservatorySection(props: { readonly threadRef: Scoped
       ...(cacheTone === undefined ? {} : { tone: cacheTone }),
     },
     {
-      label: gt`Cache billing savings`,
+      label: gt`Est. cache savings`,
       value: formatUsd(efficiency.cacheSavingsUsd, locale),
-      detail: gt`Provider prompt-cache discount`,
+      detail: gt`List-price prompt-cache discount`,
       ...(efficiency.cacheSavingsUsd > 0 ? { tone: "positive" as const } : {}),
     },
     {
@@ -328,13 +332,13 @@ export function NukoBotRsiObservatorySection(props: { readonly threadRef: Scoped
                 meta={
                   <Text textRole="caption" className="text-foreground-muted">
                     <RelativeTime timestamp={run.createdAt} />
-                    {` · ${evalSplitLabel(run.split, gt)} · ${formatUsd(run.usdCost, locale)}`}
+                    {gt` · ${{ split: evalSplitLabel(run.split, gt) }} · ${{ cost: formatUsd(run.usdCost, locale) }} est. list`}
                   </Text>
                 }
                 accessory={
                   <View className="items-end gap-1">
                     <Badge
-                      label={formatRsiDelta(run.deltaScore)}
+                      label={formatRsiDelta(run.deltaScore, gt`no measurable change`)}
                       tone={deltaTone(run.deltaScore)}
                     />
                     <Badge
@@ -418,7 +422,7 @@ export function NukoBotRsiObservatorySection(props: { readonly threadRef: Scoped
       </ListSection>
 
       {byModel.length === 0 ? null : (
-        <ListSection title={gt`Spend by model`}>
+        <ListSection title={gt`Est. spend by model (list)`}>
           {byModel.map((row, index) => (
             <Divided key={row.model} index={index}>
               <ListRowLayout
@@ -432,7 +436,7 @@ export function NukoBotRsiObservatorySection(props: { readonly threadRef: Scoped
       )}
 
       {byTrigger.length === 0 ? null : (
-        <ListSection title={gt`Trigger attribution`}>
+        <ListSection title={gt`Est. spend by trigger (list)`}>
           {byTrigger.map((row, index) => (
             <Divided key={row.triggerKind} index={index}>
               <ListRowLayout

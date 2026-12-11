@@ -457,10 +457,10 @@ export function formatRsiPercent(score: number | null | undefined): string {
   return `${Math.round(score * 100)}%`;
 }
 
-export function formatRsiDelta(delta: number | null | undefined): string {
+export function formatRsiDelta(delta: number | null | undefined, zeroLabel?: string): string {
   if (delta === null || delta === undefined || !Number.isFinite(delta)) return "-";
   const pct = Math.round(delta * 1000) / 10;
-  if (pct === 0) return "0.0%";
+  if (pct === 0) return zeroLabel ?? "no measurable change";
   return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
 }
 

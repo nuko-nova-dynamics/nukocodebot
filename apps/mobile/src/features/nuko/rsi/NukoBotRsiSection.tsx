@@ -93,7 +93,12 @@ function formatUsd(usd: number): string {
 }
 
 export function deltaTone(delta: number | null | undefined): BadgeTone {
-  if (delta === null || delta === undefined || !Number.isFinite(delta) || delta === 0) {
+  if (
+    delta === null ||
+    delta === undefined ||
+    !Number.isFinite(delta) ||
+    Math.round(delta * 1000) === 0
+  ) {
     return "neutral";
   }
   return delta > 0 ? "positive" : "danger";
@@ -525,7 +530,7 @@ export function NukoBotRsiSection(props: {
               </Text>
               {summary.scoreDelta === null ? null : (
                 <Badge
-                  label={formatRsiDelta(summary.scoreDelta)}
+                  label={formatRsiDelta(summary.scoreDelta, gt`no measurable change`)}
                   tone={deltaTone(summary.scoreDelta)}
                 />
               )}
@@ -535,7 +540,7 @@ export function NukoBotRsiSection(props: {
         <View className="border-t border-separator">
           <ListRowLayout
             icon="bolt.circle"
-            label={gt`Spend`}
+            label={gt`Est. spend (list price)`}
             description={gt`24h: ${{ tokens24h: formatTokens(snapshot.telemetry.todayTokens) }} tokens (${{ usd24h: formatUsd(snapshot.telemetry.todayUsdCost) }})`}
             meta={
               <View className="gap-0.5">
@@ -543,10 +548,10 @@ export function NukoBotRsiSection(props: {
                   {gt`7d: ${{ tokens7d: formatTokens(snapshot.telemetry.totalTokens) }} tokens (${{ usd7d: formatUsd(snapshot.telemetry.totalUsdCost) }})`}
                 </Text>
                 <Text textRole="caption" className="text-foreground-muted">
-                  {gt`Cache ${{ hit: formatRsiPercent(efficiency.cacheHitRate) }} (${{ saved: formatUsd(efficiency.cacheSavingsUsd) }} discount) · ${{ avoided: efficiency.avoidedWorkCount }} avoided`}
+                  {gt`Cache ${{ hit: formatRsiPercent(efficiency.cacheHitRate) }} (${{ saved: formatUsd(efficiency.cacheSavingsUsd) }} est. discount) · ${{ avoided: efficiency.avoidedWorkCount }} avoided`}
                 </Text>
                 <Text textRole="caption" className="text-foreground-muted">
-                  {gt`Daily limit: ${{ tokens: formatTokens(snapshot.budget.dailyTokenBudget) }} tokens / ${{ usd: formatUsd(snapshot.budget.dailyUsdBudget) }}`}
+                  {gt`Daily RSI experiment limit: ${{ tokens: formatTokens(snapshot.budget.dailyTokenBudget) }} tokens / ${{ usd: formatUsd(snapshot.budget.dailyUsdBudget) }} est. list`}
                 </Text>
               </View>
             }
@@ -741,7 +746,10 @@ function PendingApprovalRow(props: {
         <Badge label={domainLabel(item.domain, gt)} />
         <Badge label={stageLabel(item.stage, gt)} tone={stageTone(item.stage)} />
         {item.deltaScore === null ? null : (
-          <Badge label={formatRsiDelta(item.deltaScore)} tone={deltaTone(item.deltaScore)} />
+          <Badge
+            label={formatRsiDelta(item.deltaScore, gt`no measurable change`)}
+            tone={deltaTone(item.deltaScore)}
+          />
         )}
       </View>
       {item.changeSummary.trim() !== "" || item.hypothesis.trim() !== "" ? (
@@ -810,7 +818,10 @@ function ImprovementRow(props: {
         <Badge label={stageLabel(item.stage, gt)} tone={stageTone(item.stage)} />
         <Badge label={domainLabel(item.domain, gt)} />
         {item.deltaScore === null ? null : (
-          <Badge label={formatRsiDelta(item.deltaScore)} tone={deltaTone(item.deltaScore)} />
+          <Badge
+            label={formatRsiDelta(item.deltaScore, gt`no measurable change`)}
+            tone={deltaTone(item.deltaScore)}
+          />
         )}
         <Badge
           label={verifierVerdictLabel(item.verifierVerdict, gt)}

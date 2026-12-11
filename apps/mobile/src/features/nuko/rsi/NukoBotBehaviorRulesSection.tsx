@@ -388,7 +388,10 @@ function ProposalRow(props: { readonly item: RsiImprovement; readonly onPress: (
             tone={awaiting ? "warning" : stageTone(item.stage)}
           />
           {item.deltaScore === null ? null : (
-            <Badge label={formatRsiDelta(item.deltaScore)} tone={deltaTone(item.deltaScore)} />
+            <Badge
+              label={formatRsiDelta(item.deltaScore, gt`no measurable change`)}
+              tone={deltaTone(item.deltaScore)}
+            />
           )}
         </View>
       }
@@ -654,7 +657,10 @@ function ProposalSheet(props: {
         <ListSection title={gt`Evaluation`}>
           <StatRow first label={gt`Baseline`} value={formatRsiPercent(item.baselineScore)} />
           <StatRow label={gt`Candidate`} value={formatRsiPercent(item.candidateScore)} />
-          <StatRow label={gt`Delta`} value={formatRsiDelta(item.deltaScore)} />
+          <StatRow
+            label={gt`Delta`}
+            value={formatRsiDelta(item.deltaScore, gt`no measurable change`)}
+          />
         </ListSection>
 
         <ListSection title={gt`Verifier`}>

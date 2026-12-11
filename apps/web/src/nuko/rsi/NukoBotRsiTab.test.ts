@@ -23,6 +23,7 @@ import {
   filterRsiKnowledge,
   isBudgetDraftDirty,
   isSafeExternalUrl,
+  rsiDeltaToneClass,
   sortRsiWeaknesses,
   summarizeKnowledgeCounts,
   validateRsiBudgetDraft,
@@ -384,5 +385,26 @@ describe("NukoBotRsiObservatory view-model helpers", () => {
 
     const lowPingPong = validateRsiBudgetDraft({ ...initial, maxBotPingPongPerHour: "1" });
     expect(lowPingPong).toMatchObject({ ok: false, field: "maxBotPingPongPerHour" });
+  });
+
+  it('renders "no measurable change" instead of bare 0.0% for flat evaluation deltas', () => {
+    const flatPoint: RsiHillClimbPoint = {
+      at: "2026-12-08T01:00:00.000Z",
+      suite: "behavior",
+      split: "holdout",
+      score: 0.84,
+      baselineScore: 0.84,
+      deltaScore: 0,
+      passed: true,
+      improvementId: "imp-flat",
+    };
+
+    const html = renderChart([flatPoint]);
+    expect(html).toContain("no measurable change");
+    expect(html).not.toContain("0.0%");
+    expect(rsiDeltaToneClass(0)).toBe("text-muted-foreground");
+    expect(rsiDeltaToneClass(0.0001)).toBe("text-muted-foreground");
+    expect(rsiDeltaToneClass(0.05)).toBe("text-success-foreground");
+    expect(rsiDeltaToneClass(-0.05)).toBe("text-destructive-foreground");
   });
 });

@@ -368,8 +368,8 @@ function BotOverview(props: {
     rsi.data === null
       ? undefined
       : rsiSummary.latestScore !== null
-        ? rsiSummary.scoreDelta !== null && rsiSummary.scoreDelta !== 0
-          ? `${formatRsiPercent(rsiSummary.latestScore)} (${formatRsiDelta(rsiSummary.scoreDelta)})`
+        ? rsiSummary.scoreDelta !== null && Math.round(rsiSummary.scoreDelta * 1000) !== 0
+          ? `${formatRsiPercent(rsiSummary.latestScore)} (${formatRsiDelta(rsiSummary.scoreDelta, gt`no measurable change`)})`
           : formatRsiPercent(rsiSummary.latestScore)
         : rsiSummary.activeExperiments > 0
           ? gt`${{ count: rsiSummary.activeExperiments }} active`
