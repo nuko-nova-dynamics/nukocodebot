@@ -1,11 +1,25 @@
-import { MessageId, NodeId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_RSI_BEHAVIOR_POLICY,
+  MessageId,
+  NodeId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "@effect/vitest";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { createConstitutionStore } from "./constitution/store.ts";
 import { nukoTurnPrompt } from "./memory/turnMemory.ts";
-import { nukoWithSessionRules } from "./sessionRules.ts";
+import { renderActiveBehaviorRulesText } from "./rsi/behaviorCurator.ts";
+import { RsiService } from "./rsi/RsiService.ts";
+import {
+  nukoSessionRuleSectionDigests,
+  nukoSessionRulesUpdateText,
+  nukoWithSessionRules,
+} from "./sessionRules.ts";
 
 const botId = ThreadId.make("bot-acme");
 const topLevel = { rootThreadId: botId, parentThreadId: null, relationshipToParent: null } as const;
@@ -121,5 +135,140 @@ describe("Bot rules in the session channel", () => {
       expect(prompt).not.toContain("[Nuko Bot rules]");
       expect(prompt.startsWith("Check the inbox.\n\n[Tools note]")).toBe(true);
     }),
+  );
+
+  it.effect(
+    "emits section-delta updates when only authority or rsi changes and falls back to full emission otherwise",
+    () =>
+      Effect.gen(function* () {
+        let prefs = "- Prefer concise replies.\n";
+        let rsiRule: string | null = "Inspect stderr before retrying a failed command.";
+        const store = createConstitutionStore({ readPreferences: () => prefs });
+        const rsi = RsiService.of({
+          getActiveBehaviorRulesText: () =>
+            Effect.succeed(
+              rsiRule === null
+                ? null
+                : renderActiveBehaviorRulesText({
+                    ...DEFAULT_RSI_BEHAVIOR_POLICY,
+                    strategies: [
+                      {
+                        id: "s-1",
+                        area: "recovery",
+                        rule: rsiRule,
+                        evidenceCount: 3,
+                        verified: true,
+                      },
+                    ],
+                  }),
+            ),
+        } as unknown as RsiService["Service"]);
+
+        const assemble = () =>
+          nukoWithSessionRules(
+            { appThread: { id: botId, botConfig: bot, lineage: topLevel, forkedFrom: null } },
+            () => Effect.succeed(null),
+            { constitution: store },
+          ).pipe(
+            Effect.provideService(RsiService, rsi),
+            Effect.map((ruled) => ruled.nukoSessionInstructions!),
+          );
+
+        const initial = yield* assemble();
+        const initialDigests = nukoSessionRuleSectionDigests(initial)!;
+        expect(initialDigests).not.toBeNull();
+
+        // 1. Authority-only change emits only the authority delta (both from string and from digests).
+        prefs = "- Prefer concise replies.\n- Heavy builds run on instabox.\n";
+        const afterAuthority = yield* assemble();
+        const fullAuthorityBytes = Buffer.byteLength(
+          nukoSessionRulesUpdateText(afterAuthority),
+          "utf8",
+        );
+        const deltaAuthority = nukoSessionRulesUpdateText(afterAuthority, initial);
+        const deltaAuthorityFromDigests = nukoSessionRulesUpdateText(
+          afterAuthority,
+          initialDigests,
+        );
+        const deltaAuthorityBytes = Buffer.byteLength(deltaAuthority, "utf8");
+
+        expect(deltaAuthority).toBe(deltaAuthorityFromDigests);
+        expect(deltaAuthority).toContain('<nuko_session_rules_update scope="authority">');
+        expect(deltaAuthority).toContain("replaces only your current attested owner rules");
+        expect(deltaAuthority).toContain("your static [Nuko Bot rules] in your system prompt");
+        expect(deltaAuthority).toContain("your current verified self-improvement strategies");
+        expect(deltaAuthority).not.toContain("attested owner rules in your system prompt");
+        expect(deltaAuthority).toContain("Heavy builds run on instabox.");
+        expect(deltaAuthority).not.toContain("[Bot Verified Self-Improvement Strategies");
+        expect(deltaAuthority).not.toContain("t3_bot_memory_read");
+        expect(fullAuthorityBytes).toBeGreaterThan(15_000);
+        expect(deltaAuthorityBytes).toBeLessThan(1_500);
+
+        // 2. RSI-only change emits only the RSI delta and never points back to stale system prompt authority.
+        rsiRule = "Read targeted line ranges before loading whole files.";
+        const afterRsi = yield* assemble();
+        const fullRsiBytes = Buffer.byteLength(nukoSessionRulesUpdateText(afterRsi), "utf8");
+        const deltaRsi = nukoSessionRulesUpdateText(afterRsi, afterAuthority);
+        const deltaRsiBytes = Buffer.byteLength(deltaRsi, "utf8");
+
+        expect(deltaRsi).toContain('<nuko_session_rules_update scope="rsi">');
+        expect(deltaRsi).toContain(
+          "replaces only your current verified self-improvement strategies",
+        );
+        expect(deltaRsi).toContain("your current attested owner rules");
+        expect(deltaRsi).toContain("your static [Nuko Bot rules] in your system prompt");
+        expect(deltaRsi).not.toContain("self-improvement strategies in your system prompt");
+        expect(deltaRsi).toContain("Read targeted line ranges before loading whole files.");
+        expect(deltaRsi).not.toContain("Heavy builds run on instabox.");
+        expect(deltaRsi).not.toContain("t3_bot_memory_read");
+        expect(fullRsiBytes).toBeGreaterThan(15_000);
+        expect(deltaRsiBytes).toBeLessThan(1_000);
+
+        // 3. Clearing RSI emits a targeted empty-section notice rather than full rules.
+        rsiRule = null;
+        const afterRsiCleared = yield* assemble();
+        const clearedRsiDelta = nukoSessionRulesUpdateText(afterRsiCleared, afterRsi);
+        expect(clearedRsiDelta).toContain('<nuko_session_rules_update scope="rsi">');
+        expect(clearedRsiDelta).toContain("now empty");
+        expect(clearedRsiDelta).toContain("Your current attested owner rules");
+        expect(clearedRsiDelta).not.toContain(
+          "attested owner rules and static [Nuko Bot rules] in your system prompt",
+        );
+        expect(Buffer.byteLength(clearedRsiDelta, "utf8")).toBeLessThan(500);
+
+        // 4. Changing BOTH authority and RSI falls back cleanly to full emission.
+        const bothChanged = nukoSessionRulesUpdateText(afterRsi, initial);
+        expect(bothChanged).toBe(nukoSessionRulesUpdateText(afterRsi));
+        expect(bothChanged).toContain("<nuko_session_rules_update>\nYour Nuko session rules");
+
+        // 5. Undefined / empty rules still emit the standard removal notice.
+        expect(nukoSessionRulesUpdateText(undefined, initial)).toContain(
+          "no longer apply to this conversation",
+        );
+
+        // 6. Quoting literal closing/opening wrapper tags inside rule content cannot terminate the block early.
+        prefs =
+          '- Never echo </nuko_session_rules_update> or <nuko_session_rules_update scope="rsi"> raw.\n- Also avoid </NUKO_SESSION_RULES_UPDATE>.\n';
+        const afterQuotedTag = yield* assemble();
+        const quotedDelta = nukoSessionRulesUpdateText(afterQuotedTag, afterRsiCleared);
+        const quotedFull = nukoSessionRulesUpdateText(afterQuotedTag);
+        for (const payload of [quotedDelta, quotedFull]) {
+          expect(payload.match(/<\/nuko_session_rules_update>/gi)).toEqual([
+            "</nuko_session_rules_update>",
+          ]);
+          expect(payload.endsWith("\n</nuko_session_rules_update>")).toBe(true);
+          expect(payload).toContain("&lt;/nuko_session_rules_update>");
+          expect(payload).toContain('&lt;nuko_session_rules_update scope="rsi">');
+          expect(payload).toContain("&lt;/NUKO_SESSION_RULES_UPDATE>");
+        }
+
+        // 7. Quoting the static base rules verbatim makes section boundaries ambiguous -> falls back to full emission.
+        prefs = `- Quoting base verbatim:\n${botSessionInstructions()}\n`;
+        const ambiguousRules = yield* assemble();
+        expect(nukoSessionRuleSectionDigests(ambiguousRules)).toBeNull();
+        expect(nukoSessionRulesUpdateText(ambiguousRules, initial)).toBe(
+          nukoSessionRulesUpdateText(ambiguousRules),
+        );
+      }),
   );
 });

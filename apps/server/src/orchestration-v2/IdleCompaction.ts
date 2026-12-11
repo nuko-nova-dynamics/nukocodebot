@@ -4,6 +4,7 @@ import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2Pend
 import * as DateTime from "effect/DateTime";
 
 import { nukoIdleCompactionMinTokens } from "../nuko/botCompaction.ts"; // nuko:
+import { nukoCarryPromptCacheWindow } from "../nuko/cacheTtlCarryForward.ts"; // nuko:
 
 // Claude Code's idleCompaction defaults to 200K and won't go below 100K. Below
 // that a cold re-read is cheap, so compacting mostly loses context for little
@@ -107,6 +108,18 @@ export function idleCompactionWindow(
   // TTL, but it still refreshes the cache. Treat it as unknown and skip.
   const expiresAt = usages[0]?.promptCacheExpiresAt;
   const endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
+  const carried = nukoCarryPromptCacheWindow({
+    thread,
+    providerThread,
+    latestRun,
+    runs,
+    messages,
+    providerTurns,
+    endMs,
+    nowMs,
+    leadMs: LEAD_MS,
+  }); // nuko:
+  if (carried !== null) return carried; // nuko:
   if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
   return { runId: latestRun.id, startMs: endMs - LEAD_MS, endMs };
 }

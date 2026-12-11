@@ -100,55 +100,57 @@ export const getActiveStrategies = (
   policy: RsiBehaviorPolicy,
 ): ReadonlyArray<RsiBehaviorStrategy> => policy.strategies.filter((s) => !isStrategyRetired(s));
 
+const compareStrategyId = (left: RsiBehaviorStrategy, right: RsiBehaviorStrategy): number =>
+  left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+
 /**
  * Ranks active strategies from highest utility to lowest (tie-breaking by helpfulCount,
- * lower harmfulCount, more recent lastMatchedAt, higher evidenceCount, and original order).
+ * lower harmfulCount, more recent lastMatchedAt, higher evidenceCount, and immutable strategy.id).
  */
 const rankActiveStrategies = (
   strategies: ReadonlyArray<RsiBehaviorStrategy>,
 ): ReadonlyArray<RsiBehaviorStrategy> => {
-  const indexed = strategies
-    .filter((s) => !isStrategyRetired(s))
-    .map((strategy, index) => ({ strategy, index }));
+  const active = strategies.filter((s) => !isStrategyRetired(s));
 
-  indexed.sort((a, b) => {
-    const scoreDiff =
-      computeStrategyUtilityScore(b.strategy) - computeStrategyUtilityScore(a.strategy);
+  active.sort((a, b) => {
+    const scoreDiff = computeStrategyUtilityScore(b) - computeStrategyUtilityScore(a);
     if (scoreDiff !== 0) return scoreDiff;
-    const helpfulDiff = getStrategyHelpfulCount(b.strategy) - getStrategyHelpfulCount(a.strategy);
+    const helpfulDiff = getStrategyHelpfulCount(b) - getStrategyHelpfulCount(a);
     if (helpfulDiff !== 0) return helpfulDiff;
-    const harmfulDiff = getStrategyHarmfulCount(a.strategy) - getStrategyHarmfulCount(b.strategy);
+    const harmfulDiff = getStrategyHarmfulCount(a) - getStrategyHarmfulCount(b);
     if (harmfulDiff !== 0) return harmfulDiff;
-    const matchedA = getStrategyLastMatchedAt(a.strategy) ?? "";
-    const matchedB = getStrategyLastMatchedAt(b.strategy) ?? "";
+    const matchedA = getStrategyLastMatchedAt(a) ?? "";
+    const matchedB = getStrategyLastMatchedAt(b) ?? "";
     if (matchedA !== matchedB) return matchedB.localeCompare(matchedA);
-    const evDiff = b.strategy.evidenceCount - a.strategy.evidenceCount;
+    const evDiff = b.evidenceCount - a.evidenceCount;
     if (evDiff !== 0) return evDiff;
-    return a.index - b.index;
+    return compareStrategyId(a, b);
   });
 
-  return indexed.map((entry) => entry.strategy);
+  return active;
 };
 
 /**
- * Selects verified, non-retired strategies in utility order that fit whole within
- * `maxActiveStrategies` and `maxTotalStrategyChars` — never hard-truncating a rule mid-line.
+ * Selects verified, non-retired strategies by utility within budget without mid-line truncation,
+ * then sorts the selected set by immutable `strategy.id` so counter updates never churn the prefix.
  */
 export const renderActiveBehaviorRulesText = (policy: RsiBehaviorPolicy): string | null => {
   const rankedVerified = rankActiveStrategies(policy.strategies).filter((s) => s.verified);
   if (rankedVerified.length === 0) return null;
 
-  const lines: string[] = [];
+  const selected: RsiBehaviorStrategy[] = [];
   let usedChars = 0;
   for (const strategy of rankedVerified) {
-    if (lines.length >= policy.maxActiveStrategies) break;
+    if (selected.length >= policy.maxActiveStrategies) break;
     const line = formatBehaviorStrategyLine(strategy);
-    const nextChars = lines.length === 0 ? line.length : usedChars + 1 + line.length;
+    const nextChars = selected.length === 0 ? line.length : usedChars + 1 + line.length;
     if (nextChars > policy.maxTotalStrategyChars) continue;
-    lines.push(line);
+    selected.push(strategy);
     usedChars = nextChars;
   }
-  if (lines.length === 0) return null;
+  if (selected.length === 0) return null;
+  selected.sort(compareStrategyId);
+  const lines = selected.map(formatBehaviorStrategyLine);
   return `${renderOwnerText(ACTIVE_STRATEGIES_HEADER)}\n${lines.join("\n")}`;
 };
 

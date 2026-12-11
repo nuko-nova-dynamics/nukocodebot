@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- workflow fixtures use files and the fake Claude CLI uses Node streams
+import { botSessionInstructions } from "../../bots/botInstructions.ts"; // nuko:
 import {
   nukoCallArrival,
   nukoCallRun,
@@ -7558,6 +7559,120 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     ),
+  );
+
+  // nuko: live section-delta wiring on a kept Claude process: chained authority + RSI deltas,
+  // slash-command preservation, and compaction reset back to opened section digests.
+  it.effect(
+    "sends section-delta rule updates on a kept Claude process and resets section digests on compaction",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({
+          close: Queue.shutdown,
+          freshQueueOnReopen: true,
+        });
+        const now = yield* DateTime.now;
+        const base = botSessionInstructions();
+        const authority0 = "[Owner attested rules]\n- Keep replies concise.";
+        const authority1 = `${authority0}\n- Run heavy builds on instabox.`;
+        const rsi0 =
+          "[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n- [recovery] Inspect stderr first.";
+        const rsi1 =
+          "[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n- [recovery] Read targeted line ranges first.";
+        const rules0 = `${authority0}\n\n${base}\n\n${rsi0}`;
+        const rules1 = `${authority1}\n\n${base}\n\n${rsi0}`;
+        const rules2 = `${authority1}\n\n${base}\n\n${rsi1}`;
+
+        const turn = (ordinal: number, rules: string, text = `Request ${ordinal}`) => ({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(`attempt-section-delta:${ordinal}`),
+            text,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+          }),
+          nukoSessionInstructions: rules,
+        });
+        const finish = (ordinal: number) =>
+          harness
+            .offerAndWait(
+              makeResultFrame({
+                uuid: `00000000-0000-4000-8000-00000000250${ordinal}`,
+                result: "Done.",
+              }),
+            )
+            .pipe(Effect.andThen(harness.awaitTerminal(ordinal)));
+
+        // Turn 1: opens process with rules0 and starts background work so process is kept.
+        yield* harness.runtime.startTurn(turn(1, rules0));
+        const originalOptions = harness.getOpenedOptions();
+        yield* harness.offerAndWait(wakeTaskStarted);
+        yield* harness.offerAndWait(turnOneResult);
+        yield* Queue.take(harness.terminalReceipts);
+
+        // Turn 2: slash command with rules1 must NOT consume or commit the pending section delta.
+        yield* harness.runtime.startTurn(turn(2, rules1, "/status"));
+        yield* finish(2);
+
+        // Turn 3: authority-only delta against rules0.
+        yield* harness.runtime.startTurn(turn(3, rules1));
+        yield* finish(3);
+
+        // Turn 4: chained RSI-only delta against rules1 (must not re-send static base or authority).
+        yield* harness.runtime.startTurn(turn(4, rules2));
+        yield* finish(4);
+
+        // Compaction drops prior user-message updates -> resets to opened rules0.
+        yield* harness.runtime.startTurn(turn(5, rules2));
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "compact_boundary",
+            compact_metadata: { trigger: "auto", pre_tokens: 90_000, post_tokens: 4_000 },
+            uuid: "00000000-0000-4000-8000-000000002510",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* finish(5);
+
+        // Turn 6: after compaction, both authority and RSI differ from rules0 -> full rules update.
+        yield* harness.runtime.startTurn(turn(6, rules2));
+        yield* finish(6);
+
+        assert.strictEqual(harness.getOpenedOptions(), originalOptions, "the process was kept");
+        const contents = harness.offeredMessages.map((offered) =>
+          JSON.stringify(offered.message.content),
+        );
+        assert.lengthOf(contents, 6);
+        assert.notInclude(contents[0], "nuko_session_rules_update");
+        assert.notInclude(contents[1], "nuko_session_rules_update", "slash command kept raw");
+        assert.include(contents[2], 'scope=\\"authority\\"');
+        assert.include(contents[2], "Run heavy builds on instabox.");
+        assert.notInclude(contents[2], "t3_bot_memory_read");
+        assert.include(contents[3], 'scope=\\"rsi\\"');
+        assert.include(contents[3], "Read targeted line ranges first.");
+        assert.include(contents[3], "your current attested owner rules");
+        assert.notInclude(contents[3], "t3_bot_memory_read");
+        assert.notInclude(contents[4], "nuko_session_rules_update", "unchanged before compaction");
+        assert.include(
+          contents[5],
+          "<nuko_session_rules_update>\\nYour Nuko session rules changed.",
+        );
+        assert.include(contents[5], "Run heavy builds on instabox.");
+        assert.include(contents[5], "Read targeted line ranges first.");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   // regression: #34549 a model change sent with a steer was shown but never applied to the turn.

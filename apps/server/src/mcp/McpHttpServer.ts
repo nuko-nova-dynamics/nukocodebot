@@ -65,6 +65,7 @@ import {
   toolOutcome,
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { nukoCompactOutputSchemaField } from "../nuko/botTools/compactSchema.ts"; // nuko:
 import { nukoOwnerToolText } from "../nuko/ownerToolText.ts"; // nuko:
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -1552,6 +1553,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
               tool: new McpSchema.Tool({
                 ...options.tool,
                 inputSchema: advertisedJsonSchema(tool),
+                ...nukoCompactOutputSchemaField(options.tool.outputSchema), // nuko:
               }),
             },
       );

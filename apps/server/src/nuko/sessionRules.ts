@@ -187,20 +187,110 @@ export const nukoCodexRuleEntries = (
   return Object.fromEntries(entries);
 };
 
+interface NukoSessionRuleSections {
+  readonly authority: string;
+  readonly base: string;
+  readonly rsi: string;
+}
+
+export interface NukoSessionRuleSectionDigests {
+  readonly authority: string;
+  readonly base: string;
+  readonly rsi: string;
+}
+
+/**
+ * Splits a composed Bot session-rules string into `{ authority, base, rsi }` using the exact
+ * static `botSessionInstructions()` anchor. Returns null for non-Bot rule text (fork notes,
+ * worker lineage bundles, or text whose base boundary is missing or ambiguous).
+ */
+const splitBotSessionRuleSections = (rules: string | undefined): NukoSessionRuleSections | null => {
+  if (rules === undefined || rules.trim() === "") return null;
+  const baseBody = botSessionInstructions();
+  const baseOffset = rules.indexOf(baseBody);
+  if (baseOffset === -1) return null;
+  // If a rule quotes the static base rules verbatim, fall back to full emission rather than guessing boundaries.
+  if (rules.indexOf(baseBody, baseOffset + 1) !== -1) return null;
+  const afterOffset = baseOffset + baseBody.length;
+  const hasValidPrefix = baseOffset === 0 || rules.slice(baseOffset - 2, baseOffset) === "\n\n";
+  const hasValidSuffix =
+    afterOffset === rules.length || rules.slice(afterOffset, afterOffset + 2) === "\n\n";
+  if (!hasValidPrefix || !hasValidSuffix) return null;
+  const authority = rules.slice(0, baseOffset).trim();
+  const rsi = rules.slice(afterOffset).trim();
+  return { authority, base: baseBody, rsi };
+};
+
 /** Short deterministic digest of session rules so Claude recycles its query when rules change. */
 export const nukoSessionRulesDigest = (rules: string | undefined): string =>
   rules === undefined || rules === ""
     ? ""
     : NodeCrypto.createHash("sha256").update(rules).digest("hex").slice(0, 16);
 
+/** Per-section digests (`authority`, `base`, `rsi`) for section-delta mid-session rule updates. */
+export const nukoSessionRuleSectionDigests = (
+  rules: string | undefined,
+): NukoSessionRuleSectionDigests | null => {
+  const sections = splitBotSessionRuleSections(rules);
+  if (sections === null) return null;
+  return {
+    authority: nukoSessionRulesDigest(sections.authority),
+    base: nukoSessionRulesDigest(sections.base),
+    rsi: nukoSessionRulesDigest(sections.rsi),
+  };
+};
+
+const NUKO_SESSION_RULES_UPDATE_TAG_RE = /<(\/?nuko_session_rules_update\b)/gi;
+
+const escapeSessionRulesUpdateContent = (content: string): string =>
+  content.replace(NUKO_SESSION_RULES_UPDATE_TAG_RE, "&lt;$1");
+
+const fullSessionRulesUpdateText = (rules: string): string =>
+  `<nuko_session_rules_update>\nYour Nuko session rules changed. These rules replace the Nuko session rules in your system prompt:\n\n${escapeSessionRulesUpdateContent(rules)}\n</nuko_session_rules_update>`;
+
 /**
- * The rules a kept Claude process gets in a user message when they changed after it opened.
- * They replace the copy in its system prompt until a new process starts with them there.
+ * Emits a mid-session rule update for a kept Claude process. When `previous` is supplied and only
+ * `authority` or `rsi` changed while the static base rules stayed identical, emits only that
+ * section; otherwise falls back to full emission.
  */
-export const nukoSessionRulesUpdateText = (rules: string | undefined): string =>
-  rules === undefined || rules === ""
-    ? "<nuko_session_rules_update>\nThe Nuko session rules in your system prompt no longer apply to this conversation.\n</nuko_session_rules_update>"
-    : `<nuko_session_rules_update>\nYour Nuko session rules changed. These rules replace the Nuko session rules in your system prompt:\n\n${rules}\n</nuko_session_rules_update>`;
+export const nukoSessionRulesUpdateText = (
+  rules: string | undefined,
+  previous?: string | NukoSessionRuleSectionDigests | undefined,
+): string => {
+  if (rules === undefined || rules === "") {
+    return "<nuko_session_rules_update>\nThe Nuko session rules in your system prompt no longer apply to this conversation.\n</nuko_session_rules_update>";
+  }
+  if (previous === undefined) {
+    return fullSessionRulesUpdateText(rules);
+  }
+  const prevDigests =
+    typeof previous === "string" ? nukoSessionRuleSectionDigests(previous) : previous;
+  const nextSections = splitBotSessionRuleSections(rules);
+  if (prevDigests === null || nextSections === null) {
+    return fullSessionRulesUpdateText(rules);
+  }
+  const nextDigests: NukoSessionRuleSectionDigests = {
+    authority: nukoSessionRulesDigest(nextSections.authority),
+    base: nukoSessionRulesDigest(nextSections.base),
+    rsi: nukoSessionRulesDigest(nextSections.rsi),
+  };
+  if (prevDigests.base !== nextDigests.base) {
+    return fullSessionRulesUpdateText(rules);
+  }
+  const authorityChanged = prevDigests.authority !== nextDigests.authority;
+  const rsiChanged = prevDigests.rsi !== nextDigests.rsi;
+  if (authorityChanged === rsiChanged) {
+    return fullSessionRulesUpdateText(rules);
+  }
+  if (authorityChanged) {
+    return nextSections.authority === ""
+      ? '<nuko_session_rules_update scope="authority">\nYour attested owner rules section changed (now empty; earlier attested owner rules no longer apply). Your static [Nuko Bot rules] in your system prompt and your current verified self-improvement strategies remain unchanged.\n</nuko_session_rules_update>'
+      : `<nuko_session_rules_update scope="authority">\nYour attested owner rules section changed. This replaces only your current attested owner rules; your static [Nuko Bot rules] in your system prompt and your current verified self-improvement strategies remain unchanged:\n\n${escapeSessionRulesUpdateContent(nextSections.authority)}\n</nuko_session_rules_update>`;
+  }
+  return nextSections.rsi === ""
+    ? '<nuko_session_rules_update scope="rsi">\nYour verified self-improvement strategies section changed (now empty; earlier self-improvement strategies no longer apply). Your current attested owner rules and your static [Nuko Bot rules] in your system prompt remain unchanged.\n</nuko_session_rules_update>'
+    : `<nuko_session_rules_update scope="rsi">\nYour verified self-improvement strategies section changed. This replaces only your current verified self-improvement strategies; your current attested owner rules and your static [Nuko Bot rules] in your system prompt remain unchanged:\n\n${escapeSessionRulesUpdateContent(nextSections.rsi)}\n</nuko_session_rules_update>`;
+};
 
 const NUKO_CODEX_RULE_KEY_PREFIX = "nuko_bot_rules_";
 

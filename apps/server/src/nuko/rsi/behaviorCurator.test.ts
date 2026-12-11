@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { nukoSessionRulesDigest } from "../sessionRules.ts";
 import {
   computeStrategyUtilityScore,
   curateBehaviorPolicy,
@@ -388,5 +389,186 @@ describe("RSI behavior strategy scoring and ACE delta curation", () => {
     const restoredHist2 = secondRollback.policy.strategies.find((s) => s.id === "s-hist")!;
     expect(isStrategyRetired(restoredHist2)).toBe(true);
     expect(restoredHist2.harmfulCount).toBe(3);
+  });
+
+  it("keeps rendered prompt and nukoSessionRulesDigest byte-identical across counter and timestamp updates", () => {
+    const basePolicy: RsiBehaviorPolicy = {
+      maxActiveStrategies: 6,
+      maxTotalStrategyChars: 1_200,
+      strategies: [
+        {
+          id: "s-zeta",
+          area: "tool_selection",
+          rule: "Inspect schema and read target files before editing.",
+          evidenceCount: 3,
+          verified: true,
+          helpfulCount: 10,
+          harmfulCount: 0,
+          lastMatchedAt: "2026-12-09T10:00:00.000Z",
+        },
+        {
+          id: "s-alpha",
+          area: "recovery",
+          rule: "Check stderr root cause before retrying failed commands.",
+          evidenceCount: 2,
+          verified: true,
+          helpfulCount: 1,
+          harmfulCount: 0,
+          lastMatchedAt: "2026-12-09T09:00:00.000Z",
+        },
+        {
+          id: "s-mid",
+          area: "delegation",
+          rule: "Scope worker briefs to owned files and targeted checks.",
+          evidenceCount: 2,
+          verified: true,
+          helpfulCount: 4,
+          harmfulCount: 1,
+          lastMatchedAt: "2026-12-09T09:30:00.000Z",
+        },
+      ],
+    };
+
+    const renderedBefore = renderActiveBehaviorRulesText(basePolicy)!;
+    const digestBefore = nukoSessionRulesDigest(renderedBefore);
+
+    // Rendered order is deterministic lexicographic strategy.id order, not utility order.
+    const linesBefore = renderedBefore.split("\n").slice(1);
+    expect(linesBefore).toEqual([
+      "- [recovery] Check stderr root cause before retrying failed commands.",
+      "- [delegation] Scope worker briefs to owned files and targeted checks.",
+      "- [tool_selection] Inspect schema and read target files before editing.",
+    ]);
+
+    // Flip utility rankings and lastMatchedAt across all active strategies without retiring any.
+    let updated = basePolicy;
+    for (let i = 0; i < 15; i += 1) {
+      updated = scoreBehaviorStrategiesForOutcome(updated, {
+        outcome: "helpful",
+        strategyIds: ["s-alpha"],
+        nowIso: `2026-12-10T12:${String(i).padStart(2, "0")}:00.000Z`,
+      }).policy;
+    }
+    updated = scoreBehaviorStrategiesForOutcome(updated, {
+      outcome: "harmful",
+      strategyIds: ["s-zeta"],
+      nowIso: "2026-12-10T13:00:00.000Z",
+    }).policy;
+    updated = scoreBehaviorStrategiesForOutcome(updated, {
+      outcome: "helpful",
+      strategyIds: ["s-mid"],
+      nowIso: "2026-12-10T14:00:00.000Z",
+    }).policy;
+
+    const renderedAfter = renderActiveBehaviorRulesText(updated)!;
+    const digestAfter = nukoSessionRulesDigest(renderedAfter);
+
+    expect(renderedAfter).toBe(renderedBefore);
+    expect(digestAfter).toBe(digestBefore);
+
+    // Shuffling input array order also preserves byte-identical output and digest.
+    const shuffled: RsiBehaviorPolicy = {
+      ...updated,
+      strategies: [...updated.strategies].reverse(),
+    };
+    expect(renderActiveBehaviorRulesText(shuffled)).toBe(renderedBefore);
+    expect(nukoSessionRulesDigest(renderActiveBehaviorRulesText(shuffled)!)).toBe(digestBefore);
+  });
+
+  it("still selects top-K strategies by utility when over budget, then renders selected IDs in stable order", () => {
+    const overBudgetPolicy: RsiBehaviorPolicy = {
+      maxActiveStrategies: 2,
+      maxTotalStrategyChars: 1_200,
+      strategies: [
+        {
+          id: "s-01-low",
+          area: "planning",
+          rule: "Low utility rule that should not fit.",
+          evidenceCount: 1,
+          verified: true,
+          helpfulCount: 0,
+          harmfulCount: 1,
+          lastMatchedAt: null,
+        },
+        {
+          id: "s-03-top",
+          area: "recovery",
+          rule: "Highest utility rule selected first.",
+          evidenceCount: 3,
+          verified: true,
+          helpfulCount: 8,
+          harmfulCount: 0,
+          lastMatchedAt: "2026-12-10T12:00:00.000Z",
+        },
+        {
+          id: "s-02-second",
+          area: "context",
+          rule: "Second highest utility rule selected second.",
+          evidenceCount: 2,
+          verified: true,
+          helpfulCount: 3,
+          harmfulCount: 0,
+          lastMatchedAt: "2026-12-10T11:00:00.000Z",
+        },
+      ],
+    };
+
+    const rendered = renderActiveBehaviorRulesText(overBudgetPolicy)!;
+    const lines = rendered.split("\n").slice(1);
+    expect(lines).toEqual([
+      "- [context] Second highest utility rule selected second.",
+      "- [recovery] Highest utility rule selected first.",
+    ]);
+  });
+
+  it("breaks equal-utility ties deterministically by strategy.id before budget truncation regardless of input order", () => {
+    const equalStrategies: ReadonlyArray<RsiBehaviorStrategy> = [
+      {
+        id: "s-gamma",
+        area: "planning",
+        rule: "Gamma equal-utility rule.",
+        evidenceCount: 2,
+        verified: true,
+        helpfulCount: 3,
+        harmfulCount: 0,
+        lastMatchedAt: "2026-12-10T12:00:00.000Z",
+      },
+      {
+        id: "s-alpha",
+        area: "recovery",
+        rule: "Alpha equal-utility rule.",
+        evidenceCount: 2,
+        verified: true,
+        helpfulCount: 3,
+        harmfulCount: 0,
+        lastMatchedAt: "2026-12-10T12:00:00.000Z",
+      },
+      {
+        id: "s-beta",
+        area: "context",
+        rule: "Beta equal-utility rule.",
+        evidenceCount: 2,
+        verified: true,
+        helpfulCount: 3,
+        harmfulCount: 0,
+        lastMatchedAt: "2026-12-10T12:00:00.000Z",
+      },
+    ];
+
+    const forward = renderActiveBehaviorRulesText({
+      maxActiveStrategies: 2,
+      maxTotalStrategyChars: 1_200,
+      strategies: equalStrategies,
+    });
+    const reversed = renderActiveBehaviorRulesText({
+      maxActiveStrategies: 2,
+      maxTotalStrategyChars: 1_200,
+      strategies: [...equalStrategies].reverse(),
+    });
+    expect(forward).toBe(reversed);
+    expect(forward!.split("\n").slice(1)).toEqual([
+      "- [recovery] Alpha equal-utility rule.",
+      "- [context] Beta equal-utility rule.",
+    ]);
   });
 });
