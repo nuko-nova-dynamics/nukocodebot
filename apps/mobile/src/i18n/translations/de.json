@@ -12616,6 +12616,7 @@
   "499db5e938736e06": "Skill",
   "4bbcf45a5431af18": "MCP-Server",
   "334e9e58cd6105df": "Geheimnis",
+  "6d0d97ca7e98fac4": "Linked environments are off on the Bot's machine by its organization's policy.",
   "e2bb3b43072f2845": "Fehlt",
   "1a72bbbe42a2aaa1": "Needs sign-in",
   "3bb3c3d5825fa17a": "Needs secret",
@@ -12641,15 +12642,12 @@
     ["machine"],
     ". Approve it in Settings, Environments there."
   ],
-  "8e6bd7a3a3323f9b": [
-    "Linked environments is off on the Bot's machine. Turn it on in Settings → Labs to check ",
+  "0a0bf7ab8810c06a": [
+    "Couldn't check ",
     ["machine"],
-    "."
-  ],
-  "474e919ed178f753": [
-    "Linked environments is off on the Bot's machine. Turn it on in Settings → Labs. ",
-    ["machine"],
-    " was last checked ",
+    ": ",
+    ["error"],
+    " It was last checked ",
     ["age"],
     " ago."
   ],

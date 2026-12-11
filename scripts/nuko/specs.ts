@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalFetch:off - Standalone model-checking tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-fetch -- Standalone model-checking tooling.
 // Model-checks the TLA+ specs in docs/nuko/specs with TLC (docs/nuko/specs/README.md):
 //
 //   vp run nuko:specs [Name ...]

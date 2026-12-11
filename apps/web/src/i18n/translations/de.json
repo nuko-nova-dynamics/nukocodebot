@@ -10059,6 +10059,11 @@
   "89a8bcda3cb42875": ["Value for ", ["name"]],
   "55873b20ee56f329": "Paste the value",
   "a2ba193e74ee5e1b": "diesem Rechner",
+  "cc54bff6188c48c6": [
+    "Linked environments are off on ",
+    ["home"],
+    " by its organization's policy."
+  ],
   "6097bbe8e212eba8": "1Password, Agent Secrets",
   "155334b797a30293": "Nuko-MCP-Einstellungen",
   "c7325a1c759facd1": "Ein Projekt",
@@ -10113,19 +10118,12 @@
     ["machine"],
     ". Approve it in Settings, Environments there."
   ],
-  "8f1099a5441e5186": [
-    "Linked environments is off on ",
-    ["home"],
-    ". Turn it on in Settings → Labs to check ",
+  "a34445ca5d187ccd": [
+    "Couldn't check ",
     ["machine"],
-    "."
-  ],
-  "8bc59335d0b1639e": [
-    "Linked environments is off on ",
-    ["home"],
-    ". Turn it on in Settings → Labs. ",
-    ["machine"],
-    " was last checked ",
+    ": ",
+    ["error"],
+    " It was last checked ",
     ["age"],
     "."
   ],
