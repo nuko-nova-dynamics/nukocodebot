@@ -13,10 +13,12 @@ import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -52,7 +54,12 @@ import { type CopyRequest, standbyError } from "./peerCopy.ts";
 import type { StandbySnapshot } from "./snapshot.ts";
 import { standbyApprovals } from "./standbyApproval.ts";
 import { StandbyService, layer as standbyServiceLayer } from "./StandbyService.ts";
-import { readChatBatch, rewriteStandbySummary, updateStandbySummary } from "./summary.ts";
+import {
+  readChatBatch,
+  rewriteStandbySummary,
+  SUMMARY_RESPONSE_TIMEOUT,
+  updateStandbySummary,
+} from "./summary.ts";
 
 const homeEnvironmentId = EnvironmentId.make("home");
 const standbyPeerId = EnvironmentId.make("peer");
@@ -292,8 +299,9 @@ it.layer(Layer.merge(Sqlite.layer({ filename: ":memory:" }), links))("standby ha
             getInstance: (id) => Effect.succeed(id === botModel.instanceId ? instance : undefined),
           }),
           Layer.mock(TextGeneration)({
-            generateStandbySummary: ({ modelSelection, prompt }) => {
+            generateStandbySummary: ({ modelSelection, prompt, responseTimeout }) => {
               assert.deepEqual(modelSelection, botModel);
+              assert.equal(responseTimeout, SUMMARY_RESPONSE_TIMEOUT);
               prompts.push(prompt);
               return Effect.succeed({ summary: "ACME-71 needs a signature." });
             },
@@ -411,6 +419,118 @@ const unusedStandbyServices = Layer.mergeAll(
   Layer.mock(ThreadLaunchService)({}),
 );
 
+const buildStandbyService = (
+  id: EnvironmentId,
+  generateStandbySummary: NonNullable<TextGeneration["Service"]["generateStandbySummary"]>,
+) => {
+  const instance = {
+    enabled: true,
+    textGeneration: fromRunner("Fixture", () => Effect.die("capability only"), {
+      toolFree: true,
+    }),
+  } as ProviderInstance;
+  return Layer.build(
+    Layer.provideMerge(
+      standbyServiceLayer,
+      Layer.mergeAll(
+        unusedStandbyServices,
+        Layer.fresh(Sqlite.layer({ filename: ":memory:" })),
+        SecureRandom.layerWebCrypto,
+        ServerSettings.layerTest(),
+        Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(id) }),
+        Layer.mock(PeerLinks.PeerLinks)({ names: Effect.succeed([]) }),
+        Layer.mock(ProviderInstanceRegistry)({ getInstance: () => Effect.succeed(instance) }),
+        Layer.mock(TextGeneration)({ generateStandbySummary }),
+      ),
+    ),
+  );
+};
+
+const insertChatTurn = (sql: SqlClient.SqlClient, bot: ThreadId, ordinal: number) => {
+  const line = `turn-${ordinal}`;
+  const at = DateTime.formatIso(
+    DateTime.makeUnsafe(Date.parse("2025-12-31T23:59:59.000Z") + ordinal),
+  );
+  return sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+    VALUES(${line},${bot},${ordinal},'replay','completed',${at},${at},'{}')`.pipe(
+    Effect.andThen(
+      sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+      VALUES(${line},${bot},${line},'user',0,${at},${at},${JSON.stringify({ createdBy: "user", text: line })})`,
+    ),
+  );
+};
+
+/** Enrolls a Bot, then starts a refresh whose summary rewrite waits until it is released. */
+const startSlowRefresh = Effect.gen(function* () {
+  yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00.000Z"));
+  const bot = ThreadId.make("standby-slow-summary-bot");
+  const rewriteStarted = yield* Deferred.make<void>();
+  const finishRewrite = yield* Deferred.make<void>();
+  let calls = 0;
+  const generate: NonNullable<TextGeneration["Service"]["generateStandbySummary"]> = () => {
+    calls += 1;
+    const summary = Effect.succeed({ summary: `summary-${calls}` });
+    // Enrollment's own rewrite answers at once; the refresh's rewrite waits to be released.
+    return calls === 1
+      ? summary
+      : Deferred.succeed(rewriteStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(finishRewrite)),
+          Effect.andThen(summary),
+        );
+  };
+  const homeContext = yield* buildStandbyService(homeEnvironmentId, generate);
+  const peerContext = yield* buildStandbyService(standbyPeerId, generate);
+  const owner = Context.get(homeContext, StandbyService);
+  const receiver = Context.get(peerContext, StandbyService);
+  const homeSql = Context.get(homeContext, SqlClient.SqlClient);
+  const sent: string[] = [];
+  transport.send = (target, input) => {
+    const request = { ...input, chatProtocol: 1 } as const;
+    if (target === homeEnvironmentId) return owner.receive(request, "peer-session", "");
+    if (target !== standbyPeerId) return Effect.die("Unexpected fixture peer");
+    sent.push("revision" in request ? `${request.op}:${request.revision}` : request.op);
+    return receiver.receive(request, "home-session", "");
+  };
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      transport.send = undefined;
+    }),
+  );
+  yield* runMigrations({}).pipe(Effect.provideContext(homeContext));
+  yield* insertChatTurn(homeSql, bot, 1);
+  yield* TestClock.adjust(0);
+  yield* owner.set({
+    botThreadId: bot,
+    standbyEnvironmentId: standbyPeerId,
+    serviceInstalled: true,
+  });
+  assert.include(sent, "apply:1");
+
+  yield* insertChatTurn(homeSql, bot, 2);
+  yield* TestClock.adjust("1 minute");
+  yield* Deferred.await(rewriteStarted).pipe(Effect.timeout("2 seconds"), TestClock.withLive);
+  sent.length = 0;
+  const release = Deferred.succeed(finishRewrite, undefined).pipe(
+    Effect.andThen(Effect.sleep("200 millis").pipe(TestClock.withLive)),
+  );
+  return { bot, homeContext, homeSql, owner, release, sent };
+});
+
+it.effect("lets a standby be removed while a refresh's summary rewrite is still running", () =>
+  Effect.gen(function* () {
+    const { bot, homeSql, owner, release, sent } = yield* startSlowRefresh;
+
+    const removed = yield* owner
+      .set({ botThreadId: bot, standbyEnvironmentId: null, serviceInstalled: true })
+      .pipe(Effect.timeoutOption("2 seconds"), TestClock.withLive);
+    assert.isTrue(Option.isSome(removed));
+
+    yield* release;
+    assert.notInclude(sent, "apply:2");
+    assert.lengthOf(yield* homeSql`SELECT * FROM nuko_standby_home WHERE bot = ${bot}`, 0);
+  }),
+);
+
 it.effect(
   "catches up settled chat on idle ticks and marks only applied copies as acknowledged",
   () =>
@@ -418,43 +538,20 @@ it.effect(
       yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00.000Z"));
       const bot = ThreadId.make("standby-service-bot");
       const generated: string[][] = [];
-      const instance = {
-        enabled: true,
-        textGeneration: fromRunner("Fixture", () => Effect.die("capability only"), {
-          toolFree: true,
-        }),
-      } as ProviderInstance;
-      const make = (id: EnvironmentId) =>
-        Layer.build(
-          Layer.provideMerge(
-            standbyServiceLayer,
-            Layer.mergeAll(
-              unusedStandbyServices,
-              Layer.fresh(Sqlite.layer({ filename: ":memory:" })),
-              SecureRandom.layerWebCrypto,
-              ServerSettings.layerTest(),
-              Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(id) }),
-              Layer.mock(PeerLinks.PeerLinks)({ names: Effect.succeed([]) }),
-              Layer.mock(ProviderInstanceRegistry)({ getInstance: () => Effect.succeed(instance) }),
-              Layer.mock(TextGeneration)({
-                generateStandbySummary: ({ prompt }) =>
-                  Effect.sync(() => {
-                    const { previousSummary, newMessages } = JSON.parse(
-                      prompt.split("\n\n").at(-1)!,
-                    ) as {
-                      previousSummary: string;
-                      newMessages: ReadonlyArray<{ text: string }>;
-                    };
-                    const batch = newMessages.map(({ text }) => text);
-                    generated.push(batch);
-                    return { summary: [previousSummary, ...batch].filter(Boolean).join(",") };
-                  }),
-              }),
-            ),
-          ),
-        );
-      const homeContext = yield* make(homeEnvironmentId);
-      const peerContext = yield* make(standbyPeerId);
+      const generate: NonNullable<TextGeneration["Service"]["generateStandbySummary"]> = ({
+        prompt,
+      }) =>
+        Effect.sync(() => {
+          const { previousSummary, newMessages } = JSON.parse(prompt.split("\n\n").at(-1)!) as {
+            previousSummary: string;
+            newMessages: ReadonlyArray<{ text: string }>;
+          };
+          const batch = newMessages.map(({ text }) => text);
+          generated.push(batch);
+          return { summary: [previousSummary, ...batch].filter(Boolean).join(",") };
+        });
+      const homeContext = yield* buildStandbyService(homeEnvironmentId, generate);
+      const peerContext = yield* buildStandbyService(standbyPeerId, generate);
       const owner = Context.get(homeContext, StandbyService);
       const receiver = Context.get(peerContext, StandbyService);
       const homeSql = Context.get(homeContext, SqlClient.SqlClient);

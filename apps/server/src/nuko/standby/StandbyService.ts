@@ -18,6 +18,7 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -499,11 +500,35 @@ const make = Effect.gen(function* () {
   const receive: StandbyService["Service"]["receive"] = (request, sessionId, digest) =>
     handle(request, sessionId, digest).pipe(Effect.map((answer): CopyAnswer => answer ?? {}));
 
-  const refresh = Effect.fn("StandbyCopy.refresh")(function* (row: HomeCopyRow) {
+  const refresh = Effect.fn("StandbyCopy.refresh")(function* (seen: HomeCopyRow) {
+    // The summary rewrite can take minutes, so it runs outside the lock. A copy that changed
+    // meanwhile waits for the next pass instead of saving a snapshot built from an older one.
+    const prepared = yield* Effect.exit(
+      requireLinks.pipe(Effect.andThen(prepare(ThreadId.make(seen.bot), seen.snapshot_json))),
+    );
+    yield* lock.withPermit(
+      find(ThreadId.make(seen.bot)).pipe(
+        Effect.flatMap((row) =>
+          row === undefined ||
+          row.enrollment_id !== seen.enrollment_id ||
+          row.revision !== seen.revision ||
+          row.snapshot_json !== seen.snapshot_json
+            ? Effect.void
+            : save(row, prepared),
+        ),
+      ),
+    );
+  });
+
+  const save = Effect.fn("StandbyCopy.save")(function* (
+    row: HomeCopyRow,
+    prepared: Exit.Exit<string, StandbyError>,
+  ) {
     const request = enrollmentOf(row);
     yield* Effect.gen(function* () {
+      // Links may have been turned off during the rewrite.
       yield* requireLinks;
-      const json = yield* prepare(request.bot, row.snapshot_json);
+      const json = yield* prepared;
       const revision = row.revision + Number(json !== row.snapshot_json);
       if (revision !== row.revision) {
         yield* sql`UPDATE nuko_standby_home SET snapshot_json = ${json}, revision = ${revision}
@@ -536,10 +561,8 @@ const make = Effect.gen(function* () {
     }
     const rows = yield* sql<HomeCopyRow>`SELECT * FROM nuko_standby_home`;
     yield* Effect.forEach(rows, (row) =>
-      lock.withPermit(
-        find(ThreadId.make(row.bot)).pipe(
-          Effect.flatMap((current) => (current === undefined ? Effect.void : refresh(current))),
-        ),
+      find(ThreadId.make(row.bot)).pipe(
+        Effect.flatMap((current) => (current === undefined ? Effect.void : refresh(current))),
       ),
     );
     const retired = yield* sql<{
