@@ -77,6 +77,9 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
       decorateBots(bots).pipe(
         Layer.provideMerge(RoutineService.layer),
         Layer.provideMerge(NukoQuestions.layer),
+        Layer.provideMerge(
+          Rsi.daemon.pipe(Layer.provideMerge(Rsi.layer.pipe(Layer.provide(restartPauseLayer)))),
+        ),
         Layer.provideMerge(NukoDraftMail.layer),
         Layer.provideMerge(NukoBotChat.layer),
         Layer.provideMerge(BotChatCas.layer),
@@ -103,9 +106,6 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
           Proposals.daemon.pipe(
             Layer.provideMerge(Proposals.layer.pipe(Layer.provide(restartPauseLayer))),
           ),
-        ),
-        Layer.provideMerge(
-          Rsi.daemon.pipe(Layer.provideMerge(Rsi.layer.pipe(Layer.provide(restartPauseLayer)))),
         ),
       ),
     ),

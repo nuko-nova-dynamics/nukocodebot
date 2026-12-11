@@ -511,7 +511,7 @@ export interface CostPerResolvedTaskSummary {
   readonly tasks: ReadonlyArray<TaskCostRollup>;
 }
 
-const FAILED_TURN_OUTCOMES = new Set(["failed", "interrupted", "cancelled"]);
+const FAILED_TURN_OUTCOMES = new Set(["failed", "interrupted", "cancelled", "timed_out"]);
 
 const safeUsd = (value: number | undefined): number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -827,6 +827,8 @@ export interface RecordTurnTelemetryInput {
   readonly outcome?: string | undefined;
   readonly startedAt?: string | null | undefined;
   readonly createdAt: string;
+  /** True when called inside an active SQL transaction after `ensureRsiTables` already ran. */
+  readonly skipEnsureTables?: boolean | undefined;
 }
 
 export interface RecordTurnTelemetryResult {
@@ -848,7 +850,9 @@ interface RecentTelemetryRow {
 export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
   "NukoRsi.recordTurnTelemetryAndDetectWeaknesses",
 )(function* (sql: SqlClient.SqlClient, input: RecordTurnTelemetryInput) {
-  yield* ensureRsiTables(sql);
+  if (input.skipEnsureTables !== true) {
+    yield* ensureRsiTables(sql);
+  }
 
   const inputTokens = safeTokenCount(input.inputTokens);
   const cacheEligibleInputTokens =
@@ -936,7 +940,10 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
   });
 
   const isSyntheticRow =
-    input.id.startsWith("rec-") || input.id.startsWith("stall-") || input.id.startsWith("corr-");
+    input.id.startsWith("rec-") ||
+    input.id.startsWith("stall-") ||
+    input.id.startsWith("corr-") ||
+    input.id.startsWith("verif-");
   const recentRows = isSyntheticRow
     ? ([] as ReadonlyArray<RecentTelemetryRow>)
     : yield* sql<RecentTelemetryRow>`
@@ -956,6 +963,7 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
           AND id NOT LIKE 'rec-%'
           AND id NOT LIKE 'stall-%'
           AND id NOT LIKE 'corr-%'
+          AND id NOT LIKE 'verif-%'
         ORDER BY created_at DESC, rowid DESC
         LIMIT ${ROLLING_WINDOW_SIZE}
       `;
@@ -1031,16 +1039,31 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     weaknessesUpdated += 1;
   }
 
-  if (outcome === "failed" || outcome === "interrupted" || stallOccurred) {
-    if (outcome === "failed" || outcome === "interrupted") {
+  if (
+    outcome === "failed" ||
+    outcome === "interrupted" ||
+    outcome === "timed_out" ||
+    stallOccurred
+  ) {
+    if (outcome === "failed" || outcome === "interrupted" || outcome === "timed_out") {
+      const isVerifierTimeout = outcome === "timed_out" && input.triggerKind === "rsi_verifier";
       yield* upsertWeakness(sql, {
         id: yield* nextWeaknessId(),
         botThreadId: input.botThreadId,
         domain: "software",
         source: "telemetry",
-        title: "Turn ended with failure or interruption",
-        evidence: `Turn ${input.id} on thread ${input.threadId} ended with outcome "${outcome}" (model: ${input.model ?? "unknown"}).`,
-        fingerprint: "telemetry:turn-failures",
+        title: isVerifierTimeout
+          ? "RSI verifier step timed out"
+          : outcome === "timed_out"
+            ? "Turn timed out before completion"
+            : "Turn ended with failure or interruption",
+        evidence:
+          input.failureSummary !== undefined && input.failureSummary.trim() !== ""
+            ? input.failureSummary.trim().slice(0, 600)
+            : `Turn ${input.id} on thread ${input.threadId} ended with outcome "${outcome}" (model: ${input.model ?? "unknown"}).`,
+        fingerprint: isVerifierTimeout
+          ? "telemetry:rsi-verifier-timeouts"
+          : "telemetry:turn-failures",
         severity: 3,
         nowIso: input.createdAt,
       });

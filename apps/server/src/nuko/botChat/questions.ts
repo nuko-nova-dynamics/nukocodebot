@@ -60,6 +60,8 @@ import { NukoBotChat, type NukoStoredQuestion, nukoSubjectCardOf } from "./BotCh
 import type { QuestionMailRecord, QuestionMailState } from "./store.ts";
 import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../behest/draftMail.ts";
 import { ownerWords } from "../owner.ts";
+import { parseRsiCardSourceKey, type RsiCardKind } from "../rsi/approvalCards.ts";
+import { RsiService } from "../rsi/RsiService.ts";
 
 /**
  * How long an answer may wait for something no stored event ends (its send to commit, or a held
@@ -278,6 +280,23 @@ interface Deps {
   readonly titleOf?: (botThreadId: ThreadId) => Effect.Effect<string>;
   /** Sends the emails Julio approves on draft cards through Behest; absent without it. */
   readonly mail?: () => NukoDraftMailPort | undefined;
+  /** Applies or rejects/rolls back an RSI approval or rollback card answer before informing the Bot. */
+  readonly rsiApproval?: (input: {
+    readonly kind: RsiCardKind;
+    readonly botThreadId: ThreadId;
+    readonly improvementId: string;
+    readonly questionId: string;
+    readonly revision: number;
+    readonly answer: NukoBotQuestionAnswer;
+  }) => Effect.Effect<string | undefined>;
+  /** Settles a pending RSI approval card when the owner dismisses it. */
+  readonly rsiDismiss?: (input: {
+    readonly kind: RsiCardKind;
+    readonly botThreadId: ThreadId;
+    readonly improvementId: string;
+    readonly questionId: string;
+    readonly revision: number;
+  }) => Effect.Effect<void>;
 }
 
 /** What the Bot's thread holds of one attempt to deliver an answer. */
@@ -342,7 +361,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return { kind: "dead", run } satisfies Seen;
   });
 
-  const send = (question: NukoStoredQuestion, answer: NukoBotQuestionAnswer) => {
+  const send = (
+    question: NukoStoredQuestion,
+    answer: NukoBotQuestionAnswer,
+    extraNote?: string,
+  ) => {
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
     return dispatch({
       type: "message.dispatch",
@@ -353,7 +376,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         question.question,
         question.options,
         answer,
-        nukoSourceNote(question),
+        extraNote ?? nukoSourceNote(question),
         question.draft,
         nukoMailOutcome(question),
       ),
@@ -583,11 +606,33 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     let seen = yield* see(question);
     if (seen.kind === "missing" && question.delivery === "pending") {
       if (question.answer === null) return yield* fail;
+      let rsiNote: string | undefined;
+      const rsiCard = parseRsiCardSourceKey(question.sourceKey);
+      if (rsiCard !== null && deps.rsiApproval !== undefined) {
+        rsiNote = yield* deps
+          .rsiApproval({
+            kind: rsiCard.kind,
+            botThreadId: question.botThreadId,
+            improvementId: rsiCard.improvementId,
+            questionId: question.questionId,
+            revision: rsiCard.revision,
+            answer: question.answer,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not apply RSI approval card answer.", {
+                questionId: question.questionId,
+                improvementId: rsiCard.improvementId,
+                cause,
+              }).pipe(Effect.as(undefined)),
+            ),
+          );
+      }
       const bot = yield* turns(question.botThreadId);
       if (bot.continuing) return overdue ? yield* fail : undefined;
       // Sent now, it would start on the Bot he stopped; Send again is his to press.
       if (yield* stoppedSince(question)) return yield* fail;
-      const sent = yield* Effect.exit(send(question, question.answer));
+      const sent = yield* Effect.exit(send(question, question.answer, rsiNote));
       seen = yield* see(question);
       // Refused: the same command would be refused again. Unknown (the send died): the next look
       // repeats it, until the wait is over.
@@ -659,6 +704,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return yield* chat.delivery.place(question, "composer");
     }
     if (question.askedRunId === null) {
+      if (parseRsiCardSourceKey(question.sourceKey) !== null) {
+        yield* chat.delivery.place(question, "composer");
+        return;
+      }
       const age = (yield* Clock.currentTimeMillis) - Date.parse(question.createdAt);
       if (age >= PLACE_WITHOUT_RUN_AFTER_MS) yield* chat.delivery.place(question, "composer");
       return;
@@ -976,7 +1025,28 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           return state;
         }
       }
-      return yield* chat.dismissQuestion(input);
+      const dismissed = yield* chat.dismissQuestion(input);
+      const rsiCard = parseRsiCardSourceKey(question.sourceKey);
+      if (rsiCard !== null && dismissed.closed?.by === "julio" && deps.rsiDismiss !== undefined) {
+        yield* deps
+          .rsiDismiss({
+            kind: rsiCard.kind,
+            botThreadId: question.botThreadId,
+            improvementId: rsiCard.improvementId,
+            questionId: question.questionId,
+            revision: rsiCard.revision,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not settle dismissed RSI approval card.", {
+                questionId: question.questionId,
+                improvementId: rsiCard.improvementId,
+                cause,
+              }),
+            ),
+          );
+      }
+      return dismissed;
     },
     lock.withPermits(1),
     Effect.uninterruptible,
@@ -1054,9 +1124,17 @@ export const layer = Layer.effect(
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const sources = yield* NukoAskSourceHolder;
     const mail = yield* Effect.serviceOption(NukoDraftMail);
+    const rsi = yield* Effect.serviceOption(RsiService);
     return yield* makeNukoQuestionDelivery({
       sources: () => sources.port,
       mail: () => Option.getOrUndefined(Option.map(mail, (service) => service.port)),
+      ...(Option.isNone(rsi)
+        ? {}
+        : {
+            rsiApproval: (input) =>
+              rsi.value.applyApprovalCardAnswer(input).pipe(Effect.map((res) => res.note)),
+            rsiDismiss: (input) => rsi.value.dismissApprovalCard(input).pipe(Effect.asVoid),
+          }),
       chat: yield* NukoBotChat,
       projections: yield* ProjectionStore.ProjectionStoreV2,
       dispatch: threads.dispatch,

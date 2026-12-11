@@ -10,17 +10,26 @@ import {
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
   ProjectId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerConfig from "../../config.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as NukoBotChat from "../botChat/BotChatService.ts";
 import * as RsiService from "./RsiService.ts";
 import { hashChangePayload, listExperimentLedgerEntries } from "./experimentLedger.ts";
 import {
@@ -2114,5 +2123,590 @@ describe("RsiService persistent lifecycle", () => {
         });
         assert.strictEqual(wkAfterLaterObs.status, "dismissed");
       }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "times out hung verifiers (active and pending reconcile) and records timed_out telemetry without stalling the RSI loop",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+
+        // 1. Active verifier step that hangs must time out, record timed_out telemetry, and reject the candidate.
+        const activeProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Tune memory staleness window (active verifier timeout)",
+          hypothesis: "Lower staleness window to 18h.",
+          targetArtifact: "policy:memory",
+          changeSummary: "stalenessWindowHours -> 18",
+          changePayload: { stalenessWindowHours: 18 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: activeProp.id });
+        const evalRes = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: activeProp.id,
+          externalBaselineScore: 0.85,
+          externalCandidateScore: 0.95,
+        });
+        assert.strictEqual(evalRes.improvement.holdoutPassed, true);
+
+        const verifyFiber = yield* rsi
+          .runImprovementVerification({
+            botThreadId: BOT_A,
+            improvementId: activeProp.id,
+            timeoutMs: 2_000,
+            verifierThreadId: VERIFIER_THREAD,
+            verifierModel: "gpt-6.2-sol",
+            run: () => Effect.never,
+          })
+          .pipe(Effect.forkChild);
+        yield* TestClock.adjust(Duration.seconds(3));
+        const verifyResult = yield* Fiber.join(verifyFiber);
+
+        assert.strictEqual(verifyResult.outcome.status, "timed_out");
+        assert.strictEqual(verifyResult.improvement.stage, "rejected");
+        assert.strictEqual(verifyResult.improvement.verifierVerdict, "rejected");
+        assert.include(verifyResult.improvement.decisionReason ?? "", "timed out");
+
+        const activeTelemetry = yield* sql<{
+          readonly trigger_kind: string;
+          readonly outcome: string;
+          readonly duration_ms: number;
+        }>`
+          SELECT trigger_kind, outcome, duration_ms
+          FROM nuko_rsi_telemetry
+          WHERE bot_thread_id = ${BOT_A} AND trigger_kind = 'rsi_verifier'
+        `;
+        assert.lengthOf(activeTelemetry, 1);
+        assert.strictEqual(activeTelemetry[0]!.outcome, "timed_out");
+        assert.isAtLeast(activeTelemetry[0]!.duration_ms, 2_000);
+
+        // 2. Pending external verification stuck in `evaluated` past pendingVerificationTimeoutMs times out in reconcile().
+        const pendingProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Tune memory dedup threshold (pending reconcile timeout)",
+          hypothesis: "Adjust dedupThreshold to 0.78.",
+          targetArtifact: "policy:memory",
+          changeSummary: "dedupThreshold -> 0.78",
+          changePayload: { dedupThreshold: 0.78 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: pendingProp.id });
+        const pendingEval = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: pendingProp.id,
+          externalBaselineScore: 0.85,
+          externalCandidateScore: 0.96,
+        });
+        assert.strictEqual(pendingEval.improvement.stage, "evaluated");
+
+        yield* TestClock.adjust(Duration.hours(3));
+        const reconciled = yield* rsi.reconcile();
+        assert.strictEqual(reconciled.verifierTimedOut, 1);
+        assert.strictEqual(reconciled.expired, 1);
+
+        const snapAfter = yield* rsi.getBotSnapshot(BOT_A);
+        const timedOutItem = snapAfter.improvements.find((i) => i.id === pendingProp.id);
+        assert.strictEqual(timedOutItem?.stage, "rejected");
+        assert.strictEqual(timedOutItem?.verifierVerdict, "rejected");
+        assert.include(timedOutItem?.verifierNotes ?? "", "timed out");
+
+        const allVerifierTelemetry = yield* sql<{ readonly outcome: string }>`
+          SELECT outcome FROM nuko_rsi_telemetry
+          WHERE bot_thread_id = ${BOT_A} AND trigger_kind = 'rsi_verifier'
+        `;
+        assert.lengthOf(allVerifierTelemetry, 2);
+        assert.isTrue(allVerifierTelemetry.every((row) => row.outcome === "timed_out"));
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "creates one deduped approval card for protected candidates and applies, rejects, or rolls back on owner answer",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const chat = yield* NukoBotChat.NukoBotChat;
+
+        // 1. Verified protected behavior candidate automatically creates ONE approval card for Julio.
+        const propA = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Confirm before mutating protected controls",
+          hypothesis: "Explicit owner confirmation prevents unsafe autonomous edits.",
+          targetArtifact: "policy:behavior",
+          changeSummary: "Add guarded approval behavior rule.",
+          changePayload: {
+            deltaOps: [
+              {
+                op: "add",
+                id: "beh-card-rule-1",
+                area: "escalation",
+                rule: "Always ask the owner for explicit confirmation before modifying protected RSI controls.",
+                verified: true,
+              },
+            ],
+          },
+        });
+        assert.isTrue(propA.requiresOwnerApproval);
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: propA.id });
+        const evalA = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: propA.id,
+          externalBaselineScore: 0.8,
+          externalCandidateScore: 0.95,
+        });
+        assert.strictEqual(evalA.improvement.holdoutPassed, true);
+
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: propA.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verifierModel: "gpt-6.2-sol",
+          verdict: "approved",
+          notes: "Verified independently.",
+        });
+
+        // Calling ensureApprovalCard repeatedly and running reconcile must never create duplicate cards.
+        const firstCardId = yield* rsi.ensureApprovalCard(BOT_A, propA.id);
+        assert.isNotNull(firstCardId);
+        const dupCardId = yield* rsi.ensureApprovalCard(BOT_A, propA.id);
+        assert.strictEqual(dupCardId, firstCardId);
+        yield* rsi.reconcile();
+        const openAfterReconcile = yield* chat.openQuestions(BOT_A);
+        assert.lengthOf(openAfterReconcile, 1);
+        assert.strictEqual(openAfterReconcile[0]!.questionId, firstCardId);
+
+        // 2. Owner approves (option 0) -> applies the candidate; repeated application is idempotent.
+        const cardARecord = yield* chat.delivery.find(firstCardId!);
+        assert.isNotNull(cardARecord);
+        const applied = yield* rsi.applyApprovalCardAnswer({
+          kind: "approval",
+          botThreadId: BOT_A,
+          improvementId: propA.id,
+          questionId: firstCardId!,
+          revision: 2,
+          answer: { option: 0 },
+        });
+        assert.strictEqual(applied.status, "applied");
+        const snapAdopted = yield* rsi.getBotSnapshot(BOT_A);
+        assert.strictEqual(
+          snapAdopted.improvements.find((i) => i.id === propA.id)?.stage,
+          "adopted",
+        );
+        assert.isTrue(
+          snapAdopted.behaviorPolicy.strategies.some((s) => s.id === "beh-card-rule-1"),
+        );
+
+        const repeatApply = yield* rsi.applyApprovalCardAnswer({
+          kind: "approval",
+          botThreadId: BOT_A,
+          improvementId: propA.id,
+          questionId: firstCardId!,
+          revision: 2,
+          answer: { option: 0 },
+        });
+        assert.strictEqual(repeatApply.status, "already_settled");
+
+        // 3. Explicit rollback approval card: dedupes while open, reopens cleanly after decline or dismissal, and rolls back on approval.
+        const rollbackCard1Id = yield* rsi.requestRollbackApproval(
+          BOT_A,
+          propA.id,
+          "First rollback check.",
+        );
+        assert.isNotNull(rollbackCard1Id);
+        const dupRollbackCardId = yield* rsi.requestRollbackApproval(BOT_A, propA.id);
+        assert.strictEqual(dupRollbackCardId, rollbackCard1Id);
+
+        // Decline first rollback card ("Keep active") -> stays adopted, next request creates a fresh card.
+        yield* chat.recordAnswer({
+          threadId: BOT_A,
+          questionId: rollbackCard1Id!,
+          answer: { option: 1 },
+          source: "web",
+        });
+        const kept = yield* rsi.applyApprovalCardAnswer({
+          kind: "rollback",
+          botThreadId: BOT_A,
+          improvementId: propA.id,
+          questionId: rollbackCard1Id!,
+          revision: 2,
+          answer: { option: 1 },
+        });
+        assert.strictEqual(kept.status, "kept_active");
+        assert.strictEqual(
+          (yield* rsi.getBotSnapshot(BOT_A)).improvements.find((i) => i.id === propA.id)?.stage,
+          "adopted",
+        );
+
+        const rollbackCard2Id = yield* rsi.requestRollbackApproval(
+          BOT_A,
+          propA.id,
+          "Second rollback check.",
+        );
+        assert.isNotNull(rollbackCard2Id);
+        assert.notStrictEqual(rollbackCard2Id, rollbackCard1Id);
+
+        // Dismiss second rollback card -> stays adopted, next request creates a third card.
+        yield* chat.dismissQuestion({ threadId: BOT_A, questionId: rollbackCard2Id! });
+        const rollbackDismissed = yield* rsi.dismissApprovalCard({
+          kind: "rollback",
+          botThreadId: BOT_A,
+          improvementId: propA.id,
+          questionId: rollbackCard2Id!,
+          revision: 3,
+        });
+        assert.isFalse(rollbackDismissed.settled);
+        assert.strictEqual(
+          (yield* rsi.getBotSnapshot(BOT_A)).improvements.find((i) => i.id === propA.id)?.stage,
+          "adopted",
+        );
+
+        const rollbackCard3Id = yield* rsi.requestRollbackApproval(
+          BOT_A,
+          propA.id,
+          "Revert protected rule after testing.",
+        );
+        assert.isNotNull(rollbackCard3Id);
+        assert.notStrictEqual(rollbackCard3Id, rollbackCard2Id);
+
+        // Stale rollback card from rev 2 cannot roll back rev 4.
+        const staleRollback = yield* rsi.applyApprovalCardAnswer({
+          kind: "rollback",
+          botThreadId: BOT_A,
+          improvementId: propA.id,
+          questionId: rollbackCard1Id!,
+          revision: 2,
+          answer: { option: 0 },
+        });
+        assert.strictEqual(staleRollback.status, "already_settled");
+
+        // Owner approves rollbackCard3 before async delivery applies it: a retry must NOT bump revision or discard approval.
+        yield* chat.recordAnswer({
+          threadId: BOT_A,
+          questionId: rollbackCard3Id!,
+          answer: { option: 0 },
+          source: "web",
+        });
+        const retryDuringPendingDelivery = yield* rsi.requestRollbackApproval(
+          BOT_A,
+          propA.id,
+          "Retry while approved rollback is awaiting delivery.",
+        );
+        assert.strictEqual(retryDuringPendingDelivery, rollbackCard3Id);
+
+        const rolled = yield* rsi.applyApprovalCardAnswer({
+          kind: "rollback",
+          botThreadId: BOT_A,
+          improvementId: propA.id,
+          questionId: rollbackCard3Id!,
+          revision: 4,
+          answer: { option: 0 },
+        });
+        assert.strictEqual(rolled.status, "rolled_back");
+        const snapRolledBack = yield* rsi.getBotSnapshot(BOT_A);
+        assert.strictEqual(
+          snapRolledBack.improvements.find((i) => i.id === propA.id)?.stage,
+          "rolled_back",
+        );
+        assert.isFalse(
+          snapRolledBack.behaviorPolicy.strategies.some((s) => s.id === "beh-card-rule-1"),
+        );
+
+        // 4. Re-evaluation bumps approval revision so a stale answered card from rev 2 cannot carry over to rev 3.
+        const propB = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "meta_rsi",
+          title: "Raise daily experiment USD budget",
+          hypothesis: "More experiment headroom.",
+          targetArtifact: "budget:dailyUsdBudget",
+          changeSummary: "Raise dailyUsdBudget to $20.",
+          changePayload: { dailyUsdBudget: 20 },
+        });
+        assert.strictEqual(propB.riskTier, "protected_control");
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: propB.id });
+        yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: propB.id,
+          externalBaselineScore: 0.85,
+          externalCandidateScore: 0.92,
+        });
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: propB.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        const cardBRev2Id = yield* rsi.ensureApprovalCard(BOT_A, propB.id);
+        assert.isNotNull(cardBRev2Id);
+        // Simulate Julio answering the rev 2 card right before a re-evaluation occurs.
+        yield* chat.recordAnswer({
+          threadId: BOT_A,
+          questionId: cardBRev2Id!,
+          answer: { option: 0 },
+          source: "web",
+        });
+        yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: propB.id,
+          externalBaselineScore: 0.85,
+          externalCandidateScore: 0.94,
+        });
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: propB.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        const cardBRev3Id = yield* rsi.ensureApprovalCard(BOT_A, propB.id);
+        assert.isNotNull(cardBRev3Id);
+        assert.notStrictEqual(cardBRev3Id, cardBRev2Id);
+
+        // Stale rev 2 card must NOT apply to rev 3 (neither directly nor via reconcile).
+        const staleAttempt = yield* rsi.applyApprovalCardAnswer({
+          kind: "approval",
+          botThreadId: BOT_A,
+          improvementId: propB.id,
+          questionId: cardBRev2Id!,
+          revision: 2,
+          answer: { option: 0 },
+        });
+        assert.strictEqual(staleAttempt.status, "already_settled");
+        yield* rsi.reconcile();
+        assert.strictEqual(
+          (yield* rsi.getBotSnapshot(BOT_A)).improvements.find((i) => i.id === propB.id)?.stage,
+          "verified",
+        );
+
+        // Ambiguous answer delivered -> ensureApprovalCard reissues a fresh open card so Julio can decide after clarification.
+        yield* chat.recordAnswer({
+          threadId: BOT_A,
+          questionId: cardBRev3Id!,
+          answer: { text: "Why does this touch guardrails?" },
+          source: "web",
+        });
+        const cardBRev3Stored = yield* chat.delivery.find(cardBRev3Id!);
+        assert.isNotNull(cardBRev3Stored);
+        yield* chat.delivery.move(cardBRev3Stored!, ["pending"], "delivered");
+        const cardBRev4Id = yield* rsi.ensureApprovalCard(BOT_A, propB.id);
+        assert.isNotNull(cardBRev4Id);
+        assert.notStrictEqual(cardBRev4Id, cardBRev3Id);
+
+        // Approving a protected budget card actually applies the budget change and supports rollback.
+        const beforeBudget = (yield* rsi.getBotSnapshot(BOT_A)).budget.dailyUsdBudget;
+        const approvedBudget = yield* rsi.applyApprovalCardAnswer({
+          kind: "approval",
+          botThreadId: BOT_A,
+          improvementId: propB.id,
+          questionId: cardBRev4Id!,
+          revision: 4,
+          answer: { option: 0 },
+        });
+        assert.strictEqual(approvedBudget.status, "applied");
+        assert.strictEqual((yield* rsi.getBotSnapshot(BOT_A)).budget.dailyUsdBudget, 20);
+        yield* rsi.rollbackImprovement(BOT_A, propB.id, "Restore prior budget", true);
+        assert.strictEqual((yield* rsi.getBotSnapshot(BOT_A)).budget.dailyUsdBudget, beforeBudget);
+
+        // 5. Dismissing an open approval card settles the candidate as rejected during reconcile.
+        const propC = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "meta_rsi",
+          title: "Raise daily token budget",
+          hypothesis: "More token headroom.",
+          targetArtifact: "budget:dailyTokenBudget",
+          changeSummary: "Raise dailyTokenBudget to 2M.",
+          changePayload: { dailyTokenBudget: 2_000_000 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: propC.id });
+        yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: propC.id,
+          externalBaselineScore: 0.85,
+          externalCandidateScore: 0.91,
+        });
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: propC.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+        const cardCId = yield* rsi.ensureApprovalCard(BOT_A, propC.id);
+        assert.isNotNull(cardCId);
+        yield* chat.dismissQuestion({ threadId: BOT_A, questionId: cardCId! });
+        yield* rsi.reconcile();
+        assert.strictEqual(
+          (yield* rsi.getBotSnapshot(BOT_A)).improvements.find((i) => i.id === propC.id)?.stage,
+          "rejected",
+        );
+      }).pipe(
+        Effect.provide(
+          RsiService.layer.pipe(
+            Layer.provideMerge(Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({}))),
+            Layer.provideMerge(SqlitePersistence.layerMemory),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-rsi-approval-card-test-" }),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "enforces active verifier run deadlines in production reconcile() without interrupting unrelated threads or being masked by queued follow-ups",
+    () =>
+      Effect.gen(function* () {
+        const interrupted: Array<{ readonly threadId: ThreadId; readonly runId: RunId }> = [];
+        const UNRELATED_THREAD = ThreadId.make("unrelated-child-thread");
+        const verifierRunId = RunId.make("run-hung-verifier-1");
+        const queuedFollowUpRunId = RunId.make("run-queued-followup-2");
+        const unrelatedRunId = RunId.make("run-unrelated-work-1");
+        const startedAt = yield* DateTime.now;
+        const queuedLaterAt = DateTime.add(startedAt, { minutes: 10 });
+        let currentImpId = "";
+
+        const projectionsLayer = Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+          listAppOwnedChildThreadIds: () => Effect.succeed([UNRELATED_THREAD, VERIFIER_THREAD]),
+          listGroupedWorkerIds: () => Effect.succeed([]),
+          getThreadRecords: (threadId: ThreadId) => {
+            if (threadId === UNRELATED_THREAD) {
+              // Mentions the candidate ID casually in another task — must NEVER be bound or interrupted.
+              return Effect.succeed({
+                thread: {
+                  id: UNRELATED_THREAD,
+                  deletedAt: null,
+                  modelSelection: { model: "gpt-6.2-sol" },
+                },
+                messages: [
+                  {
+                    id: "msg-unrelated-1",
+                    role: "user",
+                    text: `Please keep an eye on ${currentImpId} while refactoring docs.`,
+                  },
+                ],
+                runs: [
+                  {
+                    id: unrelatedRunId,
+                    userMessageId: "msg-unrelated-1",
+                    status: "running",
+                    requestedAt: startedAt,
+                  },
+                ],
+              } as never);
+            }
+            if (threadId === VERIFIER_THREAD) {
+              // Explicit verifier run (hung) followed by a newer queued follow-up run.
+              return Effect.succeed({
+                thread: {
+                  id: VERIFIER_THREAD,
+                  deletedAt: null,
+                  modelSelection: { model: "gpt-6.2-sol" },
+                },
+                messages: [
+                  {
+                    id: "msg-verify-1",
+                    role: "user",
+                    text: `Independently review ${currentImpId} and emit RSI_VERIFY_APPROVE:${currentImpId} or RSI_VERIFY_REJECT:${currentImpId}.`,
+                  },
+                  {
+                    id: "msg-followup-2",
+                    role: "user",
+                    text: "Any status update?",
+                  },
+                ],
+                runs: [
+                  {
+                    id: verifierRunId,
+                    userMessageId: "msg-verify-1",
+                    status: "running",
+                    requestedAt: startedAt,
+                    startedAt,
+                  },
+                  {
+                    id: queuedFollowUpRunId,
+                    userMessageId: "msg-followup-2",
+                    status: "queued",
+                    requestedAt: queuedLaterAt,
+                    startedAt: null,
+                  },
+                ],
+              } as never);
+            }
+            return Effect.succeed({
+              thread: { id: threadId, deletedAt: null },
+              messages: [],
+              runs: [],
+            } as never);
+          },
+        } as unknown as ProjectionStore.ProjectionStoreV2["Service"]);
+
+        const threadsLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+          dispatch: (command: {
+            readonly type: string;
+            readonly threadId?: ThreadId;
+            readonly runId?: RunId;
+          }) => {
+            if (command.type === "run.interrupt" && command.threadId && command.runId) {
+              interrupted.push({ threadId: command.threadId, runId: command.runId });
+            }
+            return Effect.void;
+          },
+        } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+        yield* Effect.gen(function* () {
+          const rsi = yield* RsiService.RsiService;
+          const sql = yield* SqlClient.SqlClient;
+
+          const prop = yield* rsi.proposeImprovement({
+            botThreadId: BOT_A,
+            domain: "memory",
+            title: "Active production verifier timeout test",
+            hypothesis: "Lower staleness window to 18h.",
+            targetArtifact: "policy:memory",
+            changeSummary: "stalenessWindowHours -> 18",
+            changePayload: { stalenessWindowHours: 18 },
+          });
+          currentImpId = prop.id;
+          yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: prop.id });
+          yield* rsi.evaluateImprovement({
+            botThreadId: BOT_A,
+            improvementId: prop.id,
+            externalBaselineScore: 0.85,
+            externalCandidateScore: 0.95,
+          });
+
+          // Advance 11 minutes (> 10m default active verifier timeout, well below 2h pending cap).
+          yield* TestClock.adjust(Duration.minutes(11));
+          const rec = yield* rsi.reconcile();
+          assert.strictEqual(rec.verifierTimedOut, 1);
+          assert.deepStrictEqual(interrupted, [
+            { threadId: VERIFIER_THREAD, runId: verifierRunId },
+          ]);
+
+          const snap = yield* rsi.getBotSnapshot(BOT_A);
+          const item = snap.improvements.find((i) => i.id === prop.id);
+          assert.strictEqual(item?.stage, "rejected");
+          assert.strictEqual(item?.verifierVerdict, "rejected");
+          assert.strictEqual(item?.verifierThreadId, VERIFIER_THREAD);
+
+          const tel = yield* sql<{ readonly outcome: string; readonly trigger_kind: string }>`
+            SELECT outcome, trigger_kind FROM nuko_rsi_telemetry
+            WHERE bot_thread_id = ${BOT_A} AND trigger_kind = 'rsi_verifier'
+          `;
+          assert.lengthOf(tel, 1);
+          assert.strictEqual(tel[0]!.outcome, "timed_out");
+          // Synthetic verifier rows must NOT inflate real-turn telemetry counts.
+          assert.strictEqual(snap.telemetry.totalTurns, 0);
+        }).pipe(
+          Effect.provide(
+            RsiService.layer.pipe(
+              Layer.provideMerge(SqlitePersistence.layerMemory),
+              Layer.provide(projectionsLayer),
+              Layer.provide(threadsLayer),
+            ),
+          ),
+        );
+      }),
   );
 });

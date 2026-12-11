@@ -810,11 +810,31 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
       commit_sha TEXT,
       rollback_snapshot_json TEXT,
       decision_reason TEXT,
+      approval_question_id TEXT,
+      rollback_question_id TEXT,
+      approval_revision INTEGER NOT NULL DEFAULT 1,
+      rollback_revision INTEGER NOT NULL DEFAULT 1,
+      verifier_run_id TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       decided_at TEXT
     )
   `;
+  yield* ensureTableColumn(sql, "nuko_rsi_improvements", "approval_question_id", "TEXT");
+  yield* ensureTableColumn(sql, "nuko_rsi_improvements", "rollback_question_id", "TEXT");
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_improvements",
+    "approval_revision",
+    "INTEGER NOT NULL DEFAULT 1",
+  );
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_improvements",
+    "rollback_revision",
+    "INTEGER NOT NULL DEFAULT 1",
+  );
+  yield* ensureTableColumn(sql, "nuko_rsi_improvements", "verifier_run_id", "TEXT");
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_rsi_improvements_bot_stage_idx
     ON nuko_rsi_improvements (bot_thread_id, stage, updated_at DESC)
@@ -1461,6 +1481,213 @@ export const getImprovement = Effect.fn("NukoRsi.getImprovement")(function* (
   `;
   return rows[0] === undefined ? null : improvementFromRow(rows[0]);
 });
+
+export interface ImprovementApprovalMeta {
+  readonly approvalQuestionId: string | null;
+  readonly rollbackQuestionId: string | null;
+  readonly approvalRevision: number;
+  readonly rollbackRevision: number;
+  readonly verifierRunId: string | null;
+}
+
+export const getImprovementApprovalMeta = Effect.fn("NukoRsi.getImprovementApprovalMeta")(
+  function* (sql: SqlClient.SqlClient, botThreadId: ThreadId, improvementId: string) {
+    const rows = yield* sql<{
+      readonly approval_question_id: string | null;
+      readonly rollback_question_id: string | null;
+      readonly approval_revision: number | null;
+      readonly rollback_revision: number | null;
+      readonly verifier_run_id: string | null;
+    }>`
+      SELECT approval_question_id, rollback_question_id, approval_revision, rollback_revision, verifier_run_id
+      FROM nuko_rsi_improvements
+      WHERE id = ${improvementId} AND bot_thread_id = ${botThreadId}
+      LIMIT 1
+    `;
+    const row = rows[0];
+    if (row === undefined) return null;
+    return {
+      approvalQuestionId: row.approval_question_id,
+      rollbackQuestionId: row.rollback_question_id,
+      approvalRevision:
+        typeof row.approval_revision === "number" && row.approval_revision >= 1
+          ? row.approval_revision
+          : 1,
+      rollbackRevision:
+        typeof row.rollback_revision === "number" && row.rollback_revision >= 1
+          ? row.rollback_revision
+          : 1,
+      verifierRunId: row.verifier_run_id,
+    } satisfies ImprovementApprovalMeta;
+  },
+);
+
+export const setImprovementApprovalQuestionId = Effect.fn(
+  "NukoRsi.setImprovementApprovalQuestionId",
+)(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  improvementId: string,
+  questionId: string | null,
+  expectedRevision?: number,
+) {
+  if (expectedRevision === undefined) {
+    const rows = yield* sql<{ readonly id: string }>`
+      UPDATE nuko_rsi_improvements
+      SET approval_question_id = ${questionId}
+      WHERE id = ${improvementId} AND bot_thread_id = ${botThreadId}
+      RETURNING id
+    `;
+    return rows.length > 0;
+  }
+  const rows = yield* sql<{ readonly id: string }>`
+    UPDATE nuko_rsi_improvements
+    SET approval_question_id = ${questionId}
+    WHERE id = ${improvementId}
+      AND bot_thread_id = ${botThreadId}
+      AND approval_revision = ${expectedRevision}
+      AND (${questionId} IS NULL OR (stage = 'verified' AND approval_question_id IS NULL))
+    RETURNING id
+  `;
+  return rows.length > 0;
+});
+
+export const setImprovementRollbackQuestionId = Effect.fn(
+  "NukoRsi.setImprovementRollbackQuestionId",
+)(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  improvementId: string,
+  questionId: string | null,
+  expectedRevision?: number,
+) {
+  if (expectedRevision === undefined) {
+    const rows = yield* sql<{ readonly id: string }>`
+      UPDATE nuko_rsi_improvements
+      SET rollback_question_id = ${questionId}
+      WHERE id = ${improvementId} AND bot_thread_id = ${botThreadId}
+      RETURNING id
+    `;
+    return rows.length > 0;
+  }
+  const rows = yield* sql<{ readonly id: string }>`
+    UPDATE nuko_rsi_improvements
+    SET rollback_question_id = ${questionId}
+    WHERE id = ${improvementId}
+      AND bot_thread_id = ${botThreadId}
+      AND rollback_revision = ${expectedRevision}
+      AND (${questionId} IS NULL OR (stage = 'adopted' AND rollback_question_id IS NULL))
+    RETURNING id
+  `;
+  return rows.length > 0;
+});
+
+export const bumpImprovementApprovalRevision = Effect.fn("NukoRsi.bumpImprovementApprovalRevision")(
+  function* (sql: SqlClient.SqlClient, botThreadId: ThreadId, improvementId: string) {
+    yield* sql`
+    UPDATE nuko_rsi_improvements
+    SET approval_revision = COALESCE(approval_revision, 1) + 1,
+        rollback_revision = COALESCE(rollback_revision, 1) + 1,
+        approval_question_id = NULL,
+        rollback_question_id = NULL,
+        verifier_run_id = NULL
+    WHERE id = ${improvementId} AND bot_thread_id = ${botThreadId}
+  `;
+  },
+);
+
+export const bumpImprovementApprovalRevisionForCard = Effect.fn(
+  "NukoRsi.bumpImprovementApprovalRevisionForCard",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly botThreadId: ThreadId;
+    readonly improvementId: string;
+    readonly expectedRevision: number;
+    readonly expectedQuestionId: string;
+  },
+) {
+  const rows = yield* sql<{ readonly approval_revision: number }>`
+    UPDATE nuko_rsi_improvements
+    SET approval_revision = COALESCE(approval_revision, 1) + 1,
+        approval_question_id = NULL
+    WHERE id = ${input.improvementId}
+      AND bot_thread_id = ${input.botThreadId}
+      AND stage = 'verified'
+      AND approval_revision = ${input.expectedRevision}
+      AND approval_question_id = ${input.expectedQuestionId}
+    RETURNING approval_revision
+  `;
+  return rows[0]?.approval_revision ?? null;
+});
+
+export const bumpImprovementRollbackRevision = Effect.fn("NukoRsi.bumpImprovementRollbackRevision")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      readonly botThreadId: ThreadId;
+      readonly improvementId: string;
+      readonly expectedRevision: number;
+      readonly expectedQuestionId: string;
+    },
+  ) {
+    const rows = yield* sql<{ readonly rollback_revision: number }>`
+    UPDATE nuko_rsi_improvements
+    SET rollback_revision = COALESCE(rollback_revision, 1) + 1,
+        rollback_question_id = NULL
+    WHERE id = ${input.improvementId}
+      AND bot_thread_id = ${input.botThreadId}
+      AND rollback_revision = ${input.expectedRevision}
+      AND rollback_question_id = ${input.expectedQuestionId}
+    RETURNING rollback_revision
+  `;
+    return rows[0]?.rollback_revision ?? null;
+  },
+);
+
+export const attachImprovementVerifierThread = Effect.fn("NukoRsi.attachImprovementVerifierThread")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      readonly botThreadId: ThreadId;
+      readonly improvementId: string;
+      readonly verifierThreadId: string;
+      readonly verifierRunId?: string | null | undefined;
+      readonly verifierModel: string | null;
+      readonly expectedApprovalRevision?: number | undefined;
+    },
+  ) {
+    const runId = input.verifierRunId ?? null;
+    const rows =
+      input.expectedApprovalRevision === undefined
+        ? yield* sql<{ readonly id: string }>`
+            UPDATE nuko_rsi_improvements
+            SET verifier_thread_id = ${input.verifierThreadId},
+                verifier_run_id = COALESCE(${runId}, verifier_run_id),
+                verifier_model = COALESCE(${input.verifierModel}, verifier_model)
+            WHERE id = ${input.improvementId}
+              AND bot_thread_id = ${input.botThreadId}
+              AND stage = 'evaluated'
+              AND verifier_verdict = 'pending'
+              AND (verifier_run_id IS NULL OR verifier_run_id = ${runId})
+            RETURNING id
+          `
+        : yield* sql<{ readonly id: string }>`
+            UPDATE nuko_rsi_improvements
+            SET verifier_thread_id = ${input.verifierThreadId},
+                verifier_run_id = COALESCE(${runId}, verifier_run_id),
+                verifier_model = COALESCE(${input.verifierModel}, verifier_model)
+            WHERE id = ${input.improvementId}
+              AND bot_thread_id = ${input.botThreadId}
+              AND stage = 'evaluated'
+              AND verifier_verdict = 'pending'
+              AND approval_revision = ${input.expectedApprovalRevision}
+              AND (verifier_run_id IS NULL OR verifier_run_id = ${runId})
+            RETURNING id
+          `;
+    return rows.length > 0;
+  },
+);
 
 export const listImprovements = Effect.fn("NukoRsi.listImprovements")(function* (
   sql: SqlClient.SqlClient,
@@ -2256,7 +2483,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
       sql<TelemetryAggRow>`
         SELECT
           category,
-          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE 1 END), 0) AS turns,
           COALESCE(SUM(input_tokens), 0) AS input_tokens,
           COALESCE(SUM(CASE
             WHEN cache_eligible_input_tokens IS NOT NULL THEN cache_eligible_input_tokens
@@ -2269,8 +2496,8 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
           COALESCE(SUM(usd_cost), 0) AS usd_cost,
           COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd,
-          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE duration_ms END), 0) AS duration_ms_sum,
-          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE duration_ms END), 0) AS duration_ms_sum,
+          COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
           COALESCE(SUM(compaction_occurred), 0) AS compactions,
           COALESCE(SUM(stall_occurred), 0) AS stalls,
           COALESCE(SUM(CASE WHEN recall_injected_chars > 0 THEN 1 ELSE 0 END), 0) AS recall_count,
@@ -2322,6 +2549,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           AND id NOT LIKE 'rec-%'
           AND id NOT LIKE 'stall-%'
           AND id NOT LIKE 'corr-%'
+          AND id NOT LIKE 'verif-%'
         GROUP BY COALESCE(NULLIF(trigger_kind, ''), 'other')
         ORDER BY usd_cost DESC, turns DESC
       `,
@@ -2354,6 +2582,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           AND id NOT LIKE 'rec-%'
           AND id NOT LIKE 'stall-%'
           AND id NOT LIKE 'corr-%'
+          AND id NOT LIKE 'verif-%'
         GROUP BY COALESCE(NULLIF(TRIM(model), ''), 'unknown')
         ORDER BY usd_cost DESC, turns DESC
         LIMIT 12
@@ -2387,6 +2616,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
           AND id NOT LIKE 'rec-%'
           AND id NOT LIKE 'stall-%'
           AND id NOT LIKE 'corr-%'
+          AND id NOT LIKE 'verif-%'
         GROUP BY substr(created_at, 1, 10)
         ORDER BY day ASC
         LIMIT 14
@@ -2766,8 +2996,8 @@ export const readTelemetryWindowMetrics = Effect.fn("NukoRsi.readTelemetryWindow
               readonly corrections: number;
             }>`
               SELECT
-                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
-                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE 1 END), 0) AS turns,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
                 COALESCE(SUM(compaction_occurred), 0) AS compactions,
                 COALESCE(SUM(usd_cost), 0) AS usd_cost,
                 COALESCE(SUM(correction_occurred), 0) AS corrections
@@ -2784,8 +3014,8 @@ export const readTelemetryWindowMetrics = Effect.fn("NukoRsi.readTelemetryWindow
               readonly corrections: number;
             }>`
               SELECT
-                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
-                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE 1 END), 0) AS turns,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
                 COALESCE(SUM(compaction_occurred), 0) AS compactions,
                 COALESCE(SUM(usd_cost), 0) AS usd_cost,
                 COALESCE(SUM(correction_occurred), 0) AS corrections
@@ -2803,8 +3033,8 @@ export const readTelemetryWindowMetrics = Effect.fn("NukoRsi.readTelemetryWindow
               readonly corrections: number;
             }>`
               SELECT
-                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
-                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE 1 END), 0) AS turns,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
                 COALESCE(SUM(compaction_occurred), 0) AS compactions,
                 COALESCE(SUM(usd_cost), 0) AS usd_cost,
                 COALESCE(SUM(correction_occurred), 0) AS corrections
@@ -2820,8 +3050,8 @@ export const readTelemetryWindowMetrics = Effect.fn("NukoRsi.readTelemetryWindow
               readonly corrections: number;
             }>`
               SELECT
-                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE 1 END), 0) AS turns,
-                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE 1 END), 0) AS turns,
+                COALESCE(SUM(CASE WHEN id LIKE 'rec-%' OR id LIKE 'stall-%' OR id LIKE 'corr-%' OR id LIKE 'verif-%' THEN 0 ELSE tool_errors END), 0) AS tool_errors,
                 COALESCE(SUM(compaction_occurred), 0) AS compactions,
                 COALESCE(SUM(usd_cost), 0) AS usd_cost,
                 COALESCE(SUM(correction_occurred), 0) AS corrections
@@ -4639,6 +4869,7 @@ export const readRoutineTrailingAverageCost = Effect.fn("NukoRsi.readRoutineTrai
             AND t.id NOT LIKE 'rec-%'
             AND t.id NOT LIKE 'stall-%'
             AND t.id NOT LIKE 'corr-%'
+            AND t.id NOT LIKE 'verif-%'
             AND (t.routine_task_id IS NULL OR t.routine_task_id = ${input.taskId})
           WHERE rr.task_id = ${input.taskId}
             AND rr.state = 'settled'
@@ -4661,6 +4892,7 @@ export const readRoutineTrailingAverageCost = Effect.fn("NukoRsi.readRoutineTrai
             AND t.id NOT LIKE 'rec-%'
             AND t.id NOT LIKE 'stall-%'
             AND t.id NOT LIKE 'corr-%'
+            AND t.id NOT LIKE 'verif-%'
             AND t.outcome = 'completed'
             AND t.routine_task_id = ${input.taskId}
           GROUP BY COALESCE(NULLIF(t.run_id, ''), t.thread_id)

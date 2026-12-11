@@ -46,6 +46,7 @@ import { nukoDraftEditOf, nukoDraftSendAnswer } from "@t3tools/shared/nuko/draft
 import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
+import * as RsiService from "../rsi/RsiService.ts";
 
 // These tests assert the text Julio's installs get.
 beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
@@ -1672,3 +1673,202 @@ it("names another owner in the draft they sent", () => {
     "> Nuko: Alex pressed Send on this email. Alex did not change it. Send it exactly as written below, once.",
   );
 });
+
+it.effect(
+  "delivers RSI approval card answers by applying or rejecting/rolling back via RsiService and anchoring above the composer immediately",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const rsi = yield* RsiService.RsiService;
+      const sentTexts: Array<string> = [];
+      const delivery = yield* makeNukoQuestionDelivery({
+        chat,
+        projections: {
+          findThread: () =>
+            Effect.succeed({ id: botId, deletedAt: null, archivedAt: null } as never),
+          getMessagesById: () => Effect.succeed(new Map()),
+          getRun: () => Effect.undefined,
+          getThreadRecords: () => Effect.succeed({ runs: [], turnItems: [] } as never),
+          hasRunInterruptRequest: () => Effect.succeed(false),
+          findFirstManualContinuation: () => Effect.undefined,
+        },
+        dispatch: (command) => {
+          if (command.type === "message.dispatch") {
+            sentTexts.push(command.text);
+          }
+          return Effect.void as never;
+        },
+        continuationPending: () => Effect.succeed(false),
+        stopRequestedSince: () => Effect.succeed(false),
+        rsiApproval: (input) =>
+          rsi.applyApprovalCardAnswer(input).pipe(Effect.map((res) => res.note)),
+        rsiDismiss: (input) => rsi.dismissApprovalCard(input).pipe(Effect.asVoid),
+      });
+
+      const makeVerifiedProtected = (input: {
+        readonly domain: "behavior" | "meta_rsi";
+        readonly title: string;
+        readonly targetArtifact: string;
+        readonly hypothesis: string;
+        readonly changeSummary: string;
+        readonly changePayload: Record<string, unknown>;
+      }) =>
+        Effect.gen(function* () {
+          const prop = yield* rsi.proposeImprovement({
+            botThreadId: botId,
+            domain: input.domain,
+            title: input.title,
+            hypothesis: input.hypothesis,
+            targetArtifact: input.targetArtifact,
+            changeSummary: input.changeSummary,
+            changePayload: input.changePayload,
+          });
+          yield* rsi.startExperiment({ botThreadId: botId, improvementId: prop.id });
+          yield* rsi.evaluateImprovement({
+            botThreadId: botId,
+            improvementId: prop.id,
+            externalBaselineScore: 0.8,
+            externalCandidateScore: 0.94,
+          });
+          yield* rsi.verifyImprovement({
+            botThreadId: botId,
+            improvementId: prop.id,
+            verifierThreadId: "verifier-questions-test",
+            verifierModel: "gpt-6.2-sol",
+            verdict: "approved",
+          });
+          const cardId = yield* rsi.ensureApprovalCard(botId, prop.id);
+          assert.isNotNull(cardId);
+          return { improvementId: prop.id, cardId: cardId! };
+        });
+
+      // Card A: Julio approves -> placed at composer immediately, applied on answer, note sent to Bot.
+      const cardA = yield* makeVerifiedProtected({
+        domain: "behavior",
+        title: "Ask before changing protected RSI controls",
+        targetArtifact: "policy:behavior",
+        hypothesis: "Owner-gated behavior rule (beh-q-approve).",
+        changeSummary:
+          "Always require explicit owner approval before modifying auth, billing, or protected RSI controls.",
+        changePayload: {
+          deltaOps: [
+            {
+              op: "add",
+              id: "beh-q-approve",
+              area: "escalation",
+              rule: "Always require explicit owner approval before modifying auth, billing, or protected RSI controls.",
+              verified: true,
+            },
+          ],
+        },
+      });
+      yield* delivery.reconcile;
+      assert.strictEqual((yield* chat.delivery.find(cardA.cardId))?.anchor, "composer");
+
+      yield* delivery.answer({
+        threadId: botId,
+        questionId: cardA.cardId,
+        answer: { option: 0 },
+        client: "web",
+      });
+      yield* delivery.reconcile;
+
+      const snapAfterApprove = yield* rsi.getBotSnapshot(botId);
+      assert.strictEqual(
+        snapAfterApprove.improvements.find((i) => i.id === cardA.improvementId)?.stage,
+        "adopted",
+      );
+      assert.isTrue(
+        snapAfterApprove.behaviorPolicy.strategies.some((s) => s.id === "beh-q-approve"),
+      );
+      assert.isTrue(
+        sentTexts.some((text) =>
+          text.includes(`Nuko: applied RSI improvement "${cardA.improvementId}"`),
+        ),
+      );
+
+      // Rollback card for Card A through real question delivery -> rolls back adopted change cleanly.
+      const rollbackCardId = yield* rsi.requestRollbackApproval(
+        botId,
+        cardA.improvementId,
+        "Revert after regression.",
+      );
+      assert.isNotNull(rollbackCardId);
+      yield* delivery.answer({
+        threadId: botId,
+        questionId: rollbackCardId!,
+        answer: { option: 0 },
+        client: "web",
+      });
+      yield* delivery.reconcile;
+
+      const snapAfterRollback = yield* rsi.getBotSnapshot(botId);
+      assert.strictEqual(
+        snapAfterRollback.improvements.find((i) => i.id === cardA.improvementId)?.stage,
+        "rolled_back",
+      );
+      assert.isFalse(
+        snapAfterRollback.behaviorPolicy.strategies.some((s) => s.id === "beh-q-approve"),
+      );
+      assert.isTrue(
+        sentTexts.some((text) =>
+          text.includes(`Nuko: rolled back RSI improvement "${cardA.improvementId}"`),
+        ),
+      );
+
+      // Card B: Julio rejects -> improvement moves to rejected and protected config is not mutated.
+      const cardB = yield* makeVerifiedProtected({
+        domain: "meta_rsi",
+        title: "Raise daily USD limit",
+        targetArtifact: "budget:dailyUsdLimit",
+        hypothesis: "Higher USD headroom for experiments.",
+        changeSummary: "Raise dailyUsdLimit to $5.00.",
+        changePayload: { dailyUsdLimit: 5 },
+      });
+      yield* delivery.answer({
+        threadId: botId,
+        questionId: cardB.cardId,
+        answer: { option: 1 },
+        client: "ios",
+      });
+      yield* delivery.reconcile;
+
+      const snapAfterReject = yield* rsi.getBotSnapshot(botId);
+      assert.strictEqual(
+        snapAfterReject.improvements.find((i) => i.id === cardB.improvementId)?.stage,
+        "rejected",
+      );
+      assert.isTrue(
+        sentTexts.some((text) =>
+          text.includes(`Nuko: rejected RSI improvement "${cardB.improvementId}"`),
+        ),
+      );
+
+      // Card C: Julio dismisses -> pending candidate transitions to rejected instead of waiting forever.
+      const cardC = yield* makeVerifiedProtected({
+        domain: "meta_rsi",
+        title: "Raise daily token budget",
+        targetArtifact: "budget:dailyTokenBudget",
+        hypothesis: "Higher token headroom for experiments.",
+        changeSummary: "Raise dailyTokenBudget to 2M.",
+        changePayload: { dailyTokenBudget: 2_000_000 },
+      });
+      yield* delivery.dismiss({ threadId: botId, questionId: cardC.cardId });
+      const snapAfterDismiss = yield* rsi.getBotSnapshot(botId);
+      assert.strictEqual(
+        snapAfterDismiss.improvements.find((i) => i.id === cardC.improvementId)?.stage,
+        "rejected",
+      );
+    }).pipe(
+      Effect.provide(
+        RsiService.layer.pipe(
+          Layer.provideMerge(Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({}))),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-ask-rsi-test-" }),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);

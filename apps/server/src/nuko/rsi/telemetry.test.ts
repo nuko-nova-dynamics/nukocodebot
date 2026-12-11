@@ -1697,4 +1697,75 @@ describe("Nuko RSI protected holdout benchmark fixtures", () => {
       assert.strictEqual(isTrivialTurnQuery(effCase.query), effCase.expectedSkipRecall, effCase.id);
     }
   });
+
+  it("counts timed_out verifier turns as failed and unresolved in cost-per-resolved-task rollups", () => {
+    const summary = computeCostPerResolvedTask([
+      {
+        taskId: "task-timeout-verifier",
+        usdCost: 0.3,
+        outcome: "completed",
+        triggerKind: "worker",
+        attemptNumber: 1,
+      },
+      {
+        taskId: "task-timeout-verifier",
+        usdCost: 0.15,
+        durationMs: 600_000,
+        outcome: "timed_out",
+        triggerKind: "rsi_verifier",
+      },
+    ]);
+    assert.strictEqual(summary.totalTasks, 1);
+    assert.strictEqual(summary.resolvedTasks, 0);
+    assert.strictEqual(summary.unresolvedTasks, 1);
+    assert.strictEqual(summary.verifierUsdCost, 0.15);
+    assert.strictEqual(summary.failedTurnUsdCost, 0.15);
+    assert.isNull(summary.costPerResolvedTaskUsd);
+    assert.strictEqual(summary.tasks[0]!.resolved, false);
+    assert.strictEqual(summary.tasks[0]!.failedTurns, 1);
+    assert.strictEqual(summary.tasks[0]!.verifierTurns, 1);
+  });
+
+  it.effect(
+    "records timed_out rsi_verifier telemetry and creates a verifier timeout weakness",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const botId = ThreadId.make("bot-tel-verifier-timeout");
+
+        const result = yield* recordTurnTelemetryAndDetectWeaknesses(sql, {
+          id: "verif-imp-timeout-1",
+          botThreadId: botId,
+          threadId: ThreadId.make("verifier-hung-1"),
+          category: "eval",
+          triggerKind: "rsi_verifier",
+          model: "gpt-6.2-sol",
+          inputTokens: 0,
+          outputTokens: 0,
+          usdCost: 0,
+          durationMs: 600_000,
+          outcome: "timed_out",
+          failureSummary: 'Verifier timed out after 10m while reviewing "imp-timeout-1".',
+          createdAt: "2026-12-11T10:00:00.000Z",
+        });
+        assert.isTrue(result.recorded);
+        assert.strictEqual(result.weaknessesUpdated, 1);
+
+        const rows = yield* sql<{ readonly outcome: string; readonly trigger_kind: string }>`
+        SELECT outcome, trigger_kind FROM nuko_rsi_telemetry
+        WHERE id = 'verif-imp-timeout-1'
+      `;
+        assert.lengthOf(rows, 1);
+        assert.strictEqual(rows[0]!.outcome, "timed_out");
+        assert.strictEqual(rows[0]!.trigger_kind, "rsi_verifier");
+
+        const weaknesses = yield* sql<{ readonly fingerprint: string; readonly title: string }>`
+        SELECT fingerprint, title FROM nuko_rsi_weaknesses
+        WHERE bot_thread_id = ${botId}
+      `;
+        assert.lengthOf(weaknesses, 1);
+        assert.strictEqual(weaknesses[0]!.fingerprint, "telemetry:rsi-verifier-timeouts");
+        assert.include(weaknesses[0]!.title, "timed out");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });

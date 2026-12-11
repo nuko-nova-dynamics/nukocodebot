@@ -1,4 +1,5 @@
 import {
+  CommandId,
   NukoRsiError,
   OrchestratorMcpFailure,
   ProjectId,
@@ -42,6 +43,13 @@ import {
   validateRecipeSpec,
 } from "./recipes.ts";
 import * as RsiService from "./RsiService.ts";
+import {
+  DEFAULT_RSI_VERIFIER_TIMEOUT_MS,
+  getActiveVerifierExecutionElapsedMs,
+  isVerifierActiveRunStatus,
+  isVerifierTerminalFailureStatus,
+  selectRsiVerifierRun,
+} from "./verifier.ts";
 import {
   computeCanonicalJsonHash,
   encodeRsiJson,
@@ -468,18 +476,105 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
       const completedRunIds = new Set(
         records.runs.filter((run) => run.status === "completed").map((run) => run.id),
       );
-      if (completedRunIds.size === 0) {
-        return yield* mcpFailure(
-          `Verifier thread "${verifierThreadId}" has no completed review run yet.`,
-        );
-      }
       const assistantMessages = records.messages.filter((msg) => msg.role === "assistant");
-      const attested = extractServerAttestedVerdict(
-        assistantMessages,
-        completedRunIds,
-        input.improvementId,
-      );
+      const attested =
+        completedRunIds.size === 0
+          ? null
+          : extractServerAttestedVerdict(assistantMessages, completedRunIds, input.improvementId);
       if (attested === null) {
+        const binding = yield* rsi
+          .getVerifierBinding(callerId, input.improvementId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          binding !== null &&
+          binding.verifierThreadId !== null &&
+          binding.verifierThreadId !== verifierThreadId
+        ) {
+          return yield* mcpFailure(
+            `Verifier thread "${verifierThreadId}" does not match bound verifier thread "${binding.verifierThreadId}" for "${input.improvementId}".`,
+          );
+        }
+        const sinceMs = binding === null ? undefined : Date.parse(binding.updatedAt);
+        const targetRun = selectRsiVerifierRun({
+          runs: records.runs,
+          messages: records.messages,
+          improvementId: input.improvementId,
+          boundRunId:
+            binding !== null && binding.verifierThreadId === verifierThreadId
+              ? binding.verifierRunId
+              : null,
+          sinceMs,
+          requireExplicitDirective: true,
+        });
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const requestedMs =
+          targetRun === null ? Number.NaN : DateTime.toEpochMillis(targetRun.requestedAt);
+        const totalElapsedMs = Number.isFinite(requestedMs) ? Math.max(0, nowMs - requestedMs) : 0;
+        const executionElapsedMs =
+          targetRun === null ? null : getActiveVerifierExecutionElapsedMs(targetRun, nowMs);
+        const isTerminalFailure =
+          targetRun !== null && isVerifierTerminalFailureStatus(targetRun.status);
+        const isActiveRun = targetRun !== null && isVerifierActiveRunStatus(targetRun.status);
+        const isTimedOut =
+          executionElapsedMs !== null && executionElapsedMs >= DEFAULT_RSI_VERIFIER_TIMEOUT_MS;
+        const durationMs = executionElapsedMs ?? totalElapsedMs;
+        if (isTerminalFailure || isTimedOut) {
+          const outcome = isTimedOut ? ("timed_out" as const) : ("failed" as const);
+          const reason = isTimedOut
+            ? `Verifier thread "${verifierThreadId}" timed out after ${Math.round(durationMs / 1_000)}s without completing.`
+            : `Verifier thread "${verifierThreadId}" ended with status "${targetRun!.status}" without a verdict.`;
+          const recorded = yield* rsi
+            .recordVerifierFailure({
+              botThreadId: callerId,
+              improvementId: input.improvementId,
+              verifierThreadId,
+              verifierModel: records.thread.modelSelection.model,
+              outcome,
+              reason,
+              durationMs,
+              ...(binding === null ? {} : { expectedApprovalRevision: binding.approvalRevision }),
+              expectedVerifierThreadId: verifierThreadId,
+              ...(targetRun === null ? {} : { expectedVerifierRunId: targetRun.id }),
+            })
+            .pipe(Effect.result);
+          if (recorded._tag === "Failure") {
+            return yield* mapErr(recorded.failure);
+          }
+          if (isTimedOut && targetRun !== null) {
+            yield* threads
+              .dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make(
+                  `rsi-verifier-timeout:${input.improvementId}:${targetRun.id}`,
+                ),
+                threadId: verifierThreadId,
+                runId: targetRun.id,
+                reason,
+              })
+              .pipe(Effect.ignore);
+          }
+          return yield* mcpFailure(reason);
+        }
+        if (isActiveRun && targetRun !== null) {
+          yield* rsi
+            .attachVerifierThread({
+              botThreadId: callerId,
+              improvementId: input.improvementId,
+              verifierThreadId,
+              verifierRunId: targetRun.id,
+              verifierModel: records.thread.modelSelection.model,
+              ...(binding === null ? {} : { expectedApprovalRevision: binding.approvalRevision }),
+            })
+            .pipe(Effect.ignore);
+          return yield* mcpFailure(
+            `Verifier thread "${verifierThreadId}" has no completed review run yet.`,
+          );
+        }
+        if (completedRunIds.size === 0) {
+          return yield* mcpFailure(
+            `Verifier thread "${verifierThreadId}" has no completed review run yet.`,
+          );
+        }
         return yield* mcpFailure(
           `Verifier thread "${verifierThreadId}" has no completed unquoted verdict line bound to "${input.improvementId}" (expected a standalone line: RSI_VERIFY_APPROVE:${input.improvementId} or RSI_VERIFY_REJECT:${input.improvementId}).`,
         );
@@ -509,14 +604,28 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
       if (input.improvementId === undefined) {
         return yield* mcpFailure("adopt requires improvementId.");
       }
-      const item = yield* rsi
+      const adopted = yield* rsi
         .adoptImprovement({
           botThreadId: callerId,
           improvementId: input.improvementId,
           ownerApproved: false,
           ...(input.reason === undefined ? {} : { reason: input.reason }),
         })
-        .pipe(Effect.mapError(mapErr));
+        .pipe(Effect.result);
+      if (adopted._tag === "Failure") {
+        if (adopted.failure.message.includes("requires explicit owner approval")) {
+          const questionId = yield* rsi
+            .ensureApprovalCard(callerId, input.improvementId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (questionId !== null) {
+            return yield* mcpFailure(
+              `${adopted.failure.message} Approval card "${questionId}" is waiting for owner decision.`,
+            );
+          }
+        }
+        return yield* mapErr(adopted.failure);
+      }
+      const item = adopted.success;
       return {
         ok: true,
         summary: `Adopted ${item.id} with rollback checkpoint.`,
@@ -527,9 +636,23 @@ const nukoBotRsiAction = Effect.fn("Nuko.botRsi")(function* (input: typeof RsiPa
       if (input.improvementId === undefined) {
         return yield* mcpFailure("rollback requires improvementId.");
       }
-      const item = yield* rsi
+      const rolled = yield* rsi
         .rollbackImprovement(callerId, input.improvementId, input.reason ?? "Rolled back by bot.")
-        .pipe(Effect.mapError(mapErr));
+        .pipe(Effect.result);
+      if (rolled._tag === "Failure") {
+        if (rolled.failure.message.includes("requires owner approval")) {
+          const questionId = yield* rsi
+            .requestRollbackApproval(callerId, input.improvementId, input.reason)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (questionId !== null) {
+            return yield* mcpFailure(
+              `${rolled.failure.message} Rollback approval card "${questionId}" is waiting for owner decision.`,
+            );
+          }
+        }
+        return yield* mapErr(rolled.failure);
+      }
+      const item = rolled.success;
       return {
         ok: true,
         summary: `Rolled back ${item.id}.`,

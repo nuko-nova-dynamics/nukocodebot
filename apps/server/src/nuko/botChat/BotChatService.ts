@@ -166,6 +166,10 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly startRequested: boolean;
   /** The worker question this card relays, if any. */
   readonly source: NukoStoredAskSource | null;
+  /** Raw dedup/source key stored on the row (worker relay, subject, or internal server key). */
+  readonly sourceKey: string | null;
+  /** True when the underlying row has status `'closed'` (dismissed or closed without an answer). */
+  readonly closed: boolean;
   readonly sourceState: QuestionSourceState | null;
   /** The subject the card is about (`nukoSubjectKey`), if any. */
   readonly subjectKey: string | null;
@@ -783,6 +787,8 @@ const parseSharedCard = (json: string | null): NukoSharedCard | null => {
 const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   ...askedOf(row),
   source: parseSource(row.source_json),
+  sourceKey: row.source_key,
+  closed: row.status === "closed",
   sourceState: row.source_state,
   subjectKey: row.source_key?.startsWith("subject:") === true ? row.source_key : null,
   shared: row.status === "shared" ? parseSharedCard(row.shared_json) : null,
