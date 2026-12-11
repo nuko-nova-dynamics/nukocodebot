@@ -18,7 +18,7 @@ export const DEFAULT_RSI_VERIFIER_TIMEOUT_MS = 10 * 60_000;
 export const DEFAULT_PENDING_VERIFICATION_TIMEOUT_MS = 2 * 3_600_000;
 
 /** Minimum timeout clamp in milliseconds so invalid/zero values never stall or spin. */
-export const MIN_RSI_VERIFIER_TIMEOUT_MS = 1;
+const MIN_RSI_VERIFIER_TIMEOUT_MS = 1;
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

@@ -2287,7 +2287,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
+const threadWorktreeRestoreNoop = {
   restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
     return Effect.void;
   }),
@@ -2310,7 +2310,13 @@ const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
   ) {
     return yield* setup;
   }),
-});
+};
+
+// nuko: built lazily. Nuko modules under Orchestrator.ts import this file, so loading
+// restoreMissingWorktree.ts first reaches here before ThreadWorktreeRestore is defined.
+const layerThreadWorktreeRestoreNoop = Layer.suspend(() =>
+  Layer.succeed(ThreadWorktreeRestore, threadWorktreeRestoreNoop),
+);
 
 const layerLegacyV1ThreadImporterNoop = Layer.succeed(
   LegacyV1ThreadImporter.LegacyV1ThreadImporter,

@@ -78,9 +78,6 @@ export const nukoClearCarriedPromptCacheTtl = (
   }
 };
 
-/** Backwards-compatible alias for clearing carried prompt-cache TTL on a thread. */
-export const clearCarriedPromptCacheTtl = nukoClearCarriedPromptCacheTtl;
-
 /** Test-only reset for the in-memory prompt-cache TTL carry-forward state. */
 export const resetCarriedPromptCacheTtlsForTest = (): void => {
   carriedByThread.clear();

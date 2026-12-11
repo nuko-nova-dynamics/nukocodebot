@@ -180,7 +180,7 @@ function nukoMailOutcomeText(mail: NukoMailOutcome, edited: boolean): string {
 }
 
 /** The outcome of the email a card's Send asked Nuko to send, once it settled; null for none. */
-export const nukoMailOutcome = (question: NukoStoredQuestion): NukoMailOutcome | null => {
+const nukoMailOutcome = (question: NukoStoredQuestion): NukoMailOutcome | null => {
   const state = question.mailState;
   if (state !== "sent" && state !== "held" && state !== "failed" && state !== "unsure") {
     return null;

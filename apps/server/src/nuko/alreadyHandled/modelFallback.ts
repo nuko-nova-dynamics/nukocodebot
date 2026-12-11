@@ -20,9 +20,9 @@ import { maskActivityText } from "./masking.ts";
 import { isEntryActionable, isEntryInProgress, type ScoredActivityCandidate } from "./scorer.ts";
 
 /** Hard timeout for Muse Ember low before automatic failover to DeepSeek V4.1 Flash low. */
-export const ALREADY_HANDLED_PRIMARY_TIMEOUT_MS = 8_000;
+const ALREADY_HANDLED_PRIMARY_TIMEOUT_MS = 8_000;
 /** Hard timeout for DeepSeek V4.1 Flash low failover before failing open. */
-export const ALREADY_HANDLED_FALLBACK_TIMEOUT_MS = 12_000;
+const ALREADY_HANDLED_FALLBACK_TIMEOUT_MS = 12_000;
 /** Minimum model confidence required before returning already_handled or in_progress. */
 export const CLASSIFIER_MIN_CONFIDENCE = 0.7;
 

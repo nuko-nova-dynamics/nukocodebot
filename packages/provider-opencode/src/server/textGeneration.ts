@@ -193,7 +193,7 @@ function getOpenCodeTextResponse(parts: ReadonlyArray<unknown> | undefined): str
 }
 
 // nuko: An assistant message's tokens and cost, read defensively from the SDK payload.
-export function openCodeMessageUsage(info: unknown) {
+function openCodeMessageUsage(info: unknown) {
   const record = info !== null && typeof info === "object" ? (info as Record<string, unknown>) : {};
   const tokens =
     record.tokens !== null && typeof record.tokens === "object"

@@ -429,7 +429,7 @@ export const ruleBypassesEscalation = (rule: string): boolean => {
  * matching polarity (prohibitive clauses reinforce prohibitions; positive clauses reinforce
  * positive alternatives) without contradicting it or introducing reckless error handling.
  */
-export const ruleReinforcesOwnerCorrection = (
+const ruleReinforcesOwnerCorrection = (
   correctionText: string,
   _topicTokens: ReadonlyArray<string>,
   candidateRule: string,

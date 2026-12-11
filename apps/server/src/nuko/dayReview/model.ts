@@ -29,7 +29,7 @@ export type DayReviewGenerate = (input: {
  */
 export const DAY_REVIEW_DEFAULT_CHUNK_CHARS = 60_000;
 /** Model calls in flight at once, so a normal day finishes well inside the stage's cap. */
-export const DAY_REVIEW_MODEL_CONCURRENCY = 3;
+const DAY_REVIEW_MODEL_CONCURRENCY = 3;
 /** Calls the review makes at most; a bigger day shortens excerpts first. */
 export const DAY_REVIEW_DEFAULT_MAX_CHUNKS = 12;
 const STANDING_RULES_MAX_CHARS = 6_000;
@@ -57,7 +57,7 @@ const clip = (text: string, max: number) =>
   max <= 0 ? "" : text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`;
 
 /** A thread as one compact JSON line for the model. Times are Miami time. */
-export const threadBlock = (thread: DayReviewThread, level: ExcerptLevel): string =>
+const threadBlock = (thread: DayReviewThread, level: ExcerptLevel): string =>
   JSON.stringify({
     threadId: thread.threadId,
     title: clip(thread.title, 160),
@@ -698,7 +698,7 @@ export const clampDayReviewModel = (selection: ModelSelection): ModelSelection =
     : selection;
 };
 
-export const selectionVariant = (selection: ModelSelection): string | null => {
+const selectionVariant = (selection: ModelSelection): string | null => {
   const option = selection.options?.find((candidate) => EFFORT_OPTION_IDS.has(candidate.id));
   return typeof option?.value === "string" ? option.value : null;
 };

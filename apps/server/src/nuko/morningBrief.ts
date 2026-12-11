@@ -805,7 +805,7 @@ const mailLink = (behestWeb: string | null | undefined, thread: string) =>
     : `[mail](${behestWeb}/threads/${thread})`;
 
 /** Returns the uncached sent-mail threads evaluated in a morning brief prompt, with masked subjects. */
-export const pendingBriefMailThreadsFromFacts = (
+const pendingBriefMailThreadsFromFacts = (
   facts: Pick<MorningBriefFacts, "sentMail" | "mailExtractionCache">,
 ): ReadonlyArray<PendingBriefMailThreadRef> => {
   const mail = facts.sentMail;

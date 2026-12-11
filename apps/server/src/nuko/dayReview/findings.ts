@@ -77,7 +77,7 @@ export interface ModelRules {
   readonly fableRestricted: boolean;
 }
 
-export const readModelRules = (standingRules: string): ModelRules => {
+const readModelRules = (standingRules: string): ModelRules => {
   const text = standingRules.toLowerCase();
   return {
     neverMax: /never (?:use )?max\b|skip using max|never request max/u.test(text),

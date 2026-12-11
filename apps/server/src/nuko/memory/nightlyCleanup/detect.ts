@@ -63,7 +63,7 @@ const CANONICAL_PR =
   /(?<![\w.-])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d{1,7})\b|https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d{1,7})\b/gu;
 
 /** The canonical PR references in `text`, as lower-case `owner/repo#N`. */
-export const canonicalPrRefs = (text: string): ReadonlyArray<string> => {
+const canonicalPrRefs = (text: string): ReadonlyArray<string> => {
   const refs = new Set<string>();
   for (const match of text.matchAll(CANONICAL_PR)) {
     const repo = match[1] ?? match[3];
@@ -119,7 +119,7 @@ const TOOL = new RegExp(
  * model or provider, a routine, or a known tool. Only such lines are weighed at all; standing
  * rules, preferences and decisions about people are left alone.
  */
-export const namesWorkSubject = (text: string): boolean => {
+const namesWorkSubject = (text: string): boolean => {
   const scope = parseScopedMemory(text).scope;
   if (scope?.service !== undefined || scope?.machine !== undefined) return true;
   const body = claimText(text);
@@ -141,14 +141,14 @@ export const eligibleForCleanup = (line: CleanupLine) =>
   line.engine === "hindsight" && !excludedFromCleanup(line.text) && namesWorkSubject(line.text);
 
 /** The line's own `(until YYYY-MM-DD)` day in its stored text, for the log. */
-export const untilDay = (line: Pick<CleanupLine, "text">) => untilDayFromText(line.text);
+const untilDay = (line: Pick<CleanupLine, "text">) => untilDayFromText(line.text);
 
 /**
  * The exact-duplicate form: the stored claim without its `[Scope:]`/`[Source:]` envelope (scope is
  * compared on its own), whitespace runs collapsed and trimmed, nothing else; stored date
  * qualifiers such as "true from …" and `(until …)` still count.
  */
-export const duplicateForm = (text: string) => normalizeWhitespace(parseScopedMemory(text).body);
+const duplicateForm = (text: string) => normalizeWhitespace(parseScopedMemory(text).body);
 
 /** Collapses runs of whitespace and trims; case and punctuation stay. */
 export const normalizeWhitespace = (text: string) => text.replace(/\s+/gu, " ").trim();
@@ -157,7 +157,7 @@ export const normalizeWhitespace = (text: string) => text.replace(/\s+/gu, " ").
  * The day a Nuko expiry ends on. Every Nuko expiry is `isoDayEndMs(day)`, noon UTC of the next
  * day, so the day is the UTC date 36 hours earlier.
  */
-export const endDayOf = (expiresAtMs: number) =>
+const endDayOf = (expiresAtMs: number) =>
   DateTime.formatIso(DateTime.makeUnsafe(expiresAtMs - 36 * 3_600_000)).slice(0, 10);
 
 /**
@@ -181,7 +181,7 @@ const scopeKey = (text: string) => {
  * The engine's authoritative expiry: its date, "permanent", or null when unknown. A line with an
  * unknown expiry is never a duplicate: two copies that may end on different days are not copies.
  */
-export const effectiveExpiry = (line: CleanupLine): number | "permanent" | null =>
+const effectiveExpiry = (line: CleanupLine): number | "permanent" | null =>
   line.expiresAtMs ?? (line.permanent === true ? "permanent" : null);
 
 /** Same engine, memory, scope header, visible `until`, engine expiry and exact-duplicate form. */
@@ -232,7 +232,7 @@ const PENDING_PR_CLAIM = new RegExp(
 );
 
 /** The one PR a whole-claim pending status names, as lower-case `owner/repo#N`, or null. */
-export const pendingPrClaim = (line: Pick<CleanupLine, "text">): string | null => {
+const pendingPrClaim = (line: Pick<CleanupLine, "text">): string | null => {
   const match = PENDING_PR_CLAIM.exec(claimText(line.text));
   return match?.[1] === undefined ? null : (canonicalPrRefs(match[1])[0] ?? null);
 };

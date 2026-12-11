@@ -208,6 +208,8 @@ vi.mock("../features/nuko/routines/routinesState", () => ({ routineEnvironment: 
 vi.mock("../features/nuko/approvalRules/NukoApprovalRuleActions", () => ({
   NukoAutoApprovedLine: () => null,
 }));
+// nuko: NukoBotActionRow -> the question card, whose draft fields load expo-paste-input (JSX build) and expo-crypto.
+vi.mock("../features/nuko/botChat/NukoQuestionCard", () => ({ NukoQuestionCard: () => null }));
 vi.mock("../features/bots/useBotChatRunIds", () => ({
   useBotChatRunIds: () => new Set<string>(),
   useBotFoldedQuestionIds: () => new Set<string>(),

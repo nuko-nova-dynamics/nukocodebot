@@ -124,7 +124,7 @@ const pendingBackgroundForShell = (
   return backgroundWorkHoldsCompletion(tasks) || tasks.some(isPullRequestWatchTask);
 };
 
-export const candidateFromLinkedRead = (input: {
+const candidateFromLinkedRead = (input: {
   readonly machine: string;
   readonly environmentId: string;
   readonly ownerBotThreadId: string;

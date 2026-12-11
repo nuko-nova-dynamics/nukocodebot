@@ -100,7 +100,7 @@ export const textGenerationDayReview =
         });
 
 /** Linked machines through the peer client, under the Bot's linked-worker scope. */
-export const peerLinkedReader = (input: {
+const peerLinkedReader = (input: {
   readonly forwarding: PeerForwarding.PeerForwarding["Service"];
   readonly links: PeerLinks.PeerLinks["Service"];
   readonly homeEnvironmentId: EnvironmentId;

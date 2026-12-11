@@ -24,11 +24,11 @@ import type {
 } from "./types.ts";
 
 /** Hard timeout for Muse Ember low before automatic failover to DeepSeek V4.1 Flash low. */
-export const AUTO_SETTLE_PRIMARY_TIMEOUT_MS = 8_000;
+const AUTO_SETTLE_PRIMARY_TIMEOUT_MS = 8_000;
 /** Hard timeout for DeepSeek V4.1 Flash low failover before failing safe (leave open). */
-export const AUTO_SETTLE_FALLBACK_TIMEOUT_MS = 12_000;
+const AUTO_SETTLE_FALLBACK_TIMEOUT_MS = 12_000;
 /** Minimum model confidence (0..1) required to settle a gray-zone thread. */
-export const AUTO_SETTLE_MIN_CONFIDENCE = 0.75;
+const AUTO_SETTLE_MIN_CONFIDENCE = 0.75;
 
 const parseModelOverride = (
   raw: string | undefined,
@@ -103,7 +103,7 @@ const safeText = (raw: string): string => {
   return maskSecretsIn(raw).text;
 };
 
-export const buildAutoSettlePrompt = (
+const buildAutoSettlePrompt = (
   candidate: BotWorkerSettlementCandidate,
   nowMs: number,
   matchedSignal: string,

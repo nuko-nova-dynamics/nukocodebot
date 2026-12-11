@@ -124,6 +124,8 @@ overrides:
   alchemy: "catalog:"
   expo-audio: 58.0.12
   expo-network: 58.0.5
+  # nuko: blume 2.2.7 needs @astrojs/markdown-satteri ^0.4, and @astrojs/mdx 8.2.0 needs ^0.5.
+  "@astrojs/mdx": 8.1.6
   "@clerk/expo-native-components": 1.0.0
   "@cursor/sdk": 1.5.5
   expo-sharing: 58.0.23

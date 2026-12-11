@@ -691,7 +691,7 @@ export function openCodeToolFreePermissionRules(): PermissionRuleset {
 }
 
 /** The rules for a thread's session: its runtime policy's, or none at all for a tool-free run. */
-export function openCodeSessionPermissionRules(
+function openCodeSessionPermissionRules(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   tools: McpProviderSession.McpProviderSessionTools | undefined,
 ): PermissionRuleset {
@@ -1119,12 +1119,7 @@ function unwrapData<A>(operation: string, result: { readonly data?: A }): NonNul
 }
 
 // nuko: the tool-free server pieces live in toolFree.ts, shared with text generation.
-export {
-  OPENCODE_TOOL_FREE_AGENT,
-  OPENCODE_TOOL_FREE_SESSION_TITLE,
-  openCodeToolFreeConfigContent,
-  openCodeToolFreeConfigProblems,
-} from "./toolFree.ts";
+export { openCodeToolFreeConfigProblems } from "./toolFree.ts";
 
 export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function* (
   options: OpenCodeAdapterV2Options,

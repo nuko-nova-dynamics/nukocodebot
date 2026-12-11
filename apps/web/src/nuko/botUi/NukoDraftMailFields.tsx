@@ -50,7 +50,7 @@ export type NukoDraftCardFile =
       readonly previewUrl?: string;
     };
 
-export const nukoDraftFileSize = (bytes: number | undefined): string | null => {
+const nukoDraftFileSize = (bytes: number | undefined): string | null => {
   if (bytes === undefined) return null;
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;

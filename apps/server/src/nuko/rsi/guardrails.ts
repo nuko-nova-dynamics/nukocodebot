@@ -276,7 +276,7 @@ export const checkRsiExperimentBudget = Effect.fn("NukoRsi.checkExperimentBudget
   return { allowed: true as const, budget };
 });
 
-export const COST_METRIC_KEYS = [
+const COST_METRIC_KEYS = [
   "usdCost",
   "usd_cost",
   "costUsd",
@@ -362,10 +362,10 @@ const MAX_NON_INFERIORITY_MARGIN = 0.02;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 export const TRUSTED_EVALUATOR_PROVENANCE_KEY = "capability_proof_provenance";
-export const TRUSTED_EVALUATOR_PROVENANCE_SERVER = 1;
+const TRUSTED_EVALUATOR_PROVENANCE_SERVER = 1;
 export const TRUSTED_EVALUATOR_PROVENANCE_SCORECARD = 2;
 
-export const PROTECTED_EVALUATOR_METRIC_KEYS: ReadonlySet<string> = new Set<string>([
+const PROTECTED_EVALUATOR_METRIC_KEYS: ReadonlySet<string> = new Set<string>([
   "capability_ci95_low",
   "non_inferiority_margin",
   "science_verdict_code",
@@ -1333,7 +1333,7 @@ export const runVerifiedScorecardEvaluation = (input: {
   });
 };
 
-export const isVerifiedScorecardReceipt = (
+const isVerifiedScorecardReceipt = (
   value: unknown,
   expectedBinding?: VerifiedScorecardBinding,
 ): value is VerifiedScorecardReceipt => {

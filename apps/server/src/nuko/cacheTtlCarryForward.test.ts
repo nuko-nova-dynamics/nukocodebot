@@ -18,7 +18,7 @@ import {
   type IdleCompactionRecords,
 } from "../orchestration-v2/IdleCompaction.ts";
 import {
-  clearCarriedPromptCacheTtl,
+  nukoClearCarriedPromptCacheTtl,
   getCarriedPromptCacheTtl,
   resetCarriedPromptCacheTtlsForTest,
 } from "./cacheTtlCarryForward.ts";
@@ -489,7 +489,11 @@ describe("cacheTtlCarryForward", () => {
 
     // Compaction boundary notification (from ClaudeAdapterV2 compact_boundary, even in "When you
     // return" mode) clears carried TTL and stamps completedAtMs immediately.
-    clearCarriedPromptCacheTtl(threadId, undefined, DateTime.makeUnsafe(NOW_MS + 2 * MINUTE_MS));
+    nukoClearCarriedPromptCacheTtl(
+      threadId,
+      undefined,
+      DateTime.makeUnsafe(NOW_MS + 2 * MINUTE_MS),
+    );
     expect(getCarriedPromptCacheTtl(threadId)).toBeUndefined();
 
     // An older pre-compaction usage row with an explicit expiry MUST NOT re-seed TTL even when
@@ -634,7 +638,7 @@ describe("cacheTtlCarryForward", () => {
 
     // Explicit clear helper removes tracked TTL.
     expect(idleCompactionWindow(postCompactSeed, NOW_MS + 4 * MINUTE_MS)).not.toBeNull();
-    clearCarriedPromptCacheTtl(threadId);
+    nukoClearCarriedPromptCacheTtl(threadId);
     expect(getCarriedPromptCacheTtl(threadId)).toBeUndefined();
   });
 });

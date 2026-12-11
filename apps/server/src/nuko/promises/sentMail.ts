@@ -87,10 +87,7 @@ export interface BriefMailThreadExtraction {
 }
 
 /** Deterministic, secret-free digest for a calendar event `(start, title)`. */
-export const briefCalendarEventKey = (event: {
-  readonly title: string;
-  readonly start: string;
-}): string =>
+const briefCalendarEventKey = (event: { readonly title: string; readonly start: string }): string =>
   NodeCrypto.createHash("sha256")
     .update(JSON.stringify({ start: event.start, title: event.title }))
     .digest("hex")

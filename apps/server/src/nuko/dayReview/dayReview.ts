@@ -50,7 +50,7 @@ import type {
  * stage runs inside the scheduler's serial pass, so the whole stage (this cap, saving and RSI
  * delivery) stays under 5 minutes, half the 10-minute grace a fixed-time task has.
  */
-export const DAY_REVIEW_TIME_CAP_MS = 270_000;
+const DAY_REVIEW_TIME_CAP_MS = 270_000;
 /** Earlier reviews of the same routine whose RSI delivery a run finishes first. */
 const EARLIER_DELIVERY_LIMIT = 7;
 const FIRST_LOOKBACK_MS = 24 * 60 * 60_000;
@@ -229,7 +229,7 @@ const buildRecord = (
 const GITHUB_PR = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/iu;
 
 /** nuko: The PRs that merged or closed in the window, for the nightly memory cleanup. */
-export const resolvedWork = (
+const resolvedWork = (
   machines: ReadonlyArray<DayReviewMachine>,
 ): ReadonlyArray<DayReviewResolved> => {
   const resolved: Array<DayReviewResolved> = [];

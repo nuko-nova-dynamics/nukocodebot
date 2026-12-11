@@ -26,7 +26,7 @@ import type {
 } from "./types.ts";
 
 /** Threads one machine contributes at most; the newest stay. */
-export const DAY_REVIEW_MAX_THREADS_PER_MACHINE = 400;
+const DAY_REVIEW_MAX_THREADS_PER_MACHINE = 400;
 /** Linked threads read in full at most per machine; the rest keep their list metadata. */
 const LINKED_DETAIL_READS = 80;
 const LINKED_LIST_PAGES = 6;
@@ -45,7 +45,7 @@ const decodeTurnItem = Schema.decodeUnknownOption(
 );
 
 /** Masked, whitespace-collapsed and cut text; a text that holds a secret is withheld whole. */
-export const reviewText = (raw: string, max: number): { text: string; masked: boolean } => {
+const reviewText = (raw: string, max: number): { text: string; masked: boolean } => {
   if (raw.trim() === "") return { text: "", masked: false };
   if (holdsSecret(raw)) return { text: "[withheld: it held a secret]", masked: true };
   const masked = maskSecretsIn(raw);
@@ -403,7 +403,7 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
  * Routine and heartbeat runs on this machine that started or settled in the window, and those
  * still outstanding at review time however long ago they started.
  */
-export const collectRoutineRuns = (
+const collectRoutineRuns = (
   sql: SqlClient.SqlClient,
   window: { readonly windowStart: string; readonly windowEnd: string },
 ) =>
@@ -449,7 +449,7 @@ const ENDED = new Set(["completed", "failed", "interrupted", "cancelled"]);
  * row, so only instabox's live list (`runningBoxes`, box ids) says a box runs; without it nothing
  * is reported.
  */
-export const collectLeftoverBoxes = (
+const collectLeftoverBoxes = (
   sql: SqlClient.SqlClient,
   threads: ReadonlyArray<DayReviewThread>,
   runningBoxes: ReadonlySet<string> | null,

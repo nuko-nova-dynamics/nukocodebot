@@ -661,17 +661,6 @@ export const nukoBotTurnOrigin = (
     ),
   );
 
-/** Whether the person's own message started the Bot's run `runId`, by the same attestation. */
-export const nukoBotTurnByPerson = (
-  threads: BotTurnThreads,
-  threadId: ThreadId,
-  runId: RunId,
-  enteredAt: number,
-) =>
-  nukoBotTurnOrigin(threads, threadId, runId, enteredAt).pipe(
-    Effect.map((origin) => origin === "julio"),
-  );
-
 /**
  * Whether the Bot's completed reply for `runId` will reach the person: either their own message
  * started the turn or their attested steer joined it before the call.

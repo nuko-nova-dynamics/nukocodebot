@@ -45,10 +45,10 @@ import {
 } from "./store.ts";
 
 /** Removals per night per Bot (and for the shared memory), and for the whole night. */
-export const CLEANUP_PER_BOT_CAP = 20;
-export const CLEANUP_GLOBAL_CAP = 60;
+const CLEANUP_PER_BOT_CAP = 20;
+const CLEANUP_GLOBAL_CAP = 60;
 /** Lines read per engine and memory; a bigger memory is read newest first and marked partial. */
-export const CLEANUP_LINES_PER_MEMORY = 1_000;
+const CLEANUP_LINES_PER_MEMORY = 1_000;
 /**
  * The stage runs in the scheduler's serial pass after the day review's 5 minutes, so the two
  * together stay inside a fixed-time task's 10-minute grace. It is checked between steps, so a step
@@ -56,7 +56,7 @@ export const CLEANUP_LINES_PER_MEMORY = 1_000;
  */
 export const CLEANUP_TIME_CAP_MS = 2 * 60_000;
 /** Search rounds per removed claim, and the lines one search returns. */
-export const CLEANUP_MAX_ROUNDS = 5;
+const CLEANUP_MAX_ROUNDS = 5;
 const CLEANUP_SEARCH_LIMIT = 50;
 /** Day reviews read for what settled: about a week of nights. */
 const RESOLVED_REVIEWS = 7;
@@ -183,7 +183,7 @@ const errorText = (error: unknown, fallback = "the forget did not finish"): stri
  * What the latest day reviews saw merge or close. A missing or unreadable `nuko_day_reviews`
  * table is said, so the day-review rule's zero is never silent.
  */
-export const recentResolved = (sql: SqlClient.SqlClient) =>
+const recentResolved = (sql: SqlClient.SqlClient) =>
   sql<{ readonly resolved_json: string | null }>`
     SELECT resolved_json FROM nuko_day_reviews ORDER BY started_at DESC LIMIT ${RESOLVED_REVIEWS}
   `.pipe(
@@ -219,15 +219,15 @@ const factIn = (read: Option.Option<EngineRead>, id: string): StoredFact | "gone
   Option.isSome(read) ? read.value.facts.get(id) : undefined;
 
 /** Pending entries one run reconciles at most, and how long it spends on them. */
-export const CLEANUP_RECONCILE_ENTRIES = 5;
-export const CLEANUP_RECONCILE_MS = 20_000;
+const CLEANUP_RECONCILE_ENTRIES = 5;
+const CLEANUP_RECONCILE_MS = 20_000;
 
 /**
  * Settles a few other runs' `pending` entries, least recently checked first, by reading each fact
  * by id in its recorded bank: invalidated is `removed`, valid is `failed`. Gone, unanswered or a
  * changed bank stays pending and charged, marked checked. Runs under this run's lease.
  */
-export const reconcilePendingEntries = Effect.fn("NightlyCleanup.reconcile")(function* (
+const reconcilePendingEntries = Effect.fn("NightlyCleanup.reconcile")(function* (
   sql: SqlClient.SqlClient,
   memory: BotMemory["Service"],
   ownerId: string,

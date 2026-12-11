@@ -953,7 +953,7 @@ export const NukoBotRecipe = Tool.make("t3_bot_recipe", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-export const makeAuthorizedRecipeExecutor = (input: {
+const makeAuthorizedRecipeExecutor = (input: {
   readonly callerId: ThreadId;
   readonly allowedProjectIds: ReadonlyArray<ProjectId>;
   readonly rsi: RsiService.RsiService["Service"];

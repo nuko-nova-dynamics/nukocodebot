@@ -130,7 +130,7 @@ const canonicalizeScheduleForFingerprint = (scheduleJson: string | null): unknow
  * `kind`, `schedule`). Any edit to those fields rotates the hash and invalidates prior
  * shadow approvals and active pre-check bindings.
  */
-export const computeRoutineDefinitionHash = (input: RoutineDefinitionFingerprintInput): string =>
+const computeRoutineDefinitionHash = (input: RoutineDefinitionFingerprintInput): string =>
   computeCanonicalJsonHash({
     v: 1,
     taskId: input.taskId,

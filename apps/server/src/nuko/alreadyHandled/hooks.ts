@@ -17,7 +17,7 @@ import {
 } from "./service.ts";
 
 /** Hard wall-clock budget for pre-action already-handled hooks before failing open. */
-export const ALREADY_HANDLED_HOOK_TIMEOUT_MS = 12_000;
+const ALREADY_HANDLED_HOOK_TIMEOUT_MS = 12_000;
 const MIN_HOOK_TOPIC_CHARS = 20;
 const MATCH_SNIPPET_CHARS = 160;
 

@@ -8,8 +8,8 @@ import {
 import { nukoClip } from "../botChat/clip.ts";
 
 /** Source-key prefixes stored on `nuko_bot_questions` for RSI owner approval and rollback cards. */
-export const RSI_APPROVAL_SOURCE_KEY_PREFIX = "rsi:approval:";
-export const RSI_ROLLBACK_SOURCE_KEY_PREFIX = "rsi:rollback:";
+const RSI_APPROVAL_SOURCE_KEY_PREFIX = "rsi:approval:";
+const RSI_ROLLBACK_SOURCE_KEY_PREFIX = "rsi:rollback:";
 
 export type RsiCardKind = "approval" | "rollback";
 
@@ -54,7 +54,7 @@ export const parseRsiApprovalImprovementId = (
   sourceKey: string | null | undefined,
 ): string | null => parseRsiCardSourceKey(sourceKey)?.improvementId ?? null;
 
-export const RSI_APPROVAL_CARD_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
+const RSI_APPROVAL_CARD_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
   {
     label: "Approve and apply",
     detail: "Apply this verified change with a rollback checkpoint.",
@@ -65,7 +65,7 @@ export const RSI_APPROVAL_CARD_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
   },
 ];
 
-export const RSI_ROLLBACK_CARD_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
+const RSI_ROLLBACK_CARD_OPTIONS: ReadonlyArray<NukoBotQuestionOption> = [
   {
     label: "Roll back",
     detail: "Revert this adopted change and restore the prior checkpoint.",

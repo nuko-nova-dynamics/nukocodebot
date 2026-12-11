@@ -369,7 +369,7 @@ const isEntryExcluded = (
   return false;
 };
 
-export const tokenizeActivityText = (text: string): ReadonlyArray<string> => {
+const tokenizeActivityText = (text: string): ReadonlyArray<string> => {
   const normalized = text.normalize("NFC").toLowerCase();
   const matches = normalized.match(TOKEN_PATTERN);
   if (matches === null) return [];
@@ -623,7 +623,7 @@ export const isEntryInProgress = (entry: UserActivityEntry): boolean => {
   );
 };
 
-export const isEntryCompleted = (entry: UserActivityEntry): boolean => {
+const isEntryCompleted = (entry: UserActivityEntry): boolean => {
   const status = entry.status.toLowerCase();
   return status === "completed" || status === "succeeded" || status === "done";
 };

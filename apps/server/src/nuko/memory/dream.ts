@@ -991,8 +991,6 @@ export const dreamRunText = (
 
 export const DREAM_NEEDS_ISOLATING_PROVIDER_REASON =
   "Nightly dream requires a Claude or OpenCode model so tool-free isolation can be enforced.";
-/** @deprecated The gate now admits OpenCode too; use DREAM_NEEDS_ISOLATING_PROVIDER_REASON. */
-export const DREAM_NEEDS_CLAUDE_REASON = DREAM_NEEDS_ISOLATING_PROVIDER_REASON;
 /** The reason runs skipped before OpenCode could run the dream were saved with. */
 const LEGACY_DREAM_NEEDS_CLAUDE_REASON =
   "Nightly dream requires a Claude model so tool-free isolation can be enforced.";

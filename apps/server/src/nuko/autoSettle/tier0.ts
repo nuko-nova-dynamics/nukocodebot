@@ -4,7 +4,7 @@ import type { BotWorkerSettlementCandidate, SettlementDecision } from "./types.t
 export const BOT_AUTO_SETTLE_QUIET_MS = 10 * 60_000;
 
 /** Quiet period safety net for already-settled routine runs (NOTHING TO REPORT settles at source). */
-export const ROUTINE_AUTO_SETTLE_QUIET_MS = 60_000;
+const ROUTINE_AUTO_SETTLE_QUIET_MS = 60_000;
 
 /**
  * Phrases in a completed worker's final assistant message that indicate the thread may still be
@@ -45,7 +45,7 @@ const parseMs = (iso: string | null | undefined): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
-export const isCompactUserMessage = (message: {
+const isCompactUserMessage = (message: {
   readonly role: string;
   readonly text?: string | null | undefined;
   readonly createdBy?: string | null | undefined;
@@ -56,7 +56,7 @@ export const isCompactUserMessage = (message: {
   message.creationSource === "server" &&
   (message.text ?? "").trim().toLowerCase() === "/compact";
 
-export const isAutoBotReplyUserMessage = (message: {
+const isAutoBotReplyUserMessage = (message: {
   readonly role: string;
   readonly text?: string | null | undefined;
   readonly createdBy?: string | null | undefined;

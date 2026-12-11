@@ -321,7 +321,7 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
  * Full fleet check: gathers local + peer snapshots via `aggregator`, then runs the 2-stage
  * BM25 + optional gray-zone classifier.
  */
-export const checkAlreadyHandled = Effect.fn("AlreadyHandled.check")(function* (
+const checkAlreadyHandled = Effect.fn("AlreadyHandled.check")(function* (
   aggregator: UserActivityAggregator,
   classifier: GrayZoneClassifier | null,
   input: CheckAlreadyHandledInput,

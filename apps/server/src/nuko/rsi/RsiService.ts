@@ -4616,7 +4616,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   });
 });
 
-export const makeLayer = (options?: RsiServiceOptions) => Layer.effect(RsiService, make(options));
+const makeLayer = (options?: RsiServiceOptions) => Layer.effect(RsiService, make(options));
 
 export const layer = makeLayer();
 

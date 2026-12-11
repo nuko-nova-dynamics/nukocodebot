@@ -7,13 +7,7 @@ import type { EnvironmentId, HostPressureLevel } from "@t3tools/contracts";
 export const WORKER_LOAD_PER_CPU_THRESHOLD = 1.0;
 
 /** Instantaneous CPU utilization percentage at or above which a host is treated as overloaded. */
-export const WORKER_CPU_USED_PERCENT_THRESHOLD = 90;
-
-/**
- * Default fleet preference order for worker launches:
- * `buypower` -> `hopper` -> other worker hosts -> `vostro` (light work only) -> `hermes-home` last.
- */
-export const DEFAULT_FLEET_WORKER_ORDER = ["buypower", "hopper", "vostro", "hermes-home"] as const;
+const WORKER_CPU_USED_PERCENT_THRESHOLD = 90;
 
 export type WorkerWorkWeight = "heavy" | "light";
 

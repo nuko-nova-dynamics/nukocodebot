@@ -42,6 +42,9 @@ const MASK_CONTEXT = 2_000;
 export const maskCommandText = (text: string) =>
   startsPrivateKey(text) ? "[Credential text withheld]" : maskSecretsIn(text).text;
 
+// RegExp.escape needs Node 24, and the server also runs on Node 22.
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
 export function makeCommandSecretMask(secrets: Readonly<Record<string, string>>) {
   const markers = new Map<string, string>();
   for (const [name, value] of Object.entries(secrets)) {
@@ -53,9 +56,7 @@ export function makeCommandSecretMask(secrets: Readonly<Record<string, string>>)
   }
   const forms = [...markers.keys()].sort((a, b) => b.length - a.length);
   const pattern =
-    forms.length === 0
-      ? undefined
-      : new RegExp(forms.map((form) => RegExp.escape(form)).join("|"), "gu");
+    forms.length === 0 ? undefined : new RegExp(forms.map(escapeRegExp).join("|"), "gu");
 
   return (text: string, from = 0) => {
     let start = from;
