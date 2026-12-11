@@ -7488,6 +7488,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const backgroundTaskLaunchByTaskId = yield* Ref.make(
           new Map<string, ProviderContinuationRequests.ProviderBackgroundContinuationSource>(),
         );
+        // Runs that received a mid-run steer or synchronous question answer can contain tasks from
+        // different owners, so late notifications on those runs must revalidate by launch item.
+        const multiSegmentRunIds = yield* Ref.make(new Set<RunId>());
+        const recordMultiSegmentRun = (runId: RunId | undefined) =>
+          runId === undefined
+            ? Effect.void
+            : Ref.update(multiSegmentRunIds, (current) => {
+                if (current.has(runId)) return current;
+                const updated = new Set(current);
+                updated.add(runId);
+                return updated;
+              });
         const recordBackgroundTaskLaunch = (
           taskId: string,
           source: ProviderContinuationRequests.ProviderBackgroundContinuationSource | undefined,
@@ -16714,12 +16726,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   (yield* holdsBufferedWake(nativeThreadId, buffered.slice(ownEndIndex + 1)));
                 const drained = hasTrailingFrames ? buffered.slice(0, ownEndIndex + 1) : buffered;
                 if (!turnInput.resume && latch?.offeredAttributed === true && drained.length > 0) {
-                  const offeredRunIds = new Set(
+                  const multiSegment = yield* Ref.get(multiSegmentRunIds);
+                  const offeredSourceKeys = new Set(
                     [...latch.offeredReports.values()].flatMap((entry) =>
-                      entry.source === undefined ? [] : [entry.source.runId],
+                      entry.source === undefined || entry.source.itemId === undefined
+                        ? []
+                        : [`${entry.source.runId}:${entry.source.itemId}`],
                     ),
                   );
-                  const unapprovedTaskIds: Array<string> = [];
+                  const offeredUnsteeredRunIds = new Set(
+                    [...latch.offeredReports.values()].flatMap((entry) =>
+                      entry.source === undefined || multiSegment.has(entry.source.runId)
+                        ? []
+                        : [entry.source.runId],
+                    ),
+                  );
+                  const unapprovedTasks: Array<{
+                    readonly taskId: string;
+                    readonly source:
+                      | ProviderContinuationRequests.ProviderBackgroundContinuationSource
+                      | undefined;
+                  }> = [];
                   for (const entry of drained) {
                     if (
                       entry.type === "system" &&
@@ -16739,25 +16766,32 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         (registered !== undefined && registered.task.runId !== null
                           ? { runId: registered.task.runId, itemId: registered.turnItemId }
                           : (yield* Ref.get(backgroundTaskLaunchByTaskId)).get(entry.task_id));
-                      // Same-run sibling subagents share the offered run; only re-offer when an
-                      // unknown or cross-run task entered the wake buffer before replay.
-                      if (source === undefined || !offeredRunIds.has(source.runId)) {
-                        unapprovedTaskIds.push(entry.task_id);
+                      // Same-run sibling tasks only share guaranteed launch ownership when no
+                      // steer or answered question split the run; otherwise revalidate by itemId.
+                      const approvedByUnsteeredRun =
+                        source !== undefined && offeredUnsteeredRunIds.has(source.runId);
+                      const approvedByLaunchItem =
+                        source !== undefined &&
+                        source.itemId !== undefined &&
+                        offeredSourceKeys.has(`${source.runId}:${source.itemId}`);
+                      if (!approvedByUnsteeredRun && !approvedByLaunchItem) {
+                        unapprovedTasks.push({ taskId: entry.task_id, source });
                       }
                     }
                   }
-                  if (unapprovedTaskIds.length > 0) {
+                  if (unapprovedTasks.length > 0) {
                     yield* Ref.update(wakeReportsByNativeThread, ({ userTurns, reports }) => {
                       const merged = new Map(latch.offeredReports);
                       for (const [taskId, entry] of reports.get(nativeThreadId) ?? []) {
                         merged.set(taskId, entry);
                       }
                       const turn = userTurns.get(nativeThreadId) ?? 0;
-                      for (const taskId of unapprovedTaskIds) {
+                      for (const { taskId, source } of unapprovedTasks) {
                         if (!merged.has(taskId)) {
                           merged.set(taskId, {
                             report: { kind: "background_task", outcome: "updated" },
                             turn,
+                            ...(source === undefined ? {} : { source }),
                           });
                         }
                       }
@@ -17275,6 +17309,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               next.add(turnInput.providerTurnId);
               return next;
             });
+            yield* recordMultiSegmentRun(currentTurn.input.runId);
             yield* emitSteerStatus(currentTurn, messageId, "pending");
             yield* Effect.uninterruptibleMask((restore) =>
               restore(existing.query.offer(userMessage, commitOffer)).pipe(
@@ -17944,6 +17979,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 });
               }
               if (pending.type === "user_input") {
+                const currentTurn = yield* Ref.get(activeTurn);
+                yield* recordMultiSegmentRun(currentTurn?.input.runId);
                 yield* Deferred.succeed(pending.answers, requestInput.answers ?? {});
                 return;
               }

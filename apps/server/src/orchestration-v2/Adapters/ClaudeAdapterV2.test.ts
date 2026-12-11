@@ -13870,6 +13870,238 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect(
+    "re-offers attribution by launch item when a pre-steer task from the same run joins an attributed wake before replay",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const attemptId = RunAttemptId.make("attempt-claude-same-run-steer");
+        const sharedRunId = RunId.make(`run-${attemptId}`);
+        const providerTurnId = idAllocator.derive.providerTurn({
+          driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+          nativeTurnId: `turn:${attemptId}`,
+        });
+
+        // Routine opens the run and launches a background task before Julio steers.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId,
+            providerTurnOrdinal: 1,
+            text: "Routine check",
+            attachments: [],
+            messageCreatedBy: "agent",
+            messageCreationSource: "server",
+          }),
+        );
+        for (const frame of [
+          claudeSdkFrame({
+            type: "assistant",
+            message: {
+              model: "claude-sonnet-4-6",
+              id: "msg_toolu_pre_steer",
+              type: "message",
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "toolu_pre_steer",
+                  name: "Bash",
+                  input: { command: "routine-check.sh" },
+                },
+              ],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 1, output_tokens: 1 },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000002101",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_started",
+            task_id: "bg-pre-steer-routine",
+            tool_use_id: "toolu_pre_steer",
+            description: "routine task",
+            is_backgrounded: true,
+            task_type: "local_bash",
+            uuid: "00000000-0000-4000-8000-000000002102",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        ]) {
+          yield* harness.offerAndWait(frame);
+        }
+
+        // Julio steers mid-run, and the steered segment launches a second task in the same run.
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: sharedRunId,
+          providerThread: harness.providerThread,
+          providerTurnId,
+          message: {
+            messageId: MessageId.make("msg-steer-human"),
+            text: "Also check the inbox",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        for (const frame of [
+          claudeSdkFrame({
+            type: "assistant",
+            message: {
+              model: "claude-sonnet-4-6",
+              id: "msg_toolu_post_steer",
+              type: "message",
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "toolu_post_steer",
+                  name: "Bash",
+                  input: { command: "inbox-check.sh" },
+                },
+              ],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 1, output_tokens: 1 },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000002103",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_started",
+            task_id: "bg-post-steer-human",
+            tool_use_id: "toolu_post_steer",
+            description: "human task",
+            is_backgrounded: true,
+            task_type: "local_bash",
+            uuid: "00000000-0000-4000-8000-000000002104",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000002105",
+            result: "Started both.",
+          }),
+        ]) {
+          yield* Queue.offer(harness.sdkMessages, frame);
+        }
+        yield* harness.awaitTerminal(1);
+
+        // The post-steer human task finishes first and offers continuation 1 with only its launch item.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "bg-post-steer-human",
+            status: "completed",
+            output_file: "/tmp/post-steer-human.out",
+            summary: "Human task finished",
+            uuid: "00000000-0000-4000-8000-000000002106",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(wakeTurnInit);
+        yield* harness.awaitContinuation(1);
+        assert.deepEqual(harness.continuationRequests[0]?.backgroundContinuationSources, [
+          {
+            runId: sharedRunId,
+            itemId: idAllocator.derive.turnItemFromProviderItem({
+              driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+              nativeItemId: "toolu_post_steer",
+            }),
+          },
+        ]);
+
+        // Before continuation 1 replays, the pre-steer routine task from the SAME run enters the wake buffer.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "bg-pre-steer-routine",
+            status: "completed",
+            output_file: "/tmp/pre-steer-routine.out",
+            summary: "Routine task finished",
+            uuid: "00000000-0000-4000-8000-000000002107",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000002108",
+            text: "Combined pre-steer routine + post-steer human output.",
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000002109",
+            result: "Combined pre-steer routine + post-steer human output.",
+            origin: { kind: "task-notification" },
+          }),
+        );
+
+        // Continuation 1 must NOT replay under the stale post-steer-only attribution; it re-offers both items.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-same-run-cont-1"),
+            providerTurnOrdinal: 2,
+            text: "Background activity updated",
+            attachments: [],
+            messageCreatedBy: "agent",
+            messageCreationSource: "provider",
+          }),
+        );
+        yield* harness.awaitTerminal(2);
+        yield* harness.awaitContinuation(2);
+
+        const cont1AssistantTexts = harness.events.flatMap((event) =>
+          event.type === "message.updated" && event.message.role === "assistant"
+            ? [event.message.text]
+            : [],
+        );
+        assert.notInclude(
+          cont1AssistantTexts,
+          "Combined pre-steer routine + post-steer human output.",
+        );
+        assert.equal(harness.continuationRequests[1]?.backgroundContinuationOfRunId, sharedRunId);
+        assert.deepEqual(harness.continuationRequests[1]?.backgroundContinuationSources, [
+          {
+            runId: sharedRunId,
+            itemId: idAllocator.derive.turnItemFromProviderItem({
+              driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+              nativeItemId: "toolu_post_steer",
+            }),
+          },
+          {
+            runId: sharedRunId,
+            itemId: idAllocator.derive.turnItemFromProviderItem({
+              driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+              nativeItemId: "toolu_pre_steer",
+            }),
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   const scheduleWakeupFrames = (input: {
     readonly toolUseId: string;
     readonly uuids: readonly [string, string];
