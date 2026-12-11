@@ -1,10 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off - Synchronous SHA-256 hashing for content-addressed mail extraction cache.
+import * as NodeCrypto from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import type * as SqlClient from "effect/sql/SqlClient";
 
+import { maskSecretsIn } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import { recordOrEmpty } from "../records.ts";
 import type { BehestAccess } from "../watchers/sources.ts";
@@ -52,6 +56,456 @@ export interface SentMail {
   /** What was read only in part, each for its own gap line. */
   readonly notes?: ReadonlyArray<string>;
 }
+
+/** Bump when the brief's mail promise-extraction rules change to auto-invalidate cached entries. */
+export const BRIEF_MAIL_EXTRACTION_PROMPT_VERSION = "v1";
+export const MAIL_CACHE_RETENTION_DAYS = 14;
+const MAIL_CACHE_MAX_LOAD = 500;
+
+export interface PendingBriefMailThreadRef {
+  readonly threadId: string;
+  readonly contentHash: string;
+  readonly subject: string;
+}
+
+export interface BriefMailThreadExtraction {
+  readonly threadId: string;
+  readonly contentHash: string;
+  readonly promptVersion: string;
+  readonly subject: string;
+  readonly promises: ReadonlyArray<string>;
+  readonly unansweredAsks: ReadonlyArray<string>;
+  readonly isSpamOrNoise: boolean;
+  /**
+   * Sorted digests of calendar events present when an empty/noise extraction was recorded.
+   * If any listed event is later missing (e.g. canceled), the empty entry misses cache so any
+   * promise it may have covered is re-evaluated.
+   */
+  readonly calendarEventKeys?: ReadonlyArray<string> | undefined;
+  readonly updatedAt: string;
+}
+
+/** Deterministic, secret-free digest for a calendar event `(start, title)`. */
+export const briefCalendarEventKey = (event: {
+  readonly title: string;
+  readonly start: string;
+}): string =>
+  NodeCrypto.createHash("sha256")
+    .update(JSON.stringify({ start: event.start, title: event.title }))
+    .digest("hex")
+    .slice(0, 32);
+
+/** Sorted, deduplicated calendar event digests for cache invalidation on cancellation. */
+export const briefCalendarEventKeys = (
+  events: ReadonlyArray<{ readonly title: string; readonly start: string }> | undefined,
+): ReadonlyArray<string> => {
+  if (events === undefined || events.length === 0) return [];
+  return [...new Set(events.map(briefCalendarEventKey))].sort();
+};
+
+/** Composite lookup key matching SQLite's PRIMARY KEY (thread_id, content_hash). */
+export const briefMailExtractionCacheKey = (threadId: string, contentHash: string): string =>
+  `${threadId}\0${contentHash}`;
+
+/**
+ * Deterministic SHA-256 hash of a sent-mail thread's subject and messages. Any new message,
+ * reply, edit, or subject change alters the hash and forces fresh extraction.
+ */
+export const hashSentMailThread = (thread: SentMailThread): string =>
+  NodeCrypto.createHash("sha256")
+    .update(
+      JSON.stringify({
+        id: thread.id,
+        subject: thread.subject,
+        messages: thread.messages.map((message) => ({
+          from: message.from,
+          to: message.to,
+          sentByJulio: message.sentByJulio,
+          at: message.at,
+          text: message.text,
+        })),
+      }),
+    )
+    .digest("hex");
+
+/** Additive SQLite cache tables for content-addressed morning brief mail extractions and pending inputs. */
+export const ensureBriefMailExtractionsTable = Effect.fn("Nuko.ensureBriefMailExtractionsTable")(
+  function* (sql: SqlClient.SqlClient) {
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS nuko_brief_mail_extractions (
+        thread_id TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        extracted_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, content_hash)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS nuko_brief_mail_pending (
+        occurrence_id TEXT PRIMARY KEY,
+        threads_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `;
+  },
+);
+
+/** Persists pending uncached mail thread refs and calendar event keys in SQLite keyed by occurrence. */
+const serializePendingBriefMailPayload = (
+  threads: ReadonlyArray<PendingBriefMailThreadRef>,
+  calendarEventKeys?: ReadonlyArray<string>,
+): string => {
+  const sanitized = threads.map((item) => ({
+    threadId: item.threadId,
+    contentHash: item.contentHash,
+    subject: maskSecretsIn(item.subject).text,
+  }));
+  const sortedCalendarKeys =
+    calendarEventKeys === undefined || calendarEventKeys.length === 0
+      ? []
+      : [...new Set(calendarEventKeys)].sort();
+  return JSON.stringify({
+    threads: sanitized,
+    calendarEventKeys: sortedCalendarKeys,
+  });
+};
+
+const serializeBriefMailExtraction = (entry: BriefMailThreadExtraction): string => {
+  const safePromises = entry.promises.map((line) => maskSecretsIn(line).text);
+  const safeUnansweredAsks = entry.unansweredAsks.map((line) => maskSecretsIn(line).text);
+  return JSON.stringify({
+    promises: safePromises,
+    unansweredAsks: safeUnansweredAsks,
+    isSpamOrNoise: entry.isSpamOrNoise,
+    ...(entry.calendarEventKeys === undefined
+      ? {}
+      : { calendarEventKeys: [...new Set(entry.calendarEventKeys)].sort() }),
+  });
+};
+
+export const savePendingBriefMailThreads = Effect.fn("Nuko.savePendingBriefMailThreads")(function* (
+  sql: SqlClient.SqlClient,
+  occurrenceId: string,
+  threads: ReadonlyArray<PendingBriefMailThreadRef>,
+  createdAt?: string,
+  calendarEventKeys?: ReadonlyArray<string>,
+) {
+  yield* ensureBriefMailExtractionsTable(sql);
+  if (threads.length === 0) {
+    yield* sql`DELETE FROM nuko_brief_mail_pending WHERE occurrence_id = ${occurrenceId}`;
+    return;
+  }
+  const now = yield* DateTime.now;
+  const stamp = createdAt ?? DateTime.formatIso(now);
+  const cutoffIso = DateTime.formatIso(DateTime.subtract(now, { days: MAIL_CACHE_RETENTION_DAYS }));
+  const payload = serializePendingBriefMailPayload(threads, calendarEventKeys);
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`
+          INSERT INTO nuko_brief_mail_pending (occurrence_id, threads_json, created_at)
+          VALUES (${occurrenceId}, ${payload}, ${stamp})
+          ON CONFLICT (occurrence_id) DO UPDATE SET
+            threads_json = excluded.threads_json,
+            created_at = excluded.created_at
+        `;
+      yield* sql`
+          DELETE FROM nuko_brief_mail_pending
+          WHERE created_at < ${cutoffIso}
+        `;
+    }),
+  );
+});
+
+const parsePendingBriefMailPayload = (
+  raw: string,
+): {
+  readonly threads: ReadonlyArray<PendingBriefMailThreadRef>;
+  readonly calendarEventKeys: ReadonlyArray<string>;
+} => {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    let rawThreads: ReadonlyArray<unknown>;
+    let calendarEventKeys: ReadonlyArray<string> = [];
+    if (Array.isArray(parsed)) {
+      rawThreads = parsed;
+    } else if (parsed !== null && typeof parsed === "object") {
+      const obj = parsed as Record<string, unknown>;
+      if (!Array.isArray(obj.threads)) return { threads: [], calendarEventKeys: [] };
+      rawThreads = obj.threads;
+      if (Array.isArray(obj.calendarEventKeys)) {
+        calendarEventKeys = obj.calendarEventKeys.filter(
+          (item): item is string => typeof item === "string" && item !== "",
+        );
+      }
+    } else {
+      return { threads: [], calendarEventKeys: [] };
+    }
+    const valid: Array<PendingBriefMailThreadRef> = [];
+    for (const item of rawThreads) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+      const obj = item as Record<string, unknown>;
+      if (
+        typeof obj.threadId === "string" &&
+        typeof obj.contentHash === "string" &&
+        typeof obj.subject === "string"
+      ) {
+        valid.push({
+          threadId: obj.threadId,
+          contentHash: obj.contentHash,
+          subject: obj.subject,
+        });
+      }
+    }
+    return { threads: valid, calendarEventKeys };
+  } catch {
+    return { threads: [], calendarEventKeys: [] };
+  }
+};
+
+/**
+ * Loads persisted pending mail thread refs and calendar event keys for an occurrence, filtering
+ * out rows older than `MAIL_CACHE_RETENTION_DAYS` on read.
+ */
+export const loadPendingBriefMailInput = Effect.fn("Nuko.loadPendingBriefMailInput")(function* (
+  sql: SqlClient.SqlClient,
+  occurrenceId: string,
+) {
+  yield* ensureBriefMailExtractionsTable(sql);
+  const now = yield* DateTime.now;
+  const cutoff = DateTime.subtract(now, { days: MAIL_CACHE_RETENTION_DAYS });
+  const cutoffIso = DateTime.formatIso(cutoff);
+  const cutoffMs = DateTime.toEpochMillis(cutoff);
+  const rows = yield* sql<{ readonly threads_json: string; readonly created_at: string }>`
+      SELECT threads_json, created_at
+      FROM nuko_brief_mail_pending
+      WHERE occurrence_id = ${occurrenceId}
+        AND created_at >= ${cutoffIso}
+    `;
+  const row = rows[0];
+  if (row === undefined) {
+    return {
+      threads: [] as ReadonlyArray<PendingBriefMailThreadRef>,
+      calendarEventKeys: [] as ReadonlyArray<string>,
+    };
+  }
+  const createdMs = Date.parse(row.created_at);
+  if (!Number.isFinite(createdMs) || createdMs < cutoffMs) {
+    return {
+      threads: [] as ReadonlyArray<PendingBriefMailThreadRef>,
+      calendarEventKeys: [] as ReadonlyArray<string>,
+    };
+  }
+  return parsePendingBriefMailPayload(row.threads_json);
+});
+
+/** Loads persisted pending mail thread refs for an occurrence; returns empty on missing, expired, or corrupt rows. */
+export const loadPendingBriefMailThreads = Effect.fn("Nuko.loadPendingBriefMailThreads")(function* (
+  sql: SqlClient.SqlClient,
+  occurrenceId: string,
+) {
+  const loaded = yield* loadPendingBriefMailInput(sql, occurrenceId);
+  return loaded.threads;
+});
+
+/** Removes a pending mail extraction input row after settlement or failure. */
+export const deletePendingBriefMailThreads = Effect.fn("Nuko.deletePendingBriefMailThreads")(
+  function* (sql: SqlClient.SqlClient, occurrenceId: string) {
+    yield* ensureBriefMailExtractionsTable(sql);
+    yield* sql`DELETE FROM nuko_brief_mail_pending WHERE occurrence_id = ${occurrenceId}`;
+  },
+);
+
+const parseCachedExtractionPayload = (
+  raw: string,
+): {
+  readonly promises: ReadonlyArray<string>;
+  readonly unansweredAsks: ReadonlyArray<string>;
+  readonly isSpamOrNoise: boolean;
+  readonly calendarEventKeys?: ReadonlyArray<string> | undefined;
+} | null => {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (
+      !Array.isArray(obj.promises) ||
+      !Array.isArray(obj.unansweredAsks) ||
+      typeof obj.isSpamOrNoise !== "boolean"
+    ) {
+      return null;
+    }
+    const promises = obj.promises.filter((item): item is string => typeof item === "string");
+    const unansweredAsks = obj.unansweredAsks.filter(
+      (item): item is string => typeof item === "string",
+    );
+    if (
+      promises.length !== obj.promises.length ||
+      unansweredAsks.length !== obj.unansweredAsks.length
+    ) {
+      return null;
+    }
+    let calendarEventKeys: ReadonlyArray<string> | undefined;
+    if (obj.calendarEventKeys !== undefined) {
+      if (!Array.isArray(obj.calendarEventKeys)) return null;
+      const keys = obj.calendarEventKeys.filter((item): item is string => typeof item === "string");
+      if (keys.length !== obj.calendarEventKeys.length) return null;
+      calendarEventKeys = keys;
+    }
+    return {
+      promises,
+      unansweredAsks,
+      isSpamOrNoise: obj.isSpamOrNoise,
+      ...(calendarEventKeys === undefined ? {} : { calendarEventKeys }),
+    };
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Loads unexpired cached mail extractions for the active prompt version keyed by
+ * `(threadId, contentHash)`. Expired and corrupt JSON rows are ignored fail-open on read so the
+ * brief re-extracts them cleanly.
+ */
+export const loadBriefMailExtractionCache = Effect.fn("Nuko.loadBriefMailExtractionCache")(
+  function* (sql: SqlClient.SqlClient, promptVersion = BRIEF_MAIL_EXTRACTION_PROMPT_VERSION) {
+    yield* ensureBriefMailExtractionsTable(sql);
+    const now = yield* DateTime.now;
+    const cutoff = DateTime.subtract(now, { days: MAIL_CACHE_RETENTION_DAYS });
+    const cutoffIso = DateTime.formatIso(cutoff);
+    const cutoffMs = DateTime.toEpochMillis(cutoff);
+    const rows = yield* sql<{
+      readonly thread_id: string;
+      readonly content_hash: string;
+      readonly prompt_version: string;
+      readonly subject: string;
+      readonly extracted_json: string;
+      readonly updated_at: string;
+    }>`
+      SELECT thread_id, content_hash, prompt_version, subject, extracted_json, updated_at
+      FROM nuko_brief_mail_extractions
+      WHERE prompt_version = ${promptVersion}
+        AND updated_at >= ${cutoffIso}
+      ORDER BY updated_at DESC
+      LIMIT ${MAIL_CACHE_MAX_LOAD}
+    `;
+    const cache = new Map<string, BriefMailThreadExtraction>();
+    for (const row of rows) {
+      const updatedMs = Date.parse(row.updated_at);
+      if (!Number.isFinite(updatedMs) || updatedMs < cutoffMs) continue;
+      const payload = parseCachedExtractionPayload(row.extracted_json);
+      if (payload === null) continue;
+      const entry: BriefMailThreadExtraction = {
+        threadId: row.thread_id,
+        contentHash: row.content_hash,
+        promptVersion: row.prompt_version,
+        subject: row.subject,
+        promises: payload.promises,
+        unansweredAsks: payload.unansweredAsks,
+        isSpamOrNoise: payload.isSpamOrNoise,
+        ...(payload.calendarEventKeys === undefined
+          ? {}
+          : { calendarEventKeys: payload.calendarEventKeys }),
+        updatedAt: row.updated_at,
+      };
+      cache.set(briefMailExtractionCacheKey(row.thread_id, row.content_hash), entry);
+    }
+    return cache as ReadonlyMap<string, BriefMailThreadExtraction>;
+  },
+);
+
+/** Stores content-addressed mail thread extractions and prunes superseded or expired rows. */
+export const upsertBriefMailExtractions = Effect.fn("Nuko.upsertBriefMailExtractions")(function* (
+  sql: SqlClient.SqlClient,
+  entries: ReadonlyArray<BriefMailThreadExtraction>,
+) {
+  if (entries.length === 0) return;
+  yield* ensureBriefMailExtractionsTable(sql);
+  const now = yield* DateTime.now;
+  const cutoffIso = DateTime.formatIso(DateTime.subtract(now, { days: MAIL_CACHE_RETENTION_DAYS }));
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      for (const entry of entries) {
+        const safeSubject = maskSecretsIn(entry.subject).text;
+        const extractedJson = serializeBriefMailExtraction(entry);
+        yield* sql`
+          DELETE FROM nuko_brief_mail_extractions
+          WHERE thread_id = ${entry.threadId} AND content_hash <> ${entry.contentHash}
+        `;
+        yield* sql`
+          INSERT INTO nuko_brief_mail_extractions (
+            thread_id, content_hash, prompt_version, subject, extracted_json, updated_at
+          ) VALUES (
+            ${entry.threadId}, ${entry.contentHash}, ${entry.promptVersion},
+            ${safeSubject}, ${extractedJson}, ${entry.updatedAt}
+          )
+          ON CONFLICT (thread_id, content_hash) DO UPDATE SET
+            prompt_version = excluded.prompt_version,
+            subject = excluded.subject,
+            extracted_json = excluded.extracted_json,
+            updated_at = excluded.updated_at
+        `;
+      }
+      yield* sql`
+        DELETE FROM nuko_brief_mail_extractions
+        WHERE updated_at < ${cutoffIso}
+      `;
+    }),
+  );
+});
+
+/**
+ * Splits sent-mail threads into exact `(threadId, contentHash)` cache hits and uncached threads.
+ * Empty/noise entries recorded while calendar events were present only hit cache while every
+ * calendar event from extraction time is still present (so canceling an event forces re-evaluation).
+ */
+export const partitionSentMailByCache = (
+  threads: ReadonlyArray<SentMailThread>,
+  cache: ReadonlyMap<string, BriefMailThreadExtraction> | undefined,
+  promptVersion = BRIEF_MAIL_EXTRACTION_PROMPT_VERSION,
+  calendarEvents?: ReadonlyArray<{ readonly title: string; readonly start: string }>,
+): {
+  readonly cached: ReadonlyArray<{
+    readonly thread: SentMailThread;
+    readonly extraction: BriefMailThreadExtraction;
+  }>;
+  readonly uncached: ReadonlyArray<{
+    readonly thread: SentMailThread;
+    readonly contentHash: string;
+  }>;
+} => {
+  const cached: Array<{
+    readonly thread: SentMailThread;
+    readonly extraction: BriefMailThreadExtraction;
+  }> = [];
+  const uncached: Array<{
+    readonly thread: SentMailThread;
+    readonly contentHash: string;
+  }> = [];
+  const currentCalendarKeySet =
+    calendarEvents === undefined ? null : new Set(briefCalendarEventKeys(calendarEvents));
+  for (const thread of threads) {
+    const contentHash = hashSentMailThread(thread);
+    const hit = cache?.get(briefMailExtractionCacheKey(thread.id, contentHash));
+    const isEmptyEntry =
+      hit !== undefined &&
+      (hit.isSpamOrNoise || (hit.promises.length === 0 && hit.unansweredAsks.length === 0));
+    const calendarStillCovers =
+      !isEmptyEntry ||
+      hit.calendarEventKeys === undefined ||
+      hit.calendarEventKeys.length === 0 ||
+      (currentCalendarKeySet !== null &&
+        hit.calendarEventKeys.every((key) => currentCalendarKeySet.has(key)));
+    if (hit !== undefined && hit.promptVersion === promptVersion && calendarStillCovers) {
+      cached.push({ thread, extraction: hit });
+    } else {
+      uncached.push({ thread, contentHash });
+    }
+  }
+  return { cached, uncached };
+};
 
 const record = recordOrEmpty;
 const text = (value: unknown) => (typeof value === "string" ? value : "");

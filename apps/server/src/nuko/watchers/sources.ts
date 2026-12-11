@@ -52,14 +52,22 @@ export interface FileWatchEntry {
 }
 
 /**
- * Where a source stopped reading. GitHub keeps, per repository, the newest `updated_at` read and
- * the ids read at that second, because GitHub's `since` includes that second.
+ * Where a source stopped reading. GitHub keeps, per repository, the newest `updated_at` read,
+ * the ids read at that second (because GitHub's `since` includes that second), and optional
+ * per-issue semantic digests to suppress non-semantic `updated_at`-only churn.
  */
 export type WatchCursor =
   | {
       readonly type: "github";
       readonly repos: Readonly<
-        Record<string, { readonly since: string; readonly seen: ReadonlyArray<string> }>
+        Record<
+          string,
+          {
+            readonly since: string;
+            readonly seen: ReadonlyArray<string>;
+            readonly digests?: Readonly<Record<string, string>>;
+          }
+        >
       >;
     }
   | { readonly type: "behest"; readonly after: number }
@@ -142,6 +150,90 @@ export const githubStart = (repos: ReadonlyArray<string>, nowMs: number): WatchC
 /** The events in one repository's answer, oldest first, skipping what the cursor already read. */
 type GithubCursor = Extract<WatchCursor, { type: "github" }>;
 
+const MAX_GITHUB_DIGESTS = 200;
+
+const stringField = (value: unknown): string | null =>
+  typeof value === "string" && value !== "" ? value : null;
+
+const numberField = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0;
+
+const labelNames = (value: unknown): ReadonlyArray<string> =>
+  Array.isArray(value)
+    ? value
+        .map((label) => (typeof label === "string" ? label : String(record(label).name ?? "")))
+        .filter((name) => name !== "")
+        .sort()
+    : [];
+
+const assigneeLogins = (item: Record<string, unknown>): ReadonlyArray<string> => {
+  if (Array.isArray(item.assignees)) {
+    return item.assignees
+      .map((assignee) => stringField(record(assignee).login) ?? "")
+      .filter((login) => login !== "")
+      .sort();
+  }
+  const single = stringField(record(item.assignee).login);
+  return single === null ? [] : [single];
+};
+
+const milestoneSummary = (
+  value: unknown,
+): {
+  readonly id: number | null;
+  readonly number: number | null;
+  readonly title: string | null;
+  readonly state: string | null;
+} | null => {
+  if (value === null || value === undefined || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const obj = record(value);
+  return {
+    id: typeof obj.id === "number" && Number.isFinite(obj.id) ? obj.id : null,
+    number: typeof obj.number === "number" && Number.isFinite(obj.number) ? obj.number : null,
+    title: stringField(obj.title),
+    state: stringField(obj.state),
+  };
+};
+
+/**
+ * Computes a semantic SHA-256 digest for a GitHub issue returned by `GET repos/{repo}/issues`
+ * across all actionable fields actually provided by that endpoint (`title`, `body`, `state`,
+ * `state_reason`, `draft`, `locked`, `assignees`, `milestone`, `labels`, `comments`),
+ * intentionally excluding volatile `updated_at` bumps.
+ */
+export const githubItemSemanticDigest = (item: Record<string, unknown>): string => {
+  const canonical = {
+    title: typeof item.title === "string" ? item.title : "",
+    body: typeof item.body === "string" ? item.body : "",
+    state: typeof item.state === "string" ? item.state : "",
+    stateReason: stringField(item.state_reason),
+    draft: item.draft === true,
+    locked: item.locked === true,
+    assignees: assigneeLogins(item),
+    milestone: milestoneSummary(item.milestone),
+    labels: labelNames(item.labels),
+    comments: numberField(item.comments),
+  };
+  return NodeCrypto.createHash("sha256")
+    .update(JSON.stringify(canonical))
+    .digest("hex")
+    .slice(0, 32);
+};
+
+const putGithubDigest = (
+  digests: Readonly<Record<string, string>> | undefined,
+  key: string,
+  value: string,
+): Record<string, string> => {
+  const entries = Object.entries(digests ?? {}).filter(([existingKey]) => existingKey !== key);
+  entries.push([key, value]);
+  const trimmed =
+    entries.length > MAX_GITHUB_DIGESTS ? entries.slice(-MAX_GITHUB_DIGESTS) : entries;
+  return Object.fromEntries(trimmed);
+};
+
 export const readGithub = (cursor: GithubCursor, repo: string, stdout: string): WatchRead => {
   const items = JSON.parse(stdout) as unknown;
   if (!Array.isArray(items)) throw new Error("gh api did not return a list.");
@@ -158,16 +250,42 @@ export const readGithub = (cursor: GithubCursor, repo: string, stdout: string): 
     if (Number.isNaN(order) || order < 0) continue;
     const id = `github:${repo}#${number}@${updatedAt}`;
     if (order === 0 && position.seen.includes(id)) continue;
+    const isPullRequest = item.pull_request !== undefined;
+    let suppressed = false;
+    let nextDigests = position.digests;
+    // Only suppress issue items via semantic digest: GET repos/{repo}/issues omits PR-only fields
+    // (headSha, reviews, checks), so PR items must always wake on updated_at changes.
+    if (!isPullRequest) {
+      // Prefix keys so JS numeric-key ordering never evicts recently active low-numbered issues.
+      const digestKey = `issue:${number}`;
+      const digest = githubItemSemanticDigest(item);
+      const previousDigest = position.digests?.[digestKey];
+      nextDigests = putGithubDigest(position.digests, digestKey, digest);
+      if (previousDigest !== undefined && previousDigest === digest) {
+        suppressed = true;
+      }
+    }
     position =
       order === 0
-        ? { since: updatedAt, seen: [...position.seen, id] }
-        : { since: updatedAt, seen: [id] };
+        ? {
+            since: updatedAt,
+            seen: [...position.seen, id],
+            ...(nextDigests === undefined ? {} : { digests: nextDigests }),
+          }
+        : {
+            since: updatedAt,
+            seen: [id],
+            ...(nextDigests === undefined ? {} : { digests: nextDigests }),
+          };
     current = { type: "github", repos: { ...current.repos, [repo]: position } };
+    if (suppressed) {
+      continue;
+    }
     const pull = record(item.pull_request);
     const event = clip({
       id,
       source: "github",
-      type: item.pull_request === undefined ? "issue" : "pull_request",
+      type: isPullRequest ? "pull_request" : "issue",
       at: updatedAt,
       repo,
       number,

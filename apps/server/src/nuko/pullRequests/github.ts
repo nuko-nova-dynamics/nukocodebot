@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs the gh CLI the person is signed in to.
+// @effect-diagnostics nodeBuiltinImport:off -- Runs the gh CLI the person is signed in to and hashes bounded PR comment/review windows.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -34,18 +35,125 @@ const execGh = (args: ReadonlyArray<string>, path: string) =>
     });
   });
 
+const defaultNukoGh = {
+  run: (args: ReadonlyArray<string>) =>
+    nukoLoginPath().pipe(
+      Effect.orElseSucceed(() => process.env.PATH ?? ""),
+      Effect.flatMap((path) => execGh(args, path)),
+    ),
+};
+
 /** Runs `gh` on the login PATH. Tests replace it. */
 export const NukoGh = Context.Reference<{
   readonly run: (args: ReadonlyArray<string>) => Effect.Effect<string, NukoGhError>;
 }>("t3/nuko/pullRequests/NukoGh", {
-  defaultValue: () => ({
-    run: (args) =>
-      nukoLoginPath().pipe(
-        Effect.orElseSucceed(() => process.env.PATH ?? ""),
-        Effect.flatMap((path) => execGh(args, path)),
-      ),
-  }),
+  defaultValue: () => defaultNukoGh,
 });
+
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+const GITHUB_SLUG_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/u;
+const MAX_IMMUTABLE_BLOB_CACHE_ENTRIES = 512;
+
+type CachedPolicyEntry =
+  | { readonly kind: "policy"; readonly value: LocalChecksPolicy }
+  | { readonly kind: "blob"; readonly value: string | null };
+
+interface ImmutableBlobCacheState {
+  readonly entries: Map<string, CachedPolicyEntry>;
+  hits: number;
+  misses: number;
+}
+
+const immutableBlobCaches = new WeakMap<object, ImmutableBlobCacheState>();
+
+const getOrCreateBlobCache = (gh: object): ImmutableBlobCacheState => {
+  let state = immutableBlobCaches.get(gh);
+  if (state === undefined) {
+    state = { entries: new Map(), hits: 0, misses: 0 };
+    immutableBlobCaches.set(gh, state);
+  }
+  return state;
+};
+
+const immutableBlobCacheKey = (
+  kind: "policy" | "blob",
+  repoSlug: string,
+  commitSha: string,
+  path: string,
+): string => `${kind}\0${repoSlug.toLowerCase()}\0${commitSha.toLowerCase()}\0${path}`;
+
+const readImmutableBlobCache = (gh: object, key: string): CachedPolicyEntry | undefined => {
+  const cache = getOrCreateBlobCache(gh);
+  const existing = cache.entries.get(key);
+  if (existing === undefined) {
+    cache.misses += 1;
+    return undefined;
+  }
+  cache.entries.delete(key);
+  cache.entries.set(key, existing);
+  cache.hits += 1;
+  return existing;
+};
+
+const writeImmutableBlobCache = (
+  gh: object,
+  key: string,
+  entry: CachedPolicyEntry,
+  maxEntries = MAX_IMMUTABLE_BLOB_CACHE_ENTRIES,
+): void => {
+  const cache = getOrCreateBlobCache(gh);
+  if (cache.entries.has(key)) {
+    cache.entries.delete(key);
+  }
+  cache.entries.set(key, entry);
+  while (cache.entries.size > maxEntries) {
+    const oldest = cache.entries.keys().next().value;
+    if (oldest === undefined) break;
+    cache.entries.delete(oldest);
+  }
+};
+
+/** Inspects bounded LRU cache counters for a NukoGh instance (primarily for tests and diagnostics). */
+export const getImmutableBlobCacheStats = (
+  gh: object = defaultNukoGh,
+): { readonly size: number; readonly hits: number; readonly misses: number } => {
+  const cache = immutableBlobCaches.get(gh);
+  return cache === undefined
+    ? { size: 0, hits: 0, misses: 0 }
+    : { size: cache.entries.size, hits: cache.hits, misses: cache.misses };
+};
+
+/** Clears the immutable commit-SHA blob cache for a NukoGh instance (or the default instance). */
+export const clearImmutableBlobCache = (gh: object = defaultNukoGh): void => {
+  immutableBlobCaches.delete(gh);
+};
+
+/** Parses a GitHub git remote URL into canonical `owner/repo`, or null for non-GitHub remotes. */
+export const parseGithubRepoSlug = (remoteUrl: string): string | null => {
+  const trimmed = remoteUrl.trim();
+  if (trimmed === "") return null;
+  let candidate: string | null = null;
+  const sshScp = /^git@github\.com:([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/iu.exec(trimmed);
+  if (sshScp?.[1] !== undefined) {
+    candidate = sshScp[1];
+  } else {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname.toLowerCase() === "github.com") {
+        const cleaned = parsed.pathname
+          .replace(/^\/+/u, "")
+          .replace(/\/+$/u, "")
+          .replace(/\.git$/iu, "");
+        if (cleaned.split("/").length === 2) {
+          candidate = cleaned;
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+  return candidate !== null && GITHUB_SLUG_RE.test(candidate) ? candidate : null;
+};
 
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -242,27 +350,39 @@ const POLICY_QUERY = `query($owner: String!, $repo: String!, $expression: String
   }
 }`;
 
-/** Only a successful lookup can establish that the repository has no policy. */
-export const parseMergePolicyTree = (stdout: string): LocalChecksPolicy => {
+/**
+ * Parses a `.github` tree query for `nuko-merge.json` and reports whether the lookup is safe to
+ * cache: only an actual returned tree object (never a `null` commit/tree lookup or error) proves
+ * absence or presence at an immutable commit SHA.
+ */
+const parseMergePolicyTreeWithCacheability = (
+  stdout: string,
+): { readonly outcome: LocalChecksPolicy; readonly cacheable: boolean } => {
   const response = record(JSON.parse(stdout) as unknown);
-  if (response.errors !== undefined) return ReadOutcome.unreadable();
+  if (response.errors !== undefined) return { outcome: ReadOutcome.unreadable(), cacheable: false };
   const tree = record(record(response.data).repository).object;
-  if (tree === null) return ReadOutcome.absent;
+  if (tree === null) return { outcome: ReadOutcome.absent, cacheable: false };
   const entries = record(tree).entries;
-  if (!Array.isArray(entries)) return ReadOutcome.unreadable();
+  if (!Array.isArray(entries)) return { outcome: ReadOutcome.unreadable(), cacheable: false };
   const matches = list(entries).filter((item) => item.name === MERGE_POLICY_NAME);
   if (matches.length === 0) {
     return entries.every((entry) => typeof record(entry).name === "string")
-      ? ReadOutcome.absent
-      : ReadOutcome.unreadable();
+      ? { outcome: ReadOutcome.absent, cacheable: true }
+      : { outcome: ReadOutcome.unreadable(), cacheable: false };
   }
   const entry = matches[0]!;
   if (matches.length !== 1 || entry.type !== "blob" || entry.mode !== REGULAR_FILE_MODE) {
-    return ReadOutcome.unreadable();
+    return { outcome: ReadOutcome.unreadable(), cacheable: false };
   }
   const parsed = parseMergePolicy(text(record(entry.object).text));
-  return parsed === null ? ReadOutcome.unreadable() : ReadOutcome.present(parsed);
+  return parsed === null
+    ? { outcome: ReadOutcome.unreadable(), cacheable: false }
+    : { outcome: ReadOutcome.present(parsed), cacheable: true };
 };
+
+/** Only a successful lookup can establish that the repository has no policy. */
+export const parseMergePolicyTree = (stdout: string): LocalChecksPolicy =>
+  parseMergePolicyTreeWithCacheability(stdout).outcome;
 
 const parsePullRequestFilePages = (stdout: string): ReadonlyArray<unknown> => {
   try {
@@ -315,19 +435,34 @@ const extractPullFileRefShas = (stdout: string): ReadonlyArray<string> => {
 
 const CONVEX_SCHEMA_PATH_RE = /(^|\/)convex\/schema\.ts$/iu;
 
-const parseRegularBlobFromTree = (stdout: string, fileName: string): string | null => {
+const parseRegularBlobOutcomeFromTree = (
+  stdout: string,
+  fileName: string,
+):
+  | { readonly readable: true; readonly text: string | null; readonly cacheable: boolean }
+  | { readonly readable: false } => {
   const response = record(JSON.parse(stdout) as unknown);
-  if (response.errors !== undefined) return null;
+  if (response.errors !== undefined) return { readable: false };
   const tree = record(record(response.data).repository).object;
-  if (tree === null) return null;
+  // Never cache absence when the commit/tree lookup itself returned null (e.g., unknown commit or missing parent dir).
+  if (tree === null) return { readable: true, text: null, cacheable: false };
   const entries = record(tree).entries;
-  if (!Array.isArray(entries)) return null;
+  if (!Array.isArray(entries)) return { readable: false };
   const matches = list(entries).filter((item) => item.name === fileName);
-  if (matches.length !== 1) return null;
+  if (matches.length === 0) {
+    return entries.every((entry) => typeof record(entry).name === "string")
+      ? { readable: true, text: null, cacheable: true }
+      : { readable: false };
+  }
+  if (matches.length !== 1) return { readable: true, text: null, cacheable: true };
   const entry = matches[0]!;
-  if (entry.type !== "blob" || entry.mode !== REGULAR_FILE_MODE) return null;
+  if (entry.type !== "blob" || entry.mode !== REGULAR_FILE_MODE) {
+    return { readable: true, text: null, cacheable: true };
+  }
   const blobObj = record(entry.object);
-  return typeof blobObj.text === "string" ? blobObj.text : null;
+  return typeof blobObj.text === "string"
+    ? { readable: true, text: blobObj.text, cacheable: true }
+    : { readable: false };
 };
 
 const PULL_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/;
@@ -366,31 +501,48 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
     );
   // Read from the base commit's tree, so the pull request under review cannot write its own
   // policy, and as a regular file, never through a symlink pointing outside .github/.
-  const localChecksPolicy = (baseSha: string): Effect.Effect<LocalChecksPolicy> =>
-    baseSha === ""
-      ? Effect.succeed(ReadOutcome.unreadable())
-      : gh
-          .run([
-            "api",
-            "graphql",
-            "-f",
-            `query=${POLICY_QUERY}`,
-            "-f",
-            `owner=${owner}`,
-            "-f",
-            `repo=${repo}`,
-            "-f",
-            `expression=${baseSha}:.github`,
-          ])
-          .pipe(
-            Effect.flatMap((stdout) =>
-              Effect.try({
-                try: () => parseMergePolicyTree(stdout),
-                catch: readFailed("gh returned a merge policy Nuko could not read."),
-              }),
-            ),
-            Effect.orElseSucceed(() => ReadOutcome.unreadable()),
-          );
+  const repoSlug = `${owner}/${repo}`;
+  const localChecksPolicy = (baseSha: string): Effect.Effect<LocalChecksPolicy> => {
+    if (!COMMIT_SHA_RE.test(baseSha)) return Effect.succeed(ReadOutcome.unreadable());
+    const cacheKey = immutableBlobCacheKey(
+      "policy",
+      repoSlug,
+      baseSha,
+      `.github/${MERGE_POLICY_NAME}`,
+    );
+    const cached = readImmutableBlobCache(gh, cacheKey);
+    if (cached?.kind === "policy") {
+      return Effect.succeed(cached.value);
+    }
+    return gh
+      .run([
+        "api",
+        "graphql",
+        "-f",
+        `query=${POLICY_QUERY}`,
+        "-f",
+        `owner=${owner}`,
+        "-f",
+        `repo=${repo}`,
+        "-f",
+        `expression=${baseSha}:.github`,
+      ])
+      .pipe(
+        Effect.flatMap((stdout) =>
+          Effect.try({
+            try: () => parseMergePolicyTreeWithCacheability(stdout),
+            catch: readFailed("gh returned a merge policy Nuko could not read."),
+          }),
+        ),
+        Effect.map(({ outcome, cacheable }) => {
+          if (cacheable && outcome._tag !== "unreadable") {
+            writeImmutableBlobCache(gh, cacheKey, { kind: "policy", value: outcome });
+          }
+          return outcome;
+        }),
+        Effect.orElseSucceed(() => ReadOutcome.unreadable()),
+      );
+  };
   // Like `gh pr view`, read every page of checks; one GitHub could not list counts as not passed.
   const allChecks = Effect.fn("Nuko.pullRequestChecks")(function* (
     headSha: string,
@@ -451,9 +603,23 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
         }),
       ),
     );
-  const readRegularBlobAtCommit = (commitSha: string, filePath: string): Effect.Effect<string | null> => {
+  const readRegularBlobAtCommit = (
+    commitSha: string,
+    filePath: string,
+  ): Effect.Effect<string | null> => {
+    const cacheable = COMMIT_SHA_RE.test(commitSha);
+    const cacheKey = cacheable
+      ? immutableBlobCacheKey("blob", repoSlug, commitSha, filePath)
+      : null;
+    if (cacheKey !== null) {
+      const cached = readImmutableBlobCache(gh, cacheKey);
+      if (cached?.kind === "blob") {
+        return Effect.succeed(cached.value);
+      }
+    }
     const slashIdx = filePath.lastIndexOf("/");
-    const dirExpr = slashIdx === -1 ? `${commitSha}:` : `${commitSha}:${filePath.slice(0, slashIdx)}`;
+    const dirExpr =
+      slashIdx === -1 ? `${commitSha}:` : `${commitSha}:${filePath.slice(0, slashIdx)}`;
     const baseName = slashIdx === -1 ? filePath : filePath.slice(slashIdx + 1);
     return gh
       .run([
@@ -471,10 +637,16 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
       .pipe(
         Effect.flatMap((stdout) =>
           Effect.try({
-            try: () => parseRegularBlobFromTree(stdout, baseName),
+            try: () => parseRegularBlobOutcomeFromTree(stdout, baseName),
             catch: readFailed("gh returned a schema tree Nuko could not read."),
           }),
         ),
+        Effect.map((outcome) => {
+          if (outcome.readable && outcome.cacheable && cacheKey !== null) {
+            writeImmutableBlobCache(gh, cacheKey, { kind: "blob", value: outcome.text });
+          }
+          return outcome.readable ? outcome.text : null;
+        }),
         Effect.orElseSucceed(() => null),
       );
   };
@@ -676,4 +848,443 @@ export const openPullRequests = Effect.gen(function* () {
     yield* recordKnownRepoVisibility(entry.repo, entry.isPrivate ? "private" : "public", "github");
   }
   return parsed.result;
+});
+
+export interface ProjectPullRequestCheckSummary {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string;
+}
+
+export interface ProjectOpenPullRequest {
+  readonly url: string;
+  readonly title: string;
+  readonly repo: string;
+  readonly number: number;
+  readonly author: string;
+  readonly state: OpenPullRequestState;
+  readonly why: string;
+  readonly isDraft: boolean;
+  readonly mergeable: string;
+  readonly reviewDecision: string;
+  readonly checksState: string;
+  readonly headSha: string;
+  readonly commentCount: number;
+  readonly reviewCount: number;
+  readonly reviewRequests?: ReadonlyArray<string> | undefined;
+  readonly checkContexts?: ReadonlyArray<ProjectPullRequestCheckSummary> | undefined;
+  readonly latestCommentUpdatedAt?: string | null | undefined;
+  readonly latestReviewUpdatedAt?: string | null | undefined;
+  readonly commentsDigest?: string | null | undefined;
+  readonly reviewsDigest?: string | null | undefined;
+  readonly updatedAt: string;
+}
+
+const PROJECT_OPEN_PRS_PER_REPO = 50;
+const PROJECT_OPEN_PRS_TIMEOUT_MS = 10_000;
+const PROJECT_PR_REVIEW_REQUESTS_LIMIT = 20;
+const PROJECT_PR_COMMENTS_LIMIT = 50;
+const PROJECT_PR_REVIEWS_LIMIT = 50;
+const PROJECT_PR_CHECK_CONTEXTS_LIMIT = 50;
+
+const buildProjectOpenPullRequestsQuery = (repos: ReadonlyArray<string>): string => {
+  const fields = repos.map((slug, index) => {
+    const [owner, name] = slug.split("/");
+    return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+      nameWithOwner
+      isPrivate
+      pullRequests(states: [OPEN], first: ${PROJECT_OPEN_PRS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
+        totalCount
+        pageInfo { hasNextPage }
+        nodes {
+          url
+          number
+          title
+          isDraft
+          mergeable
+          reviewDecision
+          updatedAt
+          headRefOid
+          author { login }
+          reviewRequests(first: ${PROJECT_PR_REVIEW_REQUESTS_LIMIT}) {
+            totalCount
+            pageInfo { hasNextPage }
+            nodes {
+              requestedReviewer {
+                __typename
+                ... on User { login }
+                ... on Team { combinedSlug slug name }
+                ... on EnterpriseTeam { slug name }
+                ... on Bot { login }
+                ... on Mannequin { login }
+              }
+            }
+          }
+          comments(first: ${PROJECT_PR_COMMENTS_LIMIT}) {
+            totalCount
+            pageInfo { hasNextPage }
+            nodes { id updatedAt }
+          }
+          reviews(first: ${PROJECT_PR_REVIEWS_LIMIT}) {
+            totalCount
+            pageInfo { hasNextPage }
+            nodes { id updatedAt state }
+          }
+          commits(last: 1) {
+            nodes {
+              commit {
+                statusCheckRollup {
+                  state
+                  contexts(first: ${PROJECT_PR_CHECK_CONTEXTS_LIMIT}) {
+                    pageInfo { hasNextPage }
+                    nodes {
+                      __typename
+                      ... on CheckRun { name status conclusion }
+                      ... on StatusContext { context state }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }`;
+  });
+  return `query {\n${fields.join("\n")}\n}`;
+};
+
+const parseRequestedReviewerLabel = (reviewer: Record<string, unknown>): string => {
+  const typename = text(reviewer.__typename);
+  const login = text(reviewer.login);
+  if (login !== "") return login;
+  if (typename === "EnterpriseTeam") {
+    const slug = text(reviewer.slug);
+    if (slug !== "") return `enterprise-team:${slug}`;
+    const name = text(reviewer.name);
+    if (name !== "") return `enterprise-team:${name}`;
+    return "";
+  }
+  const combined = text(reviewer.combinedSlug);
+  if (combined !== "") return `team:${combined}`;
+  const slug = text(reviewer.slug);
+  if (slug !== "") return `team:${slug}`;
+  const name = text(reviewer.name);
+  if (name !== "") return `team:${name}`;
+  return "";
+};
+
+const parseProjectCheckContext = (ctx: Record<string, unknown>): ProjectPullRequestCheckSummary => {
+  if (ctx.__typename === "StatusContext" || "context" in ctx) {
+    return {
+      name: text(ctx.context) || "status",
+      status: "STATUS",
+      conclusion: text(ctx.state).toUpperCase(),
+    };
+  }
+  return {
+    name: text(ctx.name) || "check",
+    status: text(ctx.status).toUpperCase(),
+    conclusion: text(ctx.conclusion).toUpperCase(),
+  };
+};
+
+const compareCheckSummary = (
+  a: ProjectPullRequestCheckSummary,
+  b: ProjectPullRequestCheckSummary,
+): number =>
+  a.name.localeCompare(b.name) ||
+  a.status.localeCompare(b.status) ||
+  a.conclusion.localeCompare(b.conclusion);
+
+const parseProjectOpenPullRequests = (
+  stdout: string,
+  repos: ReadonlyArray<string>,
+): {
+  readonly pullRequests: ReadonlyArray<ProjectOpenPullRequest>;
+  readonly total: number;
+  readonly complete: boolean;
+  readonly visibilities: ReadonlyArray<{ readonly repo: string; readonly isPrivate: boolean }>;
+} => {
+  const response = record(JSON.parse(stdout) as unknown);
+  if (response.errors !== undefined) {
+    throw new Error("GraphQL query returned errors.");
+  }
+  const data = record(response.data);
+  const pullRequests: Array<ProjectOpenPullRequest> = [];
+  const visibilities: Array<{ readonly repo: string; readonly isPrivate: boolean }> = [];
+  let total = 0;
+  let complete = true;
+
+  for (let index = 0; index < repos.length; index += 1) {
+    const repoNode = data[`r${index}`];
+    if (repoNode === null || repoNode === undefined || typeof repoNode !== "object") {
+      complete = false;
+      continue;
+    }
+    const repoObj = record(repoNode);
+    const repoName = text(repoObj.nameWithOwner) || repos[index]!;
+    if (typeof repoObj.isPrivate === "boolean") {
+      visibilities.push({ repo: repoName, isPrivate: repoObj.isPrivate });
+    }
+    const prConn = record(repoObj.pullRequests);
+    const hasValidTotal =
+      typeof prConn.totalCount === "number" && Number.isFinite(prConn.totalCount);
+    const hasValidNodes = Array.isArray(prConn.nodes);
+    const repoTotal = hasValidTotal ? (prConn.totalCount as number) : 0;
+    const rawNodes = hasValidNodes ? (prConn.nodes as ReadonlyArray<unknown>) : [];
+    total += repoTotal;
+    if (
+      !hasValidTotal ||
+      !hasValidNodes ||
+      record(prConn.pageInfo).hasNextPage === true ||
+      repoTotal > PROJECT_OPEN_PRS_PER_REPO
+    ) {
+      complete = false;
+    }
+    let validNodeCount = 0;
+    for (const rawNode of rawNodes) {
+      if (rawNode === null || typeof rawNode !== "object" || Array.isArray(rawNode)) {
+        complete = false;
+        continue;
+      }
+      const node = record(rawNode);
+      const url = text(node.url);
+      if (url === "") {
+        complete = false;
+        continue;
+      }
+      validNodeCount += 1;
+      const commit = record(
+        record(
+          (Array.isArray(record(node.commits).nodes)
+            ? (record(node.commits).nodes as unknown[])
+            : []
+          )[0],
+        ).commit,
+      );
+      const rollup = record(commit.statusCheckRollup);
+      const checksState = text(rollup.state).toUpperCase();
+      const contextsConn = record(rollup.contexts);
+      if (record(contextsConn.pageInfo).hasNextPage === true) {
+        complete = false;
+      }
+      const checkContexts = Array.isArray(contextsConn.nodes)
+        ? contextsConn.nodes
+            .filter(
+              (ctx): ctx is Record<string, unknown> =>
+                ctx !== null && typeof ctx === "object" && !Array.isArray(ctx),
+            )
+            .map(parseProjectCheckContext)
+            .sort(compareCheckSummary)
+        : [];
+      const reviewRequestsConn = record(node.reviewRequests);
+      const hasValidReviewRequestsTotal =
+        typeof reviewRequestsConn.totalCount === "number" &&
+        Number.isFinite(reviewRequestsConn.totalCount);
+      const rawReviewRequestNodes = Array.isArray(reviewRequestsConn.nodes)
+        ? reviewRequestsConn.nodes
+        : null;
+      const reviewRequestsTotal = hasValidReviewRequestsTotal
+        ? (reviewRequestsConn.totalCount as number)
+        : 0;
+      if (
+        !hasValidReviewRequestsTotal ||
+        rawReviewRequestNodes === null ||
+        record(reviewRequestsConn.pageInfo).hasNextPage === true ||
+        reviewRequestsTotal > rawReviewRequestNodes.length
+      ) {
+        complete = false;
+      }
+      const reviewRequests: Array<string> = [];
+      for (const req of rawReviewRequestNodes ?? []) {
+        if (req === null || typeof req !== "object" || Array.isArray(req)) {
+          complete = false;
+          continue;
+        }
+        const reviewerRaw = record(req).requestedReviewer;
+        if (reviewerRaw === null || typeof reviewerRaw !== "object" || Array.isArray(reviewerRaw)) {
+          complete = false;
+          continue;
+        }
+        const label = parseRequestedReviewerLabel(record(reviewerRaw));
+        if (label === "") {
+          complete = false;
+          continue;
+        }
+        reviewRequests.push(label);
+      }
+      reviewRequests.sort();
+
+      const commentsConn = record(node.comments);
+      const hasValidCommentTotal =
+        typeof commentsConn.totalCount === "number" && Number.isFinite(commentsConn.totalCount);
+      const commentCount = hasValidCommentTotal ? (commentsConn.totalCount as number) : 0;
+      const commentNodes = Array.isArray(commentsConn.nodes) ? commentsConn.nodes : null;
+      if (
+        !hasValidCommentTotal ||
+        commentNodes === null ||
+        record(commentsConn.pageInfo).hasNextPage === true ||
+        record(commentsConn.pageInfo).hasPreviousPage === true ||
+        commentNodes.length < commentCount
+      ) {
+        complete = false;
+      }
+      const commentEntries: Array<string> = [];
+      let latestCommentUpdatedAt: string | null = null;
+      for (const rawComment of commentNodes ?? []) {
+        if (rawComment === null || typeof rawComment !== "object" || Array.isArray(rawComment)) {
+          complete = false;
+          continue;
+        }
+        const commentObj = record(rawComment);
+        const id = text(commentObj.id);
+        const updatedAt = text(commentObj.updatedAt);
+        if (id === "" || updatedAt === "") {
+          complete = false;
+        }
+        commentEntries.push(`${id}|${updatedAt}`);
+        if (
+          updatedAt !== "" &&
+          (latestCommentUpdatedAt === null || updatedAt > latestCommentUpdatedAt)
+        ) {
+          latestCommentUpdatedAt = updatedAt;
+        }
+      }
+      commentEntries.sort();
+      const commentsDigest =
+        commentEntries.length === 0
+          ? null
+          : NodeCrypto.createHash("sha256").update(JSON.stringify(commentEntries)).digest("hex");
+
+      const reviewsConn = record(node.reviews);
+      const hasValidReviewTotal =
+        typeof reviewsConn.totalCount === "number" && Number.isFinite(reviewsConn.totalCount);
+      const reviewCount = hasValidReviewTotal ? (reviewsConn.totalCount as number) : 0;
+      const reviewNodes = Array.isArray(reviewsConn.nodes) ? reviewsConn.nodes : null;
+      if (
+        !hasValidReviewTotal ||
+        reviewNodes === null ||
+        record(reviewsConn.pageInfo).hasNextPage === true ||
+        record(reviewsConn.pageInfo).hasPreviousPage === true ||
+        reviewNodes.length < reviewCount
+      ) {
+        complete = false;
+      }
+      const reviewEntries: Array<string> = [];
+      let latestReviewUpdatedAt: string | null = null;
+      for (const rawReview of reviewNodes ?? []) {
+        if (rawReview === null || typeof rawReview !== "object" || Array.isArray(rawReview)) {
+          complete = false;
+          continue;
+        }
+        const reviewObj = record(rawReview);
+        const id = text(reviewObj.id);
+        const updatedAt = text(reviewObj.updatedAt);
+        const state = text(reviewObj.state).toUpperCase();
+        if (id === "" || updatedAt === "") {
+          complete = false;
+        }
+        reviewEntries.push(`${id}|${updatedAt}|${state}`);
+        if (
+          updatedAt !== "" &&
+          (latestReviewUpdatedAt === null || updatedAt > latestReviewUpdatedAt)
+        ) {
+          latestReviewUpdatedAt = updatedAt;
+        }
+      }
+      reviewEntries.sort();
+      const reviewsDigest =
+        reviewEntries.length === 0
+          ? null
+          : NodeCrypto.createHash("sha256").update(JSON.stringify(reviewEntries)).digest("hex");
+
+      const mergeable = text(node.mergeable).toUpperCase() || "UNKNOWN";
+      const reviewDecision = text(node.reviewDecision).toUpperCase();
+      const isDraft = node.isDraft === true;
+      const { state, why } = classifyOpenPullRequest({
+        isDraft,
+        mergeable,
+        reviewDecision,
+        checks: checksState,
+      });
+      pullRequests.push({
+        url,
+        title: text(node.title),
+        repo: repoName,
+        number: count(node.number),
+        author: text(record(node.author).login),
+        state,
+        why,
+        isDraft,
+        mergeable,
+        reviewDecision,
+        checksState,
+        headSha: text(node.headRefOid),
+        commentCount,
+        reviewCount,
+        reviewRequests,
+        checkContexts,
+        latestCommentUpdatedAt,
+        latestReviewUpdatedAt,
+        commentsDigest,
+        reviewsDigest,
+        updatedAt: text(node.updatedAt),
+      });
+    }
+    if (repoTotal > validNodeCount || validNodeCount !== rawNodes.length) {
+      complete = false;
+    }
+  }
+  return { pullRequests, total, complete, visibilities };
+};
+
+/**
+ * Batches open pull request lookups across a Bot's assigned GitHub repositories in one GraphQL
+ * call so project-owning Bots can fingerprint PR check, review, comment, draft, and merge state.
+ */
+export const projectOpenPullRequests = Effect.fn("Nuko.projectOpenPullRequests")(function* (
+  repos: ReadonlyArray<string>,
+) {
+  const seen = new Map<string, string>();
+  for (const raw of repos) {
+    const slug = raw.trim();
+    if (!GITHUB_SLUG_RE.test(slug)) continue;
+    const lower = slug.toLowerCase();
+    if (!seen.has(lower)) seen.set(lower, slug);
+  }
+  const unique = [...seen.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  if (unique.length === 0) {
+    return {
+      open: [] as ReadonlyArray<ProjectOpenPullRequest>,
+      total: 0,
+      complete: true,
+    };
+  }
+  const gh = yield* NukoGh;
+  const query = buildProjectOpenPullRequestsQuery(unique);
+  const stdout = yield* gh.run(["api", "graphql", "-f", `query=${query}`]).pipe(
+    Effect.timeoutOrElse({
+      duration: PROJECT_OPEN_PRS_TIMEOUT_MS,
+      orElse: () =>
+        Effect.fail(
+          new NukoGhError({
+            message: `GitHub did not answer within ${PROJECT_OPEN_PRS_TIMEOUT_MS / 1000} seconds.`,
+          }),
+        ),
+    }),
+  );
+  const parsed = yield* Effect.try({
+    try: () => parseProjectOpenPullRequests(stdout, unique),
+    catch: () =>
+      new NukoGhError({ message: "gh returned a project pull request list Nuko could not read." }),
+  });
+  for (const entry of parsed.visibilities) {
+    yield* recordKnownRepoVisibility(entry.repo, entry.isPrivate ? "private" : "public", "github");
+  }
+  return {
+    open: parsed.pullRequests,
+    total: parsed.total,
+    complete: parsed.complete,
+  };
 });

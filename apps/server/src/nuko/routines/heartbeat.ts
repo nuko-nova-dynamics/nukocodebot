@@ -1,6 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synchronous SHA-256 hashing for pure snapshot fingerprints.
+// @effect-diagnostics nodeBuiltinImport:off - Synchronous SHA-256 hashing and local git remote lookup for snapshot fingerprints.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import {
+  type EnvironmentId,
   type ModelSelection,
   NUKO_HEARTBEAT_CHECKLIST,
   type NukoBotGoal,
@@ -21,6 +25,7 @@ import * as Path from "effect/Path";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import type * as ProjectService from "../../project/ProjectService.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
@@ -30,9 +35,16 @@ import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { heartbeatMaintenanceResults, type NukoMaintenanceResult } from "../maintenanceStatus.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
-import { openPullRequests, type OpenPullRequest } from "../pullRequests/github.ts";
+import {
+  openPullRequests,
+  type OpenPullRequest,
+  parseGithubRepoSlug,
+  projectOpenPullRequests,
+  type ProjectOpenPullRequest,
+} from "../pullRequests/github.ts";
 import { RsiService } from "../rsi/RsiService.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
+import { ACTIVE_RUN_STATUSES, WORKER_STALL_THRESHOLD_MS } from "../workerStallWatch.ts";
 
 // Each line of the snapshot is cut here, so one long title cannot crowd out the rest.
 const LINE_MAX_CHARS = 200;
@@ -41,6 +53,37 @@ const OPEN_WORK_MAX_LINES = 15;
 const GOALS_MAX_LINES = 10;
 const GOAL_STALE_DAYS = 7;
 const PULL_REQUEST_MAX_LINES = 10;
+
+export interface HeartbeatLocalWorker {
+  readonly threadId: string;
+  readonly title: string;
+  readonly runStatus: string | null;
+  readonly lastRunId: string | null;
+  readonly activeRunId?: string | null | undefined;
+  readonly hasPendingRequest: boolean;
+  readonly pendingRequests?: ReadonlyArray<string> | undefined;
+  readonly stallState?: "active" | "stalled" | "idle" | undefined;
+}
+
+export interface HeartbeatPeerLink {
+  readonly environmentId: string;
+  readonly label: string;
+  readonly access: string;
+  readonly expiresAt: string | null;
+  readonly expiryBucket: "ok" | "expiring" | "expired" | "unknown";
+  readonly lastError: string | null;
+  readonly fenced: boolean;
+  readonly unreachableSince: string | null;
+}
+
+export type HeartbeatProjectPullRequests =
+  | {
+      readonly open: ReadonlyArray<ProjectOpenPullRequest>;
+      readonly total: number;
+      readonly complete: boolean;
+    }
+  | { readonly error: string }
+  | null;
 
 const oneLine = (text: string) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -89,6 +132,12 @@ export interface HeartbeatSnapshot {
     | { readonly open: ReadonlyArray<OpenPullRequest>; readonly total: number }
     | { readonly error: string }
     | null;
+  /** Open pull requests across the Bot's assigned project repositories (all authors). */
+  readonly projectPullRequests?: HeartbeatProjectPullRequests | undefined;
+  /** Compact local worker states already read from SQLite for this Bot. */
+  readonly localWorkers?: ReadonlyArray<HeartbeatLocalWorker> | undefined;
+  /** Compact peer link health states already read from SQLite. */
+  readonly peerLinks?: ReadonlyArray<HeartbeatPeerLink> | undefined;
   /** Optional native RSI backlog and budget summary for this Bot. */
   readonly rsiSummary?: string | null | undefined;
 }
@@ -119,6 +168,95 @@ const pullRequestLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> =>
       `- ${ownerWords().Possessive} open pull requests in every repository, not only the Bot's projects (${counts}):`,
       ...shown.map((pr) => `  - ${pr.state}, ${pr.why}: "${oneLine(pr.title)}" ${pr.url}`),
       ...(hidden > 0 ? [`  - and ${hidden} more`] : []),
+    ].join("\n"),
+  ];
+};
+
+const projectPullRequestLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
+  const prs = snapshot.projectPullRequests;
+  if (prs === undefined || prs === null || "error" in prs) return [];
+  if (prs.open.length === 0) return ["- Project open pull requests: none."];
+  const counts = (["blocked", "ready", "working"] as const)
+    .map((state) => `${prs.open.filter((pr) => pr.state === state).length} ${state}`)
+    .join(", ");
+  const shown = [...prs.open].sort(
+    (a, b) => PULL_REQUEST_ORDER[a.state] - PULL_REQUEST_ORDER[b.state],
+  );
+  const hidden = Math.max(0, prs.total - shown.length);
+  return [
+    [
+      `- Project open pull requests (${counts}):`,
+      ...shown.map(
+        (pr) =>
+          `  - ${pr.repo}#${pr.number} (${pr.state}, ${pr.why}${pr.author === "" ? "" : `, by ${pr.author}`}${pr.commentCount + pr.reviewCount > 0 ? `, ${pr.commentCount}c/${pr.reviewCount}r` : ""}): "${oneLine(pr.title)}" ${pr.url}`,
+      ),
+      ...(hidden > 0 ? [`  - and ${hidden} more`] : []),
+    ].join("\n"),
+  ];
+};
+
+const WORKER_STATUS_PRIORITY: Record<string, number> = {
+  failed: 0,
+  running: 1,
+  queued: 2,
+  interrupted: 3,
+  cancelled: 4,
+  completed: 5,
+};
+
+const localWorkerLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
+  const workers = snapshot.localWorkers;
+  if (workers === undefined || workers.length === 0) return [];
+  const sorted = [...workers].sort((a, b) => {
+    if (a.hasPendingRequest !== b.hasPendingRequest) return a.hasPendingRequest ? -1 : 1;
+    if ((a.stallState === "stalled") !== (b.stallState === "stalled")) {
+      return a.stallState === "stalled" ? -1 : 1;
+    }
+    const pa = WORKER_STATUS_PRIORITY[a.runStatus ?? ""] ?? 6;
+    const pb = WORKER_STATUS_PRIORITY[b.runStatus ?? ""] ?? 6;
+    if (pa !== pb) return pa - pb;
+    return a.threadId.localeCompare(b.threadId);
+  });
+  return [
+    [
+      "- Local workers (already read by Nuko; call t3_thread_read only for workers needing inspection):",
+      ...sorted.map((worker) => {
+        const flags = [
+          worker.runStatus ?? "no run",
+          worker.stallState === "stalled" ? "stalled" : undefined,
+          worker.hasPendingRequest ? "pending request" : undefined,
+        ].filter((flag): flag is string => flag !== undefined);
+        return `  - "${oneLine(worker.title)}" (${flags.join(", ")}; threadId ${worker.threadId})`;
+      }),
+    ].join("\n"),
+  ];
+};
+
+const peerLinkLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
+  const links = snapshot.peerLinks;
+  if (links === undefined || links.length === 0) return [];
+  return [
+    [
+      "- Linked machines (already read by Nuko):",
+      ...links.map((link) => {
+        const name =
+          link.label === "" ? link.environmentId : `${oneLine(link.label)} (${link.environmentId})`;
+        const flags = [
+          link.unreachableSince !== null
+            ? `unreachable since ${link.unreachableSince}`
+            : "reachable",
+          link.fenced ? "fenced" : undefined,
+          link.expiryBucket === "expired"
+            ? "expired"
+            : link.expiryBucket === "expiring"
+              ? `expiring ${link.expiresAt ?? "soon"}`
+              : undefined,
+          link.lastError !== null && link.lastError !== ""
+            ? `error: ${oneLine(link.lastError)}`
+            : undefined,
+        ].filter((flag): flag is string => flag !== undefined);
+        return `  - ${name}: ${flags.join(", ")}`;
+      }),
     ].join("\n"),
   ];
 };
@@ -301,6 +439,9 @@ export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
       ? []
       : [snapshot.rsiSummary]),
     ...pullRequestLines(snapshot),
+    ...projectPullRequestLines(snapshot),
+    ...localWorkerLines(snapshot),
+    ...peerLinkLines(snapshot),
     snapshot.lastHeartbeat === null
       ? "- Last heartbeat: none, this is the first."
       : `- Last heartbeat: ${heartbeatHistoryLine(snapshot.lastHeartbeat)}`,
@@ -330,6 +471,90 @@ const maintenanceLines = Effect.fn("Heartbeat.maintenanceLines")(function* (
   return { lines, hiddenRuns };
 });
 
+const extractGitOriginUrl = (configText: string): string | null => {
+  let inOrigin = false;
+  for (const rawLine of configText.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[") && line.endsWith("]")) {
+      inOrigin = /^\[remote\s+"origin"\]$/iu.test(line);
+      continue;
+    }
+    if (!inOrigin) continue;
+    const match = /^url\s*=\s*(.+)$/iu.exec(line);
+    if (match?.[1] !== undefined) return match[1].trim();
+  }
+  return null;
+};
+
+const GIT_REMOTE_TIMEOUT_MS = 3_000;
+
+/** Fallback `.git/config` reader used only when `git remote get-url origin` cannot execute. */
+const resolveLocalProjectGithubRepoFromDotGit = (workspaceRoot: string): string | null => {
+  try {
+    const dotGit = NodePath.join(workspaceRoot, ".git");
+    const stat = NodeFS.statSync(dotGit);
+    let gitDir = dotGit;
+    if (stat.isFile()) {
+      const pointer = NodeFS.readFileSync(dotGit, "utf8");
+      const match = /^gitdir:\s*(.+)$/im.exec(pointer);
+      if (match?.[1] === undefined) return null;
+      gitDir = NodePath.resolve(workspaceRoot, match[1].trim());
+    } else if (!stat.isDirectory()) {
+      return null;
+    }
+    const candidateConfigs = [NodePath.join(gitDir, "config")];
+    const commonDirFile = NodePath.join(gitDir, "commondir");
+    if (NodeFS.existsSync(commonDirFile)) {
+      const commonRel = NodeFS.readFileSync(commonDirFile, "utf8").trim();
+      if (commonRel !== "") {
+        candidateConfigs.push(NodePath.join(NodePath.resolve(gitDir, commonRel), "config"));
+      }
+    }
+    for (const configPath of candidateConfigs) {
+      if (!NodeFS.existsSync(configPath)) continue;
+      const originUrl = extractGitOriginUrl(NodeFS.readFileSync(configPath, "utf8"));
+      if (originUrl !== null) {
+        return parseGithubRepoSlug(originUrl);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Resolves a local git workspace's `origin` remote via `git remote get-url origin` (honoring
+ * git config includes, worktrees, and URL rewrites), falling back safely to `.git/config` only
+ * when `git` exits non-zero or is unavailable.
+ */
+const resolveLocalProjectGithubRepo = (workspaceRoot: string): Effect.Effect<string | null> =>
+  Effect.callback<{ readonly ok: true; readonly url: string } | { readonly ok: false }>(
+    (resume) => {
+      const child = NodeChildProcess.execFile(
+        "git",
+        ["-C", workspaceRoot, "remote", "get-url", "origin"],
+        { timeout: GIT_REMOTE_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+        (error, stdout) => {
+          if (error === null) {
+            return resume(Effect.succeed({ ok: true as const, url: stdout.trim() }));
+          }
+          return resume(Effect.succeed({ ok: false as const }));
+        },
+      );
+      return Effect.sync(() => {
+        if (child.exitCode === null) child.kill();
+      });
+    },
+  ).pipe(
+    Effect.map((result) =>
+      result.ok
+        ? parseGithubRepoSlug(result.url)
+        : resolveLocalProjectGithubRepoFromDotGit(workspaceRoot),
+    ),
+  );
+
 /** The Bot's state a heartbeat run starts from. Every part is best effort: a read that fails is left out. */
 const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
   readonly sql: SqlClient.SqlClient;
@@ -337,24 +562,80 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
   readonly projects: ProjectService.ProjectService["Service"];
   readonly botThreadId: ThreadId;
   readonly taskId: ScheduledTaskId;
+  readonly environmentId?: EnvironmentId | undefined;
 }) {
   const bot = yield* input.projections
     .findThread(input.botThreadId)
     .pipe(Effect.orElseSucceed(() => null));
   const config = bot?.botConfig ?? null;
-  const projects = yield* Effect.forEach(config?.projects ?? [], (project) =>
-    input.projects.getById(project.projectId).pipe(
+  const assignedProjects = config?.projects ?? [];
+  const localEnvironmentId: EnvironmentId | null =
+    input.environmentId !== undefined
+      ? input.environmentId
+      : yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment).pipe(
+          Effect.flatMap((envOpt) =>
+            Option.isSome(envOpt)
+              ? envOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
+              : Effect.succeed(null),
+          ),
+        );
+  const projectEntries = yield* Effect.forEach(assignedProjects, (project) => {
+    if (localEnvironmentId !== null && project.environmentId !== localEnvironmentId) {
+      return Effect.succeed({
+        label: `project ${project.projectId} on machine ${project.environmentId}`,
+        workspaceRoot: null as string | null,
+      });
+    }
+    return input.projects.getById(project.projectId).pipe(
       Effect.map((found) =>
         Option.match(found, {
-          onNone: () => `project ${project.projectId} on machine ${project.environmentId}`,
-          onSome: (local) => `${oneLine(local.title)} (${local.workspaceRoot})`,
+          onNone: () => ({
+            label: `project ${project.projectId} on machine ${project.environmentId}`,
+            workspaceRoot: null as string | null,
+          }),
+          onSome: (local) => ({
+            label: `${oneLine(typeof local.title === "string" ? local.title : String(local.id))} (${local.workspaceRoot})`,
+            workspaceRoot: typeof local.workspaceRoot === "string" ? local.workspaceRoot : null,
+          }),
         }),
       ),
-      Effect.orElseSucceed(
-        () => `project ${project.projectId} on machine ${project.environmentId}`,
-      ),
-    ),
-  );
+      Effect.orElseSucceed(() => ({
+        label: `project ${project.projectId} on machine ${project.environmentId}`,
+        workspaceRoot: null as string | null,
+      })),
+    );
+  });
+  const projects = projectEntries.map((entry) => entry.label);
+  let projectPullRequests: HeartbeatProjectPullRequests = null;
+  if (assignedProjects.length > 0) {
+    const resolvedByLower = new Map<string, string>();
+    let allResolved = true;
+    for (const entry of projectEntries) {
+      const slug =
+        entry.workspaceRoot === null
+          ? null
+          : yield* resolveLocalProjectGithubRepo(entry.workspaceRoot);
+      if (slug === null) {
+        allResolved = false;
+        continue;
+      }
+      const lower = slug.toLowerCase();
+      if (!resolvedByLower.has(lower)) {
+        resolvedByLower.set(lower, slug);
+      }
+    }
+    const resolvedSlugs = [...resolvedByLower.values()];
+    if (resolvedSlugs.length > 0) {
+      projectPullRequests = yield* projectOpenPullRequests(resolvedSlugs).pipe(
+        Effect.map((res) => ({
+          open: res.open,
+          total: res.total,
+          complete: res.complete && allResolved,
+        })),
+        Effect.catch((error) => Effect.succeed({ error: error.message })),
+      );
+    }
+  }
   const rows = yield* input.sql<{
     task_id: string;
     title: string;
@@ -458,6 +739,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
             Effect.catch((error) => Effect.succeed({ error: error.message })),
           )
         : null,
+    ...(projectPullRequests === null ? {} : { projectPullRequests }),
   };
   return snapshot;
 });
@@ -466,10 +748,28 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
 export const HEARTBEAT_UNCHANGED_SKIP_REASON =
   "Nothing changed in the Bot's area since the last heartbeat.";
 
+const workerStateSignature = (worker: HeartbeatLocalWorker): string => {
+  const pending = [...(worker.pendingRequests ?? [])].sort().join(",");
+  return `${worker.threadId}|${worker.runStatus ?? "none"}|${worker.stallState ?? "idle"}|${worker.hasPendingRequest ? 1 : 0}|${pending}|${worker.lastRunId ?? "none"}|${worker.activeRunId ?? "none"}`;
+};
+
+const peerLinkStateSignature = (link: HeartbeatPeerLink): string =>
+  [
+    link.environmentId,
+    link.label,
+    link.access,
+    link.expiresAt ?? "",
+    link.expiryBucket,
+    link.lastError ?? "",
+    link.fenced ? "1" : "0",
+    link.unreachableSince ?? "",
+  ].join("|");
+
 /**
  * Deterministic SHA-256 fingerprint of a heartbeat's observable state, excluding wall-clock `at`,
- * `lastHeartbeat`, and `lastReportedHeartbeat` while keeping `today` (so day-boundary overdue
- * goal transitions always invalidate the hash).
+ * `lastHeartbeat`, `lastReportedHeartbeat`, and volatile non-semantic timestamps (`routine.result.at`,
+ * worker `updated_at`) while keeping `today` (so day-boundary overdue goal transitions always
+ * invalidate the hash) and all semantic project PR, open work, worker, and peer link state.
  */
 export const heartbeatSnapshotFingerprint = (
   snapshot: HeartbeatSnapshot,
@@ -479,6 +779,14 @@ export const heartbeatSnapshotFingerprint = (
     readonly linkStates?: ReadonlyArray<string>;
   },
 ): string => {
+  const workerStates =
+    extras?.workerStates !== undefined
+      ? extras.workerStates
+      : (snapshot.localWorkers ?? []).map(workerStateSignature);
+  const linkStates =
+    extras?.linkStates !== undefined
+      ? extras.linkStates
+      : (snapshot.peerLinks ?? []).map(peerLinkStateSignature);
   const canonical = {
     checklist: checklistPrompt.trim(),
     today: snapshot.today ?? localDayFor(snapshot.at),
@@ -505,6 +813,7 @@ export const heartbeatSnapshotFingerprint = (
         cadence: goal.cadence ?? null,
         waitingOn: goal.waitingOn ?? null,
         criteria: goal.criteria ?? null,
+        verifyCommand: goal.verifyCommand ?? null,
       }))
       .sort((a, b) => a.id.localeCompare(b.id)),
     projects: [...snapshot.projects].sort(),
@@ -512,8 +821,9 @@ export const heartbeatSnapshotFingerprint = (
       .map((routine) => ({
         title: routine.title,
         kind: routine.result?.kind ?? null,
-        at: routine.result?.at ?? null,
         text: routine.result?.text ?? null,
+        // Scrub result.at ONLY when outcome === "nothing"; preserve it for attention/failed runs.
+        at: routine.result === null || routine.result.kind === "nothing" ? null : routine.result.at,
         consecutiveFailures: routine.consecutiveFailures ?? 0,
       }))
       .sort((a, b) => a.title.localeCompare(b.title)),
@@ -534,17 +844,55 @@ export const heartbeatSnapshotFingerprint = (
                 .map((pr) => ({ url: pr.url, state: pr.state, why: pr.why, title: pr.title }))
                 .sort((a, b) => a.url.localeCompare(b.url)),
             },
-    workerStates: [...(extras?.workerStates ?? [])].sort(),
-    linkStates: [...(extras?.linkStates ?? [])].sort(),
+    projectPullRequests:
+      snapshot.projectPullRequests === undefined || snapshot.projectPullRequests === null
+        ? null
+        : "error" in snapshot.projectPullRequests
+          ? { error: snapshot.projectPullRequests.error }
+          : {
+              total: snapshot.projectPullRequests.total,
+              complete: snapshot.projectPullRequests.complete,
+              open: [...snapshot.projectPullRequests.open]
+                .map((pr) => ({
+                  url: pr.url,
+                  repo: pr.repo,
+                  number: pr.number,
+                  title: pr.title,
+                  author: pr.author,
+                  state: pr.state,
+                  why: pr.why,
+                  isDraft: pr.isDraft,
+                  mergeable: pr.mergeable,
+                  reviewDecision: pr.reviewDecision,
+                  checksState: pr.checksState,
+                  headSha: pr.headSha,
+                  commentCount: pr.commentCount,
+                  reviewCount: pr.reviewCount,
+                  reviewRequests: [...(pr.reviewRequests ?? [])].sort(),
+                  checkContexts: [...(pr.checkContexts ?? [])].sort(
+                    (a, b) =>
+                      a.name.localeCompare(b.name) ||
+                      a.status.localeCompare(b.status) ||
+                      a.conclusion.localeCompare(b.conclusion),
+                  ),
+                  latestCommentUpdatedAt: pr.latestCommentUpdatedAt ?? null,
+                  latestReviewUpdatedAt: pr.latestReviewUpdatedAt ?? null,
+                  commentsDigest: pr.commentsDigest ?? null,
+                  reviewsDigest: pr.reviewsDigest ?? null,
+                }))
+                .sort((a, b) => a.url.localeCompare(b.url)),
+            },
+    workerStates: [...workerStates].sort(),
+    linkStates: [...linkStates].sort(),
   };
   return NodeCrypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 };
 
 /**
  * Whether an automatic heartbeat tick can skip launching an LLM worker cleanly with zero loss of
- * coverage: never skips manual `runNow`, custom checklists, Bots with assigned projects (whose
- * teammates' PRs or review requests are outside Julio-authored `openPullRequests`), first-ever
- * heartbeats, prior failed heartbeats, or PR lookup errors.
+ * coverage: never skips manual `runNow`, custom checklists, project-owning Bots without complete
+ * project PR coverage, standing goals with `verifyCommand`, first-ever heartbeats, prior failed
+ * or Gap heartbeats, truncated worker lists, peer-link SQL errors, or PR lookup errors.
  */
 export const canSkipUnchangedHeartbeat = (input: {
   readonly isManual: boolean;
@@ -553,14 +901,29 @@ export const canSkipUnchangedHeartbeat = (input: {
   readonly hasProjects: boolean;
   readonly lastHeartbeat: HeartbeatSnapshot["lastHeartbeat"];
   readonly pullRequests: HeartbeatSnapshot["pullRequests"];
+  readonly projectPullRequests?: HeartbeatSnapshot["projectPullRequests"];
   readonly previousHash: string | null;
   readonly currentHash: string;
   readonly workersTruncated?: boolean | undefined;
+  readonly peerLinksError?: boolean | undefined;
+  readonly hasVerifyCommandGoals?: boolean | undefined;
 }): boolean => {
   if (input.isManual) return false;
   if (input.checklistPrompt.trim() !== NUKO_HEARTBEAT_CHECKLIST.trim()) return false;
-  if (input.hasProjects) return false;
+  if (input.hasVerifyCommandGoals === true) return false;
+  if (input.hasProjects) {
+    const projectPrs = input.projectPullRequests;
+    if (
+      projectPrs === undefined ||
+      projectPrs === null ||
+      "error" in projectPrs ||
+      !projectPrs.complete
+    ) {
+      return false;
+    }
+  }
   if (input.workersTruncated === true) return false;
+  if (input.peerLinksError === true) return false;
   if (input.lastHeartbeat === null || input.lastHeartbeat.kind === "failed") return false;
   if (/^\s*gap:/im.test(input.lastHeartbeat.text)) return false;
   if (
@@ -573,33 +936,57 @@ export const canSkipUnchangedHeartbeat = (input: {
   return input.previousHash !== null && input.previousHash === input.currentHash;
 };
 
-const MAX_FINGERPRINTED_WORKERS = 64;
-
 /**
- * Reads compact deterministic status signatures for local workers grouped under `botThreadId`,
- * excluding this heartbeat's own historical worker threads so a quiet heartbeat never invalidates
- * the next tick's fingerprint. Reports `truncated: true` if more than 64 workers exist so the
- * caller refuses to skip on an incomplete fingerprint.
+ * Reads local worker status signatures for `botThreadId` (excluding heartbeat threads and volatile
+ * raw `t.updated_at`). Includes pending/waiting request IDs+kinds and a coarse running-worker
+ * stall state bucket (`stalled` vs `active` vs `idle`) so new approvals or newly stalled workers
+ * always invalidate the fingerprint. Sets `truncated: true` past 64 workers or on SQL error.
  */
 const readLocalWorkerStates = (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   heartbeatTaskId: ScheduledTaskId,
+  nowMs: number,
 ) =>
   sql<{
     readonly thread_id: string;
-    readonly updated_at: string;
+    readonly title: string | null;
+    readonly updated_at: string | null;
     readonly run_status: string | null;
-    readonly has_pending_req: number;
+    readonly last_run_id: string | null;
+    readonly active_run_status: string | null;
+    readonly active_run_id: string | null;
+    readonly active_run_requested_at: string | null;
+    readonly pending_requests: string | null;
   }>`
     SELECT t.thread_id,
+           t.title,
            t.updated_at,
            (SELECT r.status FROM orchestration_v2_projection_runs r
             WHERE r.thread_id = t.thread_id
             ORDER BY r.ordinal DESC LIMIT 1) AS run_status,
-           (SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END
+           (SELECT r.run_id FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id
+            ORDER BY r.ordinal DESC LIMIT 1) AS last_run_id,
+           (SELECT r.status FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id
+              AND r.status IN ('preparing', 'starting', 'running')
+              AND r.completed_at IS NULL
+            ORDER BY r.ordinal ASC LIMIT 1) AS active_run_status,
+           (SELECT r.run_id FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id
+              AND r.status IN ('preparing', 'starting', 'running')
+              AND r.completed_at IS NULL
+            ORDER BY r.ordinal ASC LIMIT 1) AS active_run_id,
+           (SELECT r.requested_at FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id
+              AND r.status IN ('preparing', 'starting', 'running')
+              AND r.completed_at IS NULL
+            ORDER BY r.ordinal ASC LIMIT 1) AS active_run_requested_at,
+           (SELECT group_concat(req.runtime_request_id || ':' || req.kind, char(10))
             FROM orchestration_v2_projection_runtime_requests req
-            WHERE req.thread_id = t.thread_id) AS has_pending_req
+            WHERE req.thread_id = t.thread_id
+              AND req.status IN ('pending', 'waiting')) AS pending_requests
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
@@ -617,32 +1004,68 @@ const readLocalWorkerStates = (
           AND json_extract(m.payload_json, '$.scheduledTaskId') = ${heartbeatTaskId}
       )
     ORDER BY t.thread_id ASC
-    LIMIT ${MAX_FINGERPRINTED_WORKERS + 1}
   `.pipe(
-    Effect.map((rows) => ({
-      states: rows
-        .slice(0, MAX_FINGERPRINTED_WORKERS)
-        .map(
-          (row) =>
-            `${row.thread_id}|${row.run_status ?? "none"}|${row.has_pending_req}|${row.updated_at}`,
-        ),
-      truncated: rows.length > MAX_FINGERPRINTED_WORKERS,
+    Effect.map((rows) => {
+      const workers: ReadonlyArray<HeartbeatLocalWorker> = rows.map((row) => {
+        const pendingRequests =
+          row.pending_requests === null || row.pending_requests === ""
+            ? []
+            : row.pending_requests
+                .split("\n")
+                .filter((entry) => entry !== "")
+                .sort();
+        const isRunning =
+          row.active_run_status !== null && ACTIVE_RUN_STATUSES.has(row.active_run_status as never);
+        let stallState: "active" | "stalled" | "idle" = "idle";
+        if (isRunning) {
+          const updatedMs = row.updated_at === null ? Number.NaN : Date.parse(row.updated_at);
+          const requestedMs =
+            row.active_run_requested_at === null
+              ? Number.NaN
+              : Date.parse(row.active_run_requested_at);
+          const activityMs = Number.isFinite(updatedMs) ? updatedMs : requestedMs;
+          stallState =
+            Number.isFinite(activityMs) && nowMs - activityMs >= WORKER_STALL_THRESHOLD_MS
+              ? "stalled"
+              : "active";
+        }
+        return {
+          threadId: row.thread_id,
+          title: row.title ?? row.thread_id,
+          runStatus: row.active_run_status ?? row.run_status,
+          lastRunId: row.last_run_id,
+          activeRunId: row.active_run_id,
+          hasPendingRequest: pendingRequests.length > 0,
+          pendingRequests,
+          stallState,
+        };
+      });
+      return {
+        workers,
+        states: workers.map(workerStateSignature),
+        truncated: false,
+      };
+    }),
+    Effect.orElseSucceed(() => ({
+      workers: [] as ReadonlyArray<HeartbeatLocalWorker>,
+      states: [] as ReadonlyArray<string>,
+      truncated: true,
     })),
-    Effect.orElseSucceed(() => ({ states: [] as ReadonlyArray<string>, truncated: true })),
   );
 
 const LINK_EXPIRING_SOON_MS = 3 * 86_400_000;
 
 /**
- * Reads deterministic peer-link health & expiry signatures from `peer_environment_links` and
+ * Reads deterministic peer-link health and expiry signatures from `peer_environment_links` and
  * `nuko_link_health` so a peer going offline, fencing, erroring, or entering the expiry warning
- * window immediately invalidates the heartbeat fingerprint.
+ * window immediately invalidates the heartbeat fingerprint. Fails closed (`error: true`) on any
+ * SQL error rather than swallowing failures.
  */
 const readPeerLinkStates = Effect.fn("Heartbeat.readPeerLinkStates")(function* (
   sql: SqlClient.SqlClient,
   nowMs: number,
 ) {
-  const links = yield* sql<{
+  const linksOutcome = yield* sql<{
     readonly environment_id: string;
     readonly label: string | null;
     readonly access: string | null;
@@ -653,18 +1076,40 @@ const readPeerLinkStates = Effect.fn("Heartbeat.readPeerLinkStates")(function* (
     SELECT environment_id, label, access, expires_at, last_error, fenced
     FROM peer_environment_links
     ORDER BY environment_id ASC
-  `.pipe(Effect.orElseSucceed(() => []));
-  if (links.length === 0) return [] as ReadonlyArray<string>;
-  const healthRows = yield* sql<{
+  `.pipe(Effect.result);
+  if (linksOutcome._tag === "Failure") {
+    return {
+      links: [] as ReadonlyArray<HeartbeatPeerLink>,
+      states: [] as ReadonlyArray<string>,
+      error: true,
+    };
+  }
+  const links = linksOutcome.success;
+  if (links.length === 0) {
+    return {
+      links: [] as ReadonlyArray<HeartbeatPeerLink>,
+      states: [] as ReadonlyArray<string>,
+      error: false,
+    };
+  }
+  const healthOutcome = yield* sql<{
     readonly environment_id: string;
     readonly unreachable_since: string | null;
   }>`
     SELECT environment_id, unreachable_since FROM nuko_link_health
-  `.pipe(Effect.orElseSucceed(() => []));
+  `.pipe(Effect.result);
+  if (healthOutcome._tag === "Failure") {
+    return {
+      links: [] as ReadonlyArray<HeartbeatPeerLink>,
+      states: [] as ReadonlyArray<string>,
+      error: true,
+    };
+  }
+  const healthRows = healthOutcome.success;
   const unreachableByEnv = new Map(
     healthRows.map((row) => [row.environment_id, row.unreachable_since]),
   );
-  return links.map((row) => {
+  const parsedLinks: ReadonlyArray<HeartbeatPeerLink> = links.map((row) => {
     const expiresMs = row.expires_at === null ? Number.NaN : Date.parse(row.expires_at);
     const expiryBucket = !Number.isFinite(expiresMs)
       ? "unknown"
@@ -674,17 +1119,22 @@ const readPeerLinkStates = Effect.fn("Heartbeat.readPeerLinkStates")(function* (
           ? "expiring"
           : "ok";
     const unreachableSince = unreachableByEnv.get(row.environment_id) ?? null;
-    return [
-      row.environment_id,
-      row.label ?? "",
-      row.access ?? "",
-      row.expires_at ?? "",
+    return {
+      environmentId: row.environment_id,
+      label: row.label ?? "",
+      access: row.access ?? "",
+      expiresAt: row.expires_at,
       expiryBucket,
-      row.last_error ?? "",
-      String(row.fenced ?? 0),
-      unreachableSince ?? "",
-    ].join("|");
+      lastError: row.last_error,
+      fenced: (row.fenced ?? 0) !== 0,
+      unreachableSince,
+    };
   });
+  return {
+    links: parsedLinks,
+    states: parsedLinks.map(peerLinkStateSignature),
+    error: false,
+  };
 });
 
 /**
@@ -709,6 +1159,7 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   readonly checklistPrompt?: string | undefined;
   readonly previousHash?: string | null | undefined;
   readonly isManual?: boolean | undefined;
+  readonly environmentId?: EnvironmentId | undefined;
 }) {
   const snapshot = yield* heartbeatSnapshot(input);
   const bot = yield* input.projections
@@ -721,13 +1172,21 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   const nowMs = Number.isFinite(parsedNowMs)
     ? parsedNowMs
     : DateTime.toEpochMillis(yield* DateTime.now);
-  const [workerResult, linkStates] = yield* Effect.all([
-    readLocalWorkerStates(input.sql, input.botThreadId, input.taskId),
+  const [workerResult, linkResult] = yield* Effect.all([
+    readLocalWorkerStates(input.sql, input.botThreadId, input.taskId, nowMs),
     readPeerLinkStates(input.sql, nowMs),
   ]);
-  const snapshotHash = heartbeatSnapshotFingerprint(snapshot, checklistPrompt, {
+  const enrichedSnapshot: HeartbeatSnapshot = {
+    ...snapshot,
+    ...(workerResult.workers.length === 0 ? {} : { localWorkers: workerResult.workers }),
+    ...(linkResult.links.length === 0 ? {} : { peerLinks: linkResult.links }),
+  };
+  const hasVerifyCommandGoals = (enrichedSnapshot.goals ?? []).some(
+    (goal) => goal.verifyCommand !== undefined && goal.verifyCommand.trim() !== "",
+  );
+  const snapshotHash = heartbeatSnapshotFingerprint(enrichedSnapshot, checklistPrompt, {
     workerStates: workerResult.states,
-    linkStates,
+    linkStates: linkResult.states,
   });
   if (
     canSkipUnchangedHeartbeat({
@@ -735,11 +1194,14 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
       checklistPrompt,
       isChief,
       hasProjects,
-      lastHeartbeat: snapshot.lastHeartbeat,
-      pullRequests: snapshot.pullRequests,
+      lastHeartbeat: enrichedSnapshot.lastHeartbeat,
+      pullRequests: enrichedSnapshot.pullRequests,
+      projectPullRequests: enrichedSnapshot.projectPullRequests,
       previousHash: input.previousHash ?? null,
       currentHash: snapshotHash,
       workersTruncated: workerResult.truncated,
+      peerLinksError: linkResult.error,
+      hasVerifyCommandGoals,
     })
   ) {
     return { skipReason: HEARTBEAT_UNCHANGED_SKIP_REASON, snapshotHash } as const;
@@ -771,21 +1233,24 @@ export const heartbeatLaunchParts = Effect.fn("Heartbeat.launchParts")(function*
   const hadPriorGap =
     snapshot.lastHeartbeat !== null && /(?:^|\n)\s*Gap:/iu.test(snapshot.lastHeartbeat.text);
   const hasCurrentPrError =
-    snapshot.pullRequests !== undefined &&
-    snapshot.pullRequests !== null &&
-    "error" in snapshot.pullRequests;
+    (enrichedSnapshot.pullRequests !== undefined &&
+      enrichedSnapshot.pullRequests !== null &&
+      "error" in enrichedSnapshot.pullRequests) ||
+    (enrichedSnapshot.projectPullRequests !== undefined &&
+      enrichedSnapshot.projectPullRequests !== null &&
+      "error" in enrichedSnapshot.projectPullRequests);
   const adapted = resolveAdaptiveInferencePolicy({
     taskKind: "heartbeat",
     modelSelection: baseHeartbeatModel,
     providers: providerList,
-    priorFailure: snapshot.lastHeartbeat?.kind === "failed",
+    priorFailure: enrichedSnapshot.lastHeartbeat?.kind === "failed",
     consecutiveFailures: input.consecutiveFailures,
-    lowConfidence: hadPriorGap || hasCurrentPrError || workerResult.truncated,
+    lowConfidence: hadPriorGap || hasCurrentPrError || workerResult.truncated || linkResult.error,
     unknownRisk: isCustomChecklist,
     preserveExplicitEffort: true,
   });
   return {
-    builtIn: heartbeatRunText(snapshot),
+    builtIn: heartbeatRunText(enrichedSnapshot),
     modelSelection: adapted.modelSelection,
     snapshotHash,
   } as const;

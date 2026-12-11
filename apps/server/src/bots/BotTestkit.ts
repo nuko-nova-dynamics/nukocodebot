@@ -55,6 +55,7 @@ export interface FakeThread {
   activeRunId: RunId | null;
   latestRunId?: RunId;
   pendingBackgroundTasks?: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  pullRequests?: OrchestrationV2AppThread["pullRequests"];
   settledOverride: "settled" | null;
   archivedAt: string | null;
   deletedAt: string | null;

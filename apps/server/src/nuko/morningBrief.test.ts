@@ -15,10 +15,19 @@ import {
   morningBriefRunText,
   morningBriefText,
   nukoBriefReadsMail,
+  parseBriefPromiseLines,
+  recordBriefMailExtractionsFromRun,
+  recordPendingBriefMailThreads,
   threadWorkLinks,
   withNewBuild,
 } from "./morningBrief.ts";
 import { ensureOpenWorkTable } from "./openWork/openWorkStore.ts";
+import {
+  hashSentMailThread,
+  loadBriefMailExtractionCache,
+  type SentMailThread,
+  upsertBriefMailExtractions,
+} from "./promises/sentMail.ts";
 import { isToolFreeThread } from "./promises/toolFree.ts";
 import { NukoGh, NukoGhError } from "./pullRequests/github.ts";
 import * as RoutineService from "./routines/RoutineService.ts";
@@ -683,4 +692,384 @@ it.effect(
       }),
     );
   },
+);
+
+it("scopes promise parsing strictly to 'Your promises:', excludes 'Done:', and fails open on 5-line cap or empty/placeholder replies", () => {
+  // Strictly scopes to "Your promises:" and ignores "Done:" mail references.
+  const parsed = parseBriefPromiseLines(
+    [
+      "Needs you:",
+      "- Approve deploy.",
+      "Your promises:",
+      "- Send Ana the contract ([mail](https://atmybehest.com/threads/thr_open)).",
+      "Done:",
+      "- promise p1: sent in mail thr_done",
+      "Pending:",
+      "- CI running.",
+    ].join("\n"),
+  );
+  assert.deepStrictEqual(parsed, [
+    "Send Ana the contract ([mail](https://atmybehest.com/threads/thr_open)).",
+  ]);
+
+  // Bold-colon inline headings switch sections properly: "**Your promises:** ..." enters promises
+  // and "**Done:** ..." leaves promises so settled threads are never captured as open promises.
+  const boldColonParsed = parseBriefPromiseLines(
+    [
+      "**Your promises:** Send Ana (mail thr_1)",
+      "**Done:** promise p1: sent in mail thr_2",
+      "- Follow-up settled item (mail thr_3)",
+    ].join("\n"),
+  );
+  assert.deepStrictEqual(boldColonParsed, ["Send Ana (mail thr_1)"]);
+
+  // 5-line cap hit -> returns null so uncited threads are NEVER marked as noise, even when a
+  // quiet marker is also present or classifiedKind is "nothing".
+  const capped = parseBriefPromiseLines(
+    [
+      "Your promises:",
+      "- P1 (mail thr_1)",
+      "- P2 (mail thr_2)",
+      "- P3 (mail thr_3)",
+      "- P4 (mail thr_4)",
+      "- P5 (mail thr_5)",
+    ].join("\n"),
+  );
+  assert.isNull(capped);
+
+  const cappedWithQuietMarker = parseBriefPromiseLines(
+    [
+      "Your promises:",
+      "- P1 (mail thr_1)",
+      "- P2 (mail thr_2)",
+      "- P3 (mail thr_3)",
+      "- P4 (mail thr_4)",
+      "- P5 (mail thr_5)",
+      "NOTHING TO REPORT",
+    ].join("\n"),
+    "nothing",
+  );
+  assert.isNull(cappedWithQuietMarker);
+
+  // Empty, placeholder, failed, or unstructured replies return null (fail open).
+  assert.isNull(parseBriefPromiseLines(""));
+  assert.isNull(parseBriefPromiseLines("The run ended without a reply."));
+  assert.isNull(parseBriefPromiseLines("Your promises:\n- P1 (mail thr_1)", "failed"));
+  assert.isNull(parseBriefPromiseLines("Unstructured summary with no brief headings."));
+
+  // Quiet day returns empty list (unambiguously 0 open promises).
+  assert.deepStrictEqual(parseBriefPromiseLines("NOTHING TO REPORT", "nothing"), []);
+});
+
+it.effect(
+  "caches extracted 14-day sent mail by (threadId, contentHash) via SQLite pending inputs, masks secrets, excludes Done:, and skips caching on 5-line cap",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureMorningBriefTable(sql);
+      const makeThread = (id: string, subject: string, body: string): SentMailThread => ({
+        id,
+        subject,
+        messages: [
+          {
+            from: "julio@example.com",
+            to: "recipient@example.com",
+            sentByJulio: true,
+            at: "2026-12-01T10:00:00.000Z",
+            text: body,
+          },
+        ],
+      });
+      const threads: Array<SentMailThread> = [
+        makeThread(
+          "thr_promise",
+          "Pricing deck api_key=sk-secretvalue123456",
+          `I will send Ana the updated pricing deck by Friday. ${"details ".repeat(60)}`,
+        ),
+        makeThread(
+          "thr_done_only",
+          "Settled follow-up",
+          `Already delivered this yesterday. ${"settled ".repeat(60)}`,
+        ),
+        ...Array.from({ length: 11 }, (_, idx) =>
+          makeThread(
+            `thr_noise_${idx}`,
+            `Newsletter ${idx}`,
+            `Routine update ${idx}. ${"context ".repeat(65)}`,
+          ),
+        ),
+      ];
+      const baseFacts: MorningBriefFacts = {
+        now: "2026-12-08T08:00:00.000Z",
+        since: "2026-12-07T08:00:00.000Z",
+        bots: [],
+        routines: [],
+        lastNight: null,
+        behestWeb: "https://atmybehest.com",
+        sentMail: { threads, events: [], gap: null },
+      };
+
+      // Day 1 (cold cache): persist pending extraction inputs in SQLite keyed by occurrenceId.
+      const coldPrompt = morningBriefRunText(baseFacts);
+      assert.include(coldPrompt, "I will send Ana the updated pricing deck by Friday.");
+      assert.include(coldPrompt, "Routine update 0.");
+      yield* recordPendingBriefMailThreads(sql, "occ:brief-cap", baseFacts, baseFacts.now);
+
+      // If Hop 1 hits the 5-line cap, nothing is cached (all threads stay eligible).
+      const cappedCount = yield* recordBriefMailExtractionsFromRun(sql, {
+        occurrenceId: "occ:brief-cap",
+        briefReply: [
+          "Your promises:",
+          "- P1 (mail thr_promise)",
+          "- P2 (mail thr_noise_0)",
+          "- P3 (mail thr_noise_1)",
+          "- P4 (mail thr_noise_2)",
+          "- P5 (mail thr_noise_3)",
+        ].join("\n"),
+        nowIso: "2026-12-08T08:00:30.000Z",
+        classifiedKind: "attention",
+      });
+      assert.strictEqual(cappedCount, 0);
+      assert.strictEqual((yield* loadBriefMailExtractionCache(sql)).size, 0);
+
+      // Clean brief with <5 promises and a "Done:" section mentioning thr_done_only:
+      // thr_promise cached with masked secret; thr_done_only NOT cached as an open promise!
+      yield* recordPendingBriefMailThreads(sql, "occ:brief-1", baseFacts, baseFacts.now);
+      const recordedCount = yield* recordBriefMailExtractionsFromRun(sql, {
+        occurrenceId: "occ:brief-1",
+        briefReply: [
+          "Your promises:",
+          "- Send Ana the updated pricing deck token=sk-secretvalue123456 ([mail](https://atmybehest.com/threads/thr_promise)).",
+          "Done:",
+          "- promise p1: sent in mail thr_done_only",
+        ].join("\n"),
+        nowIso: "2026-12-08T08:01:00.000Z",
+        classifiedKind: "attention",
+      });
+      assert.strictEqual(recordedCount, 13);
+
+      // Verify secrets are masked in SQLite and "Done:" thread was not cached as an open promise.
+      const warmCache = yield* loadBriefMailExtractionCache(sql);
+      const promiseEntry = [...warmCache.values()].find((e) => e.threadId === "thr_promise");
+      assert.isDefined(promiseEntry);
+      assert.notInclude(promiseEntry!.subject, "sk-secretvalue123456");
+      assert.notInclude(promiseEntry!.promises.join(" "), "sk-secretvalue123456");
+      const doneEntry = [...warmCache.values()].find((e) => e.threadId === "thr_done_only");
+      assert.isDefined(doneEntry);
+      assert.lengthOf(doneEntry!.promises, 0);
+      assert.lengthOf(doneEntry!.unansweredAsks, 0);
+      assert.isTrue(doneEntry!.isSpamOrNoise);
+
+      // Day 2 (warm cache, unchanged threads): raw bodies omitted; compact cached promise retained.
+      const warmPrompt = morningBriefRunText({
+        ...baseFacts,
+        now: "2026-12-09T08:00:00.000Z",
+        mailExtractionCache: warmCache,
+      });
+      assert.isBelow(warmPrompt.length, coldPrompt.length * 0.4);
+      assert.include(warmPrompt, "Previously extracted from unchanged sent mail");
+      assert.include(warmPrompt, "Send Ana the updated pricing deck");
+      assert.include(
+        warmPrompt,
+        "12 unchanged sent thread(s) with no open promises or asks omitted from cache.",
+      );
+      assert.notInclude(warmPrompt, "Routine update 0.");
+
+      // Day 3 (new message arrives on thr_noise_0): its contentHash changes -> fresh extraction!
+      const updatedThreads = threads.map((thread) =>
+        thread.id === "thr_noise_0"
+          ? {
+              ...thread,
+              messages: [
+                ...thread.messages,
+                {
+                  from: "partner@example.com",
+                  to: "julio@example.com",
+                  sentByJulio: false,
+                  at: "2026-12-09T14:00:00.000Z",
+                  text: "Can you sign the addendum today?",
+                },
+              ],
+            }
+          : thread,
+      );
+      assert.notStrictEqual(
+        hashSentMailThread(threads[2]!),
+        hashSentMailThread(updatedThreads[2]!),
+      );
+      const day3Prompt = morningBriefRunText({
+        ...baseFacts,
+        now: "2026-12-10T08:00:00.000Z",
+        sentMail: { threads: updatedThreads, events: [], gap: null },
+        mailExtractionCache: warmCache,
+      });
+      assert.include(day3Prompt, "Can you sign the addendum today?");
+      assert.notInclude(day3Prompt, "Routine update 1.");
+      // Explicit upsert smoke check to confirm composite primary key replacement.
+      yield* upsertBriefMailExtractions(sql, [
+        {
+          threadId: "thr_noise_0",
+          contentHash: hashSentMailThread(updatedThreads[2]!),
+          promptVersion: "v1",
+          subject: "Newsletter 0",
+          promises: ["Sign the addendum today"],
+          unansweredAsks: [],
+          isSpamOrNoise: false,
+          updatedAt: "2026-12-10T08:01:00.000Z",
+        },
+      ]);
+      const refreshed = yield* loadBriefMailExtractionCache(sql);
+      assert.strictEqual(refreshed.size, 13);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "re-includes a calendar-covered promise thread after its calendar event is canceled while keeping positive promises and noise cached",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* TestClock.setTime(Date.parse("2026-12-08T08:00:00.000Z"));
+      yield* ensureMorningBriefTable(sql);
+
+      const meetingPromiseThread: SentMailThread = {
+        id: "thr_meeting_promise",
+        subject: "Dana sync",
+        messages: [
+          {
+            from: "julio@example.com",
+            to: "dana@example.com",
+            sentByJulio: true,
+            at: "2026-12-07T10:00:00.000Z",
+            text: "I will schedule our Thursday call with Dana.",
+          },
+        ],
+      };
+      const openPromiseThread: SentMailThread = {
+        id: "thr_open_promise",
+        subject: "Contract",
+        messages: [
+          {
+            from: "julio@example.com",
+            to: "ana@example.com",
+            sentByJulio: true,
+            at: "2026-12-07T11:00:00.000Z",
+            text: "I will send Ana the signed contract tomorrow.",
+          },
+        ],
+      };
+      const noiseThreadNoCal: SentMailThread = {
+        id: "thr_plain_noise",
+        subject: "Thanks",
+        messages: [
+          {
+            from: "julio@example.com",
+            to: "bob@example.com",
+            sentByJulio: true,
+            at: "2026-12-07T12:00:00.000Z",
+            text: "Thanks Bob, got it!",
+          },
+        ],
+      };
+      const danaEvent = { start: "2026-12-10T15:00:00Z", title: "Call with Dana" };
+      const extraEvent = { start: "2026-12-11T16:00:00Z", title: "Team standup" };
+
+      // First, cache a truly noise thread when no calendar events are present.
+      const noCalFacts: MorningBriefFacts = {
+        now: "2026-12-08T07:00:00.000Z",
+        since: "2026-12-07T07:00:00.000Z",
+        bots: [],
+        routines: [],
+        lastNight: null,
+        behestWeb: "https://atmybehest.com",
+        sentMail: { threads: [noiseThreadNoCal], events: [], gap: null },
+      };
+      yield* recordPendingBriefMailThreads(sql, "occ:no-cal", noCalFacts, noCalFacts.now);
+      yield* recordBriefMailExtractionsFromRun(sql, {
+        occurrenceId: "occ:no-cal",
+        briefReply: "NOTHING TO REPORT",
+        nowIso: "2026-12-08T07:01:00.000Z",
+        classifiedKind: "nothing",
+      });
+
+      // Day 1: Dana's calendar event is present, so the brief omits thr_meeting_promise and cites only thr_open_promise.
+      const day1Facts: MorningBriefFacts = {
+        now: "2026-12-08T08:00:00.000Z",
+        since: "2026-12-07T08:00:00.000Z",
+        bots: [],
+        routines: [],
+        lastNight: null,
+        behestWeb: "https://atmybehest.com",
+        sentMail: {
+          threads: [meetingPromiseThread, openPromiseThread, noiseThreadNoCal],
+          events: [danaEvent],
+          gap: null,
+        },
+        mailExtractionCache: yield* loadBriefMailExtractionCache(sql),
+      };
+      yield* recordPendingBriefMailThreads(sql, "occ:day1-cal", day1Facts, day1Facts.now);
+      yield* recordBriefMailExtractionsFromRun(sql, {
+        occurrenceId: "occ:day1-cal",
+        briefReply:
+          "Your promises:\n- Send Ana the signed contract ([mail](https://atmybehest.com/threads/thr_open_promise)).",
+        nowIso: "2026-12-08T08:01:00.000Z",
+        classifiedKind: "attention",
+      });
+
+      const warmCache = yield* loadBriefMailExtractionCache(sql);
+
+      // Day 2: Dana's event is STILL on the calendar (plus a new unrelated meeting) -> all 3 threads hit cache cleanly.
+      const day2Prompt = morningBriefRunText({
+        ...day1Facts,
+        now: "2026-12-09T08:00:00.000Z",
+        sentMail: {
+          threads: [meetingPromiseThread, openPromiseThread, noiseThreadNoCal],
+          events: [danaEvent, extraEvent],
+          gap: null,
+        },
+        mailExtractionCache: warmCache,
+      });
+      assert.notInclude(day2Prompt, "I will schedule our Thursday call with Dana.");
+      assert.notInclude(day2Prompt, "Thanks Bob, got it!");
+      assert.include(day2Prompt, "Send Ana the signed contract");
+
+      // Day 3: Dana's calendar event is CANCELED -> thr_meeting_promise MUST miss cache and be re-included,
+      // while the positive extracted promise (thr_open_promise) and no-calendar noise thread still hit cache!
+      const day3Prompt = morningBriefRunText({
+        ...day1Facts,
+        now: "2026-12-10T08:00:00.000Z",
+        sentMail: {
+          threads: [meetingPromiseThread, openPromiseThread, noiseThreadNoCal],
+          events: [extraEvent],
+          gap: null,
+        },
+        mailExtractionCache: warmCache,
+      });
+      assert.include(day3Prompt, "I will schedule our Thursday call with Dana.");
+      assert.notInclude(day3Prompt, "I will send Ana the signed contract tomorrow.");
+      assert.include(day3Prompt, "Send Ana the signed contract");
+      assert.notInclude(day3Prompt, "Thanks Bob, got it!");
+
+      // Also verify quiet-marker + >=5 promise lines writes 0 cache entries via recordBriefMailExtractionsFromRun.
+      yield* recordPendingBriefMailThreads(
+        sql,
+        "occ:capped-quiet",
+        noCalFacts,
+        "2026-12-10T08:00:00.000Z",
+      );
+      const cappedQuietCount = yield* recordBriefMailExtractionsFromRun(sql, {
+        occurrenceId: "occ:capped-quiet",
+        briefReply: [
+          "Your promises:",
+          "- P1 (mail thr_1)",
+          "- P2 (mail thr_2)",
+          "- P3 (mail thr_3)",
+          "- P4 (mail thr_4)",
+          "- P5 (mail thr_5)",
+          "NOTHING TO REPORT",
+        ].join("\n"),
+        nowIso: "2026-12-10T08:01:00.000Z",
+        classifiedKind: "nothing",
+      });
+      assert.strictEqual(cappedQuietCount, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

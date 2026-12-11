@@ -42,6 +42,7 @@ import {
   BRIEF_MAIL_NEEDS_CLAUDE,
   BRIEF_MAIL_NO_SETTINGS,
   readMorningBriefFacts,
+  recordPendingBriefMailThreads,
 } from "../morningBrief.ts";
 import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
 import { type DraftReplies, readDraftReplies, readSentMail } from "../promises/sentMail.ts";
@@ -365,7 +366,11 @@ export const routineLaunches = Layer.effect(
             ),
             managedHooks,
           );
-          return `${prompt}\n\n${morningBriefRunText({ ...facts, ...mail })}`;
+          const fullFacts = { ...facts, ...mail };
+          yield* recordPendingBriefMailThreads(sql, input.commandId, fullFacts, startedAt).pipe(
+            Effect.ignoreCause({ log: true }),
+          );
+          return `${prompt}\n\n${morningBriefRunText(fullFacts)}`;
         },
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not read the morning brief's facts.", { cause }).pipe(

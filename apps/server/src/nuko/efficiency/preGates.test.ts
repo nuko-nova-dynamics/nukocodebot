@@ -1,24 +1,45 @@
+// @effect-diagnostics nodeBuiltinImport:off - Temporary git repo fixtures for project-Bot heartbeat replay tests.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
+  type MilestoneEvent,
+  MilestoneId,
   NUKO_HEARTBEAT_CHECKLIST,
+  ProjectId,
+  ProviderInstanceId,
   ROUTINE_NEEDS_JULIO_NOW,
+  RunId,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { ensureBotWakeBatch, makeBotWakeBatch } from "../botWakeBatch.ts";
 import { dreamLaunchParts } from "../memory/dream.ts";
+import {
+  ensureMorningBriefTable,
+  morningBriefRunText,
+  recordBriefMailExtractionsFromRun,
+  recordPendingBriefMailThreads,
+} from "../morningBrief.ts";
 import { ensureOpenWorkTable, makeOpenWorkStore } from "../openWork/openWorkStore.ts";
+import { loadBriefMailExtractionCache, type SentMailThread } from "../promises/sentMail.ts";
+import { nukoCommentsForRunningWorker } from "../pullRequestCommentWakes.ts";
+import { NukoGh } from "../pullRequests/github.ts";
 import { attentionSignature } from "../routines/checklist.ts";
 import {
   canSkipUnchangedHeartbeat,
@@ -31,6 +52,7 @@ import { botId, commandFor, makeRoutineWorld, model, scratch } from "../routines
 import { findRoutineOwner } from "../routines/routineStore.ts";
 import { routineLaunches } from "../routines/routineTasks.ts";
 import { shouldSkipVoiceCheck, VOICE_CHECK_INSUFFICIENT_PAIRS_REASON } from "../voice/check.ts";
+import { readGithub } from "../watchers/sources.ts";
 
 const runRoutine = <A, E>(
   world: ReturnType<typeof makeRoutineWorld>,
@@ -761,5 +783,439 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         }),
       );
     },
+  );
+
+  it.effect(
+    "EXP-003 equivalence: project-owning Bot skips unchanged idle heartbeats, ignores volatile worker updated_at, injects worker/link/PR state, and wakes on any project PR change",
+    () => {
+      const tempRepo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-exp003-repo-"));
+      NodeFS.mkdirSync(NodePath.join(tempRepo, ".git"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(tempRepo, ".git", "config"),
+        '[remote "origin"]\n\turl = https://github.com/acme/proj.git\n',
+      );
+      const projId = ProjectId.make("project:exp003");
+      const world = makeRoutineWorld();
+      world.bot.botConfig = {
+        enabled: true,
+        muteChildren: false,
+        projects: [{ projectId: projId, environmentId: EnvironmentId.make("env:here") }],
+      };
+      let prCommentCount = 1;
+      const ghMock = {
+        run: () =>
+          Effect.succeed(
+            JSON.stringify({
+              data: {
+                r0: {
+                  nameWithOwner: "acme/proj",
+                  isPrivate: true,
+                  pullRequests: {
+                    totalCount: 1,
+                    nodes: [
+                      {
+                        url: "https://github.com/acme/proj/pull/99",
+                        number: 99,
+                        title: "Ship pre-gates",
+                        isDraft: false,
+                        mergeable: "MERGEABLE",
+                        reviewDecision: "APPROVED",
+                        updatedAt: "2026-12-08T12:00:00Z",
+                        headRefOid: "c".repeat(40),
+                        author: { login: "teammate" },
+                        reviewRequests: {
+                          totalCount: 0,
+                          pageInfo: { hasNextPage: false },
+                          nodes: [],
+                        },
+                        comments: {
+                          totalCount: prCommentCount,
+                          pageInfo: { hasNextPage: false },
+                          nodes: Array.from({ length: prCommentCount }, (_, idx) => ({
+                            id: `c-${idx + 1}`,
+                            updatedAt: `2026-12-08T11:0${idx}:00Z`,
+                          })),
+                        },
+                        reviews: {
+                          totalCount: 1,
+                          pageInfo: { hasNextPage: false },
+                          nodes: [
+                            { id: "r-1", updatedAt: "2026-12-08T11:10:00Z", state: "APPROVED" },
+                          ],
+                        },
+                        commits: {
+                          nodes: [
+                            {
+                              commit: {
+                                statusCheckRollup: {
+                                  state: "SUCCESS",
+                                  contexts: { pageInfo: { hasNextPage: false }, nodes: [] },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+          ),
+      };
+
+      const projectLayer = Layer.mock(ProjectService.ProjectService)({
+        getById: (id) =>
+          Effect.succeed(
+            id === projId
+              ? Option.some({ id: projId, title: "Acme Proj", workspaceRoot: tempRepo } as never)
+              : Option.some({ id } as never),
+          ),
+      });
+
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-08T12:00:00.000Z"));
+        const routines = yield* RoutineService.RoutineService;
+        const launches = yield* ThreadLaunchService.ThreadLaunchService;
+        const sql = yield* SqlClient.SqlClient;
+        const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
+
+        // Insert a local worker grouped under the Bot to verify both pre-injection and updated_at scrubbing.
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          ) VALUES (
+            'thread:local-worker', ${projId}, 'Refactor cache', 'codex', 'full-access', 'default',
+            '2026-12-08T11:00:00.000Z', '2026-12-08T11:30:00.000Z',
+            ${JSON.stringify({ groupedUnderThreadId: botId })}
+          )
+        `;
+
+        const fireScheduled = (tick: number) =>
+          launches.launch({
+            commandId: commandFor(hb.task.id, `${tick}:scheduled`),
+            projectId: scratch,
+            title: "Heartbeat",
+            modelSelection: model,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: MessageId.make(`exp003-hb:${tick}`),
+              scheduledTaskId: hb.task.id,
+              text: NUKO_HEARTBEAT_CHECKLIST,
+              attachments: [],
+            },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+
+        // Tick 1 launches and pre-injects local workers + project PRs into prompt.
+        yield* fireScheduled(1);
+        assert.strictEqual(world.launched.length, 1);
+        const firstLaunch = world.launched[0]!;
+        assert.include(firstLaunch.initialMessage!.text, "acme/proj#99 (ready, checks passed");
+        assert.include(firstLaunch.initialMessage!.text, '"Refactor cache"');
+        const firstSettled = world.finishRun(
+          firstLaunch.threadId!,
+          "completed",
+          "NOTHING TO REPORT",
+        );
+        yield* routines.handleRunSettled({
+          threadId: firstLaunch.threadId!,
+          runId: firstSettled.id,
+          outcome: "completed",
+        });
+
+        // Benign updated_at bump on local worker must NOT bust the fingerprint.
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET updated_at = '2026-12-08T12:45:00.000Z'
+          WHERE thread_id = 'thread:local-worker'
+        `;
+
+        // Ticks 2..7 (6 idle hours on a project-owning Bot): 6/6 skipped cleanly (was 0/6 before EXP-003!).
+        let skipped = 0;
+        for (let tick = 2; tick <= 7; tick += 1) {
+          yield* TestClock.adjust("1 hour");
+          const err = yield* Effect.flip(fireScheduled(tick));
+          assert.include(String(err.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
+          skipped += 1;
+        }
+        assert.strictEqual(skipped, 6);
+        assert.strictEqual(world.launched.length, 1);
+
+        // Real project PR change (teammate leaves a comment): Tick 8 wakes LLM immediately!
+        prCommentCount = 2;
+        yield* TestClock.adjust("1 hour");
+        yield* fireScheduled(8);
+        assert.strictEqual(world.launched.length, 2);
+        const tick8Launch = world.launched[1]!;
+        const tick8Settled = world.finishRun(
+          tick8Launch.threadId!,
+          "completed",
+          "NOTHING TO REPORT",
+        );
+        yield* routines.handleRunSettled({
+          threadId: tick8Launch.threadId!,
+          runId: tick8Settled.id,
+          outcome: "completed",
+        });
+
+        // A resolved runtime request must NOT bust the fingerprint (filtered by status IN ('pending', 'waiting')).
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runtime_requests (
+            runtime_request_id, thread_id, node_id, kind, status, created_at, resolved_at, payload_json
+          ) VALUES (
+            'req:resolved-1', 'thread:local-worker', 'node-1', 'approval', 'resolved',
+            '2026-12-08T19:00:00.000Z', '2026-12-08T19:01:00.000Z', '{}'
+          )
+        `;
+        yield* TestClock.adjust("1 hour");
+        const skipAfterResolved = yield* Effect.flip(fireScheduled(9));
+        assert.include(String(skipAfterResolved.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
+        assert.strictEqual(world.launched.length, 2);
+
+        // A new pending approval request MUST bust the fingerprint immediately!
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runtime_requests (
+            runtime_request_id, thread_id, node_id, kind, status, created_at, resolved_at, payload_json
+          ) VALUES (
+            'req:pending-1', 'thread:local-worker', 'node-2', 'approval', 'pending',
+            '2026-12-08T20:10:00.000Z', NULL, '{}'
+          )
+        `;
+        yield* TestClock.adjust("1 hour");
+        yield* fireScheduled(10);
+        assert.strictEqual(world.launched.length, 3);
+        const tick10Launch = world.launched[2]!;
+        const tick10Settled = world.finishRun(
+          tick10Launch.threadId!,
+          "completed",
+          "NOTHING TO REPORT",
+        );
+        yield* routines.handleRunSettled({
+          threadId: tick10Launch.threadId!,
+          runId: tick10Settled.id,
+          outcome: "completed",
+        });
+
+        // A running worker that crosses the stall threshold (active -> stalled) MUST bust the hash,
+        // even when a queued follow-up turn exists at a higher ordinal!
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs (
+            run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json
+          ) VALUES
+            ('run:active-1', 'thread:local-worker', 1, 'codex', NULL, 'running',
+             '2026-12-08T21:55:00.000Z', NULL, '{}'),
+            ('run:queued-2', 'thread:local-worker', 2, 'codex', NULL, 'queued',
+             '2026-12-08T21:56:00.000Z', NULL, '{}')
+        `;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET updated_at = '2026-12-08T21:56:00.000Z'
+          WHERE thread_id = 'thread:local-worker'
+        `;
+        yield* TestClock.adjust("1 hour");
+        yield* fireScheduled(11);
+        assert.strictEqual(world.launched.length, 4);
+        const tick11Launch = world.launched[3]!;
+        assert.notInclude(tick11Launch.initialMessage!.text, "stalled");
+        const tick11Settled = world.finishRun(
+          tick11Launch.threadId!,
+          "completed",
+          "NOTHING TO REPORT",
+        );
+        yield* routines.handleRunSettled({
+          threadId: tick11Launch.threadId!,
+          runId: tick11Settled.id,
+          outcome: "completed",
+        });
+        // Now advance 1 hour without updating thread:local-worker -> active ordinal 1 crosses
+        // WORKER_STALL_THRESHOLD_MS despite queued ordinal 2 -> bucket flips active -> stalled -> wakes!
+        yield* TestClock.adjust("1 hour");
+        yield* fireScheduled(12);
+        assert.strictEqual(world.launched.length, 5);
+        assert.include(world.launched[4]!.initialMessage!.text, "stalled");
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            NodeFS.rmSync(tempRepo, { recursive: true, force: true });
+          }),
+        ),
+        Effect.provide(
+          Layer.fresh(routineLaunches).pipe(
+            Layer.provideMerge(Layer.merge(world.layer, projectLayer)),
+          ),
+        ),
+        Effect.provideService(NukoGh, ghMock),
+        Effect.provideService(ServerActivation, Effect.never),
+        Effect.provide(SqlitePersistence.layerMemory),
+      );
+    },
+  );
+
+  it.effect(
+    "EXP-003 equivalence: sent-mail extraction cache, idle watched-worker PR-comment dedup, and GitHub issue semantic digests",
+    () =>
+      Effect.gen(function* () {
+        // 1. Morning brief sent-mail extraction cache equivalence (SQLite occurrence-keyed pending inputs).
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureMorningBriefTable(sql);
+
+        const steadyThreads: ReadonlyArray<SentMailThread> = Array.from(
+          { length: 10 },
+          (_, idx) => ({
+            id: `thr_s_${idx}`,
+            subject: `Thread ${idx}`,
+            messages: [
+              {
+                from: "julio@acme.test",
+                to: `person${idx}@acme.test`,
+                sentByJulio: true,
+                at: "2026-12-01T10:00:00.000Z",
+                text: `Body for thread ${idx}: ${"content ".repeat(60)}`,
+              },
+            ],
+          }),
+        );
+        const coldFacts = {
+          now: "2026-12-08T08:00:00.000Z",
+          since: "2026-12-07T08:00:00.000Z",
+          bots: [],
+          routines: [],
+          lastNight: null,
+          behestWeb: "https://atmybehest.com",
+          sentMail: { threads: steadyThreads, events: [], gap: null },
+        };
+        const coldPrompt = morningBriefRunText(coldFacts);
+        yield* recordPendingBriefMailThreads(sql, "occ:exp003-brief-1", coldFacts, coldFacts.now);
+        yield* recordBriefMailExtractionsFromRun(sql, {
+          occurrenceId: "occ:exp003-brief-1",
+          briefReply:
+            "Your promises:\n- Follow up on thread 0 ([mail](https://atmybehest.com/threads/thr_s_0)).",
+          nowIso: "2026-12-08T08:01:00.000Z",
+          classifiedKind: "attention",
+        });
+        const warmPrompt = morningBriefRunText({
+          ...coldFacts,
+          now: "2026-12-09T08:00:00.000Z",
+          since: "2026-12-08T08:00:00.000Z",
+          mailExtractionCache: yield* loadBriefMailExtractionCache(sql),
+        });
+        assert.isBelow(warmPrompt.length, coldPrompt.length * 0.45);
+
+        // 2. Idle watched worker PR-comment wake dedup vs escalation preservation.
+        const workerId = ThreadId.make("thread:watched-idle-worker");
+        const wakeMsgId = MessageId.make("message:pr-watch:77");
+        const prEvent: Extract<MilestoneEvent, { type: "pr.watch_wake" }> = {
+          id: MilestoneId.make(`pr.watch_wake:${wakeMsgId}`),
+          type: "pr.watch_wake",
+          occurredAt: "2026-12-09T12:00:00.000Z",
+          projectId: null,
+          parentThreadId: null,
+          isSubagentChild: false,
+          actor: { type: "system", label: "pull request watch" },
+          threadId: workerId,
+          pullRequests: [{ host: "github.com", repository: "acme/app", number: 77 }],
+          outcome: "updated",
+          summary: "#77: new comments",
+          watchEnded: false,
+        };
+        const projections = {
+          findThread: () =>
+            Effect.succeed({
+              id: workerId,
+              deletedAt: null,
+              archivedAt: null,
+              pendingRuntimeRequest: null,
+              pendingBackgroundTasks: [
+                { taskId: "pull-request-watch:acme/app#77", kind: "monitor" },
+              ],
+              pullRequests: [
+                {
+                  host: "github.com",
+                  repository: "acme/app",
+                  number: 77,
+                  url: "https://github.com/acme/app/pull/77",
+                  source: "created",
+                  linkedAt: "2026-12-09T10:00:00.000Z",
+                  watch: { startedAt: "2026-12-09T10:00:00.000Z" },
+                  snapshot: {
+                    state: "open",
+                    title: "Fix cache",
+                    headBranch: "fix-cache",
+                    baseBranch: "main",
+                    isDraft: false,
+                    updatedAt: "2026-12-09T11:55:00.000Z",
+                    syncedAt: "2026-12-09T11:55:00.000Z",
+                    reviewDecision: "approved",
+                    checksState: "passing",
+                    mergeability: "clean",
+                  },
+                  stack: null,
+                },
+              ],
+            } as never),
+          getThreadRecords: (_id: ThreadId, fields: ReadonlyArray<string>) =>
+            Effect.succeed(
+              (fields.includes("messages")
+                ? { messages: [{ id: wakeMsgId, text: "- 1 new comment:\n  - dev: nit" }] }
+                : {
+                    runs: [
+                      {
+                        id: RunId.make("run:wake:77"),
+                        threadId: workerId,
+                        ordinal: 2,
+                        status: "running",
+                        providerInstanceId: ProviderInstanceId.make("codex"),
+                        userMessageId: wakeMsgId,
+                        startedAt: DateTime.makeUnsafe("2026-12-09T12:00:01.000Z"),
+                        completedAt: null,
+                      },
+                    ],
+                  }) as never,
+            ),
+        };
+        assert.isTrue(yield* nukoCommentsForRunningWorker(prEvent, projections));
+        assert.isFalse(
+          yield* nukoCommentsForRunningWorker(
+            { ...prEvent, summary: "#77: checks failed, new comments" },
+            projections,
+          ),
+        );
+
+        // 3. GitHub watcher semantic digests suppress volatile issue churn and fire on semantic changes.
+        const ghStart = {
+          type: "github" as const,
+          repos: { "acme/app": { since: "2026-12-01T00:00:00Z", seen: [] } },
+        };
+        const baseItem = {
+          number: 5,
+          updated_at: "2026-12-01T01:00:00Z",
+          title: "Issue 5",
+          body: "Initial body",
+          state: "open",
+          comments: 1,
+          labels: [{ name: "triage" }],
+          user: { login: "octo" },
+          html_url: "https://github.com/acme/app/issues/5",
+        };
+        const r1 = readGithub(ghStart, "acme/app", JSON.stringify([baseItem]));
+        const r2 = readGithub(
+          r1.cursor as typeof ghStart,
+          "acme/app",
+          JSON.stringify([{ ...baseItem, updated_at: "2026-12-01T02:00:00Z" }]),
+        );
+        const r3 = readGithub(
+          r2.cursor as typeof ghStart,
+          "acme/app",
+          JSON.stringify([{ ...baseItem, updated_at: "2026-12-01T03:00:00Z", comments: 2 }]),
+        );
+        assert.lengthOf(r1.events, 1);
+        assert.lengthOf(r2.events, 0);
+        assert.lengthOf(r3.events, 1);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

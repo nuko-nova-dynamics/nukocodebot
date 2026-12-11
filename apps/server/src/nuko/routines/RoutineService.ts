@@ -85,6 +85,7 @@ import {
   isMorningBrief,
   morningBriefText,
   morningBriefWakeText,
+  recordBriefMailExtractionsFromRun,
 } from "../morningBrief.ts";
 import * as ServerConfig from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
@@ -1388,13 +1389,14 @@ const make = Effect.gen(function* () {
       result.kind === "attention" && !brief && owner?.kind !== "dream" && !needsOwnerNow
         ? attentionSignature(`${result.text}\n---\n${unclippedAttention}`)
         : null;
+    const settledAt = DateTime.formatIso(yield* DateTime.now);
     const settlement = yield* saveLock.withPermit(
       Effect.gen(function* () {
         const outcomeRow = yield* settleOccurrence(sql, occurrence, {
           runOrdinal: run.ordinal,
           kind: result.kind,
           text: result.text,
-          at: DateTime.formatIso(yield* DateTime.now),
+          at: settledAt,
           wakeText: text,
           wakeSummary:
             text === null
@@ -1448,6 +1450,15 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.ignoreCause({ log: true }));
     yield* notify;
+    if (brief) {
+      yield* recordBriefMailExtractionsFromRun(sql, {
+        occurrenceId: occurrence.occurrenceId,
+        briefReply: finalReply ?? "",
+        settledBriefText: result.text,
+        nowIso: settledAt,
+        classifiedKind: classified.kind,
+      }).pipe(Effect.ignoreCause({ log: true }));
+    }
     yield* deliverWake(occurrence.occurrenceId);
     if (
       settlement.completedPauseId !== null &&

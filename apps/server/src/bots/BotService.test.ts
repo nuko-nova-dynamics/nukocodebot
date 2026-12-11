@@ -637,17 +637,87 @@ it.effect.each([
 );
 
 it.effect.each([
-  ["new comments while the worker runs other work", "#506: new comments", "running", 0],
-  ["new comments on two PRs while it runs", "#506: new comments; #508: new comments", "running", 0],
-  ["new comments whose turn ended before the Bot heard", "#506: new comments", "ended-after", 0],
-  ["new comments that started the worker's turn", "#506: new comments", "started-by-wake", 1],
-  ["new comments while the worker is idle", "#506: new comments", "ended-before", 1],
-  ["failed checks while the worker runs", "#506: checks failed, new comments", "running", 1],
+  [
+    "new comments on a watched PR with a queued wake while the worker runs other work",
+    "#506: new comments",
+    "running-with-wake",
+    0,
+  ],
+  [
+    "new comments on two watched PRs with a queued wake while it runs",
+    "#506: new comments; #508: new comments",
+    "running-two-prs",
+    0,
+  ],
+  [
+    "new comments whose prior turn ended while the wake run is queued",
+    "#506: new comments",
+    "ended-after-with-wake",
+    0,
+  ],
+  [
+    "new comments on a watched PR that started the worker's turn",
+    "#506: new comments",
+    "started-by-wake",
+    0,
+  ],
+  [
+    "new comments while the worker runs unrelated work with no wake run",
+    "#506: new comments",
+    "running-no-wake",
+    1,
+  ],
+  [
+    "new comments while the worker is idle with no wake run",
+    "#506: new comments",
+    "ended-before",
+    1,
+  ],
+  [
+    "failed checks while the worker runs",
+    "#506: checks failed, new comments",
+    "running-with-wake",
+    1,
+  ],
 ] as const)(
-  "pull request news wakes the Bot unless the running worker handles it: %s",
+  "pull request news wakes the Bot unless the watched worker has an active or queued wake handling it: %s",
   ([, summary, worker, wakes]) => {
     const { orchestration, worker: thread, record } = setupWorker();
     thread.pendingBackgroundTasks = [];
+    const watchedPr = (number: number) => ({
+      host: "github.com",
+      repository: "nuko-nova-dynamics/nuko",
+      number,
+      url: `https://github.com/nuko-nova-dynamics/nuko/pull/${number}`,
+      source: "created" as const,
+      linkedAt: "2026-11-19T23:00:00.000Z",
+      watch: {
+        startedAt: "2026-11-19T23:00:00.000Z",
+        headSha: null,
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarksThrough: "2026-11-19T23:55:00.000Z",
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+      },
+      snapshot: {
+        state: "open" as const,
+        title: `PR #${number}`,
+        headBranch: `pr-${number}`,
+        baseBranch: "main",
+        isDraft: false,
+        updatedAt: "2026-11-19T23:55:00.000Z",
+        syncedAt: "2026-11-19T23:55:00.000Z",
+        reviewDecision: null,
+        checksState: "passing" as const,
+        mergeability: "mergeable" as const,
+      },
+      stack: null,
+    });
+    thread.pullRequests =
+      worker === "running-two-prs" ? [watchedPr(506), watchedPr(508)] : [watchedPr(506)];
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
       const wakeMessage = MessageId.make("message:pr-watch:fixture");
@@ -655,26 +725,59 @@ it.effect.each([
       const arrived = DateTime.makeUnsafe(base.occurredAt);
       const other = yield* record(1, "julio", "", false);
       const entry = orchestration.workerRuns.get(other.runId)!;
+      const isRunningOther =
+        worker === "running-with-wake" ||
+        worker === "running-two-prs" ||
+        worker === "running-no-wake";
       entry.run = {
         ...entry.run,
-        status: worker === "running" || worker === "started-by-wake" ? "running" : "completed",
+        status: isRunningOther || worker === "started-by-wake" ? "running" : "completed",
         startedAt: DateTime.subtract(arrived, { minutes: 1 }),
         completedAt:
-          worker === "ended-after"
+          worker === "ended-after-with-wake"
             ? DateTime.add(arrived, { seconds: 1 })
             : worker === "ended-before"
               ? DateTime.subtract(arrived, { seconds: 1 })
               : null,
         ...(worker === "started-by-wake" ? { userMessageId: wakeMessage } : {}),
       };
-      thread.activeRunId =
-        worker === "running" || worker === "started-by-wake" ? other.runId : null;
+      entry.messages = [
+        ...entry.messages,
+        { id: wakeMessage, text: '- 1 new comment:\n  - reviewer: "Small nit"' },
+      ];
+      if (
+        worker === "running-with-wake" ||
+        worker === "running-two-prs" ||
+        worker === "ended-after-with-wake"
+      ) {
+        const wakeRunId = RunId.make(`run:wake:${other.runId}`);
+        orchestration.workerRuns.set(wakeRunId, {
+          threadId: thread.id,
+          run: {
+            ...entry.run,
+            id: wakeRunId,
+            ordinal: 2,
+            status: "queued",
+            userMessageId: wakeMessage,
+            startedAt: null,
+            completedAt: null,
+          },
+          messages: [],
+        });
+      }
+      thread.activeRunId = isRunningOther || worker === "started-by-wake" ? other.runId : null;
       const event = {
         ...base,
         actor: { type: "system", label: "pull request watch" },
         type: "pr.watch_wake",
         threadId: thread.id,
-        pullRequests: [{ host: "github.com", repository: "nuko-nova-dynamics/nuko", number: 506 }],
+        pullRequests:
+          worker === "running-two-prs"
+            ? [
+                { host: "github.com", repository: "nuko-nova-dynamics/nuko", number: 506 },
+                { host: "github.com", repository: "nuko-nova-dynamics/nuko", number: 508 },
+              ]
+            : [{ host: "github.com", repository: "nuko-nova-dynamics/nuko", number: 506 }],
         outcome: "updated",
         summary,
         watchEnded: false,

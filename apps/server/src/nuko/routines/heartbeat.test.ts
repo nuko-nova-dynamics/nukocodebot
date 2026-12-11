@@ -32,7 +32,14 @@ import * as HistorySearchService from "../memory/HistorySearchService.ts";
 import * as ProposalService from "../proposals/ProposalService.ts";
 import * as WaitService from "../waits/WaitService.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
-import { heartbeatModel, heartbeatRunText } from "./heartbeat.ts";
+import {
+  canSkipUnchangedHeartbeat,
+  heartbeatModel,
+  heartbeatRunText,
+  heartbeatSnapshotFingerprint,
+  type HeartbeatSnapshot,
+} from "./heartbeat.ts";
+import { type ProjectOpenPullRequest } from "../pullRequests/github.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
 import { RoutineToolkit, routineToolHandlers } from "./mcp.ts";
 import * as RoutineService from "./RoutineService.ts";
@@ -723,3 +730,281 @@ it.effect(
     );
   },
 );
+
+it("injects localWorkers, peerLinks, and projectPullRequests into heartbeatRunText and scrubs volatile timestamps from fingerprints", () => {
+  const samplePr: ProjectOpenPullRequest = {
+    url: "https://github.com/acme/app/pull/15",
+    title: "Add billing retries",
+    repo: "acme/app",
+    number: 15,
+    author: "teammate",
+    state: "ready",
+    why: "checks passed",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    reviewDecision: "APPROVED",
+    checksState: "SUCCESS",
+    headSha: "a".repeat(40),
+    commentCount: 1,
+    reviewCount: 1,
+    updatedAt: "2026-12-08T10:00:00.000Z",
+  };
+  const base: HeartbeatSnapshot = {
+    at: "2026-12-08T10:00:00.000Z",
+    today: "2026-12-08",
+    openWork: [],
+    openWorkHidden: 0,
+    goals: [],
+    projects: ["Acme App (/tmp/acme)"],
+    routines: [
+      {
+        title: "CI watch",
+        result: { kind: "nothing", text: "", at: "2026-12-08T09:00:00.000Z" },
+      },
+    ],
+    lastHeartbeat: { kind: "nothing", text: "", at: "2026-12-08T09:00:00.000Z" },
+    nuko: null,
+    pullRequests: null,
+    projectPullRequests: { open: [samplePr], total: 1, complete: true },
+    localWorkers: [
+      {
+        threadId: "thread:worker-1",
+        title: "Investigate flaky test",
+        runStatus: "completed",
+        lastRunId: "run:1",
+        hasPendingRequest: false,
+      },
+    ],
+    peerLinks: [
+      {
+        environmentId: "env:mac",
+        label: "mac-studio",
+        access: "full-access",
+        expiresAt: "2026-12-30T00:00:00.000Z",
+        expiryBucket: "ok",
+        lastError: null,
+        fenced: false,
+        unreachableSince: null,
+      },
+    ],
+  };
+
+  // Pre-injected prompt includes local workers, linked machines, and project PRs.
+  const prompt = heartbeatRunText(base);
+  assert.include(prompt, "- Project open pull requests (0 blocked, 1 ready, 0 working):");
+  assert.include(
+    prompt,
+    'acme/app#15 (ready, checks passed, by teammate, 1c/1r): "Add billing retries"',
+  );
+  assert.include(prompt, "- Local workers (already read by Nuko");
+  assert.include(prompt, '"Investigate flaky test" (completed; threadId thread:worker-1)');
+  assert.include(prompt, "- Linked machines (already read by Nuko):");
+  assert.include(prompt, "mac-studio (env:mac): reachable");
+
+  // Volatile routine.result.at (ONLY for kind === "nothing") and PR updatedAt changes do NOT bust the fingerprint.
+  const hash1 = heartbeatSnapshotFingerprint(base, NUKO_HEARTBEAT_CHECKLIST);
+  const hashNoisyTick = heartbeatSnapshotFingerprint(
+    {
+      ...base,
+      at: "2026-12-08T11:00:00.000Z",
+      routines: [
+        {
+          title: "CI watch",
+          result: { kind: "nothing", text: "", at: "2026-12-08T10:55:00.000Z" },
+        },
+      ],
+      projectPullRequests: {
+        open: [{ ...samplePr, updatedAt: "2026-12-08T10:50:00.000Z" }],
+        total: 1,
+        complete: true,
+      },
+    },
+    NUKO_HEARTBEAT_CHECKLIST,
+  );
+  assert.strictEqual(hash1, hashNoisyTick);
+
+  // For routines with outcome === "attention", routine.result.at MUST stay in the fingerprint!
+  const attentionAt1 = heartbeatSnapshotFingerprint(
+    {
+      ...base,
+      routines: [
+        {
+          title: "CI watch",
+          result: { kind: "attention", text: "Flaky test failed", at: "2026-12-08T09:00:00.000Z" },
+        },
+      ],
+    },
+    NUKO_HEARTBEAT_CHECKLIST,
+  );
+  const attentionAt2 = heartbeatSnapshotFingerprint(
+    {
+      ...base,
+      routines: [
+        {
+          title: "CI watch",
+          result: { kind: "attention", text: "Flaky test failed", at: "2026-12-08T10:00:00.000Z" },
+        },
+      ],
+    },
+    NUKO_HEARTBEAT_CHECKLIST,
+  );
+  assert.notStrictEqual(attentionAt1, attentionAt2);
+
+  // Worker pending request ID/kind changes and stall-state transitions MUST bust the fingerprint.
+  const workerPendingReq1 = heartbeatSnapshotFingerprint(
+    {
+      ...base,
+      localWorkers: [
+        {
+          threadId: "thread:worker-1",
+          title: "Investigate flaky test",
+          runStatus: "running",
+          lastRunId: "run:1",
+          hasPendingRequest: true,
+          pendingRequests: ["req-1:approval"],
+          stallState: "active",
+        },
+      ],
+    },
+    NUKO_HEARTBEAT_CHECKLIST,
+  );
+  const workerPendingReq2 = heartbeatSnapshotFingerprint(
+    {
+      ...base,
+      localWorkers: [
+        {
+          threadId: "thread:worker-1",
+          title: "Investigate flaky test",
+          runStatus: "running",
+          lastRunId: "run:1",
+          hasPendingRequest: true,
+          pendingRequests: ["req-2:user_input"],
+          stallState: "active",
+        },
+      ],
+    },
+    NUKO_HEARTBEAT_CHECKLIST,
+  );
+  const workerStalled = heartbeatSnapshotFingerprint(
+    {
+      ...base,
+      localWorkers: [
+        {
+          threadId: "thread:worker-1",
+          title: "Investigate flaky test",
+          runStatus: "running",
+          lastRunId: "run:1",
+          hasPendingRequest: true,
+          pendingRequests: ["req-1:approval"],
+          stallState: "stalled",
+        },
+      ],
+    },
+    NUKO_HEARTBEAT_CHECKLIST,
+  );
+  assert.notStrictEqual(workerPendingReq1, workerPendingReq2);
+  assert.notStrictEqual(workerPendingReq1, workerStalled);
+
+  // Project-owning Bot CAN skip when complete project PR state is unchanged.
+  assert.isTrue(
+    canSkipUnchangedHeartbeat({
+      isManual: false,
+      checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
+      isChief: false,
+      hasProjects: true,
+      lastHeartbeat: base.lastHeartbeat,
+      pullRequests: null,
+      projectPullRequests: base.projectPullRequests,
+      previousHash: hash1,
+      currentHash: hashNoisyTick,
+    }),
+  );
+
+  // Incomplete, errored, peerLinksError, or verifyCommand standing goals fail closed (never skip).
+  assert.isFalse(
+    canSkipUnchangedHeartbeat({
+      isManual: false,
+      checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
+      isChief: false,
+      hasProjects: true,
+      lastHeartbeat: base.lastHeartbeat,
+      pullRequests: null,
+      projectPullRequests: { open: [samplePr], total: 55, complete: false },
+      previousHash: hash1,
+      currentHash: hashNoisyTick,
+    }),
+  );
+  assert.isFalse(
+    canSkipUnchangedHeartbeat({
+      isManual: false,
+      checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
+      isChief: false,
+      hasProjects: true,
+      lastHeartbeat: base.lastHeartbeat,
+      pullRequests: null,
+      projectPullRequests: { error: "gh timeout" },
+      previousHash: hash1,
+      currentHash: hashNoisyTick,
+    }),
+  );
+  assert.isFalse(
+    canSkipUnchangedHeartbeat({
+      isManual: false,
+      checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
+      isChief: false,
+      hasProjects: true,
+      lastHeartbeat: base.lastHeartbeat,
+      pullRequests: null,
+      projectPullRequests: base.projectPullRequests,
+      previousHash: hash1,
+      currentHash: hashNoisyTick,
+      peerLinksError: true,
+    }),
+  );
+  assert.isFalse(
+    canSkipUnchangedHeartbeat({
+      isManual: false,
+      checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
+      isChief: false,
+      hasProjects: true,
+      lastHeartbeat: base.lastHeartbeat,
+      pullRequests: null,
+      projectPullRequests: base.projectPullRequests,
+      previousHash: hash1,
+      currentHash: hashNoisyTick,
+      hasVerifyCommandGoals: true,
+    }),
+  );
+
+  // Every semantic project PR mutation (including reviewRequests, checkContexts, and comment/review edits) invalidates the fingerprint.
+  const prMutations: ReadonlyArray<Partial<ProjectOpenPullRequest>> = [
+    { checksState: "FAILURE", state: "blocked", why: "checks failing" },
+    { reviewDecision: "CHANGES_REQUESTED", state: "blocked", why: "changes requested" },
+    { commentCount: 2 },
+    { reviewCount: 2 },
+    { mergeable: "CONFLICTING", state: "blocked", why: "merge conflicts" },
+    { isDraft: true, state: "working", why: "draft" },
+    { headSha: "b".repeat(40) },
+    { reviewRequests: ["reviewer-1", "team:acme/core"] },
+    { reviewRequests: ["enterprise-team:security-reviewers"] },
+    { checkContexts: [{ name: "lint", status: "COMPLETED", conclusion: "FAILURE" }] },
+    { latestCommentUpdatedAt: "2026-12-08T10:30:00.000Z" },
+    { latestReviewUpdatedAt: "2026-12-08T10:35:00.000Z" },
+    { commentsDigest: "abc123" },
+    { reviewsDigest: "def456" },
+  ];
+  for (const mutation of prMutations) {
+    const mutatedHash = heartbeatSnapshotFingerprint(
+      {
+        ...base,
+        projectPullRequests: {
+          open: [{ ...samplePr, ...mutation }],
+          total: 1,
+          complete: true,
+        },
+      },
+      NUKO_HEARTBEAT_CHECKLIST,
+    );
+    assert.notStrictEqual(hash1, mutatedHash);
+  }
+});

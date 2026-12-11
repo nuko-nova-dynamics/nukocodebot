@@ -2,10 +2,28 @@ import { assert, beforeEach, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { readDraftReplies, readSentMail, type SentMail } from "./sentMail.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import {
+  BRIEF_MAIL_EXTRACTION_PROMPT_VERSION,
+  briefMailExtractionCacheKey,
+  deletePendingBriefMailThreads,
+  ensureBriefMailExtractionsTable,
+  hashSentMailThread,
+  loadBriefMailExtractionCache,
+  loadPendingBriefMailThreads,
+  MAIL_CACHE_RETENTION_DAYS,
+  partitionSentMailByCache,
+  readDraftReplies,
+  readSentMail,
+  savePendingBriefMailThreads,
+  type SentMail,
+  type SentMailThread,
+  upsertBriefMailExtractions,
+} from "./sentMail.ts";
 import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
 
 beforeEach(() => swapNukoOwner(JULIO_OWNER));
@@ -316,4 +334,173 @@ it.effect("pairs each draft with what Julio sent after it, once, and strips quot
     assert.deepStrictEqual(result.skipped, { unsent: 2, unchanged: 1, ambiguous: 1 });
     assert.isNull(result.gap);
   }),
+);
+
+it.effect(
+  "stores content-addressed mail extractions keyed by (threadId, contentHash) and fails open on corrupt JSON or prompt bumps",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* TestClock.setTime(Date.parse("2026-12-09T08:00:00.000Z"));
+      yield* ensureBriefMailExtractionsTable(sql);
+
+      const threadA: SentMailThread = {
+        id: "thr_a",
+        subject: "Contract",
+        messages: [
+          {
+            from: "julio@acme.test",
+            to: "ana@acme.test",
+            sentByJulio: true,
+            at: "2026-12-08T10:00:00.000Z",
+            text: "I will send the signed contract tomorrow.",
+          },
+        ],
+      };
+      const threadAReply: SentMailThread = {
+        ...threadA,
+        messages: [
+          ...threadA.messages,
+          {
+            from: "ana@acme.test",
+            to: "julio@acme.test",
+            sentByJulio: false,
+            at: "2026-12-09T07:00:00.000Z",
+            text: "Received, thanks!",
+          },
+        ],
+      };
+      const hash1 = hashSentMailThread(threadA);
+      const hash2 = hashSentMailThread(threadAReply);
+      assert.notStrictEqual(hash1, hash2);
+
+      yield* upsertBriefMailExtractions(sql, [
+        {
+          threadId: threadA.id,
+          contentHash: hash1,
+          promptVersion: BRIEF_MAIL_EXTRACTION_PROMPT_VERSION,
+          subject: threadA.subject,
+          promises: ["Send Ana the signed contract"],
+          unansweredAsks: [],
+          isSpamOrNoise: false,
+          updatedAt: "2026-12-09T08:00:00.000Z",
+        },
+      ]);
+
+      // Insert a corrupt row to verify fail-open loading.
+      yield* sql`
+        INSERT INTO nuko_brief_mail_extractions (
+          thread_id, content_hash, prompt_version, subject, extracted_json, updated_at
+        ) VALUES (
+          'thr_corrupt', 'deadbeef', ${BRIEF_MAIL_EXTRACTION_PROMPT_VERSION},
+          'Corrupt', '{not-json', '2026-12-09T08:00:00.000Z'
+        )
+      `;
+
+      const cache = yield* loadBriefMailExtractionCache(sql);
+      assert.strictEqual(cache.size, 1);
+      assert.isDefined(cache.get(briefMailExtractionCacheKey(threadA.id, hash1)));
+
+      // Unchanged thread hits cache; replied thread misses cache; bumped prompt version misses cache.
+      const hitPartition = partitionSentMailByCache([threadA], cache);
+      assert.lengthOf(hitPartition.cached, 1);
+      assert.lengthOf(hitPartition.uncached, 0);
+
+      const missPartition = partitionSentMailByCache([threadAReply], cache);
+      assert.lengthOf(missPartition.cached, 0);
+      assert.lengthOf(missPartition.uncached, 1);
+
+      const versionBump = partitionSentMailByCache([threadA], cache, "v2");
+      assert.lengthOf(versionBump.cached, 0);
+      assert.lengthOf(versionBump.uncached, 1);
+
+      // Retention is aligned to 14 days, secrets are masked before SQLite persistence, and pending
+      // extraction inputs persist in SQLite keyed by occurrenceId.
+      assert.strictEqual(MAIL_CACHE_RETENTION_DAYS, 14);
+      yield* savePendingBriefMailThreads(
+        sql,
+        "occ:test-1",
+        [{ threadId: "thr_sec", contentHash: "h1", subject: "Key api_key=sk-topsecret123456" }],
+        "2026-12-09T08:00:00.000Z",
+      );
+      const pending = yield* loadPendingBriefMailThreads(sql, "occ:test-1");
+      assert.lengthOf(pending, 1);
+      assert.notInclude(pending[0]!.subject, "sk-topsecret123456");
+      yield* deletePendingBriefMailThreads(sql, "occ:test-1");
+      assert.lengthOf(yield* loadPendingBriefMailThreads(sql, "occ:test-1"), 0);
+
+      // 15-day-old cache entry is pruned on upsert (retention = 14 days).
+      yield* upsertBriefMailExtractions(sql, [
+        {
+          threadId: "thr_old",
+          contentHash: "h_old",
+          promptVersion: BRIEF_MAIL_EXTRACTION_PROMPT_VERSION,
+          subject: "Old",
+          promises: [],
+          unansweredAsks: [],
+          isSpamOrNoise: true,
+          updatedAt: "2026-11-20T08:00:00.000Z",
+        },
+        {
+          threadId: "thr_secret_out",
+          contentHash: "h_sec",
+          promptVersion: BRIEF_MAIL_EXTRACTION_PROMPT_VERSION,
+          subject: "Token token=sk-secret987654321",
+          promises: ["Share token=sk-secret987654321 with Bob"],
+          unansweredAsks: [],
+          isSpamOrNoise: false,
+          updatedAt: "2026-12-09T08:00:00.000Z",
+        },
+      ]);
+      const afterPrune = yield* loadBriefMailExtractionCache(sql);
+      assert.isUndefined(afterPrune.get(briefMailExtractionCacheKey("thr_old", "h_old")));
+      const maskedEntry = afterPrune.get(briefMailExtractionCacheKey("thr_secret_out", "h_sec"));
+      assert.isDefined(maskedEntry);
+      assert.notInclude(maskedEntry!.subject, "sk-secret987654321");
+      assert.notInclude(maskedEntry!.promises[0] ?? "", "sk-secret987654321");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "filters out expired extractions and expired pending rows on READ even without a subsequent write",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* TestClock.setTime(Date.parse("2026-12-09T08:00:00.000Z"));
+      yield* ensureBriefMailExtractionsTable(sql);
+
+      // Persist valid extraction and pending rows at T0.
+      yield* upsertBriefMailExtractions(sql, [
+        {
+          threadId: "thr_expiring",
+          contentHash: "hash_exp",
+          promptVersion: BRIEF_MAIL_EXTRACTION_PROMPT_VERSION,
+          subject: "Expiring thread",
+          promises: ["Follow up with Ana"],
+          unansweredAsks: [],
+          isSpamOrNoise: false,
+          updatedAt: "2026-12-09T08:00:00.000Z",
+        },
+      ]);
+      yield* savePendingBriefMailThreads(
+        sql,
+        "occ:expiring-1",
+        [{ threadId: "thr_expiring", contentHash: "hash_exp", subject: "Expiring thread" }],
+        "2026-12-09T08:00:00.000Z",
+      );
+
+      // Confirm both are readable before expiration.
+      assert.strictEqual((yield* loadBriefMailExtractionCache(sql)).size, 1);
+      assert.lengthOf(yield* loadPendingBriefMailThreads(sql, "occ:expiring-1"), 1);
+
+      // Advance clock past MAIL_CACHE_RETENTION_DAYS (14 days) WITHOUT performing any subsequent write.
+      yield* TestClock.adjust("15 days");
+
+      // Neither expired extractions nor expired pending rows may be returned on read.
+      const expiredCache = yield* loadBriefMailExtractionCache(sql);
+      assert.strictEqual(expiredCache.size, 0);
+      assert.isUndefined(expiredCache.get(briefMailExtractionCacheKey("thr_expiring", "hash_exp")));
+      const expiredPending = yield* loadPendingBriefMailThreads(sql, "occ:expiring-1");
+      assert.lengthOf(expiredPending, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
