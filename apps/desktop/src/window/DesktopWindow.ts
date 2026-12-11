@@ -54,12 +54,6 @@ import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
-import {
-  getAppWindowMaterialOptions,
-  getOpaqueWindowBackgroundColor,
-  resolveAppWindowMaterial,
-  VIBRANCY_WINDOW_OPTIONS,
-} from "./WindowMaterial.ts";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -182,6 +176,10 @@ function getIconOption(
   });
 }
 
+function getInitialWindowBackgroundColor(shouldUseDarkColors: boolean): string {
+  return shouldUseDarkColors ? "#000000" : "#ffffff";
+}
+
 type DisplayBounds = Pick<Electron.Rectangle, "x" | "y" | "width" | "height">;
 
 // A window snapped to a display edge can be reported 1px past that edge.
@@ -281,7 +279,7 @@ function buildConnectingSplashDataUrl(
   shouldUseDarkColors: boolean,
   progress: DatabaseMigrationProgress | null,
 ): string {
-  const background = getOpaqueWindowBackgroundColor(shouldUseDarkColors);
+  const background = getInitialWindowBackgroundColor(shouldUseDarkColors);
   const label = shouldUseDarkColors ? "#9ca3af" : "#6b7280";
   const accent = shouldUseDarkColors ? "#f8fafc" : "#1f2937";
   const track = shouldUseDarkColors ? "rgba(248,250,252,0.18)" : "rgba(31,41,55,0.18)";
@@ -369,17 +367,13 @@ function syncWindowAppearance(
   hasTitleBarOverlay: boolean,
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
-  hasVibrancy: boolean,
 ): Effect.Effect<void> {
   return Effect.sync(() => {
     if (window.isDestroyed()) {
       return;
     }
 
-    // A theme color would cover the vibrancy, so those windows stay transparent.
-    if (!hasVibrancy) {
-      window.setBackgroundColor(getOpaqueWindowBackgroundColor(shouldUseDarkColors));
-    }
+    window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
     const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
     if (hasTitleBarOverlay && typeof titleBarOverlay === "object") {
       window.setTitleBarOverlay(titleBarOverlay);
@@ -438,9 +432,6 @@ export const make = Effect.gen(function* () {
   // process and state. One IPC call from the app's top frame buys one window with that name.
   const allowedThreadPopoutNames = new Set<string>();
   const threadPopouts = new Map<string, Electron.BrowserWindow>();
-  const vibrancyWindows = new WeakSet<Electron.BrowserWindow>();
-  const appWindowMaterialOptions = (shouldUseDarkColors: boolean) =>
-    getAppWindowMaterialOptions(environment.platform, shouldUseDarkColors);
 
   const dismissConnectingSplash = Effect.gen(function* () {
     const splash = yield* Ref.getAndSet(splashWindowRef, Option.none());
@@ -518,7 +509,7 @@ export const make = Effect.gen(function* () {
       show: false,
       autoHideMenuBar: true,
       ...(environment.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
-      ...appWindowMaterialOptions(shouldUseDarkColors),
+      backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
       ...iconOption,
       title: environment.displayName,
       ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
@@ -541,7 +532,6 @@ export const make = Effect.gen(function* () {
     }
 
     pendingMainReveals.set(window, Effect.void);
-    if (resolveAppWindowMaterial(environment.platform) === "vibrancy") vibrancyWindows.add(window);
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
@@ -833,10 +823,7 @@ export const make = Effect.gen(function* () {
           minWidth: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.width,
           minHeight: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
           autoHideMenuBar: true,
-          // A pop-out copies the main page's root attributes, so it gets the same material.
-          ...(vibrancyWindows.has(window)
-            ? VIBRANCY_WINDOW_OPTIONS
-            : { backgroundColor: window.getBackgroundColor() }),
+          backgroundColor: window.getBackgroundColor(),
           ...iconOption,
         },
       };
@@ -897,7 +884,6 @@ export const make = Effect.gen(function* () {
     });
     window.webContents.on("did-create-window", (popout, { frameName }) => {
       threadPopouts.set(frameName, popout);
-      if (vibrancyWindows.has(window)) vibrancyWindows.add(popout);
       // The app runs in this window's page. A covered or minimized page stops its frames,
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
@@ -1273,7 +1259,7 @@ export const make = Effect.gen(function* () {
       center: true,
       show: false,
       skipTaskbar: false,
-      backgroundColor: getOpaqueWindowBackgroundColor(shouldUseDarkColors),
+      backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
       title: environment.displayName,
       webPreferences: {
         contextIsolation: true,
@@ -1437,13 +1423,7 @@ export const make = Effect.gen(function* () {
     syncAppearance: Effect.gen(function* () {
       const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
       yield* electronWindow.syncAllAppearance((window, { titleBarOverlay }) =>
-        syncWindowAppearance(
-          window,
-          titleBarOverlay,
-          shouldUseDarkColors,
-          environment.platform,
-          vibrancyWindows.has(window),
-        ),
+        syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
       );
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });

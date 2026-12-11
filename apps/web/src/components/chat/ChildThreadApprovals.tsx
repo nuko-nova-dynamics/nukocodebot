@@ -43,19 +43,10 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
 export function OtherThreadApproval({
   thread,
   approval,
-  part = "all",
 }: {
   thread: ScopedThreadRef;
   approval: ThreadPendingApproval;
-  /**
-   * nuko: "actions" draws only the answers and what blocks them; "context" only what surrounds
-   * the request (hooks, app, reason, full access), for a card that shows the request itself.
-   */
-  part?: "all" | "actions" | "context";
 }) {
-  const showRequest = part === "all";
-  const showContext = part !== "actions";
-  const showActions = part !== "context";
   const connected = Option.isSome(usePreparedConnection(thread.environmentId));
   const canRespond =
     useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) && connected;
@@ -67,65 +58,59 @@ export function OtherThreadApproval({
   const notice = !connected ? gt`Not connected` : error;
   return (
     <>
-      {!showContext ? null : approval.pushHooks ? (
+      {approval.pushHooks ? (
         <>
-          {showRequest ? <p className="mb-1">{messages(PUSH_HOOKS_APPROVAL_QUESTION)}</p> : null}
+          <p className="mb-1">{messages(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
           <PushHooksApprovalDetails pushHooks={approval.pushHooks} />
         </>
-      ) : showRequest ? (
+      ) : (
         <ApprovalText text={approval.detail || approval.requestKind} />
-      ) : null}
-      {showContext && approval.appName ? (
-        <p className="mt-2 text-muted-foreground">{approval.appName}</p>
-      ) : null}
-      {showActions && approval.responseCapability !== "live" ? (
+      )}
+      {approval.appName ? <p className="mt-2 text-muted-foreground">{approval.appName}</p> : null}
+      {approval.responseCapability !== "live" ? (
         <p className="mt-2 text-warning">
           <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
         </p>
       ) : null}
-      {showContext && approval.reason ? (
-        <p className="mt-2 text-muted-foreground">{approval.reason}</p>
-      ) : null}
-      {showContext && approval.fullAccessOverride ? (
+      {approval.reason ? <p className="mt-2 text-muted-foreground">{approval.reason}</p> : null}
+      {approval.fullAccessOverride ? (
         <p className="mt-2 text-muted-foreground">
           {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
         </p>
       ) : null}
-      {!showActions ? null : (
-        <div className="mt-2 flex flex-wrap gap-2">
-          <ComposerPendingApprovalActions
-            requestId={approval.requestId}
-            isResponding={responding}
-            canRespond={approval.responseCapability === "live"}
-            disabled={!canRespond}
-            options={approval.options}
-            onRespondToApproval={async (requestId, decision) => {
-              if (!canRespond || responding) return;
-              setResponding(true);
-              setError(null);
-              const result = await respond({
-                environmentId: thread.environmentId,
-                input: { threadId: thread.threadId, requestId, decision },
-              });
-              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-                const failure = squashAtomCommandFailure(result);
-                setError(
-                  failure instanceof Error
-                    ? failure.message
-                    : gt`Failed to submit approval decision.`,
-                );
-              }
-              setResponding(false);
-              return result;
-            }}
-          />
-          {notice !== null ? (
-            <p role="alert" className="min-w-0 self-center truncate text-destructive">
-              {notice}
-            </p>
-          ) : null}
-        </div>
-      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <ComposerPendingApprovalActions
+          requestId={approval.requestId}
+          isResponding={responding}
+          canRespond={approval.responseCapability === "live"}
+          disabled={!canRespond}
+          options={approval.options}
+          onRespondToApproval={async (requestId, decision) => {
+            if (!canRespond || responding) return;
+            setResponding(true);
+            setError(null);
+            const result = await respond({
+              environmentId: thread.environmentId,
+              input: { threadId: thread.threadId, requestId, decision },
+            });
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const failure = squashAtomCommandFailure(result);
+              setError(
+                failure instanceof Error
+                  ? failure.message
+                  : gt`Failed to submit approval decision.`,
+              );
+            }
+            setResponding(false);
+            return result;
+          }}
+        />
+        {notice !== null ? (
+          <p role="alert" className="min-w-0 self-center truncate text-destructive">
+            {notice}
+          </p>
+        ) : null}
+      </div>
     </>
   );
 }

@@ -125,12 +125,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
-import {
-  BotPresenceTimelineRow,
-  BotReplyHeader,
-  BotApprovalReceiptTimelineRow,
-  BotTurnFoldTimelineRow,
-} from "../bot/BotTimelineRows";
+import { BotPresenceTimelineRow, BotReplyHeader } from "../bot/BotTimelineRows";
 import {
   BOT_TIMELINE_WINDOW_SIZE,
   BOT_TIMELINE_WINDOW_STEP,
@@ -202,9 +197,7 @@ function timelineListStateFor(identity: string): {
   };
 }
 
-// nuko: botChat.css grows the plain spacer to clear a Bot chat's floating header when a banner
-// turns the fade off.
-const TIMELINE_LIST_HEADER = <div data-timeline-list-header="plain" className="h-3 sm:h-4" />;
+const TIMELINE_LIST_HEADER = <div className="h-3 sm:h-4" />;
 const TIMELINE_LIST_FADE_HEADER = (
   <div className="h-[var(--workspace-titlebar-scroll-fade-height)]" />
 );
@@ -2013,26 +2006,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListHeaderComponent={listHeader}
               ListFooterComponent={timelineListFooter}
             />
-            {/* nuko: a Bot chat reads as a conversation; its turn ticks would float as stray marks. */}
-            {bot !== null ? null : (
-              <TimelineMinimap
-                items={minimapItems}
-                hasPersistentGutter={minimapHasPersistentGutter}
-                hitStrip={minimapHitStrip}
-                currentIndex={minimapCurrentIndex}
-                atEnd={minimapAtEnd}
-                stripMap={minimapStripMap}
-                onWheel={forwardMinimapWheel}
-                onSelect={(item) => {
-                  navigateTimeline();
-                  void listRef.current?.scrollToIndex({
-                    index: item.rowIndex,
-                    animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-                    viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-                  });
-                }}
-              />
-            )}
+            <TimelineMinimap
+              items={minimapItems}
+              hasPersistentGutter={minimapHasPersistentGutter}
+              hitStrip={minimapHitStrip}
+              currentIndex={minimapCurrentIndex}
+              atEnd={minimapAtEnd}
+              stripMap={minimapStripMap}
+              onWheel={forwardMinimapWheel}
+              onSelect={(item) => {
+                navigateTimeline();
+                void listRef.current?.scrollToIndex({
+                  index: item.rowIndex,
+                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+                });
+              }}
+            />
           </TooltipScrollDismissArea>
         </TimelineRowActivityCtx>
       </MarkdownFindContext>
@@ -2267,10 +2257,6 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
       {row.kind === "bot-presence" ? <BotPresenceTimelineRow row={row} /> : null}
-      {row.kind === "nuko-bot-turn-fold" ? <BotTurnFoldTimelineRow row={row} /> : null}
-      {row.kind === "nuko-bot-approval-receipt" ? (
-        <BotApprovalReceiptTimelineRow row={row} />
-      ) : null}
       {row.kind === "nuko-routine-run" ? <NukoRoutineRunTimelineRow row={row} /> : null}
       {row.kind === "nuko-peer-chat" ? <NukoPeerChatTimelineRow row={row} /> : null}
     </>
@@ -2281,7 +2267,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       className={cn(
         isWorkLogRow || isWorkLogEvent
           ? undefined
-          : row.kind === "turn-fold" || row.kind === "working" || row.kind === "nuko-bot-turn-fold" // nuko:
+          : row.kind === "turn-fold" || row.kind === "working"
             ? "pb-1.5"
             : row.kind === "message" && row.groupedWithNext
               ? "pb-1"
@@ -2292,7 +2278,6 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                   row.kind === "event" ||
                   row.kind === "nuko-routine-run" || // nuko:
                   row.kind === "nuko-peer-chat" || // nuko:
-                  row.kind === "nuko-bot-approval-receipt" || // nuko:
                   row.kind === "attempt-fold" ||
                   row.kind === "html-render" ||
                   row.kind === "sent-message" ||

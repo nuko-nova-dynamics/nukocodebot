@@ -88,7 +88,7 @@ export function NukoBotWorkingLine(props: {
   }
   return (
     <div className="flex flex-col gap-1.5 px-1">
-      <div className="flex min-w-0 items-center gap-2 text-sm font-medium text-(--nk-ink-2)">
+      <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
         {props.avatar}
         <span className="min-w-0 truncate">{props.line}</span>
         {steps.length === 0 ? null : (
@@ -96,7 +96,7 @@ export function NukoBotWorkingLine(props: {
             type="button"
             aria-expanded={open}
             onClick={() => setOpen((value) => !value)}
-            className="flex shrink-0 items-center gap-0.5 rounded-xs px-1.5 py-0.5 nk-meta outline-none transition-colors duration-150 hover:bg-(--nk-hover) hover:text-(--nk-ink) focus-visible:ring-2 focus-visible:ring-(--nk-accent) focus-visible:ring-inset motion-reduce:transition-none"
+            className="flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground outline-none transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
           >
             <ChevronRightIcon
               aria-hidden
@@ -114,7 +114,7 @@ export function NukoBotWorkingLine(props: {
       {open && steps.length > 0 ? (
         <ol
           aria-label={gt`Steps so far`}
-          className="nuko-steps-enter ms-9 flex max-h-80 max-w-xl flex-col gap-1.5 overflow-y-auto ps-1 text-sm"
+          className="nuko-steps-enter ms-7 flex max-h-80 max-w-xl flex-col gap-1 overflow-y-auto border-s border-border/70 ps-3 text-xs"
         >
           {steps.map((step) => {
             const secondary = step.rawTool ?? step.detail;
@@ -128,7 +128,7 @@ export function NukoBotWorkingLine(props: {
                   className={cn(
                     "min-w-0 truncate",
                     secondary === undefined ? "flex-1" : "max-w-[60%] shrink-0",
-                    step.state === "failed" ? "text-destructive-foreground" : "text-(--nk-ink-2)",
+                    step.state === "failed" ? "text-destructive-foreground" : "text-foreground/85",
                   )}
                 >
                   {step.label}

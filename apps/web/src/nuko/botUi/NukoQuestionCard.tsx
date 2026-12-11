@@ -15,14 +15,15 @@ import {
   nukoComposerQuestions,
   nukoDraftAnswerMeta,
   nukoDraftCanAnswerByText,
+  nukoOptionLetter,
   nukoQuestionCardView,
   nukoQuestionTicks,
   nukoTypedAnswer,
 } from "@t3tools/shared/nuko/chatCards";
 import { nukoIsBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { CheckIcon, MessageCircleQuestionIcon } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { CheckIcon, MessageCircleQuestionIcon, XIcon } from "lucide-react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { Button } from "~/components/ui/button";
@@ -45,7 +46,6 @@ import {
   setNukoAnswerChoice,
   subscribeNukoAnswerChoice,
 } from "@t3tools/client-runtime/nuko/composer-typing";
-import { NukoDecisionCard, NukoDecisionResolved } from "./NukoDecisionCard";
 import { NukoDraftCard } from "./NukoDraftCard";
 import { botChatEnvironment } from "./state";
 
@@ -82,52 +82,58 @@ nukoQuestionTicks.subscribe(() => {
 });
 
 /**
- * One option of an open multiple-choice card: a checkbox row, with a check and a tint once ticked.
+ * A lettered row: one of the Bot's options, or "Something else". On a multiple-choice card an
+ * option is a checkbox, and a ticked one shows a check and a tinted row.
  */
-function TickRow(props: {
-  ticked: boolean;
-  disabled: boolean;
-  onPick: () => void;
-  label: string;
-  detail?: string | undefined;
+function OptionRow(props: {
+  letter: string;
+  chosen?: boolean;
+  /** A checkbox on an open multiple-choice card. */
+  ticked?: boolean;
+  muted?: boolean;
+  disabled?: boolean;
+  onPick?: () => void;
+  children: ReactNode;
 }) {
-  return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={props.ticked}
-      aria-label={props.label}
-      disabled={props.disabled}
-      onClick={props.onPick}
-      className={cn(
-        "flex w-full min-w-0 items-start gap-3 rounded-xs px-2.5 py-2 text-left text-sm text-(--nk-ink) outline-none hover:bg-(--nk-hover) focus-visible:ring-2 focus-visible:ring-(--nk-accent) focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60",
-        props.ticked && "bg-(--nk-accent-soft)",
-      )}
-    >
+  const checkbox = props.ticked !== undefined;
+  const filled = props.chosen === true || props.ticked === true;
+  const body = (
+    <>
       <span
         aria-hidden
         className={cn(
-          "mt-px grid size-4.5 shrink-0 place-items-center rounded-xs border",
-          props.ticked
-            ? "border-(--nk-accent) bg-(--nk-accent) text-(--nk-accent-ink)"
-            : "border-(--nk-ink-3)",
+          "mt-px grid size-5 shrink-0 place-items-center rounded-md border text-2xs font-medium",
+          filled
+            ? "border-primary bg-primary text-primary-foreground"
+            : "border-border text-muted-foreground",
         )}
       >
-        {props.ticked ? <CheckIcon className="size-3.5" strokeWidth={3} /> : null}
+        {checkbox && filled ? <CheckIcon className="size-3.5" strokeWidth={3} /> : props.letter}
       </span>
-      <OptionText label={props.label} detail={props.detail} />
-    </button>
+      <span className="min-w-0 flex-1">{props.children}</span>
+    </>
   );
-}
-
-function OptionText(props: { label: string; detail?: string | undefined }) {
+  const className = cn(
+    "flex w-full min-w-0 items-start gap-3 rounded-lg px-2 py-1.5 text-left text-sm",
+    props.muted ? "text-muted-foreground" : "text-foreground",
+    props.ticked === true && "bg-primary/8",
+  );
+  if (props.onPick === undefined) {
+    return <div className={cn(className, props.chosen ? "" : "opacity-60")}>{body}</div>;
+  }
   return (
-    <span className="flex min-w-0 flex-1 flex-col items-start text-left">
-      <span>{props.label}</span>
-      {props.detail === undefined ? null : (
-        <span className="text-xs font-normal opacity-80">{props.detail}</span>
+    <button
+      type="button"
+      {...(checkbox ? { role: "checkbox", "aria-checked": props.ticked } : {})}
+      disabled={props.disabled}
+      onClick={props.onPick}
+      className={cn(
+        className,
+        "outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
       )}
-    </span>
+    >
+      {body}
+    </button>
   );
 }
 
@@ -264,84 +270,140 @@ function QuestionCard(props: {
       })
       .finally(() => setBusy(false));
   };
-  const label = gt`Question: ${{ question: props.question }}`;
-  const answerInComposer = () => {
-    const threadRef = scopeThreadRef(props.environmentId, props.botThreadId);
-    setChoice(scopedThreadKey(threadRef), { kind: "card", questionId: props.questionId });
-    // Words already in the composer now answer this card.
-    useComposerDraftStore.getState().setNukoAnswer(threadRef, {
-      kind: "question",
-      questionId: props.questionId,
-      question: props.question,
-      explicit: true,
-    });
-    focusComposer(
-      document.querySelector(`[data-nuko-question-card="${CSS.escape(props.questionId)}"]`),
-    );
-  };
-
-  if (view.status === "answered") {
-    const answer = [
-      ...view.picked.flatMap((index) => {
-        const option = props.options[index];
-        return option === undefined ? [] : [option.label];
-      }),
-      ...(view.text === null ? [] : [view.text]),
-    ].join(", ");
-    return (
-      <NukoDecisionResolved
-        aria-label={label}
-        data-nuko-question-card={props.questionId}
-        text={
-          view.delivery === "waiting"
-            ? gt({
-                context:
-                  "a Bot's answered question card: what Julio answered; the Bot has not read it yet",
-              })`You answered: ${{ answer }}. Waiting for the Bot.`
-            : gt({
-                context: "a Bot's answered question card: what Julio answered",
-              })`You answered: ${{ answer }}`
-        }
-      >
-        {view.delivery === "failed" ? (
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-warning-foreground">
-              <T context="a Bot's question card: Julio's answer did not reach the Bot">
-                Your answer did not reach the Bot.
-              </T>
-            </span>
-            <Button size="xs" variant="outline" disabled={!canOperate || busy} onClick={sendAgain}>
-              <T context="button on a Bot's question card: send Julio's same answer to the Bot again">
-                Send again
-              </T>
-            </Button>
-            {canDismiss ? (
+  const otherLetter = nukoOptionLetter(props.options.length);
+  return (
+    <div
+      role="group"
+      aria-label={gt`Question: ${{ question: props.question }}`}
+      data-nuko-question-card={props.questionId}
+      className="flex w-full max-w-xl min-w-0 flex-col gap-1 rounded-2xl border border-border/70 bg-card px-2 pt-3 pb-2 shadow-xs/5"
+    >
+      <div className="flex items-start gap-2 px-2 pb-1">
+        <p className="min-w-0 flex-1 text-sm font-semibold whitespace-pre-line text-foreground">
+          {props.question}
+        </p>
+        {canDismiss ? (
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label={gt({ context: "button: dismiss an open question card" })`Dismiss question`}
+            title={gt({ context: "button: dismiss an open question card" })`Dismiss`}
+            disabled={!canDismissOperate || busy}
+            onClick={dismissCard}
+            className="-mt-0.5 -me-1 shrink-0"
+          >
+            <XIcon className="size-3.5" />
+          </Button>
+        ) : null}
+      </div>
+      {props.options.map((option, index) => (
+        <OptionRow
+          key={option.label}
+          letter={nukoOptionLetter(index)}
+          chosen={view.status === "answered" && view.picked.includes(index)}
+          {...(props.multiSelect && view.status !== "unknown"
+            ? {
+                ticked:
+                  view.status === "answered" ? view.picked.includes(index) : ticks.includes(index),
+              }
+            : {})}
+          disabled={!canOperate || busy}
+          {...(open ? { onPick: () => pick(index) } : {})}
+        >
+          <span className="block">{option.label}</span>
+          {option.detail === undefined ? null : (
+            <span className="block text-xs text-muted-foreground">{option.detail}</span>
+          )}
+        </OptionRow>
+      ))}
+      {view.status === "answered" && view.text !== null ? (
+        <OptionRow letter={otherLetter} chosen>
+          <span className="block whitespace-pre-line">{view.text}</span>
+        </OptionRow>
+      ) : (
+        <OptionRow
+          letter={otherLetter}
+          muted
+          disabled={!canOperate}
+          {...(open
+            ? {
+                onPick: () => {
+                  const threadRef = scopeThreadRef(props.environmentId, props.botThreadId);
+                  setChoice(scopedThreadKey(threadRef), {
+                    kind: "card",
+                    questionId: props.questionId,
+                  });
+                  // Words already in the composer now answer this card.
+                  useComposerDraftStore.getState().setNukoAnswer(threadRef, {
+                    kind: "question",
+                    questionId: props.questionId,
+                    question: props.question,
+                    explicit: true,
+                  });
+                  focusComposer(
+                    document.querySelector(
+                      `[data-nuko-question-card="${CSS.escape(props.questionId)}"]`,
+                    ),
+                  );
+                },
+              }
+            : {})}
+        >
+          <T context="the last choice on a Bot's question card; it moves to the message box">
+            Something else
+          </T>
+        </OptionRow>
+      )}
+      {open && props.multiSelect ? (
+        <div className="flex items-center justify-end gap-2 px-2 pt-1">
+          <span className="text-2xs text-muted-foreground">
+            <T context="a Bot's multiple-choice question card: Julio may tick several options">
+              Pick any that apply
+            </T>
+          </span>
+          <Button
+            size="xs"
+            disabled={!canOperate || busy || ticks.length === 0}
+            onClick={() => send({ options: [...ticks] })}
+          >
+            <T context="button on a Bot's multiple-choice question card: send the ticked options">
+              Send
+            </T>
+          </Button>
+        </div>
+      ) : null}
+      {view.status === "answered" ? (
+        <div className="flex min-h-6 items-center gap-2 px-2 pt-0.5 text-2xs text-muted-foreground">
+          {view.delivery === "delivered" ? (
+            <T context="a Bot's question card that Julio answered">Answered</T>
+          ) : view.delivery === "waiting" ? (
+            <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
+              Answered. Waiting for the Bot.
+            </T>
+          ) : (
+            <>
+              <span className="text-warning-foreground">
+                <T context="a Bot's question card: Julio's answer did not reach the Bot">
+                  Your answer did not reach the Bot.
+                </T>
+              </span>
               <Button
                 size="xs"
-                variant="ghost"
-                aria-label={gt({
-                  context: "button: dismiss an open question card",
-                })`Dismiss question`}
-                disabled={!canDismissOperate || busy}
-                onClick={dismissCard}
+                variant="outline"
+                disabled={!canOperate || busy}
+                onClick={sendAgain}
               >
-                <T context="button: dismiss an open question card">Dismiss</T>
+                <T context="button on a Bot's question card: send Julio's same answer to the Bot again">
+                  Send again
+                </T>
               </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </NukoDecisionResolved>
-    );
-  }
-
-  if (view.status === "closed") {
-    return (
-      <NukoDecisionResolved
-        closed
-        aria-label={label}
-        data-nuko-question-card={props.questionId}
-        text={
-          view.by === "bot" ? (
+            </>
+          )}
+        </div>
+      ) : null}
+      {view.status === "closed" ? (
+        <div className="flex min-h-6 items-center gap-2 px-2 pt-0.5 text-2xs text-muted-foreground">
+          {view.by === "bot" ? (
             view.reason !== null ? (
               gt({
                 context: "a Bot's question card that the Bot closed with a reason",
@@ -351,97 +413,10 @@ function QuestionCard(props: {
             )
           ) : (
             <T context="a Bot's question card that Julio dismissed">Dismissed</T>
-          )
-        }
-      />
-    );
-  }
-
-  const disabled = !canOperate || busy;
-  const dismissButton = canDismiss ? (
-    <Button
-      size="sm"
-      variant="ghost"
-      aria-label={gt({ context: "button: dismiss an open question card" })`Dismiss question`}
-      disabled={!canDismissOperate || busy}
-      onClick={dismissCard}
-    >
-      <T context="button: dismiss an open question card">Dismiss</T>
-    </Button>
-  ) : null;
-  return (
-    <NukoDecisionCard
-      aria-label={label}
-      data-nuko-question-card={props.questionId}
-      icon={MessageCircleQuestionIcon}
-      kind={<T context="label on a Bot's card that asks the user a question">Question</T>}
-      ask={props.question}
-      context={
-        props.multiSelect ? (
-          <T context="a Bot's multiple-choice question card: Julio may tick several options">
-            Pick any that apply
-          </T>
-        ) : undefined
-      }
-      actions={
-        props.multiSelect ? (
-          <>
-            <Button
-              size="sm"
-              disabled={disabled || !open || ticks.length === 0}
-              onClick={() => send({ options: [...ticks] })}
-            >
-              <T context="button on a Bot's multiple-choice question card: send the ticked options">
-                Send
-              </T>
-            </Button>
-            {dismissButton}
-          </>
-        ) : (
-          dismissButton
-        )
-      }
-    >
-      <div className="flex flex-col gap-1.5">
-        {props.options.map((option, index) =>
-          props.multiSelect ? (
-            <TickRow
-              key={option.label}
-              ticked={ticks.includes(index)}
-              disabled={disabled || !open}
-              onPick={() => pick(index)}
-              label={option.label}
-              detail={option.detail}
-            />
-          ) : (
-            <Button
-              key={option.label}
-              size="sm-multiline"
-              // The Bot lists the option it recommends first, so that one is the primary action.
-              variant={index === 0 ? "default" : "outline"}
-              disabled={disabled || !open}
-              onClick={() => pick(index)}
-              className="w-full justify-start"
-            >
-              <OptionText label={option.label} detail={option.detail} />
-            </Button>
-          ),
-        )}
-        <Button
-          size="sm-multiline"
-          variant="ghost"
-          disabled={!canOperate || !open}
-          onClick={answerInComposer}
-          className="w-full justify-start"
-        >
-          <span className="flex-1 text-left">
-            <T context="the last choice on a Bot's question card; it moves to the message box">
-              Something else
-            </T>
-          </span>
-        </Button>
-      </div>
-    </NukoDecisionCard>
+          )}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -464,8 +439,7 @@ export function NukoComposerQuestionCards(props: {
   const cards = nukoComposerQuestions(state?.questions);
   if (cards.length === 0) return null;
   return (
-    // No surface of its own: each card is the only surface, as wide as the composer below it.
-    <div className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto pb-2 *:max-w-none">
+    <div className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto border-t border-border bg-background p-4">
       {cards.map((card) =>
         card.draft !== undefined ? (
           <NukoDraftCard

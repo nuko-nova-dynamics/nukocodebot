@@ -8,7 +8,6 @@ import {
   type NukoBotDraftMailState,
   NUKO_DRAFT_SEND_OPTION,
   type NukoBotQuestion,
-  type NukoBotQuestionSource,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type NukoQuestionsWaiting,
@@ -693,27 +692,6 @@ const sentDraftOf = (answer: NukoBotQuestionAnswer | null): NukoBotDraft | null 
 /** Older apps read options A to D only, and decode no list of options. */
 const LEGACY_OPTION_MAX = 3;
 
-const parseSource = (json: string | null): NukoStoredAskSource | null => {
-  if (json === null) return null;
-  try {
-    return JSON.parse(json) as NukoStoredAskSource;
-  } catch {
-    return null;
-  }
-};
-
-/** The worker question a card relays, as a client reads it; null for a card that relays none. */
-const wireSourceOf = (json: string | null): NukoBotQuestionSource | null => {
-  const source = parseSource(json);
-  return source === null
-    ? null
-    : {
-        environmentId: source.environmentId,
-        threadId: source.threadId,
-        requestId: source.requestId,
-      };
-};
-
 const questionOf = (row: QuestionRow): NukoBotQuestion => {
   const options = parseList<NukoBotQuestionOption>(row.options_json);
   const answer =
@@ -738,7 +716,6 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
   const draft = parseDraft(row.draft_json);
   const sentDraft = sentDraftOf(answer);
   const mail = mailStateOf(row);
-  const source = wireSourceOf(row.source_json);
   return {
     questionId: row.question_id,
     createdAt: row.created_at,
@@ -749,7 +726,6 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
       : {}),
     ...(row.multi_select === 1 ? { multiSelect: true } : {}),
     ...(draft === null ? {} : { draft }),
-    ...(source === null ? {} : { source }),
     ...(sentDraft === null ? {} : { sentDraft }),
     ...(mail === null ? {} : { mail }),
     // Closed cards stay `answered` + `delivered` on the wire so older apps decode and settle them.
@@ -771,8 +747,16 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
     // it above the composer. It reads a multiple-choice card with fewer as a one-choice card.
     unanchored: aboveComposer || options.length > LEGACY_OPTION_MAX + 1,
     aboveComposer,
-    held: row.status === "open" && row.announce_pending === 1,
   };
+};
+
+const parseSource = (json: string | null): NukoStoredAskSource | null => {
+  if (json === null) return null;
+  try {
+    return JSON.parse(json) as NukoStoredAskSource;
+  } catch {
+    return null;
+  }
 };
 
 const parseSharedCard = (json: string | null): NukoSharedCard | null => {
@@ -1543,7 +1527,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       return rows.map((row): NukoQuestionsWaiting => {
         const card = newestByBot.get(row.bot_thread_id);
         const failedRow = card === undefined ? failedByBot.get(row.bot_thread_id) : undefined;
-        const source = card === undefined ? null : wireSourceOf(card.source_json);
         return {
           threadId: ThreadId.make(row.bot_thread_id),
           count: row.count,
@@ -1557,7 +1540,6 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
                   question: card.question,
                   createdAt: card.created_at,
                   ...(card.list_only === 1 ? { listOnly: true } : {}),
-                  ...(source === null ? {} : { source }),
                 },
           ...(failedRow === undefined
             ? {}

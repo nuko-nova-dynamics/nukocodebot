@@ -4,7 +4,6 @@ import {
   createNukoBotsWorkerRequestsAtom,
   nukoNeedsYou,
   nukoLinkedWorkerApprovalItems,
-  type NukoBotQuestionsWaiting,
   type NukoNeedsYouItem,
   nukoQuestionsWaitingOn,
   nukoUnreportedWork,
@@ -365,41 +364,15 @@ const questionsWaitingAtom = environmentAtomList("web-nuko-questions-needs-you",
   botChatEnvironment.questionsWaiting({ environmentId, input: {} }),
 );
 
-/** Each Bot's question cards that wait on the user, as the server counts them, on every machine. */
-export function useNukoQuestionsWaiting(
-  botGroups: BotGroups<EnvironmentThreadShell>,
-): ReadonlyArray<NukoBotQuestionsWaiting> {
-  const environmentIds = [
-    ...new Set<EnvironmentId>(botGroups.bots.map((bot) => bot.environmentId)),
-  ].toSorted();
-  const waitingLists = useAtomValue(questionsWaitingAtom(environmentIdsKey(environmentIds)));
-  return environmentIds.flatMap((environmentId, index) =>
-    nukoQuestionsWaitingOn(
-      environmentId,
-      AsyncResult.getOrElse(waitingLists[index]!, () => null),
-    ),
-  );
-}
-
-/**
- * Everything that waits on Julio across all Bots, newest first: the list behind Needs you, shared
- * by the sidebar and the Desk.
- */
-export function useNukoNeedsYouItems(
-  botGroups: BotGroups<EnvironmentThreadShell>,
-): ReadonlyArray<NukoNeedsYouItem<EnvironmentThreadShell>> {
-  return useNukoNeedsYouItemsUnsorted(botGroups).toSorted((left, right) =>
-    right.since.localeCompare(left.since),
-  );
-}
-
-/** The same items in no particular order, for counts that never show the rows. */
-export function useNukoNeedsYouItemsUnsorted(
-  botGroups: BotGroups<EnvironmentThreadShell>,
-): ReadonlyArray<NukoNeedsYouItem<EnvironmentThreadShell>> {
+/** Everything that waits on Julio across all Bots, newest first. Opening a row opens its Bot. */
+export function NukoNeedsYou(props: {
+  botGroups: BotGroups<EnvironmentThreadShell>;
+  onNavigate: (threadRef: ScopedThreadRef) => void;
+}) {
+  const gt = useGT();
   // Routines belong to Bots, so only environments with a Bot are asked for them.
   const environmentIds = [
-    ...new Set<EnvironmentId>(botGroups.bots.map((bot) => bot.environmentId)),
+    ...new Set<EnvironmentId>(props.botGroups.bots.map((bot) => bot.environmentId)),
   ].toSorted();
   const routineLists = useAtomValue(routineListsAtom(environmentIdsKey(environmentIds)));
   const approvals = environmentIds.flatMap((environmentId, index) =>
@@ -408,36 +381,33 @@ export function useNukoNeedsYouItemsUnsorted(
       AsyncResult.getOrElse(routineLists[index]!, () => null),
     ),
   );
-  const questionsWaiting = useNukoQuestionsWaiting(botGroups);
+  const waitingLists = useAtomValue(questionsWaitingAtom(environmentIdsKey(environmentIds)));
+  const questionsWaiting = environmentIds.flatMap((environmentId, index) =>
+    nukoQuestionsWaitingOn(
+      environmentId,
+      AsyncResult.getOrElse(waitingLists[index]!, () => null),
+    ),
+  );
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
-  const workerRequests = useAtomValue(botsWorkerRequestsAtom(botGroups.bots));
+  const workerRequests = useAtomValue(botsWorkerRequestsAtom(props.botGroups.bots));
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
   const now = useNow(nextChangeAt);
-  const workerApprovals = nukoWorkerApprovalItems(botGroups, workerRequests, now);
-  const linkedApprovals = nukoLinkedWorkerApprovalItems(botGroups, shells, now);
+  const workerApprovals = nukoWorkerApprovalItems(props.botGroups, workerRequests, now);
+  const linkedApprovals = nukoLinkedWorkerApprovalItems(props.botGroups, shells, now);
   const deadlines = [workerApprovals.nextChangeAt, linkedApprovals.nextChangeAt].filter(
     (time) => time !== null,
   );
   const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
   if (deadline !== nextChangeAt) setNextChangeAt(deadline);
-  return [
+  const items = [
     ...nukoNeedsYou(
-      botGroups,
+      props.botGroups,
       approvals,
       [...workerApprovals.items, ...linkedApprovals.items],
       questionsWaiting,
     ),
-    ...nukoUnreportedWork(botGroups),
-  ];
-}
-
-/** Everything that waits on Julio across all Bots, newest first. Opening a row opens its Bot. */
-export function NukoNeedsYou(props: {
-  botGroups: BotGroups<EnvironmentThreadShell>;
-  onNavigate: (threadRef: ScopedThreadRef) => void;
-}) {
-  const gt = useGT();
-  const items = useNukoNeedsYouItems(props.botGroups);
+    ...nukoUnreportedWork(props.botGroups),
+  ].toSorted((left, right) => right.since.localeCompare(left.since));
   if (items.length === 0) return null;
   return (
     <section aria-label={gt`Needs you`} className="mb-2">

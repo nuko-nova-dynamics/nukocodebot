@@ -24,8 +24,6 @@ export interface ChatCanvasMeasurements {
   readonly timelineGutter: number;
   /** The find bar's box in canvas coordinates while it is shown. */
   readonly findBar: CanvasEdges | null;
-  /** nuko: how far a header floating over the canvas (a Bot chat's) reaches into it. */
-  readonly headerOverlap?: number;
 }
 
 interface ChatCanvasStoreState {
@@ -72,8 +70,7 @@ const sameMeasurements = (a: ChatCanvasMeasurements, b: ChatCanvasMeasurements) 
   a.detailsCardWidth === b.detailsCardWidth &&
   a.composerHeight === b.composerHeight &&
   a.timelineGutter === b.timelineGutter &&
-  sameEdges(a.findBar, b.findBar) &&
-  a.headerOverlap === b.headerOverlap;
+  sameEdges(a.findBar, b.findBar);
 
 /**
  * One store per chat view: the canvas measures into it, and the chat view's
@@ -203,8 +200,6 @@ export function resolveChatCanvasModel({
     lane,
     layout,
     detailsCardTopInset,
-    // A popover hangs from the header, so a floating header's reach is already behind it.
-    detailsCardPopoverInset: Math.max(0, detailsCardTopInset - (measurements.headerOverlap ?? 0)),
     preferredDetailsCard,
     detailsCardPlacement,
     detailsCardMode,

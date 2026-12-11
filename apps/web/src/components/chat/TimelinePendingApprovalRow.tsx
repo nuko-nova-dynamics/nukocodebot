@@ -14,7 +14,6 @@ import { ApprovalText } from "./ApprovalText";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 import { TimelineRowCtx } from "./timelineRowContext";
-import { NukoDecisionCard } from "~/nuko/botUi/NukoDecisionCard"; // nuko:
 
 const APPROVAL_PRESENTATION = {
   command: {
@@ -27,95 +26,19 @@ const APPROVAL_PRESENTATION = {
   "mcp-elicitation": { label: msg("App access approval"), detailLabel: msg("App access request") },
 } satisfies Record<PendingApproval["requestKind"], { label: string; detailLabel: string | Msg }>;
 
-/** nuko: the question a Bot's approval card asks, one plain sentence per kind of request. */
-const BOT_APPROVAL_ASK = {
-  command: msg({ context: "a Bot's approval card asks the user" })`Run this command?`,
-  "file-change": msg({ context: "a Bot's approval card asks the user" })`Make this file change?`,
-  "file-read": msg({ context: "a Bot's approval card asks the user" })`Read this file?`,
-  permission: msg({ context: "a Bot's approval card asks the user" })`Grant this permission?`,
-  "mcp-elicitation": msg({
-    context: "a Bot's approval card asks the user",
-  })`Allow this app access?`,
-} satisfies Record<PendingApproval["requestKind"], string | Msg>;
-
-/**
- * nuko: a Bot's own approval as a card in its chat: what it asks, the first line of what would
- * run, the answers, and the whole request behind Details.
- */
-function BotPendingApprovalCard({ approval }: { approval: PendingApproval }) {
-  const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
-  const m = useMessages();
-  const presentation = APPROVAL_PRESENTATION[approval.requestKind];
-  const { pushHooks } = approval;
-  const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;
-  const canRespond = approval.responseCapability === "live";
-  return (
-    <NukoDecisionCard
-      aria-label={m(label)}
-      data-v2-item-type="approval_request"
-      icon={ShieldIcon}
-      kind={<T context="label on a Bot's card that waits for the user's approval">Needs your OK</T>}
-      ask={pushHooks ? m(PUSH_HOOKS_APPROVAL_QUESTION) : m(BOT_APPROVAL_ASK[approval.requestKind])}
-      context={approval.appName}
-      notice={
-        canRespond ? undefined : (
-          <T>Provider process is gone. Interrupt or restart the run to respond.</T>
-        )
-      }
-      actions={
-        canRespond && onRespondToApproval ? (
-          <ComposerPendingApprovalActions
-            requestId={approval.requestId}
-            disabled={!canOperateThread}
-            isResponding={respondingRequestIds.includes(approval.requestId)}
-            canRespond={canRespond}
-            options={approval.options}
-            onRespondToApproval={onRespondToApproval}
-          />
-        ) : undefined
-      }
-      details={
-        pushHooks || approval.reason || approval.fullAccessOverride ? (
-          <div className="flex min-w-0 flex-col gap-2 text-sm">
-            {pushHooks ? <PushHooksApprovalDetails pushHooks={pushHooks} /> : null}
-            {approval.reason ? (
-              <p className="text-(--nk-ink-2) select-text wrap-anywhere">{approval.reason}</p>
-            ) : null}
-            {approval.fullAccessOverride ? (
-              <p className="text-(--nk-ink-2)">
-                {fullAccessOverrideExplanation(approval.fullAccessOverride, m)}
-              </p>
-            ) : null}
-          </div>
-        ) : undefined
-      }
-    >
-      {pushHooks ? null : (
-        // The request as it will run, with characters a screen would not draw named.
-        <ApprovalText
-          text={approval.detail || m(presentation.label)}
-          label={m(presentation.detailLabel)}
-          className="max-h-15"
-        />
-      )}
-    </NukoDecisionCard>
-  );
-}
-
 /** A pending approval as one card: what is asked, the request itself, then the answers. */
 export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalRow({
   approval,
 }: {
   approval: PendingApproval;
 }) {
-  const { respondingRequestIds, canOperateThread, onRespondToApproval, bot } = use(TimelineRowCtx);
+  const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
   const m = useMessages();
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = approval;
   const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;
   const canRespond = approval.responseCapability === "live";
-  if (bot !== null) return <BotPendingApprovalCard approval={approval} />; // nuko:
   return (
     <div
       role="group"

@@ -1124,12 +1124,7 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
-/** What the desktop window paints behind the page: native macOS vibrancy, or a solid color. */
-export type DesktopWindowMaterial = "vibrancy" | "opaque";
-
 export interface DesktopBridge {
-  /** Missing in older desktop builds. */
-  readonly windowMaterial?: DesktopWindowMaterial;
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
   chooseCustomFrontend?: () => Promise<void>;

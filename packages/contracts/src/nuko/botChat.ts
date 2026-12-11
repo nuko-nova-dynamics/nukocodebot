@@ -10,7 +10,6 @@ import {
 import {
   EnvironmentId,
   IsoDateTime,
-  RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -342,14 +341,6 @@ export type NukoBotQuestionAnswer = typeof NukoBotQuestionAnswer.Type;
 export const NukoBotQuestionDelivery = Schema.Literals(["pending", "sent", "delivered", "failed"]);
 export type NukoBotQuestionDelivery = typeof NukoBotQuestionDelivery.Type;
 
-/** The worker's pending question that a Bot's card relays to Julio: his answer goes to it. */
-export const NukoBotQuestionSource = Schema.Struct({
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  requestId: RuntimeRequestId,
-});
-export type NukoBotQuestionSource = typeof NukoBotQuestionSource.Type;
-
 export const NukoBotQuestion = Schema.Struct({
   questionId: NukoBotQuestionId,
   createdAt: IsoDateTime,
@@ -373,11 +364,6 @@ export const NukoBotQuestion = Schema.Struct({
   ),
   /** The email or message the card asks to send, as the Bot wrote it. */
   draft: Schema.optional(NukoBotDraft),
-  /**
-   * The worker question the card relays, so a client lists it once. Absent for a card that relays
-   * none, and from older servers.
-   */
-  source: Schema.optional(NukoBotQuestionSource),
   /** After Send: the draft as Julio sent it, edited or not. */
   sentDraft: Schema.optional(NukoBotDraft),
   /** After Send on an email the server sends: where it stands in Behest. */
@@ -394,12 +380,6 @@ export const NukoBotQuestion = Schema.Struct({
   unanchored: Schema.Boolean,
   /** True when the chat holds no tool result for the card. Absent from older servers. */
   aboveComposer: Schema.optional(Schema.Boolean),
-  /**
-   * True while linked machines decide whether this open card or another machine's card about its
-   * subject stands: Julio is not told of it yet, and Needs you leaves it out. Absent from older
-   * servers.
-   */
-  held: Schema.optional(Schema.Boolean),
   /**
    * Closed without an answer: dismissed by Julio or resolved by the Bot (with a short reason).
    * On the wire `status` stays `"answered"` and `delivery` `"delivered"` so older apps still
@@ -436,8 +416,6 @@ export const NukoQuestionsWaiting = Schema.Struct({
       createdAt: IsoDateTime,
       /** Asked in a list-only turn (a nightly dream's wake): listed, never announced. */
       listOnly: Schema.optional(Schema.Boolean),
-      /** The worker question the card relays. Absent for none, and from older servers. */
-      source: Schema.optional(NukoBotQuestionSource),
     }),
   ),
   /** Newest failed-delivery card when `newest` is null, so Needs you names and can dismiss it. */

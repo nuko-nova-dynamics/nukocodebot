@@ -82,10 +82,6 @@ export function ChatCanvas({
     if (!element || !probe || !htmlPreviewProbe || !detailsCardProbe) return;
     const findBar =
       detailsCardTopInset > 0 ? element.querySelector<HTMLElement>("[data-thread-find-bar]") : null;
-    // nuko: a header floating over the canvas (a Bot chat's) is an obstacle like the find bar.
-    const header = element
-      .closest("[data-chat-column]")
-      ?.querySelector<HTMLElement>(":scope > [data-chat-header]");
     let disposed = false;
     // Seeking forces layout, so it runs once when a transition starts, not every frame.
     let transitionWidths: ReturnType<typeof measureTransitionWidths> = null;
@@ -116,30 +112,15 @@ export function ChatCanvas({
       }
       const canvasBounds = element.getBoundingClientRect();
       const findBarBounds = findBar?.getBoundingClientRect();
-      const headerOverlap = header
-        ? Math.max(0, header.getBoundingClientRect().bottom - canvasBounds.top)
-        : 0;
       const styles = getComputedStyle(probe);
       store.getState().setMeasurements(
         {
-          // A floating header spans the canvas, so its obstacle does too.
           findBar:
-            detailsCardTopInset > 0 || headerOverlap > 0
+            detailsCardTopInset > 0
               ? {
-                  left:
-                    headerOverlap > 0 || !findBarBounds
-                      ? 0
-                      : findBarBounds.left - canvasBounds.left,
-                  right:
-                    headerOverlap > 0
-                      ? canvasBounds.width
-                      : findBarBounds
-                        ? findBarBounds.right - canvasBounds.left
-                        : 0,
-                  bottom: Math.max(
-                    findBarBounds ? findBarBounds.bottom - canvasBounds.top : 0,
-                    headerOverlap,
-                  ),
+                  left: findBarBounds ? findBarBounds.left - canvasBounds.left : 0,
+                  right: findBarBounds ? findBarBounds.right - canvasBounds.left : 0,
+                  bottom: findBarBounds ? findBarBounds.bottom - canvasBounds.top : 0,
                 }
               : null,
           width,
@@ -150,7 +131,6 @@ export function ChatCanvas({
           maxHtmlPreviewWidth: Number.parseFloat(getComputedStyle(htmlPreviewProbe).width),
           minChatWidth: Number.parseFloat(styles.minWidth),
           detailsCardWidth: Number.parseFloat(getComputedStyle(detailsCardProbe).width),
-          headerOverlap,
           composerHeight: composerOverlayElement?.getBoundingClientRect().height ?? 0,
           timelineGutter: timelineElement
             ? (timelineElement.offsetWidth - timelineElement.clientWidth) / 2
@@ -162,7 +142,6 @@ export function ChatCanvas({
     measure();
     const observed: Element[] = [element, probe, htmlPreviewProbe, detailsCardProbe];
     if (findBar) observed.push(findBar);
-    if (header) observed.push(header);
     if (composerOverlayElement) observed.push(composerOverlayElement);
     if (timelineElement) observed.push(timelineElement);
     const stopObserving = observeResize(observed, measure);
@@ -190,7 +169,6 @@ export function ChatCanvas({
     previewKey: preview?.key ?? null,
     measureDetailsCard: store.getState().measureDetailsCard,
     detailsCardTopInset: model.detailsCardTopInset,
-    detailsCardPopoverInset: model.detailsCardPopoverInset,
     preferredDetailsCard: model.preferredDetailsCard,
     detailsCardPlacement: model.detailsCardPlacement,
   };

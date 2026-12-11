@@ -12,13 +12,6 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <script>
       (() => {
-        // The preload's bridge exists before page scripts; read the window material before first paint.
-        try {
-          const material = window.desktopBridge && window.desktopBridge.windowMaterial;
-          if (material === "vibrancy") document.documentElement.dataset.windowMaterial = material;
-        } catch {}
-      })();
-      (() => {
         const LIGHT_BACKGROUND = "#ffffff";
         const DARK_BACKGROUND = "#000000";
         const CUSTOM_THEMES_STORAGE_KEY = "t3code:themes:v1";
@@ -429,15 +422,6 @@
         justify-content: center;
         background: inherit;
         color: inherit;
-      }
-
-      /* Under macOS vibrancy the window behind the page is see-through, so the splash paints its own color. */
-      html[data-window-material="vibrancy"] #boot-shell {
-        background: #ffffff;
-      }
-
-      html:where(.dark)[data-window-material="vibrancy"] #boot-shell {
-        background: #000000;
       }
 
       html[data-theme-selected="true"] #boot-shell {

@@ -39,7 +39,6 @@ import {
   nukoDraftOversized,
   type NukoDraftCardFile,
 } from "./NukoDraftMailFields";
-import { NukoDecisionCard, NukoDecisionEvidence, NukoDecisionResolved } from "./NukoDecisionCard";
 import { botChatEnvironment } from "./state";
 
 const CLIENT = isElectron ? "desktop" : "web";
@@ -93,57 +92,83 @@ function MailLine(props: {
   }
 }
 
-/** One sentence for a decided draft, so every state translates whole. */
-function DecidedText(props: { view: Extract<NukoDraftCardView, { delivery: unknown }> }) {
+function DeliveryLine(props: {
+  view: Extract<NukoDraftCardView, { delivery: unknown }>;
+  canOperate: boolean;
+  busy: boolean;
+  onSendAgain: () => void;
+}) {
   const { view } = props;
   const waiting = view.delivery === "waiting";
-  // Approved, not Sent: the Bot sends it, and the mail service may still refuse it.
-  return view.status === "sent" ? (
-    view.mail !== null ? (
-      <MailLine mail={view.mail} from={view.draft.mail?.from.address ?? ""} edited={view.edited} />
-    ) : view.edited ? (
-      waiting ? (
-        <T context="a Bot's draft card: Julio edited the draft and pressed Send; the Bot has not read it yet">
-          Approved with your edits. Waiting for the Bot.
+  // One sentence each, so every state translates whole. Approved, not Sent: the Bot sends it, and
+  // the mail service may still refuse it.
+  const done =
+    view.status === "sent" ? (
+      view.mail !== null ? (
+        <MailLine
+          mail={view.mail}
+          from={view.draft.mail?.from.address ?? ""}
+          edited={view.edited}
+        />
+      ) : view.edited ? (
+        waiting ? (
+          <T context="a Bot's draft card: Julio edited the draft and pressed Send; the Bot has not read it yet">
+            Approved with your edits. Waiting for the Bot.
+          </T>
+        ) : (
+          <T context="a Bot's email or message draft card: Julio edited the draft and pressed Send">
+            Approved with your edits
+          </T>
+        )
+      ) : waiting ? (
+        <T context="a Bot's draft card: Julio pressed Send; the Bot has not read it yet">
+          Approved. Waiting for the Bot.
         </T>
       ) : (
-        <T context="a Bot's email or message draft card: Julio edited the draft and pressed Send">
-          Approved with your edits
+        <T context="a Bot's email or message draft card: Julio pressed Send">Approved</T>
+      )
+    ) : view.status === "discarded" ? (
+      waiting ? (
+        <T context="a Bot's draft card: Julio pressed Discard; the Bot has not read it yet">
+          Discarded. Waiting for the Bot.
         </T>
+      ) : (
+        <T context="a Bot's email or message draft card: Julio pressed Discard">Discarded</T>
       )
     ) : waiting ? (
-      <T context="a Bot's draft card: Julio pressed Send; the Bot has not read it yet">
-        Approved. Waiting for the Bot.
+      <T context="a Bot's draft card Julio answered in his own words; the Bot has not read it yet">
+        Answered. Waiting for the Bot.
       </T>
     ) : (
-      <T context="a Bot's email or message draft card: Julio pressed Send">Approved</T>
-    )
-  ) : view.status === "discarded" ? (
-    waiting ? (
-      <T context="a Bot's draft card: Julio pressed Discard; the Bot has not read it yet">
-        Discarded. Waiting for the Bot.
+      <T context="a Bot's email or message draft card that Julio answered in his own words">
+        Answered
       </T>
-    ) : (
-      <T context="a Bot's email or message draft card: Julio pressed Discard">Discarded</T>
-    )
-  ) : waiting ? (
-    <T context="a Bot's draft card Julio answered in his own words; the Bot has not read it yet">
-      Answered. Waiting for the Bot.
-    </T>
-  ) : (
-    <T context="a Bot's email or message draft card that Julio answered in his own words">
-      Answered
-    </T>
-  );
-}
-
-/** The draft as it reads: its subject and body, set apart from the card's own text. */
-function DraftText(props: { subject: string | undefined; body: string; struck?: boolean }) {
+    );
+  const mailProblem =
+    view.status === "sent" && (view.mail?.state === "failed" || view.mail?.state === "unsure");
   return (
-    <NukoDecisionEvidence className={props.struck ? "text-(--nk-ink-2)" : undefined}>
-      {props.subject === undefined ? null : <p className="mb-1 font-medium">{props.subject}</p>}
-      <p className="whitespace-pre-wrap">{props.body}</p>
-    </NukoDecisionEvidence>
+    <div className="flex min-h-6 flex-wrap items-center gap-2 px-1 text-2xs text-muted-foreground">
+      <span className={mailProblem ? "text-warning-foreground" : undefined}>{done}</span>
+      {view.delivery === "failed" ? (
+        <>
+          <span className="text-warning-foreground">
+            <T context="a Bot's draft card: Julio's Send or Discard did not reach the Bot">
+              Your answer did not reach the Bot.
+            </T>
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!props.canOperate || props.busy}
+            onClick={props.onSendAgain}
+          >
+            <T context="button on a Bot's draft card: send Julio's same answer to the Bot again">
+              Send again
+            </T>
+          </Button>
+        </>
+      ) : null}
+    </div>
   );
 }
 
@@ -236,7 +261,6 @@ export function NukoDraftCard(props: {
   );
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const previews = useRef<string[]>([]);
   const added = useRef(0);
@@ -388,146 +412,24 @@ export function NukoDraftCard(props: {
       </T>
     ) : null;
 
-  const label = email
-    ? gt({
-        context: "a Bot's email draft card",
-      })`Email draft: ${{ question: props.question }}`
-    : gt({
-        context: "a Bot's message draft card",
-      })`Message draft: ${{ question: props.question }}`;
-  const recipients = shown.mail === undefined ? shown.to : shown.mail.to.join(", ");
-  const recipient = gt({
-    context: "a Bot's email or message draft card: who gets it",
-  })`To ${{ recipient: recipients }}`;
-  // An email's preview lists who gets exactly what Send sends: its current To, Cc and Bcc.
-  const previewMail = current.mail;
-  const recipientLines =
-    previewMail === undefined
-      ? []
-      : [
-          previewMail.to.length === 0
-            ? null
-            : gt({
-                context: "a Bot's email or message draft card: who gets it",
-              })`To ${{ recipient: previewMail.to.join(", ") }}`,
-          (previewMail.cc ?? []).length === 0
-            ? null
-            : gt({
-                context: "a Bot's email draft card: who is copied",
-              })`Cc ${{ recipient: (previewMail.cc ?? []).join(", ") }}`,
-          (previewMail.bcc ?? []).length === 0
-            ? null
-            : gt({
-                context: "a Bot's email draft card: who is blind-copied",
-              })`Bcc ${{ recipient: (previewMail.bcc ?? []).join(", ") }}`,
-        ].filter((line) => line !== null);
-  const sentFiles = (shown.mail?.attachments ?? []).map((attachment, index) => ({
-    key: `sent-${index}`,
-    status: "ready" as const,
-    attachment,
-  }));
-
-  if (!open && view.status !== "unknown") {
-    // A reply keeps the mail it answers with it: sender, subject and excerpt.
-    const sentContext = shown.mail?.context ?? context;
-    const mailProblem =
-      view.status === "sent" && (view.mail?.state === "failed" || view.mail?.state === "unsure");
-    return (
-      <NukoDecisionResolved
-        closed={view.status === "closed"}
-        aria-label={label}
-        data-nuko-question-card={props.questionId}
-        data-nuko-draft-card={view.status}
-        text={
-          view.status === "closed" ? (
-            view.by === "bot" ? (
-              view.reason !== null ? (
-                gt({
-                  context: "a Bot's draft card that the Bot closed with a reason",
-                })`Resolved: ${{ reason: view.reason }}`
-              ) : (
-                <T context="a Bot's draft card that the Bot closed">Resolved</T>
-              )
-            ) : (
-              <T context="a Bot's draft card that Julio dismissed">Dismissed</T>
-            )
-          ) : (
-            <span className={mailProblem ? "text-warning-foreground" : undefined}>
-              <DecidedText view={view} />
-            </span>
-          )
-        }
-      >
-        {view.status === "closed" ? null : (
-          <details className="group/draft text-sm">
-            <summary className="nk-meta w-fit cursor-pointer list-none rounded-xs outline-none hover:text-(--nk-ink) focus-visible:ring-2 focus-visible:ring-(--nk-accent) focus-visible:ring-inset">
-              <T context="opens the text of a decided draft">Show the draft</T>
-            </summary>
-            <div className="mt-1.5 flex flex-col gap-1.5">
-              {sentContext === undefined ? null : <DraftContextLine context={sentContext} />}
-              {shown.mail === undefined ? (
-                <p className="nk-meta">{recipient}</p>
-              ) : (
-                <div className="flex flex-col">
-                  <DraftRow
-                    label={
-                      <T context="label on a Bot's email draft card: the mailbox it goes from">
-                        From
-                      </T>
-                    }
-                  >
-                    <span className="block truncate py-1 text-sm text-(--nk-ink)">
-                      {shown.mail.from.address}
-                    </span>
-                  </DraftRow>
-                  <SentMailRows mail={shown.mail} struck={struck} />
-                </div>
-              )}
-              <DraftText subject={shown.subject} body={shown.body} struck={struck} />
-              {shown.mail === undefined ? null : (
-                <DraftFileTray
-                  files={sentFiles}
-                  editable={false}
-                  onAdd={addFiles}
-                  onRemove={() => {}}
-                />
-              )}
-              {view.status === "answered" && view.text !== "" ? (
-                <p className="whitespace-pre-line text-(--nk-ink)">{view.text}</p>
-              ) : null}
-            </div>
-          </details>
-        )}
-        {view.status !== "closed" && view.delivery === "failed" ? (
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-warning-foreground">
-              <T context="a Bot's draft card: Julio's Send or Discard did not reach the Bot">
-                Your answer did not reach the Bot.
-              </T>
-            </span>
-            <Button size="xs" variant="outline" disabled={!canOperate || busy} onClick={sendAgain}>
-              <T context="button on a Bot's draft card: send Julio's same answer to the Bot again">
-                Send again
-              </T>
-            </Button>
-          </div>
-        ) : null}
-      </NukoDecisionResolved>
-    );
-  }
-
   return (
-    <NukoDecisionCard
-      aria-label={label}
+    <div
+      role="group"
+      aria-label={
+        email
+          ? gt({
+              context: "a Bot's email draft card",
+            })`Email draft: ${{ question: props.question }}`
+          : gt({
+              context: "a Bot's message draft card",
+            })`Message draft: ${{ question: props.question }}`
+      }
       data-nuko-question-card={props.questionId}
       data-nuko-draft-card={view.status}
-      icon={Icon}
-      kind={<T context="label on a Bot's card holding an email or message to send">Draft</T>}
-      ask={props.question}
-      context={previewMail === undefined ? recipient : undefined}
-      detailsLabel={<T context="opens a Bot's draft to change it before sending">Edit</T>}
-      detailsOpen={editing}
-      onDetailsOpenChange={setEditing}
+      className={cn(
+        "relative flex w-full max-w-xl min-w-0 flex-col gap-2 rounded-2xl border border-border/70 bg-card px-3 pt-3 pb-2 shadow-xs/5",
+        dragging && "border-primary/60 ring-2 ring-primary/20",
+      )}
       onDragOver={(event) => {
         if (!editingMail || !event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -540,60 +442,70 @@ export function NukoDraftCard(props: {
         if (!editingMail) return;
         event.preventDefault();
         setDragging(false);
-        setEditing(true);
         addFiles(Array.from(event.dataTransfer.files));
       }}
-      notice={error ?? blockText}
-      actions={
-        <>
-          <Button
-            size="sm"
-            disabled={!open || !canOperate || busy || block !== null || uploading || failedFile}
-            onClick={() => reply(nukoDraftSendAnswer(draft, current))}
+    >
+      <div className="flex items-start gap-2">
+        <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <p className="min-w-0 flex-1 text-sm font-semibold whitespace-pre-line text-foreground">
+          {props.question}
+        </p>
+      </div>
+      {context === undefined ? null : <DraftContextLine context={context} />}
+      {shown.mail === undefined ? (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5 text-sm">
+          <dt className="text-xs text-muted-foreground">
+            <T context="label on a Bot's email or message draft card: who gets it">To</T>
+          </dt>
+          <dd className="min-w-0 text-foreground wrap-anywhere">{shown.to}</dd>
+          {shown.subject === undefined ? null : (
+            <>
+              <dt className="text-xs text-muted-foreground">
+                <T context="label on a Bot's email draft card: the email's subject line">Subject</T>
+              </dt>
+              <dd className="min-w-0">
+                {open ? (
+                  <Input
+                    size="sm"
+                    aria-label={gt({ context: "a Bot's email draft card: subject field" })`Subject`}
+                    value={edit.subject ?? ""}
+                    disabled={fieldsDisabled}
+                    onChange={(event) => setEdit({ ...edit, subject: event.target.value })}
+                  />
+                ) : (
+                  <span className={struck ? "text-muted-foreground" : "text-foreground"}>
+                    {shown.subject}
+                  </span>
+                )}
+              </dd>
+            </>
+          )}
+        </dl>
+      ) : (
+        <div className="flex flex-col">
+          <DraftRow
+            label={
+              <T context="label on a Bot's email draft card: the mailbox it goes from">From</T>
+            }
           >
-            <T context="button on a Bot's email or message draft card: approve and send it as shown">
-              Send
-            </T>
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!open || !canOperate || busy}
-            onClick={() => reply(NUKO_DRAFT_DISCARD_ANSWER)}
-          >
-            <T context="button on a Bot's email or message draft card: do not send it">Discard</T>
-          </Button>
-        </>
-      }
-      details={
-        <div className="flex flex-col gap-2">
-          {edit.mail === undefined ? (
-            shown.subject === undefined ? null : (
-              <Input
-                size="sm"
-                aria-label={gt({ context: "a Bot's email draft card: subject field" })`Subject`}
-                value={edit.subject ?? ""}
+            {editingMail ? (
+              <DraftFromField
+                environmentId={props.environmentId}
+                botThreadId={props.botThreadId}
+                questionId={props.questionId}
+                from={edit.mail!.from}
+                locked={context !== undefined}
                 disabled={fieldsDisabled}
-                onChange={(event) => setEdit({ ...edit, subject: event.target.value })}
+                onChange={(from) => setMail({ from })}
               />
-            )
-          ) : (
-            <div className="flex flex-col">
-              <DraftRow
-                label={
-                  <T context="label on a Bot's email draft card: the mailbox it goes from">From</T>
-                }
-              >
-                <DraftFromField
-                  environmentId={props.environmentId}
-                  botThreadId={props.botThreadId}
-                  questionId={props.questionId}
-                  from={edit.mail.from}
-                  locked={context !== undefined}
-                  disabled={fieldsDisabled}
-                  onChange={(from) => setMail({ from })}
-                />
-              </DraftRow>
+            ) : (
+              <span className="block truncate py-1 text-sm text-foreground">
+                {shown.mail.from.address}
+              </span>
+            )}
+          </DraftRow>
+          {editingMail ? (
+            <>
               <DraftRow
                 label={labels.to}
                 trailing={
@@ -610,13 +522,13 @@ export function NukoDraftCard(props: {
                   <DraftRecipientField
                     {...recipientProps}
                     label={labels.to}
-                    addresses={edit.mail.to}
+                    addresses={edit.mail!.to}
                     onChange={(to) => setMail({ to })}
                   />
                 ) : (
                   // A reply goes to the sender of the mail it answers, as Behest sends it.
-                  <span className="block py-1 text-sm text-(--nk-ink) wrap-anywhere">
-                    {edit.mail.to.join(", ")}
+                  <span className="block py-1 text-sm text-foreground wrap-anywhere">
+                    {edit.mail!.to.join(", ")}
                   </span>
                 )}
               </DraftRow>
@@ -626,7 +538,7 @@ export function NukoDraftCard(props: {
                     <DraftRecipientField
                       {...recipientProps}
                       label={labels.cc}
-                      addresses={edit.mail.cc}
+                      addresses={edit.mail!.cc}
                       onChange={(cc) => setMail({ cc })}
                     />
                   </DraftRow>
@@ -634,96 +546,146 @@ export function NukoDraftCard(props: {
                     <DraftRecipientField
                       {...recipientProps}
                       label={labels.bcc}
-                      addresses={edit.mail.bcc}
+                      addresses={edit.mail!.bcc}
                       onChange={(bcc) => setMail({ bcc })}
                     />
                   </DraftRow>
                 </>
               ) : null}
-              {shown.subject === undefined ? null : (
-                <DraftRow
-                  label={
-                    <T context="label on a Bot's email draft card: the email's subject line">
-                      Subject
-                    </T>
-                  }
-                >
-                  {context === undefined ? (
-                    <input
-                      aria-label={gt({
-                        context: "a Bot's email draft card: subject field",
-                      })`Subject`}
-                      value={edit.subject ?? ""}
-                      disabled={fieldsDisabled}
-                      className="h-7 w-full bg-transparent text-sm text-(--nk-ink) outline-none"
-                      onChange={(event) => setEdit({ ...edit, subject: event.target.value })}
-                    />
-                  ) : (
-                    <span className="block py-1 text-sm whitespace-pre-wrap text-(--nk-ink) wrap-anywhere">
-                      {shown.subject}
-                    </span>
+            </>
+          ) : (
+            <SentMailRows mail={shown.mail} struck={struck} />
+          )}
+          {shown.subject === undefined ? null : (
+            <DraftRow
+              label={
+                <T context="label on a Bot's email draft card: the email's subject line">Subject</T>
+              }
+            >
+              {open && context === undefined ? (
+                <input
+                  aria-label={gt({ context: "a Bot's email draft card: subject field" })`Subject`}
+                  value={edit.subject ?? ""}
+                  disabled={fieldsDisabled}
+                  className="h-7 w-full bg-transparent text-sm text-foreground outline-none"
+                  onChange={(event) => setEdit({ ...edit, subject: event.target.value })}
+                />
+              ) : (
+                <span
+                  className={cn(
+                    "block py-1 text-sm whitespace-pre-wrap wrap-anywhere",
+                    struck ? "text-muted-foreground" : "text-foreground",
                   )}
-                </DraftRow>
+                >
+                  {shown.subject}
+                </span>
               )}
-            </div>
-          )}
-          <Textarea
-            size="sm"
-            aria-label={
-              email
-                ? gt({ context: "a Bot's email draft card: body field" })`Email body`
-                : gt({ context: "a Bot's message draft card: body field" })`Message`
-            }
-            value={edit.body}
-            disabled={fieldsDisabled}
-            aria-invalid={block === "too-long" ? true : undefined}
-            onChange={(event) => setEdit({ ...edit, body: event.target.value })}
-            onPaste={(event) => {
-              const pasted = Array.from(event.clipboardData.files);
-              if (!editingMail || pasted.length === 0) return;
-              event.preventDefault();
-              addFiles(pasted);
-            }}
-          />
-          {edit.mail === undefined ? null : (
-            <DraftFileTray
-              files={files}
-              editable={editingMail && !fieldsDisabled}
-              onAdd={addFiles}
-              onRemove={(key) => setFiles((kept) => kept.filter((file) => file.key !== key))}
-            />
-          )}
-        </div>
-      }
-    >
-      {context === undefined ? null : <DraftContextLine context={context} />}
-      {editing ? null : (
-        <div className="flex flex-col gap-2">
-          {recipientLines.length === 0 ? null : (
-            <div className="nk-meta flex flex-col gap-0.5 wrap-anywhere">
-              {recipientLines.map((line) => (
-                <p key={line}>{line}</p>
-              ))}
-            </div>
-          )}
-          <DraftText subject={current.subject ?? shown.subject} body={current.body} />
-          {edit.mail === undefined ? null : (
-            <DraftFileTray
-              files={files}
-              editable={false}
-              onAdd={addFiles}
-              onRemove={(key) => setFiles((kept) => kept.filter((file) => file.key !== key))}
-            />
+            </DraftRow>
           )}
         </div>
       )}
+      {open ? (
+        <Textarea
+          size="sm"
+          aria-label={
+            email
+              ? gt({ context: "a Bot's email draft card: body field" })`Email body`
+              : gt({ context: "a Bot's message draft card: body field" })`Message`
+          }
+          value={edit.body}
+          disabled={fieldsDisabled}
+          aria-invalid={block === "too-long" ? true : undefined}
+          onChange={(event) => setEdit({ ...edit, body: event.target.value })}
+          onPaste={(event) => {
+            const pasted = Array.from(event.clipboardData.files);
+            if (!editingMail || pasted.length === 0) return;
+            event.preventDefault();
+            addFiles(pasted);
+          }}
+        />
+      ) : (
+        <p
+          className={
+            struck
+              ? "rounded-lg bg-muted/40 px-2.5 py-1.5 text-sm whitespace-pre-wrap text-muted-foreground"
+              : "rounded-lg bg-muted/40 px-2.5 py-1.5 text-sm whitespace-pre-wrap text-foreground"
+          }
+        >
+          {shown.body}
+        </p>
+      )}
+      {shown.mail === undefined ? null : (
+        <DraftFileTray
+          files={
+            open
+              ? files
+              : (shown.mail.attachments ?? []).map((attachment, index) => ({
+                  key: `sent-${index}`,
+                  status: "ready" as const,
+                  attachment,
+                }))
+          }
+          editable={editingMail && !fieldsDisabled}
+          onAdd={addFiles}
+          onRemove={(key) => setFiles((kept) => kept.filter((file) => file.key !== key))}
+        />
+      )}
       {dragging ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-(--nk-raised) text-sm font-medium text-(--nk-ink)">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-2xl bg-card/85 text-sm font-medium text-foreground">
           <T context="a Bot's email draft card: shown while Julio drags files over it">
             Drop to attach to the email
           </T>
         </div>
       ) : null}
-    </NukoDecisionCard>
+      {open ? (
+        <div className="flex items-center justify-end gap-2 pt-0.5">
+          {error === null ? (
+            blockText === null ? null : (
+              <span className="me-auto text-2xs text-warning-foreground">{blockText}</span>
+            )
+          ) : (
+            <span className="me-auto text-2xs text-warning-foreground">{error}</span>
+          )}
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={!canOperate || busy}
+            onClick={() => reply(NUKO_DRAFT_DISCARD_ANSWER)}
+          >
+            <T context="button on a Bot's email or message draft card: do not send it">Discard</T>
+          </Button>
+          <Button
+            size="xs"
+            disabled={!canOperate || busy || block !== null || uploading || failedFile}
+            onClick={() => reply(nukoDraftSendAnswer(draft, current))}
+          >
+            <T context="button on a Bot's email or message draft card: approve and send it as shown">
+              Send
+            </T>
+          </Button>
+        </div>
+      ) : view.status === "closed" ? (
+        <div className="flex min-h-6 items-center px-1 text-2xs text-muted-foreground">
+          {view.by === "bot" ? (
+            view.reason !== null ? (
+              gt({
+                context: "a Bot's draft card that the Bot closed with a reason",
+              })`Resolved: ${{ reason: view.reason }}`
+            ) : (
+              <T context="a Bot's draft card that the Bot closed">Resolved</T>
+            )
+          ) : (
+            <T context="a Bot's draft card that Julio dismissed">Dismissed</T>
+          )}
+        </div>
+      ) : view.status === "unknown" ? null : (
+        <>
+          {view.status === "answered" && view.text !== "" ? (
+            <p className="px-1 text-sm whitespace-pre-line text-foreground">{view.text}</p>
+          ) : null}
+          <DeliveryLine view={view} canOperate={canOperate} busy={busy} onSendAgain={sendAgain} />
+        </>
+      )}
+    </div>
   );
 }

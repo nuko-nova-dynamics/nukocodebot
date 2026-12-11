@@ -11,7 +11,9 @@ import { BotAvatar } from "~/components/bot/BotAvatar";
 import { useBotFidget } from "~/components/bot/useBotFidget";
 import { botMarkClass, useBotMarkPresence } from "~/components/bot/useBotMarkPresence";
 import { useBotAvatarReaction } from "~/components/bot/useBotAvatarReaction";
+import { ActivityShimmerOverlay } from "~/components/chat/TimelineRowParts";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { cn } from "~/lib/utils";
 import type { NukoBotStep } from "./botSteps.logic";
 import { nukoOnComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing";
@@ -46,9 +48,20 @@ function useWatchesComposer(threadId: string): boolean {
   return watching === threadId;
 }
 
-/** The status as one calm line; it changes as the work does, with no shimmer over it. */
-function StatusLine(props: { text: ReactNode }) {
-  return <span className="block min-w-0 truncate">{props.text}</span>;
+function StatusLine(props: { text: ReactNode; shimmer: boolean }) {
+  return (
+    <span
+      ref={props.shimmer ? observeVisibleAnimation : undefined}
+      className="relative block min-w-0 overflow-hidden whitespace-nowrap"
+    >
+      <span className="block truncate">{props.text}</span>
+      {props.shimmer ? (
+        <ActivityShimmerOverlay>
+          <span className="block truncate">{props.text}</span>
+        </ActivityShimmerOverlay>
+      ) : null}
+    </span>
+  );
 }
 
 /**
@@ -69,7 +82,7 @@ export function NukoBotPresenceRow(props: {
   const [hovered, setHovered] = useState(false);
   // At rest it does something of its own now and then; busy, it shows its work instead.
   const fidgeting = useBotFidget(props.presence.kind === "idle", 12000, 10000);
-  // Waiting on Julio, the avatar gets the accent dot: the accent marks what needs him.
+  // Waiting on Julio, the avatar gets the amber dot the sidebar uses, as the row has no badge.
   const needsYou = useBotMarkPresence(props.presence.kind === "waiting");
   const { presence } = props;
   const status =
@@ -95,10 +108,15 @@ export function NukoBotPresenceRow(props: {
         {statusIcon === undefined ? null : (
           <NukoBotStatusGlyph
             icon={statusIcon}
-            className={statusIcon === "waiting" ? "text-(--nk-accent)" : "text-(--nk-ink-2)"}
+            className={
+              statusIcon === "waiting" ? "text-warning-foreground" : "text-muted-foreground"
+            }
           />
         )}
-        <StatusLine text={status} />
+        <StatusLine
+          text={status}
+          shimmer={presence.kind === "thinking" || presence.kind === "working"}
+        />
       </span>
     );
   return (
@@ -128,7 +146,7 @@ export function NukoBotPresenceRow(props: {
               <span
                 aria-hidden
                 className={cn(
-                  "absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-(--nk-ground-top) bg-(--nk-accent)",
+                  "absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-background bg-warning",
                   botMarkClass(needsYou),
                 )}
               />

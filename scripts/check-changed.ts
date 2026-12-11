@@ -392,6 +392,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return hash.digest("hex");
   });
+  const holdoutGate = (yield* fs.exists(inRoot("scripts/nuko/holdout-manifest-gate.ts"))) // nuko: fail when sealed holdout files change without resealing
+    ? yield* Effect.promise(() => import("./nuko/holdout-manifest-gate.ts"))
+    : undefined;
   const inputSnapshot = Effect.gen(function* () {
     const diffBytes = yield* git(root, [
       "diff",
@@ -404,10 +407,21 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ]);
     // Raw bytes of changed files too: .gitattributes normalizes line endings in
     // the diff, but the formatter reads the file as it is on disk.
-    const tracked = yield* hashFiles(yield* changedFiles, diffBytes);
+    const trackedFiles = yield* changedFiles;
+    const untracked = [...(yield* untrackedFiles)];
+    const holdoutDigest = holdoutGate?.holdoutManifestCacheDigest(root, [
+      ...trackedFiles,
+      ...untracked,
+    ]); // nuko: include raw sealed holdout bytes in cache key
+    const tracked = yield* hashFiles(
+      trackedFiles,
+      holdoutDigest
+        ? Buffer.concat([diffBytes, Buffer.from(`\0holdout:${holdoutDigest}\0`)])
+        : diffBytes,
+    );
     const ignored = yield* ignoredCheckInputs(root);
     const byCategory = {
-      untracked: [...(yield* untrackedFiles)],
+      untracked,
       generated: [] as Array<string>,
       declarations: [] as Array<string>,
       env: [] as Array<string>,
@@ -637,8 +651,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           ...code.filter((file) => !affectedDirs.some((dir) => file.startsWith(`${dir}/`))),
         ];
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
+  const holdoutManifestStep = holdoutGate?.holdoutManifestStepForChangedFiles(root, files, spawner); // nuko: holdout manifest integrity gate
 
   const steps: Array<Step<never>> = [
+    ...(holdoutManifestStep ? [holdoutManifestStep] : []), // nuko: holdout manifest integrity gate
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(preResults.length === 0 && present.length > 0
       ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
