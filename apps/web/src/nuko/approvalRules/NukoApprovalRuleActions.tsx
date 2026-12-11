@@ -22,6 +22,7 @@ import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { NukoApprovalRuleDialog } from "./NukoApprovalRules";
+import { nukoMarkAllowedByRule } from "./ruleAllowedRequests";
 import { useNukoApprovalRules } from "./useApprovalRules";
 
 /** The Bot a worker is grouped under, or null for a thread that is no Bot's worker. */
@@ -75,6 +76,10 @@ export function NukoAlwaysAllowButton(props: {
       addRule: (text) => editor.add("allow", text),
     });
     setBusy(false);
+    // nuko: the request's line in the Bot's chat says it is allowed from now on.
+    if (outcome.kind === "saved" || outcome.kind === "existing") {
+      nukoMarkAllowedByRule(props.worker, props.approval.requestId);
+    }
     if (outcome.kind === "not-approved")
       toastManager.add({ type: "error", title: gt`Could not approve this request` });
     if (outcome.kind === "unsaved")

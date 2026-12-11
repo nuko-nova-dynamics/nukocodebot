@@ -26,6 +26,7 @@ import { createContext, type MouseEvent, type ReactNode } from "react";
 import { type LegendListRef } from "@legendapp/list/react";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import type { PendingApproval } from "../../session-logic";
+import type { NukoBotApprovalOutcome } from "../bot/botTimelineRows.logic"; // nuko:
 import { type ChatFileAttachment } from "../../types";
 import { type ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { type AssistantCitationTarget } from "./AssistantCitationSource";
@@ -123,6 +124,8 @@ export interface TimelineBot {
   readonly avatar: BotAvatarChoice | null;
   /** Set for a Bot whose chat opens with it asking what to look after. */
   readonly greeting: { readonly text: string; readonly createdAt: string } | null;
+  /** nuko: how each of the Bot's approval requests ended, for the line an answered one leaves. */
+  readonly approvalOutcomes?: ReadonlyMap<string, NukoBotApprovalOutcome> | undefined;
 }
 
 export interface TimelineRowActivityState {

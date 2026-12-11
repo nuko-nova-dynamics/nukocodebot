@@ -630,6 +630,35 @@ type MessagesTimelineRowContent =
       turnStartOrdinal?: number;
     }
   | {
+      /**
+       * nuko: a settled Bot turn's worker and tool lines folded into one line that opens them. The
+       * workers it lists stay folded when it opens; its other lines show again below it.
+       */
+      kind: "nuko-bot-turn-fold";
+      id: string;
+      createdAt: string;
+      runId: RunId;
+      durationMs: number | null;
+      /** The workers the turn started, in order, each listed on its own line when the fold opens. */
+      workers: ReadonlyArray<{
+        readonly id: string;
+        readonly threadId: ThreadId;
+        readonly title: string | null;
+      }>;
+      /** The tools the turn ran itself, each one quiet line when the fold opens. */
+      steps: ReadonlyArray<NukoBotStep>;
+      expanded: boolean;
+    }
+  | {
+      /** nuko: a Bot approval the user already answered, as one line that says how. */
+      kind: "nuko-bot-approval-receipt";
+      id: string;
+      createdAt: string;
+      requestId: string;
+      /** The first line of what it asked to run. */
+      detail?: string;
+    }
+  | {
       /** nuko: a Bot's routine ran, once or several times in a row; the line opens the routine. */
       kind: "nuko-routine-run";
       id: string;
@@ -3102,6 +3131,26 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "nuko-peer-chat": {
       const bp = b as typeof a;
       return a.createdAt === bp.createdAt && nukoSamePeerChatMarker(a.marker, bp.marker);
+    }
+
+    case "nuko-bot-turn-fold": {
+      const bf = b as typeof a;
+      return (
+        a.createdAt === bf.createdAt &&
+        a.durationMs === bf.durationMs &&
+        a.expanded === bf.expanded &&
+        a.workers.length === bf.workers.length &&
+        a.workers.every(
+          (worker, index) =>
+            worker.id === bf.workers[index]!.id && worker.title === bf.workers[index]!.title,
+        ) &&
+        nukoSameBotSteps(a.steps, bf.steps)
+      );
+    }
+
+    case "nuko-bot-approval-receipt": {
+      const br = b as typeof a;
+      return a.createdAt === br.createdAt && a.requestId === br.requestId && a.detail === br.detail;
     }
 
     case "bot-presence": // nuko:

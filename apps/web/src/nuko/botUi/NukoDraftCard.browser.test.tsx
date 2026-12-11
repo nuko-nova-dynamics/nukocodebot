@@ -176,7 +176,9 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
 describe("Bot draft card", () => {
   it("sends the draft with Julio's edits, then shows what was sent", async () => {
     await using ctx = await openDraftChat("bot-draft-send", draftCard("draft-send"));
-    await expect.element(page.getByText("dana@acme.example")).toBeVisible();
+    await expect.element(page.getByText("To dana@acme.example")).toBeVisible();
+    // The card shows the draft as it reads; Edit opens it to change before sending.
+    await userEvent.click(page.getByRole("button", { name: "Edit" }));
     const body = page.getByRole("textbox", { name: "Email body" });
     await expect.element(body).toHaveValue(draft.body);
 
@@ -195,6 +197,8 @@ describe("Bot draft card", () => {
     await expect
       .element(page.getByText("Approved with your edits. Waiting for the Bot."))
       .toBeVisible();
+    // A decided draft collapses to one line; what was sent is one click away.
+    await userEvent.click(page.getByText("Show the draft"));
     await expect.element(page.getByText("Hi Dana, yes. See you Sunday.")).toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Email body" })).not.toBeInTheDocument();
     await expect
@@ -216,6 +220,7 @@ describe("Bot draft card", () => {
 
   it("updates when Julio sends it from another device", async () => {
     await using ctx = await openDraftChat("bot-draft-elsewhere", draftCard("draft-elsewhere"));
+    await userEvent.click(page.getByRole("button", { name: "Edit" }));
     await expect.element(page.getByRole("textbox", { name: "Email body" })).toBeVisible();
     ctx.push({
       ...draftCard("draft-elsewhere"),
@@ -230,6 +235,7 @@ describe("Bot draft card", () => {
     await expect
       .element(ctx.card().getByText("Approved with your edits. Waiting for the Bot."))
       .toBeVisible();
+    await userEvent.click(ctx.card().getByText("Show the draft"));
     await expect.element(page.getByText("Sent from my phone.")).toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Email body" })).not.toBeInTheDocument();
     expect(ctx.answers).toEqual([]);
@@ -255,6 +261,9 @@ describe("Bot draft card", () => {
       draft: mailDraft,
     });
     const card = ctx.card();
+    // The card shows the email as it reads; Edit opens its fields.
+    await expect.element(card.getByText("To management@elev8tionfitness.com")).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Edit" }));
     await userEvent.click(card.getByRole("combobox", { name: "From" }));
     await userEvent.click(page.getByRole("option", { name: "julio@gmail.example" }));
     await userEvent.click(card.getByRole("button", { name: "Cc and Bcc" }));
@@ -323,5 +332,50 @@ describe("Bot draft card", () => {
     await expect
       .element(card.getByText(/^Sent with your edits from\s*julio@gmail\.example$/))
       .toBeVisible();
+  });
+
+  it("previews exactly who gets the email: edited To, and Cc or Bcc when set", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "old@example.com",
+      body: "Hi,\n\nSee you Sunday.",
+      subject: "Sunday",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        to: ["old@example.com"],
+      },
+    };
+    await using ctx = await openDraftChat("bot-draft-preview-to", {
+      ...draftCard("draft-preview-to"),
+      draft: mailDraft,
+    });
+    const card = ctx.card();
+    await expect.element(card.getByText("To old@example.com")).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Edit" }));
+    await userEvent.click(card.getByRole("button", { name: "Remove old@example.com" }));
+    await userEvent.type(card.getByRole("combobox", { name: "To" }), "new@example.com,");
+    await userEvent.click(card.getByRole("button", { name: "Edit" }));
+    await expect.element(card.getByText("To new@example.com")).toBeVisible();
+    await expect.element(card.getByText("To old@example.com")).not.toBeInTheDocument();
+  });
+
+  it("previews a Cc-only email by its Cc line", async () => {
+    await using ctx = await openDraftChat("bot-draft-preview-cc", {
+      ...draftCard("draft-preview-cc"),
+      draft: {
+        kind: "email",
+        to: "team@example.com",
+        body: "Notes attached.",
+        subject: "Notes",
+        mail: {
+          from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+          to: [],
+          cc: ["team@example.com"],
+        },
+      },
+    });
+    const card = ctx.card();
+    await expect.element(card.getByText("Cc team@example.com")).toBeVisible();
+    await expect.element(card.getByText(/^To /)).not.toBeInTheDocument();
   });
 });

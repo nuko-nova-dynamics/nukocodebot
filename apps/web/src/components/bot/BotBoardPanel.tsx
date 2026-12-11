@@ -4,7 +4,10 @@ import { nukoWorkerToolsBatches, type ScopedThreadRef } from "@t3tools/contracts
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
-import { useState, type ComponentProps } from "react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useLayoutEffect, useState, type ComponentProps } from "react";
+
+import { useRightPanelStore } from "~/rightPanelStore";
 
 import { cn } from "~/lib/utils";
 import { useProject } from "~/state/entities";
@@ -172,11 +175,48 @@ function BotWorkers(props: {
 }
 
 /** A Bot's page panel: its instructions and notes, then its workers. */
+// nuko: Bots whose panel this browser already closed once, so the user's own choice holds after.
+const PANEL_DEFAULTED_KEY = "nuko:bot-panel-closed-by-default";
+
+let defaultedPanels: Set<string> | null = null;
+
+function panelDefaulted(): Set<string> {
+  if (defaultedPanels !== null) return defaultedPanels;
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(PANEL_DEFAULTED_KEY) ?? "[]");
+    defaultedPanels = new Set(
+      Array.isArray(saved) ? saved.filter((key) => typeof key === "string") : [],
+    );
+  } catch {
+    defaultedPanels = new Set();
+  }
+  return defaultedPanels;
+}
+
+/**
+ * A Bot chat opens with the conversation leading, so its panel starts closed the first time each
+ * Bot is shown here; after that it opens and closes as the user left it.
+ */
+function useBotPanelClosedByDefault(threadRef: ScopedThreadRef) {
+  const key = scopedThreadKey(threadRef);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes the right panel store once per Bot, before paint, so its panel never flashes open on first view
+  useLayoutEffect(() => {
+    const defaulted = panelDefaulted();
+    if (defaulted.has(key)) return;
+    defaulted.add(key);
+    try {
+      localStorage.setItem(PANEL_DEFAULTED_KEY, JSON.stringify([...defaulted]));
+    } catch {}
+    useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", false);
+  }, [key, threadRef]);
+}
+
 export function BotBoardPanel(
   props: Pick<ComponentProps<typeof ThreadDetailsCard>, "anchor" | "handle"> & {
     threadRef: ScopedThreadRef;
   },
 ) {
+  useBotPanelClosedByDefault(props.threadRef);
   const gt = useGT();
   const navigate = useNavigate();
   const board = useBotBoard(props.threadRef);
@@ -191,18 +231,20 @@ export function BotBoardPanel(
       contentKey="bot-board"
     >
       {() => (
-        // nuko: the Bot's sections arranged under a header and tabs.
-        <NukoBotPanel
-          threadRef={props.threadRef}
-          notes={<BotNotes threadRef={props.threadRef} />}
-          workers={
-            workerCount === 0 ? null : (
-              <ThreadDetailsSection headingId="bot-board-workers" title={gt`Workers`}>
-                <BotWorkers botRef={props.threadRef} board={board} onOpen={open} />
-              </ThreadDetailsSection>
-            )
-          }
-        />
+        // nuko: the Bot's sections arranged under a header and tabs; botChat.css sets it in glass.
+        <div data-nuko-bot-panel>
+          <NukoBotPanel
+            threadRef={props.threadRef}
+            notes={<BotNotes threadRef={props.threadRef} />}
+            workers={
+              workerCount === 0 ? null : (
+                <ThreadDetailsSection headingId="bot-board-workers" title={gt`Workers`}>
+                  <BotWorkers botRef={props.threadRef} board={board} onOpen={open} />
+                </ThreadDetailsSection>
+              )
+            }
+          />
+        </div>
       )}
     </ThreadDetailsCard>
   );

@@ -1,7 +1,7 @@
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
-import { BotWorkerRequests } from "./bot/BotWorkerRequests";
+import { BotWorkerRequests, useNukoWorkerReceipts } from "./bot/BotWorkerRequests";
 import {
   NukoApprovalLapses,
   useNukoApprovalLapseCount,
@@ -398,7 +398,10 @@ import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko
 import { useNukoAwayPauseBanner } from "../nuko/routines/useNukoAwayPauseBanner"; // nuko:
 import { NukoPeerChatHeaderButton, NukoPeerChatOverlay } from "../nuko/botUi/NukoPeerChat"; // nuko:
 import { ThreadBoxBadge } from "../nuko/boxes/BoxBadge"; // nuko:
-import { deriveBotPeerConversationsFromItems } from "./bot/botTimelineRows.logic"; // nuko:
+import {
+  deriveBotPeerConversationsFromItems,
+  nukoBotApprovalOutcomes,
+} from "./bot/botTimelineRows.logic"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import {
@@ -1046,6 +1049,7 @@ export default function ChatView(props: ChatViewProps) {
           threadId: botThreadId,
           name: botName,
           avatar: serverThread?.botConfig?.avatar ?? null,
+          approvalOutcomes: nukoBotApprovalOutcomes(serverProjection), // nuko:
           greeting:
             serverThread?.botConfig?.greets === true
               ? {
@@ -1311,6 +1315,8 @@ export default function ChatView(props: ChatViewProps) {
   const botWorkerRequests = useAtomValue(
     botWorkerRequestsAtom(isBotThread ? activeThreadRef : null),
   );
+  // nuko: an answered worker request keeps its line, even after the last one is answered.
+  const botWorkerReceipts = useNukoWorkerReceipts(botWorkerRequests, activeThreadKey);
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
@@ -3914,6 +3920,7 @@ export default function ChatView(props: ChatViewProps) {
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const timelineFooter =
     botWorkerRequests.length === 0 &&
+    botWorkerReceipts.length === 0 &&
     nukoLapseCount === 0 && // nuko:
     pendingHandoff === null &&
     !hasThreadNow &&
@@ -3941,7 +3948,7 @@ export default function ChatView(props: ChatViewProps) {
             onFileOpen={openFileAttachmentStable}
           />
         ) : null}
-        <BotWorkerRequests requests={botWorkerRequests} />
+        <BotWorkerRequests requests={botWorkerRequests} settled={botWorkerReceipts} />
         <NukoApprovalLapses threadRef={activeThreadRef} /> {/* nuko: */}
         {hasQueuedTurns ? queuedRunsControl : null}
         {missingWorkspace !== null && activeThreadRef !== null ? (
@@ -4147,7 +4154,10 @@ export default function ChatView(props: ChatViewProps) {
             ref={threadPanelPopoverAnchorRef}
             data-chat-header
             className={cn(
-              "relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
+              // nuko: a Bot chat's header is a glass bar floating over its conversation, which
+              // scrolls under it; botChat.css moves the canvas's top layers below it.
+              isBotThread ? "nk-glass absolute inset-x-2 top-2 z-30" : "relative bg-background",
+              "[[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
               isElectron
                 ? cn(
                     "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
@@ -4186,6 +4196,15 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              {...(isBotThread
+                ? {
+                    botPanel: {
+                      onToggle: toggleThreadPanelStable,
+                      presentation: threadPanelPresentation,
+                      popoverHandle: threadPanelPopoverHandle,
+                    },
+                  }
+                : {})}
               botHeaderAccessory={
                 timelineBot !== null && botPeerConversations.length > 0 ? (
                   <NukoPeerChatHeaderButton
@@ -4250,7 +4269,8 @@ export default function ChatView(props: ChatViewProps) {
             />
             <div
               {...conversationArea}
-              className="relative flex min-h-0 flex-1 flex-col bg-background"
+              // nuko: transparent, so the sky shows through the conversation in every thread.
+              className="relative flex min-h-0 flex-1 flex-col bg-transparent"
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline

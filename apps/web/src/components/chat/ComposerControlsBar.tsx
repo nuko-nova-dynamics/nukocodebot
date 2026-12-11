@@ -88,6 +88,8 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
+  /** nuko: only the model picker; a Bot's composer keeps the other controls behind Options. */
+  modelOnly?: boolean;
 }) {
   const {
     environmentId,
@@ -266,6 +268,8 @@ export function ComposerControlsBar(props: {
       <CircleAlertIcon className="size-4" />
       {providerSetupInstanceId ? gt`Open provider settings` : gt`No provider available`}
     </ComposerControl>
+  ) : props.modelOnly === true ? (
+    composerModelPicker
   ) : (
     <>
       {composerModelPicker}
