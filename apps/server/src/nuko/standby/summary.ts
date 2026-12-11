@@ -22,6 +22,12 @@ import { readHandBackBatch } from "./handBack.ts";
 import { standbySummaryPrompt, type Excerpt } from "./summaryPrompt.ts";
 
 const SUMMARY_BYTES = 8_000;
+/**
+ * A rewrite returns up to 8,000 bytes on the Bot's own model and effort, and real Opus runs take
+ * over 150 s. A failed rewrite keeps the cursor, so a bound it cannot meet resends the same batch
+ * every refresh and wastes each attempt.
+ */
+export const SUMMARY_RESPONSE_TIMEOUT = "6 minutes";
 const BATCH_CHARS = 12_000;
 const RUN_LIMIT = 16;
 const ITEM_LIMIT = 24;
@@ -197,6 +203,7 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
         cwd: NodeOS.tmpdir(),
         modelSelection: selection,
         prompt,
+        responseTimeout: SUMMARY_RESPONSE_TIMEOUT,
       });
     }),
   );

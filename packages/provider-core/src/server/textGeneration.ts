@@ -137,6 +137,12 @@ export interface DayReviewModelFinding {
   readonly suggestedAction: string;
 }
 
+// nuko: A summary rewrite can outlast the runner's default limit, so its caller sets the bound.
+export interface StandbySummaryGenerationInput extends GenerationPrompt {
+  /** Bounds the model's answer in place of the runner's default limit. */
+  readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+}
+
 export interface DayReviewGenerationInput extends GenerationPrompt {
   /** Bounds the model's answer. */
   readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
@@ -155,7 +161,7 @@ export interface TranscriptionPostProcessingResult {
 export interface ProviderTextGeneration {
   // nuko: Standby summaries may use only a runner that disables all tools.
   readonly generateStandbySummary?: (
-    input: GenerationPrompt,
+    input: StandbySummaryGenerationInput,
   ) => Effect.Effect<{ summary: string }, TextGenerationError>;
 
   // nuko: The nightly day review's read-only JSON pass; only runners that give the model no

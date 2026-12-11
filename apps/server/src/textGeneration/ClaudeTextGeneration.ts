@@ -225,6 +225,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     modelSelection,
     investigate,
     attachments,
+    responseTimeout,
     onUsage, // nuko:
   }: TextGenerationOperations.Request<S>): Effect.fn.Return<
     S["Type"],
@@ -480,7 +481,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         );
       }),
       Effect.scoped,
-      Effect.timeoutOption(investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
+      // A caller's own bound replaces the default, so a long job is not cut off at 180 s.
+      Effect.timeoutOption(investigate?.timeoutMs ?? responseTimeout ?? CLAUDE_TIMEOUT_MS),
       Effect.flatMap(
         Option.match({
           onNone: () =>

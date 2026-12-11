@@ -5,13 +5,16 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
-import { processProbeSource } from "../testUtils/processProbe.ts";
+import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
 import {
   SYNTHETIC_CLAUDE_CAPABLE_MODEL,
   SYNTHETIC_CLAUDE_MODEL_CATALOG,
@@ -409,5 +412,45 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         expect(error.detail).toBe(`Claude CLI command failed: ${expected}`);
       }),
     ),
+  );
+
+  it.effect("keeps a call with its own response timeout running past the 180 s default", () =>
+    Effect.gen(function* () {
+      const probe = yield* makeProcessProbe;
+      yield* withFakeClaudeEnv({ output: "", lifecyclePort: probe.port }, (textGeneration) =>
+        Effect.gen(function* () {
+          const fiber = yield* textGeneration.generateStandbySummary!({
+            cwd: process.cwd(),
+            prompt: "Summarize",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            },
+            responseTimeout: "6 minutes",
+          }).pipe(Effect.forkScoped);
+          yield* probe.started;
+
+          // Past the default and the kill grace period: the CLI must still be running.
+          // Real pauses let the kill's own timer register before the clock moves past it.
+          const settle = Effect.sleep("200 millis").pipe(TestClock.withLive);
+          yield* TestClock.adjust("5 minutes");
+          yield* settle;
+          yield* TestClock.adjust("2 seconds");
+          yield* settle;
+          const early = yield* Fiber.await(fiber).pipe(
+            Effect.timeoutOption("3 seconds"),
+            TestClock.withLive,
+          );
+          expect(Option.isNone(early)).toBe(true);
+
+          yield* TestClock.adjust("1 minute");
+          yield* settle;
+          yield* TestClock.adjust("2 seconds");
+          const error = yield* Effect.flip(Fiber.join(fiber));
+          expect(error.detail).toMatch(/timed out/i);
+          yield* probe.exited;
+        }),
+      );
+    }),
   );
 });

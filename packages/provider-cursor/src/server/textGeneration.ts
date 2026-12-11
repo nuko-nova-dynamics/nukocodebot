@@ -319,7 +319,7 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
       );
       return yield* request.pipe(
         Effect.timeoutOrElse({
-          duration: CURSOR_TIMEOUT_MS,
+          duration: input.responseTimeout ?? CURSOR_TIMEOUT_MS,
           orElse: () =>
             Effect.fail(
               new TextGenerationError({
