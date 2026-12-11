@@ -3,8 +3,9 @@ import * as NodeFS from "node:fs";
 
 import { describe, expect, it } from "vite-plus/test";
 
-// The default theme's Nuko palette must keep text legible over glass, where the glass is
-// composited on the sky ground. WCAG AA: 4.5:1 for body text.
+// The default theme's Nuko palette must keep text legible on the dusk sky and over glass, where
+// the glass is composited on each stop of the sky. WCAG AA: 4.5:1 for body text. Primary ink may
+// sit on the bare sky; ink-2, ink-3 and the accent only ever sit on glass.
 const css = NodeFS.readFileSync(new URL("./index.css", import.meta.url), "utf8");
 
 function section(start: string, end: string): string {
@@ -48,7 +49,16 @@ function contrast(a: Rgb, b: Rgb): number {
 }
 
 const theme = splitDark(section(":root {\n  color-scheme: light;", "\n}\n"));
-const nuko = splitDark(section("/* Nuko glass.", "@utility nk-ground"));
+const nuko = splitDark(section("/* Nuko glass", "@utility nk-ground"));
+
+// The sky: `--nk-ground: linear-gradient(180deg, <hex> 0%, <hex> n%, <hex> n%, <hex> 100%)`.
+function skyOf(text: string): ReadonlyArray<string> {
+  const match = /--nk-ground:\s*linear-gradient\(([^;]+)\);/.exec(text);
+  if (!match?.[1]) throw new Error("missing --nk-ground");
+  const stops = match[1].match(/#[0-9a-f]{6}/gi) ?? [];
+  if (stops.length !== 4) throw new Error(`expected four sky stops, found ${stops.length}`);
+  return stops;
+}
 
 // The glass utility mixes a fill into transparency: `color-mix(in srgb, <fill> <n>%, transparent)`.
 function glassOf(text: string, fallbackFill: string): { fill: string; alpha: number } {
@@ -70,47 +80,46 @@ function onAccentOf(text: string): string {
   throw new Error(`unsupported --primary-foreground ${value}`);
 }
 
-const lightGlass = glassOf(nuko.light, hex(theme.light, "--card"));
-const darkGlass = glassOf(nuko.dark, hex(theme.dark, "--card"));
-
 const appearances = [
-  {
-    name: "light",
-    tokens: theme.light,
-    ground: [hex(nuko.light, "--nk-ground-top"), hex(nuko.light, "--nk-ground-bottom")],
-    glass: lightGlass.fill,
-    glassAlpha: lightGlass.alpha,
-    onAccent: onAccentOf(theme.light),
-  },
-  {
-    name: "dark",
-    tokens: theme.dark,
-    ground: [hex(nuko.dark, "--nk-ground-top"), hex(nuko.dark, "--nk-ground-bottom")],
-    glass: darkGlass.fill,
-    glassAlpha: darkGlass.alpha,
-    onAccent: onAccentOf(theme.dark),
-  },
-];
+  { name: "light", tokens: theme.light, nuko: nuko.light },
+  { name: "dark", tokens: theme.dark, nuko: nuko.dark },
+].map(({ name, tokens, nuko: glassTokens }) => {
+  const glass = glassOf(glassTokens, hex(tokens, "--card"));
+  const sky = skyOf(glassTokens).map(rgb);
+  return {
+    name,
+    tokens,
+    glassTokens,
+    sky,
+    overGlass: sky.map((stop) => over(rgb(glass.fill), stop, glass.alpha)),
+    onAccent: onAccentOf(tokens),
+  };
+});
 
-const roles = ["--foreground", "--muted-foreground", "--secondary-label", "--primary"];
+// Roles that sit only on glass; primary ink may also sit on the bare sky.
+const glassRoles = ["--muted-foreground", "--secondary-label", "--primary"];
 
-const inkCases = appearances.flatMap((appearance) =>
-  roles.map((role) => ({ name: appearance.name, role, appearance })),
-);
+describe("Nuko dusk palette contrast", () => {
+  it.each(appearances)("$name sky has the four stops the ground tokens bound", (appearance) => {
+    expect(appearance.sky).toHaveLength(4);
+    expect(appearance.sky[0]).toEqual(rgb(hex(appearance.glassTokens, "--nk-ground-top")));
+  });
 
-function backgroundsOf(appearance: (typeof appearances)[number]): ReadonlyArray<Rgb> {
-  return appearance.ground.flatMap((ground) => [
-    rgb(ground),
-    over(rgb(appearance.glass), rgb(ground), appearance.glassAlpha),
-  ]);
-}
+  it.each(appearances)(
+    "$name primary ink keeps 4.5:1 on every sky stop and over the glass",
+    (appearance) => {
+      const ink = rgb(hex(appearance.tokens, "--foreground"));
+      for (const background of [...appearance.sky, ...appearance.overGlass]) {
+        expect(contrast(ink, background)).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
 
-describe("Nuko glass palette contrast", () => {
-  it.each(inkCases)(
-    "$name $role keeps 4.5:1 over the ground and the glass",
-    ({ appearance, role }) => {
-      const ink = rgb(hex(appearance.tokens, role));
-      for (const background of backgroundsOf(appearance)) {
+  it.each(appearances.flatMap((appearance) => glassRoles.map((role) => ({ ...appearance, role }))))(
+    "$name $role keeps 4.5:1 over the glass on every sky stop",
+    (appearance) => {
+      const ink = rgb(hex(appearance.tokens, appearance.role));
+      for (const background of appearance.overGlass) {
         expect(contrast(ink, background)).toBeGreaterThanOrEqual(4.5);
       }
     },

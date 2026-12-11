@@ -34,6 +34,9 @@ const SIDEBAR_WIDTH_MOBILE = "calc(100vw - var(--spacing) * 3)";
 const SIDEBAR_WIDTH_ICON = "3rem";
 const SIDEBAR_RESIZE_DEFAULT_MIN_WIDTH = 16 * 16;
 const SIDEBAR_COLLAPSE_DRAG_RATIO = 0.75;
+// The glass list column restyles the rows inside it through the tokens they read.
+const SIDEBAR_GLASS_TOKENS =
+  "[--contrast-sidebar-foreground:var(--nk-ink)] [--contrast-sidebar-muted-foreground:var(--nk-ink-2)] [--contrast-sidebar-row-hover:var(--nk-hover)] [--contrast-sidebar-row-active:var(--nk-selected)] [--contrast-sidebar-row-selected:var(--nk-selected)] [--contrast-sidebar-border:var(--nk-glass-line)] [--sidebar-icon-color:var(--nk-ink-2)] [--sidebar-stage-fade:transparent]";
 
 type SidebarContextProps = {
   state: ResponsiveSidebarState;
@@ -305,10 +308,12 @@ function Sidebar({
   ...props
 }: React.ComponentProps<"div"> & {
   side?: "left" | "right";
-  variant?: "sidebar" | "floating" | "inset";
+  /** `glass`: a floating glass panel beside the app rail, offset by `--nk-shell-left`. */
+  variant?: "sidebar" | "floating" | "inset" | "glass";
   collapsible?: "offcanvas" | "icon" | "none";
   resizable?: boolean | SidebarResizableOptions;
 }) {
+  const glass = variant === "glass";
   const { isMobile, state, openMobile, setOpenMobile, setMobileSheetMounted } = useSidebar();
   const gt = useGT();
   // Not usePanelAnimationSettings: its navigation suppression would snap the sheet shut mid-exit when an item navigates.
@@ -354,7 +359,12 @@ function Sidebar({
             keepMounted
             {...(panelAnimationsActive ? {} : { transitionDurationMs: 0 })}
             className={cn(
-              "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground",
+              glass
+                ? cn(
+                    "isolate w-full max-w-none border-0 nk-ground p-0 text-sidebar-foreground",
+                    SIDEBAR_GLASS_TOKENS,
+                  )
+                : "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground",
               className,
             )}
             data-mobile="true"
@@ -364,7 +374,7 @@ function Sidebar({
             side={side}
             style={
               {
-                "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
+                "--sidebar-width": glass ? "100vw" : SIDEBAR_WIDTH_MOBILE,
               } as React.CSSProperties
             }
           >
@@ -374,9 +384,21 @@ function Sidebar({
                 <T>Displays the mobile sidebar.</T>
               </SheetDescription>
             </SheetHeader>
+            {glass ? (
+              // Strong glass behind the full-screen list, so row metadata never sits on the bare
+              // sky photo. A layer, not the content's own background, so fixed descendants such as
+              // a dragged Bot keep their positions.
+              <div
+                aria-hidden
+                className="nk-glass-strong pointer-events-none absolute inset-0 -z-10"
+                data-slot="sidebar-glass"
+              />
+            ) : null}
             <div
               className={cn(
-                "flex h-full w-full flex-col pb-safe pt-safe",
+                // The glass list ends in the tab bar, which keeps clear of the home indicator itself.
+                "flex h-full w-full flex-col pt-safe",
+                !glass && "pb-safe",
                 side === "left" ? "pl-safe" : "pr-safe",
               )}
               {...props}
@@ -407,6 +429,8 @@ function Sidebar({
             "[[data-panel-animations=true]_&]:transition-[width] [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
             "group-data-[collapsible=offcanvas]:w-0",
             "group-data-[side=right]:rotate-180",
+            // The glass panel keeps an 8px gap from the page beside it.
+            glass && "box-content pr-2 group-data-[collapsible=offcanvas]:pr-0",
             variant === "floating" || variant === "inset"
               ? "group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]"
               : "group-data-[collapsible=icon]:w-(--sidebar-width-icon)",
@@ -417,19 +441,40 @@ function Sidebar({
           className={cn(
             "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) md:flex",
             "[[data-panel-animations=true]_&]:transition-[left,right,width] [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
-            side === "left"
-              ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
-              : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
-            variant === "floating" || variant === "inset"
-              ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
-              : "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
+            glass
+              ? // Offset by margin, so drags that write `left` keep working; collapsed, it slides
+                // behind the rail and fades.
+                "ml-(--nk-shell-left) left-0 py-2 group-data-[collapsible=offcanvas]:left-[calc((var(--sidebar-width)+var(--nk-shell-left))*-1)] group-data-[collapsible=offcanvas]:opacity-0 [[data-panel-animations=true]_&]:transition-[left,width,opacity]"
+              : side === "left"
+                ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
+                : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
+            glass
+              ? null
+              : variant === "floating" || variant === "inset"
+                ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
+                : "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
             className,
           )}
           data-slot="sidebar-container"
           {...props}
         >
+          {glass ? (
+            // The glass sits on a layer behind the content: a backdrop filter or clip on the
+            // content's ancestor would clip the resize handle at the edge and move fixed
+            // descendants, such as a dragged Bot, away from the pointer.
+            <div
+              aria-hidden
+              className="nk-glass pointer-events-none absolute inset-x-0 inset-y-2 -z-10 rounded-(--nk-radius-panel)"
+              data-slot="sidebar-glass"
+            />
+          ) : null}
           <div
-            className="flex h-full w-full flex-col bg-sidebar surface-grain group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5"
+            className={cn(
+              "flex h-full w-full flex-col",
+              glass
+                ? SIDEBAR_GLASS_TOKENS
+                : "bg-sidebar surface-grain group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5",
+            )}
             data-sidebar="sidebar"
             data-slot="sidebar-inner"
           >
@@ -546,7 +591,7 @@ function SidebarRestoreHandle({ options }: { options: SidebarResolvedResizableOp
   const { ref: handleRef, ...drag } = resize;
   return (
     <div
-      className="fixed top-1/2 left-[8px] z-41 h-16 w-[16px] -translate-y-1/2 [-webkit-app-region:no-drag]"
+      className="fixed top-1/2 left-[calc(var(--nk-shell-left,0px)+8px)] z-41 h-16 w-[16px] -translate-y-1/2 [-webkit-app-region:no-drag]"
       data-slot="sidebar-restore-edge"
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse") setNear(true);
@@ -778,6 +823,8 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
     <main
       className={cn(
         "relative flex min-w-0 w-full flex-1 flex-col bg-background surface-grain",
+        // A phone page with the app tab bar over it ends above the bar.
+        "max-md:[[data-nk-tabbar]_&]:pb-(--nk-tabbar-height)",
         "md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ms-2 md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm/5",
         className,
       )}

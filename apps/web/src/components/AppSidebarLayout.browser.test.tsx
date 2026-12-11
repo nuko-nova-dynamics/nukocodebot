@@ -44,6 +44,33 @@ describe("sidebar toggle shortcut", () => {
     await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed"));
   });
 
+  it("lets native vibrancy show through the shell in the default theme only", async () => {
+    await page.viewport(1280, 800);
+    const root = document.documentElement;
+    root.dataset.windowMaterial = "vibrancy";
+    try {
+      await using screen = await render(
+        <AppSidebarLayout>
+          <div />
+        </AppSidebarLayout>,
+      );
+      const shell = screen.container.querySelector<HTMLElement>("[data-nk-shell]")!;
+      await vi.waitFor(() => {
+        const style = getComputedStyle(shell);
+        expect(style.backgroundImage).toBe("none");
+        expect(style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      });
+      // A chosen theme keeps its own canvas.
+      root.style.setProperty("--app-theme-canvas", "#223344");
+      root.dataset.themeId = "test-theme";
+      await vi.waitFor(() => expect(getComputedStyle(shell).backgroundImage).not.toBe("none"));
+    } finally {
+      delete root.dataset.windowMaterial;
+      delete root.dataset.themeId;
+      root.style.removeProperty("--app-theme-canvas");
+    }
+  });
+
   it("aligns the sidebar toggle icon with the sidebar icon column on Linux", async () => {
     await page.viewport(1280, 800);
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
@@ -52,7 +79,8 @@ describe("sidebar toggle shortcut", () => {
     try {
       await using screen = await render(
         <AppSidebarLayout>
-          <div className="fixed bottom-0 left-0 w-64">
+          {/* The list column starts after the app rail on desktop. */}
+          <div className="fixed bottom-0 left-(--nk-shell-left) w-64">
             <SidebarFooter>
               <SidebarMenu className="flex-row items-center">
                 <SidebarMenuItem>

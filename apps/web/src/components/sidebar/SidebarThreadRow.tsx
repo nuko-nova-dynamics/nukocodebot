@@ -542,7 +542,8 @@ type SortableThreadRowBag = Pick<
   "listeners" | "setNodeRef" | "transform" | "transition" | "isDragging"
 >;
 
-export const draftSurfaceClassName = "bg-warning/4 hover:bg-warning/8";
+// A draft sits on the glass like any row; its pen marks it, not a tinted card.
+export const draftSurfaceClassName = "hover:bg-sidebar-row-hover";
 export const draftPenClassName = "size-3 shrink-0 text-warning-foreground";
 
 /** A card's height in rem, from the lines it shows; summed in px at the 16px default. */
@@ -1758,7 +1759,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <div
       className={cn(
         // A kept line holds its height with nothing on it.
-        "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
+        "flex min-h-4 min-w-0 items-center overflow-x-clip text-secondary-label text-xs",
+        // Folder rows get room between the title and this line; cards keep their computed height.
+        inFolderVariant ? "mt-1 gap-2" : "mt-0.5 gap-1.5",
         // Clipped across only: the line can be shorter than the badge's reach below the icon.
         LINE_BADGE_ROOM_CLASS_NAME,
         titleLine === "bottom" &&
@@ -1793,8 +1796,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       "[content-visibility:auto]",
       metaLine !== null && multiline
         ? outline
-          ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
-          : "[contain-intrinsic-size:auto_--spacing(13.5)]"
+          ? "[contain-intrinsic-size:auto_--spacing(11)]"
+          : "[contain-intrinsic-size:auto_--spacing(15)]"
         : outline
           ? "[contain-intrinsic-size:auto_--spacing(6)]"
           : "[contain-intrinsic-size:auto_--spacing(9)]",
@@ -1860,7 +1863,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 rowSurfaceClassName,
                 outline && skipOffscreenClassName,
                 multiline
-                  ? "flex flex-col justify-center px-2.5 py-1.5"
+                  ? "flex flex-col justify-center px-2.5 py-2"
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
                 outline ? "ps-3" : inFolder && "ps-9",

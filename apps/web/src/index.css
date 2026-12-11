@@ -307,12 +307,16 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-sidebar-row-active: var(--contrast-sidebar-row-active);
   --color-sidebar-row-selected: var(--contrast-sidebar-row-selected);
   --color-sidebar-border: var(--contrast-sidebar-border);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  /* Square corners: every step is the 2px control radius. Panels and cards use 0 through the
+     --nk-radius-* tokens; only avatars and status dots stay round (rounded-full). */
+  --radius-xs: var(--radius);
+  --radius-sm: var(--radius);
+  --radius-md: var(--radius);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-xl: var(--radius);
+  --radius-2xl: var(--radius);
+  --radius-3xl: var(--radius);
+  --radius-4xl: var(--radius);
   @keyframes skeleton {
     /* The single loading-bar breath used by every skeleton: one opacity pulse
        per container, stepped so however many bars sit under it, the compositor
@@ -1288,7 +1292,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
 :root {
   color-scheme: light;
-  --radius: 0.5rem;
+  --radius: 2px;
   --background: var(--nk-ground-top);
   --app-chrome-background: var(--background);
   --toolbar-background: var(--app-chrome-background);
@@ -1298,35 +1302,35 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --toolbar-control-foreground: var(--foreground);
   --toolbar-control-hover: var(--accent);
   --surface-raised: color-mix(in srgb, var(--card) 20%, transparent);
-  --foreground: #131a2b;
-  --card: #ffffff;
-  --card-foreground: #131a2b;
-  --popover: #ffffff;
-  --popover-foreground: #131a2b;
-  --primary: #2f55d4;
+  --foreground: #1c1733;
+  --card: #f6f4fc;
+  --card-foreground: #1c1733;
+  --popover: #f6f4fc;
+  --popover-foreground: #1c1733;
+  --primary: #5b3fc4;
   --primary-foreground: var(--color-white);
-  --secondary: rgb(19 26 43 / 4%);
-  --secondary-foreground: #1d2538;
-  --muted: rgb(19 26 43 / 4%);
-  --muted-foreground: #475269;
+  --secondary: rgb(28 23 51 / 4%);
+  --secondary-foreground: #2a2347;
+  --muted: rgb(28 23 51 / 4%);
+  --muted-foreground: #463f63;
   --placeholder: var(--muted-foreground);
-  --secondary-label: #535d75;
-  --icon-muted: #5c6680;
-  /* One step past the accent, so a user turn stands off the near-white canvas. */
-  --message-surface: #e1e7f0;
+  --secondary-label: #58507a;
+  --icon-muted: #5e5680;
+  /* A lilac step off the canvas, so a user turn stands apart without the accent. */
+  --message-surface: #e4ddf5;
   --message-foreground: var(--foreground);
   --message-action: var(--primary);
   --message-action-foreground: var(--primary-foreground);
   --message-action-hover: color-mix(in srgb, var(--primary) 90%, var(--background));
-  --accent: rgb(19 26 43 / 5%);
-  --accent-foreground: #131a2b;
+  --accent: rgb(28 23 51 / 5%);
+  --accent-foreground: #1c1733;
   --error: var(--color-red-500);
   --error-foreground: var(--color-red-700);
   --tool-error-icon: var(--error);
   --error-surface: color-mix(in srgb, var(--error) 8%, transparent);
   --destructive: var(--error);
-  --border: rgb(19 26 43 / 10%);
-  --input: rgb(19 26 43 / 16%);
+  --border: rgb(28 23 51 / 10%);
+  --input: rgb(28 23 51 / 16%);
   --ring: var(--primary);
   --destructive-foreground: var(--error-foreground);
   --info: var(--color-blue-500);
@@ -1350,10 +1354,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --sidebar: var(--nk-ground-top);
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: rgb(19 26 43 / 5%);
-  --sidebar-row-hover: rgb(19 26 43 / 5%);
-  --sidebar-row-active: rgb(19 26 43 / 8%);
-  --sidebar-row-selected: rgb(19 26 43 / 8%);
+  --sidebar-control-surface: rgb(28 23 51 / 5%);
+  --sidebar-row-hover: rgb(28 23 51 / 5%);
+  --sidebar-row-active: rgb(28 23 51 / 8%);
+  --sidebar-row-selected: rgb(28 23 51 / 8%);
   --sidebar-border: var(--border);
   --sidebar-stage-fade: var(--sidebar);
   --code-background: color-mix(in srgb, var(--card) 90%, var(--background));
@@ -1365,25 +1369,24 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
   @variant dark {
     color-scheme: dark;
-    /* The canvas is true black, matching the sidebar. Raised surfaces keep the tone they had
-       over neutral-950, so cards, popovers, and the composer still lift. Borders and hover
-       states provide separation without milky gray fills. */
+    /* The night side of the dusk sky. Solid surfaces (the fallbacks under the glass) are a
+       violet a step above it, so cards, popovers and the composer still lift. */
     --background: var(--nk-ground-top);
-    --surface-raised: #222a3f;
-    --foreground: #edf1f8;
-    --card: #222a3f;
-    --card-foreground: #edf1f8;
-    --popover: #222a3f;
-    --popover-foreground: #edf1f8;
-    --primary: #8aa6ff;
+    --surface-raised: #2f2a57;
+    --foreground: #f4f1fb;
+    --card: #2f2a57;
+    --card-foreground: #f4f1fb;
+    --popover: #2c2752;
+    --popover-foreground: #f4f1fb;
+    --primary: #b9a4ff;
     --secondary: rgb(255 255 255 / 4%);
     --secondary-foreground: var(--color-neutral-100);
     --muted: rgb(255 255 255 / 4%);
-    --muted-foreground: #aeb8cb;
+    --muted-foreground: #cfc8e6;
     --accent: rgb(255 255 255 / 5%);
     --accent-foreground: var(--color-neutral-100);
     /* A user turn sits above the composer tone, level with the selected sidebar row. */
-    --message-surface: #2a3350;
+    --message-surface: #3a3266;
     --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
     --error-foreground: var(--color-red-400);
     --tool-error-icon: #fca5a5;
@@ -1404,47 +1407,46 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --sidebar-row-active: rgb(255 255 255 / 9%);
     --sidebar-row-selected: rgb(255 255 255 / 9%);
     --sidebar-stage-fade: var(--sidebar);
-    --terminal-cursor: rgb(180 203 255);
-    --terminal-selection-background: rgb(180 203 255 / 25%);
-    --primary-foreground: #0c1220;
-    --secondary-label: #939eb3;
-    --icon-muted: #98a3b8;
+    --terminal-cursor: rgb(203 189 255);
+    --terminal-selection-background: rgb(203 189 255 / 25%);
+    --primary-foreground: #1a1533;
+    --secondary-label: #b3abd0;
+    --icon-muted: #a79fc6;
   }
 }
 
-/* Keep both sidebar implementations (default and legacy) on the same quiet
-   zinc hierarchy: zinc-50 navigation, zinc-25 hover, and white selected/raised
-   surfaces. */
+/* Keep both sidebar implementations (default and legacy) on the default theme's dusk inks, so
+   the list column reads the same as the page it floats beside. */
 [data-app-sidebar] {
   --background: var(--nk-ground-top);
-  --foreground: #131a2b;
-  --card: #ffffff;
-  --card-foreground: #131a2b;
-  --accent: rgb(19 26 43 / 5%);
-  --accent-foreground: #131a2b;
-  --muted: rgb(19 26 43 / 4%);
-  --muted-foreground: #475269;
-  --border: rgb(19 26 43 / 10%);
-  --input: rgb(19 26 43 / 16%);
+  --foreground: #1c1733;
+  --card: #f6f4fc;
+  --card-foreground: #1c1733;
+  --accent: rgb(28 23 51 / 5%);
+  --accent-foreground: #1c1733;
+  --muted: rgb(28 23 51 / 4%);
+  --muted-foreground: #463f63;
+  --border: rgb(28 23 51 / 10%);
+  --input: rgb(28 23 51 / 16%);
   --sidebar: var(--nk-ground-top);
-  --sidebar-foreground: #131a2b;
-  --sidebar-muted-foreground: #475269;
-  --sidebar-control-surface: rgb(19 26 43 / 5%);
-  --sidebar-row-hover: rgb(19 26 43 / 5%);
-  --sidebar-row-active: rgb(19 26 43 / 8%);
-  --sidebar-row-selected: rgb(19 26 43 / 8%);
-  --sidebar-border: rgb(19 26 43 / 10%);
+  --sidebar-foreground: #1c1733;
+  --sidebar-muted-foreground: #463f63;
+  --sidebar-control-surface: rgb(28 23 51 / 5%);
+  --sidebar-row-hover: rgb(28 23 51 / 5%);
+  --sidebar-row-active: rgb(28 23 51 / 8%);
+  --sidebar-row-selected: rgb(28 23 51 / 8%);
+  --sidebar-border: rgb(28 23 51 / 10%);
   --sidebar-stage-fade: var(--sidebar);
 
   @variant dark {
     --background: var(--nk-ground-top);
-    --foreground: #edf1f8;
-    --card: #222a3f;
+    --foreground: #f4f1fb;
+    --card: #2f2a57;
     --card-foreground: var(--foreground);
     --accent: rgb(255 255 255 / 5%);
-    --accent-foreground: #edf1f8;
+    --accent-foreground: #f4f1fb;
     --muted: rgb(255 255 255 / 4%);
-    --muted-foreground: #aeb8cb;
+    --muted-foreground: #cfc8e6;
     --border: rgb(255 255 255 / 8%);
     --input: rgb(255 255 255 / 13%);
     --sidebar: var(--nk-ground-top);
@@ -1456,8 +1458,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --sidebar-row-selected: rgb(255 255 255 / 9%);
     --sidebar-border: var(--border);
     --sidebar-stage-fade: var(--sidebar);
-    /* Row metadata sits a step below read titles (75% white). */
-    --secondary-label: #939eb3;
+    /* Row metadata sits a step below read titles. */
+    --secondary-label: #b3abd0;
   }
 }
 
@@ -2937,53 +2939,65 @@ code {
   outline: none;
 }
 
-/* Nuko glass. Three layers carry meaning: the sky ground, glass for anything that floats over
-   moving content (navigation, headers, the composer, sheets), and solid raised surfaces for
-   decisions. The accent is reserved for what needs the user. The --nk-* roles alias the app's
-   semantic tokens, so built-in and custom themes restyle them too; the default theme above sets
-   the Nuko palette. Contrast over the glass as composited on the ground (nukoGlassTokens.test.ts):
-   light ink 15.9:1, ink-2 7.2:1, ink-3 5.5:1 (4.8:1 on bare ground), accent 5.7:1;
-   dark ink 14:1, ink-2 7.9:1, ink-3 5.9:1, accent 6.8:1. */
+/* Nuko glass, over a dusk sky. Everything that holds content is frosted glass at two strengths:
+   glass for navigation and panels (rail, list column, headers, tab bar, Moving now), strong glass
+   for decisions, cards, bubbles, the composer, popovers and sheets. A thin light edge and one soft,
+   offset shadow per panel; corners are square. The accent (violet) is reserved for what needs the
+   user and for focus rings. The --nk-* roles alias the app's semantic tokens, so built-in and
+   custom themes restyle them too; the default theme above sets the Nuko palette.
+   Contrast (nukoGlassTokens.test.ts): primary ink keeps 4.5:1 on every sky stop; ink-2, ink-3 and
+   the accent keep 4.5:1 over glass composited on every stop, so they only ever sit on glass.
+   Measured: light ink 14:1, ink-2 7.9:1, ink-3 6:1, accent 5.8:1; dark ink 9.8:1, ink-2 6.8:1,
+   ink-3 5:1, accent 5.8:1. The violet sky is a pinned brief, a recorded exception to the
+   catalog's purple-gradient tell. */
 :root {
-  --nk-ground-top: #eef2f7;
-  --nk-ground-bottom: #dce3ee;
-  --nk-ground: linear-gradient(180deg, var(--nk-ground-top) 0%, var(--nk-ground-bottom) 100%);
+  --nk-ground-top: #c3c9f0;
+  --nk-ground-bottom: #f6dccf;
+  --nk-ground: linear-gradient(180deg, #c3c9f0 0%, #d6cdef 38%, #ead2e6 72%, #f6dccf 100%);
+  /* A photographed dusk sky, so the frosted glass has real texture to blur; the gradient is its fallback. */
+  --nk-sky-image: url("/nuko/sky-light.webp");
   --nk-ink: var(--contrast-foreground);
   --nk-ink-2: var(--contrast-muted-foreground);
   --nk-ink-3: var(--contrast-secondary-label);
   --nk-accent: var(--primary);
   --nk-accent-ink: var(--primary-foreground);
-  --nk-accent-soft: color-mix(in srgb, var(--nk-accent) 10%, transparent);
-  --nk-glass: color-mix(in srgb, var(--card) 66%, transparent);
-  --nk-glass-strong: color-mix(in srgb, var(--card) 86%, transparent);
-  --nk-glass-blur: 24px;
-  --nk-glass-saturate: 1.4;
-  --nk-glass-edge: rgb(255 255 255 / 75%);
-  --nk-glass-line: rgb(19 26 43 / 7%);
-  --nk-glass-shadow: 0 1px 2px rgb(19 26 43 / 5%), 0 14px 36px -18px rgb(19 26 43 / 24%);
-  --nk-raised: var(--card);
-  --nk-raised-line: rgb(19 26 43 / 6%);
-  --nk-raised-shadow: 0 1px 2px rgb(19 26 43 / 7%), 0 12px 28px -16px rgb(19 26 43 / 30%);
-  --nk-hover: rgb(19 26 43 / 5%);
-  --nk-selected: rgb(19 26 43 / 8%);
-  --nk-radius-control: 10px;
-  --nk-radius-card: 16px;
-  --nk-radius-panel: 22px;
+  --nk-accent-soft: color-mix(in srgb, var(--nk-accent) 12%, transparent);
+  --nk-glass: color-mix(in srgb, #ffffff 36%, transparent);
+  --nk-glass-strong: color-mix(in srgb, #ffffff 50%, transparent);
+  /* What the glass becomes when transparency is reduced or backdrop blur is missing. */
+  --nk-glass-solid: var(--card);
+  --nk-glass-strong-solid: var(--popover);
+  --nk-glass-blur: 32px;
+  --nk-glass-saturate: 1.7;
+  --nk-glass-border: rgb(255 255 255 / 65%);
+  --nk-glass-shadow: 0 18px 40px -24px rgb(40 30 90 / 35%);
+  /* A hairline divider inside glass. */
+  --nk-glass-line: rgb(28 23 51 / 10%);
+  /* Older names for the edge and shadow, kept for surfaces written against them. */
+  --nk-glass-edge: var(--nk-glass-border);
+  --nk-raised: var(--nk-glass-strong);
+  --nk-raised-line: var(--nk-glass-border);
+  --nk-raised-shadow: var(--nk-glass-shadow);
+  --nk-hover: rgb(28 23 51 / 6%);
+  --nk-selected: rgb(28 23 51 / 9%);
+  --nk-radius-control: 2px;
+  --nk-radius-card: 0;
+  --nk-radius-panel: 0;
   --nk-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
   @variant dark {
-    --nk-ground-top: #0c1220;
-    --nk-ground-bottom: #151c2e;
+    --nk-ground-top: #1b1d3a;
+    --nk-ground-bottom: #6e4f74;
+    --nk-ground: linear-gradient(180deg, #1b1d3a 0%, #2c2a55 40%, #4a3a6b 75%, #6e4f74 100%);
+    --nk-sky-image: url("/nuko/sky-dark.webp");
     --nk-accent-soft: color-mix(in srgb, var(--nk-accent) 16%, transparent);
-    --nk-glass: color-mix(in srgb, #1e263a 62%, transparent);
-    --nk-glass-strong: color-mix(in srgb, #1e263a 84%, transparent);
-    --nk-glass-edge: rgb(255 255 255 / 9%);
-    --nk-glass-line: rgb(255 255 255 / 7%);
-    --nk-glass-shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 18px 44px -20px rgb(0 0 0 / 70%);
-    --nk-raised-line: rgb(255 255 255 / 8%);
-    --nk-raised-shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 14px 32px -16px rgb(0 0 0 / 75%);
-    --nk-hover: rgb(255 255 255 / 5%);
-    --nk-selected: rgb(255 255 255 / 9%);
+    --nk-glass: color-mix(in srgb, #2a2550 52%, transparent);
+    --nk-glass-strong: color-mix(in srgb, #2f2a57 64%, transparent);
+    --nk-glass-border: rgb(255 255 255 / 14%);
+    --nk-glass-shadow: 0 18px 44px -22px rgb(0 0 0 / 60%);
+    --nk-glass-line: rgb(255 255 255 / 12%);
+    --nk-hover: rgb(255 255 255 / 6%);
+    --nk-selected: rgb(255 255 255 / 10%);
   }
 }
 
@@ -2991,48 +3005,110 @@ code {
 html[data-theme-id]:not([data-theme-id=""]) {
   --nk-ground-top: var(--app-theme-canvas);
   --nk-ground-bottom: var(--app-theme-canvas);
+  --nk-ground: linear-gradient(var(--app-theme-canvas), var(--app-theme-canvas));
+  --nk-sky-image: none;
   --nk-glass: color-mix(in srgb, var(--card) 72%, transparent);
+  --nk-glass-strong: color-mix(in srgb, var(--card) 88%, transparent);
 }
 
-/* The sky shows behind the app and the main pane; floating layers frost over it. The root
-   selectors outrank the boot rule in index.html (`html.dark body`), which paints black. */
+/* The sky shows behind the app and the main pane; glass frosts over it. The root selectors
+   outrank the boot rule in index.html (`html.dark body`), which paints black. */
 :root:not([data-theme-id]) body,
 :root[data-theme-id=""] body,
 [data-slot="sidebar-inset"] {
-  background: var(--nk-ground-bottom) var(--nk-ground) fixed;
+  background:
+    var(--nk-sky-image) center / cover no-repeat fixed,
+    var(--nk-ground) fixed var(--nk-ground-bottom);
 }
 
 @utility nk-ground {
-  background: var(--nk-ground-bottom) var(--nk-ground) fixed;
+  background:
+    var(--nk-sky-image) center / cover no-repeat fixed,
+    var(--nk-ground) fixed var(--nk-ground-bottom);
 }
 
-/* Only for layers that float over content that moves underneath them. */
+/* In the Mac app with native vibrancy (the desktop sets data-window-material), the window itself
+   is the glass and the desktop shows through it, so nothing full-height paints the sky: not the
+   page, the main pane, or the shell wrapper behind the rail and list column. Only the default
+   theme; a chosen theme keeps its own canvas. !important outruns the inline background the theme
+   code writes on html and body. The phone list sheet keeps its sky, since it covers the page. */
+:root[data-window-material="vibrancy"]:is(:not([data-theme-id]), [data-theme-id=""]) {
+  --nk-sky-image: none;
+}
+:root[data-window-material="vibrancy"]:is(:not([data-theme-id]), [data-theme-id=""]),
+:root[data-window-material="vibrancy"]:is(:not([data-theme-id]), [data-theme-id=""]) body,
+:root[data-window-material="vibrancy"]:is(:not([data-theme-id]), [data-theme-id=""])
+  [data-slot="sidebar-inset"],
+:root[data-window-material="vibrancy"]:is(:not([data-theme-id]), [data-theme-id=""])
+  [data-nk-shell] {
+  background: transparent !important;
+}
+
+/* Glass: navigation and panels over the sky. The edge is an inset ring, so it adds no size. */
 @utility nk-glass {
   background: var(--nk-glass);
   -webkit-backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
   backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
   box-shadow:
-    inset 0 1px 0 var(--nk-glass-edge),
-    0 0 0 1px var(--nk-glass-line),
+    inset 0 0 0 1px var(--nk-glass-border),
     var(--nk-glass-shadow);
 
   @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    background: var(--nk-glass-strong);
+    background: var(--nk-glass-solid);
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    background: var(--nk-glass-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 
-/* Solid surface for decisions and content: its contrast never depends on what is behind it. */
+/* Strong glass: decisions, cards, bubbles, the composer, popovers and sheets. */
+@utility nk-glass-strong {
+  background: var(--nk-glass-strong);
+  -webkit-backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
+  backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
+  box-shadow:
+    inset 0 0 0 1px var(--nk-glass-border),
+    var(--nk-glass-shadow);
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--nk-glass-strong-solid);
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    background: var(--nk-glass-strong-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Raised content (Desk and chat cards) is strong glass now; kept as its own name so those
+   surfaces follow the glass without changing their files. */
 @utility nk-raised {
   background: var(--nk-raised);
+  -webkit-backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
+  backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
   box-shadow:
-    0 0 0 1px var(--nk-raised-line),
-    var(--nk-raised-shadow);
+    inset 0 0 0 1px var(--nk-glass-border),
+    var(--nk-glass-shadow);
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--nk-glass-strong-solid);
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    background: var(--nk-glass-strong-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 @utility nk-title {
   font-size: 1.75rem;
   line-height: 1.2;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: -0.02em;
   color: var(--nk-ink);
 }
@@ -3040,7 +3116,7 @@ html[data-theme-id]:not([data-theme-id=""]) {
 @utility nk-heading {
   font-size: 1.0625rem;
   line-height: 1.35;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--nk-ink);
 }
@@ -3057,4 +3133,10 @@ html[data-theme-id]:not([data-theme-id=""]) {
   font-weight: 500;
   color: var(--nk-ink-3);
   font-variant-numeric: tabular-nums;
+}
+
+/* In the glass list column the Nightly or Dev artwork follows the panel's rounded top. */
+[data-slot="sidebar-container"]:has(> [data-slot="sidebar-glass"]) .sidebar-stage-backdrop {
+  border-top-left-radius: var(--nk-radius-panel);
+  border-top-right-radius: var(--nk-radius-panel);
 }

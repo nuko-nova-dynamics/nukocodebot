@@ -388,6 +388,15 @@ export function useNukoQuestionsWaiting(
 export function useNukoNeedsYouItems(
   botGroups: BotGroups<EnvironmentThreadShell>,
 ): ReadonlyArray<NukoNeedsYouItem<EnvironmentThreadShell>> {
+  return useNukoNeedsYouItemsUnsorted(botGroups).toSorted((left, right) =>
+    right.since.localeCompare(left.since),
+  );
+}
+
+/** The same items in no particular order, for counts that never show the rows. */
+export function useNukoNeedsYouItemsUnsorted(
+  botGroups: BotGroups<EnvironmentThreadShell>,
+): ReadonlyArray<NukoNeedsYouItem<EnvironmentThreadShell>> {
   // Routines belong to Bots, so only environments with a Bot are asked for them.
   const environmentIds = [
     ...new Set<EnvironmentId>(botGroups.bots.map((bot) => bot.environmentId)),
@@ -419,7 +428,7 @@ export function useNukoNeedsYouItems(
       questionsWaiting,
     ),
     ...nukoUnreportedWork(botGroups),
-  ].toSorted((left, right) => right.since.localeCompare(left.since));
+  ];
 }
 
 /** Everything that waits on Julio across all Bots, newest first. Opening a row opens its Bot. */

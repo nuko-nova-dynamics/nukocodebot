@@ -18,6 +18,7 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
+import { setNavListMode } from "./nav/useNavListMode";
 
 vi.mock("~/environments/primary/auth", { spy: true });
 vi.mock("~/components/ThreadRouteView", () => ({ ThreadRouteView: () => null }));
@@ -159,6 +160,9 @@ it("widens the header icon buttons' touch targets without covering each other", 
   };
   await touch(true);
   await using _touch = { [Symbol.asyncDispose]: () => touch(false) };
+  // The project scope and New thread sit in the Threads list.
+  setNavListMode("threads");
+  using _mode = { [Symbol.dispose]: () => setNavListMode("chats") };
   const { app } = await openSearchApp();
   await using _app = app;
   const projectsLocator = page.getByRole("combobox", { name: "Projects" });

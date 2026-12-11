@@ -67,9 +67,20 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
-import { NukoBotRail } from "~/nuko/botUi/NukoBotRail"; // nuko:
+import { NukoSidebarCollapseHandle } from "~/nuko/botUi/NukoBotRail"; // nuko:
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { MobileTabBar } from "./nav/MobileTabBar";
+import { NavRail } from "./nav/NavRail";
+import { resolveShownListMode, shouldShowTabBar } from "./nav/navModel.logic";
+import { useNavListMode } from "./nav/useNavListMode";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
+// On desktop the rail takes 8px + 68px + 8px at the window's left; the list column and the page
+// start after it, and the page keeps another 8px from the list column.
+const NAV_RAIL_SLOT_PX = 84;
+const NAV_LIST_GAP_PX = 8;
+const NAV_SHELL_CLASS =
+  "nk-ground [--nk-rail-slot:84px] [--nk-shell-left:0px] md:[--nk-shell-left:84px]";
 
 function subscribeToViewportWidth(onChange: () => void): () => void {
   window.addEventListener("resize", onChange);
@@ -391,7 +402,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
     <div
       ref={appShellCommandsRef}
       className={cn(
-        "pointer-events-none fixed left-[var(--workspace-controls-left)] top-[var(--workspace-controls-top)] z-50 flex h-[var(--workspace-topbar-height)] items-center",
+        "pointer-events-none fixed left-[calc(var(--nk-shell-left,0px)+var(--workspace-controls-left))] top-[var(--workspace-controls-top)] z-50 flex h-[var(--workspace-topbar-height)] items-center",
         mobileSidebarSheetMounted && "hidden",
       )}
       data-sidebar-control=""
@@ -420,6 +431,31 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   );
 }
 
+/**
+ * The thread sidebar in the mode the rail or tab bar chose; beside the Desk on desktop it shows
+ * Chats, while the phone's full-screen list shows what the tab bar picked.
+ */
+function ShownThreadSidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+  const { isMobile } = useSidebar();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const storedMode = useNavListMode();
+  return (
+    <ThreadSidebar
+      routeReveal={routeReveal}
+      listMode={resolveShownListMode(pathname, storedMode, isMobile)}
+    />
+  );
+}
+
+/** The phone's tab bar: at the bottom of the open list, or over a page that shows it. */
+function PhoneTabBar({ placement }: { placement: "page" | "sheet" }) {
+  const { isMobile } = useSidebar();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  if (!isMobile) return null;
+  if (placement === "page" && !shouldShowTabBar({ pathname, listOpen: false })) return null;
+  return <MobileTabBar placement={placement} />;
+}
+
 export function AppSidebarLayout({
   children,
   showSidebar = true,
@@ -428,7 +464,13 @@ export function AppSidebarLayout({
   showSidebar?: boolean;
 }) {
   const gt = useGT();
-  const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const isPhoneWidth = useMediaQuery("(max-width: 767px)");
+  const listLabel =
+    resolveShownListMode(pathname, useNavListMode(), isPhoneWidth) === "chats"
+      ? gt`Chats`
+      : gt`Threads`;
+  const sidebarArea = workspaceAreaProps("sidebar", 0, listLabel);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
     pendingKey: null,
@@ -446,7 +488,10 @@ export function AppSidebarLayout({
   const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
-  const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
+  const windowWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
+  // The rail and the gap after the list column are not the list's to take.
+  const shellReserve = showSidebar && !isPhoneWidth ? NAV_RAIL_SLOT_PX + NAV_LIST_GAP_PX : 0;
+  const viewportWidth = windowWidth - shellReserve;
   const [brandWidth, setBrandWidth] = useState(0);
   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
   const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize);
@@ -463,8 +508,10 @@ export function AppSidebarLayout({
     subscribeToWindowFullscreen,
     readWindowFullscreen,
   );
+  // On desktop the traffic lights sit over the rail, so only a phone-width window steps around them.
+  const titlebarOverRail = isMacosDesktop && !isWindowFullscreen && showSidebar && !isPhoneWidth;
   const windowControlsInsetStyle = (
-    isMacosDesktop && !isWindowFullscreen
+    isMacosDesktop && !isWindowFullscreen && !titlebarOverRail
       ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
       : {}
   ) as CSSProperties;
@@ -476,45 +523,52 @@ export function AppSidebarLayout({
 
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
-      <SidebarProvider
-        className="h-dvh! min-h-0!"
-        data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
-        storageKey="chat_thread_sidebar_open"
-        style={sidebarProviderStyle}
-      >
-        {showSidebar ? (
-          <>
-            <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
-            <Sidebar
-              side="left"
-              collapsible="offcanvas"
-              data-app-sidebar=""
-              {...sidebarArea}
-              role="navigation"
-              aria-label={gt`Threads`}
-              resizable={{
-                collapseOnResize: true,
-                maxWidth: sidebarMaximumWidth,
-                minWidth: sidebarMinimumWidth,
-                shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
-                  nextWidth <= currentWidth ||
-                  wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
-                storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-                onResize: setSidebarWidth,
-              }}
-              style={windowControlsInsetStyle}
-            >
-              <ThreadSidebar routeReveal={sidebarRouteReveal} />
-              <SidebarRail onDoubleClick={resetSidebarWidth} />
-            </Sidebar>
-            <NukoBotRail /* nuko: the collapsed sidebar keeps the Bots */ />
-          </>
-        ) : null}
-        {children}
-        <BackgroundThreadAnnouncer />
-        <SidebarControl showSidebar={showSidebar} />
-        {isElectron ? <HistorySwipeNavigation /> : null}
-      </SidebarProvider>
+      {/* The sky ground the rail and the list column float over, and the rail's geometry. */}
+      <div className={cn("h-dvh", showSidebar && NAV_SHELL_CLASS)} data-nk-shell="">
+        <SidebarProvider
+          className="h-dvh! min-h-0!"
+          data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
+          storageKey="chat_thread_sidebar_open"
+          style={sidebarProviderStyle}
+        >
+          {showSidebar ? (
+            <>
+              <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
+              <NavRail titlebarInset={titlebarOverRail} />
+              <Sidebar
+                side="left"
+                variant="glass"
+                collapsible="offcanvas"
+                data-app-sidebar=""
+                {...sidebarArea}
+                role="navigation"
+                aria-label={listLabel}
+                resizable={{
+                  collapseOnResize: true,
+                  maxWidth: sidebarMaximumWidth,
+                  minWidth: sidebarMinimumWidth,
+                  shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
+                    nextWidth <= currentWidth ||
+                    wrapper.clientWidth - shellReserve - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
+                  storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
+                  onResize: setSidebarWidth,
+                }}
+                style={windowControlsInsetStyle}
+              >
+                <ShownThreadSidebar routeReveal={sidebarRouteReveal} />
+                <PhoneTabBar placement="sheet" />
+                <SidebarRail onDoubleClick={resetSidebarWidth} />
+              </Sidebar>
+              <NukoSidebarCollapseHandle />
+            </>
+          ) : null}
+          {children}
+          {showSidebar ? <PhoneTabBar placement="page" /> : null}
+          <BackgroundThreadAnnouncer />
+          <SidebarControl showSidebar={showSidebar} />
+          {isElectron ? <HistorySwipeNavigation /> : null}
+        </SidebarProvider>
+      </div>
     </PanelAnimationSuppressionProvider>
   );
 }
