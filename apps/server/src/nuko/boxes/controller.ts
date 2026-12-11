@@ -266,17 +266,28 @@ const pairCommand = (label: string) =>
 const shellWord = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /**
+ * Runs `script` in a login shell. `instabox ssh <box> -- <command>` runs a non-login shell, which
+ * lacks the box's Secrets: GH_TOKEN and the git and gh credentials that use it are set only by the
+ * login profile.
+ */
+const loginShell = (script: string) => `bash -lc ${shellWord(script)}`;
+
+/**
  * Clones over `instabox ssh`, not through the published port, whose proxy drops a request that is
  * quiet for about 21 seconds (a private clone took 38). The folder is new for each request, so it
- * never meets the snapshot's own checkouts, such as ~/Projects/nuko.
+ * never meets the snapshot's own checkouts, such as ~/Projects/nuko. A private repository needs
+ * the box's GitHub credential, so it runs in a login shell, and git never waits on a prompt.
  */
 const cloneCommand = (remoteUrl: string, destination: string, branch: string | null) =>
-  [
-    "set -e",
-    `mkdir -p ${shellWord(destination.slice(0, destination.lastIndexOf("/")))}`,
-    `git clone --quiet ${branch === null ? "" : `--branch ${shellWord(branch)} `}-- ${shellWord(remoteUrl)} ${shellWord(destination)}`,
-    "echo NUKO_CLONED",
-  ].join("; ");
+  loginShell(
+    [
+      "set -e",
+      "export GIT_TERMINAL_PROMPT=0",
+      `mkdir -p ${shellWord(destination.slice(0, destination.lastIndexOf("/")))}`,
+      `git clone --quiet ${branch === null ? "" : `--branch ${shellWord(branch)} `}-- ${shellWord(remoteUrl)} ${shellWord(destination)}`,
+      "echo NUKO_CLONED",
+    ].join("; "),
+  );
 
 /** A folder name for the clone: the repository's own name. */
 const cloneFolder = (remoteUrl: string) =>

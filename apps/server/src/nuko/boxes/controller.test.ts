@@ -29,6 +29,18 @@ const scope = {
   thread: { threadId: caller },
 } as unknown as McpInvocationScope;
 
+/**
+ * The script inside `bash -lc '<script>'`. Fails unless the command is exactly that one quoted
+ * word: a non-login `instabox ssh` shell has none of the box's Secrets, so a private clone fails.
+ */
+const loginScript = (command: unknown) => {
+  const text = String(command);
+  assert.isTrue(text.startsWith("bash -lc '") && text.endsWith("'"), text);
+  const parts = text.slice("bash -lc '".length, -1).split(`'\\''`);
+  for (const part of parts) assert.notInclude(part, "'");
+  return parts.join("'");
+};
+
 const box = (overrides: Partial<InstaboxBox> = {}): InstaboxBox => ({
   id: "m_box1",
   name: "nuko-box",
@@ -277,8 +289,10 @@ it.effect(
         id: "m_box1",
         size: { vcpus: 8, memMib: 16384 },
       });
-      const clone = String(instabox.calls.find((call) => call.op === "clone")?.args);
+      const clone = loginScript(instabox.calls.find((call) => call.op === "clone")?.args);
       assert.include(clone, "--branch 'feature/x'");
+      // A missing credential fails the clone at once instead of waiting on a prompt.
+      assert.include(clone, "export GIT_TERMINAL_PROMPT=0");
       // Never the snapshot's own ~/Projects/nuko.
       assert.include(clone, "'/data/home/work/box-req-1/nuko'");
       // Registered as this server's own link, then launched as the caller.
@@ -754,7 +768,7 @@ it.effect("a delegate box links, learns it is a box, gets the caller's branch, t
     expect(identified).toEqual([
       { environmentId: boxEnv, box: pending.box, depth: 1, switchSize: 8 },
     ]);
-    const clone = instabox.calls.find((call) => call.op === "clone")?.args as string;
+    const clone = loginScript(instabox.calls.find((call) => call.op === "clone")?.args);
     assert.include(clone, "--branch 'feature/x'");
     assert.equal(prepared[0]?.params.title, "app");
     // Delegation starts the task; nothing is launched by the controller itself.
