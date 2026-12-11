@@ -646,12 +646,20 @@ it.effect("Julio hears of a card about a subject only once it stands", () =>
       subject: nukoSubjectKey(mailThread)!,
       holdAnnounce: true,
     });
+    // The chat state says the card is held, so a client leaves it out without the waiting list.
+    const held = Stream.runHead(chat.subscribe(jwc)).pipe(
+      Effect.map((state) =>
+        (Option.getOrThrow(state).questions ?? []).map((card) => [card.questionId, card.held]),
+      ),
+    );
     assert.deepStrictEqual(yield* waiting, []);
+    assert.deepStrictEqual(yield* held, [[questionId, true]]);
     yield* chat.announceStale;
     assert.deepStrictEqual(yield* waiting, []);
     yield* TestClock.adjust("3 minutes");
     yield* chat.announceStale;
     assert.deepStrictEqual(yield* waiting, [jwc]);
+    assert.deepStrictEqual(yield* held, [[questionId, false]]);
     assert.lengthOf(yield* chat.openQuestions(jwc), 1);
     assert.isString(questionId);
   }).pipe(Effect.scoped),

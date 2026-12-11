@@ -17,6 +17,7 @@ import {
   isBotPeerMessage,
   type NukoBotChatState,
   type NukoBotQuestion,
+  type NukoBotQuestionSource,
   type NukoInstructionsProposal,
   type NukoProactiveProposal,
   nukoBotMessagePreview,
@@ -39,6 +40,8 @@ export type DeskItem<T> = Omit<NukoNeedsYouItem<T>, "kind"> & {
   readonly work?: { readonly id: string; readonly title: string; readonly thread: ScopedThreadRef };
   /** The Bot's question card as its chat draws it: options, draft, multiple choice. */
   readonly card?: NukoBotQuestion;
+  /** The worker question the Bot's card relays, so the worker's own row is not listed too. */
+  readonly relays?: NukoBotQuestionSource;
   /** For `proposal`: the change to its instructions. */
   readonly proposal?: NukoInstructionsProposal;
   /** For `suggestion`: the proactive suggestion. */
@@ -52,13 +55,17 @@ export interface DeskBotCards {
 }
 
 /**
- * Exactly the open card the server's waiting list names for the Bot. The chat state also lists
- * cards held while linked machines decide a shared subject, and nothing there marks them.
+ * An open card Julio has been told of. A server that marks held cards says so on each card, and
+ * every card it does not hold stands. For an older one, which marks none, only the open card its
+ * waiting list names for the Bot stands.
  */
-const isNamedOpenCard = (
-  card: Pick<NukoBotQuestion, "questionId">,
+const isAnnounced = (
+  card: Pick<NukoBotQuestion, "questionId" | "held">,
   counted: NukoBotQuestionsWaiting | undefined,
-) => counted?.newest != null && card.questionId === counted.newest.questionId;
+) =>
+  card.held !== undefined
+    ? !card.held
+    : counted?.newest != null && card.questionId === counted.newest.questionId;
 
 /** A Needs you row that stands for a Bot's question cards as a whole: the newest one, or a count. */
 const isQuestionSummary = <T>(item: NukoNeedsYouItem<T>) =>
@@ -68,8 +75,9 @@ const isQuestionSummary = <T>(item: NukoNeedsYouItem<T>) =>
 
 /**
  * Each Bot's waiting cards from its chat, in place of its one-line Needs you row (kept while the
- * chat has not loaded): the one open card the server's waiting list names, failed answers it
- * counts, open proposals and pending suggestions.
+ * chat has not loaded): its open cards that are not held (for an older server, the one open card
+ * its waiting list names), failed answers that list counts, open proposals and pending
+ * suggestions.
  */
 export function mergeBotCards<T extends EnvironmentThreadShell>(
   items: ReadonlyArray<NukoNeedsYouItem<T>>,
@@ -80,9 +88,14 @@ export function mergeBotCards<T extends EnvironmentThreadShell>(
   const loaded = new Set(
     bots.filter((bot) => cardsByBot.get(keyOf(bot))?.chat != null).map((bot) => keyOf(bot)),
   );
-  const merged: Array<DeskItem<T>> = items.filter(
-    (item) => !(isQuestionSummary(item) && loaded.has(keyOf(item.bot))),
-  );
+  const merged: Array<DeskItem<T>> = items.flatMap((item): Array<DeskItem<T>> => {
+    if (!isQuestionSummary(item)) return [item];
+    if (loaded.has(keyOf(item.bot))) return [];
+    const relays = waiting.find(
+      (entry) => entry.environmentId === item.bot.environmentId && entry.threadId === item.bot.id,
+    )?.newest?.source;
+    return [relays === undefined ? item : { ...item, relays }];
+  });
   for (const bot of bots) {
     const botKey = keyOf(bot);
     const cards = cardsByBot.get(botKey);
@@ -93,7 +106,7 @@ export function mergeBotCards<T extends EnvironmentThreadShell>(
       if (card.closed !== undefined) continue;
       const failed = card.status !== "open" && card.delivery === "failed";
       if (card.status !== "open" && !failed) continue;
-      if (failed ? (counted?.failed ?? 0) === 0 : !isNamedOpenCard(card, counted)) continue;
+      if (failed ? (counted?.failed ?? 0) === 0 : !isAnnounced(card, counted)) continue;
       merged.push({
         key: `card:${botKey}:${card.questionId}`,
         bot,
@@ -103,6 +116,8 @@ export function mergeBotCards<T extends EnvironmentThreadShell>(
         question: card.question,
         questionId: card.questionId,
         card,
+        // A failed answer leaves the worker waiting: Send again only retries delivery to the Bot.
+        ...(card.source === undefined || failed ? {} : { relays: card.source }),
         ...(failed ? { answerFailed: true as const } : {}),
       });
     }
@@ -145,6 +160,21 @@ function threadsOf<T extends EnvironmentThreadShell>(item: DeskItem<T>): Readonl
   return keys;
 }
 
+const requestKey = (thread: ScopedThreadRef, requestId: string) =>
+  `${scopedThreadKey(thread)}|${requestId}`;
+
+/**
+ * The pending request a worker's question row stands for, so a Bot card that relays it can stand
+ * in for it; null when the shell names none, or when only the user can answer it in the worker's
+ * own thread (a secret or link card), which no Bot card answers.
+ */
+const workerRequestKey = (worker: EnvironmentThreadShell) => {
+  const request = worker.source.pendingRuntimeRequest;
+  return request == null || request.userOnly === true
+    ? null
+    : requestKey(scopeThreadRef(worker.environmentId, worker.id), request.id);
+};
+
 /** When a thread's question to the user arrived. */
 const questionTime = (thread: EnvironmentThreadShell) => {
   const request = thread.source.pendingRuntimeRequest;
@@ -167,9 +197,30 @@ export function buildDeskQueue<T extends EnvironmentThreadShell>(input: {
   const queue: Array<DeskItem<T>> = [];
   const seenKeys = new Set<string>();
   const representedThreads = new Set<string>();
+  // A Bot's card that relays a worker's question stands for it: that exact request is listed once.
+  const relayed = new Set(
+    input.items.flatMap((item) =>
+      item.relays === undefined
+        ? []
+        : [
+            requestKey(
+              scopeThreadRef(item.relays.environmentId, item.relays.threadId),
+              item.relays.requestId,
+            ),
+          ],
+    ),
+  );
+  const isRelayed = (worker: T) => {
+    const key = workerRequestKey(worker);
+    return key !== null && relayed.has(key);
+  };
   for (const item of input.items) {
     if (seenKeys.has(item.key)) continue;
     seenKeys.add(item.key);
+    if (item.kind === "question" && item.worker !== null && isRelayed(item.worker)) {
+      representedThreads.add(keyOf(item.worker));
+      continue;
+    }
     queue.push(item);
     for (const key of threadsOf(item)) representedThreads.add(key);
   }
@@ -180,7 +231,7 @@ export function buildDeskQueue<T extends EnvironmentThreadShell>(input: {
       const threadKey = scopedThreadKey(thread);
       if (representedThreads.has(threadKey)) continue;
       const shell = input.shellByKey.get(threadKey);
-      if (shell !== undefined && !shell.hasPendingUserInput) continue;
+      if (shell !== undefined && (!shell.hasPendingUserInput || isRelayed(shell))) continue;
       representedThreads.add(threadKey);
       queue.push({
         key: `work:${keyOf(bot)}:${work.id}`,

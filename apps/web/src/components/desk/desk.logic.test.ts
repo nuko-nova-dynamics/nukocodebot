@@ -7,6 +7,7 @@ import {
   type NukoBotQuestion,
   type NukoOpenWorkItem,
   nukoBotMessagePreview,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -460,6 +461,181 @@ describe("mergeBotCards with held cards", () => {
       [],
     );
     expect(merged).toEqual([]);
+  });
+
+  const card = (questionId: string, createdAt: string, held?: boolean) =>
+    ({
+      questionId,
+      createdAt,
+      question: `Question ${questionId}`,
+      options: [],
+      status: "open",
+      answer: null,
+      answeredAt: null,
+      delivery: null,
+      unanchored: false,
+      ...(held === undefined ? {} : { held }),
+    }) as unknown as NukoBotQuestion;
+  const listed = (
+    questions: ReadonlyArray<NukoBotQuestion>,
+    newest: NukoBotQuestion | null,
+  ): ReadonlyArray<string | undefined> => {
+    const scout = shell("scout", { bot: true });
+    return mergeBotCards(
+      [],
+      [scout],
+      new Map([[keyOfBot(scout), { chat: { questions, proposals: [] }, suggestions: [] }]]),
+      newest === null
+        ? []
+        : [
+            {
+              environmentId: scout.environmentId,
+              threadId: scout.id,
+              count: 1,
+              since: newest.createdAt,
+              failed: 0,
+              newest: {
+                questionId: newest.questionId,
+                question: newest.question,
+                createdAt: newest.createdAt,
+              },
+            },
+          ],
+    ).map((entry) => entry.questionId);
+  };
+
+  it("lists every open card the server does not mark held, whatever its waiting list names", () => {
+    const older = card("older", "2026-11-01T10:00:00.000Z", false);
+    const newer = card("newer", "2026-11-01T11:00:00.000Z", false);
+    const held = card("held", "2026-11-01T12:00:00.000Z", true);
+    expect(listed([older, newer, held], older)).toEqual(["older", "newer"]);
+    expect(listed([older, newer, held], null)).toEqual(["older", "newer"]);
+  });
+
+  it("for an older server that marks no card, lists only the open card its waiting list names", () => {
+    const older = card("older", "2026-11-01T10:00:00.000Z");
+    const newer = card("newer", "2026-11-01T11:00:00.000Z");
+    expect(listed([older, newer], older)).toEqual(["older"]);
+    expect(listed([older, newer], newer)).toEqual(["newer"]);
+    expect(listed([older, newer], null)).toEqual([]);
+  });
+});
+
+describe("buildDeskQueue with a Bot card that relays a worker's question", () => {
+  const asked = "2026-11-01T11:00:00.000Z";
+  const workerAsking = (userOnly?: true) =>
+    ({
+      ...shell("worker", { under: "scout", question: asked }),
+      source: {
+        pendingRuntimeRequest: {
+          id: "request-a",
+          kind: "user_input",
+          createdAt: undefined,
+          ...(userOnly === undefined ? {} : { userOnly }),
+        },
+      },
+    }) as unknown as EnvironmentThreadShell;
+  const worker = workerAsking();
+  const scout = shell("scout", {
+    bot: true,
+    openWork: [
+      work("w", {
+        threadId: worker.id,
+        environmentId: HOME,
+        state: "needsInput",
+        changedAt: asked,
+      }),
+    ],
+  });
+  const relayCard = (requestId?: string) =>
+    ({
+      questionId: "relay",
+      createdAt: "2026-11-01T11:05:00.000Z",
+      question: "Turn on live streaming?",
+      options: [{ label: "Yes" }, { label: "No" }],
+      status: "open",
+      answer: null,
+      answeredAt: null,
+      delivery: null,
+      unanchored: false,
+      held: false,
+      ...(requestId === undefined
+        ? {}
+        : {
+            source: {
+              environmentId: HOME,
+              threadId: worker.id,
+              requestId: RuntimeRequestId.make(requestId),
+            },
+          }),
+    }) as unknown as NukoBotQuestion;
+  const queueWith = (questionCard: NukoBotQuestion, asking = workerAsking()) =>
+    buildDeskQueue({
+      items: mergeBotCards(
+        [item(scout, "question", asked, asking)],
+        [scout],
+        new Map([
+          [
+            keyOfBot(scout),
+            { chat: { questions: [questionCard], proposals: [] }, suggestions: [] },
+          ],
+        ]),
+        [],
+      ),
+      groups: groupBots([scout, asking]),
+      shellByKey: shellsByKey([scout, asking]),
+    }).map((entry) => (entry.worker === null ? `card:${entry.questionId}` : "worker"));
+
+  it("lists only the Bot's card when it relays the worker's pending request", () => {
+    expect(queueWith(relayCard("request-a"))).toEqual(["card:relay"]);
+  });
+
+  it("keeps the worker's row when the card names no source", () => {
+    expect(queueWith(relayCard())).toEqual(["card:relay", "worker"]);
+  });
+
+  it("keeps the worker's row when the card relays another request", () => {
+    expect(queueWith(relayCard("request-b"))).toEqual(["card:relay", "worker"]);
+  });
+
+  it("keeps the worker's row while the Bot's answer on the card failed to reach it", () => {
+    const failed = {
+      ...relayCard("request-a"),
+      status: "answered",
+      answer: { option: 0 },
+      answeredAt: "2026-11-01T11:10:00.000Z",
+      delivery: "failed",
+    } as unknown as NukoBotQuestion;
+    const queue = buildDeskQueue({
+      items: mergeBotCards(
+        [item(scout, "question", asked, worker)],
+        [scout],
+        new Map([
+          [keyOfBot(scout), { chat: { questions: [failed], proposals: [] }, suggestions: [] }],
+        ]),
+        [
+          {
+            environmentId: scout.environmentId,
+            threadId: scout.id,
+            count: 1,
+            since: asked,
+            failed: 1,
+            newest: null,
+          },
+        ],
+      ),
+      groups: groupBots([scout, worker]),
+      shellByKey: shellsByKey([scout, worker]),
+    });
+    expect(
+      queue.map((entry) =>
+        entry.worker === null ? `card:${entry.questionId}:${entry.answerFailed}` : "worker",
+      ),
+    ).toEqual(["card:relay:true", "worker"]);
+  });
+
+  it("keeps a user-only request's row, which only the user answers in the worker's thread", () => {
+    expect(queueWith(relayCard("request-a"), workerAsking(true))).toEqual(["card:relay", "worker"]);
   });
 });
 

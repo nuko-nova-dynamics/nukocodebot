@@ -842,8 +842,10 @@ export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
     question: string;
     created_at: string;
     list_only: number;
+    source_json: string | null;
   }>`
-    SELECT bot_thread_id, question_id, question, MAX(created_at) AS created_at, list_only
+    SELECT bot_thread_id, question_id, question, MAX(created_at) AS created_at, list_only,
+      source_json
     FROM nuko_bot_questions WHERE status = 'open' AND announce_pending = 0
     GROUP BY bot_thread_id
   `;
