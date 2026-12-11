@@ -120,6 +120,10 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
       description:
         "Compare-and-swap precondition: send only if this messageId is still the latest message in the target Bot's thread. On a race, nothing is sent and the call fails with code 'newer_message' containing the newer message(s).",
     }),
+    includeOwnerMessage: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "Set true when forwarding or handing off the owner's current message (attaches their attested verbatim quote even across paraphrases or languages); set false to suppress it for unrelated messages.",
+    }),
     clientRequestId: SendFields.clientRequestId,
   }),
   success: Schema.Struct({
@@ -431,7 +435,10 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
       );
     }
   }
-  const message = yield* nukoPrepareBotMessage(input.message);
+  const message = yield* nukoPrepareBotMessage(input.message, {
+    targetBotName: bot.name,
+    includeOwnerMessage: input.includeOwnerMessage,
+  });
   const target = PeerForwarding.remoteTarget(scope, bot.environmentId);
   const read = `read ${bot.name}'s answer with t3_thread_read, threadId ${bot.threadId}`;
   if (found.via === "local" || target === undefined) {

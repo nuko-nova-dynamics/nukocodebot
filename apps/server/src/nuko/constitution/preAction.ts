@@ -1573,6 +1573,298 @@ export const evaluateBotMessagePreAction = (input: {
   );
 };
 
+const BARE_OWNER_ACK_RE =
+  /^(?:yes|yeah|yep|yup|si|sí|ok|okay|sure|approved?|go\s+ahead|do\s+it|sounds?\s+good|lgtm|proceed|continue|thanks?|thank\s+you|dale|listo)[.!?\s]*$/iu;
+
+const VERBATIM_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "that",
+  "this",
+  "from",
+  "into",
+  "have",
+  "has",
+  "had",
+  "was",
+  "were",
+  "are",
+  "not",
+  "but",
+  "you",
+  "your",
+  "can",
+  "will",
+  "should",
+  "would",
+  "could",
+  "about",
+  "what",
+  "when",
+  "where",
+  "which",
+  "how",
+  "why",
+  "all",
+  "any",
+  "some",
+  "our",
+  "their",
+  "they",
+  "them",
+  "there",
+  "here",
+  "been",
+  "being",
+  "also",
+  "just",
+  "only",
+  "more",
+  "most",
+  "very",
+  "too",
+  "now",
+  "out",
+  "off",
+  "over",
+  "under",
+  "again",
+  "still",
+  "then",
+  "than",
+  "let",
+  "lets",
+  "make",
+  "get",
+  "got",
+  "put",
+  "set",
+  "use",
+  "using",
+  "used",
+  "new",
+  "one",
+  "two",
+  "per",
+  "via",
+  "its",
+  "him",
+  "her",
+  "his",
+  "she",
+  "bot",
+  "bots",
+  "thread",
+  "message",
+  "please",
+  "need",
+  "needs",
+  "want",
+  "wants",
+  "ask",
+  "asked",
+  "tell",
+  "told",
+  "send",
+  "sent",
+  "forward",
+  "hey",
+  "hello",
+  "check",
+  "update",
+  "status",
+  "para",
+  "con",
+  "que",
+  "del",
+  "los",
+  "las",
+  "una",
+  "uno",
+  "por",
+  "como",
+  "sobre",
+  "este",
+  "esta",
+  "eso",
+  "esa",
+]);
+
+const VERBATIM_SPECIFIC_ID_RE =
+  /(?:(?<![\p{L}\p{N}])#\d{2,}(?![\p{L}\p{N}])|\b[a-z]{2,8}-\d{2,}\b|https?:\/\/[^\s)>\]"'`]+|[\w.+-]+@[\w.-]+\.[a-z]{2,})/giu;
+
+const ANAPHORIC_FORWARD_RE =
+  /\b(?:this|that|it|same|above|attached|below|esto|eso|mismo|misma|adjunto)\b/iu;
+
+const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2,}/gu;
+
+const normalizeForVerbatimMatch = (text: string): string =>
+  text
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .replace(/[\u2018\u2019\u02bc]/gu, "'")
+    .toLowerCase();
+
+const stemVerbatimToken = (token: string): string => {
+  if (token.length > 5 && token.endsWith("ing")) return token.slice(0, -3);
+  if (token.length > 4 && token.endsWith("ed")) return token.slice(0, -2);
+  if (token.length > 4 && token.endsWith("es")) return token.slice(0, -2);
+  if (token.length > 3 && token.endsWith("s") && !token.endsWith("ss")) return token.slice(0, -1);
+  return token;
+};
+
+const verbatimContentTokens = (text: string): Set<string> => {
+  const normalized = normalizeForVerbatimMatch(text);
+  const matches = normalized.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const tokens = new Set<string>();
+  for (const raw of matches) {
+    const cjkRuns = raw.match(CJK_RUN_RE);
+    if (cjkRuns !== null) {
+      for (const run of cjkRuns) {
+        const chars = Array.from(run);
+        for (let i = 0; i < chars.length - 1; i += 1) {
+          tokens.add(`${chars[i]!}${chars[i + 1]!}`);
+        }
+      }
+      continue;
+    }
+    if (raw.length < 3 || VERBATIM_STOPWORDS.has(raw)) continue;
+    const stemmed = stemVerbatimToken(raw);
+    if (stemmed.length < 3 || VERBATIM_STOPWORDS.has(stemmed)) continue;
+    tokens.add(stemmed);
+  }
+  return tokens;
+};
+
+const extractCompleteIdentifiers = (normalizedText: string): Set<string> =>
+  new Set(
+    (normalizedText.match(VERBATIM_SPECIFIC_ID_RE) ?? []).map((id) =>
+      id.replace(/[.,;:!?]+$/u, "").toLowerCase(),
+    ),
+  );
+
+const escapeVerbatimRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+const NEGATED_FORWARD_PREFIX_RE =
+  /(?:^|[\s,;.!?])(?:don'?t|do\s+not|never|not|stop|avoid|no(?:\s+(?:le|la|les))?)\s+$/iu;
+
+const ownerDirectsToTargetBot = (
+  normalizedOwner: string,
+  normalizedTarget: string,
+): { readonly mentioned: boolean; readonly directed: boolean; readonly prohibited: boolean } => {
+  const target = normalizedTarget.trim();
+  if (target.length < 2) return { mentioned: false, directed: false, prohibited: false };
+  const escaped = escapeVerbatimRegex(target).replace(/\s+/gu, "\\s+");
+  const mentionRe = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u");
+  if (!mentionRe.test(normalizedOwner)) {
+    return { mentioned: false, directed: false, prohibited: false };
+  }
+  const prohibitedRe = new RegExp(
+    `(?:^|[\\s,;.!?])(?:don'?t|do\\s+not|never|not|stop|avoid|no(?:\\s+(?:le|la|les))?)\\s+(?:ask|tell|send|forward|message|ping|share|pass|route|hand(?:\\s+off)?|mention|copy|include|quote|preguntale|dile|digas|manda(?:le)?|envia(?:le)?)\\b[^.!?\\n]{0,60}(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`,
+    "iu",
+  );
+  if (prohibitedRe.test(normalizedOwner)) {
+    return { mentioned: true, directed: false, prohibited: true };
+  }
+  const directedRe = new RegExp(
+    `(?:^\\s*${escaped}\\s*[:,]|\\b(?:ask|tell|send|forward|message|ping|have|let|hand(?:\\s+off)?\\s+to|route\\s+to|pass(?:\\s+(?:this|that|it))?\\s+to|preguntale\\s+a|dile\\s+a|digas\\s+a|manda(?:le)?\\s+a|envia(?:le)?\\s+a)\\s+${escaped}(?![\\p{L}\\p{N}]))`,
+    "gu",
+  );
+  let directed = false;
+  let prohibited = false;
+  for (const match of normalizedOwner.matchAll(directedRe)) {
+    const before = normalizedOwner.slice(0, match.index ?? 0);
+    if (NEGATED_FORWARD_PREFIX_RE.test(before)) {
+      prohibited = true;
+    } else {
+      directed = true;
+    }
+  }
+  return { mentioned: true, directed: directed && !prohibited, prohibited };
+};
+
+const botAttributesToOwner = (normalizedBot: string): boolean => {
+  const ownerName = normalizeForVerbatimMatch(ownerWords().name.trim());
+  const subject =
+    ownerName === "" ? "the\\s+user" : `(?:${escapeVerbatimRegex(ownerName)}|the\\s+user)`;
+  const attrRe = new RegExp(
+    `(?:(?<![\\p{L}\\p{N}])${subject}(?:'s)?\\s+(?:asked|said|wants?|requested|sent|told|wrote|message|request|prompt|question)\\b|\\b(?:per|from|forwarding)\\s+${subject}(?:'s)?(?![\\p{L}\\p{N}]))`,
+    "u",
+  );
+  return attrRe.test(normalizedBot);
+};
+
+/**
+ * Decides whether a Bot-to-Bot handoff is about the owner's current message. Honors explicit
+ * `includeOwnerMessage`; otherwise requires an explicit link plus topic alignment or anaphoric forward.
+ */
+export const shouldAttachOwnerVerbatimMessage = (input: {
+  readonly botMessage: string;
+  readonly ownerMessage: string | undefined;
+  readonly targetBotName?: string | undefined;
+  readonly includeOwnerMessage?: boolean | undefined;
+}): boolean => {
+  if (input.includeOwnerMessage === false) return false;
+  if (input.ownerMessage === undefined) return false;
+  const trimmedOwner = input.ownerMessage.trim();
+  const trimmedBot = input.botMessage.trim();
+  if (
+    trimmedOwner === "" ||
+    trimmedBot === "" ||
+    trimmedOwner.length > MAX_VERBATIM_OWNER_QUOTE_CHARS ||
+    holdsSecret(trimmedOwner)
+  ) {
+    return false;
+  }
+  if (input.includeOwnerMessage === true) return true;
+  if (BARE_OWNER_ACK_RE.test(trimmedOwner)) return false;
+
+  const normalizedOwner = normalizeForVerbatimMatch(trimmedOwner);
+  const normalizedBot = normalizeForVerbatimMatch(trimmedBot);
+  const targetDirection =
+    input.targetBotName === undefined
+      ? { mentioned: false, directed: false, prohibited: false }
+      : ownerDirectsToTargetBot(normalizedOwner, normalizeForVerbatimMatch(input.targetBotName));
+  if (targetDirection.prohibited) return false;
+
+  const ownerIds = extractCompleteIdentifiers(normalizedOwner);
+  if (ownerIds.size > 0) {
+    const botIds = extractCompleteIdentifiers(normalizedBot);
+    for (const id of ownerIds) {
+      if (botIds.has(id)) return true;
+    }
+  }
+
+  const ownerTokens = verbatimContentTokens(trimmedOwner);
+  const botTokens = verbatimContentTokens(trimmedBot);
+  const targetTokens =
+    input.targetBotName === undefined
+      ? new Set<string>()
+      : verbatimContentTokens(normalizeForVerbatimMatch(input.targetBotName));
+  let shared = 0;
+  for (const token of ownerTokens) {
+    if (targetTokens.has(token)) continue;
+    if (botTokens.has(token)) shared += 1;
+  }
+
+  if (botAttributesToOwner(normalizedBot) && shared >= 1) {
+    return true;
+  }
+
+  if (targetDirection.directed) {
+    if (shared >= 1) return true;
+    const nonTargetOwnerCount = [...ownerTokens].filter((token) => !targetTokens.has(token)).length;
+    if (nonTargetOwnerCount <= 3 && ANAPHORIC_FORWARD_RE.test(normalizedOwner)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 /** Prepends Julio's verbatim prompt on Bot-to-Bot forwards when clean and not already quoted. */
 export const attachOwnerVerbatimMessage = (
   botMessage: string,
@@ -1721,6 +2013,10 @@ export const nukoGuardBotSendToUserMessage = Effect.fn("NukoPreAction.guardBotSe
 
 export const nukoPrepareBotMessage = Effect.fn("NukoPreAction.prepareBotMessage")(function* (
   message: string,
+  options?: {
+    readonly targetBotName?: string | undefined;
+    readonly includeOwnerMessage?: boolean | undefined;
+  },
 ) {
   const scopeOpt = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   if (Option.isNone(scopeOpt) || scopeOpt.value.thread?.bot !== true) return message;
@@ -1728,5 +2024,15 @@ export const nukoPrepareBotMessage = Effect.fn("NukoPreAction.prepareBotMessage"
   const ownerMessage = yield* readAttestedOwnerMessageText(botThreadId);
   const verdict = evaluateBotMessagePreAction({ message, botThreadId, ownerMessage });
   if (!verdict.ok) return yield* preActionFailure(verdict);
+  if (
+    !shouldAttachOwnerVerbatimMessage({
+      botMessage: message,
+      ownerMessage,
+      targetBotName: options?.targetBotName,
+      includeOwnerMessage: options?.includeOwnerMessage,
+    })
+  ) {
+    return message;
+  }
   return attachOwnerVerbatimMessage(message, ownerMessage);
 });

@@ -36,11 +36,7 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { nukoClip } from "./botChat/clip.ts";
-import {
-  type BotChatCasEntry,
-  BotChatCasService,
-  formatNewerMessageDetail,
-} from "./botChatCas.ts";
+import { type BotChatCasEntry, BotChatCasService, formatNewerMessageDetail } from "./botChatCas.ts";
 import { findBot, sendHere } from "./botMessage.ts";
 import { nukoPrepareBotMessage } from "./constitution/preAction.ts";
 import { mcpFailure } from "./mcpHelpers.ts";
@@ -97,6 +93,10 @@ export const NukoBotGroupMessage = Tool.make("t3_bot_group_message", {
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
       description:
         "Compare-and-swap precondition: post only if this messageId is still the latest message in the group chat. Defaults to the waking group message's ID inside a group-woken turn; on a race, nothing is posted and the call fails with code 'newer_message' showing the newer message(s).",
+    }),
+    includeOwnerMessage: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "Set true when forwarding the owner's current message to the group; set false to suppress attaching the owner's verbatim quote.",
     }),
     clientRequestId: SendFields.clientRequestId,
   }),
@@ -401,7 +401,9 @@ const readIncomingGroupContext = Effect.fn("Nuko.readIncomingGroupContext")(func
   const runGroupItems =
     activeConversationId === undefined
       ? allRunGroupItems
-      : allRunGroupItems.filter((item) => item.nukoBotGroup?.conversationId === activeConversationId);
+      : allRunGroupItems.filter(
+          (item) => item.nukoBotGroup?.conversationId === activeConversationId,
+        );
   const sameConvPrior = scanPriorForConversation(activeConversationId, true);
 
   // Merge across every group message in this run chain (initial wake + any steers) for the same
@@ -433,9 +435,7 @@ const readIncomingGroupContext = Effect.fn("Nuko.readIncomingGroupContext")(func
     `legacy_${yield* deliveryHash([groupId, String(wakingMeta.hop), wakingSenderKey, wakingItem.text])}`;
   const legacyConversationId = `legacy_${yield* deliveryHash([groupId, ...sortedWakingMemberKeys])}`;
   const legacyAuthority =
-    wakingItem.linkedSender?.environmentId ??
-    wakingMeta.sender.environmentId ??
-    homeEnvironmentId;
+    wakingItem.linkedSender?.environmentId ?? wakingMeta.sender.environmentId ?? homeEnvironmentId;
   const latestMessage: BotChatCasEntry = {
     messageId: wakingMessageId,
     senderName: wakingMeta.sender.name,
@@ -811,7 +811,6 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
     );
   }
 
-  const preparedMessage = yield* nukoPrepareBotMessage(input.message);
   // Preserve loop guards both for group-woken turns and for explicit replies to a matched wake/steer.
   const effectiveIncoming =
     prior.incoming ??
@@ -822,6 +821,17 @@ export const nukoSendGroupMessage = Effect.fn("Nuko.sendGroupMessage")(function*
     members: allMembers,
     message: input.message,
     incoming: effectiveIncoming,
+  });
+  // Only auto-attach for a single-recipient group post; when the audience extends to multiple
+  // members (including passive transcripts), require explicit `includeOwnerMessage: true` opt-in.
+  const singleRecipient =
+    decision.wake.length === 1 && decision.recordOnly.length === 0 ? decision.wake[0] : undefined;
+  const preparedMessage = yield* nukoPrepareBotMessage(input.message, {
+    targetBotName: singleRecipient?.name,
+    includeOwnerMessage:
+      singleRecipient !== undefined
+        ? input.includeOwnerMessage
+        : input.includeOwnerMessage === true,
   });
 
   const nowMs = yield* Clock.currentTimeMillis;
