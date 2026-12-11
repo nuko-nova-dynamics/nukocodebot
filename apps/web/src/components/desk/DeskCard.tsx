@@ -484,13 +484,15 @@ function QuestionActions(props: ActionsProps) {
         details={props.details}
         extra={optionDetails}
         primary={
-          <div className="flex flex-wrap gap-2">
+          // A long answer wraps inside its button, and the buttons wrap onto new lines.
+          <div className="flex min-w-0 flex-wrap gap-2">
             {options.map((option, index) => (
               <Button
                 // oxlint-disable-next-line react/no-array-index-key -- an option is its place on the card
                 key={index}
-                size="lg"
+                size="lg-multiline"
                 variant="outline"
+                className="max-w-full"
                 aria-pressed={ticked.includes(index)}
                 disabled={!canAnswer || busy}
                 onClick={() =>
@@ -523,13 +525,15 @@ function QuestionActions(props: ActionsProps) {
       details={props.details}
       extra={optionDetails}
       primary={
-        <div className="flex flex-wrap gap-2">
+        // A long answer wraps inside its button, and the buttons wrap onto new lines.
+        <div className="flex min-w-0 flex-wrap gap-2">
           {options.map((option, index) => (
             <Button
               // oxlint-disable-next-line react/no-array-index-key -- an option is its place on the card
               key={index}
-              size="lg"
+              size="lg-multiline"
               variant="outline"
+              className="max-w-full"
               disabled={!canAnswer || busy}
               onClick={() => send({ option: index })}
             >
@@ -858,11 +862,14 @@ function useDetails(item: Item, onOpen: DeskOpenThread, approvalPending: boolean
   return { open, toggle, panel };
 }
 
-/** The meta line: who asks, from which machine, and when. */
+/**
+ * The meta line: who asks and when. The machine is quieter still: with a pointer it shows while
+ * the card is hovered or holds focus.
+ */
 function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
   const { bot } = props.item;
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div className="flex min-w-0 items-center gap-2.5">
       <span className="flex shrink-0">
         <BotAvatar
           threadId={bot.id}
@@ -871,9 +878,11 @@ function DeskCardMeta(props: { item: Item; machine: string | undefined }) {
           size={24}
         />
       </span>
-      <span className="nk-meta min-w-0 truncate font-semibold text-(--nk-ink)">{bot.title}</span>
+      <span className="nk-meta min-w-0 truncate font-medium text-(--nk-ink)">{bot.title}</span>
       {props.machine === undefined ? null : (
-        <span className="nk-meta min-w-0 truncate">{props.machine}</span>
+        <span className="nk-meta min-w-0 truncate transition-opacity duration-180 ease-(--nk-ease-out) pointer-fine:opacity-0 pointer-fine:group-hover/card:opacity-100 pointer-fine:group-focus-within/card:opacity-100 motion-reduce:transition-none">
+          {props.machine}
+        </span>
       )}
       <span className="nk-meta ms-auto shrink-0">
         <RelativeTime timestamp={props.item.since} />
@@ -917,7 +926,7 @@ export function DeskCard(props: {
   const details = useDetails(item, props.onOpen, approvalPending);
   const resolved = props.resolvedLabel !== null;
   return (
-    <li className="relative">
+    <li className="group/card relative">
       <span
         aria-hidden
         className={cn(
@@ -925,7 +934,7 @@ export function DeskCard(props: {
           resolved && "opacity-0",
         )}
       />
-      <div className="relative px-5 py-4">
+      <div className="relative px-5 py-5 md:px-8 md:py-7">
         <div
           inert={resolved}
           className={cn(
@@ -934,7 +943,7 @@ export function DeskCard(props: {
           )}
         >
           <div className="min-h-0 overflow-hidden">
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-4">
               <DeskCardMeta item={item} machine={props.machine} />
               <DeskContent item={item} open={details.open} />
               <DeskActions

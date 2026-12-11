@@ -54,7 +54,8 @@ export function NavCountBadge(props: { count: number; className?: string; label?
     <span
       aria-label={props.label}
       className={cn(
-        "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-(--nk-radius-control) bg-(--nk-accent) px-1.5 text-2xs leading-none font-semibold text-(--nk-accent-ink) tabular-nums",
+        // Small and quiet: the accent says it needs Julio, so the weight need not.
+        "inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-(--nk-radius-control) bg-(--nk-accent) px-1 text-2xs leading-none font-medium text-(--nk-accent-ink) tabular-nums",
         props.className,
       )}
     >

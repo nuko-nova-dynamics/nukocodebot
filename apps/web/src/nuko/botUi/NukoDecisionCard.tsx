@@ -68,7 +68,7 @@ export function NukoDecisionCard(
       role="group"
       {...attributes}
       className={cn(
-        "nk-raised relative flex w-full max-w-xl min-w-0 flex-col rounded-none border border-(--nk-glass-edge) px-4.5 py-4 text-(--nk-ink) backdrop-blur-(--nk-glass-blur) backdrop-saturate-(--nk-glass-saturate)",
+        "nk-raised relative flex w-full max-w-xl min-w-0 flex-col rounded-none px-6 py-5.5 text-(--nk-ink)",
         ACCENT_BUTTONS,
       )}
     >
@@ -84,10 +84,10 @@ export function NukoDecisionCard(
         )}
       </div>
       {children === undefined || children === null ? null : (
-        <div className="mt-3 min-w-0">{children}</div>
+        <div className="mt-4 min-w-0">{children}</div>
       )}
       {actions === undefined && details === undefined ? null : (
-        <div className="mt-3.5 flex flex-wrap items-center gap-2">
+        <div className="mt-5 flex flex-wrap items-center gap-2">
           {actions}
           {details === undefined ? null : (
             <button
@@ -95,7 +95,7 @@ export function NukoDecisionCard(
               aria-expanded={open}
               aria-controls={detailsId}
               onClick={() => setOpen(!open)}
-              className="ms-auto inline-flex h-8 items-center gap-1 rounded-xs px-2 text-sm font-medium text-(--nk-ink-2) outline-none hover:bg-(--nk-hover) hover:text-(--nk-ink) focus-visible:ring-2 focus-visible:ring-(--nk-accent) focus-visible:ring-inset sm:h-7"
+              className="ms-auto inline-flex h-8 items-center gap-1 rounded-xs px-2 text-sm font-medium text-(--nk-ink-2) outline-none transition-colors duration-150 ease-(--nk-ease-out) hover:bg-(--nk-hover) hover:text-(--nk-ink) motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-(--nk-accent) focus-visible:ring-inset sm:h-7"
             >
               {detailsLabel ?? <T context="opens the evidence behind a decision card">Details</T>}
               <ChevronDownIcon

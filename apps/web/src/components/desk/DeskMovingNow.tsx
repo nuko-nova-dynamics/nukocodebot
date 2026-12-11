@@ -28,8 +28,9 @@ function Elapsed(props: { environmentId: EnvironmentId; startedAt: string | null
 }
 
 /**
- * Two lines. The title (a Bot's own run reads "Bot: what it is doing"), then whose it is, the
- * machine, "Stalled" when it went quiet, and how long it has run, cut to one line.
+ * Two lines. The title (a Bot's own run reads "Bot: what it is doing"), then whose it is,
+ * "Stalled" when it went quiet, how long it has run and, while the row is hovered or focused, the
+ * machine, cut to one line.
  */
 function MovingRow(props: { row: DeskMovingRow<EnvironmentThreadShell>; onOpen: DeskOpenThread }) {
   const gt = useGT();
@@ -47,33 +48,35 @@ function MovingRow(props: { row: DeskMovingRow<EnvironmentThreadShell>; onOpen: 
       <button
         type="button"
         onClick={() => props.onOpen(row.thread, row.bot)}
-        className="flex w-full min-w-0 items-start gap-3 rounded-xs px-3 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-(--nk-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
+        className="group/row flex w-full min-w-0 items-start gap-3.5 rounded-xs px-4 py-3.5 text-left outline-none transition-colors duration-180 ease-(--nk-ease-out) hover:bg-(--nk-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
       >
-        <span className="mt-0.5 flex shrink-0">
+        <span className="flex shrink-0">
           <BotAvatar
             threadId={row.bot.id}
             choice={row.bot.botConfig?.avatar}
             state="working"
-            size={20}
+            size={28}
           />
         </span>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="line-clamp-2 text-sm font-medium break-words text-(--nk-ink)">
-            {title}
-          </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="nk-body line-clamp-2 font-medium break-words">{title}</span>
           <span className="nk-meta flex min-w-0 items-baseline gap-x-2.5 overflow-hidden whitespace-nowrap">
             {ownRun ? null : (
               <span className="min-w-0 truncate text-(--nk-ink-2)">{row.bot.title}</span>
             )}
-            {row.machine === undefined ? null : (
-              <span className="min-w-0 truncate">{row.machine}</span>
-            )}
+
             {doing?.kind === "stalled" ? (
               <span className="shrink-0">
                 <T>Stalled</T>
               </span>
             ) : null}
             <Elapsed environmentId={row.clockEnvironmentId} startedAt={row.startedAt} />
+            {/* Last, so while it hides it leaves no gap. */}
+            {row.machine === undefined ? null : (
+              <span className="min-w-0 truncate transition-opacity duration-180 ease-(--nk-ease-out) pointer-fine:opacity-0 pointer-fine:group-hover/row:opacity-100 pointer-fine:group-focus-visible/row:opacity-100 motion-reduce:transition-none">
+                {row.machine}
+              </span>
+            )}
           </span>
         </span>
       </button>
@@ -91,20 +94,20 @@ export function DeskMovingNow(props: {
   return (
     <section
       aria-labelledby="desk-moving-now"
-      className={cn("flex min-w-0 flex-col gap-3", props.className)}
+      className={cn("flex min-w-0 flex-col gap-4", props.className)}
     >
-      <h2 id="desk-moving-now" className="nk-heading flex items-baseline gap-2 px-3">
+      <h2 id="desk-moving-now" className="nk-heading flex items-baseline gap-2 px-4">
         <T>Moving now</T>
         {props.rows.length === 0 ? null : (
-          <span className="font-medium text-(--nk-ink-3) tabular-nums">{props.rows.length}</span>
+          <span className="font-normal text-(--nk-ink-3) tabular-nums">{props.rows.length}</span>
         )}
       </h2>
       {props.rows.length === 0 ? (
-        <p className="nk-meta px-3">
+        <p className="nk-meta px-4">
           <T>Nothing is running.</T>
         </p>
       ) : (
-        <ul aria-label={gt`Moving now`} className="flex flex-col gap-0.5">
+        <ul aria-label={gt`Moving now`} className="flex flex-col gap-1">
           {props.rows.map((row) => (
             <MovingRow key={row.key} row={row} onOpen={props.onOpen} />
           ))}

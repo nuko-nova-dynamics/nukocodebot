@@ -58,9 +58,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   return (
     <div
       className={cn(
-        // In the floating list column the row starts 8px down, so it ends where the page's
-        // top bar does and its controls line up with the fixed sidebar toggle.
-        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3 md:h-[calc(var(--workspace-topbar-height)-1rem)]",
+        // In the floating list column the row starts a gutter down, as the page's top bar and the
+        // fixed sidebar toggle do (--workspace-controls-top), so their controls line up.
+        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
         isElectron && "drag-region",
       )}
     >

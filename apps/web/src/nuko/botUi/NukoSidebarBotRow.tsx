@@ -17,8 +17,8 @@ import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import { nukoChatDayKey } from "./botChatTimes.logic";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
-const ROW_AVATAR_PX = 40;
-const TILE_AVATAR_PX = 52;
+const ROW_AVATAR_PX = 44;
+const TILE_AVATAR_PX = 56;
 
 export function nukoBotAvatarSize(tile = false): number {
   return tile ? TILE_AVATAR_PX : ROW_AVATAR_PX;
@@ -27,7 +27,7 @@ export function nukoBotAvatarSize(tile = false): number {
 export function nukoBotRowClass(tile = false): string {
   return tile
     ? "flex w-[4.75rem] min-w-0 flex-col items-center rounded-(--nk-radius-control) px-1 pt-2.5 pb-2 outline-none transition-colors duration-150 ease-(--nk-ease-out) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--nk-accent) motion-reduce:transition-none"
-    : "flex w-full min-w-0 items-center gap-3 rounded-(--nk-radius-control) px-3 py-2.5 text-left outline-none transition-colors duration-150 ease-(--nk-ease-out) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--nk-accent) motion-reduce:transition-none";
+    : "flex w-full min-w-0 items-center gap-3.5 rounded-(--nk-radius-control) px-3 py-3 text-left outline-none transition-colors duration-180 ease-(--nk-ease-out) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--nk-accent) motion-reduce:transition-none";
 }
 
 const localDay = () => new Date().toDateString();
@@ -210,7 +210,7 @@ function RowBody(props: RowBodyProps) {
   return (
     <>
       <span className={cn("flex shrink-0", NUKO_AVATAR_EDGE_CLASS)}>{props.avatar}</span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="nk-body min-w-0 flex-1 truncate font-semibold">{props.bot.title}</span>
           {line === undefined ? null : <LastMessageTime at={line.at} />}

@@ -31,6 +31,10 @@ const buttonVariants = cva(
         "icon-xs-pill":
           "size-6 rounded-full before:rounded-full sm:size-5 [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-10 px-[calc(--spacing(3.5)-1px)] sm:h-9",
+        // lg's height and inset, but a long label wraps inside the button instead of overflowing,
+        // breaking inside a word (a branch name) only when it must.
+        "lg-multiline":
+          "min-h-10 px-[calc(--spacing(3.5)-1px)] py-[calc(--spacing(2)-1px)] text-start whitespace-normal wrap-anywhere sm:min-h-9",
         micro:
           "h-5 gap-1.5 rounded-sm px-[calc(--spacing(1.5)-1px)] text-[11px] before:rounded-[calc(var(--radius-sm)-1px)] sm:text-[11px] [&_svg:not([class*='size-'])]:size-3 sm:[&_svg:not([class*='size-'])]:size-3",
         multiline:
@@ -97,6 +101,8 @@ function Button({ className, variant, size, render, ...props }: ButtonProps) {
   const defaultProps = {
     className: cn(buttonVariants({ className, size, variant })),
     "data-slot": "button",
+    // Lets a surface restyle a kind of button through CSS (index.css: Nuko's glass buttons).
+    "data-variant": variant ?? "default",
     type: typeValue,
   };
 

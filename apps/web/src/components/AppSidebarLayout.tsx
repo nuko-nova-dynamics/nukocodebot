@@ -75,12 +75,17 @@ import { resolveShownListMode, shouldShowTabBar } from "./nav/navModel.logic";
 import { useNavListMode } from "./nav/useNavListMode";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
-// On desktop the rail takes 8px + 68px + 8px at the window's left; the list column and the page
-// start after it, and the page keeps another 8px from the list column.
-const NAV_RAIL_SLOT_PX = 84;
-const NAV_LIST_GAP_PX = 8;
+// On desktop every panel floats with a gutter of sky around it (index.css: --nk-gutter,
+// --nk-rail-width). The rail takes its inset, 68px and a gutter at the window's left; the list
+// column and the page start after it, the page keeps a gutter from the list column, and a gutter
+// from the window's right edge.
+const NAV_GUTTER_PX = 20;
+const NAV_RAIL_WIDTH_PX = 68;
+// The Mac's traffic lights sit at x 16 and y 20 or so; the rail moves up and left under them, so
+// they land on its glass.
+const NAV_RAIL_TITLEBAR_INSET_PX = 10;
 const NAV_SHELL_CLASS =
-  "nk-ground [--nk-rail-slot:84px] [--nk-shell-left:0px] md:[--nk-shell-left:84px]";
+  "nk-ground [--nk-rail-slot:calc(var(--nk-rail-inset)+var(--nk-rail-width)+var(--nk-gutter))] [--nk-shell-left:0px] md:[--nk-shell-left:var(--nk-rail-slot)]";
 
 function subscribeToViewportWidth(onChange: () => void): () => void {
   window.addEventListener("resize", onChange);
@@ -489,8 +494,19 @@ export function AppSidebarLayout({
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const windowWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
-  // The rail and the gap after the list column are not the list's to take.
-  const shellReserve = showSidebar && !isPhoneWidth ? NAV_RAIL_SLOT_PX + NAV_LIST_GAP_PX : 0;
+  const isWindowFullscreen = useSyncExternalStore(
+    subscribeToWindowFullscreen,
+    readWindowFullscreen,
+  );
+  // On desktop the traffic lights sit over the rail, so only a phone-width window steps around them.
+  const titlebarOverRail = isMacosDesktop && !isWindowFullscreen && showSidebar && !isPhoneWidth;
+  const railInsetPx = titlebarOverRail ? NAV_RAIL_TITLEBAR_INSET_PX : NAV_GUTTER_PX;
+  // The rail with its gutters, the gutter after the list column and the page's right gutter are
+  // not the list's to take.
+  const shellReserve =
+    showSidebar && !isPhoneWidth
+      ? railInsetPx + NAV_RAIL_WIDTH_PX + NAV_GUTTER_PX + NAV_GUTTER_PX + NAV_GUTTER_PX
+      : 0;
   const viewportWidth = windowWidth - shellReserve;
   const [brandWidth, setBrandWidth] = useState(0);
   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
@@ -504,12 +520,6 @@ export function AppSidebarLayout({
     }
     setSidebarWidth(resolveInitialThreadSidebarWidth(null));
   };
-  const isWindowFullscreen = useSyncExternalStore(
-    subscribeToWindowFullscreen,
-    readWindowFullscreen,
-  );
-  // On desktop the traffic lights sit over the rail, so only a phone-width window steps around them.
-  const titlebarOverRail = isMacosDesktop && !isWindowFullscreen && showSidebar && !isPhoneWidth;
   const windowControlsInsetStyle = (
     isMacosDesktop && !isWindowFullscreen && !titlebarOverRail
       ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
@@ -523,8 +533,18 @@ export function AppSidebarLayout({
 
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
-      {/* The sky ground the rail and the list column float over, and the rail's geometry. */}
-      <div className={cn("h-dvh", showSidebar && NAV_SHELL_CLASS)} data-nk-shell="">
+      {/* The sky the panels float over, and the rail's geometry. Only a shell with the rail and
+          the list column paints sky and floats panels, so only it is marked; under native vibrancy
+          index.css clears it. */}
+      <div
+        className={cn("h-dvh", showSidebar && NAV_SHELL_CLASS)}
+        {...(showSidebar ? { "data-nk-shell": "" } : {})}
+        style={
+          titlebarOverRail
+            ? ({ "--nk-rail-inset": `${NAV_RAIL_TITLEBAR_INSET_PX}px` } as CSSProperties)
+            : undefined
+        }
+      >
         <SidebarProvider
           className="h-dvh! min-h-0!"
           data-panel-animations={routePanelAnimationsActive ? "true" : "false"}

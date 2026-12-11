@@ -1,6 +1,7 @@
-/* A Bot's chat reads as a conversation over the dusk sky: the Bot's replies in strong glass on
-   the left, the user's in strong glass tinted with the accent on the right, every surface square
-   with a thin light edge. The Bot's avatar carries who it is; no bubble takes a color of its own. */
+/* A Bot's chat reads as a conversation on a glass panel over the dusk sky: the Bot's replies are
+   cards one step lighter than the panel on the left, the user's the same tinted with the accent on
+   the right, every surface square with its top edge lit. The Bot's avatar carries who it is; no
+   bubble takes a color of its own. */
 
 /* The chat column whose own header carries a Bot's mark; a side chat inside it keeps its look.
    Its glass header floats over the conversation, which starts below it and fades beneath it. */
@@ -8,7 +9,36 @@
   --nk-bot-header-inset: calc(var(--workspace-topbar-height) + 0.5rem);
   --workspace-titlebar-scroll-fade-height: calc(var(--nk-bot-header-inset) + 2rem);
   position: relative;
-  background: var(--nk-ground-bottom) var(--nk-ground) fixed;
+  /* On a phone it fills the screen: the sky under a panel's wash. */
+  background:
+    linear-gradient(var(--nk-glass), var(--nk-glass)),
+    var(--nk-sky-image) center / cover no-repeat fixed,
+    var(--nk-ground) fixed var(--nk-ground-bottom);
+}
+
+/* The timeline fades out fully before the floating header, so no message reads through it. A
+   banner at the top of the timeline turns that fade off; ChatView then gives the header glass of
+   its own. */
+[data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+  .messages-timeline-scroll.topbar-scroll-fade {
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent var(--nk-bot-header-inset),
+      rgb(0 0 0 / 40%) calc(var(--nk-bot-header-inset) + 0.75rem),
+      black 100%
+    ),
+    linear-gradient(black, black), linear-gradient(black, black);
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent var(--nk-bot-header-inset),
+      rgb(0 0 0 / 40%) calc(var(--nk-bot-header-inset) + 0.75rem),
+      black 100%
+    ),
+    linear-gradient(black, black), linear-gradient(black, black);
 }
 
 /* The canvas's own top layers start below the floating header. */
@@ -20,29 +50,39 @@
   top: calc(var(--nk-bot-header-inset) + 0.75rem);
 }
 
-/* The header: glass with a thin light edge, square. */
-[data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat]) > [data-chat-header] {
-  border-radius: 0;
-  border: 1px solid var(--nk-glass-edge);
+/* On a desktop-width window the conversation sits on the main panel's glass and its header is
+   the panel's top row, with no strip of its own. */
+@media (min-width: 768px) {
+  [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat]) {
+    --nk-bot-header-inset: var(--workspace-topbar-height);
+  }
+
+  :is(:root:not([data-theme-id]), :root[data-theme-id=""])
+    [data-nk-shell]
+    [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat]) {
+    background: transparent;
+  }
 }
 
-/* NukoBotReplyMark marks a Bot reply's timeline row: strong glass, square, thin light edge. */
+/* NukoBotReplyMark marks a Bot reply's timeline row: a card on the panel, square, top edge lit. */
 [data-timeline-row-kind="message"]:has(> [data-nuko-bot-reply]) [data-thread-find-text] {
   width: fit-content;
   max-width: 100%;
   border-radius: 0;
-  border: 1px solid var(--nk-glass-edge);
+  border: 0;
   background: var(--nk-raised);
   -webkit-backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
   backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
-  box-shadow: var(--nk-raised-shadow);
+  box-shadow:
+    inset 0 1px 0 0 var(--nk-glass-highlight),
+    inset 0 0 0 1px var(--nk-glass-border);
   color: var(--nk-ink);
-  padding: 0.625rem 0.875rem;
+  padding: 0.875rem 1.125rem;
   font-size: 0.9375rem;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
-/* The user's own messages: strong glass tinted 12% with the accent, in ink. */
+/* The user's own messages: the same card tinted 12% with the accent, in ink. */
 [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
   [data-timeline-row-kind="message"][data-message-role="user"]:not([data-nuko-system-activity]):not(
     [data-side-chat-pane] *
@@ -51,8 +91,10 @@
   background-color: color-mix(in srgb, var(--nk-accent) 12%, var(--nk-raised));
   -webkit-backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
   backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
-  border: 1px solid var(--nk-glass-edge);
-  box-shadow: var(--nk-raised-shadow);
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 0 var(--nk-glass-highlight),
+    inset 0 0 0 1px var(--nk-glass-border);
   color: var(--nk-ink);
   border-radius: 0;
 }
@@ -95,17 +137,21 @@
   }
 }
 
-/* A Bot's panel floats over the chat as strong glass, square. */
+/* A Bot's panel floats over the chat as a card with a panel's lift, square. */
 [data-thread-details-card]:has([data-nuko-bot-panel]) {
   border-radius: 0;
-  border: 1px solid var(--nk-glass-edge);
+  border: 0;
   background: var(--nk-raised);
   -webkit-backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
   backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
-  box-shadow: var(--nk-glass-shadow);
+  box-shadow:
+    inset 0 1px 0 0 var(--nk-glass-highlight),
+    inset 0 0 0 1px var(--nk-glass-border),
+    var(--nk-glass-shadow);
 }
 
-/* A Bot chat's composer: strong glass, square, a thin light edge, its send button in the accent.
+/* A Bot chat's composer: a card on the panel, square, its top edge lit, its send button in the
+   accent.
    Agent threads keep their own composer. */
 [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat]) [data-slot="composer-shell"] {
   --primary: var(--nk-accent);
@@ -119,8 +165,8 @@
   -webkit-backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
   backdrop-filter: blur(var(--nk-glass-blur)) saturate(var(--nk-glass-saturate));
   box-shadow:
-    inset 0 0 0 1px var(--nk-glass-edge),
-    var(--nk-glass-shadow);
+    inset 0 1px 0 0 var(--nk-glass-highlight),
+    inset 0 0 0 1px var(--nk-glass-border);
 }
 
 [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat]) [data-slot="composer-host"],

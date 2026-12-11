@@ -60,12 +60,17 @@ function skyOf(text: string): ReadonlyArray<string> {
   return stops;
 }
 
-// The glass utility mixes a fill into transparency: `color-mix(in srgb, <fill> <n>%, transparent)`.
-function glassOf(text: string, fallbackFill: string): { fill: string; alpha: number } {
-  const match = /--nk-glass:\s*color-mix\(in srgb,\s*([^\s]+)\s+(\d+)%,\s*transparent\);/.exec(
-    text,
-  );
-  if (!match?.[1] || !match[2]) throw new Error("missing --nk-glass");
+// Glass mixes a fill into transparency: `color-mix(in srgb, <fill> <n>%, transparent)`. Panels use
+// --nk-glass; cards on them use --nk-glass-strong.
+function glassOf(
+  text: string,
+  fallbackFill: string,
+  token: "--nk-glass" | "--nk-glass-strong" = "--nk-glass",
+): { fill: string; alpha: number } {
+  const match = new RegExp(
+    `${token}:\\s*color-mix\\(in srgb,\\s*([^\\s]+)\\s+(\\d+)%,\\s*transparent\\);`,
+  ).exec(text);
+  if (!match?.[1] || !match[2]) throw new Error(`missing ${token}`);
   const fill = match[1] === "var(--card)" ? fallbackFill : match[1];
   if (!/^#[0-9a-f]{6}$/i.test(fill)) throw new Error(`unsupported glass fill ${fill}`);
   return { fill, alpha: Number(match[2]) / 100 };
@@ -85,13 +90,17 @@ const appearances = [
   { name: "dark", tokens: theme.dark, nuko: nuko.dark },
 ].map(({ name, tokens, nuko: glassTokens }) => {
   const glass = glassOf(glassTokens, hex(tokens, "--card"));
+  const card = glassOf(glassTokens, hex(tokens, "--card"), "--nk-glass-strong");
   const sky = skyOf(glassTokens).map(rgb);
+  const overGlass = sky.map((stop) => over(rgb(glass.fill), stop, glass.alpha));
   return {
     name,
     tokens,
     glassTokens,
     sky,
-    overGlass: sky.map((stop) => over(rgb(glass.fill), stop, glass.alpha)),
+    overGlass,
+    // A card sits on a panel, so its glass composites over the panel's.
+    overCard: overGlass.map((panel) => over(rgb(card.fill), panel, card.alpha)),
     onAccent: onAccentOf(tokens),
   };
 });
@@ -124,6 +133,17 @@ describe("Nuko dusk palette contrast", () => {
       }
     },
   );
+
+  it.each(
+    appearances.flatMap((appearance) =>
+      ["--foreground", ...glassRoles].map((role) => ({ ...appearance, role })),
+    ),
+  )("$name $role keeps 4.5:1 on a card over the glass on every sky stop", (appearance) => {
+    const ink = rgb(hex(appearance.tokens, appearance.role));
+    for (const background of appearance.overCard) {
+      expect(contrast(ink, background)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 
   it.each(appearances)("$name text on the accent keeps 4.5:1", (appearance) => {
     const accent = rgb(hex(appearance.tokens, "--primary"));

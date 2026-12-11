@@ -58,7 +58,7 @@ const RailItemButton = forwardRef<
       className={cn(
         itemClass,
         current
-          ? "bg-(--nk-selected) text-(--nk-ink)"
+          ? "nk-frost text-(--nk-ink)"
           : "text-(--nk-ink-2) hover:bg-(--nk-hover) hover:text-(--nk-ink) data-popup-open:bg-(--nk-hover) data-popup-open:text-(--nk-ink)",
         className,
       )}
@@ -113,7 +113,8 @@ function RailPinnedBots(props: {
   if (props.bots.length === 0) return null;
   return (
     <>
-      <li aria-hidden className="my-1 h-px w-8 bg-(--nk-glass-line)" />
+      {/* Space, not a rule, sets the pinned Bots apart. */}
+      <li aria-hidden className="h-3" />
       {props.bots.map((bot) => {
         const key = botKeyOf(bot);
         const count = props.countByBot.get(key) ?? 0;
@@ -131,7 +132,7 @@ function RailPinnedBots(props: {
                   aria-current={current ? "page" : undefined}
                   className={cn(
                     "relative flex size-12 items-center justify-center rounded-(--nk-radius-control) outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--nk-accent) motion-reduce:transition-none",
-                    current ? "bg-(--nk-selected)" : "hover:bg-(--nk-hover)",
+                    current ? "nk-frost" : "hover:bg-(--nk-hover)",
                   )}
                   onClick={() =>
                     void navigate({
@@ -197,10 +198,13 @@ export function NavRail(props: { titlebarInset: boolean }) {
     if (pathname === DESK_PATH) void navigateToMainApp();
   };
   return (
-    <div className="relative z-20 hidden h-dvh w-(--nk-rail-slot) shrink-0 p-2 md:flex">
+    // The rail floats with a gutter of sky on every side; on the Mac it tucks under the traffic
+    // lights (--nk-rail-inset), so they sit on its glass.
+    <div className="relative z-20 hidden h-dvh w-(--nk-rail-slot) shrink-0 ps-(--nk-rail-inset) pe-(--nk-gutter) pt-(--nk-rail-inset) pb-(--nk-gutter) md:flex">
       <nav
         aria-label={gt`Main`}
-        className="nk-glass flex min-h-0 w-full flex-col items-center rounded-(--nk-radius-panel) pb-2"
+        data-nk-panel="rail"
+        className="nk-glass flex min-h-0 w-full flex-col items-center rounded-(--nk-radius-panel) pb-3"
       >
         {props.titlebarInset ? (
           // The window's traffic lights sit here, and the window drags from it.
@@ -209,7 +213,7 @@ export function NavRail(props: { titlebarInset: boolean }) {
             className="drag-region h-[calc(var(--workspace-topbar-height)-0.5rem)] w-full shrink-0"
           />
         ) : (
-          <div aria-hidden className="h-2 w-full shrink-0" />
+          <div aria-hidden className="h-3 w-full shrink-0" />
         )}
         <ul className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto scrollbar-gutter-both">
           {NAV_ITEM_ORDER.map((id) => (

@@ -361,7 +361,7 @@ function Sidebar({
             className={cn(
               glass
                 ? cn(
-                    "isolate w-full max-w-none border-0 nk-ground p-0 text-sidebar-foreground",
+                    "isolate w-full max-w-none border-0 nk-ground-frosted p-0 text-sidebar-foreground",
                     SIDEBAR_GLASS_TOKENS,
                   )
                 : "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground",
@@ -429,8 +429,8 @@ function Sidebar({
             "[[data-panel-animations=true]_&]:transition-[width] [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
             "group-data-[collapsible=offcanvas]:w-0",
             "group-data-[side=right]:rotate-180",
-            // The glass panel keeps an 8px gap from the page beside it.
-            glass && "box-content pr-2 group-data-[collapsible=offcanvas]:pr-0",
+            // The glass panel keeps a gutter of sky from the page beside it.
+            glass && "box-content pr-(--nk-gutter) group-data-[collapsible=offcanvas]:pr-0",
             variant === "floating" || variant === "inset"
               ? "group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]"
               : "group-data-[collapsible=icon]:w-(--sidebar-width-icon)",
@@ -444,7 +444,7 @@ function Sidebar({
             glass
               ? // Offset by margin, so drags that write `left` keep working; collapsed, it slides
                 // behind the rail and fades.
-                "ml-(--nk-shell-left) left-0 py-2 group-data-[collapsible=offcanvas]:left-[calc((var(--sidebar-width)+var(--nk-shell-left))*-1)] group-data-[collapsible=offcanvas]:opacity-0 [[data-panel-animations=true]_&]:transition-[left,width,opacity]"
+                "ml-(--nk-shell-left) left-0 py-(--nk-gutter) group-data-[collapsible=offcanvas]:left-[calc((var(--sidebar-width)+var(--nk-shell-left))*-1)] group-data-[collapsible=offcanvas]:opacity-0 [[data-panel-animations=true]_&]:transition-[left,width,opacity]"
               : side === "left"
                 ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
                 : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
@@ -464,7 +464,7 @@ function Sidebar({
             // descendants, such as a dragged Bot, away from the pointer.
             <div
               aria-hidden
-              className="nk-glass pointer-events-none absolute inset-x-0 inset-y-2 -z-10 rounded-(--nk-radius-panel)"
+              className="nk-glass pointer-events-none absolute inset-x-0 inset-y-(--nk-gutter) -z-10 rounded-(--nk-radius-panel)"
               data-slot="sidebar-glass"
             />
           ) : null}

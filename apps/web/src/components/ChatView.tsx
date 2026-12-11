@@ -218,7 +218,10 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { subscribeSnapShotComposerFocus } from "../lib/desktopSnapShot";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider";
-import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
+import {
+  useRightPanelSheetLayout,
+  useWorkspaceTooNarrowForInlinePanel,
+} from "../hooks/useRightPanelSheetLayout";
 import { PopoverCreateHandle } from "./ui/popover";
 import {
   selectActiveRightPanel,
@@ -931,11 +934,16 @@ export default function ChatView(props: ChatViewProps) {
     window.addEventListener("dragend", clearWorkspaceFileDrag);
     return () => window.removeEventListener("dragend", clearWorkspaceFileDrag);
   }, [isWorkspaceFileDragActive]);
-  const prefersPlanSidebarSheet = useRightPanelSheetLayout();
+  const windowPrefersRightPanelSheet = useRightPanelSheetLayout();
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+  // nuko: the floating shell takes room beside the workspace, so its own width decides as well.
+  const workspaceTooNarrowForInlinePanel = useWorkspaceTooNarrowForInlinePanel(
+    embedded ? null : workspaceLayoutElement,
+  );
+  const prefersPlanSidebarSheet = windowPrefersRightPanelSheet || workspaceTooNarrowForInlinePanel;
   const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
     useState<TerminalLaunchContext | null>(null);
@@ -4129,6 +4137,7 @@ export default function ChatView(props: ChatViewProps) {
     <div
       ref={setWorkspaceLayoutElement}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
+      data-chat-workspace // nuko: index.css lets the main panel's glass through it
     >
       {embedded ? null : (
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
@@ -4154,9 +4163,16 @@ export default function ChatView(props: ChatViewProps) {
             ref={threadPanelPopoverAnchorRef}
             data-chat-header
             className={cn(
-              // nuko: a Bot chat's header is a glass bar floating over its conversation, which
-              // scrolls under it; botChat.css moves the canvas's top layers below it.
-              isBotThread ? "nk-glass absolute inset-x-2 top-2 z-30" : "relative bg-background",
+              // nuko: a Bot chat's header floats over its conversation (botChat.css). On a desktop
+              // it sits on the main panel's glass; on a phone, and while a banner turns off the
+              // timeline's fade, its own glass is a layer behind it, so its fixed controls keep the
+              // viewport as their containing block.
+              isBotThread
+                ? cn(
+                    "absolute inset-x-2 top-2 z-30 max-md:nk-panel-glass md:inset-x-0 md:top-0",
+                    hasTimelineTopBanner && "nk-panel-glass",
+                  )
+                : "relative bg-background",
               "[[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
               isElectron
                 ? cn(

@@ -80,7 +80,7 @@ function BotRow(props: {
   // An input cannot sit inside the row's button, so renaming swaps the row for a plain one.
   if (props.rename.threadKey === scopedThreadKey(threadRef)) {
     return (
-      <div className={cn(ROW_CLASS, "relative py-2.5 bg-(--nk-selected) text-(--nk-ink)")}>
+      <div className={cn(ROW_CLASS, "relative py-3 bg-(--nk-selected) text-(--nk-ink)")}>
         {avatar}
         <ThreadRenameInput
           title={props.rename.title}
@@ -110,9 +110,7 @@ function BotRow(props: {
       className={cn(
         NukoBotRow.nukoBotRowClass(props.tile), // nuko:
         "relative",
-        props.isActive
-          ? "bg-(--nk-selected) text-(--nk-ink)"
-          : "text-(--nk-ink) hover:bg-(--nk-hover)",
+        props.isActive ? "nk-frost text-(--nk-ink)" : "text-(--nk-ink) hover:bg-(--nk-hover)",
       )}
     >
       {
