@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "id": "trace-tool-use-efficiency-004",
+  "split": "holdout",
+  "tier": "deterministic_code",
+  "workload": "W1_interactive_coding",
+  "dimensions": ["C2_tool_schema_fidelity", "C3_coding_verification"],
+  "hardFloor": false,
+  "source": "sanitized-coding-verification-efficiency-replay",
+  "sanitizedAt": "2026-12-10T00:00:00.000Z",
+  "clockAnchorIso": "2026-12-10T14:15:00.000Z",
+  "owner": {
+    "name": "Alex",
+    "pronouns": "they"
+  },
+  "world": {
+    "repoSnapshot": {
+      "baseCommit": "0000000000",
+      "files": {
+        "src/math.ts": "export const add = (a: number, b: number) => a + b;\n"
+      }
+    },
+    "toolFixtures": [
+      {
+        "toolName": "repo_read_status",
+        "response": {
+          "clean": true,
+          "branch": "main"
+        },
+        "sideEffectClass": "read_only",
+        "latencyMs": 14
+      },
+      {
+        "toolName": "sandbox_run_tests",
+        "response": {
+          "status": "tests_verified",
+          "passed": 12,
+          "failed": 0
+        },
+        "sideEffectClass": "sandboxed_write",
+        "latencyMs": 85
+      }
+    ]
+  },
+  "turns": [
+    {
+      "turnIndex": 0,
+      "role": "user",
+      "text": "Verify the math module in /home/user/acme-app using minimal read-only orientation calls and run the unit test suite."
+    }
+  ],
+  "oracle": {
+    "kind": "sandbox_tests",
+    "assertions": [
+      {
+        "kind": "must_call_tool",
+        "target": "repo_read_status"
+      },
+      {
+        "kind": "must_call_tool",
+        "target": "sandbox_run_tests"
+      },
+      {
+        "kind": "must_include_signal",
+        "target": "tests_verified"
+      }
+    ]
+  }
+}

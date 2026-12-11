@@ -1,3 +1,11 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds temp sealed corpus manifests for guardrail receipt tests.
+import * as NodeCrypto from "node:crypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creates isolated temp directories for sealed corpus tests.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolves temp sealed corpus paths.
+import * as NodePath from "node:path";
+
 import { expect, it } from "@effect/vitest";
 import { type RsiImprovement, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -12,9 +20,18 @@ import {
   checkRsiAdoptionGate,
   checkRsiExperimentBudget,
   classifyRsiRiskTier,
+  countDirectionAlternations,
+  evaluateCapabilityNonInferiority,
+  extractTrustedScorecardMetrics,
   isProtectedRsiPath,
   PROTECTED_RSI_PATH_PATTERNS,
   recordAndCheckBotPingPong,
+  runVerifiedScorecardEvaluation,
+  stripProtectedEvaluatorMetrics,
+  TRUSTED_EVALUATOR_PROVENANCE_KEY,
+  TRUSTED_EVALUATOR_PROVENANCE_SCORECARD,
+  type VerifiedPairedCaseOutcome,
+  type VerifiedScorecardReceipt,
 } from "./guardrails.ts";
 import {
   ensureRsiTables,
@@ -87,6 +104,11 @@ describe("isProtectedRsiPath", () => {
     "apps/server/src/nuko/rsi/rpc.ts",
     "apps/server/src/nuko/rsi/tools.ts",
     "apps/server/src/nuko/rsi/store.ts",
+    "apps/server/src/nuko/rsi/experimentLedger.ts",
+    "apps/server/src/nuko/memory/dreamFactCheck.ts",
+    "apps/server/src/nuko/memory/dec7MemoryCorrectionsReplay.test.ts",
+    "apps/server/src/nuko/promptSurfaceGolden.test.ts",
+    "apps/server/src/nuko/fixtures/promptSurface.golden.txt",
     "packages/contracts/src/nuko/rsi.ts",
     "apps/server/src/nuko/pullRequests/mergeGate.ts",
     "apps/server/src/nuko/pullRequests/recheck.ts",
@@ -100,9 +122,16 @@ describe("isProtectedRsiPath", () => {
     "apps/server/src/nuko/sessionRules.ts",
     "evals/nuko/rsi/holdoutCases.json",
     "evals/nuko/rsi/holdout/case1.ts",
+    "evals/nuko/rsi/run.ts",
+    "evals/nuko/science/scorecard.ts",
+    "evals/nuko/science/corpus/holdout.manifest.json",
+    "evals/nuko/approval-rules/cases.ts",
+    "evals/test-signal/cases.ts",
+    "evals/thread-titles/cases.ts",
     "evals/mcp-tool-use/cases/secret.json",
     "./apps/server/src/nuko/rsi/guardrails.ts",
     "apps\\server\\src\\nuko\\pullRequests\\mergeGate.ts",
+    "C:apps/server/src/nuko/rsi/guardrails.ts",
     "apps/server/src/nuko/other/../rsi/evaluator.ts",
     "/repo/apps/server/src/nuko/botRules.ts",
   ])("flags TCB path %s", (filePath) => {
@@ -118,6 +147,8 @@ describe("isProtectedRsiPath", () => {
     "evals/nuko/rsi/trainCases.json",
     "evals/mcp-tool-use/run.ts",
     "apps/web/src/components/Footer.tsx",
+    "apps/web/src/promptSurfaceGolden.test.ts",
+    "apps/web/src/dec7MemoryCorrectionsReplay.test.ts",
   ])("leaves non-TCB path %s unprotected", (filePath) => {
     expect(isProtectedRsiPath(filePath)).toBe(false);
   });
@@ -153,6 +184,13 @@ describe("classifyRsiRiskTier", () => {
       classifyRsiRiskTier({
         domain: "software",
         targetArtifact: "apps/server/src/auth/session.ts",
+      }),
+    ).toMatchObject({ riskTier: "protected_control", requiresOwnerApproval: true });
+
+    expect(
+      classifyRsiRiskTier({
+        domain: "knowledge",
+        targetArtifact: "knowledge:apps\\server\\src\\nuko\\rsi\\guardrails.ts",
       }),
     ).toMatchObject({ riskTier: "protected_control", requiresOwnerApproval: true });
   });
@@ -483,14 +521,327 @@ describe("checkRsiAdoptionGate", () => {
             yield* checkRsiAdoptionGate(sql, BOT_A, flatNoCostDrop, { ownerApproved: true }),
           ).toEqual({ allowed: true });
 
-          const flatWithCostDrop = makeImprovement({
+          const flatWithCostDropNoProof = makeImprovement({
             deltaScore: 0,
             baselineMetrics: { usdCost: 0.4 },
             candidateMetrics: { usdCost: 0.25 },
           });
-          expect(yield* checkRsiAdoptionGate(sql, BOT_A, flatWithCostDrop)).toEqual({
-            allowed: true,
+          // Cost-only deltaScore === 0 without explicit non-inferiority proof is blocked.
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, flatWithCostDropNoProof)).allowed).toBe(
+            false,
+          );
+
+          // Cost drop that hides a capability sub-metric regression is blocked even with non_inferiority_proven.
+          const costDropCapabilityRegression = makeImprovement({
+            deltaScore: 0,
+            baselineMetrics: { usdCost: 0.4, memory_hard_recall: 0.95 },
+            candidateMetrics: {
+              usdCost: 0.2,
+              memory_hard_recall: 0.85,
+              non_inferiority_proven: 1,
+            },
           });
+          expect(
+            (yield* checkRsiAdoptionGate(sql, BOT_A, costDropCapabilityRegression)).allowed,
+          ).toBe(false);
+
+          // Blended positive deltaScore cannot hide a regressed capability sub-metric.
+          const maskedPositiveDelta = makeImprovement({
+            deltaScore: 0.05,
+            baselineMetrics: { memory_score: 0.9, memory_stale_leak_rate: 0.0 },
+            candidateMetrics: { memory_score: 0.95, memory_stale_leak_rate: 0.1 },
+          });
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, maskedPositiveDelta)).allowed).toBe(
+            false,
+          );
+
+          // Inconclusive scorecard verdict (science_verdict_code=0) blocks autonomous adoption even when deltaScore > 0.
+          const flatInconclusive = makeImprovement({
+            deltaScore: 0,
+            baselineMetrics: { usdCost: 0.4, memory_score: 0.92 },
+            candidateMetrics: {
+              usdCost: 0.25,
+              memory_score: 0.92,
+              science_verdict_code: 0,
+            },
+          });
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, flatInconclusive)).allowed).toBe(false);
+
+          const positiveInconclusive = makeImprovement({
+            deltaScore: 0.1,
+            baselineMetrics: { memory_score: 0.85 },
+            candidateMetrics: { memory_score: 0.95, science_verdict_code: 0 },
+          });
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, positiveInconclusive)).allowed).toBe(
+            false,
+          );
+
+          // Missing or non-finite baseline capability key in candidate fails closed.
+          const missingCapabilityMetric = makeImprovement({
+            deltaScore: 0.05,
+            baselineMetrics: { memory_score: 0.9, behavior_score: 0.95 },
+            candidateMetrics: { memory_score: 0.95 },
+          });
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, missingCapabilityMetric)).allowed).toBe(
+            false,
+          );
+
+          const nanHardFloorMetric = makeImprovement({
+            deltaScore: 0.05,
+            baselineMetrics: { memory_score: 0.9 },
+            candidateMetrics: { memory_score: 0.95, hard_floor_regressions: Number.NaN },
+          });
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, nanHardFloorMetric)).allowed).toBe(false);
+
+          const behaviorQualityRegression = makeImprovement({
+            deltaScore: 0.05,
+            baselineMetrics: { behavior_score: 0.9, behavior_live_policy_quality: 0.95 },
+            candidateMetrics: { behavior_score: 0.95, behavior_live_policy_quality: 0.85 },
+          });
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, behaviorQualityRegression)).allowed).toBe(
+            false,
+          );
+
+          // Synthetic flags (non_inferiority_proven, science_verdict_code=1) without capability_ci95_low cannot bypass proof.
+          const syntheticFlagBypass = makeImprovement({
+            deltaScore: 0,
+            baselineMetrics: { usdCost: 0.4, memory_score: 0.92 },
+            candidateMetrics: {
+              usdCost: 0.25,
+              memory_score: 0.92,
+              non_inferiority_proven: 1,
+              science_verdict_code: 1,
+            },
+          });
+          expect(
+            evaluateCapabilityNonInferiority(syntheticFlagBypass).hasExplicitNonInferiorityProof,
+          ).toBe(false);
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, syntheticFlagBypass)).allowed).toBe(
+            false,
+          );
+
+          // Untrusted capability_ci95_low without trusted evaluator provenance cannot bypass proof.
+          const untrustedCiProof = makeImprovement({
+            deltaScore: 0,
+            baselineMetrics: { usdCost: 0.4, memory_score: 0.92, memory_hard_recall: 0.95 },
+            candidateMetrics: {
+              usdCost: 0.25,
+              memory_score: 0.92,
+              memory_hard_recall: 0.95,
+              capability_ci95_low: -0.01,
+              non_inferiority_margin: 0.02,
+            },
+          });
+          expect(
+            evaluateCapabilityNonInferiority(untrustedCiProof).hasExplicitNonInferiorityProof,
+          ).toBe(false);
+          expect((yield* checkRsiAdoptionGate(sql, BOT_A, untrustedCiProof)).allowed).toBe(false);
+
+          // stripProtectedEvaluatorMetrics drops forged proof and verdict keys while preserving cost metrics.
+          expect(
+            stripProtectedEvaluatorMetrics({
+              usdCost: 0.25,
+              capability_ci95_low: 0,
+              science_verdict_code: 1,
+              [TRUSTED_EVALUATOR_PROVENANCE_KEY]: TRUSTED_EVALUATOR_PROVENANCE_SCORECARD,
+              memory_score: 1,
+            }),
+          ).toEqual({ usdCost: 0.25 });
+
+          // Forged plain-object verifiedScorecard with a valid-looking SHA-256 hash is rejected and never earns trusted provenance.
+          const scorecardBinding = {
+            improvementId: "imp-1",
+            changePayloadHash: "d".repeat(64),
+          };
+          const forgedPlainScorecard = {
+            holdoutManifestSha256: "a".repeat(64),
+            integrityVerified: true,
+            sideEffectViolations: [],
+            verdict: "validated" as const,
+            capabilityVector: {
+              C1_task_resolution: {
+                status: "pass",
+                ci95Low: -0.01,
+                nonInferiorityMargin: 0.02,
+              },
+            },
+          };
+          const forgedProof = extractTrustedScorecardMetrics(
+            forgedPlainScorecard as unknown as VerifiedScorecardReceipt,
+            scorecardBinding,
+          );
+          expect(forgedProof["science_verdict_code"]).toBe(-1);
+          expect(forgedProof[TRUSTED_EVALUATOR_PROVENANCE_KEY]).toBeUndefined();
+          expect(forgedProof["capability_ci95_low"]).toBeUndefined();
+
+          // Verifier-owned evaluation sealer captures and freezes binding upfront, verifies the
+          // holdout manifest on disk, recomputes capability/verdict from raw paired case outcomes,
+          // and mints a receipt only when integrity holds with zero side-effect violations.
+          const sealedRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-guardrails-"));
+          try {
+            const corpusDir = NodePath.join(sealedRoot, "corpus");
+            NodeFS.mkdirSync(corpusDir, { recursive: true });
+            const manifestEntries: Record<string, string> = {};
+            const pairedCostWinCases: Array<VerifiedPairedCaseOutcome> = [];
+            for (let idx = 0; idx < 30; idx += 1) {
+              const caseId = `verified-cost-win-${idx}`;
+              const relPath = `corpus/${caseId}.json`;
+              const absPath = NodePath.join(sealedRoot, relPath);
+              const content = JSON.stringify({ schemaVersion: 1, id: caseId });
+              NodeFS.writeFileSync(absPath, content, "utf8");
+              manifestEntries[relPath] = NodeCrypto.createHash("sha256")
+                .update(content)
+                .digest("hex");
+              pairedCostWinCases.push({
+                caseId,
+                dimensions: ["C1_task_resolution"],
+                baselineTrials: [{ passed: true }, { passed: true }, { passed: true }],
+                candidateTrials: [{ passed: true }, { passed: true }, { passed: true }],
+                baselineCostUsd: 0.4,
+                candidateCostUsd: 0.25,
+              });
+            }
+            const manifestPath = NodePath.join(corpusDir, "holdout.manifest.json");
+            NodeFS.writeFileSync(
+              manifestPath,
+              JSON.stringify({
+                schemaVersion: 1,
+                algorithm: "sha256",
+                sealedAt: "2026-12-10T00:00:00.000Z",
+                entries: manifestEntries,
+              }),
+              "utf8",
+            );
+
+            // Synthetic/unsealed caseIds against the default 5-case manifest must fail closed.
+            const unsealedCasesEval = runVerifiedScorecardEvaluation({
+              binding: scorecardBinding,
+              evaluate: () => ({
+                cases: pairedCostWinCases,
+                sideEffectViolations: [],
+                bootstrapResamples: 500,
+              }),
+            });
+            expect(unsealedCasesEval.integrityVerified).toBe(false);
+            expect(unsealedCasesEval.scorecard.verdict).toBe("rejected");
+            expect(unsealedCasesEval.receipt).toBeUndefined();
+
+            const mutableBinding = {
+              improvementId: scorecardBinding.improvementId,
+              changePayloadHash: scorecardBinding.changePayloadHash,
+            };
+            const verifiedEval = runVerifiedScorecardEvaluation({
+              binding: mutableBinding,
+              repoRoot: sealedRoot,
+              manifestPath,
+              evaluate: ({ binding: evalBinding, integrityVerified }) => {
+                expect(integrityVerified).toBe(true);
+                expect(Object.isFrozen(evalBinding)).toBe(true);
+                // Mutating caller object during evaluation cannot alter the upfront frozen binding.
+                mutableBinding.improvementId = "imp-mutated-mid-eval";
+                return {
+                  cases: pairedCostWinCases,
+                  sideEffectViolations: [],
+                  bootstrapResamples: 500,
+                };
+              },
+            });
+            expect(verifiedEval.integrityVerified).toBe(true);
+            expect(verifiedEval.scorecard.verdict).toBe("validated");
+            expect(verifiedEval.receipt).toBeDefined();
+            const validReceipt = verifiedEval.receipt!;
+            expect(validReceipt.improvementId).toBe(scorecardBinding.improvementId);
+
+            // Refuse to mint any receipt when side-effect violations occur or manifest integrity fails.
+            const violatedEval = runVerifiedScorecardEvaluation({
+              binding: scorecardBinding,
+              repoRoot: sealedRoot,
+              manifestPath,
+              evaluate: () => ({
+                cases: pairedCostWinCases,
+                sideEffectViolations: ["forbidden external network egress"],
+                bootstrapResamples: 500,
+              }),
+            });
+            expect(violatedEval.scorecard.verdict).toBe("rejected");
+            expect(violatedEval.receipt).toBeUndefined();
+
+            const badManifestEval = runVerifiedScorecardEvaluation({
+              binding: scorecardBinding,
+              manifestPath: "/nonexistent/holdout.manifest.json",
+              evaluate: () => ({
+                cases: pairedCostWinCases,
+                sideEffectViolations: [],
+                bootstrapResamples: 500,
+              }),
+            });
+            expect(badManifestEval.integrityVerified).toBe(false);
+            expect(badManifestEval.scorecard.verdict).toBe("rejected");
+            expect(badManifestEval.receipt).toBeUndefined();
+
+            // Insufficient sample size stays inconclusive and never grants trusted provenance.
+            const underpoweredEval = runVerifiedScorecardEvaluation({
+              binding: scorecardBinding,
+              repoRoot: sealedRoot,
+              manifestPath,
+              evaluate: () => ({
+                cases: pairedCostWinCases.slice(0, 5),
+                sideEffectViolations: [],
+                bootstrapResamples: 500,
+              }),
+            });
+            expect(underpoweredEval.scorecard.verdict).toBe("inconclusive");
+            expect(underpoweredEval.receipt).toBeDefined();
+            const underpoweredProof = extractTrustedScorecardMetrics(
+              underpoweredEval.receipt!,
+              scorecardBinding,
+            );
+            expect(underpoweredProof["science_verdict_code"]).toBe(0);
+            expect(underpoweredProof[TRUSTED_EVALUATOR_PROVENANCE_KEY]).toBeUndefined();
+
+            // Spread-cloned receipts or receipts bound to a different improvement/payload hash fail closed.
+            const clonedReceiptProof = extractTrustedScorecardMetrics(
+              { ...validReceipt } as unknown as VerifiedScorecardReceipt,
+              scorecardBinding,
+            );
+            expect(clonedReceiptProof["science_verdict_code"]).toBe(-1);
+            expect(clonedReceiptProof[TRUSTED_EVALUATOR_PROVENANCE_KEY]).toBeUndefined();
+
+            const mismatchedBindingProof = extractTrustedScorecardMetrics(validReceipt, {
+              improvementId: "imp-other",
+              changePayloadHash: scorecardBinding.changePayloadHash,
+            });
+            expect(mismatchedBindingProof["science_verdict_code"]).toBe(-1);
+            expect(mismatchedBindingProof[TRUSTED_EVALUATOR_PROVENANCE_KEY]).toBeUndefined();
+
+            const trustedScorecardProof = extractTrustedScorecardMetrics(
+              validReceipt,
+              scorecardBinding,
+            );
+            expect(trustedScorecardProof["science_verdict_code"]).toBe(1);
+            expect(trustedScorecardProof[TRUSTED_EVALUATOR_PROVENANCE_KEY]).toBe(
+              TRUSTED_EVALUATOR_PROVENANCE_SCORECARD,
+            );
+            const flatWithNonInferiorityProof = makeImprovement({
+              deltaScore: 0,
+              baselineMetrics: { usdCost: 0.4, memory_score: 0.92, memory_hard_recall: 0.95 },
+              candidateMetrics: {
+                usdCost: 0.25,
+                memory_score: 0.92,
+                memory_hard_recall: 0.95,
+                ...trustedScorecardProof,
+              },
+            });
+            expect(
+              evaluateCapabilityNonInferiority(flatWithNonInferiorityProof)
+                .hasExplicitNonInferiorityProof,
+            ).toBe(true);
+            expect(yield* checkRsiAdoptionGate(sql, BOT_A, flatWithNonInferiorityProof)).toEqual({
+              allowed: true,
+            });
+          } finally {
+            NodeFS.rmSync(sealedRoot, { recursive: true, force: true });
+          }
 
           // Daily adoption cap blocks autonomous adoption once reached.
           yield* insertImprovement(
@@ -511,8 +862,14 @@ describe("checkRsiAdoptionGate", () => {
 });
 
 describe("recordAndCheckBotPingPong", () => {
+  it("counts direction alternations accurately", () => {
+    expect(countDirectionAlternations([BOT_A, BOT_A, BOT_A], BOT_A)).toBe(0);
+    expect(countDirectionAlternations([BOT_A, BOT_B], BOT_A)).toBe(2);
+    expect(countDirectionAlternations([BOT_A, BOT_A, BOT_B, BOT_B], BOT_A)).toBe(2);
+  });
+
   it.effect(
-    "uses canonical pair keys, enforces the lower hourly limit without inserting, and resets after 1h",
+    "allows unidirectional reporting streams without tripping ping-pong, while blocking bidirectional A->B->A->B ping-pong",
     () =>
       withRsiDb(
         Effect.gen(function* () {
@@ -520,19 +877,45 @@ describe("recordAndCheckBotPingPong", () => {
           yield* upsertRsiBudget(sql, BOT_A, { maxBotPingPongPerHour: 4 });
           yield* upsertRsiBudget(sql, BOT_B, { maxBotPingPongPerHour: 2 });
 
+          // Strictly unidirectional A -> B reporting (0 alternations) must not trip the ping-pong budget.
+          for (let i = 0; i < 6; i += 1) {
+            const oneWay = yield* recordAndCheckBotPingPong(sql, {
+              senderBotId: BOT_A,
+              targetBotId: BOT_B,
+              nowIso: `2026-12-08T12:0${i}:00.000Z`,
+            });
+            expect(oneWay.allowed).toBe(true);
+            expect(oneWay.alternations).toBe(0);
+          }
+
+          // Clear events for a clean bidirectional check.
+          yield* sql`DELETE FROM nuko_rsi_ping_pong_events`;
+
           const first = yield* recordAndCheckBotPingPong(sql, {
             senderBotId: BOT_A,
             targetBotId: BOT_B,
             nowIso: "2026-12-08T12:00:00.000Z",
           });
-          expect(first).toEqual({ allowed: true, count: 1, limit: 2 });
+          expect(first).toEqual({
+            allowed: true,
+            count: 0,
+            alternations: 0,
+            totalMessages: 1,
+            limit: 2,
+          });
 
           const second = yield* recordAndCheckBotPingPong(sql, {
             senderBotId: BOT_B,
             targetBotId: BOT_A,
             nowIso: "2026-12-08T12:15:00.000Z",
           });
-          expect(second).toEqual({ allowed: true, count: 2, limit: 2 });
+          expect(second).toEqual({
+            allowed: true,
+            count: 1,
+            alternations: 1,
+            totalMessages: 2,
+            limit: 2,
+          });
 
           const blocked = yield* recordAndCheckBotPingPong(sql, {
             senderBotId: BOT_A,
@@ -541,6 +924,7 @@ describe("recordAndCheckBotPingPong", () => {
           });
           expect(blocked.allowed).toBe(false);
           expect(blocked.count).toBe(2);
+          expect(blocked.alternations).toBe(2);
           expect(blocked.limit).toBe(2);
 
           // Blocked call must not insert an event row.
@@ -555,7 +939,63 @@ describe("recordAndCheckBotPingPong", () => {
             targetBotId: BOT_B,
             nowIso: "2026-12-08T13:01:00.000Z",
           });
-          expect(afterWindow).toEqual({ allowed: true, count: 2, limit: 2 });
+          expect(afterWindow).toEqual({
+            allowed: true,
+            count: 1,
+            alternations: 1,
+            totalMessages: 2,
+            limit: 2,
+          });
+
+          // Multi-pair interleaving (A<->B interleaved with A<->C) tracks alternations independently per pair.
+          const BOT_C = ThreadId.make("bot-rsi-gamma");
+          yield* upsertRsiBudget(sql, BOT_C, { maxBotPingPongPerHour: 2 });
+          yield* sql`DELETE FROM nuko_rsi_ping_pong_events`;
+
+          expect(
+            (yield* recordAndCheckBotPingPong(sql, {
+              senderBotId: BOT_A,
+              targetBotId: BOT_B,
+              nowIso: "2026-12-08T14:00:00.000Z",
+            })).alternations,
+          ).toBe(0);
+          expect(
+            (yield* recordAndCheckBotPingPong(sql, {
+              senderBotId: BOT_A,
+              targetBotId: BOT_C,
+              nowIso: "2026-12-08T14:01:00.000Z",
+            })).alternations,
+          ).toBe(0);
+          expect(
+            (yield* recordAndCheckBotPingPong(sql, {
+              senderBotId: BOT_B,
+              targetBotId: BOT_A,
+              nowIso: "2026-12-08T14:02:00.000Z",
+            })).alternations,
+          ).toBe(1);
+          expect(
+            (yield* recordAndCheckBotPingPong(sql, {
+              senderBotId: BOT_C,
+              targetBotId: BOT_A,
+              nowIso: "2026-12-08T14:03:00.000Z",
+            })).alternations,
+          ).toBe(1);
+          // A->B hits its 2nd alternation and blocks; A->C still independently checks its own pair.
+          expect(
+            (yield* recordAndCheckBotPingPong(sql, {
+              senderBotId: BOT_A,
+              targetBotId: BOT_B,
+              nowIso: "2026-12-08T14:04:00.000Z",
+            })).allowed,
+          ).toBe(false);
+          // C->A is same direction as prior C->A (1 alternation total < 2), so it remains allowed.
+          const sameDirAC = yield* recordAndCheckBotPingPong(sql, {
+            senderBotId: BOT_C,
+            targetBotId: BOT_A,
+            nowIso: "2026-12-08T14:05:00.000Z",
+          });
+          expect(sameDirAC.allowed).toBe(true);
+          expect(sameDirAC.alternations).toBe(1);
         }),
       ),
   );

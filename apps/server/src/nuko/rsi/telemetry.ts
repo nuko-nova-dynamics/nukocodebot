@@ -140,6 +140,9 @@ const FALLBACK_RATE_KEYS = Object.keys(FALLBACK_MODEL_RATES);
 const safeTokenCount = (value: number | undefined): number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 
+const sanitizeNonNegativeUsd = (value: number): number =>
+  Number.isFinite(value) && value > 0 ? value : 0;
+
 const roundUsd6 = (value: number): number => {
   if (!Number.isFinite(value) || value <= 0) return 0;
   return Math.round(value * 1_000_000) / 1_000_000;
@@ -180,7 +183,11 @@ export interface EstimatedTurnPricing {
   readonly cacheSavingsUsd: number;
 }
 
-export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedTurnPricing {
+/**
+ * Unrounded full-precision turn pricing for paired statistical evaluation gates where
+ * 6-decimal per-turn rounding could mask real cost increases.
+ */
+export function estimateTurnPricingExact(input: EstimateTurnUsdCostInput): EstimatedTurnPricing {
   const inputTokens = safeTokenCount(input.inputTokens);
   const outputTokens = safeTokenCount(input.outputTokens);
   const cachedTokens = safeTokenCount(input.cachedTokens);
@@ -256,8 +263,8 @@ export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedT
       totalCostUsd += otherPriced.costUsd;
     }
     return {
-      usdCost: roundUsd6(totalCostUsd),
-      cacheSavingsUsd: roundUsd6(primaryPriced.cacheSavingsUsd),
+      usdCost: sanitizeNonNegativeUsd(totalCostUsd),
+      cacheSavingsUsd: sanitizeNonNegativeUsd(primaryPriced.cacheSavingsUsd),
     };
   }
 
@@ -271,8 +278,16 @@ export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedT
   const cacheSavings =
     cachedTokens * Math.max(0, fallback.inputPerToken - fallback.cacheReadPerToken);
   return {
-    usdCost: roundUsd6(cost),
-    cacheSavingsUsd: roundUsd6(cacheSavings),
+    usdCost: sanitizeNonNegativeUsd(cost),
+    cacheSavingsUsd: sanitizeNonNegativeUsd(cacheSavings),
+  };
+}
+
+export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedTurnPricing {
+  const exact = estimateTurnPricingExact(input);
+  return {
+    usdCost: roundUsd6(exact.usdCost),
+    cacheSavingsUsd: roundUsd6(exact.cacheSavingsUsd),
   };
 }
 

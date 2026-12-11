@@ -845,6 +845,7 @@ export const updateWeaknessStatus = Effect.fn("NukoRsi.updateWeaknessStatus")(fu
     readonly botThreadId: ThreadId;
     readonly weaknessId: string;
     readonly status: RsiWeaknessStatus;
+    readonly preserveDismissed?: boolean;
     readonly incrementFailure?: boolean;
     readonly cooldownUntil?: string | null;
     readonly nowIso: string;
@@ -857,6 +858,8 @@ export const updateWeaknessStatus = Effect.fn("NukoRsi.updateWeaknessStatus")(fu
   `;
   const row = rows[0];
   if (row === undefined) return null;
+  const nextStatus: RsiWeaknessStatus =
+    input.preserveDismissed === true && row.status === "dismissed" ? "dismissed" : input.status;
   const failureCount = row.failure_count + (input.incrementFailure ? 1 : 0);
   const priorityScore = computeWeaknessPriority({
     domain: row.domain as RsiDomain,
@@ -868,7 +871,7 @@ export const updateWeaknessStatus = Effect.fn("NukoRsi.updateWeaknessStatus")(fu
     input.cooldownUntil === undefined ? row.cooldown_until : input.cooldownUntil;
   yield* sql`
     UPDATE nuko_rsi_weaknesses
-    SET status = ${input.status},
+    SET status = ${nextStatus},
         failure_count = ${failureCount},
         priority_score = ${priorityScore},
         cooldown_until = ${cooldownUntil},
@@ -877,7 +880,7 @@ export const updateWeaknessStatus = Effect.fn("NukoRsi.updateWeaknessStatus")(fu
   `;
   return weaknessFromRow({
     ...row,
-    status: input.status,
+    status: nextStatus,
     failure_count: failureCount,
     priority_score: priorityScore,
     cooldown_until: cooldownUntil,
@@ -1337,10 +1340,13 @@ export const activatePolicyVersion = Effect.fn("NukoRsi.activatePolicyVersion")(
       `;
       const target = rows[0];
       if (target === undefined) return null;
+      if (target.active === 1) {
+        return policyFromRow(target);
+      }
       yield* sql`
         UPDATE nuko_rsi_policy_versions
         SET active = 0
-        WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind}
+        WHERE bot_thread_id = ${botThreadId} AND policy_kind = ${policyKind} AND active = 1
       `;
       yield* sql`
         UPDATE nuko_rsi_policy_versions

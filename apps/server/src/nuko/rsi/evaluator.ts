@@ -547,9 +547,7 @@ const evaluateBehaviorDomain = (
   const benchAvg = cases.length === 0 ? 1 : totalScore / cases.length;
   const liveReplayAvg = liveResults.length === 0 ? 1 : round3(liveScoreSum / liveResults.length);
   const baseCombined =
-    activePolicy === undefined || activePolicy.strategies.length === 0
-      ? round3(benchAvg)
-      : round3(0.75 * benchAvg + 0.25 * liveQuality);
+    activePolicy === undefined ? round3(benchAvg) : round3(0.75 * benchAvg + 0.25 * liveQuality);
   const combined =
     liveResults.length === 0 ? baseCombined : round3(0.6 * baseCombined + 0.4 * liveReplayAvg);
 

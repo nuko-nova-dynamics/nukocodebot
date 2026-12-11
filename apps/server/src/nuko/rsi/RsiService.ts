@@ -60,11 +60,25 @@ import {
 } from "./dreamIntegration.ts";
 import { evaluateBehaviorPolicyQuality, runRsiSuiteEvaluation } from "./evaluator.ts";
 import {
+  appendExperimentLedgerEntry,
+  buildHypothesisKey,
+  captureEvidenceWatermark,
+  checkExperimentLedgerBeforePropose,
+  ensureExperimentLedgerTable,
+  type ExperimentLedgerVerdict,
+  type ExperimentReopenCondition,
+  extractEffectivePolicyPatch,
+  hashChangePayload,
+} from "./experimentLedger.ts";
+import {
   assertIndependentVerifier,
   checkRsiAdoptionGate,
   checkRsiExperimentBudget,
   classifyRsiRiskTier,
+  extractTrustedScorecardMetrics,
   recordAndCheckBotPingPong,
+  stripProtectedEvaluatorMetrics,
+  type VerifiedScorecardReceipt,
 } from "./guardrails.ts";
 import {
   findKnowledgeGaps,
@@ -326,6 +340,7 @@ export interface RsiProposeImprovementInput {
   readonly changeSummary: string;
   readonly changePayload?: Record<string, unknown>;
   readonly touchedPaths?: ReadonlyArray<string>;
+  readonly ownerReopen?: boolean;
 }
 
 export interface RsiStartExperimentInput {
@@ -346,6 +361,7 @@ export interface RsiEvaluateImprovementInput {
   readonly externalCandidateMetrics?: RsiMetricBag;
   readonly externalBaselineScore?: number;
   readonly externalCandidateScore?: number;
+  readonly verifiedScorecard?: VerifiedScorecardReceipt;
   readonly failingTestBeforeFix?: boolean;
   readonly passingTestAfterFix?: boolean;
 }
@@ -698,6 +714,80 @@ const make = Effect.gen(function* () {
   const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   yield* ensureRsiTables(sql);
+  yield* ensureExperimentLedgerTable(sql);
+
+  const isWeaknessOnCooldown = (cooldownUntil: string | null, nowMs: number): boolean => {
+    if (cooldownUntil === null) return false;
+    const untilMs = Date.parse(cooldownUntil);
+    return Number.isFinite(untilMs) && untilMs > nowMs;
+  };
+
+  const getActivePolicyRecord = Effect.fn("NukoRsi.getActivePolicyRecord")(function* (
+    botThreadId: ThreadId,
+    targetArtifact: string,
+  ) {
+    const normalized = targetArtifact.trim().toLowerCase();
+    if (normalized === "policy:memory") {
+      return (yield* getActiveMemoryPolicy(sql, botThreadId)).policy as unknown as Record<
+        string,
+        unknown
+      >;
+    }
+    if (normalized === "policy:dream") {
+      return (yield* getActiveDreamPolicy(sql, botThreadId)).policy as unknown as Record<
+        string,
+        unknown
+      >;
+    }
+    if (normalized === "policy:behavior") {
+      return (yield* getActiveBehaviorPolicy(sql, botThreadId)).policy as unknown as Record<
+        string,
+        unknown
+      >;
+    }
+    return null;
+  });
+
+  const recordLedgerOutcome = Effect.fn("NukoRsi.recordLedgerOutcome")(function* (input: {
+    readonly item: RsiImprovement;
+    readonly verdict: ExperimentLedgerVerdict;
+    readonly evidenceSummary: string;
+    readonly reopenCondition: ExperimentReopenCondition;
+    readonly createdAt: string;
+    readonly baselinePolicy?: Readonly<Record<string, unknown>> | null | undefined;
+  }) {
+    const watermark = yield* captureEvidenceWatermark(sql, {
+      botThreadId: input.item.botThreadId,
+      domain: input.item.domain,
+      targetArtifact: input.item.targetArtifact,
+    });
+    const baselinePolicy =
+      input.baselinePolicy !== undefined
+        ? input.baselinePolicy
+        : yield* getActivePolicyRecord(input.item.botThreadId, input.item.targetArtifact);
+    const hypothesisKey = buildHypothesisKey({
+      domain: input.item.domain,
+      targetArtifact: input.item.targetArtifact,
+      title: input.item.title,
+      hypothesis: input.item.hypothesis,
+      changePayload: input.item.changePayloadJson,
+      baselinePolicy,
+    });
+    const changePayloadHash = hashChangePayload(input.item.changePayloadJson, baselinePolicy);
+    yield* appendExperimentLedgerEntry(sql, {
+      experimentId: input.item.id,
+      botThreadId: input.item.botThreadId,
+      domain: input.item.domain,
+      targetArtifact: input.item.targetArtifact,
+      hypothesisKey,
+      changePayloadHash,
+      verdict: input.verdict,
+      evidenceSummary: input.evidenceSummary,
+      reopenCondition: input.reopenCondition,
+      evidenceWatermark: watermark,
+      createdAt: input.createdAt,
+    });
+  });
 
   const changes = yield* PubSub.unbounded<ThreadId>();
   const lastVerifiedPolicyVersion = new Map<string, string>();
@@ -1110,75 +1200,136 @@ const make = Effect.gen(function* () {
   const proposeImprovement = Effect.fn("NukoRsi.proposeImprovement")(function* (
     input: RsiProposeImprovementInput,
   ) {
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const existing = yield* listImprovements(sql, input.botThreadId, 60).pipe(
-      Effect.mapError(sqlErr),
-    );
-    const activeDuplicate = existing.find(
-      (item) =>
-        item.targetArtifact === input.targetArtifact &&
-        item.title.toLowerCase() === input.title.trim().toLowerCase() &&
-        (item.stage === "hypothesized" ||
-          item.stage === "experimenting" ||
-          item.stage === "evaluated" ||
-          item.stage === "verified"),
-    );
-    if (activeDuplicate !== undefined) return activeDuplicate;
+    const result = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const nowMs = DateTime.toEpochMillis(now);
+          const nowIso = DateTime.formatIso(now);
 
-    const classification = classifyRsiRiskTier({
-      domain: input.domain,
-      targetArtifact: input.targetArtifact,
-      touchedPaths: input.touchedPaths,
-    });
-    const id = yield* makeId("imp");
-    const item: RsiImprovement = {
-      id,
-      botThreadId: input.botThreadId,
-      weaknessId: input.weaknessId ?? null,
-      domain: input.domain,
-      stage: "hypothesized",
-      riskTier: classification.riskTier,
-      requiresOwnerApproval: classification.requiresOwnerApproval,
-      title: input.title.trim().slice(0, 320),
-      hypothesis: input.hypothesis.trim().slice(0, 4_000),
-      targetArtifact: input.targetArtifact.trim().slice(0, 320),
-      changeSummary: input.changeSummary.trim().slice(0, 4_000),
-      changePayloadJson: encodeRsiJson(input.changePayload ?? {}),
-      baselineMetrics: null,
-      candidateMetrics: null,
-      baselineScore: null,
-      candidateScore: null,
-      deltaScore: null,
-      holdoutPassed: null,
-      verifierThreadId: null,
-      verifierModel: null,
-      verifierVerdict: "pending",
-      verifierNotes: null,
-      workerThreadId: null,
-      worktreePath: null,
-      prUrl: null,
-      commitSha: null,
-      rollbackSnapshotJson: null,
-      decisionReason: null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      decidedAt: null,
-    };
-    yield* insertImprovement(sql, item).pipe(Effect.mapError(sqlErr));
-    if (input.weaknessId !== undefined && input.weaknessId !== null) {
-      yield* updateWeaknessStatus(sql, {
-        botThreadId: input.botThreadId,
-        weaknessId: input.weaknessId,
-        status: "targeted",
-        nowIso,
-      }).pipe(Effect.mapError(sqlErr));
+          const existing = yield* listImprovements(sql, input.botThreadId, 200);
+          const activeDuplicate = existing.find(
+            (item) =>
+              item.targetArtifact === input.targetArtifact &&
+              item.title.toLowerCase() === input.title.trim().toLowerCase() &&
+              (item.stage === "hypothesized" ||
+                item.stage === "experimenting" ||
+                item.stage === "evaluated" ||
+                item.stage === "verified"),
+          );
+          if (activeDuplicate !== undefined) {
+            return { item: activeDuplicate, inserted: false as const };
+          }
+
+          if (
+            input.weaknessId !== undefined &&
+            input.weaknessId !== null &&
+            input.ownerReopen !== true
+          ) {
+            const weaknessRows = yield* sql<{
+              readonly status: string;
+              readonly cooldown_until: string | null;
+            }>`
+              SELECT status, cooldown_until
+              FROM nuko_rsi_weaknesses
+              WHERE id = ${input.weaknessId} AND bot_thread_id = ${input.botThreadId}
+              LIMIT 1
+            `;
+            const weaknessRow = weaknessRows[0];
+            if (weaknessRow?.status === "dismissed") {
+              return yield* new NukoRsiError({
+                message: `Weakness "${input.weaknessId}" is dismissed; pass ownerReopen: true to reopen it.`,
+              });
+            }
+            const cooldownUntil = weaknessRow?.cooldown_until ?? null;
+            if (isWeaknessOnCooldown(cooldownUntil, nowMs)) {
+              return yield* new NukoRsiError({
+                message: `Weakness "${input.weaknessId}" is on cooldown until ${cooldownUntil}.`,
+              });
+            }
+          }
+
+          const baselinePolicy = yield* getActivePolicyRecord(
+            input.botThreadId,
+            input.targetArtifact,
+          );
+          const ledgerCheck = yield* checkExperimentLedgerBeforePropose(sql, {
+            botThreadId: input.botThreadId,
+            domain: input.domain,
+            targetArtifact: input.targetArtifact,
+            title: input.title,
+            hypothesis: input.hypothesis,
+            changePayload: input.changePayload ?? {},
+            baselinePolicy,
+            ownerReopen: input.ownerReopen,
+          });
+          if (!ledgerCheck.allowed) {
+            return yield* new NukoRsiError({ message: ledgerCheck.reason });
+          }
+
+          const classification = classifyRsiRiskTier({
+            domain: input.domain,
+            targetArtifact: input.targetArtifact,
+            touchedPaths: input.touchedPaths,
+          });
+          const id = yield* makeId("imp");
+          const item: RsiImprovement = {
+            id,
+            botThreadId: input.botThreadId,
+            weaknessId: input.weaknessId ?? null,
+            domain: input.domain,
+            stage: "hypothesized",
+            riskTier: classification.riskTier,
+            requiresOwnerApproval: classification.requiresOwnerApproval,
+            title: input.title.trim().slice(0, 320),
+            hypothesis: input.hypothesis.trim().slice(0, 4_000),
+            targetArtifact: input.targetArtifact.trim().slice(0, 320),
+            changeSummary: input.changeSummary.trim().slice(0, 4_000),
+            changePayloadJson: encodeRsiJson(input.changePayload ?? {}),
+            baselineMetrics: null,
+            candidateMetrics: null,
+            baselineScore: null,
+            candidateScore: null,
+            deltaScore: null,
+            holdoutPassed: null,
+            verifierThreadId: null,
+            verifierModel: null,
+            verifierVerdict: "pending",
+            verifierNotes: null,
+            workerThreadId: null,
+            worktreePath: null,
+            prUrl: null,
+            commitSha: null,
+            rollbackSnapshotJson: null,
+            decisionReason: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            decidedAt: null,
+          };
+          yield* insertImprovement(sql, item);
+          if (input.weaknessId !== undefined && input.weaknessId !== null) {
+            yield* updateWeaknessStatus(sql, {
+              botThreadId: input.botThreadId,
+              weaknessId: input.weaknessId,
+              status: "targeted",
+              preserveDismissed: input.ownerReopen !== true,
+              nowIso,
+            });
+          }
+          return { item, inserted: true as const };
+        }),
+      )
+      .pipe(Effect.mapError(sqlErr));
+    if (result.inserted) {
+      yield* notify(input.botThreadId);
     }
-    yield* notify(input.botThreadId);
-    return item;
+    return result.item;
   });
 
   const reflect = Effect.fn("NukoRsi.reflect")(function* (botThreadId: ThreadId) {
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const now = yield* DateTime.now;
+    const nowMs = DateTime.toEpochMillis(now);
+    const nowIso = DateTime.formatIso(now);
     const botThread = Option.isSome(projectionsOpt)
       ? yield* projectionsOpt.value.findThread(botThreadId).pipe(Effect.orElseSucceed(() => null))
       : null;
@@ -1232,17 +1383,34 @@ const make = Effect.gen(function* () {
         nowIso,
       }).pipe(Effect.mapError(sqlErr));
       weaknessesFound += 1;
-      yield* proposeImprovement({
-        botThreadId,
-        weaknessId: wk.id,
-        domain: "memory",
-        title: "Tune memory retrieval policy from recall telemetry",
-        hypothesis: memProposal.rationale,
-        targetArtifact: "policy:memory",
-        changeSummary: memProposal.rationale,
-        changePayload: memProposal.policy as unknown as Record<string, unknown>,
-      });
-      proposalsCreated += 1;
+      if (wk.status !== "dismissed" && !isWeaknessOnCooldown(wk.cooldownUntil, nowMs)) {
+        const memDiff =
+          extractEffectivePolicyPatch(
+            memProposal.policy,
+            memoryActive.policy as unknown as Record<string, unknown>,
+          ) ?? (memProposal.policy as unknown as Record<string, unknown>);
+        const proposed = yield* proposeImprovement({
+          botThreadId,
+          weaknessId: wk.id,
+          domain: "memory",
+          title: "Tune memory retrieval policy from recall telemetry",
+          hypothesis: memProposal.rationale,
+          targetArtifact: "policy:memory",
+          changeSummary: memProposal.rationale,
+          changePayload: memDiff,
+        }).pipe(
+          Effect.catchTags({
+            NukoRsiError: (err) =>
+              err.message.startsWith("Blocked by experiment ledger:") ||
+              err.message.includes("is on cooldown until")
+                ? Effect.succeed(null)
+                : Effect.fail(err),
+          }),
+        );
+        if (proposed !== null) {
+          proposalsCreated += 1;
+        }
+      }
     }
 
     // 3. Self-improving dream policy tuning when dream effectiveness flags noise or drift
@@ -1264,17 +1432,34 @@ const make = Effect.gen(function* () {
         nowIso,
       }).pipe(Effect.mapError(sqlErr));
       weaknessesFound += 1;
-      yield* proposeImprovement({
-        botThreadId,
-        weaknessId: wk.id,
-        domain: "dreaming",
-        title: "Tune dream filtering and cooldown thresholds",
-        hypothesis: dreamEff.recommendation.reason,
-        targetArtifact: "policy:dream",
-        changeSummary: dreamEff.recommendation.reason,
-        changePayload: nextDreamPolicy as unknown as Record<string, unknown>,
-      });
-      proposalsCreated += 1;
+      if (wk.status !== "dismissed" && !isWeaknessOnCooldown(wk.cooldownUntil, nowMs)) {
+        const dreamDiff =
+          extractEffectivePolicyPatch(
+            nextDreamPolicy,
+            dreamActive.policy as unknown as Record<string, unknown>,
+          ) ?? (nextDreamPolicy as unknown as Record<string, unknown>);
+        const proposed = yield* proposeImprovement({
+          botThreadId,
+          weaknessId: wk.id,
+          domain: "dreaming",
+          title: "Tune dream filtering and cooldown thresholds",
+          hypothesis: dreamEff.recommendation.reason,
+          targetArtifact: "policy:dream",
+          changeSummary: dreamEff.recommendation.reason,
+          changePayload: dreamDiff,
+        }).pipe(
+          Effect.catchTags({
+            NukoRsiError: (err) =>
+              err.message.startsWith("Blocked by experiment ledger:") ||
+              err.message.includes("is on cooldown until")
+                ? Effect.succeed(null)
+                : Effect.fail(err),
+          }),
+        );
+        if (proposed !== null) {
+          proposalsCreated += 1;
+        }
+      }
     }
 
     const openPrioritized = yield* prioritize(botThreadId);
@@ -1482,7 +1667,7 @@ const make = Effect.gen(function* () {
         payload,
         itemId: item.id,
         behaviorHypothesisText,
-        markHypothesisVerified: false,
+        markHypothesisVerified: true,
         nowIso,
       });
       if (built.ok) candidateBehaviorPolicy = built.policy;
@@ -1538,11 +1723,47 @@ const make = Effect.gen(function* () {
       (item.targetArtifact !== "policy:behavior" && !isBehaviorHypothesis) ||
       (policySchemaValid && evaluateBehaviorPolicyQuality(candidateBundle.behaviorPolicy).valid);
 
+    const sanitizedExternalBaseline = stripProtectedEvaluatorMetrics(input.externalBaselineMetrics);
+    const sanitizedExternalCandidate = stripProtectedEvaluatorMetrics(
+      input.externalCandidateMetrics,
+    );
+    const baselinePolicyForHash: Readonly<Record<string, unknown>> | null =
+      item.targetArtifact === "policy:memory"
+        ? (memoryActive.policy as unknown as Record<string, unknown>)
+        : item.targetArtifact === "policy:dream"
+          ? (dreamActive.policy as unknown as Record<string, unknown>)
+          : item.targetArtifact === "policy:behavior"
+            ? (behaviorActive.policy as unknown as Record<string, unknown>)
+            : null;
+    const expectedPayloadHash = hashChangePayload(item.changePayloadJson, baselinePolicyForHash);
+    const trustedScorecardMetrics =
+      input.verifiedScorecard === undefined
+        ? {}
+        : extractTrustedScorecardMetrics(input.verifiedScorecard, {
+            improvementId: item.id,
+            changePayloadHash: expectedPayloadHash,
+          });
+    const scorecardOk = trustedScorecardMetrics["science_verdict_code"] !== -1;
+
     const baselineScore = input.externalBaselineScore ?? holdoutEval.baselineScore;
     const candidateScore = input.externalCandidateScore ?? holdoutEval.candidateScore;
     const deltaScore = Math.round((candidateScore - baselineScore) * 1000) / 1000;
     const holdoutPassed =
-      policySchemaValid && holdoutEval.passed && softwareProofOk && behaviorQualityOk;
+      policySchemaValid &&
+      holdoutEval.passed &&
+      softwareProofOk &&
+      behaviorQualityOk &&
+      scorecardOk;
+
+    const mergedBaselineMetrics: RsiMetricBag = {
+      ...sanitizedExternalBaseline,
+      ...holdoutEval.baselineMetrics,
+    };
+    const mergedCandidateMetrics: RsiMetricBag = {
+      ...sanitizedExternalCandidate,
+      ...holdoutEval.metrics,
+      ...trustedScorecardMetrics,
+    };
 
     const trainRun: RsiEvaluationRun = {
       id: yield* makeId("eval"),
@@ -1574,10 +1795,10 @@ const make = Effect.gen(function* () {
       passed: holdoutPassed,
       casesPassed: holdoutEval.casesPassed,
       casesTotal: holdoutEval.casesTotal,
-      metrics: { ...holdoutEval.metrics, ...input.externalCandidateMetrics },
+      metrics: mergedCandidateMetrics,
       summary: holdoutPassed
         ? holdoutEval.summary
-        : `${holdoutEval.summary}${policySchemaValid ? "" : " Policy payload failed schema validation."}${softwareProofOk ? "" : " Missing failing-then-passing software proof."}${behaviorQualityOk ? "" : " Behavior policy failed quality guard."}`,
+        : `${holdoutEval.summary}${policySchemaValid ? "" : " Policy payload failed schema validation."}${softwareProofOk ? "" : " Missing failing-then-passing software proof."}${behaviorQualityOk ? "" : " Behavior policy failed quality guard."}${scorecardOk ? "" : " Verified science scorecard rejected candidate."}`,
       tokenCost: 0,
       usdCost: 0,
       createdAt: nowIso,
@@ -1606,9 +1827,9 @@ const make = Effect.gen(function* () {
           const nextItem: RsiImprovement = {
             ...current,
             stage: "evaluated",
-            baselineMetrics: input.externalBaselineMetrics ?? holdoutEval.baselineMetrics,
+            baselineMetrics: mergedBaselineMetrics,
             candidateMetrics: {
-              ...(input.externalCandidateMetrics ?? holdoutEval.metrics),
+              ...mergedCandidateMetrics,
               ...(behaviorActiveSig === undefined
                 ? {}
                 : { behavior_active_sig: behaviorActiveSig }),
@@ -1702,11 +1923,19 @@ const make = Effect.gen(function* () {
               decidedAt: nowIso,
             };
             yield* saveImprovement(sql, rejectedItem);
+            yield* recordLedgerOutcome({
+              item: rejectedItem,
+              verdict: "rejected",
+              evidenceSummary: rejectedItem.decisionReason ?? "Rejected by independent verifier.",
+              reopenCondition: "new_live_failure",
+              createdAt: nowIso,
+            });
             if (item.weaknessId !== null) {
               const wk = yield* updateWeaknessStatus(sql, {
                 botThreadId: input.botThreadId,
                 weaknessId: item.weaknessId,
                 status: "open",
+                preserveDismissed: true,
                 incrementFailure: true,
                 cooldownUntil: computeCooldownIso(nowMs, 1),
                 nowIso,
@@ -1716,6 +1945,7 @@ const make = Effect.gen(function* () {
                   botThreadId: input.botThreadId,
                   weaknessId: item.weaknessId,
                   status: "open",
+                  preserveDismissed: true,
                   cooldownUntil: computeCooldownIso(nowMs, wk.failureCount),
                   nowIso,
                 });
@@ -1819,8 +2049,10 @@ const make = Effect.gen(function* () {
                 })
               : null);
 
+          let priorBaselinePolicy: Readonly<Record<string, unknown>> | null = null;
           if (item.targetArtifact === "policy:memory") {
             const current = yield* getActiveMemoryPolicy(sql, input.botThreadId);
+            priorBaselinePolicy = current.policy as unknown as Record<string, unknown>;
             rollbackSnapshotJson = encodeRsiJson({
               kind: "policy",
               policyKind: "memory",
@@ -1857,6 +2089,7 @@ const make = Effect.gen(function* () {
             });
           } else if (item.targetArtifact === "policy:dream") {
             const current = yield* getActiveDreamPolicy(sql, input.botThreadId);
+            priorBaselinePolicy = current.policy as unknown as Record<string, unknown>;
             rollbackSnapshotJson = encodeRsiJson({
               kind: "policy",
               policyKind: "dream",
@@ -1893,6 +2126,7 @@ const make = Effect.gen(function* () {
             });
           } else if (item.targetArtifact === "policy:behavior" || behaviorHypothesisText !== null) {
             const current = yield* getActiveBehaviorPolicy(sql, input.botThreadId);
+            priorBaselinePolicy = current.policy as unknown as Record<string, unknown>;
             const builtBehavior = buildCandidateBehaviorPolicy({
               currentPolicy: current.policy,
               payload,
@@ -1990,11 +2224,20 @@ const make = Effect.gen(function* () {
             decidedAt: nowIso,
           };
           yield* saveImprovement(sql, nextItem);
+          yield* recordLedgerOutcome({
+            item: nextItem,
+            verdict: "validated",
+            evidenceSummary: nextItem.decisionReason ?? "Adopted after verified evaluation.",
+            reopenCondition: "code_change_in_target",
+            createdAt: nowIso,
+            baselinePolicy: priorBaselinePolicy,
+          });
           if (item.weaknessId !== null) {
             yield* updateWeaknessStatus(sql, {
               botThreadId: input.botThreadId,
               weaknessId: item.weaknessId,
               status: "resolved",
+              preserveDismissed: true,
               nowIso,
             });
           }
@@ -2118,11 +2361,20 @@ const make = Effect.gen(function* () {
             decidedAt: nowIso,
           };
           yield* saveImprovement(sql, nextItem);
+          yield* recordLedgerOutcome({
+            item: nextItem,
+            verdict: "rolled_back",
+            evidenceSummary: reason.slice(0, 4_000),
+            reopenCondition: ownerApproved ? "owner_reopen" : "new_live_failure",
+            createdAt: nowIso,
+            baselinePolicy: snap?.previousPolicy ?? null,
+          });
           if (item.weaknessId !== null) {
             const wk = yield* updateWeaknessStatus(sql, {
               botThreadId,
               weaknessId: item.weaknessId,
               status: "open",
+              preserveDismissed: true,
               incrementFailure: true,
               cooldownUntil: computeCooldownIso(nowMs, 1),
               nowIso,
@@ -2132,6 +2384,7 @@ const make = Effect.gen(function* () {
                 botThreadId,
                 weaknessId: item.weaknessId,
                 status: "open",
+                preserveDismissed: true,
                 cooldownUntil: computeCooldownIso(nowMs, wk.failureCount),
                 nowIso,
               });
@@ -2197,11 +2450,19 @@ const make = Effect.gen(function* () {
             decidedAt: nowIso,
           };
           yield* saveImprovement(sql, nextItem);
+          yield* recordLedgerOutcome({
+            item: nextItem,
+            verdict: "rejected",
+            evidenceSummary: nextItem.decisionReason ?? "Rejected by owner.",
+            reopenCondition: "owner_reopen",
+            createdAt: nowIso,
+          });
           if (item.weaknessId !== null) {
             yield* updateWeaknessStatus(sql, {
               botThreadId: input.botThreadId,
               weaknessId: item.weaknessId,
               status: "open",
+              preserveDismissed: true,
               incrementFailure: true,
               cooldownUntil: computeCooldownIso(nowMs, 2),
               nowIso,
@@ -2250,26 +2511,51 @@ const make = Effect.gen(function* () {
       if (item.stage !== "experimenting") continue;
       const updatedMs = Date.parse(item.updatedAt);
       if (Number.isFinite(updatedMs) && nowMs - updatedMs > STALE_EXPERIMENT_MS) {
-        const next: RsiImprovement = {
-          ...item,
-          stage: "rejected",
-          decisionReason: "Experiment timed out after 24h without completion.",
-          updatedAt: nowIso,
-          decidedAt: nowIso,
-        };
-        yield* saveImprovement(sql, next).pipe(Effect.ignore);
-        if (item.weaknessId !== null) {
-          yield* updateWeaknessStatus(sql, {
-            botThreadId: item.botThreadId,
-            weaknessId: item.weaknessId,
-            status: "open",
-            incrementFailure: true,
-            cooldownUntil: computeCooldownIso(nowMs, 1),
-            nowIso,
-          }).pipe(Effect.ignore);
+        const committed = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const current = yield* getImprovement(sql, item.botThreadId, item.id);
+              if (
+                current === null ||
+                current.stage !== "experimenting" ||
+                current.updatedAt !== item.updatedAt
+              ) {
+                return false;
+              }
+              const next: RsiImprovement = {
+                ...current,
+                stage: "rejected",
+                decisionReason: "Experiment timed out after 24h without completion.",
+                updatedAt: nowIso,
+                decidedAt: nowIso,
+              };
+              yield* saveImprovement(sql, next);
+              yield* recordLedgerOutcome({
+                item: next,
+                verdict: "rejected",
+                evidenceSummary: next.decisionReason ?? "Experiment timed out after 24h.",
+                reopenCondition: "new_live_failure",
+                createdAt: nowIso,
+              });
+              if (current.weaknessId !== null) {
+                yield* updateWeaknessStatus(sql, {
+                  botThreadId: current.botThreadId,
+                  weaknessId: current.weaknessId,
+                  status: "open",
+                  preserveDismissed: true,
+                  incrementFailure: true,
+                  cooldownUntil: computeCooldownIso(nowMs, 1),
+                  nowIso,
+                });
+              }
+              return true;
+            }),
+          )
+          .pipe(Effect.orElseSucceed(() => false));
+        if (committed) {
+          yield* notify(item.botThreadId);
+          expired += 1;
         }
-        yield* notify(item.botThreadId);
-        expired += 1;
       }
     }
 
@@ -2489,34 +2775,101 @@ const make = Effect.gen(function* () {
               improvementId: queued.id,
             }).pipe(
               Effect.catchCause(() =>
-                saveImprovement(sql, {
-                  ...started,
-                  stage: "rejected",
-                  decisionReason: "Autonomous evaluation failed unexpectedly.",
-                  updatedAt: nowIso,
-                  decidedAt: nowIso,
-                }).pipe(Effect.andThen(notify(botId)), Effect.ignore, Effect.as(null)),
+                sql
+                  .withTransaction(
+                    Effect.gen(function* () {
+                      const current = yield* getImprovement(sql, botId, queued.id);
+                      if (
+                        current === null ||
+                        current.stage !== "experimenting" ||
+                        current.updatedAt !== started.updatedAt
+                      ) {
+                        return false;
+                      }
+                      const failedItem: RsiImprovement = {
+                        ...current,
+                        stage: "rejected",
+                        decisionReason: "Autonomous evaluation failed unexpectedly.",
+                        updatedAt: nowIso,
+                        decidedAt: nowIso,
+                      };
+                      yield* saveImprovement(sql, failedItem);
+                      yield* recordLedgerOutcome({
+                        item: failedItem,
+                        verdict: "rejected",
+                        evidenceSummary:
+                          failedItem.decisionReason ?? "Autonomous evaluation failed.",
+                        reopenCondition: "new_live_failure",
+                        createdAt: nowIso,
+                      });
+                      if (current.weaknessId !== null) {
+                        yield* updateWeaknessStatus(sql, {
+                          botThreadId: botId,
+                          weaknessId: current.weaknessId,
+                          status: "open",
+                          preserveDismissed: true,
+                          incrementFailure: true,
+                          cooldownUntil: computeCooldownIso(nowMs, 1),
+                          nowIso,
+                        });
+                      }
+                      return true;
+                    }),
+                  )
+                  .pipe(
+                    Effect.flatMap((committed) => (committed ? notify(botId) : Effect.void)),
+                    Effect.ignore,
+                    Effect.as(null),
+                  ),
               ),
             );
             if (evaluated !== null && evaluated.improvement.holdoutPassed !== true) {
-              yield* saveImprovement(sql, {
-                ...evaluated.improvement,
-                stage: "rejected",
-                decisionReason: `Autonomous holdout check failed: ${evaluated.holdoutRun.summary}`,
-                updatedAt: nowIso,
-                decidedAt: nowIso,
-              }).pipe(Effect.ignore);
-              if (queued.weaknessId !== null) {
-                yield* updateWeaknessStatus(sql, {
-                  botThreadId: botId,
-                  weaknessId: queued.weaknessId,
-                  status: "open",
-                  incrementFailure: true,
-                  cooldownUntil: computeCooldownIso(nowMs, 1),
-                  nowIso,
-                }).pipe(Effect.ignore);
+              const committed = yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const current = yield* getImprovement(sql, botId, queued.id);
+                    if (
+                      current === null ||
+                      current.stage !== "evaluated" ||
+                      current.updatedAt !== evaluated.improvement.updatedAt ||
+                      current.holdoutPassed === true
+                    ) {
+                      return false;
+                    }
+                    const failedHoldoutItem: RsiImprovement = {
+                      ...current,
+                      stage: "rejected",
+                      decisionReason: `Autonomous holdout check failed: ${evaluated.holdoutRun.summary}`,
+                      updatedAt: nowIso,
+                      decidedAt: nowIso,
+                    };
+                    yield* saveImprovement(sql, failedHoldoutItem);
+                    yield* recordLedgerOutcome({
+                      item: failedHoldoutItem,
+                      verdict: "rejected",
+                      evidenceSummary:
+                        failedHoldoutItem.decisionReason ?? "Autonomous holdout check failed.",
+                      reopenCondition: "new_live_failure",
+                      createdAt: nowIso,
+                    });
+                    if (current.weaknessId !== null) {
+                      yield* updateWeaknessStatus(sql, {
+                        botThreadId: botId,
+                        weaknessId: current.weaknessId,
+                        status: "open",
+                        preserveDismissed: true,
+                        incrementFailure: true,
+                        cooldownUntil: computeCooldownIso(nowMs, 1),
+                        nowIso,
+                      });
+                    }
+                    return true;
+                  }),
+                )
+                .pipe(Effect.orElseSucceed(() => false));
+              if (committed) {
+                yield* notify(botId);
               }
-              yield* notify(botId);
             }
           }
         }

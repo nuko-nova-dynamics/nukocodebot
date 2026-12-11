@@ -1,3 +1,11 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds temp sealed corpus manifests for RSI receipt tests.
+import * as NodeCrypto from "node:crypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creates isolated temp directories for sealed corpus tests.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolves temp sealed corpus paths.
+import * as NodePath from "node:path";
+
 import {
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
@@ -14,12 +22,21 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as RsiService from "./RsiService.ts";
+import { hashChangePayload, listExperimentLedgerEntries } from "./experimentLedger.ts";
+import {
+  runVerifiedScorecardEvaluation,
+  TRUSTED_EVALUATOR_PROVENANCE_KEY,
+  TRUSTED_EVALUATOR_PROVENANCE_SCORECARD,
+  type VerifiedPairedCaseOutcome,
+  type VerifiedScorecardReceipt,
+} from "./guardrails.ts";
 import { assignLiveEvalSplit, normalizeLiveEvalFingerprint } from "./liveReplay.ts";
 import {
   encodeRsiJson,
   ensureRsiTables,
   recordTelemetryRow,
   savePolicyCheckpoint,
+  upsertWeakness,
 } from "./store.ts";
 import { recordTurnTelemetryAndDetectWeaknesses } from "./telemetry.ts";
 
@@ -496,10 +513,12 @@ describe("RsiService persistent lifecycle", () => {
         assert.isTrue(botBResults.some((k) => k.id === shared.id));
         assert.isFalse(botBResults.some((k) => k.id === priv.entry.id));
 
-        // Ping-pong breaker respects hourly budget
+        // Ping-pong breaker allows unidirectional reporting and blocks bidirectional alternations
         yield* rsi.updateBudget(BOT_A, { maxBotPingPongPerHour: 2 });
         assert.isTrue((yield* rsi.checkBotPingPong(BOT_A, BOT_B)).allowed);
         assert.isTrue((yield* rsi.checkBotPingPong(BOT_A, BOT_B)).allowed);
+        assert.isTrue((yield* rsi.checkBotPingPong(BOT_A, BOT_B)).allowed);
+        assert.isTrue((yield* rsi.checkBotPingPong(BOT_B, BOT_A)).allowed);
         assert.isFalse((yield* rsi.checkBotPingPong(BOT_A, BOT_B)).allowed);
 
         // Reflect synthesizes telemetry-backed adaptive memory proposal
@@ -1521,6 +1540,450 @@ describe("RsiService persistent lifecycle", () => {
         assert.isString(helpfulAfterRollback.retiredAt);
         const textAfterRollback = yield* rsi.getActiveBehaviorRulesText(BOT_A);
         assert.notInclude(textAfterRollback ?? "", "Inspect stderr and isolate failing tests");
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "records rejected outcomes in the experiment ledger, blocks duplicate re-proposals, and respects weakness.cooldownUntil during reflect()",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* TestClock.setTime(Date.parse("2026-12-10T12:00:00.000Z"));
+
+        // Seed noisy recall telemetry so reflect() wants to propose an adaptive memory policy tweak.
+        for (let i = 0; i < 4; i += 1) {
+          yield* recordTelemetryRow(sql, {
+            id: `tel-ledger-noise-${i}`,
+            botThreadId: BOT_A,
+            threadId: BOT_A,
+            category: "chat",
+            inputTokens: 1_200,
+            outputTokens: 250,
+            usdCost: 0.02,
+            recallInjectedChars: 1_550,
+            recallStaleFiltered: 3,
+            recallDuplicatesFiltered: 3,
+            createdAt: `2026-12-10T11:0${i}:00.000Z`,
+          });
+        }
+
+        const firstReflect = yield* rsi.reflect(BOT_A);
+        assert.strictEqual(firstReflect.proposalsCreated, 1);
+
+        const snap1 = yield* rsi.getBotSnapshot(BOT_A);
+        const memProp = snap1.improvements.find((imp) => imp.targetArtifact === "policy:memory");
+        assert.isDefined(memProp);
+
+        // Reject the proposal as owner -> sets weakness cooldown and appends rejected ledger row.
+        const rejected = yield* rsi.decideImprovement({
+          botThreadId: BOT_A,
+          improvementId: memProp!.id,
+          decision: "reject",
+          reason: "Too aggressive for current workflow.",
+        });
+        assert.strictEqual(rejected.stage, "rejected");
+
+        const ledgerEntries = yield* listExperimentLedgerEntries(sql, BOT_A);
+        assert.isTrue(
+          ledgerEntries.some(
+            (entry) => entry.experimentId === memProp!.id && entry.verdict === "rejected",
+          ),
+        );
+
+        // Direct re-proposal of even a different payload against a weakness on cooldown is blocked unless ownerReopen is true.
+        const cooldownExit = yield* Effect.exit(
+          rsi.proposeImprovement({
+            botThreadId: BOT_A,
+            weaknessId: memProp!.weaknessId,
+            domain: "memory",
+            title: "Different parameter tweak during weakness cooldown",
+            hypothesis: "Try another parameter while weakness is still cooling down.",
+            targetArtifact: "policy:memory",
+            changeSummary: "stalenessWindowHours -> 12",
+            changePayload: { stalenessWindowHours: 12 },
+          }),
+        );
+        assert.strictEqual(cooldownExit._tag, "Failure");
+
+        // Direct re-proposal of the identical hypothesis is blocked by the experiment ledger.
+        const repeatExit = yield* Effect.exit(
+          rsi.proposeImprovement({
+            botThreadId: BOT_A,
+            weaknessId: memProp!.weaknessId,
+            domain: "memory",
+            title: "Rephrased adaptive memory policy tune",
+            hypothesis: memProp!.hypothesis,
+            targetArtifact: "policy:memory",
+            changeSummary: memProp!.changeSummary,
+            changePayload: JSON.parse(memProp!.changePayloadJson) as Record<string, unknown>,
+          }),
+        );
+        assert.strictEqual(repeatExit._tag, "Failure");
+
+        // reflect() respects weakness.cooldownUntil and creates 0 duplicate proposals.
+        const cooledReflect = yield* rsi.reflect(BOT_A);
+        assert.strictEqual(cooledReflect.proposalsCreated, 0);
+
+        // Even after cooldown expires, reflect() skips the ledger-blocked repeat cleanly.
+        yield* TestClock.adjust(Duration.hours(48));
+        const postCooldownReflect = yield* rsi.reflect(BOT_A);
+        assert.strictEqual(postCooldownReflect.proposalsCreated, 0);
+
+        // Dismissed weakness is skipped by reflect() and blocked by transactional proposeImprovement admission unless ownerReopen is true.
+        if (memProp!.weaknessId !== null) {
+          yield* rsi.dismissWeakness(BOT_A, memProp!.weaknessId);
+          const dismissedReflect = yield* rsi.reflect(BOT_A);
+          assert.strictEqual(dismissedReflect.proposalsCreated, 0);
+
+          const dismissedDirectExit = yield* Effect.exit(
+            rsi.proposeImprovement({
+              botThreadId: BOT_A,
+              weaknessId: memProp!.weaknessId,
+              domain: "memory",
+              title: "New tweak against dismissed weakness",
+              hypothesis: "Should be blocked while weakness is dismissed.",
+              targetArtifact: "policy:memory",
+              changeSummary: "stalenessWindowHours -> 18",
+              changePayload: { stalenessWindowHours: 18 },
+            }),
+          );
+          assert.strictEqual(dismissedDirectExit._tag, "Failure");
+        }
+
+        // Explicit ownerReopen unblocks the hypothesis.
+        const reopened = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          weaknessId: memProp!.weaknessId,
+          domain: "memory",
+          title: "Owner-reopened memory policy tune",
+          hypothesis: memProp!.hypothesis,
+          targetArtifact: "policy:memory",
+          changeSummary: memProp!.changeSummary,
+          changePayload: JSON.parse(memProp!.changePayloadJson) as Record<string, unknown>,
+          ownerReopen: true,
+        });
+        assert.strictEqual(reopened.stage, "hypothesized");
+
+        // Start experiment, strip untrusted external proof keys during evaluation, and preserve "dismissed" across stale timeout.
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: reopened.id });
+        if (memProp!.weaknessId !== null) {
+          yield* rsi.dismissWeakness(BOT_A, memProp!.weaknessId);
+          yield* TestClock.adjust(Duration.hours(25));
+          const reconciled = yield* rsi.reconcile();
+          assert.isAtLeast(reconciled.expired, 1);
+          const snapAfterTimeout = yield* rsi.getBotSnapshot(BOT_A);
+          const wkAfterTimeout = snapAfterTimeout.weaknesses.find(
+            (w) => w.id === memProp!.weaknessId,
+          );
+          assert.strictEqual(wkAfterTimeout?.status, "dismissed");
+        }
+
+        // Untrusted externalCandidateMetrics cannot inject capability_ci95_low or science_verdict_code in evaluateImprovement.
+        const extProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Check untrusted external metrics stripping",
+          hypothesis: "Ensure external metrics cannot forge capability proof.",
+          targetArtifact: "policy:memory",
+          changeSummary: "stalenessWindowHours -> 20",
+          changePayload: { stalenessWindowHours: 20 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: extProp.id });
+        const extEval = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: extProp.id,
+          externalCandidateMetrics: {
+            usdCost: 0.01,
+            capability_ci95_low: 0.0,
+            science_verdict_code: 1,
+            capability_proof_provenance: 2,
+          },
+        });
+        assert.strictEqual(extEval.improvement.candidateMetrics?.["usdCost"], 0.01);
+        assert.isUndefined(extEval.improvement.candidateMetrics?.["capability_ci95_low"]);
+        assert.isUndefined(extEval.improvement.candidateMetrics?.["science_verdict_code"]);
+        assert.isUndefined(extEval.improvement.candidateMetrics?.["capability_proof_provenance"]);
+
+        // Forged plain-object verifiedScorecard with a valid-looking SHA-256 hash is rejected and never earns trusted provenance.
+        const forgedScorecardPayload = {
+          holdoutManifestSha256: "a".repeat(64),
+          integrityVerified: true,
+          sideEffectViolations: [],
+          verdict: "validated" as const,
+          capabilityVector: {
+            C1_task_resolution: {
+              status: "pass",
+              ci95Low: -0.01,
+              nonInferiorityMargin: 0.02,
+            },
+          },
+        };
+        const forgedScorecardProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Check forged verifiedScorecard rejection",
+          hypothesis: "Ensure forged plain JSON verifiedScorecard cannot earn provenance.",
+          targetArtifact: "policy:memory",
+          changeSummary: "stalenessWindowHours -> 19",
+          changePayload: { stalenessWindowHours: 19 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: forgedScorecardProp.id });
+        const forgedScorecardEval = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: forgedScorecardProp.id,
+          verifiedScorecard: forgedScorecardPayload as unknown as VerifiedScorecardReceipt,
+        });
+        assert.strictEqual(forgedScorecardEval.improvement.holdoutPassed, false);
+        assert.strictEqual(
+          forgedScorecardEval.improvement.candidateMetrics?.["science_verdict_code"],
+          -1,
+        );
+        assert.isUndefined(
+          forgedScorecardEval.improvement.candidateMetrics?.[TRUSTED_EVALUATOR_PROVENANCE_KEY],
+        );
+        assert.isUndefined(
+          forgedScorecardEval.improvement.candidateMetrics?.["capability_ci95_low"],
+        );
+
+        // Verifier-owned evaluation with upfront (improvementId, changePayloadHash) binding and
+        // real paired case outcomes against the verified holdout manifest grants trusted provenance.
+        const validScorecardProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "memory",
+          title: "Check verifier-issued scorecard receipt acceptance",
+          hypothesis: "Ensure verifier-minted bound receipt grants trusted provenance.",
+          targetArtifact: "policy:memory",
+          changeSummary: "stalenessWindowHours -> 18",
+          changePayload: { stalenessWindowHours: 18 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: validScorecardProp.id });
+        const activeMemPolicy = (yield* rsi.getBotSnapshot(BOT_A)).memoryPolicy;
+        const upfrontBinding = {
+          improvementId: validScorecardProp.id,
+          changePayloadHash: hashChangePayload(
+            validScorecardProp.changePayloadJson,
+            activeMemPolicy as unknown as Record<string, unknown>,
+          ),
+        };
+        const sealedCorpusRoot = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "nuko-rsi-sealed-"),
+        );
+        try {
+          const sealedCorpusDir = NodePath.join(sealedCorpusRoot, "corpus");
+          NodeFS.mkdirSync(sealedCorpusDir, { recursive: true });
+          const sealedEntries: Record<string, string> = {};
+          const verifiedPairedOutcomes: Array<VerifiedPairedCaseOutcome> = [];
+          for (let idx = 0; idx < 30; idx += 1) {
+            const caseId = `rsi-verified-case-${idx}`;
+            const relPath = `corpus/${caseId}.json`;
+            const body = JSON.stringify({ schemaVersion: 1, id: caseId });
+            NodeFS.writeFileSync(NodePath.join(sealedCorpusRoot, relPath), body, "utf8");
+            sealedEntries[relPath] = NodeCrypto.createHash("sha256").update(body).digest("hex");
+            verifiedPairedOutcomes.push({
+              caseId,
+              dimensions: ["C1_task_resolution"],
+              baselineTrials: [{ passed: true }, { passed: true }, { passed: true }],
+              candidateTrials: [{ passed: true }, { passed: true }, { passed: true }],
+              baselineCostUsd: 0.12,
+              candidateCostUsd: 0.07,
+            });
+          }
+          const sealedManifestPath = NodePath.join(sealedCorpusDir, "holdout.manifest.json");
+          NodeFS.writeFileSync(
+            sealedManifestPath,
+            JSON.stringify({
+              schemaVersion: 1,
+              algorithm: "sha256",
+              sealedAt: "2026-12-10T00:00:00.000Z",
+              entries: sealedEntries,
+            }),
+            "utf8",
+          );
+
+          // Unsealed fixture caseIds against the default manifest must never mint a receipt.
+          const unsealedReject = runVerifiedScorecardEvaluation({
+            binding: upfrontBinding,
+            evaluate: () => ({
+              cases: verifiedPairedOutcomes,
+              sideEffectViolations: [],
+              bootstrapResamples: 500,
+            }),
+          });
+          assert.strictEqual(unsealedReject.integrityVerified, false);
+          assert.isUndefined(unsealedReject.receipt);
+
+          const verifiedEval = runVerifiedScorecardEvaluation({
+            binding: upfrontBinding,
+            repoRoot: sealedCorpusRoot,
+            manifestPath: sealedManifestPath,
+            evaluate: ({ integrityVerified }) => {
+              assert.strictEqual(integrityVerified, true);
+              return {
+                cases: verifiedPairedOutcomes,
+                sideEffectViolations: [],
+                bootstrapResamples: 500,
+              };
+            },
+          });
+          assert.strictEqual(verifiedEval.integrityVerified, true);
+          assert.strictEqual(verifiedEval.scorecard.verdict, "validated");
+          assert.isDefined(verifiedEval.receipt);
+          const validReceipt = verifiedEval.receipt!;
+
+          const validScorecardEval = yield* rsi.evaluateImprovement({
+            botThreadId: BOT_A,
+            improvementId: validScorecardProp.id,
+            verifiedScorecard: validReceipt,
+          });
+          assert.strictEqual(
+            validScorecardEval.improvement.candidateMetrics?.["science_verdict_code"],
+            1,
+          );
+          assert.strictEqual(
+            validScorecardEval.improvement.candidateMetrics?.[TRUSTED_EVALUATOR_PROVENANCE_KEY],
+            TRUSTED_EVALUATOR_PROVENANCE_SCORECARD,
+          );
+          assert.strictEqual(
+            validScorecardEval.improvement.candidateMetrics?.["capability_ci95_low"],
+            0,
+          );
+
+          // Tampered (cloned) receipt or receipt bound to a different improvement/payload fails closed.
+          const reboundProp = yield* rsi.proposeImprovement({
+            botThreadId: BOT_A,
+            domain: "memory",
+            title: "Check mismatched receipt binding rejection",
+            hypothesis: "Ensure receipt bound to another proposal fails closed.",
+            targetArtifact: "policy:memory",
+            changeSummary: "stalenessWindowHours -> 17",
+            changePayload: { stalenessWindowHours: 17 },
+          });
+          yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: reboundProp.id });
+          const mismatchedReceiptEval = yield* rsi.evaluateImprovement({
+            botThreadId: BOT_A,
+            improvementId: reboundProp.id,
+            verifiedScorecard: validReceipt,
+          });
+          assert.strictEqual(mismatchedReceiptEval.improvement.holdoutPassed, false);
+          assert.strictEqual(
+            mismatchedReceiptEval.improvement.candidateMetrics?.["science_verdict_code"],
+            -1,
+          );
+          assert.isUndefined(
+            mismatchedReceiptEval.improvement.candidateMetrics?.[TRUSTED_EVALUATOR_PROVENANCE_KEY],
+          );
+
+          const tamperedProp = yield* rsi.proposeImprovement({
+            botThreadId: BOT_A,
+            domain: "memory",
+            title: "Check tampered receipt rejection",
+            hypothesis: "Ensure spread-cloned receipt fails closed.",
+            targetArtifact: "policy:memory",
+            changeSummary: "stalenessWindowHours -> 15",
+            changePayload: { stalenessWindowHours: 15 },
+          });
+          yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: tamperedProp.id });
+          const tamperedUpfrontBinding = {
+            improvementId: tamperedProp.id,
+            changePayloadHash: hashChangePayload(
+              tamperedProp.changePayloadJson,
+              activeMemPolicy as unknown as Record<string, unknown>,
+            ),
+          };
+          const tamperedSourceEval = runVerifiedScorecardEvaluation({
+            binding: tamperedUpfrontBinding,
+            repoRoot: sealedCorpusRoot,
+            manifestPath: sealedManifestPath,
+            evaluate: () => ({
+              cases: verifiedPairedOutcomes,
+              sideEffectViolations: [],
+              bootstrapResamples: 500,
+            }),
+          });
+          assert.isDefined(tamperedSourceEval.receipt);
+          const tamperedReceiptEval = yield* rsi.evaluateImprovement({
+            botThreadId: BOT_A,
+            improvementId: tamperedProp.id,
+            verifiedScorecard: {
+              ...tamperedSourceEval.receipt!,
+            } as unknown as VerifiedScorecardReceipt,
+          });
+          assert.strictEqual(tamperedReceiptEval.improvement.holdoutPassed, false);
+          assert.strictEqual(
+            tamperedReceiptEval.improvement.candidateMetrics?.["science_verdict_code"],
+            -1,
+          );
+          assert.isUndefined(
+            tamperedReceiptEval.improvement.candidateMetrics?.[TRUSTED_EVALUATOR_PROVENANCE_KEY],
+          );
+        } finally {
+          NodeFS.rmSync(sealedCorpusRoot, { recursive: true, force: true });
+        }
+
+        // Adopting an in-flight proposal whose target weakness was dismissed by the owner preserves "dismissed"
+        // (never overwrites "dismissed" to "resolved", so later observations cannot reopen it).
+        const dismissWeakness = yield* upsertWeakness(sql, {
+          id: "wk-dismiss-adopt",
+          botThreadId: BOT_A,
+          domain: "memory",
+          source: "telemetry",
+          title: "Owner will dismiss while proposal is in flight",
+          evidence: "Observed stale recall noise",
+          fingerprint: "fp-dismiss-adopt-check",
+          severity: 3,
+          nowIso: "2026-12-12T12:00:00.000Z",
+        });
+        const dismissProp = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          weaknessId: dismissWeakness.id,
+          domain: "memory",
+          title: "In-flight memory policy tweak for weakness later dismissed",
+          hypothesis: "Test adoption preserves owner weakness dismissal.",
+          targetArtifact: "policy:memory",
+          changeSummary: "stalenessWindowHours -> 16",
+          changePayload: { stalenessWindowHours: 16 },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: dismissProp.id });
+        const dismissEval = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: dismissProp.id,
+        });
+        assert.strictEqual(dismissEval.improvement.holdoutPassed, true);
+        yield* rsi.verifyImprovement({
+          botThreadId: BOT_A,
+          improvementId: dismissProp.id,
+          verifierThreadId: VERIFIER_THREAD,
+          verdict: "approved",
+        });
+
+        // Owner dismisses the weakness while the proposal is already verified and awaiting adoption.
+        yield* rsi.dismissWeakness(BOT_A, dismissWeakness.id);
+        yield* rsi.adoptImprovement({
+          botThreadId: BOT_A,
+          improvementId: dismissProp.id,
+          ownerApproved: true,
+        });
+
+        const snapAfterDismissAdopt = yield* rsi.getBotSnapshot(BOT_A);
+        const wkAfterAdopt = snapAfterDismissAdopt.weaknesses.find(
+          (w) => w.id === dismissWeakness.id,
+        );
+        assert.strictEqual(wkAfterAdopt?.status, "dismissed");
+
+        // A later observation on the same fingerprint must not reopen the dismissed weakness.
+        const wkAfterLaterObs = yield* upsertWeakness(sql, {
+          id: "wk-dismiss-adopt-2",
+          botThreadId: BOT_A,
+          domain: "memory",
+          source: "telemetry",
+          title: "Later observation",
+          evidence: "More noise",
+          fingerprint: "fp-dismiss-adopt-check",
+          severity: 3,
+          nowIso: "2026-12-12T13:00:00.000Z",
+        });
+        assert.strictEqual(wkAfterLaterObs.status, "dismissed");
       }).pipe(Effect.provide(makeTestLayer())),
   );
 });
