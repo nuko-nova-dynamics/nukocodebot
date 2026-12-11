@@ -164,6 +164,7 @@ function makeFakeBrowserWindow() {
     setWindowButtonPosition: window.setWindowButtonPosition,
     setBackgroundThrottling: webContents.setBackgroundThrottling,
     setAutoHideCursor: window.setAutoHideCursor,
+    setBackgroundColor: window.setBackgroundColor,
     setFullScreen: window.setFullScreen,
     setOpacity: window.setOpacity,
     webContentsListeners,
@@ -1036,6 +1037,74 @@ describe("DesktopWindow", () => {
         assert.isObject(overlay);
         if (typeof overlay === "object") {
           assert.equal(overlay.height, expectedHeight);
+        }
+      }),
+  );
+
+  it.effect.each([
+    {
+      platform: "darwin" as const,
+      expectedOptions: {
+        backgroundColor: "#00000000",
+        vibrancy: "under-window",
+        visualEffectState: "active",
+      },
+      repaintsOnThemeChange: false,
+    },
+    {
+      platform: "linux" as const,
+      expectedOptions: {
+        backgroundColor: "#ffffff",
+        vibrancy: undefined,
+        visualEffectState: undefined,
+      },
+      repaintsOnThemeChange: true,
+    },
+    {
+      platform: "win32" as const,
+      expectedOptions: {
+        backgroundColor: "#ffffff",
+        vibrancy: undefined,
+        visualEffectState: undefined,
+      },
+      repaintsOnThemeChange: true,
+    },
+  ])(
+    "gives the $platform main window its background material",
+    ({ platform, expectedOptions, repaintsOnThemeChange }) =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createdWindowOptions: Array<Electron.BrowserWindowConstructorOptions> = [];
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform,
+          createdWindowOptions,
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.createMain;
+          yield* desktopWindow.syncAppearance;
+        }).pipe(Effect.provide(layer));
+
+        assert.equal(createdWindowOptions.length, 1);
+        const options = createdWindowOptions[0];
+        assert.deepStrictEqual<unknown>(
+          {
+            backgroundColor: options?.backgroundColor,
+            vibrancy: options?.vibrancy,
+            visualEffectState: options?.visualEffectState,
+          },
+          expectedOptions,
+        );
+        // The window keeps its native frame and shadow; vibrancy alone makes it translucent.
+        assert.isUndefined(options?.transparent);
+        if (repaintsOnThemeChange) {
+          assert.deepStrictEqual(fakeWindow.setBackgroundColor.mock.calls, [["#ffffff"]]);
+        } else {
+          assert.equal(fakeWindow.setBackgroundColor.mock.calls.length, 0);
         }
       }),
   );
