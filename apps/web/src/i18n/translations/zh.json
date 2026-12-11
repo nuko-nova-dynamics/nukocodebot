@@ -6473,7 +6473,6 @@
   "68c3fc91482c027e": "关闭（Esc）",
   "9cf217639b7829ef": "切换主侧边栏",
   "5a5871ff4f304d82": ["切换主侧边栏 (", ["shortcut"], ")"],
-  "bd0120dfa7e34f57": "Chats",
   "3d57efc5e941cd4b": "会话",
   "9ca05b5fe661652d": "搜索引用…",
   "ed84bc1fcb047d58": "从远端创建工作树",
@@ -7945,8 +7944,6 @@
   "5e26a7ec14a66804": ["删除会话“", ["title"], "”？"],
   "58be89b53188dea6": "这将永久清除此会话的对话历史。",
   "2713f967f437f01d": "删除会话失败",
-  "595d4af789e06031": "Chats",
-  "ab759e75251513b6": "Threads",
   "67869bdb794465ef": "会话搜索结果",
   "234faf7d865dd9e7": "无法搜索会话消息",
   "783b07af89f80cc1": "未找到会话",
@@ -9569,28 +9566,6 @@
   "be3768d6ad3b77e1": "活跃的工作者",
   "06cdec2e02a11153": "已完成的工作者",
   "5a42afbd6757501c": "工作者",
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " working"],
-        "other": [["count"], " working"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " needs you"],
-        "other": [["count"], " need you"]
-      }
-    ]
-  ],
-  "065cd13ab292e6fb": [["_gt_1"], ": show or hide the Bot's panel"],
-  "e6f961be3ba86c62": "No workers running",
   "b880c8a2e7e2c56e": "无法保存 Bot 指令",
   "816ef1d3aed6f78b": "你希望 Bot 如何工作。",
   "58946ec66c244662": "请为笔记添加标题。",
@@ -9606,40 +9581,10 @@
   "2f4ef70d15027bb0": "笔记",
   "61a43a89f093e3f0": "Bot 会在这里保存笔记。",
   "6d6ebf5193fc1046": "静音工作者动态",
-  "5503d797f049f0c2": "Working",
-  "3a4cca53179983d1": "Needs you",
-  "049bc5e25f8f8fec": "Done",
-  "d72747f0fb846185": "Failed",
-  "e5788d623dfc2a9a": "Stopped",
-  "0d21598ffa2f8223": "Worker",
+  "e70a6c2c2c40c5fb": "Show the approval",
+  "c78ad74192853716": "Hide the approval",
   "f333888c960dffb1": ["来自 ", ["title"], " 的请求"],
-  "63729583bd6628fb": [["title"], ", on ", ["machine"]],
-  "25819d28bac64496": "A worker asks",
-  "1a390eb203b8a3e5": ["A worker asks, on ", ["machine"]],
-  "cb08b55ceabd1d07": [["outcome"], ": ", ["title"]],
-  "0ecec86c9b558b16": "Needs your OK",
-  "7330cc484fedcba6": [["seconds"], " sec"],
-  "4631b8f5367da3b9": [["minutes"], " min"],
-  "4c158c94674a5272": [["hours"], " h"],
-  "0c811a4a1fa1b937": [["hours"], " h ", ["minutes"], " min"],
-  "46a2d073f3013cb7": [
-    [
-      "count",
-      "plural",
-      {
-        "other": [["count"], " 个工作者"]
-      }
-    ]
-  ],
-  "c234a5e300be787a": ["Worked ", ["duration"], ", ", ["workers"]],
-  "0af35d9fe4033428": ["Worked ", ["duration"]],
-  "6e9f5a52e0829733": ["Worked, ", ["workers"]],
-  "a0170ebcb3ba7090": "Closed without an answer",
-  "6e2e4f27c9cb4826": "You approved",
-  "81c8744ec5bac8f8": "You allowed it for this session",
-  "4354a11112edbc32": "You allowed it from now on",
-  "2a0b95ea2276af52": "You declined",
-  "cf91ba4e2c9e408a": "You cancelled it",
+  "c92657bb7f2293ff": "待批准",
   "4ece402ab42212cd": [["seconds"], " 秒"],
   "8e4c1631604e90ae": [["minutes"], " 分 ", ["seconds"], " 秒"],
   "bd43ef78050fc7b2": [["hours"], " 小时 ", ["minutes"], " 分钟"],
@@ -9716,7 +9661,6 @@
   "27462e1470f4846e": "正在准备语音输入",
   "3711f35d0ee40449": "仍在把附加的上下文放入这条消息。",
   "1d6c2422201ab3f4": "标签加载完成后请再次发送。",
-  "9c9ee75eafd3b830": "Options",
   "62a79f2a27bb1017": ["回复 ", ["titles"]],
   "4735b9b3b4d00deb": "正在回复",
   "10f20fe7ed18a8e2": "取消回复",
@@ -11196,12 +11140,6 @@
   "77dfbefcf82a7a2e": "权限请求",
   "d59f43c16eeb635a": "应用访问审批",
   "bc19acf16bc1916c": "应用访问请求",
-  "0ed8f70f9943d977": "Run this command?",
-  "3e028a25c1c5620e": "Make this file change?",
-  "df8dd070af5f0dad": "Read this file?",
-  "f080ad587feca762": "Grant this permission?",
-  "bc2526e102d39d1b": "Allow this app access?",
-  "c75b8e611baf59c6": "Needs your OK",
   "b7419ed1c775db7e": "提供方进程已退出。请中断或重新开始这次运行后再回应。",
   "d7dd8bda8962c48f": "粘贴的文本",
   "799ec087e40f686e": "文件",
@@ -12180,87 +12118,6 @@
   "923433741e1c10a2": "已连接",
   "55deb73d09aefc3a": "等待批准…",
   "54749e4dbf685fcb": "正在重新连接…",
-  "ce97bf46c897b503": [["title"], " waits for your input"],
-  "cb1114b72cd05d06": "Run this command?",
-  "c0242ad8f4c5315a": "Change this file?",
-  "148b9f849222bc2d": "Read this file?",
-  "0ea5cc280f4f6412": "Grant this permission?",
-  "317a1a3054e1cac5": "Give this app access?",
-  "d231433409420ba2": "Approved",
-  "1d14756c198f2f4b": "Declined",
-  "8e4dcfa37c997fac": "Dismissed",
-  "8a1ae8e114974461": "Dismiss",
-  "1cfa1348897a7559": ["Answered ", ["name"]],
-  "1559d08dd752146e": "Sent again",
-  "d9802316d50bf810": "Out of date: the instructions changed",
-  "8296c1767ef32016": "Updated",
-  "c842ad1c82fba522": "Not now",
-  "aef83e73f199a71a": "Accepted",
-  "ef82e97e915dc485": "Open chat",
-  "a79ed0a130d1c8ec": "Open thread",
-  "c18207e0b9dd6f5c": "对你的语气档案的修改，所有 Bot 替你写作时都会遵循。",
-  "41b680486d9a3d52": "适用于所有 Bot 的规则：更新时也会保存到共享记忆中。",
-  "59573b3c35d93663": [
-    "删除其指令 ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " 行中的 ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " 行。"
-  ],
-  "56f4501a0300dfba": [
-    "It will: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "6b67d75d1ab8e512": [
-    "To ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "f1e5c1be1ac92361": "批准",
-  "74a70575448e22cd": "Answer",
-  "12c9d56a3f3ef255": "Review draft",
-  "a13639131a8975e6": "再次发送",
-  "247cb109014de4c2": "Removes",
-  "6b1da89bf7daab6e": "Update",
-  "9ebde3b4475002ae": [["name"], ": ", ["step"]],
-  "55de88962542d969": "Moving now",
-  "c0aa533143611b58": "Stalled",
-  "156893583975e787": "Moving now",
-  "8a270eb9a18d5042": "Nothing is running.",
-  "a59b666a4750fc28": "Nothing needs you right now.",
-  "2372254d5b209cfb": [["things"], " from ", ["bots"]],
-  "4d8f20507f927a4c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thing"],
-        "other": [["count"], " things"]
-      }
-    ]
-  ],
-  "cbb5c596628955b7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Bot"],
-        "other": [["count"], " Bots"]
-      }
-    ]
-  ],
-  "c7db85f39cf0644e": "Bots will bring the next decision here.",
   "98d972592024c01a": "无法打开链接",
   "66c2203e8ec53f5e": "无法添加后端",
   "54012076139dd46f": "无法添加后端。",
@@ -13299,15 +13156,6 @@
   "c437138069a08cb9": "这张图片太大或没有可用的尺寸，请改为保存。",
   "4f4ef19ac038646d": "此浏览器无法复制图片。",
   "d884ad0270324bcf": "无法将图片转换为 PNG。",
-  "07666d7c51844529": "Main",
-  "728f7e43435562f6": [["label"], ", ", ["count"], " need you"],
-  "191733cdbbea0571": "More",
-  "d9a65df12368f472": [["name"], ", ", ["count"], " need you"],
-  "8d4d3f96d8dd090d": "Desk",
-  "00209f9576f13b4f": "Chats",
-  "2b2364cbc39d2084": "Threads",
-  "62109eb39d14ac6e": "More",
-  "b43641ed4dc3539a": "工作流",
   "0bf62ec4a057e34d": "无法登录",
   "32597d36fc24d5f2": "请重试，或暂时跳过。",
   "f3884f4e29e50718": "使用 GitHub 登录",
@@ -17494,6 +17342,7 @@
   "f1f8762549f54817": "与访客共享会话，访客可在浏览器中实时查看，并发送需要你批准的消息。登录 Nuko Connect 后即可使用访客链接。",
   "8d64869059ad6f90": "访客链接",
   "612cd1682e2c6ea7": "从此服务器 T3 主目录下 workflows 文件夹中的文件运行多步骤工作流。可从命令面板打开。关闭期间，该文件夹中的内容都不会运行；运行会等到重新开启后继续。",
+  "b43641ed4dc3539a": "工作流",
   "1740c3938dd7faa9": "每个工作流在历史中保留的已跳过运行数量。较早的已跳过运行会被删除；执行过操作的运行始终保留。",
   "a8db80235fa5f820": "将保留的已跳过运行数重置为默认值",
   "b02798098387a77e": "保留的已跳过运行",
@@ -17998,7 +17847,7 @@
   ],
   "8e73b883d41d4102": "关闭",
   "f6a91589456cca50": "已批准",
-  "c92657bb7f2293ff": "待批准",
+  "f1e5c1be1ac92361": "批准",
   "fcb5f3c4d4753326": "此连接无法批准命令。请使用可以使用终端的客户端。",
   "8e312c92e9aaa529": "选择一个项目，管理其名称、图标、工作副本和操作。",
   "1fc8349c3ff7e61a": "你的项目",
@@ -21398,11 +21247,11 @@
   "9061c9db0c7c9863": "重命名分组",
   "67f766e89d72d0c8": "取消分组",
   "689aaab6a2ebc383": ["新建会话（", ["shortcut"], "）"],
-  "dc86c8aff6df73a3": ["在当前项目中新建会话：Shift+点击（", ["shortcut"], "）"],
-  "632c589328065f7f": "在当前项目中新建会话：Shift+单击",
   "ec7b0cdfbad3781b": "最近搜索",
   "864ca44018ff0359": "清除搜索记录",
   "fb3e47fd490abb12": "清除会话搜索",
+  "dc86c8aff6df73a3": ["在当前项目中新建会话：Shift+点击（", ["shortcut"], "）"],
+  "632c589328065f7f": "在当前项目中新建会话：Shift+单击",
   "0470729a34dd357e": [
     "这台机器内存不足，此智能体占用了 ",
     ["usage"],
@@ -21562,6 +21411,15 @@
       "v": "v"
     },
     " 中的更改"
+  ],
+  "46a2d073f3013cb7": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个工作者"]
+      }
+    ]
   ],
   "172ee7dc19a55aea": "已静音工作者",
   "bd552766bcbbe3b3": "桌面应用",
@@ -22650,11 +22508,9 @@
   "721e2bfd10f8bd14": "更新批准规则失败",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
-  "dc50dc55c63f715b": ["Lines added: ", ["added"], ". Removed: ", ["removed"], "."],
   "cbac6a59ac4d66d2": "Changes to its instructions",
   "816b07c4a0af0de3": "Removed:",
   "28d2eb684b6bfb80": "Added:",
-  "69226f17fea76ee6": ["You accepted: ", ["title"]],
   "7293688513184e0a": "例行任务",
   "a16958549c596969": ["运行了 ", ["name"], " ", ["count"], " 次"],
   "aa9b5e99259e9176": "Removed from memory.",
@@ -22723,11 +22579,32 @@
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
-  "aad1a394216c8d33": "Suggestion",
-  "94f1685bc9f3301a": "Change its instructions",
-  "5cec6481c9dde1fb": "更新",
+  "4b3dc9551a927bde": [
+    "Suggestion from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "59573b3c35d93663": [
+    "删除其指令 ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " 行中的 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 行。"
+  ],
   "73a3aeb080c64c9f": "你每次说的话：",
+  "c18207e0b9dd6f5c": "对你的语气档案的修改，所有 Bot 替你写作时都会遵循。",
+  "41b680486d9a3d52": "适用于所有 Bot 的规则：更新时也会保存到共享记忆中。",
   "949d61be19584e51": "Shows the start of the change.",
+  "5cec6481c9dde1fb": "更新",
+  "c063e1b40127540e": "Accepted.",
   "c3a3d14746c44590": "已忽略。此建议不会再被提出。",
   "a68459ba97a35dbb": "已撤回。",
   "1c8ead535ab5d4ef": "该操作未送达或结果未知。Nuko 再次响应后会在此显示。",
@@ -22831,6 +22708,7 @@
   "f3053df2ecad8b42": "正在思考",
   "0cf014590d69a488": "正在输入…",
   "1c1683f3c66cfd96": "Waiting for you",
+  "ad1b88ca3ccd3468": "Open sidebar",
   "a222cc03044c6df6": "收起侧边栏",
   "064031158ffb297d": "分组名称",
   "51446d019c07b66a": "重命名分组",
@@ -22856,7 +22734,6 @@
       }
     ]
   ],
-  "7ca3041e93d4836f": "Details",
   "6eac42675434e5f2": ["未发送：", ["reason"]],
   "6fb9e57bf6373f78": "收件人",
   "12bcf0e09fc0d808": "抄送",
@@ -22865,13 +22742,10 @@
   "e6df1698599636f7": ["超过 25 MB，未附加：", ["names"]],
   "570fd02e18146ebb": ["邮件草稿：", ["question"]],
   "57106bc3bc7efa0e": ["消息草稿：", ["question"]],
-  "bb95ec6adcb32e95": ["To ", ["recipient"]],
-  "ef2a849225938c1a": ["Cc ", ["recipient"]],
-  "59b57f00c2ed3df3": ["Bcc ", ["recipient"]],
-  "28d19e49e8473310": ["已解决：", ["reason"]],
   "b3180b819074eda9": "主题",
   "e2c2c843f4aa24b3": "邮件正文",
   "9f1bbc156f0ffe1f": "消息",
+  "28d19e49e8473310": ["已解决：", ["reason"]],
   "e277f026ba1e290b": "正在发送",
   "f5f701dcd64adcb4": [
     "已带上你的修改，发送自 ",
@@ -22898,25 +22772,23 @@
   "5b7bf24a0b82c5c1": "已舍弃",
   "084dad6137bf74f8": "已回答。正在等待 Bot。",
   "d741516a1e9aeb6b": "已回答",
+  "95455587b8a90cca": "你的回答没有送达 Bot。",
+  "35199634f3fc1706": "重新发送",
   "dbf02a24dea3b8bb": "内容过长，无法发送。",
   "475e8515cbedfc39": "请添加收件人。",
   "743be81b303b0edf": "有一个收件人不是邮箱地址。",
   "44509e4d7909bfa9": "一封邮件最多可附 10 个文件。",
   "4bd8ae105f92e834": "有文件未上传。请移除后再发送。",
   "263139b18958d976": "正在上传文件",
+  "550b3f569de7f2fc": "To",
+  "6409b809baa10369": "主题",
+  "d3fe4d253c91938a": "发件人",
+  "eb81860555570250": "抄送和密送",
+  "9810cad8ea91594b": "松开即可附加到邮件",
+  "08384fa5c35eb921": "舍弃",
+  "27bad61b4fa170da": "发送",
   "2e91d614f0c4c1e0": "已解决",
   "899ff727727fb6d3": "已忽略",
-  "f6e2596f39135192": "Show the draft",
-  "d3fe4d253c91938a": "发件人",
-  "95455587b8a90cca": "你的回答没有送达 Bot。",
-  "35199634f3fc1706": "重新发送",
-  "9bd0103c313bd4d1": "Draft",
-  "fef19e27440a33b9": "Edit",
-  "27bad61b4fa170da": "发送",
-  "08384fa5c35eb921": "舍弃",
-  "eb81860555570250": "抄送和密送",
-  "6409b809baa10369": "主题",
-  "9810cad8ea91594b": "松开即可附加到邮件",
   "b8ec165d30de2072": "发件人",
   "d2a4bd487e0f39e7": ["移除 ", ["address"]],
   "f46caa34fab963ba": "姓名或邮箱",
@@ -23007,32 +22879,31 @@
   "e0cc7502438cab7d": "检查我的用量",
   "7d01985acff81c92": "关闭对话",
   "8023339b50b840a9": ["问题：", ["question"]],
-  "d69a260bc9ccc896": ["You answered: ", ["answer"], ". Waiting for the Bot."],
-  "21a1bad7942d2010": ["You answered: ", ["answer"]],
   "7fe71aca8a6f731a": "忽略问题",
+  "36b4db9a66848337": "Dismiss",
   "c62811de3a509f84": ["已解决：", ["reason"]],
   "bcd27cf395761d62": "改为发送消息",
   "b327f56d2b2b23aa": ["已关闭：", ["question"]],
   "597496af0685b64a": ["已回答：", ["question"]],
   "d6fc6d6a039a5ecc": "回答下一个",
   "c739303e75078724": ["正在回答：", ["question"]],
-  "f2a9fc05a66ca6e7": "你的回答没有送达 Bot。",
-  "91f8a74d70d324f5": "重新发送",
-  "2ade810339a80b0f": "Dismiss",
-  "9e66e7c04402daa0": "已解决",
-  "04a90023dd90df25": "已忽略",
-  "455af37915bd4300": "Question",
+  "6efc77ab501456ab": "其他",
   "e89b7ca3b1193f74": "选择所有适用项",
   "7478c4a806d6acb6": "发送",
-  "6efc77ab501456ab": "其他",
+  "732077f4f9b24b48": "Answered",
+  "fe7dc28282796f02": "Answered. Waiting for the Bot.",
+  "f2a9fc05a66ca6e7": "你的回答没有送达 Bot。",
+  "91f8a74d70d324f5": "重新发送",
+  "9e66e7c04402daa0": "已解决",
+  "04a90023dd90df25": "已忽略",
   "4232d46be6c70c39": ["你：", ["text"]],
   "8b56f8718d0cd534": "昨天",
-  "eb61a3b5f74c6a29": [
+  "9de84ea935fb0286": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " needs you"],
+        "one": "Needs you",
         "other": [["count"], " need you"]
       }
     ]
@@ -23047,6 +22918,7 @@
     },
     " is working…"
   ],
+  "bc975d9ae412d9e4": "New message",
   "1acc10c693475d05": "Bot 的机器",
   "c831431c28a962c5": "取消置顶",
   "d8efb431c88cac4b": "置顶",
@@ -23804,6 +23676,7 @@
   "ec289f371cbc21da": "上次复制主机时聊天的进度",
   "99e7972964805ccd": "正在发送",
   "8719b49e6412b851": "未确认。备用机可能收到了，也可能没有。",
+  "a13639131a8975e6": "再次发送",
   "f183460f520b543c": "移回草稿",
   "ba55cff4dd9c6cbd": [
     "无法连接主机。",

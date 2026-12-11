@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads manifest JSON and raw bytes synchronously for holdout gating and cache keys.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads manifest JSON and raw bytes synchronously for holdout gating and cache keys.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -7064,7 +7064,6 @@
   "68c3fc91482c027e": "Stäng (Esc)",
   "9cf217639b7829ef": "Växla huvudsidofält",
   "5a5871ff4f304d82": ["Växla huvudsidofält (", ["shortcut"], ")"],
-  "bd0120dfa7e34f57": "Chats",
   "3d57efc5e941cd4b": "Trådar",
   "9ca05b5fe661652d": "Sök refs...",
   "ed84bc1fcb047d58": "Starta worktree från fjärrgrenen",
@@ -8571,8 +8570,6 @@
   "5e26a7ec14a66804": ["Ta bort tråden ”", ["title"], "”?"],
   "58be89b53188dea6": "Det här rensar konversationshistoriken för den här tråden permanent.",
   "2713f967f437f01d": "Det gick inte att ta bort tråden",
-  "595d4af789e06031": "Chats",
-  "ab759e75251513b6": "Threads",
   "67869bdb794465ef": "Sökresultat för trådar",
   "234faf7d865dd9e7": "Kunde inte söka i trådmeddelanden",
   "783b07af89f80cc1": "Inga trådar hittades",
@@ -10346,28 +10343,6 @@
   "be3768d6ad3b77e1": "Aktiva arbetare",
   "06cdec2e02a11153": "Färdiga arbetare",
   "5a42afbd6757501c": "Arbetare",
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " working"],
-        "other": [["count"], " working"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " needs you"],
-        "other": [["count"], " need you"]
-      }
-    ]
-  ],
-  "065cd13ab292e6fb": [["_gt_1"], ": show or hide the Bot's panel"],
-  "e6f961be3ba86c62": "No workers running",
   "b880c8a2e7e2c56e": "Det gick inte att spara Bot-instruktionerna",
   "816ef1d3aed6f78b": "Hur du vill att Bot ska arbeta.",
   "58946ec66c244662": "Ge anteckningen en titel.",
@@ -10383,41 +10358,10 @@
   "2f4ef70d15027bb0": "Anteckningar",
   "61a43a89f093e3f0": "Bot sparar sina anteckningar här.",
   "6d6ebf5193fc1046": "Tysta arbetarnas aviseringar",
-  "5503d797f049f0c2": "Working",
-  "3a4cca53179983d1": "Needs you",
-  "049bc5e25f8f8fec": "Done",
-  "d72747f0fb846185": "Failed",
-  "e5788d623dfc2a9a": "Stopped",
-  "0d21598ffa2f8223": "Worker",
+  "e70a6c2c2c40c5fb": "Show the approval",
+  "c78ad74192853716": "Hide the approval",
   "f333888c960dffb1": ["Förfrågan från ", ["title"]],
-  "63729583bd6628fb": [["title"], ", on ", ["machine"]],
-  "25819d28bac64496": "A worker asks",
-  "1a390eb203b8a3e5": ["A worker asks, on ", ["machine"]],
-  "cb08b55ceabd1d07": [["outcome"], ": ", ["title"]],
-  "0ecec86c9b558b16": "Needs your OK",
-  "7330cc484fedcba6": [["seconds"], " sec"],
-  "4631b8f5367da3b9": [["minutes"], " min"],
-  "4c158c94674a5272": [["hours"], " h"],
-  "0c811a4a1fa1b937": [["hours"], " h ", ["minutes"], " min"],
-  "46a2d073f3013cb7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " arbetare"],
-        "other": [["count"], " arbetare"]
-      }
-    ]
-  ],
-  "c234a5e300be787a": ["Worked ", ["duration"], ", ", ["workers"]],
-  "0af35d9fe4033428": ["Worked ", ["duration"]],
-  "6e9f5a52e0829733": ["Worked, ", ["workers"]],
-  "a0170ebcb3ba7090": "Closed without an answer",
-  "6e2e4f27c9cb4826": "You approved",
-  "81c8744ec5bac8f8": "You allowed it for this session",
-  "4354a11112edbc32": "You allowed it from now on",
-  "2a0b95ea2276af52": "You declined",
-  "cf91ba4e2c9e408a": "You cancelled it",
+  "c92657bb7f2293ff": "Behöver godkännande",
   "4ece402ab42212cd": [["seconds"], " s"],
   "8e4c1631604e90ae": [["minutes"], " min ", ["seconds"], " s"],
   "bd43ef78050fc7b2": [["hours"], " h ", ["minutes"], " min"],
@@ -10495,7 +10439,6 @@
   "27462e1470f4846e": "Förbereder röstinmatning",
   "3711f35d0ee40449": "Hämtar fortfarande bifogad kontext till det här meddelandet.",
   "1d6c2422201ab3f4": "Skicka igen när dess etikett har lästs in.",
-  "9c9ee75eafd3b830": "Options",
   "62a79f2a27bb1017": ["Svarar på ", ["titles"]],
   "4735b9b3b4d00deb": "Svarar på",
   "10f20fe7ed18a8e2": "Avbryt svar",
@@ -12047,12 +11990,6 @@
   "77dfbefcf82a7a2e": "Behörighetsbegäran",
   "d59f43c16eeb635a": "Godkännande av appåtkomst",
   "bc19acf16bc1916c": "Begäran om appåtkomst",
-  "0ed8f70f9943d977": "Run this command?",
-  "3e028a25c1c5620e": "Make this file change?",
-  "df8dd070af5f0dad": "Read this file?",
-  "f080ad587feca762": "Grant this permission?",
-  "bc2526e102d39d1b": "Allow this app access?",
-  "c75b8e611baf59c6": "Needs your OK",
   "b7419ed1c775db7e": "Leverantörsprocessen finns inte längre. Avbryt eller starta om körningen för att svara.",
   "d7dd8bda8962c48f": "Inklistrad text",
   "799ec087e40f686e": "Fil",
@@ -13085,87 +13022,6 @@
   "923433741e1c10a2": "Ansluten",
   "55deb73d09aefc3a": "Väntar på godkännande…",
   "54749e4dbf685fcb": "Återansluter…",
-  "ce97bf46c897b503": [["title"], " waits for your input"],
-  "cb1114b72cd05d06": "Run this command?",
-  "c0242ad8f4c5315a": "Change this file?",
-  "148b9f849222bc2d": "Read this file?",
-  "0ea5cc280f4f6412": "Grant this permission?",
-  "317a1a3054e1cac5": "Give this app access?",
-  "d231433409420ba2": "Approved",
-  "1d14756c198f2f4b": "Declined",
-  "8e4dcfa37c997fac": "Dismissed",
-  "8a1ae8e114974461": "Dismiss",
-  "1cfa1348897a7559": ["Answered ", ["name"]],
-  "1559d08dd752146e": "Sent again",
-  "d9802316d50bf810": "Out of date: the instructions changed",
-  "8296c1767ef32016": "Updated",
-  "c842ad1c82fba522": "Not now",
-  "aef83e73f199a71a": "Accepted",
-  "ef82e97e915dc485": "Open chat",
-  "a79ed0a130d1c8ec": "Open thread",
-  "c18207e0b9dd6f5c": "En ändring i din stilprofil, som alla Bots följer när de skriver åt dig.",
-  "41b680486d9a3d52": "En regel för alla Bots: Uppdatera sparar den också i det delade minnet.",
-  "59573b3c35d93663": [
-    "Tar bort ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " av ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " rader i sina instruktioner."
-  ],
-  "56f4501a0300dfba": [
-    "It will: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "6b67d75d1ab8e512": [
-    "To ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "f1e5c1be1ac92361": "Godkänn",
-  "74a70575448e22cd": "Answer",
-  "12c9d56a3f3ef255": "Review draft",
-  "a13639131a8975e6": "Skicka igen",
-  "247cb109014de4c2": "Removes",
-  "6b1da89bf7daab6e": "Update",
-  "9ebde3b4475002ae": [["name"], ": ", ["step"]],
-  "55de88962542d969": "Moving now",
-  "c0aa533143611b58": "Stalled",
-  "156893583975e787": "Moving now",
-  "8a270eb9a18d5042": "Nothing is running.",
-  "a59b666a4750fc28": "Nothing needs you right now.",
-  "2372254d5b209cfb": [["things"], " from ", ["bots"]],
-  "4d8f20507f927a4c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thing"],
-        "other": [["count"], " things"]
-      }
-    ]
-  ],
-  "cbb5c596628955b7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Bot"],
-        "other": [["count"], " Bots"]
-      }
-    ]
-  ],
-  "c7db85f39cf0644e": "Bots will bring the next decision here.",
   "98d972592024c01a": "Kunde inte öppna länken",
   "66c2203e8ec53f5e": "Kunde inte lägga till backend",
   "54012076139dd46f": "Det gick inte att lägga till backend.",
@@ -14249,15 +14105,6 @@
   "c437138069a08cb9": "Den här bilden är för stor eller saknar användbara mått. Försök spara den i stället.",
   "4f4ef19ac038646d": "Det går inte att kopiera bilder i den här webbläsaren.",
   "d884ad0270324bcf": "Bilden kunde inte konverteras till PNG.",
-  "07666d7c51844529": "Main",
-  "728f7e43435562f6": [["label"], ", ", ["count"], " need you"],
-  "191733cdbbea0571": "More",
-  "d9a65df12368f472": [["name"], ", ", ["count"], " need you"],
-  "8d4d3f96d8dd090d": "Desk",
-  "00209f9576f13b4f": "Chats",
-  "2b2364cbc39d2084": "Threads",
-  "62109eb39d14ac6e": "More",
-  "b43641ed4dc3539a": "Arbetsflöden",
   "0bf62ec4a057e34d": "Det gick inte att logga in",
   "32597d36fc24d5f2": "Försök igen eller hoppa över nu.",
   "f3884f4e29e50718": "Logga in med GitHub",
@@ -18668,6 +18515,7 @@
   "f1f8762549f54817": "Dela en tråd med en gäst som följer den live i en webbläsare och skickar meddelanden som du godkänner. Logga in på Nuko Connect för att använda gästlänkar.",
   "8d64869059ad6f90": "Gästlänkar",
   "612cd1682e2c6ea7": "Kör arbetsflöden i flera steg från filer i mappen workflows i serverns T3-hemkatalog. Öppna dem från kommandopaletten. När det är av körs inget i mappen; körningar väntar tills det slås på igen.",
+  "b43641ed4dc3539a": "Arbetsflöden",
   "1740c3938dd7faa9": "Hur många överhoppade körningar varje arbetsflöde behåller i sin historik. Äldre överhoppade körningar tas bort; körningar som gjorde något behålls alltid.",
   "a8db80235fa5f820": "Återställ antal sparade överhoppade körningar till standard",
   "b02798098387a77e": "Sparade överhoppade körningar",
@@ -19189,7 +19037,7 @@
   ],
   "8e73b883d41d4102": "Av",
   "f6a91589456cca50": "Godkänt",
-  "c92657bb7f2293ff": "Behöver godkännande",
+  "f1e5c1be1ac92361": "Godkänn",
   "fcb5f3c4d4753326": "Den här anslutningen kan inte godkänna kommandon. Använd en klient som får använda terminalen.",
   "8e312c92e9aaa529": "Välj ett projekt för att hantera dess namn, ikon, utcheckningar och åtgärder.",
   "1fc8349c3ff7e61a": "Dina projekt",
@@ -22748,11 +22596,11 @@
   "9061c9db0c7c9863": "Byt namn på grupp",
   "67f766e89d72d0c8": "Dela upp gruppen",
   "689aaab6a2ebc383": ["Ny tråd (", ["shortcut"], ")"],
-  "dc86c8aff6df73a3": ["Ny tråd i aktuellt projekt: Shift+klick (", ["shortcut"], ")"],
-  "632c589328065f7f": "Ny tråd i aktuellt projekt: Shift+klick",
   "ec7b0cdfbad3781b": "Senaste sökningar",
   "864ca44018ff0359": "Rensa sökhistorik",
   "fb3e47fd490abb12": "Rensa trådsökningen",
+  "dc86c8aff6df73a3": ["Ny tråd i aktuellt projekt: Shift+klick (", ["shortcut"], ")"],
+  "632c589328065f7f": "Ny tråd i aktuellt projekt: Shift+klick",
   "0470729a34dd357e": [
     "Använder ",
     ["usage"],
@@ -22919,6 +22767,16 @@
       "i": 1,
       "v": "v"
     }
+  ],
+  "46a2d073f3013cb7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " arbetare"],
+        "other": [["count"], " arbetare"]
+      }
+    ]
   ],
   "172ee7dc19a55aea": "Arbetare tystade",
   "bd552766bcbbe3b3": "Skrivbordsapp",
@@ -24096,11 +23954,9 @@
   "721e2bfd10f8bd14": "Det gick inte att uppdatera godkännandereglerna",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
-  "dc50dc55c63f715b": ["Lines added: ", ["added"], ". Removed: ", ["removed"], "."],
   "cbac6a59ac4d66d2": "Changes to its instructions",
   "816b07c4a0af0de3": "Removed:",
   "28d2eb684b6bfb80": "Added:",
-  "69226f17fea76ee6": ["You accepted: ", ["title"]],
   "7293688513184e0a": "en rutin",
   "a16958549c596969": ["Körde ", ["name"], " ", ["count"], " gånger"],
   "aa9b5e99259e9176": "Removed from memory.",
@@ -24169,11 +24025,32 @@
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
-  "aad1a394216c8d33": "Suggestion",
-  "94f1685bc9f3301a": "Change its instructions",
-  "5cec6481c9dde1fb": "Uppdatera",
+  "4b3dc9551a927bde": [
+    "Suggestion from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "59573b3c35d93663": [
+    "Tar bort ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " rader i sina instruktioner."
+  ],
   "73a3aeb080c64c9f": "Vad du sa varje gång:",
+  "c18207e0b9dd6f5c": "En ändring i din stilprofil, som alla Bots följer när de skriver åt dig.",
+  "41b680486d9a3d52": "En regel för alla Bots: Uppdatera sparar den också i det delade minnet.",
   "949d61be19584e51": "Shows the start of the change.",
+  "5cec6481c9dde1fb": "Uppdatera",
+  "c063e1b40127540e": "Accepted.",
   "c3a3d14746c44590": "Avfärdad. Det här förslaget kommer inte att föreslås igen.",
   "a68459ba97a35dbb": "Återkallad.",
   "1c8ead535ab5d4ef": "Det gick inte igenom, eller så är resultatet okänt. Det visas här så snart Nuko svarar igen.",
@@ -24277,6 +24154,7 @@
   "f3053df2ecad8b42": "Tänker efter",
   "0cf014590d69a488": "Skriver…",
   "1c1683f3c66cfd96": "Waiting for you",
+  "ad1b88ca3ccd3468": "Open sidebar",
   "a222cc03044c6df6": "Fäll ihop sidofältet",
   "064031158ffb297d": "Avsnittets namn",
   "51446d019c07b66a": "Byt namn på avsnitt",
@@ -24303,7 +24181,6 @@
       }
     ]
   ],
-  "7ca3041e93d4836f": "Details",
   "6eac42675434e5f2": ["Inte skickat: ", ["reason"]],
   "6fb9e57bf6373f78": "Till",
   "12bcf0e09fc0d808": "Kopia",
@@ -24312,13 +24189,10 @@
   "e6df1698599636f7": ["Över 25 MB, inte bifogat: ", ["names"]],
   "570fd02e18146ebb": ["E-postutkast: ", ["question"]],
   "57106bc3bc7efa0e": ["Meddelandeutkast: ", ["question"]],
-  "bb95ec6adcb32e95": ["To ", ["recipient"]],
-  "ef2a849225938c1a": ["Cc ", ["recipient"]],
-  "59b57f00c2ed3df3": ["Bcc ", ["recipient"]],
-  "28d19e49e8473310": ["Löst: ", ["reason"]],
   "b3180b819074eda9": "Ämne",
   "e2c2c843f4aa24b3": "E-posttext",
   "9f1bbc156f0ffe1f": "Meddelande",
+  "28d19e49e8473310": ["Löst: ", ["reason"]],
   "e277f026ba1e290b": "Skickar",
   "f5f701dcd64adcb4": [
     "Skickat med dina ändringar från ",
@@ -24345,25 +24219,23 @@
   "5b7bf24a0b82c5c1": "Kastat",
   "084dad6137bf74f8": "Besvarad. Väntar på boten.",
   "d741516a1e9aeb6b": "Besvarad",
+  "95455587b8a90cca": "Ditt svar nådde inte boten.",
+  "35199634f3fc1706": "Skicka igen",
   "dbf02a24dea3b8bb": "För långt för att skicka.",
   "475e8515cbedfc39": "Lägg till någon att skicka det till.",
   "743be81b303b0edf": "En mottagare är inte en e-postadress.",
   "44509e4d7909bfa9": "Upp till 10 filer kan bifogas i ett e-postmeddelande.",
   "4bd8ae105f92e834": "En fil laddades inte upp. Ta bort den för att skicka.",
   "263139b18958d976": "Laddar upp filer",
+  "550b3f569de7f2fc": "To",
+  "6409b809baa10369": "Ämne",
+  "d3fe4d253c91938a": "Från",
+  "eb81860555570250": "Kopia och dold kopia",
+  "9810cad8ea91594b": "Släpp för att bifoga till e-postmeddelandet",
+  "08384fa5c35eb921": "Kasta",
+  "27bad61b4fa170da": "Skicka",
   "2e91d614f0c4c1e0": "Löst",
   "899ff727727fb6d3": "Avfärdad",
-  "f6e2596f39135192": "Show the draft",
-  "d3fe4d253c91938a": "Från",
-  "95455587b8a90cca": "Ditt svar nådde inte boten.",
-  "35199634f3fc1706": "Skicka igen",
-  "9bd0103c313bd4d1": "Draft",
-  "fef19e27440a33b9": "Edit",
-  "27bad61b4fa170da": "Skicka",
-  "08384fa5c35eb921": "Kasta",
-  "eb81860555570250": "Kopia och dold kopia",
-  "6409b809baa10369": "Ämne",
-  "9810cad8ea91594b": "Släpp för att bifoga till e-postmeddelandet",
   "b8ec165d30de2072": "Från",
   "d2a4bd487e0f39e7": ["Ta bort ", ["address"]],
   "f46caa34fab963ba": "Namn eller e-postadress",
@@ -24454,32 +24326,31 @@
   "e0cc7502438cab7d": "Granska min användning",
   "7d01985acff81c92": "Stäng chatt",
   "8023339b50b840a9": ["Fråga: ", ["question"]],
-  "d69a260bc9ccc896": ["You answered: ", ["answer"], ". Waiting for the Bot."],
-  "21a1bad7942d2010": ["You answered: ", ["answer"]],
   "7fe71aca8a6f731a": "Avfärda fråga",
+  "36b4db9a66848337": "Dismiss",
   "c62811de3a509f84": ["Löst: ", ["reason"]],
   "bcd27cf395761d62": "Skicka ett meddelande i stället",
   "b327f56d2b2b23aa": ["Inte längre öppen: ", ["question"]],
   "597496af0685b64a": ["Redan besvarad: ", ["question"]],
   "d6fc6d6a039a5ecc": "Svara på nästa",
   "c739303e75078724": ["Svarar på: ", ["question"]],
-  "f2a9fc05a66ca6e7": "Ditt svar nådde inte boten.",
-  "91f8a74d70d324f5": "Skicka igen",
-  "2ade810339a80b0f": "Dismiss",
-  "9e66e7c04402daa0": "Löst",
-  "04a90023dd90df25": "Avfärdad",
-  "455af37915bd4300": "Question",
+  "6efc77ab501456ab": "Något annat",
   "e89b7ca3b1193f74": "Välj alla som stämmer",
   "7478c4a806d6acb6": "Skicka",
-  "6efc77ab501456ab": "Något annat",
+  "732077f4f9b24b48": "Answered",
+  "fe7dc28282796f02": "Answered. Waiting for the Bot.",
+  "f2a9fc05a66ca6e7": "Ditt svar nådde inte boten.",
+  "91f8a74d70d324f5": "Skicka igen",
+  "9e66e7c04402daa0": "Löst",
+  "04a90023dd90df25": "Avfärdad",
   "4232d46be6c70c39": ["Du: ", ["text"]],
   "8b56f8718d0cd534": "I går",
-  "eb61a3b5f74c6a29": [
+  "9de84ea935fb0286": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " needs you"],
+        "one": "Needs you",
         "other": [["count"], " need you"]
       }
     ]
@@ -24494,6 +24365,7 @@
     },
     " is working…"
   ],
+  "bc975d9ae412d9e4": "New message",
   "1acc10c693475d05": "Botens dator",
   "c831431c28a962c5": "Lossa",
   "d8efb431c88cac4b": "Fäst",
@@ -25259,6 +25131,7 @@
   "ec289f371cbc21da": "Chattens läge när hemmaservern kopierades senast",
   "99e7972964805ccd": "Skickar",
   "8719b49e6412b851": "Obekräftat. Standby kan ha det, eller inte.",
+  "a13639131a8975e6": "Skicka igen",
   "f183460f520b543c": "Flytta tillbaka till utkastet",
   "ba55cff4dd9c6cbd": [
     "Hemmaservern kan inte nås. ",

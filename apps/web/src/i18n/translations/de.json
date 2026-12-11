@@ -7193,7 +7193,6 @@
   "68c3fc91482c027e": "Schließen (Esc)",
   "9cf217639b7829ef": "Hauptseitenleiste umschalten",
   "5a5871ff4f304d82": ["Hauptseitenleiste umschalten (", ["shortcut"], ")"],
-  "bd0120dfa7e34f57": "Chats",
   "3d57efc5e941cd4b": "Threads",
   "9ca05b5fe661652d": "Refs durchsuchen...",
   "ed84bc1fcb047d58": "Worktree vom Remote starten",
@@ -8699,8 +8698,6 @@
   "5e26a7ec14a66804": ["Thread „", ["title"], "“ löschen?"],
   "58be89b53188dea6": "Dadurch wird der Gesprächsverlauf dieses Threads dauerhaft gelöscht.",
   "2713f967f437f01d": "Thread konnte nicht gelöscht werden",
-  "595d4af789e06031": "Chats",
-  "ab759e75251513b6": "Threads",
   "67869bdb794465ef": "Suchergebnisse für Threads",
   "234faf7d865dd9e7": "Thread-Nachrichten konnten nicht durchsucht werden",
   "783b07af89f80cc1": "Keine Threads gefunden",
@@ -10478,28 +10475,6 @@
   "be3768d6ad3b77e1": "Aktive Worker",
   "06cdec2e02a11153": "Abgeschlossene Worker",
   "5a42afbd6757501c": "Worker",
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " working"],
-        "other": [["count"], " working"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " needs you"],
-        "other": [["count"], " need you"]
-      }
-    ]
-  ],
-  "065cd13ab292e6fb": [["_gt_1"], ": show or hide the Bot's panel"],
-  "e6f961be3ba86c62": "No workers running",
   "b880c8a2e7e2c56e": "Bot-Anweisungen konnten nicht gespeichert werden",
   "816ef1d3aed6f78b": "Wie der Bot arbeiten soll.",
   "58946ec66c244662": "Gib der Notiz einen Titel.",
@@ -10515,41 +10490,10 @@
   "2f4ef70d15027bb0": "Notizen",
   "61a43a89f093e3f0": "Hier bewahrt der Bot seine Notizen auf.",
   "6d6ebf5193fc1046": "Worker-Updates stummschalten",
-  "5503d797f049f0c2": "Working",
-  "3a4cca53179983d1": "Needs you",
-  "049bc5e25f8f8fec": "Done",
-  "d72747f0fb846185": "Failed",
-  "e5788d623dfc2a9a": "Stopped",
-  "0d21598ffa2f8223": "Worker",
+  "e70a6c2c2c40c5fb": "Show the approval",
+  "c78ad74192853716": "Hide the approval",
   "f333888c960dffb1": ["Anfrage von ", ["title"]],
-  "63729583bd6628fb": [["title"], ", on ", ["machine"]],
-  "25819d28bac64496": "A worker asks",
-  "1a390eb203b8a3e5": ["A worker asks, on ", ["machine"]],
-  "cb08b55ceabd1d07": [["outcome"], ": ", ["title"]],
-  "0ecec86c9b558b16": "Needs your OK",
-  "7330cc484fedcba6": [["seconds"], " sec"],
-  "4631b8f5367da3b9": [["minutes"], " min"],
-  "4c158c94674a5272": [["hours"], " h"],
-  "0c811a4a1fa1b937": [["hours"], " h ", ["minutes"], " min"],
-  "46a2d073f3013cb7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Worker"],
-        "other": [["count"], " Worker"]
-      }
-    ]
-  ],
-  "c234a5e300be787a": ["Worked ", ["duration"], ", ", ["workers"]],
-  "0af35d9fe4033428": ["Worked ", ["duration"]],
-  "6e9f5a52e0829733": ["Worked, ", ["workers"]],
-  "a0170ebcb3ba7090": "Closed without an answer",
-  "6e2e4f27c9cb4826": "You approved",
-  "81c8744ec5bac8f8": "You allowed it for this session",
-  "4354a11112edbc32": "You allowed it from now on",
-  "2a0b95ea2276af52": "You declined",
-  "cf91ba4e2c9e408a": "You cancelled it",
+  "c92657bb7f2293ff": "Genehmigung nötig",
   "4ece402ab42212cd": [["seconds"], " s"],
   "8e4c1631604e90ae": [["minutes"], " Min. ", ["seconds"], " s"],
   "bd43ef78050fc7b2": [["hours"], " Std. ", ["minutes"], " Min."],
@@ -10627,7 +10571,6 @@
   "27462e1470f4846e": "Spracheingabe wird vorbereitet",
   "3711f35d0ee40449": "Angehängter Kontext wird noch in diese Nachricht übernommen.",
   "1d6c2422201ab3f4": "Sende erneut, sobald der Chip aufgelöst ist.",
-  "9c9ee75eafd3b830": "Options",
   "62a79f2a27bb1017": ["Antwort auf ", ["titles"]],
   "4735b9b3b4d00deb": "Antwort auf",
   "10f20fe7ed18a8e2": "Antwort abbrechen",
@@ -12215,12 +12158,6 @@
   "77dfbefcf82a7a2e": "Berechtigungsanfrage",
   "d59f43c16eeb635a": "Genehmigung des App-Zugriffs",
   "bc19acf16bc1916c": "Anfrage für App-Zugriff",
-  "0ed8f70f9943d977": "Run this command?",
-  "3e028a25c1c5620e": "Make this file change?",
-  "df8dd070af5f0dad": "Read this file?",
-  "f080ad587feca762": "Grant this permission?",
-  "bc2526e102d39d1b": "Allow this app access?",
-  "c75b8e611baf59c6": "Needs your OK",
   "b7419ed1c775db7e": "Der Anbieterprozess ist beendet. Unterbrich den Lauf oder starte ihn neu, um zu antworten.",
   "d7dd8bda8962c48f": "Eingefügter Text",
   "799ec087e40f686e": "Datei",
@@ -13259,87 +13196,6 @@
   "923433741e1c10a2": "Verbunden",
   "55deb73d09aefc3a": "Warte auf Genehmigung…",
   "54749e4dbf685fcb": "Verbinde neu…",
-  "ce97bf46c897b503": [["title"], " waits for your input"],
-  "cb1114b72cd05d06": "Run this command?",
-  "c0242ad8f4c5315a": "Change this file?",
-  "148b9f849222bc2d": "Read this file?",
-  "0ea5cc280f4f6412": "Grant this permission?",
-  "317a1a3054e1cac5": "Give this app access?",
-  "d231433409420ba2": "Approved",
-  "1d14756c198f2f4b": "Declined",
-  "8e4dcfa37c997fac": "Dismissed",
-  "8a1ae8e114974461": "Dismiss",
-  "1cfa1348897a7559": ["Answered ", ["name"]],
-  "1559d08dd752146e": "Sent again",
-  "d9802316d50bf810": "Out of date: the instructions changed",
-  "8296c1767ef32016": "Updated",
-  "c842ad1c82fba522": "Not now",
-  "aef83e73f199a71a": "Accepted",
-  "ef82e97e915dc485": "Open chat",
-  "a79ed0a130d1c8ec": "Open thread",
-  "c18207e0b9dd6f5c": "Eine Änderung an deinem Stilprofil, dem jeder Bot folgt, wenn er für dich schreibt.",
-  "41b680486d9a3d52": "Eine Regel für jeden Bot: Aktualisieren speichert sie auch im gemeinsamen Gedächtnis.",
-  "59573b3c35d93663": [
-    "Entfernt ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " von ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " Zeilen seiner Anweisungen."
-  ],
-  "56f4501a0300dfba": [
-    "It will: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "6b67d75d1ab8e512": [
-    "To ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "f1e5c1be1ac92361": "Genehmigen",
-  "74a70575448e22cd": "Answer",
-  "12c9d56a3f3ef255": "Review draft",
-  "a13639131a8975e6": "Erneut senden",
-  "247cb109014de4c2": "Removes",
-  "6b1da89bf7daab6e": "Update",
-  "9ebde3b4475002ae": [["name"], ": ", ["step"]],
-  "55de88962542d969": "Moving now",
-  "c0aa533143611b58": "Stalled",
-  "156893583975e787": "Moving now",
-  "8a270eb9a18d5042": "Nothing is running.",
-  "a59b666a4750fc28": "Nothing needs you right now.",
-  "2372254d5b209cfb": [["things"], " from ", ["bots"]],
-  "4d8f20507f927a4c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thing"],
-        "other": [["count"], " things"]
-      }
-    ]
-  ],
-  "cbb5c596628955b7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Bot"],
-        "other": [["count"], " Bots"]
-      }
-    ]
-  ],
-  "c7db85f39cf0644e": "Bots will bring the next decision here.",
   "98d972592024c01a": "Der Link konnte nicht geöffnet werden",
   "66c2203e8ec53f5e": "Backend konnte nicht hinzugefügt werden",
   "54012076139dd46f": "Backend konnte nicht hinzugefügt werden.",
@@ -14439,15 +14295,6 @@
   "c437138069a08cb9": "Dieses Bild ist zu groß oder hat keine verwendbaren Abmessungen. Speichere es stattdessen.",
   "4f4ef19ac038646d": "Bilder können in diesem Browser nicht kopiert werden.",
   "d884ad0270324bcf": "Das Bild konnte nicht in PNG umgewandelt werden.",
-  "07666d7c51844529": "Main",
-  "728f7e43435562f6": [["label"], ", ", ["count"], " need you"],
-  "191733cdbbea0571": "More",
-  "d9a65df12368f472": [["name"], ", ", ["count"], " need you"],
-  "8d4d3f96d8dd090d": "Desk",
-  "00209f9576f13b4f": "Chats",
-  "2b2364cbc39d2084": "Threads",
-  "62109eb39d14ac6e": "More",
-  "b43641ed4dc3539a": "Workflows",
   "0bf62ec4a057e34d": "Anmeldung fehlgeschlagen",
   "32597d36fc24d5f2": "Versuche es erneut oder überspringe es vorerst.",
   "f3884f4e29e50718": "Mit GitHub anmelden",
@@ -18851,6 +18698,7 @@
   "f1f8762549f54817": "Teile einen Thread mit einem Gast, der ihn live im Browser verfolgt und Nachrichten sendet, die du genehmigst. Melde dich bei Nuko Connect an, um Gastlinks zu nutzen.",
   "8d64869059ad6f90": "Gastlinks",
   "612cd1682e2c6ea7": "Führe mehrstufige Workflows aus Dateien im Ordner workflows des T3-Home dieses Servers aus. Öffne sie über die Befehlspalette. Solange es aus ist, läuft nichts aus diesem Ordner; Läufe warten, bis es wieder an ist.",
+  "b43641ed4dc3539a": "Workflows",
   "1740c3938dd7faa9": "Wie viele übersprungene Läufe jeder Workflow in seinem Verlauf behält. Ältere übersprungene Läufe werden gelöscht; Läufe, die etwas getan haben, bleiben immer erhalten.",
   "a8db80235fa5f820": "Behaltene übersprungene Läufe auf Standard zurücksetzen",
   "b02798098387a77e": "Behaltene übersprungene Läufe",
@@ -19380,7 +19228,7 @@
   ],
   "8e73b883d41d4102": "Aus",
   "f6a91589456cca50": "Genehmigt",
-  "c92657bb7f2293ff": "Genehmigung nötig",
+  "f1e5c1be1ac92361": "Genehmigen",
   "fcb5f3c4d4753326": "Über diese Verbindung lassen sich keine Befehle genehmigen. Verwende einen Client, der das Terminal verwenden darf.",
   "8e312c92e9aaa529": "Wähle ein Projekt, um Name, Symbol, Checkouts und Aktionen zu verwalten.",
   "1fc8349c3ff7e61a": "Deine Projekte",
@@ -22948,11 +22796,11 @@
   "9061c9db0c7c9863": "Gruppe umbenennen",
   "67f766e89d72d0c8": "Gruppierung aufheben",
   "689aaab6a2ebc383": ["Neuer Thread (", ["shortcut"], ")"],
-  "dc86c8aff6df73a3": ["Neuer Thread im aktuellen Projekt: Shift+Klick (", ["shortcut"], ")"],
-  "632c589328065f7f": "Neuer Thread im aktuellen Projekt: Shift+Klick",
   "ec7b0cdfbad3781b": "Letzte Suchanfragen",
   "864ca44018ff0359": "Suchverlauf löschen",
   "fb3e47fd490abb12": "Thread-Suche leeren",
+  "dc86c8aff6df73a3": ["Neuer Thread im aktuellen Projekt: Shift+Klick (", ["shortcut"], ")"],
+  "632c589328065f7f": "Neuer Thread im aktuellen Projekt: Shift+Klick",
   "0470729a34dd357e": [
     "Belegt ",
     ["usage"],
@@ -23119,6 +22967,16 @@
       "i": 1,
       "v": "v"
     }
+  ],
+  "46a2d073f3013cb7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Worker"],
+        "other": [["count"], " Worker"]
+      }
+    ]
   ],
   "172ee7dc19a55aea": "Worker stummgeschaltet",
   "bd552766bcbbe3b3": "Desktop-App",
@@ -24330,11 +24188,9 @@
   "721e2bfd10f8bd14": "Die Genehmigungsregeln konnten nicht aktualisiert werden",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
-  "dc50dc55c63f715b": ["Lines added: ", ["added"], ". Removed: ", ["removed"], "."],
   "cbac6a59ac4d66d2": "Changes to its instructions",
   "816b07c4a0af0de3": "Removed:",
   "28d2eb684b6bfb80": "Added:",
-  "69226f17fea76ee6": ["You accepted: ", ["title"]],
   "7293688513184e0a": "eine Routine",
   "a16958549c596969": [["name"], " ", ["count"], "-mal ausgeführt"],
   "aa9b5e99259e9176": "Removed from memory.",
@@ -24403,11 +24259,32 @@
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
-  "aad1a394216c8d33": "Suggestion",
-  "94f1685bc9f3301a": "Change its instructions",
-  "5cec6481c9dde1fb": "Aktualisieren",
+  "4b3dc9551a927bde": [
+    "Suggestion from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "59573b3c35d93663": [
+    "Entfernt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Zeilen seiner Anweisungen."
+  ],
   "73a3aeb080c64c9f": "Was du jedes Mal gesagt hast:",
+  "c18207e0b9dd6f5c": "Eine Änderung an deinem Stilprofil, dem jeder Bot folgt, wenn er für dich schreibt.",
+  "41b680486d9a3d52": "Eine Regel für jeden Bot: Aktualisieren speichert sie auch im gemeinsamen Gedächtnis.",
   "949d61be19584e51": "Shows the start of the change.",
+  "5cec6481c9dde1fb": "Aktualisieren",
+  "c063e1b40127540e": "Accepted.",
   "c3a3d14746c44590": "Verworfen. Dieser Vorschlag wird nicht erneut gemacht.",
   "a68459ba97a35dbb": "Zurückgezogen.",
   "1c8ead535ab5d4ef": "Das wurde nicht übermittelt, oder das Ergebnis ist unbekannt. Es erscheint hier, sobald Nuko wieder antwortet.",
@@ -24511,6 +24388,7 @@
   "f3053df2ecad8b42": "Denkt nach",
   "0cf014590d69a488": "Schreibt…",
   "1c1683f3c66cfd96": "Waiting for you",
+  "ad1b88ca3ccd3468": "Open sidebar",
   "a222cc03044c6df6": "Seitenleiste einklappen",
   "064031158ffb297d": "Name des Abschnitts",
   "51446d019c07b66a": "Abschnitt umbenennen",
@@ -24537,7 +24415,6 @@
       }
     ]
   ],
-  "7ca3041e93d4836f": "Details",
   "6eac42675434e5f2": ["Nicht gesendet: ", ["reason"]],
   "6fb9e57bf6373f78": "An",
   "12bcf0e09fc0d808": "Cc",
@@ -24546,13 +24423,10 @@
   "e6df1698599636f7": ["Über 25 MB, nicht angehängt: ", ["names"]],
   "570fd02e18146ebb": ["E-Mail-Entwurf: ", ["question"]],
   "57106bc3bc7efa0e": ["Nachrichtenentwurf: ", ["question"]],
-  "bb95ec6adcb32e95": ["To ", ["recipient"]],
-  "ef2a849225938c1a": ["Cc ", ["recipient"]],
-  "59b57f00c2ed3df3": ["Bcc ", ["recipient"]],
-  "28d19e49e8473310": ["Erledigt: ", ["reason"]],
   "b3180b819074eda9": "Betreff",
   "e2c2c843f4aa24b3": "E-Mail-Text",
   "9f1bbc156f0ffe1f": "Nachricht",
+  "28d19e49e8473310": ["Erledigt: ", ["reason"]],
   "e277f026ba1e290b": "Wird gesendet",
   "f5f701dcd64adcb4": [
     "Mit deinen Änderungen gesendet von ",
@@ -24579,25 +24453,23 @@
   "5b7bf24a0b82c5c1": "Verworfen",
   "084dad6137bf74f8": "Beantwortet. Wartet auf den Bot.",
   "d741516a1e9aeb6b": "Beantwortet",
+  "95455587b8a90cca": "Deine Antwort hat den Bot nicht erreicht.",
+  "35199634f3fc1706": "Erneut senden",
   "dbf02a24dea3b8bb": "Zu lang zum Senden.",
   "475e8515cbedfc39": "Füge jemanden als Empfänger hinzu.",
   "743be81b303b0edf": "Ein Empfänger ist keine E-Mail-Adresse.",
   "44509e4d7909bfa9": "Pro E-Mail sind bis zu 10 Dateien möglich.",
   "4bd8ae105f92e834": "Eine Datei wurde nicht hochgeladen. Entferne sie, um zu senden.",
   "263139b18958d976": "Dateien werden hochgeladen",
+  "550b3f569de7f2fc": "To",
+  "6409b809baa10369": "Betreff",
+  "d3fe4d253c91938a": "Von",
+  "eb81860555570250": "Cc und Bcc",
+  "9810cad8ea91594b": "Zum Anhängen an die E-Mail ablegen",
+  "08384fa5c35eb921": "Verwerfen",
+  "27bad61b4fa170da": "Senden",
   "2e91d614f0c4c1e0": "Aufgelöst",
   "899ff727727fb6d3": "Verworfen",
-  "f6e2596f39135192": "Show the draft",
-  "d3fe4d253c91938a": "Von",
-  "95455587b8a90cca": "Deine Antwort hat den Bot nicht erreicht.",
-  "35199634f3fc1706": "Erneut senden",
-  "9bd0103c313bd4d1": "Draft",
-  "fef19e27440a33b9": "Edit",
-  "27bad61b4fa170da": "Senden",
-  "08384fa5c35eb921": "Verwerfen",
-  "eb81860555570250": "Cc und Bcc",
-  "6409b809baa10369": "Betreff",
-  "9810cad8ea91594b": "Zum Anhängen an die E-Mail ablegen",
   "b8ec165d30de2072": "Von",
   "d2a4bd487e0f39e7": [["address"], " entfernen"],
   "f46caa34fab963ba": "Name oder E-Mail",
@@ -24688,32 +24560,31 @@
   "e0cc7502438cab7d": "Verbrauch prüfen",
   "7d01985acff81c92": "Chat schließen",
   "8023339b50b840a9": ["Frage: ", ["question"]],
-  "d69a260bc9ccc896": ["You answered: ", ["answer"], ". Waiting for the Bot."],
-  "21a1bad7942d2010": ["You answered: ", ["answer"]],
   "7fe71aca8a6f731a": "Frage verwerfen",
+  "36b4db9a66848337": "Dismiss",
   "c62811de3a509f84": ["Erledigt: ", ["reason"]],
   "bcd27cf395761d62": "Stattdessen eine Nachricht senden",
   "b327f56d2b2b23aa": ["Nicht mehr offen: ", ["question"]],
   "597496af0685b64a": ["Bereits beantwortet: ", ["question"]],
   "d6fc6d6a039a5ecc": "Nächste beantworten",
   "c739303e75078724": ["Antwort auf: ", ["question"]],
-  "f2a9fc05a66ca6e7": "Deine Antwort hat den Bot nicht erreicht.",
-  "91f8a74d70d324f5": "Erneut senden",
-  "2ade810339a80b0f": "Dismiss",
-  "9e66e7c04402daa0": "Erledigt",
-  "04a90023dd90df25": "Verworfen",
-  "455af37915bd4300": "Question",
+  "6efc77ab501456ab": "Etwas anderes",
   "e89b7ca3b1193f74": "Wähle alle zutreffenden aus",
   "7478c4a806d6acb6": "Senden",
-  "6efc77ab501456ab": "Etwas anderes",
+  "732077f4f9b24b48": "Answered",
+  "fe7dc28282796f02": "Answered. Waiting for the Bot.",
+  "f2a9fc05a66ca6e7": "Deine Antwort hat den Bot nicht erreicht.",
+  "91f8a74d70d324f5": "Erneut senden",
+  "9e66e7c04402daa0": "Erledigt",
+  "04a90023dd90df25": "Verworfen",
   "4232d46be6c70c39": ["Du: ", ["text"]],
   "8b56f8718d0cd534": "Gestern",
-  "eb61a3b5f74c6a29": [
+  "9de84ea935fb0286": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " needs you"],
+        "one": "Needs you",
         "other": [["count"], " need you"]
       }
     ]
@@ -24728,6 +24599,7 @@
     },
     " is working…"
   ],
+  "bc975d9ae412d9e4": "New message",
   "1acc10c693475d05": "Der Rechner des Bots",
   "c831431c28a962c5": "Loslösen",
   "d8efb431c88cac4b": "Anheften",
@@ -25491,6 +25363,7 @@
   "ec289f371cbc21da": "Stand des Chats, als das Zuhause zuletzt kopiert wurde",
   "99e7972964805ccd": "Wird gesendet",
   "8719b49e6412b851": "Nicht bestätigt. Der Standby hat sie vielleicht, vielleicht auch nicht.",
+  "a13639131a8975e6": "Erneut senden",
   "f183460f520b543c": "Zurück in den Entwurf",
   "ba55cff4dd9c6cbd": [
     "Das Zuhause ist nicht erreichbar. ",

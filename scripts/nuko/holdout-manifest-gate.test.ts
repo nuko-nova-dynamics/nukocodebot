@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Creates ephemeral git fixtures to verify check:changed holdout gating.
+// oxlint-disable effecttsgo/node-builtin-import -- Creates ephemeral git fixtures to verify check:changed holdout gating.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

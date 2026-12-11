@@ -6643,7 +6643,6 @@
   "68c3fc91482c027e": "닫기(Esc)",
   "9cf217639b7829ef": "기본 사이드바 전환",
   "5a5871ff4f304d82": ["기본 사이드바 전환(", ["shortcut"], ")"],
-  "bd0120dfa7e34f57": "Chats",
   "3d57efc5e941cd4b": "스레드",
   "9ca05b5fe661652d": "참조 검색...",
   "ed84bc1fcb047d58": "원격에서 워크트리 시작",
@@ -8125,8 +8124,6 @@
   "5e26a7ec14a66804": ["스레드 \"", ["title"], "\"을(를) 삭제할까요?"],
   "58be89b53188dea6": "이 스레드의 대화 기록이 영구적으로 삭제됩니다.",
   "2713f967f437f01d": "스레드를 삭제하지 못했습니다",
-  "595d4af789e06031": "Chats",
-  "ab759e75251513b6": "Threads",
   "67869bdb794465ef": "스레드 검색 결과",
   "234faf7d865dd9e7": "스레드 메시지를 검색할 수 없습니다",
   "783b07af89f80cc1": "스레드를 찾을 수 없음",
@@ -9777,28 +9774,6 @@
   "be3768d6ad3b77e1": "활성 워커",
   "06cdec2e02a11153": "완료된 워커",
   "5a42afbd6757501c": "워커",
-  "7414087d2cdf7d41": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " working"],
-        "other": [["count"], " working"]
-      }
-    ]
-  ],
-  "81ee74c391234be9": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " needs you"],
-        "other": [["count"], " need you"]
-      }
-    ]
-  ],
-  "065cd13ab292e6fb": [["_gt_1"], ": show or hide the Bot's panel"],
-  "e6f961be3ba86c62": "No workers running",
   "b880c8a2e7e2c56e": "Bot 지침을 저장하지 못했습니다",
   "816ef1d3aed6f78b": "Bot이 일하는 방식에 대한 선호입니다.",
   "58946ec66c244662": "노트에 제목을 입력하세요.",
@@ -9814,40 +9789,10 @@
   "2f4ef70d15027bb0": "노트",
   "61a43a89f093e3f0": "Bot은 여기에 노트를 보관합니다.",
   "6d6ebf5193fc1046": "워커 알림 끄기",
-  "5503d797f049f0c2": "Working",
-  "3a4cca53179983d1": "Needs you",
-  "049bc5e25f8f8fec": "Done",
-  "d72747f0fb846185": "Failed",
-  "e5788d623dfc2a9a": "Stopped",
-  "0d21598ffa2f8223": "Worker",
+  "e70a6c2c2c40c5fb": "Show the approval",
+  "c78ad74192853716": "Hide the approval",
   "f333888c960dffb1": [["title"], "의 요청"],
-  "63729583bd6628fb": [["title"], ", on ", ["machine"]],
-  "25819d28bac64496": "A worker asks",
-  "1a390eb203b8a3e5": ["A worker asks, on ", ["machine"]],
-  "cb08b55ceabd1d07": [["outcome"], ": ", ["title"]],
-  "0ecec86c9b558b16": "Needs your OK",
-  "7330cc484fedcba6": [["seconds"], " sec"],
-  "4631b8f5367da3b9": [["minutes"], " min"],
-  "4c158c94674a5272": [["hours"], " h"],
-  "0c811a4a1fa1b937": [["hours"], " h ", ["minutes"], " min"],
-  "46a2d073f3013cb7": [
-    [
-      "count",
-      "plural",
-      {
-        "other": ["워커 ", ["count"], "개"]
-      }
-    ]
-  ],
-  "c234a5e300be787a": ["Worked ", ["duration"], ", ", ["workers"]],
-  "0af35d9fe4033428": ["Worked ", ["duration"]],
-  "6e9f5a52e0829733": ["Worked, ", ["workers"]],
-  "a0170ebcb3ba7090": "Closed without an answer",
-  "6e2e4f27c9cb4826": "You approved",
-  "81c8744ec5bac8f8": "You allowed it for this session",
-  "4354a11112edbc32": "You allowed it from now on",
-  "2a0b95ea2276af52": "You declined",
-  "cf91ba4e2c9e408a": "You cancelled it",
+  "c92657bb7f2293ff": "승인 필요",
   "4ece402ab42212cd": [["seconds"], "초"],
   "8e4c1631604e90ae": [["minutes"], "분 ", ["seconds"], "초"],
   "bd43ef78050fc7b2": [["hours"], "시간 ", ["minutes"], "분"],
@@ -9924,7 +9869,6 @@
   "27462e1470f4846e": "음성 입력 준비 중",
   "3711f35d0ee40449": "첨부한 컨텍스트를 아직 이 메시지로 가져오는 중입니다.",
   "1d6c2422201ab3f4": "칩이 확인되면 다시 보내세요.",
-  "9c9ee75eafd3b830": "Options",
   "62a79f2a27bb1017": [["titles"], "에 답장하는 중"],
   "4735b9b3b4d00deb": "답장 대상",
   "10f20fe7ed18a8e2": "답장 취소",
@@ -11408,12 +11352,6 @@
   "77dfbefcf82a7a2e": "권한 요청",
   "d59f43c16eeb635a": "앱 액세스 승인",
   "bc19acf16bc1916c": "앱 액세스 요청",
-  "0ed8f70f9943d977": "Run this command?",
-  "3e028a25c1c5620e": "Make this file change?",
-  "df8dd070af5f0dad": "Read this file?",
-  "f080ad587feca762": "Grant this permission?",
-  "bc2526e102d39d1b": "Allow this app access?",
-  "c75b8e611baf59c6": "Needs your OK",
   "b7419ed1c775db7e": "제공자 프로세스가 종료되었습니다. 응답하려면 실행을 중단하거나 다시 시작하세요.",
   "d7dd8bda8962c48f": "붙여 넣은 텍스트",
   "799ec087e40f686e": "파일",
@@ -12424,87 +12362,6 @@
   "923433741e1c10a2": "연결됨",
   "55deb73d09aefc3a": "승인 대기 중…",
   "54749e4dbf685fcb": "다시 연결하는 중…",
-  "ce97bf46c897b503": [["title"], " waits for your input"],
-  "cb1114b72cd05d06": "Run this command?",
-  "c0242ad8f4c5315a": "Change this file?",
-  "148b9f849222bc2d": "Read this file?",
-  "0ea5cc280f4f6412": "Grant this permission?",
-  "317a1a3054e1cac5": "Give this app access?",
-  "d231433409420ba2": "Approved",
-  "1d14756c198f2f4b": "Declined",
-  "8e4dcfa37c997fac": "Dismissed",
-  "8a1ae8e114974461": "Dismiss",
-  "1cfa1348897a7559": ["Answered ", ["name"]],
-  "1559d08dd752146e": "Sent again",
-  "d9802316d50bf810": "Out of date: the instructions changed",
-  "8296c1767ef32016": "Updated",
-  "c842ad1c82fba522": "Not now",
-  "aef83e73f199a71a": "Accepted",
-  "ef82e97e915dc485": "Open chat",
-  "a79ed0a130d1c8ec": "Open thread",
-  "c18207e0b9dd6f5c": "모든 Bot이 당신 대신 글을 쓸 때 따르는 말투 프로필의 변경입니다.",
-  "41b680486d9a3d52": "모든 Bot을 위한 규칙입니다. 업데이트하면 공유 메모리에도 저장됩니다.",
-  "59573b3c35d93663": [
-    "지시사항 ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "줄 중 ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "줄을 삭제합니다."
-  ],
-  "56f4501a0300dfba": [
-    "It will: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "6b67d75d1ab8e512": [
-    "To ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "f1e5c1be1ac92361": "승인",
-  "74a70575448e22cd": "Answer",
-  "12c9d56a3f3ef255": "Review draft",
-  "a13639131a8975e6": "다시 보내기",
-  "247cb109014de4c2": "Removes",
-  "6b1da89bf7daab6e": "Update",
-  "9ebde3b4475002ae": [["name"], ": ", ["step"]],
-  "55de88962542d969": "Moving now",
-  "c0aa533143611b58": "Stalled",
-  "156893583975e787": "Moving now",
-  "8a270eb9a18d5042": "Nothing is running.",
-  "a59b666a4750fc28": "Nothing needs you right now.",
-  "2372254d5b209cfb": [["things"], " from ", ["bots"]],
-  "4d8f20507f927a4c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thing"],
-        "other": [["count"], " things"]
-      }
-    ]
-  ],
-  "cbb5c596628955b7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Bot"],
-        "other": [["count"], " Bots"]
-      }
-    ]
-  ],
-  "c7db85f39cf0644e": "Bots will bring the next decision here.",
   "98d972592024c01a": "링크를 열 수 없습니다",
   "66c2203e8ec53f5e": "백엔드를 추가할 수 없습니다",
   "54012076139dd46f": "백엔드를 추가하지 못했습니다.",
@@ -13562,15 +13419,6 @@
   "c437138069a08cb9": "이 이미지는 너무 크거나 사용할 수 있는 크기 정보가 없습니다. 대신 저장해 보세요.",
   "4f4ef19ac038646d": "이 브라우저에서는 이미지를 복사할 수 없습니다.",
   "d884ad0270324bcf": "이미지를 PNG로 변환할 수 없습니다.",
-  "07666d7c51844529": "Main",
-  "728f7e43435562f6": [["label"], ", ", ["count"], " need you"],
-  "191733cdbbea0571": "More",
-  "d9a65df12368f472": [["name"], ", ", ["count"], " need you"],
-  "8d4d3f96d8dd090d": "Desk",
-  "00209f9576f13b4f": "Chats",
-  "2b2364cbc39d2084": "Threads",
-  "62109eb39d14ac6e": "More",
-  "b43641ed4dc3539a": "워크플로",
   "0bf62ec4a057e34d": "로그인하지 못했습니다",
   "32597d36fc24d5f2": "다시 시도하거나 나중에 하세요.",
   "f3884f4e29e50718": "GitHub로 로그인",
@@ -17790,6 +17638,7 @@
   "f1f8762549f54817": "브라우저에서 실시간으로 지켜보고 승인한 메시지를 보낼 수 있는 게스트와 스레드를 공유합니다. 게스트 링크를 사용하려면 Nuko Connect에 로그인하세요.",
   "8d64869059ad6f90": "게스트 링크",
   "612cd1682e2c6ea7": "이 서버 T3 홈의 workflows 폴더에 있는 파일로 여러 단계의 워크플로를 실행합니다. 명령 팔레트에서 엽니다. 꺼져 있는 동안에는 그 폴더의 어떤 것도 실행되지 않으며, 실행은 다시 켤 때까지 기다립니다.",
+  "b43641ed4dc3539a": "워크플로",
   "1740c3938dd7faa9": "각 워크플로가 기록에 보관하는 건너뛴 실행 수입니다. 오래된 건너뛴 실행은 삭제되며, 무언가를 수행한 실행은 항상 보관됩니다.",
   "a8db80235fa5f820": "보관할 건너뛴 실행을 기본값으로 재설정",
   "b02798098387a77e": "보관할 건너뛴 실행",
@@ -18303,7 +18152,7 @@
   ],
   "8e73b883d41d4102": "끔",
   "f6a91589456cca50": "승인됨",
-  "c92657bb7f2293ff": "승인 필요",
+  "f1e5c1be1ac92361": "승인",
   "fcb5f3c4d4753326": "이 연결에서는 명령을 승인할 수 없습니다. 터미널을 사용할 수 있는 클라이언트를 사용하세요.",
   "8e312c92e9aaa529": "이름, 아이콘, 체크아웃, 작업을 관리할 프로젝트를 선택하세요.",
   "1fc8349c3ff7e61a": "내 프로젝트",
@@ -21761,11 +21610,11 @@
   "9061c9db0c7c9863": "그룹 이름 변경",
   "67f766e89d72d0c8": "스레드 그룹 해제",
   "689aaab6a2ebc383": ["새 스레드(", ["shortcut"], ")"],
-  "dc86c8aff6df73a3": ["현재 프로젝트에서 새 스레드: Shift+클릭(", ["shortcut"], ")"],
-  "632c589328065f7f": "현재 프로젝트에서 새 스레드: Shift+클릭",
   "ec7b0cdfbad3781b": "최근 검색",
   "864ca44018ff0359": "검색 기록 지우기",
   "fb3e47fd490abb12": "스레드 검색어 지우기",
+  "dc86c8aff6df73a3": ["현재 프로젝트에서 새 스레드: Shift+클릭(", ["shortcut"], ")"],
+  "632c589328065f7f": "현재 프로젝트에서 새 스레드: Shift+클릭",
   "0470729a34dd357e": [
     "이 머신의 메모리가 부족한 동안 ",
     ["usage"],
@@ -21928,6 +21777,15 @@
       "v": "v"
     },
     "의 변경 사항"
+  ],
+  "46a2d073f3013cb7": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["워커 ", ["count"], "개"]
+      }
+    ]
   ],
   "172ee7dc19a55aea": "워커 알림 꺼짐",
   "bd552766bcbbe3b3": "데스크톱 앱",
@@ -23051,11 +22909,9 @@
   "721e2bfd10f8bd14": "승인 규칙을 업데이트하지 못했습니다",
   "4bd91fe7a9ced9c6": "Saved to memory",
   "c57dada4c69c8cc2": ["Suggestion from ", ["name"]],
-  "dc50dc55c63f715b": ["Lines added: ", ["added"], ". Removed: ", ["removed"], "."],
   "cbac6a59ac4d66d2": "Changes to its instructions",
   "816b07c4a0af0de3": "Removed:",
   "28d2eb684b6bfb80": "Added:",
-  "69226f17fea76ee6": ["You accepted: ", ["title"]],
   "7293688513184e0a": "루틴",
   "a16958549c596969": [["name"], " ", ["count"], "회 실행함"],
   "aa9b5e99259e9176": "Removed from memory.",
@@ -23124,11 +22980,32 @@
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
-  "aad1a394216c8d33": "Suggestion",
-  "94f1685bc9f3301a": "Change its instructions",
-  "5cec6481c9dde1fb": "업데이트",
+  "4b3dc9551a927bde": [
+    "Suggestion from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "59573b3c35d93663": [
+    "지시사항 ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "줄 중 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "줄을 삭제합니다."
+  ],
   "73a3aeb080c64c9f": "매번 하신 말씀:",
+  "c18207e0b9dd6f5c": "모든 Bot이 당신 대신 글을 쓸 때 따르는 말투 프로필의 변경입니다.",
+  "41b680486d9a3d52": "모든 Bot을 위한 규칙입니다. 업데이트하면 공유 메모리에도 저장됩니다.",
   "949d61be19584e51": "Shows the start of the change.",
+  "5cec6481c9dde1fb": "업데이트",
+  "c063e1b40127540e": "Accepted.",
   "c3a3d14746c44590": "무시됨. 이 제안은 다시 표시되지 않습니다.",
   "a68459ba97a35dbb": "철회됨.",
   "1c8ead535ab5d4ef": "전송되지 않았거나 결과를 알 수 없습니다. Nuko가 다시 응답하면 여기에 표시됩니다.",
@@ -23232,6 +23109,7 @@
   "f3053df2ecad8b42": "생각하는 중",
   "0cf014590d69a488": "입력 중…",
   "1c1683f3c66cfd96": "Waiting for you",
+  "ad1b88ca3ccd3468": "Open sidebar",
   "a222cc03044c6df6": "사이드바 접기",
   "064031158ffb297d": "섹션 이름",
   "51446d019c07b66a": "섹션 이름 바꾸기",
@@ -23257,7 +23135,6 @@
       }
     ]
   ],
-  "7ca3041e93d4836f": "Details",
   "6eac42675434e5f2": ["보내지 못함: ", ["reason"]],
   "6fb9e57bf6373f78": "받는 사람",
   "12bcf0e09fc0d808": "참조",
@@ -23266,13 +23143,10 @@
   "e6df1698599636f7": ["25MB를 초과하여 첨부되지 않음: ", ["names"]],
   "570fd02e18146ebb": ["이메일 초안: ", ["question"]],
   "57106bc3bc7efa0e": ["메시지 초안: ", ["question"]],
-  "bb95ec6adcb32e95": ["To ", ["recipient"]],
-  "ef2a849225938c1a": ["Cc ", ["recipient"]],
-  "59b57f00c2ed3df3": ["Bcc ", ["recipient"]],
-  "28d19e49e8473310": ["해결됨: ", ["reason"]],
   "b3180b819074eda9": "제목",
   "e2c2c843f4aa24b3": "이메일 본문",
   "9f1bbc156f0ffe1f": "메시지",
+  "28d19e49e8473310": ["해결됨: ", ["reason"]],
   "e277f026ba1e290b": "보내는 중",
   "f5f701dcd64adcb4": [
     "수정한 내용으로 ",
@@ -23300,25 +23174,23 @@
   "5b7bf24a0b82c5c1": "버림",
   "084dad6137bf74f8": "답변함. Bot을 기다리는 중입니다.",
   "d741516a1e9aeb6b": "답변함",
+  "95455587b8a90cca": "답변이 Bot에 전달되지 않았습니다.",
+  "35199634f3fc1706": "다시 보내기",
   "dbf02a24dea3b8bb": "너무 길어서 보낼 수 없습니다.",
   "475e8515cbedfc39": "받는 사람을 추가하세요.",
   "743be81b303b0edf": "이메일 주소가 아닌 받는 사람이 있습니다.",
   "44509e4d7909bfa9": "이메일 하나에 파일을 최대 10개까지 첨부할 수 있습니다.",
   "4bd8ae105f92e834": "업로드되지 않은 파일이 있습니다. 보내려면 삭제하세요.",
   "263139b18958d976": "파일 업로드 중",
+  "550b3f569de7f2fc": "To",
+  "6409b809baa10369": "제목",
+  "d3fe4d253c91938a": "보낸 사람",
+  "eb81860555570250": "참조 및 숨은 참조",
+  "9810cad8ea91594b": "여기에 놓아 이메일에 첨부",
+  "08384fa5c35eb921": "버리기",
+  "27bad61b4fa170da": "보내기",
   "2e91d614f0c4c1e0": "해결됨",
   "899ff727727fb6d3": "무시됨",
-  "f6e2596f39135192": "Show the draft",
-  "d3fe4d253c91938a": "보낸 사람",
-  "95455587b8a90cca": "답변이 Bot에 전달되지 않았습니다.",
-  "35199634f3fc1706": "다시 보내기",
-  "9bd0103c313bd4d1": "Draft",
-  "fef19e27440a33b9": "Edit",
-  "27bad61b4fa170da": "보내기",
-  "08384fa5c35eb921": "버리기",
-  "eb81860555570250": "참조 및 숨은 참조",
-  "6409b809baa10369": "제목",
-  "9810cad8ea91594b": "여기에 놓아 이메일에 첨부",
   "b8ec165d30de2072": "보낸 사람",
   "d2a4bd487e0f39e7": [["address"], " 제거"],
   "f46caa34fab963ba": "이름 또는 이메일",
@@ -23408,32 +23280,31 @@
   "e0cc7502438cab7d": "사용량 검토",
   "7d01985acff81c92": "채팅 닫기",
   "8023339b50b840a9": ["질문: ", ["question"]],
-  "d69a260bc9ccc896": ["You answered: ", ["answer"], ". Waiting for the Bot."],
-  "21a1bad7942d2010": ["You answered: ", ["answer"]],
   "7fe71aca8a6f731a": "질문 닫기",
+  "36b4db9a66848337": "Dismiss",
   "c62811de3a509f84": ["해결됨: ", ["reason"]],
   "bcd27cf395761d62": "대신 메시지 보내기",
   "b327f56d2b2b23aa": ["더 이상 열려 있지 않음: ", ["question"]],
   "597496af0685b64a": ["이미 답변함: ", ["question"]],
   "d6fc6d6a039a5ecc": "다음 질문에 답변",
   "c739303e75078724": ["답변 중: ", ["question"]],
-  "f2a9fc05a66ca6e7": "답변이 Bot에 전달되지 않았습니다.",
-  "91f8a74d70d324f5": "다시 보내기",
-  "2ade810339a80b0f": "Dismiss",
-  "9e66e7c04402daa0": "해결됨",
-  "04a90023dd90df25": "닫힘",
-  "455af37915bd4300": "Question",
+  "6efc77ab501456ab": "기타",
   "e89b7ca3b1193f74": "해당하는 항목을 모두 선택하세요",
   "7478c4a806d6acb6": "보내기",
-  "6efc77ab501456ab": "기타",
+  "732077f4f9b24b48": "Answered",
+  "fe7dc28282796f02": "Answered. Waiting for the Bot.",
+  "f2a9fc05a66ca6e7": "답변이 Bot에 전달되지 않았습니다.",
+  "91f8a74d70d324f5": "다시 보내기",
+  "9e66e7c04402daa0": "해결됨",
+  "04a90023dd90df25": "닫힘",
   "4232d46be6c70c39": ["나: ", ["text"]],
   "8b56f8718d0cd534": "어제",
-  "eb61a3b5f74c6a29": [
+  "9de84ea935fb0286": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " needs you"],
+        "one": "Needs you",
         "other": [["count"], " need you"]
       }
     ]
@@ -23448,6 +23319,7 @@
     },
     " is working…"
   ],
+  "bc975d9ae412d9e4": "New message",
   "1acc10c693475d05": "봇의 기기",
   "c831431c28a962c5": "고정 해제",
   "d8efb431c88cac4b": "고정",
@@ -24206,6 +24078,7 @@
   "ec289f371cbc21da": "홈을 마지막으로 복사했을 때의 채팅 상태",
   "99e7972964805ccd": "보내는 중",
   "8719b49e6412b851": "확인되지 않았습니다. 대기 머신이 받았을 수도, 못 받았을 수도 있습니다.",
+  "a13639131a8975e6": "다시 보내기",
   "f183460f520b543c": "초안으로 되돌리기",
   "ba55cff4dd9c6cbd": [
     "홈에 연결할 수 없습니다. ",
