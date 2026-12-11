@@ -1155,6 +1155,65 @@ describe("RsiService persistent lifecycle", () => {
   );
 
   it.effect(
+    "preserves Tier-0 engineRank and precomputedRelevance in recordRecallStats live-replay cases",
+    () =>
+      Effect.gen(function* () {
+        const rsi = yield* RsiService.RsiService;
+        yield* rsi.recordRecallStats({
+          botThreadId: BOT_A,
+          threadId: BOT_A,
+          injectedChars: 0,
+          staleFiltered: 2,
+          duplicatesFiltered: 0,
+          replay: {
+            query: "Release readiness",
+            selectedCount: 0,
+            candidates: [
+              {
+                id: "m-0",
+                text: "Old release readiness check one.",
+                engine: "hindsight",
+                memory: "own",
+                stale: true,
+                engineRank: 0,
+              },
+              {
+                id: "m-1",
+                text: "Old release readiness check two.",
+                engine: "hindsight",
+                memory: "own",
+                stale: true,
+                engineRank: 1,
+              },
+              {
+                id: "m-tier0",
+                text: "Run pnpm smoke:prod and verify Sentry error rate stays below 0.1%.",
+                engine: "knowledge",
+                memory: "own",
+                stale: false,
+                confidence: 0.9,
+                engineRank: 0,
+                precomputedRelevance: 0.78,
+              },
+            ],
+          },
+        });
+
+        const memCases = yield* rsi.listLiveEvalCases({ botThreadId: BOT_A, domain: "memory" });
+        const recallCase = memCases.find((entry) => entry.source === "recall_miss");
+        assert.isDefined(recallCase);
+        assert.strictEqual(recallCase!.payload.kind, "memory_recall");
+        if (recallCase!.payload.kind !== "memory_recall") return;
+        const storedTier0 = recallCase!.payload.candidates.find((c) => c.id === "m-tier0");
+        assert.isDefined(storedTier0);
+        assert.strictEqual(storedTier0!.engineRank, 0);
+        assert.strictEqual(storedTier0!.precomputedRelevance, 0.78);
+        assert.include(recallCase!.payload.expectedIncludedIds, "m-tier0");
+        assert.deepStrictEqual(recallCase!.payload.expectedExcludedIds, ["m-0", "m-1"]);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
     "harvests real past failures into nuko_rsi_live_eval_cases and blocks a bad candidate that passes static holdout",
     () =>
       Effect.gen(function* () {

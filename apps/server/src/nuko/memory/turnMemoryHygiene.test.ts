@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
-import { MessageId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_RSI_MEMORY_POLICY,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -27,11 +33,17 @@ import { hindsightEngine, recallBanks } from "./hindsight.ts";
 import { formatWithUntil, isoDayEndMs } from "./hygiene.ts";
 import { holdsSecret, holdsSecretValue, maskSecretsIn } from "./secrets.ts";
 import {
+  isTrivialObserveMessage,
   isTrivialTurnQuery,
   makeTurnMemory,
+  SESSION_RECALL_DEDUP_TTL_MS,
   TURN_RECALL_FRAME,
   turnRecallQuery,
 } from "./turnMemory.ts";
+import { recordKnowledge, retractKnowledge } from "../rsi/knowledge.ts";
+import { evaluateLiveMemoryReplayCase, type LiveMemoryReplayCandidate } from "../rsi/liveReplay.ts";
+import { RsiService } from "../rsi/RsiService.ts";
+import { ensureRsiTables } from "../rsi/store.ts";
 import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
 
 beforeEach(() => swapNukoOwner(JULIO_OWNER));
@@ -164,25 +176,64 @@ describe("turnMemory hygiene", () => {
     }
   });
 
-  it.effect("skips pre-turn recall on trivial replies while still observing them", () =>
-    Effect.gen(function* () {
-      let recalls = 0;
-      const observed: string[] = [];
-      const engine: MemoryEngine = {
-        name: "honcho",
-        recall: () => {
-          recalls += 1;
-          return Effect.succeed({ groups: [], unavailable: [], down: false });
-        },
-        observe: (_bot, lines) =>
-          Effect.sync(() => void observed.push(...lines.map((l) => l.text))),
-      };
-      const turnMemory = makeTurnMemory({}, { engines: [engine], background: (w) => w });
-      const msg = julioMessage("m-1", "Thanks!");
-      expect(yield* turnMemory(threadId, msg, [msg], "Prompt")).toBe("Prompt");
-      expect(recalls).toBe(0);
-      expect(observed).toEqual(["Thanks!"]);
-    }),
+  it.effect(
+    "skips pre-turn recall and background observe on trivial acks while still observing substantive messages, corrections, and URLs",
+    () =>
+      Effect.gen(function* () {
+        let recalls = 0;
+        const observedGraphiti: string[] = [];
+        const observedHoncho: string[] = [];
+        const graphiti: MemoryEngine = {
+          name: "graphiti",
+          recall: () => {
+            recalls += 1;
+            return Effect.succeed({ groups: [], unavailable: [], down: false });
+          },
+          observe: (_bot, lines) =>
+            Effect.sync(() => void observedGraphiti.push(...lines.map((l) => l.text))),
+        };
+        const honcho: MemoryEngine = {
+          name: "honcho",
+          recall: () => {
+            recalls += 1;
+            return Effect.succeed({ groups: [], unavailable: [], down: false });
+          },
+          observe: (_bot, lines) =>
+            Effect.sync(() => void observedHoncho.push(...lines.map((l) => l.text))),
+        };
+        const turnMemory = makeTurnMemory(
+          {},
+          { engines: [graphiti, honcho], background: (w) => w },
+        );
+
+        const trivialInputs = ["ok", "Thanks!", "sounds good", "LGTM.", "dale", "got it"];
+        for (const [idx, text] of trivialInputs.entries()) {
+          expect(isTrivialObserveMessage(text)).toBe(true);
+          const msg = julioMessage(`m-triv-${idx}`, text);
+          expect(yield* turnMemory(threadId, msg, [msg], "Prompt")).toBe("Prompt");
+        }
+        expect(recalls).toBe(0);
+        expect(observedGraphiti).toEqual([]);
+        expect(observedHoncho).toEqual([]);
+
+        // Substantive messages, rejections, owner corrections, preferences, and URLs are still observed.
+        const substantiveInputs = [
+          "no",
+          "nope",
+          "no thanks",
+          "nah",
+          "why ops? Clerk uses Ardia",
+          "I prefer concise bullet summaries for deploy reports.",
+          "https://github.com/acme/app/pull/42",
+        ];
+        for (const [idx, text] of substantiveInputs.entries()) {
+          expect(isTrivialObserveMessage(text)).toBe(false);
+          const msg = julioMessage(`m-sub-${idx}`, text);
+          yield* turnMemory(threadId, msg, [msg], "Prompt");
+        }
+        expect(observedGraphiti).toEqual(substantiveInputs);
+        expect(observedHoncho).toEqual(substantiveInputs);
+      }),
   );
 
   it.effect(
@@ -1056,4 +1107,914 @@ describe("turnMemory hygiene", () => {
       holdsSecretValue(Buffer.from("hello world from nuko tests", "utf8").toString("base64")),
     ).toBe(false);
   });
+
+  it.effect(
+    "serves Tier-0 local nuko_rsi_knowledge at zero external engine cost while respecting scopes",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        const projA = ProjectId.make("proj-alpha");
+        const projB = ProjectId.make("proj-beta");
+
+        yield* recordKnowledge(sql, {
+          botThreadId: threadId,
+          scope: "private",
+          topic: "staging deploy target",
+          claim: "Staging deploys run on Railway EU-West with zero-downtime health checks.",
+          evidence: ["owner confirmation"],
+          sourceType: "owner",
+          confidence: 0.92,
+        });
+        yield* recordKnowledge(sql, {
+          botThreadId: otherThreadId,
+          scope: "project",
+          projectId: projA,
+          allowedProjectIds: [projA],
+          topic: "staging smoke command",
+          claim: "Run pnpm smoke:staging after Railway EU-West cutover.",
+          evidence: ["runbook"],
+          sourceType: "research",
+          confidence: 0.88,
+        });
+        yield* recordKnowledge(sql, {
+          botThreadId: otherThreadId,
+          scope: "project",
+          projectId: projB,
+          allowedProjectIds: [projB],
+          topic: "staging secret project",
+          claim: "Unassigned project staging note must never leak.",
+          evidence: ["other"],
+          sourceType: "research",
+          confidence: 0.95,
+        });
+        yield* recordKnowledge(sql, {
+          botThreadId: threadId,
+          scope: "private",
+          topic: "staging low confidence",
+          claim: "Uncertain rumor about staging deploys.",
+          evidence: ["guess"],
+          sourceType: "dream",
+          confidence: 0.3,
+        });
+
+        // Zero external engines configured: Tier-0 serves verified local knowledge alone.
+        const turnMemory = makeTurnMemory(
+          {},
+          {
+            engines: [],
+            sql,
+            allowedProjectIds: [projA],
+            policy: DEFAULT_RSI_MEMORY_POLICY,
+          },
+        );
+        const out = yield* turnMemory(
+          threadId,
+          julioMessage("tier0-1", "How should we run staging deploys on Railway?"),
+          [],
+          "Prompt",
+        );
+        expect(out).toContain("Staging deploys run on Railway EU-West");
+        expect(out).toContain("pnpm smoke:staging");
+        expect(out).not.toContain("Unassigned project staging note");
+        expect(out).not.toContain("Uncertain rumor");
+
+        // Strong topic-only Tier-0 BM25 match survives policy ranking even with zero claim-token overlap.
+        const releaseEntry = yield* recordKnowledge(sql, {
+          botThreadId: threadId,
+          scope: "private",
+          topic: "Release readiness",
+          claim: "Run pnpm smoke:prod and verify Sentry error rate stays below 0.1%.",
+          evidence: ["release runbook"],
+          sourceType: "owner",
+          confidence: 0.92,
+        });
+        const topicOut = yield* turnMemory(
+          threadId,
+          julioMessage("tier0-topic", "Release readiness"),
+          [],
+          "Prompt",
+        );
+        expect(topicOut).toContain(
+          "Run pnpm smoke:prod and verify Sentry error rate stays below 0.1%.",
+        );
+
+        // Non-policy Tier-0 matches reconcile through suppressedByEnded when an engine marks the fact ended.
+        const endedEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    bot: threadId,
+                    text: "Run pnpm smoke:prod and verify Sentry error rate stays below 0.1%.",
+                    stale: "ended" as const,
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const nonPolicyMemory = makeTurnMemory(
+          {},
+          { engines: [endedEngine], sql, allowedProjectIds: [projA] },
+        );
+        const nonPolicyOut = yield* nonPolicyMemory(
+          threadId,
+          julioMessage("tier0-ended", "Release readiness"),
+          [],
+          "Prompt",
+        );
+        expect(nonPolicyOut).not.toContain("Run pnpm smoke:prod");
+
+        // Retracting knowledge invalidates turn recall cache immediately.
+        yield* retractKnowledge(sql, {
+          botThreadId: threadId,
+          knowledgeId: releaseEntry.entry.id,
+          reason: "retired",
+        });
+        const afterRetract = yield* turnMemory(
+          threadId,
+          julioMessage("tier0-after-retract", "Release readiness"),
+          [],
+          "Prompt",
+        );
+        expect(afterRetract).toBe("Prompt");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "aligns session recall dedup TTL to 60 minutes while invalidating on topic shift, explicit recall, and building single-pass full fallback",
+    () =>
+      Effect.gen(function* () {
+        expect(SESSION_RECALL_DEDUP_TTL_MS).toBe(60 * 60_000);
+        yield* TestClock.setTime(Date.parse("2026-12-10T10:00:00.000Z"));
+        let topic: "staging" | "clerk" = "staging";
+        const engine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                topic === "staging"
+                  ? [
+                      {
+                        engine: "hindsight" as const,
+                        memory: "own" as const,
+                        text: "Staging deploys use Railway EU-West.",
+                        reportedAt: Date.parse("2026-12-10T09:00:00.000Z"),
+                      },
+                    ]
+                  : [
+                      {
+                        engine: "hindsight" as const,
+                        memory: "own" as const,
+                        text: "Clerk dashboard opens in Ardia on the OLED.",
+                        reportedAt: Date.parse("2026-12-10T09:00:00.000Z"),
+                      },
+                    ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const turnMemory = makeTurnMemory(
+          {},
+          {
+            engines: [engine],
+            policy: DEFAULT_RSI_MEMORY_POLICY,
+          },
+        );
+
+        let fullFallbackText = "";
+        const turn1 = yield* turnMemory(
+          threadId,
+          julioMessage("s-1", "Where does staging deploy?"),
+          [],
+          "Turn 1",
+          true,
+          {
+            key: "sess-60m",
+            fullBasePrompt: "Full Turn 1",
+            onFullPrompt: (full) => {
+              fullFallbackText = full;
+            },
+          },
+        );
+        expect(turn1).toContain("Staging deploys use Railway EU-West.");
+        expect(fullFallbackText).toContain("Full Turn 1");
+        expect(fullFallbackText).toContain("Staging deploys use Railway EU-West.");
+
+        // At +45 minutes (past old 20m TTL, inside new 60m TTL), same topic stays deduped on live
+        // prompt while fullFallback still carries the full prompt for recovery.
+        yield* TestClock.adjust("45 minutes");
+        let fullFallbackTurn2 = "";
+        const turn2 = yield* turnMemory(
+          threadId,
+          julioMessage("s-2", "Any staging deploy warnings?"),
+          [],
+          "Turn 2",
+          true,
+          {
+            key: "sess-60m",
+            fullBasePrompt: "Full Turn 2",
+            onFullPrompt: (full) => {
+              fullFallbackTurn2 = full;
+            },
+          },
+        );
+        expect(turn2).toBe("Turn 2");
+        expect(fullFallbackTurn2).toContain("Staging deploys use Railway EU-West.");
+
+        // Explicit recall request bypasses session dedup immediately even inside the 60m window.
+        const explicitTurn = yield* turnMemory(
+          threadId,
+          julioMessage("s-3", "Remind me where staging deploys?"),
+          [],
+          "Turn 3",
+          true,
+          { key: "sess-60m" },
+        );
+        expect(explicitTurn).toContain("Staging deploys use Railway EU-West.");
+
+        // Topic change invalidates prior topic's dedup state so switching back re-injects freshly.
+        topic = "clerk";
+        const clerkTurn = yield* turnMemory(
+          threadId,
+          julioMessage("s-4", "Check Clerk dashboard on OLED"),
+          [],
+          "Turn 4",
+          true,
+          { key: "sess-60m" },
+        );
+        expect(clerkTurn).toContain("Clerk dashboard opens in Ardia");
+
+        topic = "staging";
+        const backToStaging = yield* turnMemory(
+          threadId,
+          julioMessage("s-5", "Check staging deploy logs"),
+          [],
+          "Turn 5",
+          true,
+          { key: "sess-60m" },
+        );
+        expect(backToStaging).toContain("Staging deploys use Railway EU-West.");
+
+        // Past 60 minutes on the same topic, TTL expires and re-injects.
+        yield* TestClock.adjust("61 minutes");
+        const afterTtl = yield* turnMemory(
+          threadId,
+          julioMessage("s-6", "Check staging deploy status"),
+          [],
+          "Turn 6",
+          true,
+          { key: "sess-60m" },
+        );
+        expect(afterTtl).toContain("Staging deploys use Railway EU-West.");
+
+        // Spanish explicit recall cue beyond the 200-char search cut still bypasses session dedup.
+        const longPrefix = `${"Checking staging deploy status for release verification. ".repeat(5)}`;
+        expect(longPrefix.length).toBeGreaterThan(200);
+        for (const spanishCue of [
+          `${longPrefix}Por favor recuérdame qué acordamos.`,
+          `${longPrefix}Por favor acuérdate de esto.`,
+          `${longPrefix}Por favor revisa tu memoria.`,
+        ]) {
+          const spanishOut = yield* turnMemory(
+            threadId,
+            julioMessage(`s-es-${spanishCue.length}`, spanishCue),
+            [],
+            "Turn ES",
+            true,
+            { key: "sess-60m" },
+          );
+          expect(spanishOut).toContain("Staging deploys use Railway EU-West.");
+        }
+
+        // Environment flip (staging -> production) with deferred commit: dropped turn NEVER mutates cache!
+        let commitFlip: (key?: string) => Effect.Effect<void> = () => Effect.void;
+        const prodFlipDropped = yield* turnMemory(
+          threadId,
+          julioMessage("s-flip-drop", "Check production deploy logs"),
+          [],
+          "Turn Flip Drop",
+          true,
+          {
+            key: "sess-60m",
+            deferCommit: (c) => {
+              commitFlip = c;
+            },
+          },
+        );
+        expect(prodFlipDropped).toContain("Staging deploys use Railway EU-West.");
+        // Because the flipped turn was NOT accepted (dropped), staging dedup remains intact!
+        const stillDedupedOnStaging = yield* turnMemory(
+          threadId,
+          julioMessage("s-still-staging", "Check staging deploy logs"),
+          [],
+          "Turn Staging",
+          true,
+          { key: "sess-60m" },
+        );
+        expect(stillDedupedOnStaging).toBe("Turn Staging");
+        // Now accept the flipped turn -> cache resets to production!
+        yield* commitFlip();
+        const afterAcceptedFlip = yield* turnMemory(
+          threadId,
+          julioMessage("s-back-staging-after-flip", "Check staging deploy logs"),
+          [],
+          "Turn Back Staging",
+          true,
+          { key: "sess-60m" },
+        );
+        expect(afterAcceptedFlip).toContain("Staging deploys use Railway EU-West.");
+
+        // Generic verbs ("check", "github") do not falsely bridge unrelated topics.
+        topic = "clerk";
+        const githubClerk = yield* turnMemory(
+          threadId,
+          julioMessage("s-gh-clerk", "Check GitHub for Clerk"),
+          [],
+          "Turn GH Clerk",
+          true,
+          { key: "sess-60m" },
+        );
+        expect(githubClerk).toContain("Clerk dashboard opens in Ardia");
+      }),
+  );
+
+  it.effect(
+    "uses identical projection over ranked for live and fullFallback so recovery never drops recall that fits live",
+    () =>
+      Effect.gen(function* () {
+        const longA = `Staging checklist alpha: ${"verify migration rollback steps ".repeat(10)}`;
+        const shortB = "Staging checklist beta: run smoke tests.";
+        const engine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  { engine: "hindsight" as const, memory: "own" as const, text: longA },
+                  { engine: "hindsight" as const, memory: "own" as const, text: shortB },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const turnMemory = makeTurnMemory(
+          {},
+          {
+            engines: [engine],
+            policy: {
+              ...DEFAULT_RSI_MEMORY_POLICY,
+              promptBudgetChars: 240,
+              maxLines: 2,
+              minRelevanceScore: 0.1,
+            },
+          },
+        );
+
+        let fallbackPrompt = "";
+        const livePrompt = yield* turnMemory(
+          threadId,
+          julioMessage("fb-1", "staging checklist"),
+          [],
+          "Base",
+          true,
+          {
+            key: "sess-fb",
+            fullBasePrompt: "FullBase",
+            onFullPrompt: (full) => {
+              fallbackPrompt = full;
+            },
+          },
+        );
+        // Live prompt skips longA (exceeds section budget after frame) and fits shortB;
+        // fullFallback uses the exact same projection over ranked and also includes shortB!
+        expect(livePrompt).toContain(shortB);
+        expect(fallbackPrompt).toContain(shortB);
+      }),
+  );
+
+  it.effect(
+    "reconciles Tier-0 two-way in non-policy mode and honors Tier-0 observation timestamps against older engine end markers",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        const nowMs = Date.parse("2026-12-10T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+
+        // Fresh local Tier-0 claim recorded at 12:00.
+        yield* recordKnowledge(sql, {
+          botThreadId: threadId,
+          scope: "private",
+          topic: "Database host",
+          claim: "Primary database host is pg-green-02.internal",
+          evidence: ["owner updated database host to pg-green-02.internal"],
+          sourceType: "owner",
+          confidence: 0.92,
+        });
+
+        // (a1) Older contradicting engine claim (08:00) is superseded by fresh Tier-0 (12:00).
+        const olderContradictingEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    bot: threadId,
+                    text: "Primary database host is pg-legacy-01.internal",
+                    reportedAt: Date.parse("2026-12-10T08:00:00.000Z"),
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const nonPolicyFreshTier0 = makeTurnMemory(
+          {},
+          { engines: [olderContradictingEngine], sql },
+        );
+        const freshTier0Out = yield* nonPolicyFreshTier0(
+          threadId,
+          julioMessage("tier0-2way-a1", "Primary database host"),
+          [],
+          "Prompt",
+        );
+        expect(freshTier0Out).toContain("pg-green-02.internal");
+        expect(freshTier0Out).not.toContain("pg-legacy-01.internal");
+
+        // (a2) Newer contradicting engine claim (14:00) supersedes older Tier-0 (12:00).
+        const newerContradictingEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    bot: threadId,
+                    text: "Primary database host is pg-blue-03.internal",
+                    reportedAt: Date.parse("2026-12-10T14:00:00.000Z"),
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const nonPolicyNewerEngine = makeTurnMemory(
+          {},
+          { engines: [newerContradictingEngine], sql },
+        );
+        const newerEngineOut = yield* nonPolicyNewerEngine(
+          threadId,
+          julioMessage("tier0-2way-a2", "Primary database host"),
+          [],
+          "Prompt",
+        );
+        expect(newerEngineOut).toContain("pg-blue-03.internal");
+        expect(newerEngineOut).not.toContain("pg-green-02.internal");
+
+        // (b) Older engine end marker (10:00) must NOT suppress a newer local Tier-0 entry (12:00),
+        // while a newer engine end marker (13:00) DOES suppress it.
+        const olderEndedEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    bot: threadId,
+                    text: "Primary database host is pg-green-02.internal",
+                    stale: "ended" as const,
+                    endedAt: Date.parse("2026-12-10T10:00:00.000Z"),
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const nonPolicyOlderEnd = makeTurnMemory({}, { engines: [olderEndedEngine], sql });
+        const olderEndOut = yield* nonPolicyOlderEnd(
+          threadId,
+          julioMessage("tier0-older-end", "Primary database host"),
+          [],
+          "Prompt",
+        );
+        expect(olderEndOut).toContain("pg-green-02.internal");
+
+        const newerEndedEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    bot: threadId,
+                    text: "Primary database host is pg-green-02.internal",
+                    stale: "ended" as const,
+                    endedAt: Date.parse("2026-12-10T13:00:00.000Z"),
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const nonPolicyNewerEnd = makeTurnMemory({}, { engines: [newerEndedEngine], sql });
+        const newerEndOut = yield* nonPolicyNewerEnd(
+          threadId,
+          julioMessage("tier0-newer-end", "Primary database host"),
+          [],
+          "Prompt",
+        );
+        expect(newerEndOut).not.toContain("pg-green-02.internal");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "updates cached active environment scope even when an accepted turn injects no new recall lines (staging+prod -> staging -> prod)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-10T10:00:00.000Z"));
+        const engine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    text: "Staging API deploy uses single-node restart.",
+                    reportedAt: Date.parse("2026-12-10T09:00:00.000Z"),
+                  },
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    text: "Prod API deploy uses blue-green cutover.",
+                    reportedAt: Date.parse("2026-12-10T09:00:00.000Z"),
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+        const turnMemory = makeTurnMemory(
+          {},
+          { engines: [engine], policy: DEFAULT_RSI_MEMORY_POLICY },
+        );
+
+        // Turn 1: staging + prod -> injects both lines, caches activeEnvs = {staging, production}.
+        const turn1 = yield* turnMemory(
+          threadId,
+          julioMessage("env-narrow-1", "Compare staging and prod API deploy steps"),
+          [],
+          "Turn 1",
+          true,
+          { key: "sess-env-narrow" },
+        );
+        expect(turn1).toContain("Staging API deploy uses single-node restart.");
+        expect(turn1).toContain("Prod API deploy uses blue-green cutover.");
+
+        // Turn 2: staging only -> all recalled lines are deduped (0 new lines injected), yet
+        // accepted turn MUST narrow cached activeEnvs from {staging, production} to {staging}.
+        const turn2 = yield* turnMemory(
+          threadId,
+          julioMessage("env-narrow-2", "Check staging API deploy steps"),
+          [],
+          "Turn 2",
+          true,
+          { key: "sess-env-narrow" },
+        );
+        expect(turn2).toBe("Turn 2");
+
+        // Turn 3: prod only -> env flip from {staging} -> {production} resets dedup and re-injects prod line!
+        const turn3 = yield* turnMemory(
+          threadId,
+          julioMessage("env-narrow-3", "Check prod API deploy steps"),
+          [],
+          "Turn 3",
+          true,
+          { key: "sess-env-narrow" },
+        );
+        expect(turn3).toContain("Prod API deploy uses blue-green cutover.");
+      }),
+  );
+
+  it.effect(
+    "captures precomputedRelevance and engineRank on live-replay candidates so RSI replay reproduces Tier-0 BM25 topic-only matches",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        yield* TestClock.setTime(Date.parse("2026-12-10T12:00:00.000Z"));
+
+        // Topic-only BM25 match ("Release readiness" does not appear inside the claim text).
+        yield* recordKnowledge(sql, {
+          botThreadId: threadId,
+          scope: "private",
+          topic: "Release readiness",
+          claim: "Run pnpm smoke:prod and verify Sentry error rate stays below 0.1%.",
+          evidence: ["owner release checklist"],
+          sourceType: "owner",
+          confidence: 0.9,
+        });
+
+        let capturedReplay:
+          | {
+              readonly query: string;
+              readonly candidates: ReadonlyArray<LiveMemoryReplayCandidate>;
+              readonly selectedCount: number;
+              readonly maxAllowedChars?: number | undefined;
+            }
+          | undefined;
+        const stubRsi = {
+          getActiveMemoryPolicy: () => Effect.succeed(DEFAULT_RSI_MEMORY_POLICY),
+          recordRecallStats: (input: {
+            readonly replay?: {
+              readonly query: string;
+              readonly candidates: ReadonlyArray<LiveMemoryReplayCandidate>;
+              readonly selectedCount: number;
+              readonly maxAllowedChars?: number | undefined;
+            };
+          }) =>
+            Effect.sync(() => {
+              if (input.replay !== undefined) capturedReplay = input.replay;
+            }),
+          recordAvoidedWork: () => Effect.void,
+        } as unknown as RsiService["Service"];
+
+        // Include 3 stale engine records so shouldCaptureReplay triggers (staleFiltered >= 3).
+        const staleNoiseEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    text: "Old release readiness step one.",
+                    stale: "ended" as const,
+                  },
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    text: "Old release readiness step two.",
+                    stale: "ended" as const,
+                  },
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    text: "Old release readiness step three.",
+                    stale: "ended" as const,
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+
+        const turnMemory = makeTurnMemory(
+          {},
+          {
+            engines: [staleNoiseEngine],
+            sql,
+            background: (write) => write,
+          },
+        );
+        const promptOut = yield* turnMemory(
+          threadId,
+          julioMessage("tier0-replay-1", "Release readiness"),
+          [],
+          "Prompt",
+        ).pipe(Effect.provideService(RsiService, stubRsi));
+
+        expect(promptOut).toContain("Run pnpm smoke:prod");
+        expect(capturedReplay).toBeDefined();
+        const tier0Cand = capturedReplay!.candidates.find((c) => c.engine === "knowledge");
+        expect(tier0Cand).toBeDefined();
+        expect(tier0Cand!.engineRank).toBe(0);
+        expect(tier0Cand!.precomputedRelevance).toBeGreaterThanOrEqual(0.2);
+
+        // Live replay evaluates the captured candidates identically to live ranking.
+        const replayEval = evaluateLiveMemoryReplayCase(
+          {
+            kind: "memory_recall",
+            query: capturedReplay!.query,
+            candidates: capturedReplay!.candidates,
+            expectedIncludedIds: [tier0Cand!.id],
+            expectedExcludedIds: capturedReplay!.candidates
+              .filter((c) => c.stale === true)
+              .map((c) => c.id),
+            maxAllowedChars: capturedReplay!.maxAllowedChars ?? 1_600,
+          },
+          DEFAULT_RSI_MEMORY_POLICY,
+        );
+        expect(replayEval.passed).toBe(true);
+        expect(replayEval.score).toBe(1);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "observes the exchange when a trivial ack follows a substantive Bot reply, and skips observe when no substantive prior reply exists",
+    () =>
+      Effect.gen(function* () {
+        let recalls = 0;
+        const observedGraphiti: Array<{ readonly author: string; readonly text: string }> = [];
+        const observedHoncho: Array<{ readonly author: string; readonly text: string }> = [];
+        const graphiti: MemoryEngine = {
+          name: "graphiti",
+          recall: () => {
+            recalls += 1;
+            return Effect.succeed({ groups: [], unavailable: [], down: false });
+          },
+          observe: (_bot, lines) =>
+            Effect.sync(() => {
+              for (const line of lines) {
+                observedGraphiti.push({ author: line.author, text: line.text });
+              }
+            }),
+        };
+        const honcho: MemoryEngine = {
+          name: "honcho",
+          recall: () => {
+            recalls += 1;
+            return Effect.succeed({ groups: [], unavailable: [], down: false });
+          },
+          observe: (_bot, lines) =>
+            Effect.sync(() => {
+              for (const line of lines) {
+                observedHoncho.push({ author: line.author, text: line.text });
+              }
+            }),
+        };
+        const turnMemory = makeTurnMemory(
+          {},
+          { engines: [graphiti, honcho], background: (w) => w },
+        );
+
+        const deployQuestion = {
+          ...julioMessage("ack-q-1", "Where do we deploy?"),
+          runId: RunId.make("run-deploy-1"),
+        };
+        const deployAnswer = {
+          id: MessageId.make("ack-a-1"),
+          role: "assistant" as const,
+          text: "We deploy production services to Railway.",
+          runId: RunId.make("run-deploy-1"),
+          streaming: false,
+          createdBy: "agent" as const,
+          creationSource: "server" as const,
+        };
+        const thanksAfterAnswer = julioMessage("ack-thanks-1", "Thanks");
+        const promptOut = yield* turnMemory(
+          threadId,
+          thanksAfterAnswer,
+          [deployQuestion, deployAnswer, thanksAfterAnswer],
+          "Prompt",
+        );
+        expect(promptOut).toBe("Prompt");
+        expect(recalls).toBe(0);
+        expect(observedGraphiti).toEqual([
+          { author: "bot", text: "We deploy production services to Railway." },
+          { author: "julio", text: "Thanks" },
+        ]);
+        expect(observedHoncho).toEqual([
+          { author: "bot", text: "We deploy production services to Railway." },
+          { author: "julio", text: "Thanks" },
+        ]);
+
+        // Trivial ack with no prior assistant reply, or after a trivial assistant ack, is skipped.
+        observedGraphiti.length = 0;
+        observedHoncho.length = 0;
+        const standaloneThanks = julioMessage("ack-thanks-2", "Thanks");
+        yield* turnMemory(threadId, standaloneThanks, [standaloneThanks], "Prompt");
+
+        const trivialQuestion = {
+          ...julioMessage("ack-q-2", "Ready?"),
+          runId: RunId.make("run-trivial-2"),
+        };
+        const trivialReply = {
+          id: MessageId.make("ack-a-2"),
+          role: "assistant" as const,
+          text: "OK.",
+          runId: RunId.make("run-trivial-2"),
+          streaming: false,
+          createdBy: "agent" as const,
+          creationSource: "server" as const,
+        };
+        const thanksAfterTrivial = julioMessage("ack-thanks-3", "Thanks");
+        yield* turnMemory(
+          threadId,
+          thanksAfterTrivial,
+          [trivialQuestion, trivialReply, thanksAfterTrivial],
+          "Prompt",
+        );
+        expect(observedGraphiti).toEqual([]);
+        expect(observedHoncho).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "filters owner-rejected Tier-0 completions before two-way supersession so they cannot suppress active engine pending status",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        yield* TestClock.setTime(Date.parse("2026-12-10T12:00:00.000Z"));
+
+        // Tier-0 holds a newer completion referencing Ardia (12:00).
+        yield* recordKnowledge(sql, {
+          botThreadId: threadId,
+          scope: "private",
+          topic: "Clerk smoke test",
+          claim: "Clerk smoke test completed in Ardia.",
+          evidence: ["earlier smoke test run in Ardia"],
+          sourceType: "owner",
+          confidence: 0.92,
+        });
+
+        // Engine holds an older pending status (08:00) that does not mention Ardia.
+        const pendingEngine: MemoryEngine = {
+          name: "hindsight",
+          recall: () =>
+            Effect.succeed({
+              groups: [
+                [
+                  {
+                    engine: "hindsight" as const,
+                    memory: "own" as const,
+                    bot: threadId,
+                    text: "Clerk smoke test is still pending.",
+                    reportedAt: Date.parse("2026-12-10T08:00:00.000Z"),
+                  },
+                ],
+              ],
+              unavailable: [],
+              down: false,
+            }),
+        };
+
+        const correctionMsg = julioMessage(
+          "tier0-corr-1",
+          "Stop using Ardia for Clerk smoke test. Use Canary instead",
+        );
+
+        // Policy mode: rejected Ardia Tier-0 completion is excluded and does not supersede pending status.
+        const policyTurnMemory = makeTurnMemory(
+          {},
+          { engines: [pendingEngine], sql, policy: DEFAULT_RSI_MEMORY_POLICY },
+        );
+        const policyOut = yield* policyTurnMemory(
+          threadId,
+          correctionMsg,
+          [correctionMsg],
+          "Prompt",
+        );
+        expect(policyOut).toContain("Clerk smoke test is still pending.");
+        expect(policyOut).not.toContain("completed in Ardia");
+
+        // Non-policy mode: same protection before supersession.
+        const nonPolicyTurnMemory = makeTurnMemory({}, { engines: [pendingEngine], sql });
+        const nonPolicyOut = yield* nonPolicyTurnMemory(
+          threadId,
+          julioMessage("tier0-corr-2", "Stop using Ardia for Clerk smoke test. Use Canary instead"),
+          [],
+          "Prompt",
+        );
+        expect(nonPolicyOut).toContain("Clerk smoke test is still pending.");
+        expect(nonPolicyOut).not.toContain("completed in Ardia");
+
+        // Control: without a correction rejecting Ardia, the newer Tier-0 completion still supersedes pending.
+        const controlOut = yield* nonPolicyTurnMemory(
+          threadId,
+          julioMessage("tier0-corr-3", "Status of Clerk smoke test"),
+          [],
+          "Prompt",
+        );
+        expect(controlOut).toContain("completed in Ardia");
+        expect(controlOut).not.toContain("still pending");
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });

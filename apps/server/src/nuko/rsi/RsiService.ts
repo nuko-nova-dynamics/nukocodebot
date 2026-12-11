@@ -3147,7 +3147,10 @@ const make = Effect.gen(function* () {
           stale: cand.stale === true,
           confidence: cand.confidence,
           ageHours: cand.ageHours,
-          baseRank: index,
+          baseRank: cand.engineRank ?? index,
+          ...(cand.precomputedRelevance === undefined
+            ? {}
+            : { precomputedRelevance: cand.precomputedRelevance }),
         }));
         const idByRefMatch = new Map<MemoryCandidate, string>(
           refMatches.map((match, index) => [match, cleanCandidates[index]!.id]),

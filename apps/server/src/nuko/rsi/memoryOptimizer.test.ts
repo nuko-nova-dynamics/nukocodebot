@@ -206,6 +206,435 @@ describe("RSI Recursive Memory Optimizer", () => {
       expect(result.stats.injectedChars).toBeLessThanOrEqual(75);
       expect(result.selected.every((m) => m.text.includes("Alpha deployment"))).toBe(true);
     });
+
+    it("preserves zero-lexical-overlap top semantic hits from Hindsight and Graphiti while dropping lower-ranked noise", () => {
+      const matches: MemoryCandidate[] = [
+        {
+          text: "Production rollout procedure: verify database rollback and canary metrics.",
+          engine: "hindsight",
+          memory: "own",
+          ageHours: 6,
+          confidence: 0.92,
+          baseRank: 0,
+        },
+        {
+          text: "Verify blue-green switchover health endpoints before shifting traffic.",
+          engine: "graphiti",
+          memory: "own",
+          ageHours: 12,
+          confidence: 0.88,
+          baseRank: 1,
+        },
+        {
+          text: "Downtown espresso bar opens at 7 AM on weekdays.",
+          engine: "hindsight",
+          memory: "own",
+          ageHours: 4,
+          confidence: 0.9,
+          baseRank: 3,
+        },
+      ];
+
+      const result = rankAndReconcileMemories({
+        query: "cutover checklist",
+        matches,
+        policy: DEFAULT_RSI_MEMORY_POLICY,
+      });
+
+      const texts = result.selected.map((m) => m.text);
+      expect(texts).toContain(
+        "Production rollout procedure: verify database rollback and canary metrics.",
+      );
+      expect(texts).toContain(
+        "Verify blue-green switchover health endpoints before shifting traffic.",
+      );
+      expect(texts).not.toContain("Downtown espresso bar opens at 7 AM on weekdays.");
+      expect(result.stats.lowRelevanceFiltered).toBe(1);
+      expect(result.stats.avgRelevance).toBeGreaterThan(0);
+    });
+
+    it("protects query-relevant corrections and rescued contradictions while dropping unrelated cues, unconditional source tags, and multi-group zero-overlap noise", () => {
+      const matches: MemoryCandidate[] = [
+        {
+          text: "Primary database host is pg-legacy-01.internal",
+          engine: "hindsight",
+          memory: "own",
+          ageHours: 120,
+          confidence: 0.72,
+          baseRank: 0,
+        },
+        {
+          text: "Primary database host is pg-green-02.internal",
+          engine: "graphiti",
+          memory: "own",
+          ageHours: 2,
+          confidence: 0.96,
+          baseRank: 5,
+        },
+        {
+          text: "Stop using pg-legacy-01 for staging reads, use pg-green-02 instead.",
+          engine: "graphiti",
+          memory: "own",
+          ageHours: 3,
+          confidence: 0.95,
+          baseRank: 4,
+        },
+        {
+          text: "Stop using ops@ Chrome for billing tasks, use Ardia instead.",
+          engine: "graphiti",
+          memory: "own",
+          ageHours: 3,
+          confidence: 0.95,
+          baseRank: 4,
+        },
+        {
+          text: "[Source: Julio] Coffee grinder dial stays at setting 14.",
+          engine: "hindsight",
+          memory: "own",
+          ageHours: 2,
+          confidence: 0.95,
+          baseRank: 2,
+        },
+        {
+          text: "Unrelated hiking trail map for weekend trip.",
+          engine: "hindsight",
+          memory: "own",
+          ageHours: 1,
+          confidence: 0.85,
+          baseRank: 5,
+        },
+      ];
+
+      const result = rankAndReconcileMemories({
+        query: "pg-legacy-01 connection details",
+        matches,
+        policy: { ...DEFAULT_RSI_MEMORY_POLICY, minRelevanceScore: 0.5 },
+      });
+
+      const texts = result.selected.map((m) => m.text);
+      // Fresher contradicting host rescues itself and replaces pg-legacy-01 despite rank 5 and low lexical overlap.
+      expect(texts).toContain("Primary database host is pg-green-02.internal");
+      expect(texts).not.toContain("Primary database host is pg-legacy-01.internal");
+      // Query-relevant correction cue survives even below strict minRelevanceScore.
+      expect(texts).toContain(
+        "Stop using pg-legacy-01 for staging reads, use pg-green-02 instead.",
+      );
+      // Unrelated cue and unconditional [Source: Julio] noise are dropped.
+      expect(texts).not.toContain("Stop using ops@ Chrome for billing tasks, use Ardia instead.");
+      expect(texts).not.toContain("[Source: Julio] Coffee grinder dial stays at setting 14.");
+      expect(texts).not.toContain("Unrelated hiking trail map for weekend trip.");
+    });
+
+    it("caps zero-lexical-overlap semantic survivors across all groups, reconciles all contradicted claims, and honors precomputedRelevance", () => {
+      // Multi-group zero-lexical-overlap flood (4 groups x rank 0..1 = 8 noise items) is capped to 2 overall.
+      const multiGroupNoise: MemoryCandidate[] = [
+        {
+          text: "Unrelated alpha fact one.",
+          engine: "hindsight",
+          memory: "own",
+          baseRank: 0,
+          confidence: 0.9,
+        },
+        {
+          text: "Unrelated beta fact two.",
+          engine: "hindsight",
+          memory: "shared",
+          baseRank: 0,
+          confidence: 0.85,
+        },
+        {
+          text: "Unrelated gamma fact three.",
+          engine: "graphiti",
+          memory: "own",
+          baseRank: 0,
+          confidence: 0.8,
+        },
+        {
+          text: "Unrelated delta fact four.",
+          engine: "graphiti",
+          memory: "shared",
+          baseRank: 0,
+          confidence: 0.75,
+        },
+        {
+          text: "Unrelated epsilon fact five.",
+          engine: "hindsight",
+          memory: "own",
+          baseRank: 1,
+          confidence: 0.9,
+        },
+        {
+          text: "Unrelated zeta fact six.",
+          engine: "graphiti",
+          memory: "own",
+          baseRank: 1,
+          confidence: 0.85,
+        },
+      ];
+      const capped = rankAndReconcileMemories({
+        query: "cutover checklist",
+        matches: multiGroupNoise,
+        policy: DEFAULT_RSI_MEMORY_POLICY,
+      });
+      expect(capped.selected).toHaveLength(2);
+      expect(capped.stats.lowRelevanceFiltered).toBe(4);
+
+      // A fresher rescued contradiction reconciles against EVERY accepted claim it contradicts.
+      const multiContradict: MemoryCandidate[] = [
+        {
+          text: "Staging deploys always require manual approval.",
+          engine: "hindsight",
+          memory: "own",
+          ageHours: 96,
+          confidence: 0.8,
+          baseRank: 0,
+        },
+        {
+          text: "Manual approval is enabled for staging deploys.",
+          engine: "graphiti",
+          memory: "own",
+          ageHours: 72,
+          confidence: 0.8,
+          baseRank: 1,
+        },
+        {
+          text: "Manual approval is never required for staging deploys.",
+          engine: "graphiti",
+          memory: "own",
+          ageHours: 1,
+          confidence: 0.98,
+          baseRank: 5,
+        },
+      ];
+      const reconciled = rankAndReconcileMemories({
+        query: "staging deploys manual approval",
+        matches: multiContradict,
+        policy: DEFAULT_RSI_MEMORY_POLICY,
+      });
+      expect(reconciled.selected.map((m) => m.text)).toEqual([
+        "Manual approval is never required for staging deploys.",
+      ]);
+
+      // Carried precomputedRelevance (e.g. Tier-0 BM25 topic match) preserves zero-claim-overlap entries.
+      const topicOnlyMatch = rankAndReconcileMemories({
+        query: "Release readiness",
+        matches: [
+          {
+            text: "Run pnpm smoke:prod and verify Sentry error rate stays below 0.1%.",
+            engine: "knowledge",
+            memory: "own",
+            confidence: 0.9,
+            baseRank: 0,
+            precomputedRelevance: 0.78,
+          },
+        ],
+        policy: DEFAULT_RSI_MEMORY_POLICY,
+      });
+      expect(topicOnlyMatch.selected.map((m) => m.text)).toEqual([
+        "Run pnpm smoke:prod and verify Sentry error rate stays below 0.1%.",
+      ]);
+
+      // Zero-lexical-overlap cap (=2) is enforced AFTER contradiction rescue and reconciliation,
+      // keeping rescued contradiction winners ahead of unrelated zero-overlap semantic hits.
+      const rescuePlusNoise: MemoryCandidate[] = [
+        {
+          text: "Staging HTTP listener uses port 3000.",
+          engine: "hindsight",
+          memory: "own",
+          ageHours: 96,
+          confidence: 0.8,
+          baseRank: 0,
+        },
+        {
+          text: "Staging HTTP listener uses port 4200.",
+          engine: "graphiti",
+          memory: "own",
+          ageHours: 1,
+          confidence: 0.96,
+          baseRank: 5,
+        },
+        {
+          text: "Unrelated alpha fact one.",
+          engine: "hindsight",
+          memory: "own",
+          ageHours: 2,
+          confidence: 0.92,
+          baseRank: 0,
+        },
+        {
+          text: "Unrelated beta fact two.",
+          engine: "graphiti",
+          memory: "own",
+          ageHours: 2,
+          confidence: 0.85,
+          baseRank: 0,
+        },
+      ];
+      const rescuedCapped = rankAndReconcileMemories({
+        query: "port 3000",
+        matches: rescuePlusNoise,
+        policy: { ...DEFAULT_RSI_MEMORY_POLICY, minRelevanceScore: 0.5 },
+      });
+      // Query "port 3000" matches "port" in both listener lines; test a true zero-overlap rescue
+      // against a lexical claim (e.g. "legacy" only appears in the old claim, not in the new one).
+      const trueZeroOverlapRescue = rankAndReconcileMemories({
+        query: "pg-legacy-01",
+        matches: [
+          {
+            text: "Primary database host is pg-legacy-01.internal",
+            engine: "hindsight",
+            memory: "own",
+            ageHours: 120,
+            confidence: 0.72,
+            baseRank: 0,
+          },
+          {
+            text: "Primary database host is pg-green-02.internal",
+            engine: "graphiti",
+            memory: "own",
+            ageHours: 1,
+            confidence: 0.96,
+            baseRank: 5,
+          },
+          {
+            text: "Unrelated alpha fact one.",
+            engine: "hindsight",
+            memory: "own",
+            ageHours: 2,
+            confidence: 0.92,
+            baseRank: 0,
+          },
+          {
+            text: "Unrelated beta fact two.",
+            engine: "graphiti",
+            memory: "own",
+            ageHours: 2,
+            confidence: 0.85,
+            baseRank: 0,
+          },
+        ],
+        policy: DEFAULT_RSI_MEMORY_POLICY,
+      });
+      const zeroOverlapTexts = trueZeroOverlapRescue.selected.map((m) => m.text);
+      expect(zeroOverlapTexts).toHaveLength(2);
+      expect(zeroOverlapTexts).toContain("Primary database host is pg-green-02.internal");
+      expect(zeroOverlapTexts).not.toContain("Primary database host is pg-legacy-01.internal");
+      expect(zeroOverlapTexts).toContain("Unrelated alpha fact one.");
+      expect(zeroOverlapTexts).not.toContain("Unrelated beta fact two.");
+      expect(trueZeroOverlapRescue.stats.lowRelevanceFiltered).toBe(1);
+      expect(rescuedCapped.selected.map((m) => m.text)).toContain(
+        "Staging HTTP listener uses port 4200.",
+      );
+    });
+
+    it("improves recall@k on zero-overlap paraphrase, contradiction, and temporal supersession cases", () => {
+      const hardCases: MemoryEvalCase[] = [
+        {
+          id: "paraphrase-cutover",
+          query: "cutover checklist",
+          candidates: [
+            {
+              text: "Production rollout procedure requires smoke verification and rollback drill.",
+              engine: "hindsight",
+              memory: "own",
+              ageHours: 8,
+              confidence: 0.94,
+              baseRank: 0,
+            },
+            {
+              text: "Favorite taco restaurant near the airport.",
+              engine: "hindsight",
+              memory: "own",
+              ageHours: 2,
+              confidence: 0.9,
+              baseRank: 3,
+            },
+          ],
+          expectedSubstrings: ["Production rollout procedure"],
+          forbiddenSubstrings: ["taco restaurant"],
+        },
+        {
+          id: "paraphrase-auth-browser",
+          query: "login portal profile",
+          candidates: [
+            {
+              text: "[Scope: service=Clerk | Source: Julio] Open dashboard.clerk.com in Ardia instead of ops@ Chrome.",
+              engine: "graphiti",
+              memory: "own",
+              ageHours: 4,
+              confidence: 0.96,
+              baseRank: 0,
+            },
+            {
+              text: "Office plant watering schedule is every Thursday.",
+              engine: "graphiti",
+              memory: "own",
+              ageHours: 4,
+              confidence: 0.8,
+              baseRank: 3,
+            },
+          ],
+          expectedSubstrings: ["Ardia"],
+          forbiddenSubstrings: ["watering schedule"],
+        },
+        {
+          id: "temporal-supersession-zero-overlap",
+          query: "checkout gateway",
+          candidates: [
+            {
+              text: "Switched payment processor from Braintree to Stripe instead for live charges.",
+              engine: "hindsight",
+              memory: "own",
+              ageHours: 5,
+              confidence: 0.95,
+              baseRank: 1,
+              supersedes: true,
+            },
+            {
+              text: "Braintree sandbox credentials expired last quarter.",
+              engine: "hindsight",
+              memory: "own",
+              stale: true,
+              ageHours: 200,
+              confidence: 0.7,
+              baseRank: 0,
+            },
+          ],
+          expectedSubstrings: ["Stripe"],
+          forbiddenSubstrings: ["sandbox credentials"],
+        },
+        {
+          id: "contradiction-low-rank-fresher",
+          query: "staging port 3000",
+          candidates: [
+            {
+              text: "Staging HTTP listener runs on port 3000",
+              engine: "hindsight",
+              memory: "own",
+              ageHours: 96,
+              confidence: 0.75,
+              baseRank: 0,
+            },
+            {
+              text: "Staging HTTP listener runs on port 4200",
+              engine: "graphiti",
+              memory: "own",
+              ageHours: 1,
+              confidence: 0.95,
+              baseRank: 4,
+            },
+          ],
+          expectedSubstrings: ["port 4200"],
+          forbiddenSubstrings: ["port 3000"],
+        },
+      ];
+
+      const hybridEval = evaluateMemoryPolicy(hardCases, DEFAULT_RSI_MEMORY_POLICY);
+      expect(hybridEval.recall).toBe(1);
+      expect(hybridEval.precision).toBe(1);
+      expect(hybridEval.staleLeakRate).toBe(0);
+      expect(hybridEval.passedCases).toBe(hardCases.length);
+    });
   });
 
   describe("evaluateMemoryPolicy", () => {

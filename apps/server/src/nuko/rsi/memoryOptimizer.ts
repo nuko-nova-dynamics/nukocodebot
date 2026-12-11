@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts";
 
 import { clipMemoryText, factWords, isStatusLine, nearDuplicate } from "../memory/hygiene.ts";
+import { evaluateMemoryScope } from "../memory/scope.ts";
 import {
   detectClaimRelationship,
   hasReorderedRelationalTerms,
@@ -20,6 +21,9 @@ export interface MemoryCandidate {
   readonly confidence?: number | undefined;
   readonly ageHours?: number | undefined;
   readonly baseRank?: number | undefined;
+  readonly precomputedRelevance?: number | undefined;
+  readonly isCorrection?: boolean | undefined;
+  readonly supersedes?: boolean | undefined;
 }
 
 export interface MemoryOptimizationStats {
@@ -34,6 +38,8 @@ export interface MemoryOptimizationStats {
 
 export interface MemoryOptimizationResult {
   readonly selected: ReadonlyArray<MemoryCandidate>;
+  /** All reconciled candidates in ranked order prior to `maxLines` and `promptBudgetChars` slicing. */
+  readonly ranked?: ReadonlyArray<MemoryCandidate> | undefined;
   readonly stats: MemoryOptimizationStats;
 }
 
@@ -131,15 +137,75 @@ const computeLexicalRelevance = (
   return Math.min(1, coverage + phraseBonus);
 };
 
+const SEMANTIC_ENGINES = new Set(["hindsight", "graphiti"]);
+const RRF_K = 10;
+const MAX_ZERO_LEXICAL_SEMANTIC_SURVIVORS = 2;
+const CORRECTION_OR_SUPERSESSION_CUE =
+  /\b(?:instead of|no longer|switched (?:from|to)|moved (?:from|to)|replaced (?:with|by)|supersed(?:ed|es|ing)|stop using|do not use|don't use|never use|use [a-z0-9@._-]+ instead)\b/iu;
+
+const isSemanticEngine = (engine: string): boolean => SEMANTIC_ENGINES.has(engine.toLowerCase());
+
+/**
+ * Semantic rank prior for embedding/graph retrieval engines (Hindsight, Graphiti).
+ * Top-ranked hits (rank 0..1) survive the default minRelevanceScore floor even with zero
+ * lexical token overlap (capped overall by `MAX_ZERO_LEXICAL_SEMANTIC_SURVIVORS`), while
+ * lower-ranked zero-overlap noise still falls below the floor.
+ */
+const computeSemanticRankPrior = (engine: string, rankIndex: number): number => {
+  if (!isSemanticEngine(engine)) return 0;
+  return 0.55 / (2.3 + Math.max(0, rankIndex));
+};
+
+const isProtectedCorrectionOrSupersession = (
+  candidate: MemoryCandidate,
+  rankIndex: number,
+  lexicalRelevance: number,
+  query: string,
+  hasMeaningfulQuery: boolean,
+): boolean => {
+  if (candidate.isCorrection === true || candidate.supersedes === true) return true;
+  const engine = candidate.engine.toLowerCase();
+  if (!SEMANTIC_ENGINES.has(engine) && engine !== "knowledge") return false;
+  if (hasMeaningfulQuery && evaluateMemoryScope(candidate.text, query).status === "out_of_scope") {
+    return false;
+  }
+  // Cue-based protection requires positive query relevance; zero-overlap contradictions are
+  // rescued separately in the contradiction-rescue pass against eligible claims.
+  if (
+    rankIndex <= 4 &&
+    lexicalRelevance > 0 &&
+    CORRECTION_OR_SUPERSESSION_CUE.test(candidate.text)
+  ) {
+    return true;
+  }
+  return false;
+};
+
+interface PreliminaryCandidate {
+  readonly candidate: MemoryCandidate;
+  readonly tokens: ReadonlySet<string>;
+  readonly lexicalRelevance: number;
+  readonly semanticPrior: number;
+  readonly fusedRelevance: number;
+  readonly recencyScore: number;
+  readonly confidenceScore: number;
+  readonly rankIndex: number;
+  readonly ageHours: number | undefined;
+  readonly originalIndex: number;
+  readonly isProtected: boolean;
+}
+
 interface ScoredCandidate {
   readonly candidate: MemoryCandidate;
   readonly tokens: ReadonlySet<string>;
   readonly lexicalRelevance: number;
+  readonly fusedRelevance: number;
   readonly recencyScore: number;
   readonly confidenceScore: number;
   readonly score: number;
   readonly ageHours: number | undefined;
   readonly originalIndex: number;
+  readonly isProtected: boolean;
 }
 
 const prefersContradictingCandidate = (
@@ -176,8 +242,8 @@ const prefersDuplicateCandidate = (
 
 const compareScoredCandidates = (left: ScoredCandidate, right: ScoredCandidate): number => {
   if (right.score !== left.score) return right.score - left.score;
-  if (right.lexicalRelevance !== left.lexicalRelevance) {
-    return right.lexicalRelevance - left.lexicalRelevance;
+  if (right.fusedRelevance !== left.fusedRelevance) {
+    return right.fusedRelevance - left.fusedRelevance;
   }
   if (
     left.ageHours !== undefined &&
@@ -206,6 +272,8 @@ export const isStaleCandidate = (candidate: MemoryCandidate, policy: RsiMemoryPo
 
 /**
  * Ranks, filters, deduplicates, and reconciles recalled memory candidates under an `RsiMemoryPolicy`.
+ * Uses Hybrid Reciprocal Rank Fusion (RRF) combining engine semantic rank and lexical coverage so
+ * top semantic hits with zero lexical overlap and contradicting/superseding claims are preserved.
  */
 export function rankAndReconcileMemories(input: {
   readonly query: string;
@@ -221,11 +289,10 @@ export function rankAndReconcileMemories(input: {
   let duplicatesFiltered = 0;
   let lowRelevanceFiltered = 0;
 
-  const scored: ScoredCandidate[] = [];
   const windowHours = Math.max(1, policy.stalenessWindowHours);
-  const lexicalWeight = 1.0;
-  const rankWeight = 0.15;
-  const weightSum = lexicalWeight + policy.recencyWeight + policy.confidenceWeight + rankWeight;
+  const eligible: PreliminaryCandidate[] = [];
+  const zeroLexicalSemanticPool: PreliminaryCandidate[] = [];
+  const deferred: PreliminaryCandidate[] = [];
 
   for (let index = 0; index < input.matches.length; index += 1) {
     const candidate = input.matches[index]!;
@@ -240,14 +307,31 @@ export function rankAndReconcileMemories(input: {
     }
 
     const candidateTokens = tokenizeForMatching(candidate.text);
-    const lexicalRelevance = hasMeaningfulQuery
+    const computedLexical = hasMeaningfulQuery
       ? computeLexicalRelevance(queryTokens, normalizedQuery, candidateTokens, candidate.text)
       : 0.5;
-
-    if (hasMeaningfulQuery && lexicalRelevance < policy.minRelevanceScore) {
-      lowRelevanceFiltered += 1;
-      continue;
-    }
+    const precomputed =
+      hasMeaningfulQuery &&
+      candidate.precomputedRelevance !== undefined &&
+      Number.isFinite(candidate.precomputedRelevance)
+        ? Math.min(1, Math.max(0, candidate.precomputedRelevance))
+        : 0;
+    const lexicalRelevance = Math.max(computedLexical, precomputed);
+    const rankIndex =
+      candidate.baseRank !== undefined && Number.isFinite(candidate.baseRank)
+        ? Math.max(0, candidate.baseRank)
+        : index;
+    const semanticPrior = hasMeaningfulQuery
+      ? computeSemanticRankPrior(candidate.engine, rankIndex)
+      : 0;
+    const fusedRelevance = Math.min(1, lexicalRelevance + semanticPrior);
+    const isProtected = isProtectedCorrectionOrSupersession(
+      candidate,
+      rankIndex,
+      lexicalRelevance,
+      input.query,
+      hasMeaningfulQuery,
+    );
 
     const ageHours =
       candidate.ageHours !== undefined && Number.isFinite(candidate.ageHours)
@@ -258,53 +342,152 @@ export function rankAndReconcileMemories(input: {
       candidate.confidence !== undefined && Number.isFinite(candidate.confidence)
         ? Math.min(1, Math.max(0, candidate.confidence))
         : 0.75;
-    const rankIndex =
-      candidate.baseRank !== undefined && Number.isFinite(candidate.baseRank)
-        ? Math.max(0, candidate.baseRank)
-        : index;
-    const rankPrior = 1 / (1 + rankIndex * 0.25);
-
-    const score =
-      (lexicalRelevance * lexicalWeight +
-        recencyScore * policy.recencyWeight +
-        confidenceScore * policy.confidenceWeight +
-        rankPrior * rankWeight) /
-      weightSum;
-
     const dedupTokens = new Set([...factWords(candidate.text), ...candidateTokens]);
-    scored.push({
+
+    const prelim: PreliminaryCandidate = {
       candidate,
       tokens: dedupTokens,
       lexicalRelevance,
+      semanticPrior,
+      fusedRelevance,
       recencyScore,
       confidenceScore,
-      score,
+      rankIndex,
       ageHours,
       originalIndex: index,
-    });
+      isProtected,
+    };
+
+    if (!hasMeaningfulQuery || policy.minRelevanceScore <= 0 || isProtected) {
+      eligible.push(prelim);
+    } else if (lexicalRelevance > 0 && fusedRelevance >= policy.minRelevanceScore) {
+      eligible.push(prelim);
+    } else if (lexicalRelevance === 0 && fusedRelevance >= policy.minRelevanceScore) {
+      zeroLexicalSemanticPool.push(prelim);
+    } else {
+      deferred.push(prelim);
+    }
   }
+
+  // Cap zero-lexical-overlap semantic survivors across all groups so multi-group noise cannot
+  // flood the prompt; overflow candidates remain in `deferred` for contradiction rescue.
+  if (zeroLexicalSemanticPool.length > 0) {
+    zeroLexicalSemanticPool.sort(
+      (a, b) =>
+        a.rankIndex - b.rankIndex ||
+        b.confidenceScore - a.confidenceScore ||
+        b.recencyScore - a.recencyScore ||
+        a.originalIndex - b.originalIndex,
+    );
+    for (let i = 0; i < zeroLexicalSemanticPool.length; i += 1) {
+      const item = zeroLexicalSemanticPool[i]!;
+      if (i < MAX_ZERO_LEXICAL_SEMANTIC_SURVIVORS) {
+        eligible.push(item);
+      } else {
+        deferred.push(item);
+      }
+    }
+  }
+
+  // Rescue any deferred candidate that contradicts an eligible candidate so fresher superseding
+  // facts are never dropped before contradiction reconciliation runs.
+  for (const item of deferred) {
+    const contradictsEligible = eligible.some(
+      (survivor) =>
+        detectClaimRelationship(survivor.candidate.text, item.candidate.text) === "contradiction",
+    );
+    if (contradictsEligible) {
+      eligible.push({ ...item, isProtected: true });
+    } else {
+      lowRelevanceFiltered += 1;
+    }
+  }
+
+  // Build lexical ranking across eligible lexical matches for Reciprocal Rank Fusion.
+  const lexicalRankByIndex = new Map<number, number>();
+  eligible
+    .filter((item) => item.lexicalRelevance > 0)
+    .toSorted(
+      (a, b) => b.lexicalRelevance - a.lexicalRelevance || a.originalIndex - b.originalIndex,
+    )
+    .forEach((item, rank) => {
+      lexicalRankByIndex.set(item.originalIndex, rank);
+    });
+
+  const lexicalWeight = 0.65;
+  const rrfWeight = 0.5;
+  const weightSum = lexicalWeight + rrfWeight + policy.recencyWeight + policy.confidenceWeight;
+  const maxRrf = 2 / RRF_K;
+
+  const scored: ScoredCandidate[] = eligible.map((item) => {
+    const engineLower = item.candidate.engine.toLowerCase();
+    const rrfSemantic = SEMANTIC_ENGINES.has(engineLower)
+      ? 1 / (RRF_K + item.rankIndex)
+      : engineLower === "knowledge"
+        ? 0.5 / (RRF_K + item.rankIndex)
+        : 0;
+    const lexicalRank = lexicalRankByIndex.get(item.originalIndex);
+    const rrfLexical = lexicalRank !== undefined ? 1 / (RRF_K + lexicalRank) : 0;
+    const rrfNormalized = Math.min(1, (rrfSemantic + rrfLexical) / maxRrf);
+    const protectedBonus = item.isProtected ? 0.08 : 0;
+
+    const score =
+      (item.lexicalRelevance * lexicalWeight +
+        rrfNormalized * rrfWeight +
+        item.recencyScore * policy.recencyWeight +
+        item.confidenceScore * policy.confidenceWeight +
+        protectedBonus) /
+      weightSum;
+
+    return {
+      candidate: item.candidate,
+      tokens: item.tokens,
+      lexicalRelevance: item.lexicalRelevance,
+      fusedRelevance: item.fusedRelevance,
+      recencyScore: item.recencyScore,
+      confidenceScore: item.confidenceScore,
+      score,
+      ageHours: item.ageHours,
+      originalIndex: item.originalIndex,
+      isProtected: item.isProtected,
+    };
+  });
 
   scored.sort(compareScoredCandidates);
 
   const reconciled: ScoredCandidate[] = [];
   for (const item of scored) {
-    let handled = false;
+    // Reconcile against EVERY accepted claim that contradicts `item` so conflicting instructions
+    // never survive side-by-side when a fresher or rescued claim supersedes multiple older claims.
+    const contradictingIndices: number[] = [];
+    let defeatedByExisting = false;
+    for (let i = 0; i < reconciled.length; i += 1) {
+      const existing = reconciled[i]!;
+      if (
+        detectClaimRelationship(existing.candidate.text, item.candidate.text) === "contradiction"
+      ) {
+        if (!prefersContradictingCandidate(item, existing, windowHours)) {
+          defeatedByExisting = true;
+          break;
+        }
+        contradictingIndices.push(i);
+      }
+    }
+    if (defeatedByExisting) {
+      staleFiltered += 1;
+      continue;
+    }
+    if (contradictingIndices.length > 0) {
+      for (let k = contradictingIndices.length - 1; k >= 0; k -= 1) {
+        reconciled.splice(contradictingIndices[k]!, 1);
+        staleFiltered += 1;
+      }
+    }
 
+    let duplicateHandled = false;
     for (let i = 0; i < reconciled.length; i += 1) {
       const existing = reconciled[i]!;
       const relationship = detectClaimRelationship(existing.candidate.text, item.candidate.text);
-
-      // Check contradiction before Jaccard dedup so conflicting numeric/polarity pairs
-      // always resolve in favor of the fresher / higher-confidence claim.
-      if (relationship === "contradiction") {
-        if (prefersContradictingCandidate(item, existing, windowHours)) {
-          reconciled[i] = item;
-        }
-        staleFiltered += 1;
-        handled = true;
-        break;
-      }
-
       const isDup =
         relationship === "duplicate" ||
         nearDuplicate(existing.candidate.text, item.candidate.text) ||
@@ -316,13 +499,36 @@ export function rankAndReconcileMemories(input: {
           reconciled[i] = item;
         }
         duplicatesFiltered += 1;
-        handled = true;
+        duplicateHandled = true;
         break;
       }
     }
 
-    if (!handled) {
+    if (!duplicateHandled) {
       reconciled.push(item);
+    }
+  }
+
+  // Enforce the zero-lexical-overlap survivor cap AFTER contradiction rescue and reconciliation,
+  // preserving rescued contradiction winners and protected corrections ahead of unrelated hits.
+  if (hasMeaningfulQuery && policy.minRelevanceScore > 0) {
+    const zeroOverlap = reconciled.filter((item) => item.lexicalRelevance === 0);
+    if (zeroOverlap.length > MAX_ZERO_LEXICAL_SEMANTIC_SURVIVORS) {
+      const keepZeroOverlap = new Set(
+        zeroOverlap
+          .toSorted(
+            (a, b) =>
+              (a.isProtected ? 0 : 1) - (b.isProtected ? 0 : 1) || compareScoredCandidates(a, b),
+          )
+          .slice(0, MAX_ZERO_LEXICAL_SEMANTIC_SURVIVORS),
+      );
+      for (let i = reconciled.length - 1; i >= 0; i -= 1) {
+        const item = reconciled[i]!;
+        if (item.lexicalRelevance === 0 && !keepZeroOverlap.has(item)) {
+          reconciled.splice(i, 1);
+          lowRelevanceFiltered += 1;
+        }
+      }
     }
   }
 
@@ -343,13 +549,14 @@ export function rankAndReconcileMemories(input: {
     selectedItems.length === 0
       ? 0
       : Math.round(
-          (selectedItems.reduce((sum, item) => sum + item.lexicalRelevance, 0) /
+          (selectedItems.reduce((sum, item) => sum + item.fusedRelevance, 0) /
             selectedItems.length) *
             10_000,
         ) / 10_000;
 
   return {
     selected: selectedItems.map((item) => item.candidate),
+    ranked: reconciled.map((item) => item.candidate),
     stats: {
       inputCount: input.matches.length,
       selectedCount: selectedItems.length,

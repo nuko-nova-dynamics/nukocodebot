@@ -10,6 +10,7 @@ import {
   ProviderInstanceId,
   ROUTINE_NOTHING_TO_REPORT,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type ModelSelection,
@@ -28,6 +29,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
@@ -60,6 +62,7 @@ import {
   DREAM_NEEDS_ISOLATING_PROVIDER_REASON,
   DREAM_WAKE_ID_PREFIX,
   completedRunsInWindow,
+  dreamLaunchParts,
   dreamRunText,
   findDreamRun,
   nukoGuardDreamNoteDelete,
@@ -1687,4 +1690,161 @@ describe("nightly dream snapshot", () => {
       assert.isTrue(windowRuns.some((row) => row.run_id === "run:long"));
     }).pipe(Effect.provide(dreamTestLayer(world)));
   });
+
+  it.effect(
+    "launches a compact micro-dream for a 1-2 message owner correction day and skips 4-message trivial chatter",
+    () => {
+      const world = makeRoutineWorld();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+        const sql = yield* SqlClient.SqlClient;
+        const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+        const routines = yield* RoutineService.RoutineService;
+        const taskId = yield* startDreamRoutine;
+
+        // 1. Night 1: 4 bare trivial acknowledgements -> skipped despite ownerMessageCount >= 3.
+        for (const [idx, text] of ["ok", "Thanks!", "sounds good", "LGTM."].entries()) {
+          yield* insertProjectionMessage(sql, {
+            id: `m-chatter-${idx}`,
+            threadId: botId,
+            role: "user",
+            text,
+            createdAt: `2026-12-03T1${idx}:00:00.000Z`,
+          });
+        }
+        yield* Effect.ignore(scheduled.runNow({ id: taskId }));
+        assert.strictEqual(world.launched.length, 0);
+        // Avoided work for dream_skip is recorded strictly once (never double-counted).
+        const avoidedRows = yield* sql<{ readonly id: string; readonly kind: string }>`
+          SELECT id, kind FROM nuko_rsi_avoided_work
+          WHERE bot_thread_id = ${botId} AND kind = 'dream_skip'
+        `;
+        assert.strictEqual(avoidedRows.length, 1);
+
+        // 2. Night 2: 2 messages (1 ack + 1 real owner correction) -> launches focused micro-dream!
+        yield* TestClock.setTime(Date.parse("2026-12-05T02:30:00.000Z"));
+        yield* insertProjectionMessage(sql, {
+          id: "m-corr-ack",
+          threadId: botId,
+          role: "user",
+          text: "ok",
+          createdAt: "2026-12-04T10:00:00.000Z",
+        });
+        yield* insertProjectionMessage(sql, {
+          id: "m-corr-real",
+          threadId: botId,
+          role: "user",
+          text: "Stop using ops@ Chrome for Clerk, use Ardia on the OLED.",
+          createdAt: "2026-12-04T11:00:00.000Z",
+        });
+        yield* scheduled.runNow({ id: taskId });
+        assert.strictEqual(world.launched.length, 1);
+
+        const launch = world.launched[0]!;
+        const prompt = launch.initialMessage!.text;
+        // Micro-dream compacts out bare "ok", re-indexes correction as [1], and applies 14,000-token budget.
+        assert.include(
+          prompt,
+          "[1] Julio: Stop using ops@ Chrome for Clerk, use Ardia on the OLED.",
+        );
+        assert.include(prompt, "14000-token budget");
+        assert.deepStrictEqual((yield* findDreamRun(sql, launch.commandId))?.ownerMessages, [
+          "Stop using ops@ Chrome for Clerk, use Ardia on the OLED.",
+        ]);
+
+        // Fact-checker verifies proposals citing [1] cleanly against the compacted ownerMessages.
+        const settled = world.finishRun(
+          launch.threadId!,
+          "completed",
+          JSON.stringify({
+            learned: [
+              {
+                text: "For Clerk, use Ardia on the OLED instead of ops@ Chrome.",
+                from: [1],
+                evidence: ["Stop using ops@ Chrome for Clerk, use Ardia on the OLED."],
+                confidence: 0.92,
+              },
+            ],
+          }),
+        );
+        yield* routines.handleRunSettled({
+          threadId: launch.threadId!,
+          runId: settled.id,
+          outcome: "completed",
+        });
+        assert.strictEqual(world.sent.length, 1);
+        assert.include(world.sent[0]!.text, "use Ardia on the OLED");
+      }).pipe(Effect.provide(dreamTestLayer(world)));
+    },
+  );
+
+  it.effect(
+    "launches a micro-dream on a 0-owner-message window when Day Review has a severity-3 finding and verifies weakness replies fail-closed on owner claims",
+    () => {
+      const world = makeRoutineWorld();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-06T02:30:00.000Z"));
+        const sql = yield* SqlClient.SqlClient;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const claudeSelection = {
+          instanceId: ProviderInstanceId.make("claude"),
+          model: "claude-opus-5-5",
+        };
+        const dayReviewText = [
+          "Day review: 1 finding (severity 3).",
+          "",
+          "- [3] standing rule broken · macbook: Merged production billing change without Codex review.",
+        ].join("\n");
+
+        const launched = yield* dreamLaunchParts({
+          sql,
+          projections,
+          botThreadId: botId,
+          modelSelection: claudeSelection,
+          taskId: ScheduledTaskId.make("task:dream-sev3-zero"),
+          occurrenceId: "occ:dream-sev3-zero",
+          startedAt: "2026-12-06T02:30:00.000Z",
+          isolationOf: () => "claude",
+          managedHooks: Effect.succeed(false),
+          dayReview: Effect.succeed(dayReviewText),
+        });
+        assert.isTrue("builtIn" in launched);
+        if (!("builtIn" in launched)) return;
+        assert.include(launched.builtIn, "Merged production billing change without Codex review.");
+        assert.include(launched.builtIn, "14000-token budget");
+
+        const persisted = yield* findDreamRun(sql, "occ:dream-sev3-zero");
+        assert.isNotNull(persisted);
+        assert.deepStrictEqual(persisted!.ownerMessages, []);
+
+        // Weaknesses and hypotheses (from: []) are verified on 0-owner-message Day Review dreams,
+        // while learned/outdated/ideas remain strictly rejected with no owner messages to cite.
+        const verified = verifyDreamReply(
+          JSON.stringify({
+            learned: [
+              {
+                text: "Always run Codex review before merging.",
+                from: [1],
+                evidence: ["Always run Codex review"],
+                confidence: 0.95,
+              },
+            ],
+            weaknesses: [
+              {
+                title: "Production billing PR merged without Codex review",
+                domain: "behavior",
+                evidence: "Day review reported severity-3 standing rule breach on macbook.",
+                severity: 3,
+              },
+            ],
+          }),
+          persisted,
+        );
+        assert.strictEqual(verified.kind, "attention");
+        assert.include(verified.text, "Production billing PR merged without Codex review");
+        assert.notInclude(verified.text, "Always run Codex review before merging.");
+        assert.notInclude(verified.text, "Candidate memories (check");
+      }).pipe(Effect.provide(dreamTestLayer(world)));
+    },
+  );
 });

@@ -48,6 +48,11 @@ import {
   readDreamRsiContext,
 } from "../rsi/dreamIntegration.ts";
 import { getActiveDreamPolicy } from "../rsi/store.ts";
+import {
+  compactMicroDreamMaterial,
+  type DreamSurpriseScore,
+  scoreDreamWindow,
+} from "./dreamSurprise.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 
 /** Minimum retained attested owner messages since the last dream before spending a dream turn. */
@@ -118,6 +123,8 @@ export interface DreamSnapshot {
   readonly workerThreadsReviewed?: number;
   /** The nightly day review's findings (or why it is unavailable), read as material. */
   readonly dayReviewSection?: string | null;
+  /** Deterministic pre-dream surprise/novelty score and tier routing decision. */
+  readonly surprise?: DreamSurpriseScore;
 }
 
 export interface PersistedDreamRun {
@@ -631,37 +638,123 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
   );
 
   const botName = bot?.title ?? "your Bot";
-  // Check the owner-message activity gate BEFORE loading RSI context, reading Bot files, or
-  // running self-play (which may boot an off-host Instabox VM), so skipped dreams do minimal work.
+  const minOwnerMessages = Math.max(
+    1,
+    input.minOwnerMessages ?? dreamPolicy.minOwnerMessages ?? DREAM_MIN_JULIO_MESSAGES,
+  );
+  // Read window exchanges first so zero-message windows skip without touching Bot files,
+  // RSI context, or off-host self-play.
   const { ownerMessageCount, ownerMessages, exchanges } = yield* readDreamExchanges(
     input.sql,
     input.botThreadId,
     { since, until: input.startedAt },
     exchangeBudgetChars,
   );
-  if (input.minOwnerMessages !== undefined && ownerMessageCount < input.minOwnerMessages) {
-    return {
-      at: nowIso,
-      botName,
-      since,
-      ownerMessageCount,
+  if (ownerMessageCount === 0) {
+    const surprise = scoreDreamWindow({
       ownerMessages,
       exchanges,
-      preferences: "",
-      notes: [],
-      settledWork: [],
-      workerThreadsReviewed: 0,
-    } satisfies DreamSnapshot;
+      minOwnerMessages,
+      maxTokenBudgetPerDream: dreamPolicy.maxTokenBudgetPerDream,
+      dayReviewSection: input.dayReviewSection,
+    });
+    if (surprise.tier === "skip") {
+      return {
+        at: nowIso,
+        botName,
+        since,
+        ownerMessageCount,
+        ownerMessages,
+        exchanges,
+        preferences: "",
+        notes: [],
+        settledWork: [],
+        workerThreadsReviewed: 0,
+        surprise,
+      } satisfies DreamSnapshot;
+    }
   }
 
-  const rsiContext = yield* readDreamRsiContext(
-    input.sql,
-    input.botThreadId,
-    dreamPolicy,
-    since,
-    undefined,
-    allowedProjectIds,
-  ).pipe(Effect.orElseSucceed(() => null));
+  const sinceMs = Date.parse(since);
+  const untilMs = Date.parse(input.startedAt);
+
+  // Gather lightweight local SQL signals (<5ms, 0 LLM tokens) for deterministic surprise gating.
+  const correctionEventsCount = yield* input.sql<{ readonly count: number }>`
+    SELECT COUNT(*) AS count FROM nuko_correction_events
+    WHERE bot_thread_id = ${input.botThreadId}
+      AND created_at_ms > ${Number.isFinite(sinceMs) ? sinceMs : 0}
+      AND created_at_ms <= ${Number.isFinite(untilMs) ? untilMs : DateTime.toEpochMillis(now)}
+  `.pipe(
+    Effect.map((rows) => rows[0]?.count ?? 0),
+    Effect.orElseSucceed(() => 0),
+  );
+
+  const workerFailureCount = yield* input.sql<{ readonly count: number }>`
+    SELECT COUNT(*) AS count
+    FROM orchestration_v2_projection_threads AS t
+    INNER JOIN orchestration_v2_projection_runs AS r ON r.thread_id = t.thread_id
+    WHERE t.deleted_at IS NULL
+      AND t.thread_id <> ${input.botThreadId}
+      AND json_valid(t.payload_json)
+      AND (
+        json_extract(t.payload_json, '$.groupedUnderThreadId') = ${input.botThreadId}
+        OR json_extract(t.payload_json, '$.lineage.parentThreadId') = ${input.botThreadId}
+      )
+      AND r.status IN ('failed', 'interrupted')
+      AND COALESCE(r.completed_at, r.requested_at) > ${since}
+      AND COALESCE(r.completed_at, r.requested_at) <= ${input.startedAt}
+  `.pipe(
+    Effect.map((rows) => rows[0]?.count ?? 0),
+    Effect.orElseSucceed(() => 0),
+  );
+
+  const toolErrorBurstCount = yield* input.sql<{ readonly count: number }>`
+    SELECT COUNT(*) AS count FROM nuko_rsi_telemetry
+    WHERE bot_thread_id = ${input.botThreadId}
+      AND tool_errors >= 2
+      AND created_at > ${since}
+      AND created_at <= ${input.startedAt}
+  `.pipe(
+    Effect.map((rows) => rows[0]?.count ?? 0),
+    Effect.orElseSucceed(() => 0),
+  );
+
+  const existingKnowledgeClaims = yield* input.sql<{
+    readonly claim: string;
+    readonly status: string;
+  }>`
+    SELECT claim, status FROM nuko_rsi_knowledge
+    WHERE bot_thread_id = ${input.botThreadId}
+      AND status IN ('active', 'stale', 'contradicted')
+    ORDER BY updated_at DESC
+    LIMIT 60
+  `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ claim: string; status: string }>));
+
+  const recentDreamRows = yield* input.sql<{
+    readonly status: string;
+    readonly applied_count: number;
+    readonly created_at: string;
+  }>`
+    SELECT status, applied_count, created_at FROM nuko_rsi_dream_reports
+    WHERE bot_thread_id = ${input.botThreadId}
+      AND status = 'completed'
+    ORDER BY created_at DESC
+    LIMIT 5
+  `.pipe(
+    Effect.orElseSucceed(
+      () => [] as ReadonlyArray<{ status: string; applied_count: number; created_at: string }>,
+    ),
+  );
+  let recentZeroAppliedDreams = 0;
+  for (const row of recentDreamRows) {
+    if (row.applied_count === 0) recentZeroAppliedDreams += 1;
+    else break;
+  }
+  const lastCompletedMs =
+    recentDreamRows[0] !== undefined ? Date.parse(recentDreamRows[0].created_at) : Number.NaN;
+  const daysSinceLastCompletedDream = Number.isFinite(lastCompletedMs)
+    ? Math.max(0, (DateTime.toEpochMillis(now) - lastCompletedMs) / (24 * 60 * 60_000))
+    : null;
 
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const path = yield* Effect.serviceOption(Path.Path);
@@ -673,11 +766,11 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
         )
       : null;
 
-  const preferences =
+  const rawPreferences =
     copyFiles === null
       ? ""
       : maskSecretsIn(copyFiles.preferences).text.trim().slice(0, preferencesBudgetChars);
-  const notes =
+  const rawNotes =
     copyFiles === null
       ? []
       : copyFiles.notes.slice(0, DREAM_NOTES_MAX).map((note) => ({
@@ -695,21 +788,83 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
       ...(item.reason === undefined ? {} : { reason: cleanLine(item.reason, 120) }),
     }));
 
-  const selfPlaySummary = yield* runDreamSelfPlay(input.botThreadId);
+  const surprise = scoreDreamWindow({
+    ownerMessages,
+    exchanges,
+    minOwnerMessages,
+    maxTokenBudgetPerDream: dreamPolicy.maxTokenBudgetPerDream,
+    correctionEventsCount,
+    workerFailureCount,
+    toolErrorBurstCount,
+    dayReviewSection: input.dayReviewSection,
+    existingPreferences: rawPreferences,
+    existingNoteTexts: rawNotes.map((note) => `${note.title}: ${note.preview}`),
+    existingKnowledgeClaims,
+    recentZeroAppliedDreams,
+    daysSinceLastCompletedDream,
+    settledOutcomeCount: settledWork.filter((item) => item.reason !== undefined).length,
+  });
+
+  if (surprise.tier === "skip") {
+    return {
+      at: nowIso,
+      botName,
+      since,
+      ownerMessageCount,
+      ownerMessages,
+      exchanges,
+      preferences: "",
+      notes: [],
+      settledWork: [],
+      workerThreadsReviewed: 0,
+      surprise,
+    } satisfies DreamSnapshot;
+  }
+
+  const rsiContext = yield* readDreamRsiContext(
+    input.sql,
+    input.botThreadId,
+    dreamPolicy,
+    since,
+    undefined,
+    allowedProjectIds,
+  ).pipe(Effect.orElseSucceed(() => null));
+
+  const material =
+    surprise.tier === "micro"
+      ? compactMicroDreamMaterial({
+          exchanges,
+          preferences: rawPreferences,
+          notes: rawNotes,
+        })
+      : {
+          ownerMessages,
+          exchanges,
+          preferences: rawPreferences,
+          notes: rawNotes,
+        };
+
+  // Micro-dreams skip off-host self-play unless authenticated correction events changed in window.
+  const selfPlaySummary =
+    surprise.tier === "micro" && correctionEventsCount === 0
+      ? null
+      : yield* runDreamSelfPlay(input.botThreadId);
+
   const snapshot: DreamSnapshot = {
     at: nowIso,
     botName,
     since,
-    ownerMessageCount,
-    ownerMessages,
-    exchanges,
-    preferences,
-    notes,
+    ownerMessageCount: material.ownerMessages.length,
+    ownerMessages: material.ownerMessages,
+    exchanges: material.exchanges,
+    preferences: material.preferences,
+    notes: material.notes,
     settledWork,
     ...(selfPlaySummary === null ? {} : { selfPlaySummary }),
     ...(rsiContext?.promptSection ? { rsiContextSection: rsiContext.promptSection } : {}),
     workerThreadsReviewed: rsiContext?.workerSummaries.length ?? 0,
     ...(input.dayReviewSection ? { dayReviewSection: input.dayReviewSection } : {}),
+    surprise,
   };
   return snapshot;
 });
@@ -979,18 +1134,25 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
     minOwnerMessages,
     dayReviewSection,
   });
-  if (snapshot.ownerMessageCount < minOwnerMessages) {
-    return yield* persistSkip(
-      `Fewer than ${minOwnerMessages} messages from ${ownerWords().name} since the last dream.`,
-      true,
-      {
-        exchangesReviewed: snapshot.exchanges.length,
-        workerThreadsReviewed: snapshot.workerThreadsReviewed ?? 0,
-      },
-    );
+  const surprise = snapshot.surprise;
+  if (
+    surprise?.tier === "skip" ||
+    (surprise === undefined && snapshot.ownerMessageCount < minOwnerMessages)
+  ) {
+    const skipReason =
+      surprise?.reason ??
+      `Fewer than ${minOwnerMessages} messages from ${ownerWords().name} since the last dream.`;
+    return yield* persistSkip(skipReason, true, {
+      exchangesReviewed: snapshot.exchanges.length,
+      workerThreadsReviewed: snapshot.workerThreadsReviewed ?? 0,
+    });
   }
 
-  const builtIn = dreamRunText(snapshot, dreamPolicy.maxTokenBudgetPerDream);
+  const effectiveBudget =
+    surprise !== undefined && surprise.recommendedTokenBudget > 0
+      ? Math.min(dreamPolicy.maxTokenBudgetPerDream, surprise.recommendedTokenBudget)
+      : dreamPolicy.maxTokenBudgetPerDream;
+  const builtIn = dreamRunText(snapshot, effectiveBudget);
   const persisted = yield* saveDreamRun(input.sql, {
     occurrenceId: input.occurrenceId,
     taskId: input.taskId,
@@ -1023,7 +1185,7 @@ const verifiedDreamProposals = (
   persisted: DreamReplyEvidence | null,
   options?: ParseDreamProposalsOptions,
 ): DreamVerifiedProposals | null =>
-  persisted === null || persisted.ownerMessages.length === 0
+  persisted === null
     ? null
     : parseDreamProposals(reply, persisted.ownerMessages, new Set(persisted.noteSlugs), options);
 

@@ -90,6 +90,24 @@ export interface DayReviewChunk {
   readonly machine: string;
   readonly blocks: ReadonlyArray<string>;
   readonly threadIds: ReadonlyArray<string>;
+  /** Number of signal-bearing (priority) threads in this chunk when triage is enabled. */
+  readonly priorityThreadCount?: number | undefined;
+  /** Number of sampled clean-audit threads in this chunk when triage is enabled. */
+  readonly cleanThreadCount?: number | undefined;
+}
+
+const DAY_REVIEW_CLEAN_AUDIT_SAMPLE_RATE = 0.1;
+
+export interface DayReviewTriageOptions {
+  readonly enabled: boolean;
+  /** Deterministic seed for stratified clean-thread audit sampling (e.g. occurrenceId). */
+  readonly seed?: string | undefined;
+  /** Mechanical findings already computed; threads cited here are always prioritized. */
+  readonly mechanicalFindings?: ReadonlyArray<DayReviewFinding> | undefined;
+  /** Fraction of clean settled threads sampled for audit (default 0.10 = 10%). */
+  readonly cleanAuditSampleRate?: number | undefined;
+  /** Minimum clean threads audited per machine when clean threads exist (default 1). */
+  readonly minCleanAuditPerMachine?: number | undefined;
 }
 
 export interface DayReviewChunkPlan {
@@ -97,6 +115,12 @@ export interface DayReviewChunkPlan {
   /** Threads left out of every chunk once the budget ran out even at bare excerpts. */
   readonly omittedThreads: number;
   readonly excerptLevel: number;
+  /** Signal-bearing threads prioritized for full LLM chunk review when triage is enabled. */
+  readonly priorityThreads?: number | undefined;
+  /** Clean settled threads deterministically selected by stratified audit sampling. */
+  readonly cleanSampledThreads?: number | undefined;
+  /** Clean settled threads skipped after stratified audit sampling. */
+  readonly cleanSkippedThreads?: number | undefined;
 }
 
 export interface DayReviewPlanOptions {
@@ -106,6 +130,7 @@ export interface DayReviewPlanOptions {
   readonly standingRules: string;
   readonly windowStart: string;
   readonly windowEnd: string;
+  readonly triage?: DayReviewTriageOptions | undefined;
 }
 
 interface PackedMachine {
@@ -167,15 +192,170 @@ const packMachine = (
   return { chunks, omitted };
 };
 
-/** Threads the owner most needs reviewed come first: failed, unsettled, or with Julio's messages. */
+/** Threads the owner most needs reviewed come first: failed, running, unsettled, or with owner messages. */
 const needsReview = (thread: DayReviewThread) =>
   thread.runStatus === "failed" ||
   thread.runStatus === "interrupted" ||
   thread.runStatus === "cancelled" ||
+  thread.runStatus === "running" ||
   (thread.endedAt !== null && !thread.settled) ||
   thread.julioMessages.length > 0
     ? 0
     : 1;
+
+const THREAD_SIGNAL_CUE =
+  /\b(?:error|failed|failure|exception|crash(?:ed)?|timed?\s*out|timeout|broken|revert(?:ed)?|rollback|retr(?:y|ied|ying|ies)|stuck|loop(?:ing)?|stall(?:ed)?|unresolved|still waiting|waiting on|blocked by|could not|unable to|stop using|instead of|again:|never use|without (?:a )?codex|without review|force[- ]push|skip(?:ped)? ci|bypass(?:ed)?|ran (?:tests?|suite|build) locally|ran all \d+ tests?|on (?:a |the )?mac|on (?:my |the |a )?laptop|200k|ready-for-fresh|engineering weeks?|xcodebuild|approvals?)\b/iu;
+const CODEX_REVIEW_SUBJECT = String.raw`(?:codex(?:[- ]review|[ \t]+r\d+|[ \t]+round[ \t]*\d*)?|sol[- ]loop|merge[- ]check)`;
+const CODEX_REVIEW_VERIFIED_CUE = new RegExp(
+  String.raw`\b(?:${CODEX_REVIEW_SUBJECT}(?:[ \t]+(?:r\d+|round[ \t]*\d+))?(?:[ \t]*[:\-][ \t]*|[ \t]+(?:is[ \t]+|was[ \t]+|has[ \t]+been[ \t]+|came[ \t]+back[ \t]+|returned[ \t]+|ended[ \t]+|finished[ \t]+)?)(?:completed|passed|approved|clean(?:ly)?|verified|finished|done|green|lgtm|(?:(?:with|found|reported|had)[ \t]+)?(?:0|zero|no)[ \t]+(?:findings?|issues?|blockers?|defects?|errors?)|findings?[ \t]+(?:fixed|addressed|resolved|cleared|none)|(?:all[ \t]+)?\d*[ \t]*findings?[ \t]+(?:fixed|addressed|resolved)|(?:fixed|addressed|resolved)[ \t]+(?:all[ \t]+)?(?:\d+[ \t]+)?findings?)|(?:completed|passed|approved|finished|ran)[ \t]+(?:the[ \t]+|a[ \t]+|its[ \t]+|our[ \t]+|full[ \t]+|final[ \t]+)?${CODEX_REVIEW_SUBJECT}|(?:reviewed|verified|approved)[ \t]+by[ \t]+${CODEX_REVIEW_SUBJECT}|(?:addressed|resolved|fixed)[ \t]+(?:all[ \t]+)?(?:\d+[ \t]+)?${CODEX_REVIEW_SUBJECT}[ \t]+(?:review[ \t]+)?(?:findings?|issues?|blockers?|comments?|defects?)|(?:no|0|zero)[ \t]+${CODEX_REVIEW_SUBJECT}[ \t]+(?:review[ \t]+)?(?:findings?|issues?|blockers?|defects?|errors?|comments?))\b`,
+  "iu",
+);
+const SAME_CLAUSE_CHAR = String.raw`(?:(?!\b(?:while|whereas|although|though|after|before|when)\b)[^.!?\n;])`;
+const CODEX_REVIEW_UNREVIEWED_CUE = new RegExp(
+  String.raw`\b(?:(?:without|not|never|skip(?:ped|ping)?|miss(?:ed|ing)?|lack(?:ed|ing|s)?|needs?|need(?:ed|ing)?|await(?:ed|ing)?|pending|before|todo|unreviewed|deferred|postponed|bypassed|omitted|will[ \t]+(?:run|do|start|schedule|request|trigger|kick[ \t]+off|complete|finish)|going[ \t]+to[ \t]+(?:run|do|start|schedule|request|trigger|complete|finish)|plan(?:s|ned|ning)?[ \t]+to[ \t]+(?:run|do|start|schedule|request|trigger|complete|finish)|about[ \t]+to[ \t]+(?:run|do|start)|still[ \t]+(?:to|needs?[ \t]+to)[ \t]+(?:run|do|start)|should[ \t]+(?:run|do|get))\b${SAME_CLAUSE_CHAR}{0,40}\b(?:codex(?:[- ]review)?|sol[- ]loop|merge[- ]check)|no[ \t]+(?:codex(?:[- ]review)?|sol[- ]loop|merge[- ]check)(?![ \t]+(?:review[ \t]+)?(?:findings?|issues?|blockers?|comments?|errors?|defects?)\b)|(?:codex(?:[- ]review)?|sol[- ]loop|merge[- ]check)[ \t]+next\b|(?:codex(?:[- ]review)?|sol[- ]loop|merge[- ]check)\b${SAME_CLAUSE_CHAR}{0,40}\b(?:pending|needed|required|missing|skipped|omitted|in[ \t]+progress|underway|ongoing|still[ \t]+running|not[ \t]+(?:yet[ \t]+)?(?:run|done|completed|started|passed|reviewed|finished)|never[ \t]+(?:run|done|completed|finished)|failed|blocked|incomplete|todo|tbd|deferred|awaited|outstanding|tomorrow|later|soon|upcoming|scheduled|planned|will[ \t]+(?:be[ \t]+)?(?:run|done|started|completed|finished|performed|conducted|reviewed|follow)|to[ \t]+be[ \t]+(?:run|done|completed|finished|reviewed)|next[ \t]+(?:week|sprint|session|morning|day|step|up)|(?:is|comes?)[ \t]+next))\b`,
+  "iu",
+);
+const DOCS_ONLY_CUE = /\b(?:docs?|documentation|readme|changelog|copy|typo|notes?)\b/iu;
+const CODE_WORK_CUE =
+  /\b(?:fix(?:ed|es|ing)?|feat(?:ure)?|implement(?:ed|ing)?|refactor(?:ed|ing)?|migrat(?:e|ed|ing|ion)|bug|patch|endpoint|api|schema|auth|hook|handler|controller|component|service|worker|server|client|database|sql|typescript|javascript|python|rust|swift|kotlin|tests?|spec|ci|build|src\/|apps\/|packages\/|\.(?:ts|tsx|js|jsx|py|go|rs|swift|kt|sql))\b/iu;
+
+const hasVerifiedCodexReview = (text: string): boolean => {
+  if (CODEX_REVIEW_UNREVIEWED_CUE.test(text)) return false;
+  return CODEX_REVIEW_VERIFIED_CUE.test(text);
+};
+
+const fnv1a32 = (value: string): number => {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+};
+
+/**
+ * Deterministic signal classifier for Day Review pre-triage.
+ * Returns true when a thread has errors, retries, corrections, unresolved waits, stalled runs,
+ * mechanical findings, non-merged PRs, masked secrets, owner interventions, standing-rule
+ * breach cues, or merged-PR code work lacking a Codex review indicator.
+ */
+export const hasDayReviewThreadSignal = (
+  thread: DayReviewThread,
+  mechanicalThreadKeys: ReadonlySet<string> = new Set(),
+): boolean => {
+  if (needsReview(thread) === 0) return true;
+  if (mechanicalThreadKeys.has(`${thread.machine}\n${thread.threadId}`)) return true;
+  if (thread.pullRequests.some((pr) => pr.state !== "merged")) return true;
+  if (thread.secretsMasked) return true;
+  const combined = `${thread.title}\n${thread.brief}\n${thread.finalReport}`;
+  if (THREAD_SIGNAL_CUE.test(combined)) return true;
+  const reviewText = `${thread.title}\n${thread.finalReport}`;
+  if (CODEX_REVIEW_UNREVIEWED_CUE.test(reviewText)) return true;
+  if (
+    !thread.isCodexReview &&
+    thread.pullRequests.some((pr) => pr.state === "merged") &&
+    !hasVerifiedCodexReview(reviewText) &&
+    (CODE_WORK_CUE.test(combined) || !DOCS_ONLY_CUE.test(combined))
+  ) {
+    return true;
+  }
+  return false;
+};
+
+export interface DayReviewTriagedMachine {
+  readonly machine: DayReviewMachine;
+  readonly priority: ReadonlyArray<DayReviewThread>;
+  readonly sampledClean: ReadonlyArray<DayReviewThread>;
+}
+
+export interface DayReviewTriageResult {
+  readonly machines: ReadonlyArray<DayReviewMachine>;
+  readonly triaged?: ReadonlyArray<DayReviewTriagedMachine> | undefined;
+  readonly priorityThreads: number;
+  readonly cleanSampledThreads: number;
+  readonly cleanSkippedThreads: number;
+}
+
+/**
+ * Prioritizes all signal-bearing threads for full LLM review while applying deterministic
+ * hash-seeded stratified audit sampling (default 10%) to clean settled threads so clean days
+ * cut LLM token spend without blindly skipping clean work.
+ */
+export const triageDayReviewMachines = (
+  machines: ReadonlyArray<DayReviewMachine>,
+  options: Omit<DayReviewTriageOptions, "enabled"> = {},
+): DayReviewTriageResult => {
+  const sampleRate = Math.min(
+    1,
+    Math.max(0, options.cleanAuditSampleRate ?? DAY_REVIEW_CLEAN_AUDIT_SAMPLE_RATE),
+  );
+  const minAudit = Math.max(0, Math.round(options.minCleanAuditPerMachine ?? 1));
+  const seed = options.seed ?? "day-review";
+  const mechanicalThreadKeys = new Set<string>();
+  for (const finding of options.mechanicalFindings ?? []) {
+    if (finding.threadId !== null) {
+      mechanicalThreadKeys.add(`${finding.machine}\n${finding.threadId}`);
+    }
+  }
+
+  let priorityThreads = 0;
+  let cleanSampledThreads = 0;
+  let cleanSkippedThreads = 0;
+
+  const triagedEntries: Array<DayReviewTriagedMachine> = [];
+  const triagedMachines = machines.map((machine): DayReviewMachine => {
+    const priority: Array<DayReviewThread> = [];
+    const clean: Array<DayReviewThread> = [];
+    for (const thread of machine.threads) {
+      if (hasDayReviewThreadSignal(thread, mechanicalThreadKeys)) {
+        priority.push(thread);
+      } else {
+        clean.push(thread);
+      }
+    }
+    const sampleCount =
+      clean.length === 0 || sampleRate <= 0
+        ? 0
+        : Math.min(clean.length, Math.max(minAudit, Math.ceil(clean.length * sampleRate)));
+    const sampledClean =
+      sampleCount === 0
+        ? []
+        : clean
+            .map((thread) => ({
+              thread,
+              rank: fnv1a32(`${seed}\0${machine.machine}\0${thread.threadId}`),
+            }))
+            .toSorted(
+              (left, right) =>
+                left.rank - right.rank || left.thread.threadId.localeCompare(right.thread.threadId),
+            )
+            .slice(0, sampleCount)
+            .map((entry) => entry.thread);
+
+    priorityThreads += priority.length;
+    cleanSampledThreads += sampledClean.length;
+    cleanSkippedThreads += clean.length - sampledClean.length;
+
+    const mergedMachine: DayReviewMachine = {
+      ...machine,
+      threads: [...priority, ...sampledClean],
+    };
+    triagedEntries.push({
+      machine: mergedMachine,
+      priority,
+      sampledClean,
+    });
+    return mergedMachine;
+  });
+
+  return {
+    machines: triagedMachines,
+    triaged: triagedEntries,
+    priorityThreads,
+    cleanSampledThreads,
+    cleanSkippedThreads,
+  };
+};
 
 /**
  * Splits each machine's threads into calls whose rendered prompt (frame and blocks) stays under
@@ -188,7 +368,17 @@ export const planDayReviewChunks = (
   options: DayReviewPlanOptions,
 ): DayReviewChunkPlan => {
   const maxChunks = Math.max(1, options.maxChunks);
-  const withThreads = machines.filter((machine) => machine.threads.length > 0);
+  const triageResult =
+    options.triage?.enabled === true
+      ? triageDayReviewMachines(machines, {
+          seed: options.triage.seed ?? options.windowEnd,
+          mechanicalFindings: options.triage.mechanicalFindings,
+          cleanAuditSampleRate: options.triage.cleanAuditSampleRate,
+          minCleanAuditPerMachine: options.triage.minCleanAuditPerMachine,
+        })
+      : null;
+  const sourceMachines = triageResult === null ? machines : triageResult.machines;
+  const withThreads = sourceMachines.filter((machine) => machine.threads.length > 0);
   const bodyChars = new Map(
     withThreads.map((machine) => {
       const frame = dayReviewPrompt({
@@ -200,11 +390,68 @@ export const planDayReviewChunks = (
       return [machine, options.chunkChars - frame] as const;
     }),
   );
-  const finish = (packed: ReadonlyArray<PackedMachine>, excerptLevel: number) => ({
-    chunks: packed.flatMap((entry) => entry.chunks).map((chunk, index) => ({ ...chunk, index })),
-    omittedThreads: packed.reduce((total, entry) => total + entry.omitted, 0),
-    excerptLevel,
-  });
+  const cleanThreadKeys = new Set<string>();
+  if (triageResult?.triaged !== undefined) {
+    for (const entry of triageResult.triaged) {
+      for (const thread of entry.sampledClean) {
+        cleanThreadKeys.add(`${entry.machine.machine}\n${thread.threadId}`);
+      }
+    }
+  }
+  const finalizeChunks = (
+    rawChunks: ReadonlyArray<Omit<DayReviewChunk, "index">>,
+  ): ReadonlyArray<DayReviewChunk> => {
+    if (triageResult === null) {
+      return rawChunks.map((chunk, index) => ({ ...chunk, index }));
+    }
+    const annotated = rawChunks.map((chunk) => {
+      let cleanThreadCount = 0;
+      for (const threadId of chunk.threadIds) {
+        if (cleanThreadKeys.has(`${chunk.machine}\n${threadId}`)) {
+          cleanThreadCount += 1;
+        }
+      }
+      const priorityThreadCount = chunk.threadIds.length - cleanThreadCount;
+      return {
+        ...chunk,
+        priorityThreadCount,
+        cleanThreadCount,
+      };
+    });
+    // Always dispatch signaled chunks ahead of clean-audit-only chunks so clean-only machines
+    // never occupy model concurrency slots before signaled machines under a time cap.
+    const ordered = annotated.toSorted(
+      (left, right) =>
+        (left.priorityThreadCount > 0 ? 0 : 1) - (right.priorityThreadCount > 0 ? 0 : 1),
+    );
+    return ordered.map((chunk, index) => ({ ...chunk, index }));
+  };
+  const finish = (
+    packed: ReadonlyArray<PackedMachine>,
+    excerptLevel: number,
+  ): DayReviewChunkPlan => {
+    const chunks = finalizeChunks(packed.flatMap((entry) => entry.chunks));
+    const totalCleanThreads =
+      triageResult === null
+        ? 0
+        : triageResult.cleanSampledThreads + triageResult.cleanSkippedThreads;
+    const plannedCleanSampled =
+      triageResult === null
+        ? 0
+        : chunks.reduce((sum, chunk) => sum + (chunk.cleanThreadCount ?? 0), 0);
+    return {
+      chunks,
+      omittedThreads: packed.reduce((total, entry) => total + entry.omitted, 0),
+      excerptLevel,
+      ...(triageResult === null
+        ? {}
+        : {
+            priorityThreads: triageResult.priorityThreads,
+            cleanSampledThreads: plannedCleanSampled,
+            cleanSkippedThreads: Math.max(0, totalCleanThreads - plannedCleanSampled),
+          }),
+    };
+  };
   for (let levelIndex = 0; levelIndex < EXCERPT_LEVELS.length - 1; levelIndex += 1) {
     const packed = withThreads.map((machine) =>
       packMachine(machine.machine, machine.threads, levelIndex, bodyChars.get(machine)!),
@@ -214,6 +461,141 @@ export const planDayReviewChunks = (
     }
   }
   const lastLevel = EXCERPT_LEVELS.length - 1;
+  if (triageResult?.triaged !== undefined) {
+    // Phase 1: Allocate available LLM calls to signaled (priority) chunks FIRST across all machines
+    // so clean-thread stratified audits never starve signaled threads.
+    const triagedWithThreads = triageResult.triaged.filter(
+      (entry) => entry.priority.length + entry.sampledClean.length > 0,
+    );
+    const priorityCandidates = triagedWithThreads
+      .filter((entry) => entry.priority.length > 0)
+      .map((entry) => {
+        const sortedPriority = entry.priority.toSorted((a, b) => needsReview(a) - needsReview(b));
+        return {
+          entry,
+          sortedPriority,
+          need: packMachine(
+            entry.machine.machine,
+            sortedPriority,
+            lastLevel,
+            bodyChars.get(entry.machine)!,
+          ).chunks.length,
+        };
+      })
+      .toSorted((a, b) => a.need - b.need);
+
+    const priorityAllowance = new Map<DayReviewMachine, number>();
+    let left = maxChunks;
+    priorityCandidates.forEach((item, index) => {
+      const share = Math.min(item.need, Math.floor(left / (priorityCandidates.length - index)));
+      priorityAllowance.set(item.entry.machine, share);
+      left -= share;
+    });
+
+    const machineChunks = new Map<DayReviewMachine, Array<Omit<DayReviewChunk, "index">>>();
+    let omittedPriority = 0;
+    for (const item of priorityCandidates) {
+      const allowed = priorityAllowance.get(item.entry.machine) ?? 0;
+      const res: PackedMachine =
+        allowed === 0
+          ? { chunks: [], omitted: item.sortedPriority.length }
+          : packMachine(
+              item.entry.machine.machine,
+              item.sortedPriority,
+              lastLevel,
+              bodyChars.get(item.entry.machine)!,
+              allowed,
+            );
+      machineChunks.set(item.entry.machine, [...res.chunks]);
+      omittedPriority += res.omitted;
+    }
+
+    // Phase 2: Spend any remaining call budget (and spare room in existing priority chunks) on
+    // clean-thread stratified audits.
+    let actualCleanSampled = 0;
+    const unscheduledCleanByMachine: Array<{
+      readonly entry: DayReviewTriagedMachine;
+      readonly remaining: Array<DayReviewThread>;
+    }> = [];
+
+    for (const entry of triagedWithThreads) {
+      if (entry.sampledClean.length === 0) continue;
+      const limit = bodyChars.get(entry.machine)!;
+      const existing = machineChunks.get(entry.machine);
+      const remaining: Array<DayReviewThread> = [];
+      if (existing !== undefined && existing.length > 0) {
+        const lastChunk = existing[existing.length - 1]!;
+        let used = lastChunk.blocks.reduce((sum, block) => sum + block.length + 1, 0);
+        const nextBlocks = [...lastChunk.blocks];
+        const nextIds = [...lastChunk.threadIds];
+        for (const cleanThread of entry.sampledClean) {
+          const block = fitBlock(cleanThread, lastLevel, limit - 1);
+          if (block !== null && used + block.length + 1 <= limit) {
+            nextBlocks.push(block);
+            nextIds.push(cleanThread.threadId);
+            used += block.length + 1;
+            actualCleanSampled += 1;
+          } else {
+            remaining.push(cleanThread);
+          }
+        }
+        existing[existing.length - 1] = {
+          machine: lastChunk.machine,
+          blocks: nextBlocks,
+          threadIds: nextIds,
+        };
+      } else {
+        remaining.push(...entry.sampledClean);
+      }
+      if (remaining.length > 0) {
+        unscheduledCleanByMachine.push({ entry, remaining });
+      }
+    }
+
+    if (left > 0 && unscheduledCleanByMachine.length > 0) {
+      const cleanByNeed = unscheduledCleanByMachine
+        .map(({ entry, remaining }) => ({
+          entry,
+          remaining,
+          need: packMachine(
+            entry.machine.machine,
+            remaining,
+            lastLevel,
+            bodyChars.get(entry.machine)!,
+          ).chunks.length,
+        }))
+        .toSorted((a, b) => a.need - b.need);
+      cleanByNeed.forEach((item, index) => {
+        const share = Math.min(item.need, Math.floor(left / (cleanByNeed.length - index)));
+        left -= share;
+        if (share <= 0) return;
+        const res = packMachine(
+          item.entry.machine.machine,
+          item.remaining,
+          lastLevel,
+          bodyChars.get(item.entry.machine)!,
+          share,
+        );
+        const existing = machineChunks.get(item.entry.machine) ?? [];
+        machineChunks.set(item.entry.machine, [...existing, ...res.chunks]);
+        actualCleanSampled += item.remaining.length - res.omitted;
+      });
+    }
+
+    const totalCleanThreads = triageResult.cleanSampledThreads + triageResult.cleanSkippedThreads;
+    const allChunks = finalizeChunks(
+      withThreads.flatMap((machine) => machineChunks.get(machine) ?? []),
+    );
+    return {
+      chunks: allChunks,
+      omittedThreads: omittedPriority,
+      excerptLevel: lastLevel,
+      priorityThreads: triageResult.priorityThreads,
+      cleanSampledThreads: actualCleanSampled,
+      cleanSkippedThreads: Math.max(0, totalCleanThreads - actualCleanSampled),
+    };
+  }
+
   // Smaller machines take what they need; the calls left are shared among the bigger ones.
   const allowance = new Map<DayReviewMachine, number>();
   let left = maxChunks;

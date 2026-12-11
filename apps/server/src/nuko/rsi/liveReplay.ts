@@ -24,6 +24,8 @@ export interface LiveMemoryReplayCandidate {
   readonly stale?: boolean | undefined;
   readonly confidence?: number | undefined;
   readonly ageHours?: number | undefined;
+  readonly engineRank?: number | undefined;
+  readonly precomputedRelevance?: number | undefined;
 }
 
 export interface LiveMemoryReplayPayload {
@@ -301,7 +303,10 @@ export const evaluateLiveMemoryReplayCase = (
     stale: cand.stale === true,
     confidence: cand.confidence,
     ageHours: cand.ageHours,
-    baseRank: index,
+    baseRank: cand.engineRank ?? index,
+    ...(cand.precomputedRelevance === undefined
+      ? {}
+      : { precomputedRelevance: cand.precomputedRelevance }),
   }));
   const idByMatch = new Map<MemoryCandidate, string>(
     matches.map((match, index) => [match, payload.candidates[index]!.id]),

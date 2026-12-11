@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { invalidateTurnRecallCache } from "../memory/engines.ts";
 import { factWords, nearDuplicate } from "../memory/hygiene.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import {
@@ -20,6 +21,10 @@ import {
   supersedesPendingState,
 } from "../memory/stateTransition.ts";
 import { encodeRsiJson, knowledgeFromRow, type KnowledgeRow } from "./store.ts";
+
+const invalidateKnowledgeRecallCache = (botThreadId: ThreadId, scope: string): void => {
+  invalidateTurnRecallCache(botThreadId, scope === "private" ? "own" : "both");
+};
 
 const STOPWORDS = new Set([
   "a",
@@ -943,6 +948,7 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
       updated_at: nowIso,
     };
 
+    invalidateKnowledgeRecallCache(input.botThreadId, input.scope);
     return {
       entry: knowledgeFromRow(updatedRow, nowMs),
       action: "consolidated",
@@ -1022,6 +1028,7 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
     updated_at: nowIso,
   };
 
+  invalidateKnowledgeRecallCache(input.botThreadId, input.scope);
   return {
     entry: knowledgeFromRow(insertedRow, nowMs),
     action: contradictsId === null ? "created" : "contradicted_prior",
@@ -1230,6 +1237,7 @@ export const verifyKnowledge = Effect.fn("NukoRsi.verifyKnowledge")(function* (
     createdAt: nowIso,
   });
 
+  invalidateKnowledgeRecallCache(input.botThreadId, row.scope);
   return knowledgeFromRow(
     {
       ...row,
@@ -1392,6 +1400,7 @@ export const shareKnowledge = Effect.fn("NukoRsi.shareKnowledge")(function* (
       createdAt: nowIso,
     });
 
+    invalidateKnowledgeRecallCache(input.botThreadId, input.targetScope);
     return knowledgeFromRow(
       {
         ...matchingCopy,
@@ -1471,6 +1480,7 @@ export const shareKnowledge = Effect.fn("NukoRsi.shareKnowledge")(function* (
     createdAt: nowIso,
   });
 
+  invalidateKnowledgeRecallCache(input.botThreadId, input.targetScope);
   return knowledgeFromRow(
     {
       id: copyId,
@@ -1544,6 +1554,7 @@ export const retractKnowledge = Effect.fn("NukoRsi.retractKnowledge")(function* 
     createdAt: nowIso,
   });
 
+  invalidateKnowledgeRecallCache(input.botThreadId, row.scope);
   return knowledgeFromRow(
     {
       ...row,
@@ -1615,6 +1626,7 @@ export const rollbackKnowledgeVersion = Effect.fn("NukoRsi.rollbackKnowledgeVers
     createdAt: nowIso,
   });
 
+  invalidateKnowledgeRecallCache(input.botThreadId, row.scope);
   return knowledgeFromRow(
     {
       ...row,
@@ -1677,6 +1689,7 @@ export const markKnowledgeStale = Effect.fn("NukoRsi.markKnowledgeStale")(functi
     createdAt: nowIso,
   });
 
+  invalidateKnowledgeRecallCache(input.botThreadId, row.scope);
   return knowledgeFromRow(
     {
       ...row,

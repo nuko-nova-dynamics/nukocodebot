@@ -22,6 +22,7 @@ import {
   DAY_REVIEW_SECTION_MAX_CHARS,
   type DayReviewInput,
   dayReviewSection,
+  dayReviewWeaknessFingerprint,
   maskPhones,
   runDayReviewStage,
   sendDayReviewToRsi,
@@ -31,7 +32,9 @@ import {
   clampDayReviewModel,
   dayReviewPrompt,
   type DayReviewGenerate,
+  hasDayReviewThreadSignal,
   planDayReviewChunks,
+  triageDayReviewMachines,
 } from "./model.ts";
 import { withoutClaudeUnderManagedHooks } from "./routine.ts";
 import { ensureDayReviewTable, findDayReview, saveDayReview } from "./store.ts";
@@ -760,7 +763,7 @@ describe("day review stage", () => {
       yield* saveDayReview(sql, nightN);
       const frequency = () =>
         sql<{ readonly frequency: number }>`
-          SELECT frequency FROM nuko_rsi_weaknesses WHERE fingerprint = 'day_review:pr_open_unwatched'
+          SELECT frequency FROM nuko_rsi_weaknesses WHERE fingerprint = 'day_review:pr_open_unwatched:acme-app'
         `.pipe(Effect.map((rows) => rows.map((row) => row.frequency)));
       const nextNight = baseInput(sql, {
         occurrenceId: "occ:2",
@@ -808,7 +811,7 @@ describe("day review stage", () => {
       const resolvedAt = "2026-12-11T10:00:00.000Z";
       yield* sql`
         UPDATE nuko_rsi_weaknesses SET status = 'resolved', updated_at = ${resolvedAt}
-        WHERE fingerprint = 'day_review:pr_open_unwatched'
+        WHERE fingerprint = 'day_review:pr_open_unwatched:acme-app'
       `;
       // Tonight's run already saved a record without findings; it delivers night N late.
       yield* saveDayReview(sql, {
@@ -826,7 +829,7 @@ describe("day review stage", () => {
         readonly updated_at: string;
       }>`
         SELECT frequency, status, updated_at FROM nuko_rsi_weaknesses
-        WHERE fingerprint = 'day_review:pr_open_unwatched'
+        WHERE fingerprint = 'day_review:pr_open_unwatched:acme-app'
       `;
       assert.deepStrictEqual(
         rows.map((row) => ({ ...row })),
@@ -894,7 +897,7 @@ describe("day review stage", () => {
       yield* sendDayReviewToRsi(sql, saved);
       const frequency = () =>
         sql<{ readonly frequency: number }>`
-          SELECT frequency FROM nuko_rsi_weaknesses WHERE fingerprint = 'day_review:pr_open_unwatched'
+          SELECT frequency FROM nuko_rsi_weaknesses WHERE fingerprint = 'day_review:pr_open_unwatched:acme-app'
         `.pipe(Effect.map((rows) => rows.map((row) => row.frequency)));
       assert.deepStrictEqual(yield* frequency(), [1]);
       // The same problem on another night raises the weakness's frequency.
@@ -913,7 +916,7 @@ describe("day review stage", () => {
       yield* saveDayReview(sql, yield* computeDayReview(baseInput(sql), null));
       const frequency = () =>
         sql<{ readonly frequency: number }>`
-          SELECT frequency FROM nuko_rsi_weaknesses WHERE fingerprint = 'day_review:pr_open_unwatched'
+          SELECT frequency FROM nuko_rsi_weaknesses WHERE fingerprint = 'day_review:pr_open_unwatched:acme-app'
         `.pipe(Effect.map((rows) => rows.map((row) => row.frequency)));
       yield* runDayReviewStage(baseInput(sql));
       assert.deepStrictEqual(yield* frequency(), [1]);
@@ -1083,5 +1086,699 @@ describe("day review stage", () => {
       assert.strictEqual(digest(), before);
       NodeFS.rmSync(directory, { recursive: true, force: true });
     }),
+  );
+
+  it("prioritizes signal-bearing threads and applies deterministic 10% stratified audit sampling to clean settled threads", () => {
+    const signalThreads: Array<DayReviewThread> = [
+      thread({ threadId: "sig-failed", runStatus: "failed" }),
+      thread({ threadId: "sig-retry", finalReport: "Retried deployment 3 times after timeout." }),
+      thread({ threadId: "sig-wait", finalReport: "Still waiting on upstream API response." }),
+      thread({ threadId: "sig-owner", julioMessages: ["Stop using max effort on small tasks."] }),
+      thread({ threadId: "sig-stalled", runStatus: "running", endedAt: null }),
+    ];
+    const cleanThreads: Array<DayReviewThread> = Array.from({ length: 40 }, (_, idx) =>
+      thread({
+        threadId: `clean-${idx}`,
+        title: `Routine doc sync ${idx}`,
+        brief: `Update changelog entry ${idx}. ${"details ".repeat(120)}`,
+        finalReport: `Merged PR #${idx + 100} cleanly. ${"summary ".repeat(120)}`,
+      }),
+    );
+    for (const sig of signalThreads) assert.isTrue(hasDayReviewThreadSignal(sig));
+    for (const clean of cleanThreads) assert.isFalse(hasDayReviewThreadSignal(clean));
+
+    const inputMachines = [machine({ threads: [...cleanThreads, ...signalThreads] })];
+    const first = triageDayReviewMachines(inputMachines, { seed: "occ:triage-1" });
+    const repeat = triageDayReviewMachines(inputMachines, { seed: "occ:triage-1" });
+
+    assert.strictEqual(first.priorityThreads, 5);
+    assert.strictEqual(first.cleanSampledThreads, 4); // 10% of 40 = 4
+    assert.strictEqual(first.cleanSkippedThreads, 36);
+    const keptIds = first.machines[0]!.threads.map((t) => t.threadId);
+    assert.deepStrictEqual(
+      keptIds,
+      repeat.machines[0]!.threads.map((t) => t.threadId),
+    );
+    // All 5 signal threads are kept FIRST, ahead of the 4 sampled clean audit threads.
+    assert.deepStrictEqual(keptIds.slice(0, 5), [
+      "sig-failed",
+      "sig-retry",
+      "sig-wait",
+      "sig-owner",
+      "sig-stalled",
+    ]);
+
+    // Compare total prompt input chars on a 40-thread clean day: untriaged vs triaged (>=40% drop).
+    const cleanOnlyMachines = [machine({ threads: cleanThreads })];
+    const frame = {
+      chunkChars: 60_000,
+      maxChunks: 12,
+      standingRules: "Effort: every new worker starts at high.",
+      windowStart: SINCE,
+      windowEnd: UNTIL,
+    };
+    const baselinePlan = planDayReviewChunks(cleanOnlyMachines, frame);
+    const triagedPlan = planDayReviewChunks(cleanOnlyMachines, {
+      ...frame,
+      triage: { enabled: true, seed: "occ:clean-day" },
+    });
+    const baselineChars = baselinePlan.chunks.reduce(
+      (sum, chunk) => sum + dayReviewPrompt({ chunk, ...frame }).length,
+      0,
+    );
+    const triagedChars = triagedPlan.chunks.reduce(
+      (sum, chunk) => sum + dayReviewPrompt({ chunk, ...frame }).length,
+      0,
+    );
+    const reductionRatio = 1 - triagedChars / baselineChars;
+    assert.isAtLeast(reductionRatio, 0.4);
+    assert.strictEqual(triagedPlan.cleanSampledThreads, 4);
+    assert.strictEqual(triagedPlan.cleanSkippedThreads, 36);
+  });
+
+  it("catches standing-rule breach cues, prioritizes signaled chunks over clean audits under tight maxChunks, and computes stable weakness fingerprints", () => {
+    // 1. Expanded standing-rule breach cues & merged-PR code-work lacking Codex review indicator.
+    const breachThreads: Array<DayReviewThread> = [
+      thread({ threadId: "b-tests", finalReport: "Ran all 420 tests before pushing." }),
+      thread({ threadId: "b-laptop", finalReport: "Compiled the server on my laptop." }),
+      thread({ threadId: "b-200k", finalReport: "Hit the 200k context limit mid-run." }),
+      thread({ threadId: "b-fresh", finalReport: "Marked ready-for-fresh handoff." }),
+      thread({ threadId: "b-weeks", finalReport: "Estimated 2 engineering weeks for migration." }),
+      thread({ threadId: "b-xcode", finalReport: "Ran xcodebuild archive locally." }),
+      thread({ threadId: "b-approval", finalReport: "Proceeded without approval." }),
+      thread({
+        threadId: "b-unreviewed-code-pr",
+        title: "Fix auth token refresh",
+        brief: "Fix refresh race in apps/server/src/auth.ts",
+        finalReport: "Merged PR #412 after tests passed.",
+        pullRequests: [
+          {
+            url: "https://github.com/acme/app/pull/412",
+            number: 412,
+            state: "merged",
+            watched: false,
+          },
+        ],
+      }),
+    ];
+    for (const breach of breachThreads) {
+      assert.isTrue(hasDayReviewThreadSignal(breach), `expected signal for ${breach.threadId}`);
+    }
+    const reviewedCodePr = thread({
+      threadId: "clean-reviewed-pr",
+      title: "Fix auth token refresh",
+      brief: "Fix refresh race in apps/server/src/auth.ts",
+      finalReport: "Codex review passed cleanly. Merged PR #413.",
+      pullRequests: [
+        {
+          url: "https://github.com/acme/app/pull/413",
+          number: 413,
+          state: "merged",
+          watched: false,
+        },
+      ],
+    });
+    assert.isFalse(hasDayReviewThreadSignal(reviewedCodePr));
+
+    // Pending/unreviewed Codex phrases NEVER satisfy the Codex review indicator, and brief-only
+    // mentions never mask an unreviewed final report.
+    const unreviewedCodexPhrases = [
+      "Merged PR #414. Codex review pending.",
+      "Merged PR #414 without Codex.",
+      "Merged PR #414; needs Codex review.",
+      "Merged PR #414, no Codex review.",
+      "Merged PR #414; skipped Codex review.",
+      "Merged PR #414. Codex review not run.",
+      "Merged PR #414. Will run Codex review tomorrow",
+      "Merged PR #414. Going to run Codex review next.",
+      "Merged PR #414. Plan to run Codex review.",
+      "Merged PR #414. Fixed auth bug for Codex review.",
+    ];
+    for (const [idx, report] of unreviewedCodexPhrases.entries()) {
+      assert.isTrue(
+        hasDayReviewThreadSignal(
+          thread({
+            threadId: `unrev-${idx}`,
+            title: "Update billing webhook",
+            brief: "Update webhook handler in apps/server/src/billing.ts",
+            finalReport: report,
+            pullRequests: [
+              {
+                url: "https://github.com/acme/app/pull/414",
+                number: 414,
+                state: "merged",
+                watched: false,
+              },
+            ],
+          }),
+        ),
+        `expected unreviewed signal for report: ${report}`,
+      );
+    }
+    const unfinishedCodexReports = [
+      "Merged PR #414. Will run Codex review tomorrow",
+      "Merged PR #414. Codex review will be completed after the deployment",
+      "Merged PR #414. Unit tests passed while Codex review was in progress",
+    ];
+    for (const [idx, report] of unfinishedCodexReports.entries()) {
+      const deferredCodexThread = thread({
+        threadId: `deferred-codex-pr-${idx}`,
+        title: "Update billing webhook",
+        brief: "Update webhook handler in apps/server/src/billing.ts",
+        finalReport: report,
+        pullRequests: [
+          {
+            url: "https://github.com/acme/app/pull/414",
+            number: 414,
+            state: "merged",
+            watched: false,
+          },
+        ],
+      });
+      const deferredTriage = triageDayReviewMachines([
+        machine({ machine: "hermes-home", threads: [deferredCodexThread] }),
+      ]);
+      assert.strictEqual(deferredTriage.priorityThreads, 1, `expected priority for: ${report}`);
+      assert.strictEqual(
+        deferredTriage.cleanSampledThreads,
+        0,
+        `expected 0 sampled for: ${report}`,
+      );
+      assert.strictEqual(
+        deferredTriage.cleanSkippedThreads,
+        0,
+        `expected 0 skipped for: ${report}`,
+      );
+      assert.deepStrictEqual(
+        deferredTriage.triaged?.[0]?.priority.map((entry) => entry.threadId),
+        [`deferred-codex-pr-${idx}`],
+      );
+      assert.deepStrictEqual(deferredTriage.triaged?.[0]?.sampledClean ?? [], []);
+    }
+    // Never match across the newline between title and finalReport.
+    const crossNewlineThread = thread({
+      threadId: "cross-newline-codex-pr",
+      title: "Update billing webhook and run Codex review",
+      brief: "Update webhook handler in apps/server/src/billing.ts",
+      finalReport: "Passed unit tests. Merged PR #414.",
+      pullRequests: [
+        {
+          url: "https://github.com/acme/app/pull/414",
+          number: 414,
+          state: "merged",
+          watched: false,
+        },
+      ],
+    });
+    assert.isTrue(hasDayReviewThreadSignal(crossNewlineThread));
+    assert.strictEqual(
+      triageDayReviewMachines([machine({ machine: "hermes-home", threads: [crossNewlineThread] })])
+        .priorityThreads,
+      1,
+    );
+    // Completed review reports remain clean even with "found no issues" or a separate deployment clause.
+    for (const completedReport of [
+      "Merged PR #416. Codex review found no issues.",
+      "Merged PR #417. Codex review passed while deployment was in progress.",
+    ]) {
+      assert.isFalse(
+        hasDayReviewThreadSignal(
+          thread({
+            threadId: `completed-codex-${completedReport.length}`,
+            title: "Update billing webhook",
+            brief: "Update webhook handler in apps/server/src/billing.ts",
+            finalReport: completedReport,
+            pullRequests: [
+              {
+                url: "https://github.com/acme/app/pull/416",
+                number: 416,
+                state: "merged",
+                watched: false,
+              },
+            ],
+          }),
+        ),
+        `expected clean thread for completed review report: ${completedReport}`,
+      );
+    }
+    assert.isTrue(
+      hasDayReviewThreadSignal(
+        thread({
+          threadId: "brief-only-codex",
+          title: "Update billing webhook",
+          brief: "Update webhook handler in apps/server/src/billing.ts and run codex review.",
+          finalReport: "Merged PR #415 after unit tests passed.",
+          pullRequests: [
+            {
+              url: "https://github.com/acme/app/pull/415",
+              number: 415,
+              state: "merged",
+              watched: false,
+            },
+          ],
+        }),
+      ),
+    );
+    // Clean final report with "No Codex review issues found" and a brief requesting review stays clean.
+    assert.isFalse(
+      hasDayReviewThreadSignal(
+        thread({
+          threadId: "clean-no-codex-issues",
+          title: "Fix billing webhook",
+          brief: "Needs Codex review before merging apps/server/src/billing.ts.",
+          finalReport: "No Codex review issues found. Merged PR #416.",
+          pullRequests: [
+            {
+              url: "https://github.com/acme/app/pull/416",
+              number: 416,
+              state: "merged",
+              watched: false,
+            },
+          ],
+        }),
+      ),
+    );
+
+    // 2. Call allocation gives LLM calls to signaled chunks FIRST across all machines before clean audits,
+    //    and execution order ALWAYS dispatches signaled chunks ahead of clean-audit chunks even when
+    //    clean-only machines appear first in machine order (both normal and tight-budget paths).
+    const normalOrderPlan = planDayReviewChunks(
+      [
+        machine({
+          machine: "clean-first",
+          threads: [
+            thread({
+              threadId: "clean-only-1",
+              title: "Docs sync",
+              brief: "Update README.",
+              finalReport: "Docs updated.",
+            }),
+          ],
+        }),
+        machine({
+          machine: "signaled-second",
+          threads: [
+            thread({
+              threadId: "sig-only-1",
+              runStatus: "failed",
+              brief: "Fix build",
+              finalReport: "Build failed with exit 1.",
+            }),
+          ],
+        }),
+      ],
+      {
+        chunkChars: 60_000,
+        maxChunks: 12,
+        standingRules: "Effort: every new worker starts at high.",
+        windowStart: SINCE,
+        windowEnd: UNTIL,
+        triage: { enabled: true, seed: "occ:order-normal" },
+      },
+    );
+    assert.deepStrictEqual(
+      normalOrderPlan.chunks.map((chunk) => [
+        chunk.index,
+        chunk.machine,
+        chunk.priorityThreadCount,
+        chunk.cleanThreadCount,
+      ]),
+      [
+        [0, "signaled-second", 1, 0],
+        [1, "clean-first", 0, 1],
+      ],
+    );
+    const signaledMachine = machine({
+      machine: "busy-mac",
+      threads: Array.from({ length: 12 }, (_, idx) =>
+        thread({
+          threadId: `sig-${idx}`,
+          runStatus: "failed",
+          brief: `Failed task ${idx}. ${"detail ".repeat(40)}`,
+          finalReport: `Error on step ${idx}. ${"trace ".repeat(40)}`,
+        }),
+      ),
+    });
+    const cleanMachine = machine({
+      machine: "quiet-box",
+      threads: Array.from({ length: 10 }, (_, idx) =>
+        thread({
+          threadId: `quiet-clean-${idx}`,
+          title: `Routine doc sync ${idx}`,
+          brief: `Update changelog ${idx}.`,
+          finalReport: `Synced docs ${idx}.`,
+        }),
+      ),
+    });
+    const tightPlan = planDayReviewChunks([cleanMachine, signaledMachine], {
+      chunkChars: 4_500,
+      maxChunks: 2,
+      standingRules: "Effort: every new worker starts at high.",
+      windowStart: SINCE,
+      windowEnd: UNTIL,
+      triage: { enabled: true, seed: "occ:tight" },
+    });
+    assert.strictEqual(tightPlan.chunks.length, 2);
+    assert.isTrue(
+      tightPlan.chunks.every((chunk) => chunk.machine === "busy-mac"),
+      "clean audit on quiet-box must not steal call budget from signaled threads on busy-mac",
+    );
+    assert.strictEqual(tightPlan.cleanSampledThreads, 0);
+    assert.strictEqual(tightPlan.cleanSkippedThreads, 10);
+
+    // 3. Stable weakness fingerprints:
+    // Known rules stay identical across different suggestedAction wording.
+    const ruleNight1: DayReviewFinding = {
+      kind: "standing_rule_broken",
+      severity: 2,
+      machine: "hermes-home",
+      threadId: "t1",
+      threadTitle: "Run tests",
+      evidence: "Ran pnpm test locally on MacBook instead of instabox.",
+      suggestedAction: "Run heavy test suites on instabox.",
+      source: "model",
+      fingerprint: "standing_rule_broken:hermes-home:t1",
+    };
+    const ruleNight2: DayReviewFinding = {
+      kind: "standing_rule_broken",
+      severity: 2,
+      machine: "hermes-home",
+      threadId: "t2",
+      threadTitle: "All tests",
+      evidence: "Ran all 420 tests on my laptop.",
+      suggestedAction: "Move test execution to a remote cloud sandbox.",
+      source: "model",
+      fingerprint: "standing_rule_broken:hermes-home:t2",
+    };
+    assert.strictEqual(
+      dayReviewWeaknessFingerprint(ruleNight1),
+      dayReviewWeaknessFingerprint(ruleNight2),
+    );
+    assert.strictEqual(
+      dayReviewWeaknessFingerprint(ruleNight1),
+      "day_review:standing_rule_broken:heavy-work-off-mac",
+    );
+
+    // Routine fingerprints distinguish punctuation/parentheses and ignore suggestedAction wording.
+    const routineEastParens: DayReviewFinding = {
+      kind: "routine_failed",
+      severity: 2,
+      machine: "hermes-home",
+      threadId: "r1",
+      threadTitle: "Nightly Backup (East)",
+      evidence: 'Routine "Nightly Backup (East)" failed.',
+      suggestedAction: "Check logs.",
+      source: "mechanical",
+      fingerprint: "routine_failed:hermes-home:r1",
+    };
+    const routineEastPlain: DayReviewFinding = {
+      kind: "routine_failed",
+      severity: 2,
+      machine: "hermes-home",
+      threadId: "r2",
+      threadTitle: "Nightly Backup East",
+      evidence: 'Routine "Nightly Backup East" failed.',
+      suggestedAction: "Check logs.",
+      source: "mechanical",
+      fingerprint: "routine_failed:hermes-home:r2",
+    };
+    assert.notStrictEqual(
+      dayReviewWeaknessFingerprint(routineEastParens),
+      dayReviewWeaknessFingerprint(routineEastPlain),
+    );
+    assert.strictEqual(
+      dayReviewWeaknessFingerprint(routineEastParens),
+      dayReviewWeaknessFingerprint({
+        ...routineEastParens,
+        suggestedAction: "Restart backup job.",
+      }),
+    );
+
+    // unsettled_thread keys by machine so recurring unsettled workers aggregate frequency across nights.
+    const unsettledA: DayReviewFinding = {
+      kind: "unsettled_thread",
+      severity: 1,
+      machine: "hermes-home",
+      threadId: "u1",
+      threadTitle: "Fix checkout button",
+      evidence: "Finished completed but not settled by Nico.",
+      suggestedAction: "Settle it.",
+      source: "mechanical",
+      fingerprint: "unsettled_thread:hermes-home:u1",
+    };
+    const unsettledB: DayReviewFinding = {
+      kind: "unsettled_thread",
+      severity: 1,
+      machine: "hermes-home",
+      threadId: "u2",
+      threadTitle: "Refactor invoice parser",
+      evidence: "Finished completed but not settled by Nico.",
+      suggestedAction: "Settle it.",
+      source: "mechanical",
+      fingerprint: "unsettled_thread:hermes-home:u2",
+    };
+    assert.strictEqual(
+      dayReviewWeaknessFingerprint(unsettledA),
+      "day_review:unsettled_thread:hermes-home",
+    );
+    assert.strictEqual(
+      dayReviewWeaknessFingerprint(unsettledA),
+      dayReviewWeaknessFingerprint(unsettledB),
+    );
+  });
+
+  it.effect("derives clean-triaged audit percentage dynamically instead of hardcoding 10%", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureDayReviewTable(sql);
+      // 4 clean settled threads -> minCleanAuditPerMachine=1 audits 1 of 4 = 25% (3 skipped).
+      for (let idx = 0; idx < 4; idx += 1) {
+        yield* insertThread(sql, {
+          id: `thread:dyn-${idx}`,
+          title: `Docs update ${idx}`,
+          updatedAt: IN_WINDOW,
+          payload: { createdBy: "agent", creationSource: "mcp", settledOverride: "settled" },
+        });
+        yield* insertRun(sql, {
+          id: `run:dyn-${idx}`,
+          threadId: `thread:dyn-${idx}`,
+          status: "completed",
+          at: IN_WINDOW,
+        });
+        yield* insertMessage(sql, {
+          id: `m:dyn-b-${idx}`,
+          threadId: `thread:dyn-${idx}`,
+          runId: `run:dyn-${idx}`,
+          role: "user",
+          text: `Update docs page ${idx}.`,
+          at: IN_WINDOW,
+        });
+        yield* insertMessage(sql, {
+          id: `m:dyn-r-${idx}`,
+          threadId: `thread:dyn-${idx}`,
+          runId: `run:dyn-${idx}`,
+          role: "assistant",
+          text: `Docs updated ${idx}.`,
+          at: IN_WINDOW,
+        });
+      }
+      const record = yield* computeDayReview(baseInput(sql, { occurrenceId: "occ:dyn-4" }), null);
+      assert.isTrue(
+        record.notChecked.some((line) =>
+          line.includes("clean-triaged: 3 settled clean threads skipped (1 audited at 25%)"),
+        ),
+        `expected 25% in notChecked, got: ${JSON.stringify(record.notChecked)}`,
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "preserves resolved PR tracking on clean-triaged days and distinguishes same-kind findings with refined fingerprints",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureDayReviewTable(sql);
+
+        // Seed 20 clean settled threads with merged PRs.
+        for (let idx = 0; idx < 20; idx += 1) {
+          yield* insertThread(sql, {
+            id: `thread:clean-${idx}`,
+            title: `Clean sync ${idx}`,
+            updatedAt: IN_WINDOW,
+            payload: {
+              createdBy: "agent",
+              creationSource: "mcp",
+              settledOverride: "settled",
+              pullRequests: [
+                {
+                  url: `https://github.com/acme/app/pull/${idx + 10}`,
+                  number: idx + 10,
+                  snapshot: { state: "merged" },
+                },
+              ],
+            },
+          });
+          yield* insertRun(sql, {
+            id: `run:clean-${idx}`,
+            threadId: `thread:clean-${idx}`,
+            status: "completed",
+            at: IN_WINDOW,
+          });
+          yield* insertMessage(sql, {
+            id: `m:clean-brief-${idx}`,
+            threadId: `thread:clean-${idx}`,
+            runId: `run:clean-${idx}`,
+            role: "user",
+            text: `Update docs page ${idx}.`,
+            at: IN_WINDOW,
+          });
+          yield* insertMessage(sql, {
+            id: `m:clean-rep-${idx}`,
+            threadId: `thread:clean-${idx}`,
+            runId: `run:clean-${idx}`,
+            role: "assistant",
+            text: `Merged docs PR ${idx + 10}.`,
+            at: IN_WINDOW,
+          });
+        }
+
+        const record = yield* computeDayReview(
+          baseInput(sql, { occurrenceId: "occ:clean-20" }),
+          null,
+        );
+        // All 20 merged PRs remain recorded in `resolved` so nightly memory cleanup keeps full coverage.
+        assert.strictEqual(record.resolved?.length, 20);
+        // Clean triage sampled 2 of 20 (10%) and transparently reported the 18 skipped threads.
+        assert.isTrue(
+          record.notChecked.some((line) =>
+            line.includes("clean-triaged: 18 settled clean threads skipped"),
+          ),
+        );
+
+        // Distinct findings of the same kind on the same day get distinct RSI weakness rows.
+        const findingA: DayReviewFinding = {
+          kind: "standing_rule_broken",
+          severity: 2,
+          machine: "hermes-home",
+          threadId: "t-a",
+          threadTitle: "Local test run",
+          evidence: "Ran pnpm test locally on MacBook instead of instabox.",
+          suggestedAction: "Run heavy test suites on instabox.",
+          source: "model",
+          fingerprint: "standing_rule_broken:hermes-home:t-a",
+        };
+        const findingB: DayReviewFinding = {
+          kind: "standing_rule_broken",
+          severity: 2,
+          machine: "hermes-home",
+          threadId: "t-b",
+          threadTitle: "Unreviewed merge",
+          evidence: "Merged pull request without Codex review.",
+          suggestedAction: "Require Codex review before merging.",
+          source: "model",
+          fingerprint: "standing_rule_broken:hermes-home:t-b",
+        };
+        assert.notStrictEqual(
+          dayReviewWeaknessFingerprint(findingA),
+          dayReviewWeaknessFingerprint(findingB),
+        );
+
+        const multiRecord: DayReviewRecord = {
+          ...record,
+          occurrenceId: "occ:distinct-findings",
+          findings: [findingA, findingB],
+        };
+        yield* saveDayReview(sql, multiRecord);
+        yield* sendDayReviewToRsi(sql, multiRecord);
+
+        const rows = yield* sql<{ readonly fingerprint: string; readonly frequency: number }>`
+          SELECT fingerprint, frequency FROM nuko_rsi_weaknesses
+          WHERE fingerprint LIKE 'day_review:standing_rule_broken:%'
+          ORDER BY fingerprint ASC
+        `;
+        assert.strictEqual(rows.length, 2);
+        assert.deepStrictEqual(
+          rows.map((r) => r.frequency),
+          [1, 1],
+        );
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "reports cleanAudited counts strictly from completed audit chunks (0 audited when audit chunk fails or is unstarted)",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureDayReviewTable(sql);
+        // Seed 4 clean settled threads -> 1 sampled for audit, 3 skipped by triage.
+        for (let idx = 0; idx < 4; idx += 1) {
+          yield* insertThread(sql, {
+            id: `thread:fail-audit-${idx}`,
+            title: `Docs update ${idx}`,
+            updatedAt: IN_WINDOW,
+            payload: { createdBy: "agent", creationSource: "mcp", settledOverride: "settled" },
+          });
+          yield* insertRun(sql, {
+            id: `run:fail-audit-${idx}`,
+            threadId: `thread:fail-audit-${idx}`,
+            status: "completed",
+            at: IN_WINDOW,
+          });
+          yield* insertMessage(sql, {
+            id: `m:fail-audit-b-${idx}`,
+            threadId: `thread:fail-audit-${idx}`,
+            runId: `run:fail-audit-${idx}`,
+            role: "user",
+            text: `Update docs page ${idx}.`,
+            at: IN_WINDOW,
+          });
+          yield* insertMessage(sql, {
+            id: `m:fail-audit-r-${idx}`,
+            threadId: `thread:fail-audit-${idx}`,
+            runId: `run:fail-audit-${idx}`,
+            role: "assistant",
+            text: `Docs updated ${idx}.`,
+            at: IN_WINDOW,
+          });
+        }
+        // When the model call fails, 0 clean threads were actually audited (not 1).
+        const failedAudit = yield* computeDayReview(
+          baseInput(sql, {
+            occurrenceId: "occ:fail-audit",
+            fallback: null,
+            generate: () =>
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateDayReview",
+                  detail: "upstream timeout",
+                }),
+              ),
+          }),
+          null,
+        );
+        assert.strictEqual(failedAudit.status, "failed");
+        assert.isTrue(
+          failedAudit.notChecked.some((line) =>
+            line.includes("clean-triaged: 3 settled clean threads skipped (0 audited at 0%)"),
+          ),
+          `expected 0 audited at 0%, got: ${JSON.stringify(failedAudit.notChecked)}`,
+        );
+
+        // When no generator is available (chunk unstarted), 0 clean threads were audited.
+        const unstartedAudit = yield* computeDayReview(
+          baseInput(sql, {
+            occurrenceId: "occ:unstarted-audit",
+            generate: null,
+          }),
+          null,
+        );
+        assert.strictEqual(unstartedAudit.status, "failed");
+        assert.isTrue(
+          unstartedAudit.notChecked.some((line) =>
+            line.includes("clean-triaged: 3 settled clean threads skipped (0 audited at 0%)"),
+          ),
+          `expected 0 audited at 0% when unstarted, got: ${JSON.stringify(unstartedAudit.notChecked)}`,
+        );
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

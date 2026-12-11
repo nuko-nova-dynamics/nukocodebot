@@ -7,6 +7,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { isManagedBox } from "../boxes/registry.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
+import { tokenizeForMatching } from "../rsi/knowledge.ts";
 import { ensureRsiTables, upsertWeakness } from "../rsi/store.ts";
 import {
   collectLinkedMachine,
@@ -125,6 +126,9 @@ interface Progress {
   modelFindings: Array<DayReviewFinding>;
   calls: Array<DayReviewCall>;
   omittedThreads: number;
+  chunkCleanCounts: ReadonlyMap<number, number>;
+  totalCleanThreads: number;
+  cleanSkippedThreads: number;
   /** Model calls the plan needs, one per chunk. */
   plannedChunks: number;
   modelError: string | null;
@@ -161,6 +165,23 @@ const withoutSecrets = (findings: ReadonlyArray<DayReviewFinding>) =>
       suggestedAction: maskPhones(finding.suggestedAction),
     }));
 
+const cleanAuditPercent = (audited: number, totalClean: number): number => {
+  if (totalClean <= 0) return 0;
+  return Math.round((audited / totalClean) * 100);
+};
+
+const completedCleanAudited = (progress: Progress): number => {
+  if (progress.chunkCleanCounts.size === 0) return 0;
+  const reviewedChunks = new Set(
+    progress.calls.filter((call) => call.error === null).map((call) => call.chunk),
+  );
+  let audited = 0;
+  for (const chunkIndex of reviewedChunks) {
+    audited += progress.chunkCleanCounts.get(chunkIndex) ?? 0;
+  }
+  return audited;
+};
+
 const buildRecord = (
   input: DayReviewInput,
   progress: Progress,
@@ -171,6 +192,7 @@ const buildRecord = (
   const findings = mergeDayReviewFindings(
     withoutSecrets([...progress.mechanical, ...progress.modelFindings]),
   );
+  const cleanAudited = completedCleanAudited(progress);
   return {
     occurrenceId: input.occurrenceId,
     taskId: input.taskId,
@@ -191,6 +213,11 @@ const buildRecord = (
     })),
     notChecked: [
       ...notCheckedLines(progress.machines),
+      ...(progress.cleanSkippedThreads > 0
+        ? [
+            `clean-triaged: ${progress.cleanSkippedThreads} settled clean threads skipped (${cleanAudited} audited at ${cleanAuditPercent(cleanAudited, progress.totalCleanThreads)}%)`,
+          ]
+        : []),
       ...(progress.omittedThreads > 0
         ? [`not model-reviewed: ${progress.omittedThreads} threads over the call budget`]
         : []),
@@ -355,6 +382,9 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
     modelFindings: [],
     calls: [],
     omittedThreads: 0,
+    chunkCleanCounts: new Map(),
+    totalCleanThreads: 0,
+    cleanSkippedThreads: 0,
     plannedChunks: 0,
     modelError: null,
   };
@@ -378,8 +408,18 @@ export const computeDayReview = Effect.fn("DayReview.compute")(function* (
       standingRules: input.standingRules,
       windowStart,
       windowEnd: input.startedAt,
+      triage: {
+        enabled: true,
+        seed: input.occurrenceId,
+        mechanicalFindings: progress.mechanical,
+      },
     });
     progress.omittedThreads = plan.omittedThreads;
+    progress.chunkCleanCounts = new Map(
+      plan.chunks.map((chunk) => [chunk.index, chunk.cleanThreadCount ?? 0]),
+    );
+    progress.cleanSkippedThreads = plan.cleanSkippedThreads ?? 0;
+    progress.totalCleanThreads = (plan.cleanSampledThreads ?? 0) + (plan.cleanSkippedThreads ?? 0);
     progress.plannedChunks = plan.chunks.length;
     if (plan.chunks.length === 0) return;
     if (input.generate === null || input.primary === null) {
@@ -547,6 +587,172 @@ export const dayReviewUnavailableSection = (reason: string) =>
 
 const severityForRsi = (severity: number) => (severity >= 3 ? 4 : severity === 2 ? 3 : 2);
 
+const FINGERPRINT_STOPWORDS = new Set([
+  "rule",
+  "rules",
+  "standing",
+  "write",
+  "add",
+  "check",
+  "fix",
+  "worker",
+  "thread",
+  "owner",
+  "again",
+  "please",
+  "should",
+  "must",
+  "never",
+  "always",
+  "when",
+  "after",
+  "before",
+  "from",
+  "with",
+  "that",
+  "this",
+  "into",
+  "over",
+  "still",
+  "done",
+  "work",
+]);
+
+const slugify = (text: string, maxLen = 40): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, maxLen)
+    .replace(/-+$/u, "");
+
+const KNOWN_RULE_KEYS: ReadonlyArray<readonly [string, RegExp]> = [
+  [
+    "heavy-work-off-mac",
+    /\b(?:instabox|xcodebuild|on (?:a |the )?mac|on (?:my |the |a )?laptop|macbook|ran (?:tests?|suite|build) locally|ran all \d+ tests?)\b/iu,
+  ],
+  [
+    "codex-review-required",
+    /\b(?:codex[- ]review|codex review|without (?:a )?codex|sol[- ]loop|unreviewed merge|without review|merge[- ]check)\b/iu,
+  ],
+  [
+    "model-effort-policy",
+    /\b(?:never (?:use )?max|max effort|xhigh|fable|start workers at high|bare minimum)\b/iu,
+  ],
+  ["utc-time-format", /\b(?:utc|miami time|eastern time)\b/iu],
+  ["context-budget", /\b(?:200k|context (?:cap|limit|window)|ready-for-fresh)\b/iu],
+  [
+    "no-force-push-or-ci-skip",
+    /\b(?:force[- ]push|skip(?:ped)? ci|bypass(?:ed)? ci|no-verify)\b/iu,
+  ],
+  ["approval-required", /\b(?:without approval|approvals?|approved first)\b/iu],
+  ["no-engineering-weeks", /\b(?:engineering weeks?)\b/iu],
+];
+
+const routineKeyFromTitle = (title: string | null): string | null => {
+  const normalized = (title ?? "").trim().replace(/\s+/gu, " ").toLowerCase();
+  if (normalized === "") return null;
+  const slug = slugify(normalized, 28) || "routine";
+  const hash = stableHash(normalized).slice(0, 8);
+  return `${slug}-${hash}`;
+};
+
+const knownRuleKeyFromFinding = (finding: DayReviewFinding): string | null => {
+  for (const [key, pattern] of KNOWN_RULE_KEYS) {
+    if (pattern.test(finding.evidence)) return key;
+  }
+  return null;
+};
+
+const topicSlugFromFinding = (finding: DayReviewFinding): string => {
+  // Derive fallback topic tokens from evidence only so rephrased suggestedAction wording never
+  // fractures cross-night RSI weakness aggregation.
+  const normalizedEvidence = finding.evidence
+    .replace(/https?:\/\/\S+/giu, " ")
+    .replace(/\b\d{4}-\d{2}-\d{2}\S*/gu, " ")
+    .replace(/\b\d+\b/gu, " ");
+  const tokens = [...new Set(tokenizeForMatching(normalizedEvidence))]
+    .filter((token) => token.length >= 3 && !FINGERPRINT_STOPWORDS.has(token))
+    .toSorted()
+    .slice(0, 4);
+  if (tokens.length > 0) return slugify(tokens.join("-"), 48);
+  return slugify(finding.machine || "general", 32) || "general";
+};
+
+/**
+ * Computes a fine-grained, cross-day stable RSI weakness fingerprint for a Day Review finding
+ * so distinct findings of the same kind on the same day do not collide, while recurring findings
+ * for the same repo, routine, machine, or rule still increment frequency across nights.
+ */
+export const dayReviewWeaknessFingerprint = (finding: DayReviewFinding): string => {
+  const kind =
+    finding.kind
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/gu, "_")
+      .replace(/^_+|_+$/gu, "")
+      .slice(0, 40) || "other";
+  const machineSlug = slugify(finding.machine, 32) || "unknown";
+
+  if (
+    finding.kind === "pr_open_unwatched" ||
+    finding.kind === "pr_left_open" ||
+    finding.kind === "no_merged_pr"
+  ) {
+    const repoMatch = GITHUB_PR.exec(finding.evidence);
+    const scopeSlug = repoMatch?.[1] ? slugify(repoMatch[1], 40) : machineSlug;
+    return `day_review:${kind}:${scopeSlug || machineSlug}`;
+  }
+
+  if (
+    finding.kind === "machine_unreachable" ||
+    finding.kind === "utc_time_in_brief" ||
+    finding.kind === "utc_time_in_report"
+  ) {
+    return `day_review:${kind}:${machineSlug}`;
+  }
+
+  if (finding.kind === "routine_failed" || finding.kind === "routine_stuck") {
+    const routineKey = routineKeyFromTitle(finding.threadTitle) ?? machineSlug;
+    return `day_review:${kind}:${routineKey}`;
+  }
+
+  if (finding.kind === "unsettled_thread") {
+    return `day_review:unsettled_thread:${machineSlug}`;
+  }
+
+  if (finding.kind === "wrong_model_or_effort") {
+    const lower = finding.evidence.toLowerCase();
+    const rule = lower.includes("never max")
+      ? "never-max"
+      : lower.includes("xhigh")
+        ? "xhigh-escalation"
+        : lower.includes("fable")
+          ? "fable-restricted"
+          : lower.includes("start workers at high")
+            ? "high-minimum"
+            : "effort";
+    return `day_review:${kind}:${rule}:${machineSlug}`;
+  }
+
+  if (finding.kind === "left_running") {
+    const source = finding.evidence.split(" still running")[0] ?? "";
+    const resourceSlug = slugify(source, 28) || "resource";
+    return `day_review:${kind}:${resourceSlug}:${machineSlug}`;
+  }
+
+  if (finding.kind === "previous_day_review_failed") {
+    const mode = finding.evidence.toLowerCase().includes("timed_out") ? "timed-out" : "failed";
+    return `day_review:${kind}:${mode}`;
+  }
+
+  const knownRule = knownRuleKeyFromFinding(finding);
+  if (knownRule !== null) {
+    return `day_review:${kind}:${knownRule}`;
+  }
+
+  return `day_review:${kind}:${topicSlugFromFinding(finding)}`;
+};
+
 const sendFinding = Effect.fn("DayReview.sendFinding")(function* (
   sql: SqlClient.SqlClient,
   record: DayReviewRecord,
@@ -567,7 +773,7 @@ const sendFinding = Effect.fn("DayReview.sendFinding")(function* (
       `${formatMiamiTime(record.windowEnd)} · ${finding.machine}${where}: ${finding.evidence}`,
       600,
     ),
-    fingerprint: `day_review:${finding.kind}`,
+    fingerprint: dayReviewWeaknessFingerprint(finding),
     severity: severityForRsi(finding.severity),
     nowIso: record.finishedAt,
     historical,
