@@ -9,7 +9,9 @@ import { failures } from "./remote-verify.ts";
 import {
   baseSetupScript,
   checkoutSetupScript,
+  Boxes,
   extractVitePlusPin,
+  forkBoxes,
   formatBasePins,
   formatCheckoutPins,
   hasUnhandledError,
@@ -378,5 +380,137 @@ describe("shard-tests", () => {
     expect(baseSetupScript).toContain('vp env install "$NODE_VERSION"');
     expect(checkoutSetupScript).toContain("< /tmp/nuko-checkout-pins");
     expect(checkoutSetupScript).toContain('checkout -q --force --detach "$COMMIT"');
+  });
+
+  /**
+   * A fake instabox: the first fork of a group makes two of its boxes, then refuses. Each `rm`
+   * records its own file, so parallel deletes never overwrite each other, and the replacement fork
+   * refuses unless the refused group's boxes are already gone.
+   */
+  const fakeForkInstabox = (dir: string, boxes: unknown[]) => {
+    NodeFS.writeFileSync(NodePath.join(dir, "boxes.json"), JSON.stringify(boxes));
+    NodeFS.mkdirSync(NodePath.join(dir, "removed"));
+    const fake = NodePath.join(dir, "instabox");
+    NodeFS.writeFileSync(
+      fake,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = ${JSON.stringify(dir)};
+const boxesFile = path.join(dir, "boxes.json");
+const removed = () => new Set(fs.readdirSync(path.join(dir, "removed")));
+const live = () => JSON.parse(fs.readFileSync(boxesFile, "utf8")).filter((box) => !removed().has(box.id));
+const args = process.argv.slice(2);
+const meta = { "nuko-test-shards": "1", "nuko-test-run": "run" };
+if (args[0] === "fork") {
+  const name = args[args.indexOf("--name") + 1];
+  fs.appendFileSync(path.join(dir, "forks.log"), name + "\\n");
+  const count = Number(args.includes("--count") ? args[args.indexOf("--count") + 1] : 1);
+  const made = Array.from({ length: count }, (_, i) => ({ id: name + "-id-" + (i + 1), name: name + "-" + (i + 1), metadata: meta }));
+  const all = JSON.parse(fs.readFileSync(boxesFile, "utf8"));
+  if (!/\\d$/.test(name)) {
+    fs.writeFileSync(boxesFile, JSON.stringify([...all, ...made.slice(0, 2)]));
+    process.stderr.write("instabox: error fork_unavailable: the source's host has no room\\n");
+    process.exit(1);
+  }
+  const refused = name.replace(/\\d+$/, "");
+  const partial = live().filter((box) => box.metadata["nuko-test-run"] === "run" && /^\\d+$/.test(box.name.slice(refused.length + 1)) && box.name.startsWith(refused + "-"));
+  if (partial.length > 0) {
+    process.stderr.write("instabox: error the refused group's boxes still run\\n");
+    process.exit(1);
+  }
+  fs.writeFileSync(boxesFile, JSON.stringify([...all, ...made]));
+  process.stdout.write(JSON.stringify({ machines: made }));
+} else if (args[0] === "ls") {
+  if (fs.existsSync(path.join(dir, "ls-fails"))) {
+    process.stderr.write("instabox: error the server is busy\\n");
+    process.exit(1);
+  }
+  const wanted = args.flatMap((arg, i) => (args[i - 1] === "--meta" ? [arg.split("=")] : []));
+  process.stdout.write(JSON.stringify(live().filter((box) => wanted.every(([key, value]) => (box.metadata ?? {})[key] === value))));
+} else if (args[0] === "rm") {
+  const id = args[args.length - 1];
+  if (fs.existsSync(path.join(dir, "rm-fails-" + id))) {
+    process.stderr.write("instabox: error the box is busy\\n");
+    process.exit(1);
+  }
+  fs.writeFileSync(path.join(dir, "removed", id), "");
+}
+`,
+      { mode: 0o755 },
+    );
+  };
+
+  const withFakeInstabox = async (
+    boxes: unknown[],
+    body: (dir: string, lines: string[]) => Promise<void>,
+  ) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-fork-"));
+    fakeForkInstabox(dir, boxes);
+    const path = process.env.PATH;
+    process.env.PATH = `${dir}${NodePath.delimiter}${path ?? ""}`;
+    try {
+      await body(dir, []);
+    } finally {
+      process.env.PATH = path;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const forkThree = (lines: string[]) =>
+    forkBoxes(
+      new Boxes("run", (line) => lines.push(line)),
+      { id: "seed", name: "seed" },
+      3,
+      "1h",
+      (line) => lines.push(line),
+      "run",
+      0,
+    );
+
+  it("deletes only this run's boxes of the refused group before forking the replacement", async () => {
+    // Another run's box with a group name, and this run's box that is not of the group.
+    const decoys = [
+      {
+        id: "other-run",
+        name: "run-a-1",
+        metadata: { "nuko-test-shards": "1", "nuko-test-run": "other" },
+      },
+      {
+        id: "not-group",
+        name: "run-a-extra",
+        metadata: { "nuko-test-shards": "1", "nuko-test-run": "run" },
+      },
+    ];
+    await withFakeInstabox(decoys, async (dir, lines) => {
+      const made = await forkThree(lines);
+      // The replacement fork refuses while a box of the refused group still runs.
+      expect(made.map((box) => box.name)).toEqual(["run-a2-1", "run-a2-2", "run-a2-3"]);
+      expect(NodeFS.readdirSync(NodePath.join(dir, "removed")).sort()).toEqual([
+        "run-a-id-1",
+        "run-a-id-2",
+      ]);
+    });
+  });
+
+  it("counts only the refused group's boxes whose delete went through", async () => {
+    await withFakeInstabox([], async (dir, lines) => {
+      NodeFS.writeFileSync(NodePath.join(dir, "rm-fails-run-a-id-2"), "");
+      const made = await forkThree(lines);
+      expect(made).toEqual([]);
+      expect(lines.join("\n")).toContain("deleted 1 boxes the refused fork run-a left");
+    });
+  });
+
+  it("does not fork a replacement when the refused group's boxes cannot be listed", async () => {
+    await withFakeInstabox([], async (dir, lines) => {
+      NodeFS.writeFileSync(NodePath.join(dir, "ls-fails"), "");
+      const made = await forkThree(lines);
+      expect(made).toEqual([]);
+      expect(
+        NodeFS.readFileSync(NodePath.join(dir, "forks.log"), "utf8").trim().split("\n"),
+      ).toEqual(["run-a"]);
+      expect(lines.join("\n")).toContain("not tried again");
+    });
   });
 });

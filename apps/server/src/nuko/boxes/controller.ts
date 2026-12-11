@@ -31,15 +31,8 @@ import { type BoxShellResult, runOnBox, shellWord } from "./boxShell.ts";
 import { boxSpec, limitRefusal, liveBoxCount } from "./limits.ts";
 import { managedBoxes } from "./registry.ts";
 import { boxesIn, type BoxKind, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
-import { gitCheckCommand, lostWork, parseGitCheck } from "./boxGit.ts";
 import { type BoxLifetimeRow, ensureLifetimeTables } from "./lifetimeStore.ts";
-import {
-  boxThreadsCommand,
-  closeBoxCommand,
-  openBoxCommand,
-  parseBoxThreads,
-  threadsUnchanged,
-} from "./boxThreads.ts";
+import { makeBoxSettle } from "./boxThreads.ts";
 import { formatLaunchedAs } from "../constitution/preAction.ts";
 import { todaySpendUsd } from "./usage.ts";
 
@@ -59,8 +52,6 @@ const REPOSITORY_PROBE_TIMEOUT_MS = 60_000;
 /** Clone tries, and the pause before each try after the first. */
 const CLONE_ATTEMPTS = 3;
 const CLONE_BACKOFF = [Duration.seconds(10), Duration.seconds(30)] as const;
-const GIT_CHECK_TIMEOUT_MS = 2 * 60_000;
-const BOX_SSH_TIMEOUT_MS = 60_000;
 const BOX_NODE = "/data/home/.local/share/fnm/node-versions/v26.13.1/installation/bin/node";
 const BOX_HOME = "/data/home";
 /** The scopes the fleet script's pairing code carries: a full-access link. */
@@ -228,6 +219,18 @@ const failAt = (step: string, detail: string) => Effect.fail(new BoxStepFailed({
 
 const isStepFailed = Schema.is(BoxStepFailed);
 
+/**
+ * The steps from which a thread may run on the box: a launch or delegated task whose answer was
+ * lost, or a nested box its parent box may have started a task on.
+ */
+const WORK_STEPS = new Set(["launch", "delegate", "attach", "attached", "running"]);
+
+/** Where a row's box is: its id, or null for none found; `problem` when the lookup failed. */
+interface BoxLocation {
+  readonly boxId: string | null;
+  readonly problem: string | null;
+}
+
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 const describe = (error: unknown) =>
@@ -344,14 +347,19 @@ const cloneFailureIsFinal = (detail: string) =>
     detail,
   );
 
-/** A folder name for the clone: the repository's own name. */
-const cloneFolder = (remoteUrl: string) =>
-  (
+/**
+ * A folder name for the clone: the repository's own name, or `project` when that name is empty or
+ * would name the request's folder (`.`) or its parent (`..`).
+ */
+export const cloneFolder = (remoteUrl: string) => {
+  const name = (
     remoteUrl
       .replace(/\.git$/, "")
       .split(/[/:]/)
-      .at(-1) ?? "project"
-  ).replace(/[^A-Za-z0-9._-]/g, "-") || "project";
+      .at(-1) ?? ""
+  ).replace(/[^A-Za-z0-9._-]/g, "-");
+  return name === "" || name === "." || name === ".." ? "project" : name;
+};
 
 export const makeBoxController = (deps: BoxControllerDeps) => {
   const { sql, instabox } = deps;
@@ -379,8 +387,35 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
 
   const setStep = (id: string, step: string) => updateBox(sql, id, { step });
 
+  /**
+   * The row's box: its recorded id, or, for a create that went through but never answered, the box
+   * found by its request, and only one this server made. A failed lookup is a problem, which
+   * leaves the row open for the next pass.
+   */
+  const locate = (row: BoxRow): Effect.Effect<BoxLocation> =>
+    row.box_id !== null
+      ? Effect.succeed({ boxId: row.box_id, problem: null })
+      : instabox.list({ "nuko-request": row.id }).pipe(
+          Effect.map((boxes): BoxLocation => ({
+            boxId:
+              boxes.find(
+                (box) =>
+                  box.metadata["managed-by"] === "nuko" &&
+                  box.metadata["owner-env"] === deps.ownerEnvironmentId &&
+                  box.metadata["nuko-request"] === row.id,
+              )?.id ?? null,
+            problem: null,
+          })),
+          Effect.catch((error) =>
+            Effect.succeed({
+              boxId: null,
+              problem: `could not look for the box ${row.box_name}: ${error.message}`,
+            }),
+          ),
+        );
+
   /** Deletes the box and forgets its link. Reports what could not be undone. */
-  const cleanUp = Effect.fn("Nuko.boxCleanUp")(function* (row: BoxRow) {
+  const cleanUp = Effect.fn("Nuko.boxCleanUp")(function* (row: BoxRow, located?: BoxLocation) {
     const problems: Array<string> = [];
     // A nested box is linked to its parent box, not to this server.
     if (row.environment_id !== null && row.kind !== "nested") {
@@ -391,38 +426,20 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
           Effect.catch((error) => Effect.sync(() => problems.push(`unlink: ${error.message}`))),
         );
     }
-    let boxId = row.box_id;
-    // A create that went through but never answered: find the box by its request, and only one
-    // this server made. A failed lookup leaves the row open for the next sweep.
-    if (boxId === null) {
-      const found = yield* instabox.list({ "nuko-request": row.id }).pipe(
-        Effect.map((boxes) =>
-          boxes.find(
-            (box) =>
-              box.metadata["managed-by"] === "nuko" &&
-              box.metadata["owner-env"] === deps.ownerEnvironmentId &&
-              box.metadata["nuko-request"] === row.id,
-          ),
-        ),
-        Effect.catch((error) =>
-          Effect.sync(() => {
-            problems.push(`could not look for the box ${row.box_name}: ${error.message}`);
-            return undefined;
-          }),
-        ),
-      );
-      boxId = found?.id ?? null;
-    }
+    const { boxId, problem } = located ?? (yield* locate(row));
+    if (problem !== null) problems.push(problem);
     if (boxId !== null) {
       const id = boxId;
-      yield* instabox.remove(id).pipe(
-        Effect.retry({ times: 2 }),
-        Effect.catch((error) =>
-          Effect.sync(() =>
-            problems.push(`the box ${row.box_name} (${id}) was not deleted: ${error.message}`),
+      // One try: the next pass runs the guard again before it tries once more.
+      yield* instabox
+        .remove(id)
+        .pipe(
+          Effect.catch((error) =>
+            Effect.sync(() =>
+              problems.push(`the box ${row.box_name} (${id}) was not deleted: ${error.message}`),
+            ),
           ),
-        ),
-      );
+        );
     }
     const now = iso(yield* Clock.currentTimeMillis);
     yield* updateBox(sql, row.id, {
@@ -470,13 +487,91 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     });
   };
 
-  const fail = Effect.fn("Nuko.boxFail")(function* (id: string, step: string, detail: string) {
-    yield* updateBox(sql, id, { state: "failed", step, last_error: detail });
-    const row = yield* readBox(sql, id);
-    if (row === undefined) return;
-    const problems = yield* cleanUp(row);
-    yield* wakeFailure(row, step, detail, problems);
+  const settle = makeBoxSettle(instabox);
+
+  /**
+   * Deletes a failed box with `cleanUp`. A box a thread may have used (from its launch, delegate
+   * or attach step) is first settled: one that holds unsaved work, runs a thread, or cannot be
+   * checked is kept, its row stays open (no `ended_at`) for the next `retryCleanups`, and its
+   * caller hears once, here, that it was kept and why. Answers the reason it was kept, or null.
+   */
+  const cleanUpUnlessUnsaved = Effect.fn("Nuko.boxCleanUpUnlessUnsaved")(function* (
+    row: BoxRow,
+    why: string,
+  ) {
+    const located = yield* locate(row);
+    if (located.boxId === null || !WORK_STEPS.has(row.step))
+      return { kept: null, problems: yield* cleanUp(row, located) };
+    const boxId = located.boxId;
+    const settled = yield* settle(row.id, boxId, false);
+    // Kept and probed less than KEPT_RECHECK_MS ago: the next pass looks again.
+    if (settled._tag === "later") return { kept: row.last_error ?? "kept", problems: [] };
+    if (settled._tag === "remove") {
+      const problems = yield* cleanUp(row, located);
+      if (problems.length > 0) yield* settled.reopen;
+      return { kept: null, problems };
+    }
+    // A box instabox no longer has holds nothing; only its own "no such box" counts.
+    const gone =
+      !settled.lost &&
+      (yield* instabox.get(boxId).pipe(
+        Effect.map((box) => box === null),
+        Effect.orElseSucceed(() => false),
+      ));
+    if (gone) return { kept: null, problems: yield* cleanUp(row, located) };
+    const told = row.last_error?.startsWith("kept: ") === true;
+    yield* updateBox(sql, row.id, { box_id: boxId, last_error: `kept: ${settled.reason}` });
+    // Told on this server, keyed by the request, for every kind: a nested box's parent box may
+    // have started its task already, and then no longer takes a notice about it.
+    if (!told)
+      yield* deps.wake({
+        threadId: row.caller_thread_id as ThreadId,
+        key: `nuko-box:${row.id}:kept`,
+        outcome: "failed",
+        text: [
+          `${why}. The box ${row.box_name} was kept, not deleted: ${settled.reason}. Save the work there, or delete the box by hand (instabox rm ${boxId}); Nuko deletes it once nothing runs there and nothing is unsaved.`,
+          `Request ${row.id}. Tell the user and wait for their call.`,
+        ].join("\n"),
+      });
+    return { kept: settled.reason, problems: [] };
   });
+
+  /** Marks the request failed, deletes or keeps its box, and tells its caller. */
+  const failAndCleanUp = Effect.fn("Nuko.boxFailAndCleanUp")(function* (
+    row: BoxRow,
+    step: string,
+    detail: string,
+  ) {
+    yield* updateBox(sql, row.id, { state: "failed", step, last_error: detail });
+    const { kept, problems } = yield* cleanUpUnlessUnsaved(
+      { ...row, state: "failed", step, last_error: detail },
+      `Box ${row.kind === "delegate" || row.kind === "nested" ? "task" : "launch"} failed at step "${step}": ${detail}`,
+    );
+    if (kept === null) yield* wakeFailure(row, step, detail, problems);
+  });
+
+  /**
+   * One cleanup per box row at a time, from its fresh read through the guard, the removal and any
+   * reopen: a second one waits, then reads the row as the first left it.
+   */
+  const rowLocks = new Map<string, Semaphore.Semaphore>();
+  const oneAtATime = (id: string) => {
+    let lock = rowLocks.get(id);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      rowLocks.set(id, lock);
+    }
+    return lock.withPermits(1);
+  };
+
+  const fail = (id: string, step: string, detail: string) =>
+    oneAtATime(id)(
+      Effect.gen(function* () {
+        const row = yield* readBox(sql, id);
+        if (row === undefined || row.state === "failed" || row.state === "deleted") return;
+        yield* failAndCleanUp(row, step, detail);
+      }),
+    );
 
   /** Creates the box, sizes it, waits for its boot and publishes its Nuko. */
   const makeBox = Effect.fn("Nuko.boxMake")(function* (row: BoxRow) {
@@ -1087,15 +1182,11 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
    * A nested box whose parent box is gone: delete it (its link went with the parent box), unless
    * it holds work a delete would lose; then it is kept and its caller told, once.
    */
-  const retireNested = Effect.fn("Nuko.boxRetireNested")(function* (id: string) {
+  const retireNested = (id: string) => oneAtATime(id)(retireNestedNow(id));
+
+  const retireNestedNow = Effect.fn("Nuko.boxRetireNested")(function* (id: string) {
     const row = yield* readBox(sql, id);
     if (row?.kind !== "nested" || row.state !== "ready" || row.box_id === null) return;
-    if (row.last_error?.startsWith("kept: ") === true) return;
-    const onBox = (command: string, marker: string) =>
-      runOnBox(instabox, row.box_id as string, command, BOX_SSH_TIMEOUT_MS).pipe(
-        Effect.map((result) => result.stdout.includes(marker)),
-        Effect.orElseSucceed(() => false),
-      );
     yield* ensureLifetimeTables(sql);
     const life = (yield* sql<BoxLifetimeRow>`
       SELECT * FROM nuko_box_lifetime WHERE box_row_id = ${id}
@@ -1104,63 +1195,28 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     if (life !== undefined && (life.kept_by_julio === 1 || life.held_reason !== null)) return;
     // The guarded delete stopped after it closed the box (its checkpoint): from here the box
     // stays closed and is never opened again. It may have restarted since, which opens it, so it
-    // is closed first and every check below runs again before removal.
+    // is closed first and every check runs again before removal.
     const checkpointed = life?.delete_reason != null;
-    if (checkpointed && !(yield* onBox(closeBoxCommand, "@@CLOSED"))) return;
-    // A run or background work on any thread there, side chats included, waits for the next
-    // pass, as does a list that did not finish: git alone cannot see running work.
-    const listed = yield* runOnBox(
-      instabox,
-      row.box_id,
-      boxThreadsCommand,
-      BOX_SSH_TIMEOUT_MS,
-    ).pipe(Effect.result);
-    const threads = listed._tag === "Success" ? parseBoxThreads(listed.success.stdout) : null;
-    if (threads === null || threads.some((thread) => thread.busy)) return;
-    const checked = yield* runOnBox(
-      instabox,
-      row.box_id,
-      gitCheckCommand(row.id, null),
-      GIT_CHECK_TIMEOUT_MS,
-    ).pipe(Effect.result);
-    const git = checked._tag === "Success" ? parseGitCheck(checked.success.stdout) : null;
-    // A check that did not finish is tried again at the next pass.
-    if (git === null) return;
-    const lost = lostWork(git);
-    if (lost !== null) {
-      yield* updateBox(sql, id, { last_error: `kept: ${lost}` });
-      yield* deps.wake({
-        threadId: row.caller_thread_id as ThreadId,
-        key: `nuko-box:${id}:kept`,
-        outcome: "completed",
-        text: `Box ${row.box_name} (a child of a box that is gone) was kept: deleting it would lose ${lost}. Tell the user; delete it by hand once the work is saved (instabox rm ${row.box_id}).`,
-      });
+    // A box kept for its work is checked again at every pass, and goes once the work is saved.
+    const settled = yield* settle(row.id, row.box_id, checkpointed);
+    if (settled._tag === "later") return;
+    if (settled._tag === "keep") {
+      if (!settled.lost) return;
+      const told = row.last_error?.startsWith("kept: ") === true;
+      yield* updateBox(sql, id, { last_error: `kept: ${settled.reason}` });
+      if (!told)
+        yield* deps.wake({
+          threadId: row.caller_thread_id as ThreadId,
+          key: `nuko-box:${id}:kept`,
+          outcome: "completed",
+          text: `Box ${row.box_name} (a child of a box that is gone) was kept: ${settled.reason}. Tell the user; Nuko deletes it once the work is saved, or delete it by hand (instabox rm ${row.box_id}).`,
+        });
       return;
-    }
-    const reopen = checkpointed
-      ? Effect.void
-      : onBox(openBoxCommand, "@@OPENED").pipe(
-          Effect.flatMap((opened) =>
-            opened ? Effect.void : Effect.logWarning("Could not open a nested box again.", { id }),
-          ),
-        );
-    if (!checkpointed) {
-      // Closed to every client, then listed again: a side chat a paired client started after the
-      // first look keeps the box, which opens again and waits for the next pass.
-      if (!(yield* onBox(closeBoxCommand, "@@CLOSED"))) return yield* reopen;
-      const relisted = yield* runOnBox(
-        instabox,
-        row.box_id,
-        boxThreadsCommand,
-        BOX_SSH_TIMEOUT_MS,
-      ).pipe(Effect.result);
-      const after = relisted._tag === "Success" ? parseBoxThreads(relisted.success.stdout) : null;
-      if (after === null || !threadsUnchanged(threads, after)) return yield* reopen;
     }
     const problems = yield* cleanUp(row);
     if (problems.length === 0) yield* updateBox(sql, id, { state: "deleted" });
     else {
-      yield* reopen;
+      yield* settled.reopen;
       yield* Effect.logWarning("A nested box could not be deleted yet.", { id, problems });
     }
   });
@@ -1180,23 +1236,39 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
   });
 
   /**
-   * After a restart: a box whose provisioning a restart cut short is deleted (it may hold a
-   * half-made link or a half-launched thread), and its caller is told; a failed box whose delete
-   * did not go through is deleted again. Running it twice changes nothing more.
+   * After a restart: a box whose provisioning a restart cut short is deleted, unless it may hold
+   * unsaved work, and its caller is told; a failed box whose delete did not go through is deleted
+   * again. Running it twice changes nothing more.
    */
   const sweep = Effect.fn("Nuko.boxSweep")(function* () {
-    for (const row of yield* boxesIn(sql, "creating")) {
-      const detail = "Nuko restarted while making the box";
-      yield* updateBox(sql, row.id, { state: "failed", last_error: detail });
-      const problems = yield* cleanUp(row);
-      yield* wakeFailure(row, row.step, detail, problems);
-    }
+    for (const listed of yield* boxesIn(sql, "creating"))
+      yield* oneAtATime(listed.id)(
+        Effect.gen(function* () {
+          const row = yield* readBox(sql, listed.id);
+          if (row?.state === "creating")
+            yield* failAndCleanUp(row, row.step, "Nuko restarted while making the box");
+        }),
+      );
     yield* retryCleanups();
   });
 
-  /** Deletes again the failed boxes whose cleanup did not finish; safe while launches run. */
+  /**
+   * Deletes again the failed boxes whose cleanup did not finish, and the kept ones whose work is
+   * now saved; safe while launches run.
+   */
   const retryCleanups = Effect.fn("Nuko.boxRetryCleanups")(function* () {
-    for (const row of yield* boxesIn(sql, "failed")) if (row.ended_at === null) yield* cleanUp(row);
+    for (const listed of yield* boxesIn(sql, "failed"))
+      if (listed.ended_at === null)
+        yield* oneAtATime(listed.id)(
+          Effect.gen(function* () {
+            const row = yield* readBox(sql, listed.id);
+            if (row?.state !== "failed" || row.ended_at !== null) return;
+            yield* cleanUpUnlessUnsaved(
+              row,
+              `Box request ${row.id} failed: ${row.last_error ?? "no detail"}`,
+            );
+          }),
+        );
   });
 
   /** Marks the linked boxes as managed again after a restart, before any call reaches one. */

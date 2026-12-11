@@ -11,6 +11,7 @@ import { formatGitState, gitCheckCommand, lostWork, parseGitCheck } from "./boxG
 import {
   boxThreadsCommand,
   closeBoxCommand,
+  makeBoxSettle,
   threadsUnchanged,
   openBoxCommand,
   parseBoxThreads,
@@ -171,7 +172,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const { sql, instabox } = deps;
   // One lifetime step at a time: the watch, the GitHub check, the sweep and the hooks share rows.
   const lock = Semaphore.makeUnsafe(1);
-  /** Orphan boxes already raised to Julio, so the sweep asks once per server run. */
+  /**
+   * Orphan boxes already raised to Julio, so the sweep asks once per server run; it still checks
+   * them at every pass and deletes one once its work is saved.
+   */
   const heldOrphans = new Set<string>();
 
   const now = Clock.currentTimeMillis;
@@ -354,7 +358,10 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     if (life.held_reason !== null) return;
     const question = keptQuestion(row, lost, repositories, link);
     const questionId = yield* raiseKept(row, question);
-    yield* updateLifetime(sql, row.id, { held_reason: lost, held_question_id: questionId });
+    yield* updateLifetime(sql, row.id, {
+      held_reason: lost,
+      held_question_id: questionId,
+    });
     yield* deps.wake({
       threadId: row.caller_thread_id as ThreadId,
       key: `nuko-box:${row.id}:held`,
@@ -434,9 +441,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       }
     }
     if (row.box_id !== null) {
-      const removed = yield* instabox
-        .remove(row.box_id)
-        .pipe(Effect.retry({ times: 2 }), Effect.result);
+      // One try: an automatic delete's next pass checks git again before it tries once more.
+      const removed = yield* instabox.remove(row.box_id).pipe(Effect.result);
       if (removed._tag === "Failure") {
         yield* updateLifetime(sql, row.id, {
           last_error: `instabox rm: ${removed.failure.message}`,
@@ -504,6 +510,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       Effect.orElseSucceed(() => false),
     );
 
+  const settle = makeBoxSettle(instabox);
+
   /** Every thread on the box, side chats included, from its own projection over ssh. */
   const boxThreads = Effect.fn("Nuko.boxThreads")(function* (boxId: string) {
     const read = yield* runOnBox(instabox, boxId, boxThreadsCommand, BOX_SSH_TIMEOUT_MS).pipe(
@@ -526,6 +534,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     archivePath: string,
     check: Effect.Effect<Outcome | null>,
     before: ReadonlyArray<BoxThreadState>,
+    gitAgain: Effect.Effect<Outcome | null>,
   ) => {
     const boxEnv = row.environment_id;
     const reopen = onBox(row.box_id, openBoxCommand, "@@OPENED").pipe(
@@ -556,6 +565,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         yield* reopen;
         return after._tag === "Failure" ? ("retry" as Outcome) : ("changed" as Outcome);
       }
+      // A file saved through a terminal already open there leaves the threads as they were.
+      const changed = yield* gitAgain;
+      if (changed !== null) {
+        yield* reopen;
+        return changed;
+      }
       const done = yield* finish(row, reason, archivePath);
       if (done !== "deleted" && (yield* readLifetime(sql, row.id)).delete_reason === null)
         yield* reopen;
@@ -580,12 +595,37 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
             ? false
             : yield* deps.isLinked(env(row)).pipe(Effect.orElseSucceed(() => null));
         if (linked === null) return "retry" as Outcome;
-        // The link is gone: nothing here can reach the box, so only its removal is left. It is
-        // closed to clients again first, in case it restarted since.
+        // The link is gone: nothing here can reach the box, so only its removal is left. It may
+        // have restarted since, and a client paired there may have worked on it: it is closed
+        // again first and every check runs again.
         if (!linked) {
-          if (row.box_id !== null && !(yield* onBox(row.box_id, closeBoxCommand, "@@CLOSED")))
-            return "retry" as Outcome;
-          return yield* finish(row, life.delete_reason as DeleteReason, life.archive_path);
+          // Julio's Delete, given on a card for this box, is what the removal goes on with.
+          const resumed = reason === "julio" ? reason : (life.delete_reason as DeleteReason);
+          if (resumed === "julio") {
+            yield* updateLifetime(sql, row.id, { delete_reason: resumed });
+            if (row.box_id !== null && !(yield* onBox(row.box_id, closeBoxCommand, "@@CLOSED")))
+              return "retry" as Outcome;
+          } else if (row.box_id !== null) {
+            const settled = yield* settle(row.id, row.box_id, true);
+            if (settled._tag === "later") return "retry" as Outcome;
+            if (settled._tag === "keep") {
+              if (settled.git === null) {
+                yield* updateLifetime(sql, row.id, { last_error: settled.reason });
+                return "retry" as Outcome;
+              }
+              // New work there: the box opens again and is held, its caller told once, until
+              // Julio decides.
+              yield* onBox(row.box_id, openBoxCommand, "@@OPENED");
+              yield* hold(
+                row,
+                lostWork(settled.git) ?? settled.reason,
+                settled.git.repositories,
+                undefined,
+              );
+              return "held" as Outcome;
+            }
+          }
+          return yield* finish(row, resumed, life.archive_path);
         }
         // It stopped before the unlink: the box opens again, and the next pass decides from the
         // rules as they are now and runs every check again.
@@ -682,12 +722,35 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         }
         return yield* pullRequestRule(row, reason, true);
       });
+      const boxId = row.box_id;
+      // An automatic delete checks git once more with the box closed; Julio's Delete does not.
+      const gitAgain = Effect.gen(function* () {
+        if (reason === "julio") return null;
+        const again = yield* runOnBox(
+          instabox,
+          boxId,
+          gitCheckCommand(row.id, thread.worktreePath),
+          GIT_CHECK_TIMEOUT_MS,
+        ).pipe(Effect.result);
+        const state = again._tag === "Success" ? parseGitCheck(again.success.stdout) : null;
+        if (state === null) {
+          yield* updateLifetime(sql, row.id, {
+            last_error: "git check after closing the box did not finish",
+          });
+          return "retry" as Outcome;
+        }
+        const lostNow = lostWork(state);
+        if (lostNow === null) return null;
+        yield* hold(row, lostNow, state.repositories, thread.link);
+        return "held" as Outcome;
+      });
       return yield* closeAndFinish(
         { ...row, environment_id: row.environment_id, box_id: row.box_id },
         reason,
         archived.success,
         lastLook.pipe(Effect.catchCause(() => Effect.succeed("retry" as Outcome))),
         threadsBefore.success,
+        gitAgain.pipe(Effect.catchCause(() => Effect.succeed("retry" as Outcome))),
       );
     },
     Effect.catchCause((cause) =>
@@ -877,41 +940,41 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     }
   });
 
-  /** A box this server made with no ledger row: the same git check, then delete. */
+  /** A box this server made with no ledger row: the same guard as every delete, then delete. */
   const deleteOrphan = Effect.fn("Nuko.boxDeleteOrphan")(function* (box: InstaboxBox) {
-    if (heldOrphans.has(box.id)) return;
     const request = box.metadata["nuko-request"] ?? "none";
-    const checked = yield* runOnBox(
-      instabox,
-      box.id,
-      gitCheckCommand(request, null),
-      GIT_CHECK_TIMEOUT_MS,
-    ).pipe(Effect.result);
-    const git = checked._tag === "Success" ? parseGitCheck(checked.success.stdout) : null;
-    if (git === null) return;
-    const lost = lostWork(git);
-    if (lost !== null) {
+    const settled = yield* settle(request, box.id, false);
+    if (settled._tag === "later") return;
+    if (settled._tag === "keep") {
+      if (!settled.lost || heldOrphans.has(box.id)) return;
       heldOrphans.add(box.id);
       yield* deps.raiseNeedsJulio({
         key: `nuko-box-orphan/${box.id}`,
         callerThreadId: box.metadata.thread ?? null,
-        question: `Box ${box.name} (${box.id}) has no record in Nuko's ledger and was not deleted: ${lost} would be lost. Delete it by hand once the work is saved (instabox rm by id).`,
-        options: [{ label: "Got it", detail: "Nuko leaves this box alone" }],
+        question: `Box ${box.name} (${box.id}) has no record in Nuko's ledger and was not deleted: ${settled.reason}. Nuko deletes it once the work is saved; delete it by hand sooner (instabox rm by id).`,
+        options: [{ label: "Got it", detail: "Nuko deletes it once its work is saved" }],
       });
       return;
     }
     const archived = yield* deps
       .writeArchive(box.name || box.id, {
-        "git.txt": formatGitState(git),
+        "git.txt": formatGitState(settled.git),
         "box.json": prettyJson({ box, reason: "no ledger row" }),
       })
       .pipe(Effect.result);
-    if (archived._tag === "Failure") return;
     const tracked = yield* sql<{ id: string }>`
       SELECT id FROM nuko_boxes WHERE box_id = ${box.id} OR id = ${request}
     `;
-    if (tracked.length > 0) return;
-    yield* instabox.remove(box.id).pipe(Effect.ignore);
+    if (archived._tag === "Failure" || tracked.length > 0) return yield* settled.reopen;
+    const removed = yield* instabox.remove(box.id).pipe(Effect.result);
+    if (removed._tag === "Failure") {
+      yield* settled.reopen;
+      return yield* Effect.logWarning("Could not delete a Nuko box with no ledger row.", {
+        box: box.name,
+        id: box.id,
+        error: removed.failure.message,
+      });
+    }
     yield* Effect.logInfo("Deleted a Nuko box with no ledger row.", { box: box.name, id: box.id });
   });
 

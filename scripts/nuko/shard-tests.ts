@@ -502,10 +502,15 @@ class Boxes {
     this.all.set(box.id, box);
     return box;
   }
+  /** Deletes the box; true once instabox confirms it is gone. */
   async remove(box: Box) {
     const result = await instabox(["rm", "--yes", box.id], 120_000);
-    if (result.code === 0 || result.code === 4) this.all.delete(box.id);
-    else this.log(`could not delete box ${box.name}: ${lastLine(result)}`);
+    if (result.code === 0 || result.code === 4) {
+      this.all.delete(box.id);
+      return true;
+    }
+    this.log(`could not delete box ${box.name}: ${lastLine(result)}`);
+    return false;
   }
   async removeAll() {
     await Promise.all([...this.all.values()].map((box) => this.remove(box)));
@@ -739,6 +744,39 @@ async function prepareBox(options: {
 
 const secondsSince = (start: number) => `${((Date.now() - start) / 1000).toFixed(0)} s`;
 
+/** A box of the fork group `name`: `name` itself, or `name-N` from `--count`. */
+const inForkGroup = (box: Box, name: string) =>
+  box.name === name ||
+  (box.name.startsWith(`${name}-`) && /^\d+$/.test(box.name.slice(name.length + 1)));
+
+/**
+ * Deletes the boxes a refused fork of the group `name` left running (instabox can make part of a
+ * group before it refuses): only this run's boxes of that exact group. True once each is confirmed
+ * gone; false when the list or a delete failed, so no replacement group runs beside them.
+ */
+async function removePartialGroup(boxes: Boxes, name: string) {
+  const listed = await instabox([
+    "ls",
+    "--json",
+    "--meta",
+    "nuko-test-shards=1",
+    "--meta",
+    `nuko-test-run=${boxes.runId}`,
+  ]);
+  let left: Box[];
+  try {
+    if (listed.code !== 0) throw new Error(lastLine(listed));
+    left = (JSON.parse(listed.stdout) as Box[]).filter((box) => inForkGroup(box, name));
+  } catch (error) {
+    boxes.log(`could not list the boxes the refused fork ${name} left: ${String(error)}`);
+    return false;
+  }
+  const removed = await Promise.all(left.map((box) => boxes.remove(box)));
+  const confirmed = removed.filter(Boolean).length;
+  if (confirmed > 0) boxes.log(`deleted ${confirmed} boxes the refused fork ${name} left`);
+  return removed.every(Boolean);
+}
+
 async function forkBoxes(
   boxes: Boxes,
   seed: Box,
@@ -746,6 +784,7 @@ async function forkBoxes(
   deleteAfter: string,
   log: Log,
   prefix = boxes.runId,
+  retryPauseMs = 20_000,
 ) {
   const batches = Array.from({ length: Math.ceil(count / forkBatch) }, (_, index) =>
     Math.min(forkBatch, count - index * forkBatch),
@@ -771,11 +810,16 @@ async function forkBoxes(
           return;
         }
         log(`fork ${name} (${size} boxes), try ${attempt}: ${lastLine(result)}`);
-        // instabox asks for a new fork when its copy stopped midway; the run's sweep deletes the
-        // broken one.
+        const cleared = await removePartialGroup(boxes, name);
+        // instabox asks for a new fork when its copy stopped midway, once the broken group's boxes
+        // are confirmed gone; the run's sweep deletes any left.
         if (result.code !== 75 && result.code !== 5 && !/fork_unavailable/.test(lastLine(result)))
           return;
-        await sleep(20_000 * attempt);
+        if (!cleared) {
+          log(`fork ${name}: not tried again while boxes of the refused fork may remain`);
+          return;
+        }
+        await sleep(retryPauseMs * attempt);
       }
     }),
   );
