@@ -360,6 +360,9 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         createdBy: "agent",
         creationSource: "server",
         restartContinuationOfRunId: input.sourceRunId,
+        ...(noteText !== undefined && note.settled
+          ? { restartBackgroundWorkOnly: true as const }
+          : {}),
       })
       .pipe(
         // Disabled instances, and threads above a policy ceiling, cannot resume; still run success

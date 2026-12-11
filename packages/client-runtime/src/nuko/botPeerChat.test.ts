@@ -433,9 +433,13 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.entryPeerMessage.has("a-resumed-final")).toBe(false);
   });
 
-  it("includes background continuations of human chat runs in botChatRunIds and excludes those of private wakes", () => {
+  it("excludes background continuations and settled-turn cancelled-work restart notices from botChatRunIds while keeping interrupted restarts", () => {
     const rHuman = RunId.make("run-human-1");
     const rHumanSubagentWake = RunId.make("run-human-subagent-wake");
+    const rLegacyChatOwnedWake = RunId.make("run-aged-out-parent-wake");
+    const rInterruptedRestart = RunId.make("run-interrupted-restart");
+    const rSettledRestartFlagged = RunId.make("run-settled-restart-flagged");
+    const rSettledRestartLegacy = RunId.make("run-settled-restart-legacy");
     const rRoutine = RunId.make("run-routine-1");
     const rRoutineSubagentWake = RunId.make("run-routine-subagent-wake");
     const chatRunIds = botChatRunIds({
@@ -455,6 +459,24 @@ describe("nukoExtractPeerChat", () => {
           creationSource: "provider",
         },
         {
+          id: `message:restart-continuation:${rHuman}`,
+          role: "user",
+          runId: rInterruptedRestart,
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Continue where you left off. Your last turn was cut short.",
+          notification: { summary: "T3 Code restarted and resumed this turn" },
+        },
+        {
+          id: `message:restart-continuation:${rInterruptedRestart}`,
+          role: "user",
+          runId: rSettledRestartLegacy,
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Note: the T3 server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:\n- subagent: Continue where you left off. (id a1)",
+          notification: { summary: "T3 Code restarted and stopped background work" },
+        },
+        {
           id: "routine-wake:sentry",
           role: "user",
           runId: rRoutine,
@@ -472,14 +494,32 @@ describe("nukoExtractPeerChat", () => {
       runs: [
         { id: rHuman },
         { id: rHumanSubagentWake, backgroundContinuationOfRunId: rHuman },
+        { id: rLegacyChatOwnedWake, nukoBotChatOwned: true },
+        {
+          id: rInterruptedRestart,
+          userMessageId: `message:restart-continuation:${rHuman}`,
+          restartContinuationOfRunId: rHuman,
+        },
+        {
+          id: rSettledRestartFlagged,
+          restartContinuationOfRunId: rHuman,
+          restartBackgroundWorkOnly: true,
+        },
+        {
+          id: rSettledRestartLegacy,
+          userMessageId: `message:restart-continuation:${rInterruptedRestart}`,
+          restartContinuationOfRunId: rInterruptedRestart,
+        },
         { id: rRoutine },
         { id: rRoutineSubagentWake, backgroundContinuationOfRunId: rRoutine },
-        { id: RunId.make("run-aged-out-parent-wake"), nukoBotChatOwned: true },
       ],
     });
     expect(chatRunIds.has(rHuman)).toBe(true);
-    expect(chatRunIds.has(rHumanSubagentWake)).toBe(true);
-    expect(chatRunIds.has("run-aged-out-parent-wake")).toBe(true);
+    expect(chatRunIds.has(rInterruptedRestart)).toBe(true);
+    expect(chatRunIds.has(rHumanSubagentWake)).toBe(false);
+    expect(chatRunIds.has(rLegacyChatOwnedWake)).toBe(false);
+    expect(chatRunIds.has(rSettledRestartFlagged)).toBe(false);
+    expect(chatRunIds.has(rSettledRestartLegacy)).toBe(false);
     expect(chatRunIds.has(rRoutine)).toBe(false);
     expect(chatRunIds.has(rRoutineSubagentWake)).toBe(false);
   });

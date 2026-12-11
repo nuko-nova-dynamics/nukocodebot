@@ -4,6 +4,7 @@ import {
   nukoIsBot,
   type NukoBotChatLine,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type RunId,
   type ThreadId,
@@ -294,16 +295,59 @@ export const makeNukoBotChatLine = (
     const existingAt = existingLine === undefined ? Number.NaN : Date.parse(existingLine.at);
     const existingMessagedAt =
       config.messagedAt === undefined ? Number.NaN : Date.parse(config.messagedAt);
-    const { runs = [] } = yield* projections
+    const { runs: recentRuns = [] } = yield* projections
       .getThreadRecords(threadId, ["runs"], { latestRunLimit: 10 })
       .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-    if (runs.length === 0) return;
-    const orderedRuns = [...runs].sort((left, right) => right.ordinal - left.ordinal);
+    if (recentRuns.length === 0) return;
+    const targets = [existingAt, existingMessagedAt].filter((value) => !Number.isNaN(value));
+    const earliestTarget = targets.length === 0 ? Number.NaN : Math.min(...targets);
+    const runStartMs = (run: OrchestrationV2Run): number =>
+      run.startedAt != null
+        ? DateTime.toEpochMillis(run.startedAt)
+        : run.requestedAt != null
+          ? DateTime.toEpochMillis(run.requestedAt)
+          : Number.NaN;
+    const runEndMs = (run: OrchestrationV2Run): number =>
+      run.completedAt != null ? DateTime.toEpochMillis(run.completedAt) : Number.NaN;
+    const recentOrdered = [...recentRuns].sort((left, right) => right.ordinal - left.ordinal);
+    const oldestRecent = recentOrdered.at(-1);
+    const oldestRecentBound =
+      oldestRecent?.startedAt != null ? DateTime.toEpochMillis(oldestRecent.startedAt) : Number.NaN;
+    const needsOlderRuns =
+      recentRuns.length >= 10 &&
+      (Number.isNaN(earliestTarget) ||
+        Number.isNaN(oldestRecentBound) ||
+        earliestTarget <= oldestRecentBound + 5_000);
+    let loadedAllRuns = needsOlderRuns;
+    let orderedRuns = needsOlderRuns
+      ? [
+          ...(yield* projections
+            .getThreadRecords(threadId, ["runs"])
+            .pipe(Effect.orElseSucceed(() => ({ runs: recentRuns })))).runs,
+        ].sort((left, right) => right.ordinal - left.ordinal)
+      : recentOrdered;
+    const recentIds = new Set(recentOrdered.map((run) => run.id));
+    const matchesTargetTimestamp = (run: OrchestrationV2Run): boolean => {
+      if (targets.length === 0) return false;
+      const requested =
+        run.requestedAt != null ? DateTime.toEpochMillis(run.requestedAt) : Number.NaN;
+      const start = runStartMs(run);
+      const end = runEndMs(run);
+      const earliest = [requested, start, end].filter((value) => !Number.isNaN(value));
+      if (earliest.length === 0) return false;
+      const minAt = Math.min(...earliest) - 5_000;
+      const maxAt = Number.isNaN(end) ? Number.POSITIVE_INFINITY : end + 5_000;
+      return targets.some((target) => target >= minAt && target <= maxAt);
+    };
+    const candidateRuns = needsOlderRuns
+      ? orderedRuns.filter((run) => recentIds.has(run.id) || matchesTargetTimestamp(run))
+      : orderedRuns;
     const maybeRawCitation =
       existingLine?.byUser === true && existingLineText?.includes("Assistant quote") === true;
     let chatLinePolluted = false;
     let messagePreviewPolluted = false;
-    for (const run of orderedRuns) {
+    let maxPollutedOrdinal = Number.NEGATIVE_INFINITY;
+    for (const run of candidateRuns) {
       const { turnItems = [] } = yield* projections
         .getThreadRecords(threadId, ["turnItems"], {
           turnItemRunId: run.id,
@@ -349,8 +393,62 @@ export const makeNukoBotChatLine = (
       }
       const runCompletedAt =
         run.completedAt != null ? DateTime.toEpochMillis(run.completedAt) : Number.NaN;
-      const peerLines = nukoRunPeerTextsFromTurnItems(turnItems, { messageTextById });
-      for (const peer of peerLines) {
+      const hasContinuation =
+        run.backgroundContinuationOfRunId !== undefined ||
+        run.nukoBotChatOwned === true ||
+        run.restartBackgroundWorkOnly === true ||
+        run.restartContinuationOfRunId !== undefined ||
+        run.usageLimitContinuationOfRunId !== undefined ||
+        run.manualContinuationOfRunId !== undefined;
+      const continuation = hasContinuation
+        ? yield* nukoResolveRunContinuationContext(projections, threadId, run.id).pipe(
+            Effect.orElseSucceed(() => ({
+              chain: [run],
+              effectiveStartedBy: undefined,
+              inheritedOwner: undefined,
+              inheritedHumanUnanswered: undefined,
+            })),
+          )
+        : undefined;
+      const privateWakeReplies =
+        hasContinuation && continuation?.inheritedOwner !== "human"
+          ? (() => {
+              const humanReplyIds = new Set(
+                nukoRunHumanRepliesFromTurnItems(turnItems, {
+                  initialOwner: continuation?.inheritedOwner,
+                  initialHumanUnanswered: continuation?.inheritedHumanUnanswered,
+                  messageTextById,
+                })
+                  .map((entry) => entry.id)
+                  .filter((id): id is string => id !== undefined),
+              );
+              return turnItems.flatMap((item) => {
+                if (item.type !== "assistant_message" || humanReplyIds.has(item.messageId)) {
+                  return [];
+                }
+                const text =
+                  item.textOmitted === true
+                    ? (messageTextById?.get(item.messageId) ?? item.text)
+                    : item.text;
+                if (text.trim() === "") return [];
+                return [
+                  {
+                    id: item.messageId,
+                    text,
+                    at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+                    ...(item.startedAt === null
+                      ? {}
+                      : { startedAt: DateTime.toEpochMillis(item.startedAt) }),
+                  },
+                ];
+              });
+            })()
+          : [];
+      const pollutedLines = [
+        ...nukoRunPeerTextsFromTurnItems(turnItems, { messageTextById }),
+        ...privateWakeReplies,
+      ];
+      for (const peer of pollutedLines) {
         const peerPreview = nukoStoredPreview(peer.text);
         if (peerPreview === null) continue;
         const minAt = Math.min(peer.startedAt ?? peer.at, peer.at) - 5_000;
@@ -367,6 +465,7 @@ export const makeNukoBotChatLine = (
         ) {
           if (Number.isNaN(existingAt) || (existingAt >= minAt && existingAt <= maxAt)) {
             chatLinePolluted = true;
+            maxPollutedOrdinal = Math.max(maxPollutedOrdinal, run.ordinal);
           }
         }
         if (
@@ -379,6 +478,7 @@ export const makeNukoBotChatLine = (
           existingMessagedAt <= maxAt
         ) {
           messagePreviewPolluted = true;
+          maxPollutedOrdinal = Math.max(maxPollutedOrdinal, run.ordinal);
         }
       }
       if (
@@ -390,13 +490,38 @@ export const makeNukoBotChatLine = (
     }
     if (!chatLinePolluted && !messagePreviewPolluted) return;
 
+    const initialLoadedAllRuns = loadedAllRuns;
+    const ensureAllRunsLoaded = Effect.fnUntraced(function* () {
+      if (loadedAllRuns || recentRuns.length < 10) return;
+      loadedAllRuns = true;
+      const { runs = recentRuns } = yield* projections
+        .getThreadRecords(threadId, ["runs"])
+        .pipe(Effect.orElseSucceed(() => ({ runs: recentRuns })));
+      orderedRuns = [...runs].sort((left, right) => right.ordinal - left.ordinal);
+    });
+    const replacementRuns =
+      initialLoadedAllRuns && Number.isFinite(maxPollutedOrdinal)
+        ? orderedRuns.filter((run) => recentIds.has(run.id) || run.ordinal <= maxPollutedOrdinal)
+        : orderedRuns;
+
     if (chatLinePolluted && existingLine !== undefined) {
       let replacementLine: ShownLine | null = null;
-      for (const run of orderedRuns) {
+      for (const run of replacementRuns) {
         const candidate = yield* runLine(threadId, run.id, activeRunId !== run.id);
         if (candidate !== null) {
           replacementLine = candidate;
           break;
+        }
+      }
+      if (replacementLine === null && !initialLoadedAllRuns && recentRuns.length >= 10) {
+        yield* ensureAllRunsLoaded();
+        for (const run of orderedRuns) {
+          if (recentIds.has(run.id)) continue;
+          const candidate = yield* runLine(threadId, run.id, activeRunId !== run.id);
+          if (candidate !== null) {
+            replacementLine = candidate;
+            break;
+          }
         }
       }
       const nextChatLine: NukoBotChatLine | null =
@@ -423,21 +548,29 @@ export const makeNukoBotChatLine = (
     }
 
     if (messagePreviewPolluted && config.messagedAt !== undefined) {
-      let replacementBotPreview: string | null = null;
-      for (const run of orderedRuns) {
-        const startedBy =
-          typeof projections.getRunMessage === "function"
-            ? yield* projections
-                .getRunMessage(threadId, run.id)
-                .pipe(Effect.orElseSucceed(() => undefined))
-            : undefined;
-        const preview = (yield* nukoMessaged(projections, threadId, run.id, startedBy).pipe(
-          Effect.orElseSucceed(() => ({ nukoBotChain: { messagePreview: null } })),
-        )).nukoBotChain.messagePreview;
-        if (preview !== null) {
-          replacementBotPreview = preview;
-          break;
+      const findPreview = Effect.fnUntraced(function* (
+        runsToScan: ReadonlyArray<OrchestrationV2Run>,
+      ) {
+        for (const run of runsToScan) {
+          const startedBy =
+            typeof projections.getRunMessage === "function"
+              ? yield* projections
+                  .getRunMessage(threadId, run.id)
+                  .pipe(Effect.orElseSucceed(() => undefined))
+              : undefined;
+          const preview = (yield* nukoMessaged(projections, threadId, run.id, startedBy).pipe(
+            Effect.orElseSucceed(() => ({ nukoBotChain: { messagePreview: null } })),
+          )).nukoBotChain.messagePreview;
+          if (preview !== null) return preview;
         }
+        return null;
+      });
+      let replacementBotPreview = yield* findPreview(replacementRuns);
+      if (replacementBotPreview === null && !initialLoadedAllRuns && recentRuns.length >= 10) {
+        yield* ensureAllRunsLoaded();
+        replacementBotPreview = yield* findPreview(
+          orderedRuns.filter((run) => !recentIds.has(run.id)),
+        );
       }
       yield* engine.dispatch({
         type: "thread.metadata.update",

@@ -825,7 +825,7 @@ describe("V2 thread find", () => {
   );
 
   it.effect(
-    "carries nukoChatRunIds on history pages so older human-owned background wakes stay visible after Load earlier",
+    "carries nukoChatRunIds on history pages for human and interrupted-restart runs while keeping background wakes and settled-restart notices private",
     () =>
       Effect.gen(function* () {
         yield* createProject(projectId);
@@ -833,6 +833,8 @@ describe("V2 thread find", () => {
         const botThread = ThreadId.make("thread:bot-history-bg-wake");
         const humanRun = RunId.make("run:bot-history-human");
         const humanWakeRun = RunId.make("run:bot-history-human-wake");
+        const interruptedRestartRun = RunId.make("run:bot-history-interrupted-restart");
+        const settledRestartRun = RunId.make("run:bot-history-settled-restart");
         const routineRun = RunId.make("run:bot-history-routine");
         const routineWakeRun = RunId.make("run:bot-history-routine-wake");
         const cardRun = RunId.make("run:bot-history-card");
@@ -841,10 +843,14 @@ describe("V2 thread find", () => {
         const created = thread(botThread, projectId);
         if (created.type !== "thread.created") return;
         const humanWakeEvent = run(botThread, humanWakeRun, 2);
-        const routineWakeEvent = run(botThread, routineWakeRun, 4);
-        const cardWakeEvent = run(botThread, cardWakeRun, 6);
+        const interruptedRestartEvent = run(botThread, interruptedRestartRun, 3);
+        const settledRestartEvent = run(botThread, settledRestartRun, 4);
+        const routineWakeEvent = run(botThread, routineWakeRun, 6);
+        const cardWakeEvent = run(botThread, cardWakeRun, 8);
         if (
           humanWakeEvent.type !== "run.created" ||
+          interruptedRestartEvent.type !== "run.created" ||
+          settledRestartEvent.type !== "run.created" ||
           routineWakeEvent.type !== "run.created" ||
           cardWakeEvent.type !== "run.created"
         ) {
@@ -864,12 +870,30 @@ describe("V2 thread find", () => {
               nukoBotChatOwned: true,
             },
           },
-          run(botThread, routineRun, 3),
+          {
+            ...interruptedRestartEvent,
+            payload: {
+              ...interruptedRestartEvent.payload,
+              userMessageId: MessageId.make(`message:restart-continuation:${humanRun}`),
+              restartContinuationOfRunId: humanRun,
+            },
+          },
+          {
+            ...settledRestartEvent,
+            payload: {
+              ...settledRestartEvent.payload,
+              userMessageId: MessageId.make(
+                `message:restart-continuation:${interruptedRestartRun}`,
+              ),
+              restartContinuationOfRunId: interruptedRestartRun,
+            },
+          },
+          run(botThread, routineRun, 5),
           {
             ...routineWakeEvent,
             payload: { ...routineWakeEvent.payload, backgroundContinuationOfRunId: routineRun },
           },
-          run(botThread, cardRun, 5),
+          run(botThread, cardRun, 7),
           {
             ...cardWakeEvent,
             payload: {
@@ -878,7 +902,7 @@ describe("V2 thread find", () => {
               nukoBotChatOwned: true,
             },
           },
-          run(botThread, tailRun, 7),
+          run(botThread, tailRun, 9),
           {
             id: EventId.make("msg:bot-history-human"),
             threadId: botThread,
@@ -900,9 +924,59 @@ describe("V2 thread find", () => {
             },
           },
           {
-            id: EventId.make("msg:bot-history-routine"),
+            id: EventId.make("msg:bot-history-interrupted-restart"),
+            threadId: botThread,
+            occurredAt: at(2),
+            type: "message.updated",
+            payload: {
+              id: MessageId.make(`message:restart-continuation:${humanRun}`),
+              threadId: botThread,
+              runId: interruptedRestartRun,
+              nodeId: null,
+              role: "user",
+              text: "Continue where you left off. Your last turn was cut short.",
+              notification: {
+                source: { kind: "system" },
+                outcome: "updated",
+                summary: "T3 Code restarted and resumed this turn",
+              },
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "server",
+              streaming: false,
+              createdAt: at(2),
+              updatedAt: at(2),
+            },
+          },
+          {
+            id: EventId.make("msg:bot-history-settled-restart"),
             threadId: botThread,
             occurredAt: at(3),
+            type: "message.updated",
+            payload: {
+              id: MessageId.make(`message:restart-continuation:${interruptedRestartRun}`),
+              threadId: botThread,
+              runId: settledRestartRun,
+              nodeId: null,
+              role: "user",
+              text: "Note: the T3 server restarted, and this background work was cancelled before it finished.",
+              notification: {
+                source: { kind: "system" },
+                outcome: "updated",
+                summary: "T3 Code restarted and stopped background work",
+              },
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "server",
+              streaming: false,
+              createdAt: at(3),
+              updatedAt: at(3),
+            },
+          },
+          {
+            id: EventId.make("msg:bot-history-routine"),
+            threadId: botThread,
+            occurredAt: at(4),
             type: "message.updated",
             payload: {
               id: MessageId.make("routine-wake:sentry:history"),
@@ -915,8 +989,8 @@ describe("V2 thread find", () => {
               createdBy: "agent",
               creationSource: "server",
               streaming: false,
-              createdAt: at(3),
-              updatedAt: at(3),
+              createdAt: at(4),
+              updatedAt: at(4),
             },
           },
         ]);
@@ -927,17 +1001,37 @@ describe("V2 thread find", () => {
           runId: humanRun,
         };
         const humanWakeReply: OrchestrationV2TurnItem = {
-          ...item("hist-human-wake-reply", 2, "Here is your handout link.", "assistant_message"),
+          ...item("hist-human-wake-reply", 2, "Private background wake note.", "assistant_message"),
           threadId: botThread,
           runId: humanWakeRun,
         };
+        const interruptedRestartReply: OrchestrationV2TurnItem = {
+          ...item(
+            "hist-interrupted-restart-reply",
+            3,
+            "Resumed answer after server restart.",
+            "assistant_message",
+          ),
+          threadId: botThread,
+          runId: interruptedRestartRun,
+        };
+        const settledRestartReply: OrchestrationV2TurnItem = {
+          ...item(
+            "hist-settled-restart-reply",
+            4,
+            "I already told Julio it was installing.",
+            "assistant_message",
+          ),
+          threadId: botThread,
+          runId: settledRestartRun,
+        };
         const routineWakeReply: OrchestrationV2TurnItem = {
-          ...item("hist-routine-wake-reply", 3, "Private Sentry note.", "assistant_message"),
+          ...item("hist-routine-wake-reply", 5, "Private Sentry note.", "assistant_message"),
           threadId: botThread,
           runId: routineWakeRun,
         };
         const syncCardAnswer: OrchestrationV2TurnItem = {
-          ...item("hist-card-answer", 4, "", "assistant_message"),
+          ...item("hist-card-answer", 6, "", "assistant_message"),
           threadId: botThread,
           runId: cardRun,
           type: "user_input_request",
@@ -950,12 +1044,12 @@ describe("V2 thread find", () => {
           },
         } as unknown as OrchestrationV2TurnItem;
         const cardWakeReply: OrchestrationV2TurnItem = {
-          ...item("hist-card-wake-reply", 5, "Sync card wake reply.", "assistant_message"),
+          ...item("hist-card-wake-reply", 7, "Private sync card wake note.", "assistant_message"),
           threadId: botThread,
           runId: cardWakeRun,
         };
         const tailReply: OrchestrationV2TurnItem = {
-          ...item("hist-tail-reply", 6, "Later status update.", "assistant_message"),
+          ...item("hist-tail-reply", 8, "Later status update.", "assistant_message"),
           threadId: botThread,
           runId: tailRun,
         };
@@ -963,6 +1057,8 @@ describe("V2 thread find", () => {
           [
             humanPrompt,
             humanWakeReply,
+            interruptedRestartReply,
+            settledRestartReply,
             routineWakeReply,
             syncCardAnswer,
             cardWakeReply,
@@ -983,13 +1079,13 @@ describe("V2 thread find", () => {
             snapshotSequence: window.snapshotSequence,
             sourceThreadId: botThread,
             sourceItemId: tailReply.id,
-            position: 5,
+            position: 7,
             ordinal: tailReply.ordinal,
           }),
         );
         assert.sameMembers(
           [...(page.nukoChatRunIds ?? [])],
-          [humanRun, humanWakeRun, cardRun, cardWakeRun],
+          [humanRun, interruptedRestartRun, cardRun],
         );
       }).pipe(Effect.provide(layerTest)),
   );

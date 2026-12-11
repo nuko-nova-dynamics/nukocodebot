@@ -1,5 +1,6 @@
 import {
   type BotAvatarChoice,
+  isBotRestartBackgroundWorkNoticeMessage,
   MessageId,
   NukoBotTurn,
   type NukoBotCandidate,
@@ -403,7 +404,10 @@ const MAX_ATTESTED_CONTINUATION_HOPS = 20;
 const trustedContinuationSourceRunId = (
   run: Pick<
     OrchestrationV2Run,
-    "restartContinuationOfRunId" | "usageLimitContinuationOfRunId" | "manualContinuationOfRunId"
+    | "restartContinuationOfRunId"
+    | "restartBackgroundWorkOnly"
+    | "usageLimitContinuationOfRunId"
+    | "manualContinuationOfRunId"
   >,
   message: OrchestrationV2ConversationMessage | undefined,
 ): RunId | undefined => {
@@ -420,8 +424,10 @@ const trustedContinuationSourceRunId = (
   const isServerAgentPrompt = message.createdBy === "agent" && message.creationSource === "server";
   if (
     run.restartContinuationOfRunId !== undefined &&
+    run.restartBackgroundWorkOnly !== true &&
     isServerAgentPrompt &&
-    message.id === `message:restart-continuation:${run.restartContinuationOfRunId}`
+    message.id === `message:restart-continuation:${run.restartContinuationOfRunId}` &&
+    !isBotRestartBackgroundWorkNoticeMessage(message)
   ) {
     return run.restartContinuationOfRunId;
   }

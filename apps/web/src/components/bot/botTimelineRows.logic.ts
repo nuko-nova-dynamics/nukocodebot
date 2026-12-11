@@ -4,6 +4,8 @@ import {
   type EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
+  isBotRestartBackgroundWorkNoticeMessage,
+  isRestartContinuationTurnItemId,
   MessageId,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
@@ -568,7 +570,8 @@ export function deriveBotTimelineRows(
         const continuesHumanChat =
           entry.message.runId !== null &&
           chatRunIds.has(entry.message.runId) &&
-          (entry.message.id.startsWith("message:restart-continuation:") ||
+          ((entry.message.id.startsWith("message:restart-continuation:") &&
+            !isBotRestartBackgroundWorkNoticeMessage(entry.message)) ||
             systemKind === "limit-resume" ||
             systemKind === "backup-continuation");
         if (
@@ -631,15 +634,19 @@ export function deriveBotTimelineRows(
         }
       } else if (workItem?.type === "notification" && workItem.source?.kind !== "nuko_bot_group") {
         const wakeRunId = entry.entry.runId ?? workItem.runId ?? null;
-        const isHumanContinuationNotice =
+        const isRestartContinuationNotice =
           wakeRunId !== null &&
           chatRunIds.has(wakeRunId) &&
-          (String(workItem.id).includes("restart-continuation:") ||
-            workItem.source?.kind === "subagent" ||
-            workItem.source?.kind === "command" ||
-            workItem.source?.kind === "monitor" ||
-            workItem.source?.kind === "background_task");
-        if (wakeRunId !== null && !humanSeenInWindow.has(wakeRunId) && !isHumanContinuationNotice) {
+          isRestartContinuationTurnItemId(String(workItem.id)) &&
+          !isBotRestartBackgroundWorkNoticeMessage({
+            text: workItem.detail ?? undefined,
+            notification: { summary: workItem.summary },
+          });
+        if (
+          wakeRunId !== null &&
+          !humanSeenInWindow.has(wakeRunId) &&
+          !isRestartContinuationNotice
+        ) {
           humanJoinedRuns.delete(wakeRunId);
         }
       }

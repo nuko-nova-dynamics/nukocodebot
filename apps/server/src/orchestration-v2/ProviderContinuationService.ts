@@ -1,6 +1,5 @@
 import {
   CommandId,
-  nukoIsBot,
   type MessageId,
   type OrchestrationV2ThreadProjection,
   type RunId,
@@ -19,7 +18,6 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
-import { nukoIsBackgroundSourceHumanOwned } from "../nuko/notifications/messagedKind.ts"; // nuko:
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
 
@@ -135,39 +133,15 @@ export const layer = Layer.effectDiscard(
       },
     );
 
-    const resolveBackgroundContinuationAttribution = Effect.fnUntraced(function* (
-      threadId: ThreadId,
-      projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+    // Background-task wakes stay private in Bot chats (reaching the owner only via `send_to_user`),
+    // so we record launch lineage only when unambiguous and never promote a wake into Bot chat.
+    const resolveBackgroundContinuationAttribution = (
       sources: ReadonlyArray<ProviderContinuationRequests.ProviderBackgroundContinuationSource>,
-    ) {
+    ) => {
       if (sources.length === 0) {
         return {
           backgroundContinuationOfRunId: undefined as RunId | undefined,
           backgroundContinuationLaunchItemId: undefined as TurnItemId | undefined,
-          nukoBotChatOwned: false,
-        };
-      }
-      if (nukoIsBot(projection.thread, true)) {
-        for (const source of sources) {
-          const humanOwned = yield* nukoIsBackgroundSourceHumanOwned(threads, threadId, source);
-          if (!humanOwned) {
-            return {
-              backgroundContinuationOfRunId: undefined as RunId | undefined,
-              backgroundContinuationLaunchItemId: undefined as TurnItemId | undefined,
-              nukoBotChatOwned: false,
-            };
-          }
-        }
-        const runIndex = new Map(projection.runs.map((run, index) => [run.id, index] as const));
-        const chosen = sources.reduce((best, candidate) =>
-          (runIndex.get(candidate.runId) ?? -1) >= (runIndex.get(best.runId) ?? -1)
-            ? candidate
-            : best,
-        );
-        return {
-          backgroundContinuationOfRunId: chosen.runId,
-          backgroundContinuationLaunchItemId: chosen.itemId,
-          nukoBotChatOwned: true,
         };
       }
       const firstRunId = sources[0]!.runId;
@@ -175,7 +149,6 @@ export const layer = Layer.effectDiscard(
         return {
           backgroundContinuationOfRunId: undefined as RunId | undefined,
           backgroundContinuationLaunchItemId: undefined as TurnItemId | undefined,
-          nukoBotChatOwned: false,
         };
       }
       const firstItemId = sources[0]!.itemId;
@@ -185,9 +158,8 @@ export const layer = Layer.effectDiscard(
           firstItemId !== undefined && sources.every((source) => source.itemId === firstItemId)
             ? firstItemId
             : undefined,
-        nukoBotChatOwned: false,
       };
-    });
+    };
 
     const dispatchContinuation = Effect.fn("ProviderContinuationService.dispatchContinuation")(
       function* (request: ProviderContinuationRequests.ProviderContinuationRequest) {
@@ -331,11 +303,8 @@ export const layer = Layer.effectDiscard(
             ];
           }
         }
-        const {
-          backgroundContinuationOfRunId,
-          backgroundContinuationLaunchItemId,
-          nukoBotChatOwned,
-        } = yield* resolveBackgroundContinuationAttribution(request.threadId, projection, sources);
+        const { backgroundContinuationOfRunId, backgroundContinuationLaunchItemId } =
+          resolveBackgroundContinuationAttribution(sources);
         const messageId =
           request.messageId ??
           (yield* ids.allocate.message({
@@ -362,7 +331,6 @@ export const layer = Layer.effectDiscard(
                   ...(backgroundContinuationLaunchItemId === undefined
                     ? {}
                     : { backgroundContinuationLaunchItemId }),
-                  ...(nukoBotChatOwned ? { nukoBotChatOwned: true as const } : {}),
                 }),
             attachments: [],
             dispatchMode: { type: "queue_after_active" },

@@ -186,6 +186,7 @@ it.effect.each(["completed"] as const)(
       assert.equal(command.type, "message.dispatch");
       if (command.type !== "message.dispatch") return;
       assert.equal(command.restartContinuationOfRunId, runId);
+      assert.equal(command.restartBackgroundWorkOnly, true);
       assert.include(command.text, "- monitor: Watch CI run 42");
       assert.include(command.text, "- shell: vp run dev");
     }),
@@ -413,8 +414,10 @@ it.effect("does not duplicate delivery and yields to newer user work or opt-out"
     );
     assert.lengthOf(commands, 1);
     assert.match(String(commands[0]!.commandId), /run:restart$/);
-    if (commands[0]!.type === "message.dispatch")
+    if (commands[0]!.type === "message.dispatch") {
       assert.equal(commands[0]!.restartContinuationOfRunId, runId);
+      assert.equal(commands[0]!.restartBackgroundWorkOnly, undefined);
+    }
     projection = {
       ...projection,
       messages: [],

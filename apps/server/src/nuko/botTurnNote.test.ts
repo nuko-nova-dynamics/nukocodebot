@@ -844,3 +844,60 @@ it.effect(
       ).toBe(false);
     }),
 );
+
+it.effect(
+  "nukoAttestedTurn does not inherit personOnly across a settled-turn cancelled-background-work restart notice",
+  () =>
+    Effect.gen(function* () {
+      const settledRunId = RunId.make("run:settled-bg-parent");
+      const wakeRunId = scope.nukoCallerRun.id;
+      const starterMsg = {
+        ...typed,
+        id: MessageId.make("msg:julio-install"),
+        runId: settledRunId,
+        text: "Install the update.",
+      };
+      const bgNoticeMsg = {
+        ...typed,
+        id: MessageId.make(`message:restart-continuation:${settledRunId}`),
+        runId: wakeRunId,
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        text: "Note: the T3 server restarted, and this background work was cancelled before it finished.",
+        notification: {
+          source: { kind: "system" as const },
+          outcome: "updated" as const,
+          summary: "T3 Code restarted and stopped background work",
+        },
+      };
+      const service = {
+        ...threads(typed),
+        getThreadRecords: (_threadId, _fields, filter) => {
+          if (filter?.runIds?.includes(settledRunId)) {
+            return Effect.succeed({
+              runs: [{ id: settledRunId, ordinal: 1, userMessageId: starterMsg.id, startedAt: at }],
+              messages: [starterMsg],
+              turnItems: [],
+            });
+          }
+          return Effect.succeed({
+            runs: [
+              {
+                id: wakeRunId,
+                ordinal: 2,
+                userMessageId: bgNoticeMsg.id,
+                restartContinuationOfRunId: settledRunId,
+                restartBackgroundWorkOnly: true as const,
+                startedAt: at,
+              },
+            ],
+            messages: [bgNoticeMsg],
+            turnItems: [],
+          });
+        },
+      } as ThreadManagement.ThreadManagementService["Service"];
+      const turn = yield* nukoAttestedTurn(service, caller.id, scope.nukoCallerRun);
+      expect(turn?.byJulio).toBe(false);
+      expect(turn?.starter).toBeUndefined();
+    }),
+);

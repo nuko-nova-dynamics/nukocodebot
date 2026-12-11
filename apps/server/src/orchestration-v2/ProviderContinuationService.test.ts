@@ -708,7 +708,8 @@ describe("ProviderContinuationService", () => {
         yield* Effect.gen(function* () {
           const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
 
-          // S1: routine launches task before owner steers -> wake stays private (no continuation link).
+          // Bot background wakes stay private (never set nukoBotChatOwned) while keeping unambiguous
+          // launch lineage when every completion came from the same run.
           yield* requests.offer({
             ...request(),
             backgroundContinuationOfRunId: runRoutineSteered,
@@ -716,14 +717,16 @@ describe("ProviderContinuationService", () => {
               { runId: runRoutineSteered, itemId: routineTaskBeforeSteer },
             ],
           });
-          const leakedCmd = (yield* Queue.take(dispatched)) as {
+          const beforeSteerCmd = (yield* Queue.take(dispatched)) as {
             readonly backgroundContinuationOfRunId?: RunId;
             readonly backgroundContinuationLaunchItemId?: TurnItemId;
+            readonly nukoBotChatOwned?: true;
           };
-          assert.equal(leakedCmd.backgroundContinuationOfRunId, undefined);
-          assert.equal(leakedCmd.backgroundContinuationLaunchItemId, undefined);
+          assert.equal(beforeSteerCmd.backgroundContinuationOfRunId, runRoutineSteered);
+          assert.equal(beforeSteerCmd.backgroundContinuationLaunchItemId, routineTaskBeforeSteer);
+          assert.equal(beforeSteerCmd.nukoBotChatOwned, undefined);
 
-          // Task launched after owner steered -> inherits human chat ownership with launch item id.
+          // Task launched after owner steered also stays private (no nukoBotChatOwned promotion).
           yield* requests.offer({
             ...request(),
             backgroundContinuationOfRunId: runRoutineSteered,
@@ -738,9 +741,9 @@ describe("ProviderContinuationService", () => {
           };
           assert.equal(steeredCmd.backgroundContinuationOfRunId, runRoutineSteered);
           assert.equal(steeredCmd.backgroundContinuationLaunchItemId, routineTaskAfterSteer);
-          assert.equal(steeredCmd.nukoBotChatOwned, true);
+          assert.equal(steeredCmd.nukoBotChatOwned, undefined);
 
-          // S4: two monitors / completions from two separate human turns stay visible in chat.
+          // Batched completions across different runs drop ambiguous run lineage and stay private.
           yield* requests.offer({
             ...request(),
             backgroundContinuationSources: [
@@ -753,11 +756,11 @@ describe("ProviderContinuationService", () => {
             readonly backgroundContinuationLaunchItemId?: TurnItemId;
             readonly nukoBotChatOwned?: true;
           };
-          assert.equal(multiHumanCmd.backgroundContinuationOfRunId, runHuman2);
-          assert.equal(multiHumanCmd.backgroundContinuationLaunchItemId, human2Task);
-          assert.equal(multiHumanCmd.nukoBotChatOwned, true);
+          assert.equal(multiHumanCmd.backgroundContinuationOfRunId, undefined);
+          assert.equal(multiHumanCmd.backgroundContinuationLaunchItemId, undefined);
+          assert.equal(multiHumanCmd.nukoBotChatOwned, undefined);
 
-          // S4 fail-closed: mixing a human source and a routine source keeps the batch private.
+          // Mixing a human source and a routine source likewise drops ambiguous lineage and stays private.
           yield* requests.offer({
             ...request(),
             backgroundContinuationSources: [

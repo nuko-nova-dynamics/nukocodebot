@@ -27,6 +27,8 @@ import {
   type EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
+  isBotRestartBackgroundWorkNoticeMessage,
+  isRestartContinuationTurnItemId,
   MessageId,
   type OrchestrationV2TurnItem,
   type ThreadId,
@@ -743,7 +745,8 @@ export function createBotFeedDeriver() {
           if (systemKind !== null) {
             const continuesHumanChat =
               Boolean(message.runId && chatRunIds.has(message.runId)) &&
-              (message.id.startsWith("message:restart-continuation:") ||
+              ((message.id.startsWith("message:restart-continuation:") &&
+                !isBotRestartBackgroundWorkNoticeMessage(message)) ||
                 systemKind === "limit-resume" ||
                 systemKind === "backup-continuation");
             if (message.runId && !humanSeenInWindow.has(message.runId) && !continuesHumanChat) {
@@ -804,14 +807,14 @@ export function createBotFeedDeriver() {
             }
           } else if (item.type === "notification" && item.source?.kind !== "nuko_bot_group") {
             const wakeRunId = activity.runId ?? item.runId;
-            const isHumanContinuationNotice =
+            const isRestartContinuationNotice =
               Boolean(wakeRunId && chatRunIds.has(wakeRunId)) &&
-              (String(item.id).includes("restart-continuation:") ||
-                item.source?.kind === "subagent" ||
-                item.source?.kind === "command" ||
-                item.source?.kind === "monitor" ||
-                item.source?.kind === "background_task");
-            if (wakeRunId && !humanSeenInWindow.has(wakeRunId) && !isHumanContinuationNotice) {
+              isRestartContinuationTurnItemId(String(item.id)) &&
+              !isBotRestartBackgroundWorkNoticeMessage({
+                text: item.detail ?? undefined,
+                notification: { summary: item.summary },
+              });
+            if (wakeRunId && !humanSeenInWindow.has(wakeRunId) && !isRestartContinuationNotice) {
               humanJoinedRuns.delete(wakeRunId);
             }
           }

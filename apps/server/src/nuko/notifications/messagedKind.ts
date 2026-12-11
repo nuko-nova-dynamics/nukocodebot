@@ -2,7 +2,8 @@ import {
   isBotChatMessage,
   isBotLinkedWorkerMessage,
   isBotPeerMessage,
-  type MessageId,
+  isBotRestartBackgroundWorkNoticeMessage,
+  isRestartContinuationTurnItemId,
   nukoBotMessagePlainText,
   nukoBotMessagePreview,
   type OrchestrationV2ConversationMessage,
@@ -452,84 +453,6 @@ export function nukoRunHumanReplies(
   return shown;
 }
 
-const BACKGROUND_LAUNCH_TURN_ITEM_TYPES = [
-  "user_message",
-  "user_input_request",
-  "notification",
-  "subagent",
-  "command_execution",
-  "dynamic_tool",
-] as const;
-
-function resolveBackgroundAncestorOwner(
-  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-  options: {
-    readonly initialOwner: NukoRunReplyOwner | undefined;
-    readonly stopBeforeItemId?: string | undefined;
-    readonly fallbackMessages?: ReadonlyArray<RunUserOwnershipInput> | undefined;
-  },
-): NukoRunReplyOwner | undefined {
-  if (
-    options.stopBeforeItemId !== undefined &&
-    turnItems.some((item) => item.id === options.stopBeforeItemId)
-  ) {
-    return nukoRunReplyOwnerFromTurnItems(turnItems, {
-      initialOwner: options.initialOwner,
-      stopBeforeItemId: options.stopBeforeItemId,
-    });
-  }
-  // Without the launch turn item we cannot tell whether a steer arrived before or after the task
-  // launched; only preserve "human" when the run started human-owned and never switched away.
-  if (options.initialOwner !== undefined && options.initialOwner !== "human") {
-    return options.initialOwner;
-  }
-  let owner: NukoRunReplyOwner | undefined = options.initialOwner;
-  let sawOwnershipItem = false;
-  for (const item of sortTurnItemsByOrdinal(turnItems)) {
-    if (item.type === "user_message") {
-      if (item.status !== "completed") continue;
-      sawOwnershipItem = true;
-      const next = ownerOfUser({
-        id: item.messageId,
-        createdBy: item.createdBy ?? "user",
-        scheduledTaskId: item.scheduledTaskId,
-        senderThreadId: item.senderThreadId,
-        linkedSender: item.linkedSender,
-        nukoBotGroup: item.nukoBotGroup,
-      });
-      if (owner === undefined) {
-        owner = next;
-        if (owner !== "human") return owner;
-      } else if (next === "peer" || item.scheduledTaskId !== undefined) {
-        return next;
-      }
-    } else if (isSyncQuestionAnswerItem(item)) {
-      sawOwnershipItem = true;
-      if (owner === undefined) owner = "human";
-    } else if (item.type === "notification") {
-      if (item.source?.kind === "nuko_bot_group") continue;
-      sawOwnershipItem = true;
-      if (isPeerNotificationItem(item)) return "peer";
-      if (owner === undefined) return "other";
-    }
-  }
-  if (!sawOwnershipItem && options.fallbackMessages !== undefined) {
-    for (const message of [...options.fallbackMessages].sort(
-      (left, right) =>
-        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
-    )) {
-      const next = ownerOfUser(message);
-      if (owner === undefined) {
-        owner = next;
-        if (owner !== "human") return owner;
-      } else if (next === "peer" || message.scheduledTaskId !== undefined) {
-        return next;
-      }
-    }
-  }
-  return owner;
-}
-
 type ContinuationRecordsReader<E> = {
   readonly getThreadRecords: <const K extends readonly ("messages" | "runs" | "turnItems")[]>(
     threadId: ThreadId,
@@ -548,11 +471,73 @@ type ContinuationRecordsReader<E> = {
   >;
 };
 
+const isSettledRestartBackgroundWorkRun = Effect.fnUntraced(function* <E>(
+  projectionStore: ContinuationRecordsReader<E>,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+) {
+  if (run.restartContinuationOfRunId === undefined) return false;
+  if (run.restartBackgroundWorkOnly === true) return true;
+  if (!run.userMessageId.startsWith("message:restart-continuation:")) return false;
+  const starter = (
+    (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageIds: [run.userMessageId],
+    })).messages ?? []
+  ).find((candidate) => candidate.id === run.userMessageId);
+  if (starter !== undefined) return isBotRestartBackgroundWorkNoticeMessage(starter);
+  const { turnItems = [] } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+    turnItemRunId: run.id,
+    turnItemTypes: ["notification"],
+  });
+  return turnItems.some(
+    (item) =>
+      item.type === "notification" &&
+      isRestartContinuationTurnItemId(String(item.id)) &&
+      isBotRestartBackgroundWorkNoticeMessage({
+        id: run.userMessageId,
+        text: item.detail ?? undefined,
+        notification: { summary: item.summary },
+      }),
+  );
+});
+
+const loadChatContinuationChain = Effect.fnUntraced(function* <E>(
+  projectionStore: ContinuationRecordsReader<E>,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const chain: Array<OrchestrationV2Run> = [];
+  const visited = new Set<RunId>();
+  let currentId: RunId | undefined = runId;
+  while (
+    currentId !== undefined &&
+    !visited.has(currentId) &&
+    chain.length < MAX_CONTINUATION_HOPS
+  ) {
+    visited.add(currentId);
+    const loaded: { readonly runs?: ReadonlyArray<OrchestrationV2Run> } =
+      yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+        runIds: [currentId],
+      });
+    const run = (loaded.runs ?? []).find((candidate) => candidate.id === currentId);
+    if (run === undefined) break;
+    chain.push(run);
+    const restartParentId: RunId | undefined =
+      run.restartContinuationOfRunId !== undefined &&
+      !(yield* isSettledRestartBackgroundWorkRun(projectionStore, threadId, run))
+        ? run.restartContinuationOfRunId
+        : undefined;
+    currentId =
+      restartParentId ?? run.usageLimitContinuationOfRunId ?? run.manualContinuationOfRunId;
+  }
+  return chain;
+});
+
 /**
  * Resolves the effective starter message and inherited reply owner for a run that continues an
- * earlier run (after a server restart, usage limit, manual/backup retry, or background task wake).
- * A continuation's own system prompt ("Continue where you left off...") does not belong to Julio
- * directly, so its reply attribution and notification metadata inherit from the run it continues.
+ * interrupted turn (after a mid-turn server restart, usage limit, or manual/backup retry).
+ * Background-task wakes and settled-turn cancelled-background-work restart notices do not inherit
+ * human chat ownership; they remain private unless a human message or card answer joins them.
  */
 export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>(
   projectionStore: ContinuationRecordsReader<E>,
@@ -560,9 +545,7 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
   runId: RunId,
   startedBy?: OrchestrationV2ConversationMessage | undefined,
 ) {
-  const chain = yield* loadRunContinuationChain(projectionStore, threadId, runId, {
-    includeBackground: true,
-  });
+  const chain = yield* loadChatContinuationChain(projectionStore, threadId, runId);
   if (chain.length <= 1) {
     return {
       chain,
@@ -584,101 +567,23 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
   let inheritedOwner: NukoRunReplyOwner | undefined =
     rootStartedBy === undefined ? undefined : ownerOfUser(rootStartedBy);
   let inheritedHumanUnanswered = inheritedOwner === "human";
-  let crossedBackground = false;
-  let lastHumanMessageId: MessageId | undefined =
-    rootStartedBy !== undefined && isBotChatMessage(rootStartedBy) ? rootStartedBy.id : undefined;
-  let lastHumanWasCard = false;
-  const trackHumanInputs = (
-    items: ReadonlyArray<OrchestrationV2TurnItem>,
-    stopBeforeItemId?: string | undefined,
-  ) => {
-    for (const item of sortTurnItemsByOrdinal(items)) {
-      if (stopBeforeItemId !== undefined && item.id === stopBeforeItemId) break;
-      if (item.type === "user_message") {
-        if (item.status !== "completed") continue;
-        const next = ownerOfUser({
-          id: item.messageId,
-          createdBy: item.createdBy ?? "user",
-          scheduledTaskId: item.scheduledTaskId,
-          senderThreadId: item.senderThreadId,
-          linkedSender: item.linkedSender,
-          nukoBotGroup: item.nukoBotGroup,
-        });
-        if (next === "human") {
-          lastHumanMessageId = item.messageId;
-          lastHumanWasCard = false;
-        }
-      } else if (isSyncQuestionAnswerItem(item)) {
-        lastHumanMessageId = undefined;
-        lastHumanWasCard = true;
-      }
-    }
-  };
-  for (let index = 0; index < ancestors.length; index += 1) {
-    const ancestor = ancestors[index]!;
-    const child = index + 1 < ancestors.length ? ancestors[index + 1]! : chain[0]!;
-    const linkedViaBackground =
-      child.restartContinuationOfRunId === undefined &&
-      child.usageLimitContinuationOfRunId === undefined &&
-      child.manualContinuationOfRunId === undefined &&
-      child.backgroundContinuationOfRunId === ancestor.id;
-    if (linkedViaBackground) crossedBackground = true;
-    const stopBeforeItemId = linkedViaBackground
-      ? child.backgroundContinuationLaunchItemId
-      : undefined;
+  for (const ancestor of ancestors) {
     const { turnItems: rawTurnItems = [] } = yield* projectionStore.getThreadRecords(
       threadId,
       ["turnItems"],
       {
         turnItemRunId: ancestor.id,
-        turnItemTypes: linkedViaBackground
-          ? stopBeforeItemId === undefined
-            ? ["user_message", "user_input_request", "notification"]
-            : [...BACKGROUND_LAUNCH_TURN_ITEM_TYPES]
-          : [
-              "user_message",
-              "assistant_message",
-              "dynamic_tool",
-              "user_input_request",
-              "notification",
-            ],
+        turnItemTypes: [
+          "user_message",
+          "assistant_message",
+          "dynamic_tool",
+          "user_input_request",
+          "notification",
+        ],
       },
     );
     const turnItems = rawTurnItems.filter((item) => item.runId === ancestor.id);
-    if (linkedViaBackground) {
-      const fallbackMessages = turnItems.some(
-        (item) =>
-          item.type === "user_message" ||
-          item.type === "user_input_request" ||
-          item.type === "notification",
-      )
-        ? undefined
-        : (
-            (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-              messageRunIds: [ancestor.id],
-              messageRoles: ["user"],
-            })).messages ?? []
-          ).filter((message) => message.runId === ancestor.id);
-      inheritedOwner = resolveBackgroundAncestorOwner(turnItems, {
-        initialOwner: inheritedOwner,
-        ...(stopBeforeItemId === undefined ? {} : { stopBeforeItemId }),
-        ...(fallbackMessages === undefined ? {} : { fallbackMessages }),
-      });
-      inheritedHumanUnanswered = false;
-      if (turnItems.length > 0) {
-        trackHumanInputs(turnItems, stopBeforeItemId);
-      } else if (fallbackMessages !== undefined) {
-        for (const message of [...fallbackMessages].sort(
-          (left, right) =>
-            DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
-        )) {
-          if (ownerOfUser(message) === "human") {
-            lastHumanMessageId = message.id;
-            lastHumanWasCard = false;
-          }
-        }
-      }
-    } else if (turnItems.length > 0) {
+    if (turnItems.length > 0) {
       const state = nukoRunReplyOwnerStateFromTurnItems(turnItems, {
         initialOwner: inheritedOwner,
         initialHumanUnanswered: inheritedHumanUnanswered,
@@ -686,7 +591,6 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
       });
       inheritedOwner = state.owner;
       inheritedHumanUnanswered = state.humanUnanswered;
-      trackHumanInputs(turnItems);
     } else {
       const { messages = [] } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
         messageRunIds: [ancestor.id],
@@ -708,8 +612,6 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
         if (next === "human") {
           inheritedOwner = "human";
           inheritedHumanUnanswered = true;
-          lastHumanMessageId = message.id;
-          lastHumanWasCard = false;
         } else if (next === "peer") {
           if (!(
             inheritedOwner === "human" &&
@@ -730,89 +632,9 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
     (startedBy.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) ||
       isBotChatMessage(startedBy) ||
       isBotPeerMessage(startedBy));
-  let effectiveStartedBy =
+  const effectiveStartedBy =
     startedByIsOwnDirect || rootStartedBy === undefined ? startedBy : rootStartedBy;
-  if (crossedBackground && inheritedOwner === "human" && !startedByIsOwnDirect) {
-    if (lastHumanMessageId !== undefined) {
-      const humanStarter =
-        rootStartedBy?.id === lastHumanMessageId
-          ? rootStartedBy
-          : (
-              (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-                messageIds: [lastHumanMessageId],
-              })).messages ?? []
-            ).find((message) => message.id === lastHumanMessageId);
-      if (humanStarter !== undefined) effectiveStartedBy = humanStarter;
-    } else if (lastHumanWasCard) {
-      effectiveStartedBy = startedBy;
-    }
-  }
   return { chain, effectiveStartedBy, inheritedOwner, inheritedHumanUnanswered };
-});
-
-/**
- * Returns whether a background task launched in `source.runId` (at `source.itemId`, when known)
- * was human-owned at the moment it launched, unaffected by later steers on the same run.
- */
-export const nukoIsBackgroundSourceHumanOwned = Effect.fnUntraced(function* <E>(
-  projectionStore: ContinuationRecordsReader<E>,
-  threadId: ThreadId,
-  source: { readonly runId: RunId; readonly itemId?: string | undefined },
-) {
-  const { runs = [] } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-    runIds: [source.runId],
-  });
-  const run = runs.find((candidate) => candidate.id === source.runId);
-  if (run === undefined) return false;
-  const { messages: startedMessages = [] } = yield* projectionStore.getThreadRecords(
-    threadId,
-    ["messages"],
-    { messageIds: [run.userMessageId] },
-  );
-  const startedBy = startedMessages.find((message) => message.id === run.userMessageId);
-  const { inheritedOwner } = yield* nukoResolveRunContinuationContext(
-    projectionStore,
-    threadId,
-    source.runId,
-    startedBy,
-  );
-  const { turnItems: rawTurnItems = [] } = yield* projectionStore.getThreadRecords(
-    threadId,
-    ["turnItems"],
-    {
-      turnItemRunId: source.runId,
-      turnItemTypes:
-        source.itemId === undefined
-          ? ["user_message", "user_input_request", "notification"]
-          : [...BACKGROUND_LAUNCH_TURN_ITEM_TYPES],
-    },
-  );
-  const turnItems = rawTurnItems.filter((item) => item.runId === source.runId);
-  const starterInItems =
-    startedBy !== undefined &&
-    turnItems.some((item) => item.type === "user_message" && item.messageId === startedBy.id);
-  const initialOwner =
-    inheritedOwner ??
-    (startedBy !== undefined && !starterInItems ? ownerOfUser(startedBy) : undefined);
-  const fallbackMessages = turnItems.some(
-    (item) =>
-      item.type === "user_message" ||
-      item.type === "user_input_request" ||
-      item.type === "notification",
-  )
-    ? undefined
-    : (
-        (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-          messageRunIds: [source.runId],
-          messageRoles: ["user"],
-        })).messages ?? []
-      ).filter((message) => message.runId === source.runId);
-  const owner = resolveBackgroundAncestorOwner(turnItems, {
-    initialOwner,
-    ...(source.itemId === undefined ? {} : { stopBeforeItemId: source.itemId }),
-    ...(fallbackMessages === undefined ? {} : { fallbackMessages }),
-  });
-  return owner === "human";
 });
 
 /**
@@ -962,9 +784,7 @@ const loadRunContinuationChain = Effect.fnUntraced(function* <E>(
   records: RunLookupRecords<E>,
   threadId: ThreadId,
   runId: RunId,
-  options?: { readonly includeBackground?: boolean },
 ) {
-  const includeBackground = options?.includeBackground === true;
   const chain: Array<OrchestrationV2Run> = [];
   const visited = new Set<RunId>();
   let currentId: RunId | undefined = runId;
@@ -982,8 +802,7 @@ const loadRunContinuationChain = Effect.fnUntraced(function* <E>(
     currentId =
       run.restartContinuationOfRunId ??
       run.usageLimitContinuationOfRunId ??
-      run.manualContinuationOfRunId ??
-      (includeBackground ? run.backgroundContinuationOfRunId : undefined);
+      run.manualContinuationOfRunId;
   }
   return chain;
 });
@@ -1019,19 +838,7 @@ export const nukoMessaged = Effect.fnUntraced(function* (
     startedBy,
   );
   const shown = yield* latestShownText(projectionStore, threadId, runId, effectiveStartedBy);
-  const crossedBackground = chain.some(
-    (candidate) =>
-      candidate.restartContinuationOfRunId === undefined &&
-      candidate.usageLimitContinuationOfRunId === undefined &&
-      candidate.manualContinuationOfRunId === undefined &&
-      candidate.backgroundContinuationOfRunId !== undefined,
-  );
-  const chainRunIds =
-    crossedBackground && inheritedOwner !== "human"
-      ? [runId]
-      : chain.length > 0
-        ? chain.map((candidate) => candidate.id)
-        : [runId];
+  const chainRunIds = chain.length > 0 ? chain.map((candidate) => candidate.id) : [runId];
   const { messages: chainUserMessages = [] } = yield* projectionStore.getThreadRecords(
     threadId,
     ["messages"],
