@@ -417,9 +417,7 @@ export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkF
       // Never call PeerLinks.list here: it probes peers over the network (up to 3 s).
       // Read stored link access and expiry locally from SQLite (or PeerLinks.names/get).
       const linksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
-      const linksEnabled = Option.isSome(linksOpt)
-        ? yield* linksOpt.value.enabled.pipe(Effect.orElseSucceed(() => false))
-        : true;
+      const linksEnabled = Option.isNone(linksOpt) || linksOpt.value.disabled === undefined;
       if (!linksEnabled) {
         allowedPeers = new Set<string>();
       } else {
@@ -600,22 +598,16 @@ export const runFleetAlreadyHandledCheck = Effect.fn("AlreadyHandled.runFleetChe
   const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
 
   const listPeers: Effect.Effect<ReadonlyArray<PeerLinkSummary>> =
-    Option.isSome(linksOpt) && Option.isSome(forwardingOpt)
-      ? linksOpt.value.enabled.pipe(
-          Effect.flatMap((enabled) =>
-            enabled
-              ? linksOpt.value.list.pipe(
-                  Effect.map((links) =>
-                    links
-                      .filter((link) => link.access === "full-access")
-                      .map((link): PeerLinkSummary => ({
-                        environmentId: link.environmentId,
-                        label: link.label,
-                        status: link.status,
-                      })),
-                  ),
-                )
-              : Effect.succeed([] as ReadonlyArray<PeerLinkSummary>),
+    Option.isSome(linksOpt) && Option.isSome(forwardingOpt) && linksOpt.value.disabled === undefined
+      ? linksOpt.value.list.pipe(
+          Effect.map((links) =>
+            links
+              .filter((link) => link.access === "full-access")
+              .map((link): PeerLinkSummary => ({
+                environmentId: link.environmentId,
+                label: link.label,
+                status: link.status,
+              })),
           ),
           Effect.orElseSucceed(() => [] as ReadonlyArray<PeerLinkSummary>),
         )

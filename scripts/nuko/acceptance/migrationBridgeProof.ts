@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off globalTimers:off globalFetch:off - Standalone Nuko test tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-fetch -- Standalone Nuko test tooling.
 // Two-build proof for the SQLite migration bridge: the updater installs the upstream catch-up
 // build, the catch-up stops after some migration, and the updater rolls back to this (bridge)
 // build. The bridge must start on that database and accept writes, and the catch-up must keep

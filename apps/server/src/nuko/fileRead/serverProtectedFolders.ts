@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Resolves server secret and browser-profile roots dynamically.
+// oxlint-disable effecttsgo/node-builtin-import -- Resolves server secret and browser-profile roots dynamically.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses Node crypto/fs/path for HMAC key generation and synchronous preferences reads.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses Node crypto/fs/path for HMAC key generation and synchronous preferences reads.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

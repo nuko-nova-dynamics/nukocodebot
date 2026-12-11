@@ -46,7 +46,7 @@ export const sendJson = Effect.fn("NukoMemory.sendJson")(function* (request: {
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
     Effect.timeout(request.timeoutMs),
-    // The remote error or response can contain memory text or credentials.
+    // oxlint-disable-next-line t3code/require-error-cause -- the remote error or response can contain memory text or credentials
     Effect.mapError(() => new MemoryServiceUnreachable()),
   );
 });

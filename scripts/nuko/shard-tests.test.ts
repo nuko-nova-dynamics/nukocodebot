@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests standalone maintenance tooling that runs with Node built-ins only.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests standalone maintenance tooling that runs with Node built-ins only.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

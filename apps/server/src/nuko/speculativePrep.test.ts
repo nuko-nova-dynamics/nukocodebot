@@ -1,9 +1,9 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Runs local git setup in an isolated temp repo for tests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Runs local git setup in an isolated temp repo for tests.
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creates isolated temp directories for repo tests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Creates isolated temp directories for repo tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds temp test paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds temp test paths.
 import * as NodePath from "node:path";
 
 import { assert, describe, expect, it } from "@effect/vitest";

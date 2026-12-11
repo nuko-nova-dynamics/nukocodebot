@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off - Standalone maintenance tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error -- Standalone maintenance tooling.
 import * as NodeUtil from "node:util";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

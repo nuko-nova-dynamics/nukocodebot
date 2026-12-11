@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Atomic publication and no-follow file opens need native flags.
+// oxlint-disable effecttsgo/node-builtin-import -- Atomic publication and no-follow file opens need native flags.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

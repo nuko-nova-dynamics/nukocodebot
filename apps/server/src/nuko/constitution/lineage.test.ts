@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Generates random test HMAC keys.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Generates random test HMAC keys.
 import * as NodeCrypto from "node:crypto";
 
 import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";

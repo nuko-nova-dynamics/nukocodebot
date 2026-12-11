@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Reads a copy of Nuko's database and the engines' stores.
+// oxlint-disable effecttsgo/global-date -- Reads a copy of Nuko's database and the engines' stores.
 /**
  * Which of Julio's messages to each Bot reached Honcho and Graphiti. Pass a copy of
  * `statev2.sqlite` (never the live file); the engines' stores are read with read-only queries.

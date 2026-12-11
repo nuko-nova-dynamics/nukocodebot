@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses loopback HTTP fixtures and temp dirs for replay tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses loopback HTTP fixtures and temp dirs for replay tests.
 import { NodeServices } from "@effect/platform-node";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { MessageId, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";

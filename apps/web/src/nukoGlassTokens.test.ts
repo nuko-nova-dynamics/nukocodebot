@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A test that reads index.css from disk.
+// oxlint-disable effecttsgo/node-builtin-import -- A test that reads index.css from disk.
 import * as NodeFS from "node:fs";
 
 import { describe, expect, it } from "vite-plus/test";

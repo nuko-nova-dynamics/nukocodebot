@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Reads and regenerates a committed text fixture.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Reads and regenerates a committed text fixture.
 import * as NodeFS from "node:fs";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

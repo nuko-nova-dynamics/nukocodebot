@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs the gh CLI the person is signed in to and hashes bounded PR comment/review windows.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the gh CLI the person is signed in to and hashes bounded PR comment/review windows.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
@@ -13,6 +13,7 @@ import { type LocalChecksPolicy, type MergeGateFile, nukoIsVisualProof } from ".
 
 export class NukoGhError extends Schema.TaggedError<NukoGhError>()("NukoGhError", {
   message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 const RUN_TIMEOUT_MS = 60_000;

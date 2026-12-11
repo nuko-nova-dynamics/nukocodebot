@@ -489,7 +489,7 @@ describe("AlreadyHandled advisory hooks (PR 4)", () => {
         const hangingPeerLayer = Layer.mergeAll(
           baseLayer,
           Layer.mock(PeerLinks.PeerLinks)({
-            enabled: Effect.succeed(true),
+            disabled: undefined,
             list: Effect.succeed([
               {
                 environmentId: EnvironmentId.make("env-slow"),

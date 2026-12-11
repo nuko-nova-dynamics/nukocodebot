@@ -1,5 +1,5 @@
 import { it as effectIt } from "@effect/vitest";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Stands in for the child's stdin pipe.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Stands in for the child's stdin pipe.
 import * as NodeStream from "node:stream";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Sqlite from "@t3tools/shared/nodeSqliteClient";

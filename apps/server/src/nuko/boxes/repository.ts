@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads the caller's checkout with git.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the caller's checkout with git.
 import * as NodeChildProcess from "node:child_process";
 
 import * as Context from "effect/Context";

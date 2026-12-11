@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads a file Julio added on a card from the attachment store.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads a file Julio added on a card from the attachment store.
 /**
  * Emails a Bot drafts on a question card go out through Behest from this server, not from the
  * Bot: when Julio presses Send, the server saves the draft as he left it in the mailbox and sends

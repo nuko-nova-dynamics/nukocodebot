@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Run bounded Git operations in local project checkouts.
+// oxlint-disable effecttsgo/node-builtin-import -- Run bounded Git operations in local project checkouts.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

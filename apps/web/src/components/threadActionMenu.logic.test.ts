@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
+import type { ContextMenuItem } from "@t3tools/contracts";
+
+import {
+  buildSidebarThreadMenuItems,
+  buildThreadActionMenuItems,
+  type ThreadActionMenuState,
+} from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
   canOperate: true,
   branch: null,
-  projectFilter: null,
   isPinned: false,
   isSettled: false,
   autoSettleEnabled: true,
@@ -83,7 +88,6 @@ describe("buildThreadActionMenuItems", () => {
       buildThreadActionMenuItems({
         ...baseState,
         branch: "main",
-        projectFilter: { label: "No project", isActive: false },
         canTurnIntoProject: true,
         grouping: { isBot: true, isGrouped: false, hasWorkers: true, mutesWorkers },
       }).map((item) => item.id);
@@ -97,5 +101,37 @@ describe("buildThreadActionMenuItems", () => {
       "delete",
     ]);
     expect(bot(true)).toContain("unmute-workers");
+  });
+});
+
+describe("buildSidebarThreadMenuItems", () => {
+  it("keeps guest sharing, copying and triage open to read-only clients", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      canTriage: true,
+      grouped: false,
+      branch: "main",
+      canShareWithGuest: true,
+      canContinueElsewhere: true,
+      canMoveWorkspace: true,
+      confirmsDelete: true,
+    });
+    const disabled = (list: ReadonlyArray<ContextMenuItem>): string[] =>
+      list.flatMap((item) => [
+        ...(item.disabled ? [item.id] : []),
+        ...disabled(item.children ?? []),
+      ]);
+    expect(disabled(items)).toEqual([
+      "pin",
+      "rename",
+      "regenerate-title",
+      "organize",
+      "group",
+      "move-workspace",
+      "continue-elsewhere",
+      "archive",
+      "delete",
+    ]);
   });
 });

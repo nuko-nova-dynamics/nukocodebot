@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- Fixed instants keep the one-hour window assertions deterministic.
+// oxlint-disable effecttsgo/global-date -- Fixed instants keep the one-hour window assertions deterministic.
 import { describe, expect, it } from "vite-plus/test";
 
 import { assessGroupChatTokenBurn, groupChatBurnNowMs } from "./groupChatUsage.ts";

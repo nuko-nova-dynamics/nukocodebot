@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real stdio MCP server configured in a temporary home.
+// oxlint-disable effecttsgo/node-builtin-import -- Real stdio MCP server configured in a temporary home.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -128,7 +128,7 @@ const serve = (
         }),
       ),
     ).pipe(
-      Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mock(BotService.BotService)({
           isBot: () => Effect.succeed(options.isBot ?? false),

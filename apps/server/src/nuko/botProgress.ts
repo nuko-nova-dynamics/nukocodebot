@@ -73,7 +73,7 @@ export const makeNukoBotProgress = (
           ],
         })
         .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
-    const { turnItems = [] } = yield* loadItems(runId);
+    const { turnItems } = yield* loadItems(runId);
     const owner = nukoRunReplyOwnerFromTurnItems(
       turnItems,
       messageId === undefined ? undefined : { targetMessageId: messageId },
@@ -83,7 +83,7 @@ export const makeNukoBotProgress = (
     // A restart continuation resumes a peer turn with a system notification; check its ancestry.
     const chain = yield* nukoRunContinuationChain(projections, threadId, runId);
     for (const ancestor of chain.slice(1)) {
-      const { turnItems: ancestorItems = [] } = yield* loadItems(ancestor.id);
+      const { turnItems: ancestorItems } = yield* loadItems(ancestor.id);
       const ancestorOwner = nukoRunReplyOwnerFromTurnItems(ancestorItems);
       if (ancestorOwner === "peer") return true;
       if (ancestorOwner === "human") return false;

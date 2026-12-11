@@ -307,19 +307,13 @@ export const layer = Layer.effectDiscard(
           request.notification.source.childThreadId !== undefined
         ) {
           const childThreadId = request.notification.source.childThreadId;
-          const { subagents = [] } = yield* threads.getThreadRecords(request.threadId, [
-            "subagents",
-          ]);
+          const { subagents } = yield* threads.getThreadRecords(request.threadId, ["subagents"]);
           const subagent = subagents.find((candidate) => candidate.childThreadId === childThreadId);
           if (subagent?.runId !== null && subagent?.runId !== undefined) {
-            const { turnItems = [] } = yield* threads.getThreadRecords(
-              request.threadId,
-              ["turnItems"],
-              {
-                turnItemRunId: subagent.runId,
-                turnItemTypes: ["subagent"],
-              },
-            );
+            const { turnItems } = yield* threads.getThreadRecords(request.threadId, ["turnItems"], {
+              turnItemRunId: subagent.runId,
+              turnItemTypes: ["subagent"],
+            });
             const launchItem = turnItems.find(
               (item) => item.type === "subagent" && item.subagentId === subagent.id,
             );
@@ -401,8 +395,12 @@ export const layer = Layer.effectDiscard(
       },
     );
 
-    yield* requests.take.pipe(
-      Effect.flatMap((request) =>
+    const takeNext =
+      requests.takeTracked ??
+      Effect.map(requests.take, (request) => ({ request, release: () => {} }));
+
+    yield* takeNext.pipe(
+      Effect.flatMap(({ request, release }) =>
         dispatchContinuation(request).pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
@@ -448,7 +446,10 @@ export const layer = Layer.effectDiscard(
             }),
           ),
           // A dispatch can wait on its parent's lock, so only its own thread's later requests queue behind it.
-          (handled) => continuations.run(request.threadId, handled),
+          (handled) =>
+            continuations
+              .run(request.threadId, handled)
+              .pipe(Effect.ensuring(Effect.sync(release))),
         ),
       ),
       Effect.forever,

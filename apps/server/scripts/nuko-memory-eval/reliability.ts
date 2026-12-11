@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off globalTimers:off -- Stand-in engines and a writer process own their timers.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- Stand-in engines and a writer process own their timers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";

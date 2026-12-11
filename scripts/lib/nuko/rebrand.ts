@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Standalone source rewrite command.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Standalone source rewrite command.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off globalDate:off globalConsole:off globalFetch:off globalTimers:off - Standalone Nuko test tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers -- Standalone Nuko test tooling.
 // Live acceptance: two disposable Nuko servers linked with full access, a test chief Bot, and a
 // real model taking the Bot's and the workers' turns. See scripts/nuko/README.md.
 import * as NodeCrypto from "node:crypto";

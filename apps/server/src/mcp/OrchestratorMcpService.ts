@@ -77,6 +77,7 @@ import {
   ThreadId,
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
+  orchestratorMcpThreadReadOnly,
   resolveProjectProviderInstanceEnabled,
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
@@ -163,6 +164,7 @@ import {
   taskPrompt,
 } from "./delegatedTaskModes.ts";
 import {
+  assertSendableThread,
   assertTargetWithinLimits,
   isLiveCallerShell,
   readableDelegatedTaskId,
@@ -999,12 +1001,20 @@ function threadTitle(input: {
       ?.trim();
   if (!detail) return placeholderThreadTitle(input.parentTitle, input.index);
   if (detail.length <= 80) return detail;
-  let prefix = "";
+  const kept: string[] = [];
+  let length = 0;
+  let next = "";
   for (const { segment } of titleGraphemes.segment(detail)) {
-    if (prefix.length + segment.length > 77) break;
-    prefix += segment;
+    if (length + segment.length > 77) {
+      next = segment;
+      break;
+    }
+    kept.push(segment);
+    length += segment.length;
   }
-  return `${prefix}...`;
+  // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
+  while (kept.length > 0 && /^\p{M}/u.test(next)) next = kept.pop() ?? "";
+  return `${kept.join("")}...`;
 }
 
 function threadSettlement(
@@ -1128,6 +1138,7 @@ function listItemFromShell(
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
     ...(shell.botConfig == null ? {} : { nukoBot: true }), // nuko:
+    ...orchestratorMcpThreadReadOnly(shell),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),
@@ -1198,6 +1209,7 @@ function threadDetail(
     parentThreadId: projection.thread.lineage.parentThreadId,
     relationshipToParent: projection.thread.lineage.relationshipToParent,
     ...(projection.thread.botConfig == null ? {} : { nukoBot: true }), // nuko:
+    ...orchestratorMcpThreadReadOnly(projection.thread),
     ...(projection.thread.delegatedFrom == null
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
@@ -2734,7 +2746,12 @@ const make = Effect.gen(function* () {
                 (projectId === undefined || task.projectId === projectId) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )
-            .map((task) => scheduledTaskSummary(task, false)),
+            .map((task) => {
+              const summary = scheduledTaskSummary(task, false);
+              if (input.scheduledTaskId !== undefined) return summary;
+              const { prompt: _prompt, ...row } = summary;
+              return row;
+            }),
         };
       },
     ),
@@ -4135,6 +4152,7 @@ const make = Effect.gen(function* () {
         const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
         yield* assertLiveCallerForOtherThread(scope, parent, target);
         yield* assertTargetWithinLimits(limits, target.thread, scope.client);
+        yield* assertSendableThread(target.thread, parent?.thread.id);
 
         // nuko: an automatic Bot reply ("<Bot>'s answer to your message") must never wake or
         // unsettle an already-settled/archived thread, nor the sending Bot's own linked worker.
@@ -4213,7 +4231,8 @@ const make = Effect.gen(function* () {
                   ? failure("thread_not_sendable", error.cause) // nuko:
                   : isThreadManagementError(error)
                     ? threadManagementFailure(error)
-                    : error._tag === "OrchestratorSteerBlockedByQuestionError"
+                    : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+                        error._tag === "OrchestratorSubagentThreadReadOnlyError"
                       ? failure("thread_not_sendable", error.message)
                       : failure(
                           "orchestration_error",
@@ -4231,6 +4250,7 @@ const make = Effect.gen(function* () {
             : { taskId: result.run.delegatedTaskId }),
           status: result.run.status,
           delivery: result.delivery,
+          ...(result.read === undefined ? {} : { read: result.read }),
         } satisfies OrchestratorMcpThreadSendResult;
       },
     ),

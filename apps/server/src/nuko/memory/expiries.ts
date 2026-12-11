@@ -139,7 +139,7 @@ export const recordMemoryExpiry = Effect.fn("MemoryExpiries.record")(function* (
           save_id: string | null;
         }>`
           SELECT id, document_id, episode_id, save_id FROM nuko_memory_expiries
-          WHERE memory = ${input.memory} AND (${input.memory === "shared"} OR bot_thread_id = ${input.bot})
+          WHERE memory = ${input.memory} AND (${input.memory === "shared" ? 1 : 0} OR bot_thread_id = ${input.bot})
         `;
         const deleteIds: Array<number> = [];
         const detachDocIds: Array<number> = [];

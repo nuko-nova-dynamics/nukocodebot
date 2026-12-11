@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Uses SHA-256 for deterministic APNs collapse IDs.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for deterministic APNs collapse IDs.
 import * as NodeCrypto from "node:crypto";
 import {
   CommandId,
@@ -561,15 +561,11 @@ export const makeNukoUserDeliveryProcessor = (deps: {
       );
       if (replies.length === 0) {
         // Check if this run had any send_to_user tool calls not already covered by their own outbox row.
-        const { turnItems = [] } = yield* projections.getThreadRecords(
-          row.threadId,
-          ["turnItems"],
-          {
-            turnItemRunId: runId,
-            turnItemTypes: ["dynamic_tool"],
-            turnItemStatuses: ["completed"],
-          },
-        );
+        const { turnItems } = yield* projections.getThreadRecords(row.threadId, ["turnItems"], {
+          turnItemRunId: runId,
+          turnItemTypes: ["dynamic_tool"],
+          turnItemStatuses: ["completed"],
+        });
         const sendItems = turnItems.filter(
           (item) =>
             item.type === "dynamic_tool" &&
@@ -620,7 +616,7 @@ export const makeNukoUserDeliveryProcessor = (deps: {
     }
 
     if (row.kind === "send_to_user") {
-      const { turnItems = [] } = yield* projections.getThreadRecords(row.threadId, ["turnItems"], {
+      const { turnItems } = yield* projections.getThreadRecords(row.threadId, ["turnItems"], {
         ...(row.runId === null ? {} : { turnItemRunId: row.runId }),
         turnItemTypes: ["dynamic_tool"],
         turnItemStatuses: ["completed"],
@@ -848,7 +844,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
     }
 
     if (row.kind === "send_to_user") {
-      const { turnItems = [] } = yield* projections.getThreadRecords(row.threadId, ["turnItems"], {
+      const { turnItems } = yield* projections.getThreadRecords(row.threadId, ["turnItems"], {
         ...(row.runId === null ? {} : { turnItemRunId: row.runId }),
         turnItemTypes: ["dynamic_tool"],
         turnItemStatuses: ["completed"],

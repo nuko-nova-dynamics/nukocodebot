@@ -16,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Mock the destination path lookup so preflight needs no project directory.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Mock the destination path lookup so preflight needs no project directory.
 import * as NodeFSP from "node:fs/promises";
 import { vi } from "vite-plus/test";
 

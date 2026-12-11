@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - Promise code around the MCP SDK's OAuth client.
-// @effect-diagnostics globalTimers:off - A pending sign-in's listener stops after a while; the timer is unref'd.
-// @effect-diagnostics globalFetch:off - One unauthenticated probe reads where the server keeps its OAuth metadata.
+// oxlint-disable effecttsgo/node-builtin-import -- Promise code around the MCP SDK's OAuth client.
+// oxlint-disable effecttsgo/global-timers -- A pending sign-in's listener stops after a while; the timer is unref'd.
+// oxlint-disable effecttsgo/global-fetch -- One unauthenticated probe reads where the server keeps its OAuth metadata.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";

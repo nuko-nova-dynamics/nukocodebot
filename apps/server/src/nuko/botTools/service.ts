@@ -872,6 +872,7 @@ export const layer = Layer.effect(
         const read = yield* nukoReadSkillFolder(skill.path).pipe(
           Effect.provideContext(context),
           Effect.mapError(
+            // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
             () => new NukoBotChatError({ message: `Could not read ${skill.name}'s SKILL.md.` }),
           ),
         );
@@ -881,11 +882,10 @@ export const layer = Layer.effect(
 
     const inspect: NukoBotToolsService["Service"]["inspect"] = Effect.fn("Nuko.inspectBotTools")(
       function* (input, draft) {
-        const thread = yield* projections
-          .findThread(input.threadId)
-          .pipe(
-            Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })),
-          );
+        const thread = yield* projections.findThread(input.threadId).pipe(
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
+          Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })),
+        );
         if (thread === null || !nukoIsBot(thread, true))
           return yield* new NukoBotChatError({ message: `Thread ${input.threadId} is not a Bot.` });
         const tools = draft ?? thread.botConfig.tools ?? {};
@@ -927,11 +927,10 @@ export const layer = Layer.effect(
       let inventory: NukoToolInventory;
       let saved: NukoBotTools | undefined;
       if ("threadId" in bot) {
-        const thread = yield* projections
-          .findThread(bot.threadId)
-          .pipe(
-            Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })),
-          );
+        const thread = yield* projections.findThread(bot.threadId).pipe(
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
+          Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })),
+        );
         if (thread === null || !nukoIsBot(thread, true))
           return yield* new NukoBotChatError({ message: `Thread ${bot.threadId} is not a Bot.` });
         saved = bot.saved ?? thread.botConfig.tools;
@@ -1275,6 +1274,7 @@ export const layer = Layer.effect(
         ).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
               new NukoBotChatError({
                 message: "Could not record the worker's tools. No thread was created.",
               }),
@@ -1282,9 +1282,12 @@ export const layer = Layer.effect(
         );
       // A fresh attempt handing nothing clears what a failed attempt of it may have left.
       if (names.length === 0) return yield* record(undefined);
-      const bot = yield* projections
-        .findThread(input.botThreadId)
-        .pipe(Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })));
+      const bot = yield* (
+        projections
+          .findThread(input.botThreadId)
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
+          .pipe(Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })))
+      );
       if (!nukoIsBot(bot, true))
         return yield* new NukoBotChatError({
           message: "Only a Bot hands its own tools to a worker. No thread was created.",
@@ -1316,6 +1319,7 @@ export const layer = Layer.effect(
       if (Option.isNone(sql)) return { workers: [] };
       const workers = yield* listWorkerTools(sql.value, input.threadId, input.workerThreadIds).pipe(
         Effect.mapError(
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
           () => new NukoBotChatError({ message: "Could not read the workers' tools." }),
         ),
       );

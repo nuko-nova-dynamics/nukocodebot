@@ -100,9 +100,11 @@ export const linkNeedsRenewal = (expiresAt: DateTime.DateTime, now: number): boo
  * 30 days would expire. The peer's reply carries the link's new end, which the call stores here.
  */
 export const renewIdleLinks = Effect.fn("Nuko.renewIdleLinks")(function* (
-  links: Pick<PeerLinks.PeerLinks["Service"], "enabled" | "names" | "get">,
+  links: Pick<PeerLinks.PeerLinks["Service"], "disabled" | "names" | "get">,
   peers: Pick<PeerMcpClient.PeerMcpClient["Service"], "call">,
 ) {
+  // A saved link's token outlives a managed policy that turns links off, so none is used then.
+  if (links.disabled !== undefined) return;
   const now = yield* Clock.currentTimeMillis;
   const stored = yield* Effect.forEach(yield* links.names, (name) => links.get(name.environmentId));
   // A box lives a week at most, well inside a link's 30 days, and a call would wake it.
@@ -116,29 +118,25 @@ export const renewIdleLinks = Effect.fn("Nuko.renewIdleLinks")(function* (
   yield* Effect.forEach(
     due,
     (link) =>
-      // A saved link's token outlives the setting, so each queued call checks it first.
-      links.enabled.pipe(
-        Effect.flatMap((enabled) =>
-          enabled
-            ? peers.call({
-                environmentId: link.environmentId,
-                tool: "t3_environment_read",
-                arguments: {},
-                limits: { runtimeMode: "approval-required", interactionMode: "default" },
-                success: Schema.Unknown,
-              })
-            : Effect.void,
+      peers
+        .call({
+          environmentId: link.environmentId,
+          tool: "t3_environment_read",
+          arguments: {},
+          limits: { runtimeMode: "approval-required", interactionMode: "default" },
+          success: Schema.Unknown,
+        })
+        .pipe(
+          // A peer that answers its probe and then stalls must not hold up the chief's warnings.
+          Effect.timeout(RENEWAL_CALL_TIMEOUT),
+          // An unreachable or refused link is already on its listing and the chief's warnings.
+          Effect.catchCause((cause) =>
+            Effect.logDebug("Could not renew an idle link.", {
+              environmentId: link.environmentId,
+              cause,
+            }),
+          ),
         ),
-        // A peer that answers its probe and then stalls must not hold up the chief's warnings.
-        Effect.timeout(RENEWAL_CALL_TIMEOUT),
-        // An unreachable or refused link is already on its listing and the chief's warnings.
-        Effect.catchCause((cause) =>
-          Effect.logDebug("Could not renew an idle link.", {
-            environmentId: link.environmentId,
-            cause,
-          }),
-        ),
-      ),
     { concurrency: 4, discard: true },
   );
 });

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A real stdio MCP server and an HTTP server in a temporary folder.
+// oxlint-disable effecttsgo/node-builtin-import -- A real stdio MCP server and an HTTP server in a temporary folder.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";

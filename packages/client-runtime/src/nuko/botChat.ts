@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off - A sighting is stamped and retried where the client sees it, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- A sighting is stamped and retried where the client sees it, outside an Effect runtime.
 import {
   type EnvironmentId,
   NUKO_BOT_CHAT_WS_METHODS,

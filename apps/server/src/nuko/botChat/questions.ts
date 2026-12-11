@@ -960,6 +960,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         if (gone(thread)) return yield* cannotAnswer();
         const seen = yield* see(question).pipe(
           Effect.mapError(
+            // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
             () => new NukoBotChatError({ message: "Could not check your answer. Try again." }),
           ),
         );
@@ -990,6 +991,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         const check = () =>
           see(question).pipe(
             Effect.mapError(
+              // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
               () => new NukoBotChatError({ message: "Could not check your answer. Try again." }),
             ),
           );

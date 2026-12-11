@@ -270,12 +270,6 @@ it.effect(
           (yield* ask(peer, token, { origin: "https://example.com" })).status,
           403,
         );
-
-        // Once Linked environments is off, the standby refuses the peer link.
-        yield* peer.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-        const off = yield* ask(peer, token);
-        assert.strictEqual(off.status, 403);
-        assert.include(off.text, "Linked environments");
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer))),
 );
@@ -312,7 +306,7 @@ const homeOf = Effect.fn("test.homeOf")(function* (peer: Standby, enrollment = "
     ),
     OtherMachines.NukoOtherMachines,
   );
-  return { machines, sql, settings: Context.get(linking, ServerSettings.ServerSettingsService) };
+  return { machines, sql };
 });
 
 // Live: the link's probe retries on a one-second timer before it calls a machine unreachable.
@@ -323,7 +317,7 @@ it.live("shows the standby's last answer and its age once the standby can't be r
       const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-nuko-peer-tools-" });
       const standbyScope = yield* Scope.make();
       const peer = yield* serveStandby(home).pipe(Scope.provide(standbyScope));
-      const { machines, settings } = yield* homeOf(peer);
+      const { machines } = yield* homeOf(peer);
       yield* holdCopy(peer, yield* homeSession(peer), true);
 
       assert.deepStrictEqual(yield* machines.machines({ threadId: bot.id }), {
@@ -334,14 +328,6 @@ it.live("shows the standby's last answer and its age once the standby can't be r
       assert.isTrue(first.reachable);
       assert.isNotNull(first.checkedAt);
       assert.strictEqual(first.checks.length, 3);
-
-      // Home sends no check once Linked environments is off there.
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: false });
-      const off = yield* machines.inspect(input);
-      assert.isFalse(off.reachable);
-      assert.isTrue(off.linksOff);
-      assert.strictEqual(off.reason, PeerLinks.LINKED_ENVIRONMENTS_OFF);
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
 
       yield* Scope.close(standbyScope, Exit.void);
       const later = yield* machines.inspect(input);

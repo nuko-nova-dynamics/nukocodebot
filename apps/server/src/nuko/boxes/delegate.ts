@@ -203,7 +203,7 @@ export const nukoBoxDelegate = Effect.fn("Nuko.boxDelegateRequest")(function* (
     );
   if (!(yield* runtime.linksEnabled))
     return yield* refuse(
-      "Linked environments is off on this machine, and a box is a linked environment. Turn it on in Settings → Labs, or pass target.box: false.",
+      "A managed policy turned linked environments off on this machine, and a box is a linked environment. Pass target.box: false.",
     );
   const caller = yield* runtime.callerThread(scope.thread.threadId);
   if (scope.thread.bot === true) {

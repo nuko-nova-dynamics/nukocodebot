@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalFetch:off -- One model call over a database copy.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch -- One model call over a database copy.
 /**
  * The dreaming replay test: one dream over a Bot's recent chat that writes nothing. It prints each
  * proposal with automatic checks; Julio marks each keep, wrong or noise afterwards.

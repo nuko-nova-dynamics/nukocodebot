@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Writes a file Julio added on a card to the attachment store.
+// oxlint-disable effecttsgo/node-builtin-import -- Writes a file Julio added on a card to the attachment store.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

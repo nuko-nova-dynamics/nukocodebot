@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - compares the checked-in stylesheet with the generator.
+// oxlint-disable effecttsgo/node-builtin-import -- compares the checked-in stylesheet with the generator.
 import * as NodeFS from "node:fs";
 
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

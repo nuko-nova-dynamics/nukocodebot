@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The CLI reads the field through stdout, with a deadline.
+// oxlint-disable effecttsgo/node-builtin-import -- The CLI reads the field through stdout, with a deadline.
 import * as NodeChildProcess from "node:child_process";
 
 const MAX_VALUE_BYTES = 16_384;
@@ -13,7 +13,7 @@ export const hasOnePasswordAccess = (environment: NodeJS.ProcessEnv) =>
 export const nukoSecretsVault = (environment: NodeJS.ProcessEnv) =>
   environment.NUKO_SECRETS_VAULT?.trim() || "Agent Secrets";
 
-// @effect-diagnostics-next-line extendsNativeError:off - The standalone Node proof shares this process code, and the caller maps the error into a typed Effect failure.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- The standalone Node proof shares this process code, and the caller maps the error into a typed Effect failure.
 export class OnePasswordReadError extends Error {}
 
 export async function readOnePasswordField(
@@ -82,7 +82,7 @@ export type OnePasswordWriteFailure =
   | "cantWrite"
   | "timedOut";
 
-// @effect-diagnostics-next-line extendsNativeError:off - Mapped into a typed Effect failure by the caller.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Mapped into a typed Effect failure by the caller.
 export class OnePasswordWriteError extends Error {
   readonly reason: OnePasswordWriteFailure;
   constructor(reason: OnePasswordWriteFailure) {

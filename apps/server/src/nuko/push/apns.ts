@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The file flags prevent blocking on a pipe.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The file flags prevent blocking on a pipe.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Read a regular key file without blocking on a pipe.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Read a regular key file without blocking on a pipe.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp2 from "node:http2";
 
@@ -180,7 +180,7 @@ function sendRequest(
       clearTimeout(timeout);
       reject(new Error(REQUEST_ERROR));
     };
-    // @effect-diagnostics-next-line globalTimers:off -- The deadline owns the raw stream cancellation.
+    // oxlint-disable-next-line effecttsgo/global-timers -- The deadline owns the raw stream cancellation.
     const timeout = setTimeout(() => {
       reject(new ApnsDeadlineError({}));
       disconnect();
@@ -290,6 +290,7 @@ export function createApnsClient(config: ApnsConfig, testOrigin?: string) {
       }
     } catch (error) {
       if (isApnsDeadline(error)) throw error;
+      // oxlint-disable-next-line eslint/preserve-caught-error -- the caught error can name the device token or the provider JWT
       throw new Error(REQUEST_ERROR);
     }
   }

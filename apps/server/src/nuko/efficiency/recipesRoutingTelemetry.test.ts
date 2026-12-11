@@ -1,7 +1,7 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creates temp fixture for usage-model-rates.json mtime cache test.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Creates temp fixture for usage-model-rates.json mtime cache test.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds temp fixture path.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds temp fixture path.
 import * as NodePath from "node:path";
 
 import {
@@ -567,10 +567,7 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
 
         // R5-2 & R6-5: All 8 changed steps (6,014 chars each) receive direct non-double-truncated previews within 12,000 chars.
         let eightValues: Record<string, string> = Object.fromEntries(
-          Array.from({ length: 8 }, (_, idx) => [
-            `s${idx + 1}`,
-            `${String(idx + 1)}`.repeat(6_000),
-          ]),
+          Array.from({ length: 8 }, (_, idx) => [`s${idx + 1}`, String(idx + 1).repeat(6_000)]),
         );
         const eightExecutor: RecipeStepExecutor = {
           executeStep: (_bot, step) => Effect.succeed({ body: eightValues[step.id] ?? "" }),

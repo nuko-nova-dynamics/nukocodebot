@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real files in a temporary home folder.
+// oxlint-disable effecttsgo/node-builtin-import -- Real files in a temporary home folder.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -74,7 +74,7 @@ const serve = (scope: McpInvocationContext.McpInvocationScope, isBot: boolean) =
         McpToolAccess.toLayer(FileReadToolkit, { t3_bot_file_read: nukoBotFileReadHandler }),
       ),
     ).pipe(
-      Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(Layer.mock(BotService.BotService)({ isBot: () => Effect.succeed(isBot) })),
       Layer.provide(
         Layer.mock(ServerConfig.ServerConfig)({

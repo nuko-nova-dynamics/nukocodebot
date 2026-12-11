@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A stable entry id from SHA-256.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A stable entry id from SHA-256.
 import * as NodeCrypto from "node:crypto";
 
 import * as Effect from "effect/Effect";

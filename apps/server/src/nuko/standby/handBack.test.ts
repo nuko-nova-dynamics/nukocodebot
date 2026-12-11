@@ -432,7 +432,7 @@ it.effect(
               unusedStandbyServices,
               Layer.fresh(Sqlite.layer({ filename: ":memory:" })),
               SecureRandom.layerWebCrypto,
-              ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+              ServerSettings.layerTest(),
               Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(id) }),
               Layer.mock(PeerLinks.PeerLinks)({ names: Effect.succeed([]) }),
               Layer.mock(ProviderInstanceRegistry)({ getInstance: () => Effect.succeed(instance) }),

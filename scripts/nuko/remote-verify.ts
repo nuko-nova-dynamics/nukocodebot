@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off globalTimers:off - Standalone maintenance tooling that runs with Node built-ins only.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- Standalone maintenance tooling that runs with Node built-ins only.
 // Runs the heavy catch-up checks on instabox boxes at once: check:changed, i18n and rebrand on one,
 // the upstream baseline on one, build and database upgrades on one, and the tests on 18 more.
 // See "Sharded test runs" in scripts/nuko/README.md.

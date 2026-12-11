@@ -143,9 +143,7 @@ const linkedWorkerScope = (
   linkedEnvironments: true,
 });
 
-const makeHarness = (
-  peerLayer?: Layer.Layer<PeerForwarding.PeerForwarding>,
-) => {
+const makeHarness = (peerLayer?: Layer.Layer<PeerForwarding.PeerForwarding>) => {
   const shells = new Map<
     ThreadId,
     {
@@ -339,17 +337,13 @@ it.effect(
           });
           assert.isFalse(fixRenew.isFailure);
 
-          const fixComplete = yield* callTool(
-            buypowerFixer,
-            "t3_bot_open_work_task_claim_update",
-            {
-              id: fixTask!.id,
-              action: "complete",
-              epoch: fixClaimVal.claim.epoch,
-              token: fixClaimVal.claim.token,
-              result: "Fixed in commit abc123",
-            },
-          );
+          const fixComplete = yield* callTool(buypowerFixer, "t3_bot_open_work_task_claim_update", {
+            id: fixTask!.id,
+            action: "complete",
+            epoch: fixClaimVal.claim.epoch,
+            token: fixClaimVal.claim.token,
+            result: "Fixed in commit abc123",
+          });
           assert.isFalse(fixComplete.isFailure);
           const fixCompleteVal = fixComplete.result as {
             task: { state: string };
@@ -392,17 +386,13 @@ it.effect(
           assert.isAbove(reviewClaim2Val.claim.epoch, reviewClaim1Val.claim.epoch);
 
           // Stalled hopper worker tries to complete -> receives structured claim_lost!
-          const staleWrite = yield* callTool(
-            hopperReviewer,
-            "t3_bot_open_work_task_claim_update",
-            {
-              id: reviewTask!.id,
-              action: "complete",
-              epoch: reviewClaim1Val.claim.epoch,
-              token: reviewClaim1Val.claim.token,
-              result: "stale review",
-            },
-          );
+          const staleWrite = yield* callTool(hopperReviewer, "t3_bot_open_work_task_claim_update", {
+            id: reviewTask!.id,
+            action: "complete",
+            epoch: reviewClaim1Val.claim.epoch,
+            token: reviewClaim1Val.claim.token,
+            result: "stale review",
+          });
           assert.isFalse(staleWrite.isFailure);
           const staleVal = staleWrite.result as { ok: false; error: string; message: string };
           assert.strictEqual(staleVal.ok, false);
@@ -718,7 +708,7 @@ it.effect(
               ),
           });
           const remoteLinks = Layer.mock(PeerLinks.PeerLinks)({
-            enabled: Effect.succeed(true),
+            disabled: undefined,
             get: (envId) =>
               Effect.succeed(
                 envId === homeEnv || envId === hopperEnv
@@ -780,7 +770,10 @@ it.effect(
             labels: { step: "fix" },
           }).pipe(Effect.provide(remoteHandlers));
           assert.isTrue(thirdParty.isFailure);
-          assert.strictEqual((thirdParty.result as OrchestratorMcpFailure).code, "capability_denied");
+          assert.strictEqual(
+            (thirdParty.result as OrchestratorMcpFailure).code,
+            "capability_denied",
+          );
 
           // Fenced worker SUCCEEDS when return-claiming from its origin server (hermes-home).
           const claimed = yield* callTool(fencedScope, "t3_bot_open_work_task_claim", {
@@ -867,14 +860,12 @@ it.live(
         const workerServer = yield* servePeer(
           workerDescriptor,
           McpHttpServer.toolkitRegistration(WorkerLaunchToolkit, workerLaunchHandlers),
-        ).pipe(
-          Effect.provide(Layer.mergeAll(Layer.succeedContext(workerHttpCtx), workerThreads)),
-        );
+        ).pipe(Effect.provide(Layer.mergeAll(Layer.succeedContext(workerHttpCtx), workerThreads)));
 
         // Lead server: real PeerLinks + real OpenWork + real OpenWorkTaskCallback.routeLayer.
         const leadBase = Layer.mergeAll(
           SqlitePersistence.layerMemory,
-          ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+          ServerSettings.layerTest(),
           Layer.succeed(ServerEnvironment.ServerEnvironment, {
             getEnvironmentId: Effect.succeed(leadDescriptor.environmentId),
             getDescriptor: Effect.succeed(leadDescriptor),
@@ -1016,7 +1007,7 @@ it.live(
           Layer.provide(
             Layer.mergeAll(
               SqlitePersistence.layerMemory,
-              ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+              ServerSettings.layerTest(),
               Layer.succeed(ServerSecretStore.ServerSecretStore, workerSecrets!),
               Layer.succeed(ServerEnvironment.ServerEnvironment, {
                 getEnvironmentId: Effect.succeed(workerDescriptor.environmentId),
@@ -1190,7 +1181,10 @@ it.live(
           normalizeCallbackOrigin("https://192.168.1.50:4773"),
           "https://192.168.1.50:4773",
         );
-        assert.strictEqual(normalizeCallbackOrigin("http://127.0.0.1:4773"), "http://127.0.0.1:4773");
+        assert.strictEqual(
+          normalizeCallbackOrigin("http://127.0.0.1:4773"),
+          "http://127.0.0.1:4773",
+        );
         assert.strictEqual(
           normalizeCallbackOrigin("http://[fd7a:115c:a1e0::1]:3773"),
           "http://[fd7a:115c:a1e0::1]:3773",
@@ -1331,7 +1325,7 @@ it.live(
         // Lead has NO inbound HTTP server at all (simulating tailnet-only lead behind NAT / userspace Tailscale).
         const leadBase = Layer.mergeAll(
           SqlitePersistence.layerMemory,
-          ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+          ServerSettings.layerTest(),
           Layer.succeed(ServerEnvironment.ServerEnvironment, {
             getEnvironmentId: Effect.succeed(leadDescriptor.environmentId),
             getDescriptor: Effect.succeed(leadDescriptor),
@@ -1425,7 +1419,7 @@ it.live(
           Layer.provide(
             Layer.mergeAll(
               SqlitePersistence.layerMemory,
-              ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+              ServerSettings.layerTest(),
               ServerSecretStore.layer.pipe(
                 Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-ow-s10-w-" })),
                 Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1712,6 +1706,7 @@ it.live(
                     Effect.succeed([{ kind: "lan", httpBaseUrl: "http://127.0.0.1:4773" }]),
                 }),
                 Layer.mock(PeerLinks.PeerLinks)({
+                  disabled: undefined,
                   resolve: () =>
                     Effect.succeed({
                       link: {
@@ -1775,7 +1770,10 @@ it.live(
           request: () => {
             bridgeCalls++;
             return Effect.fail(
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: "should not run" }),
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "should not run",
+              }),
             );
           },
           poll: () => Effect.succeed([]),
@@ -1847,7 +1845,6 @@ it.live(
         const recovered = yield* Deferred.make<void>();
         const pumpTestScope = yield* Scope.make();
         const flakyLinks = {
-          enabled: Effect.succeed(true),
           get: () =>
             Effect.succeedSome({
               environmentId: instaboxEnv,

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- CLI runner for scientific evals and Pareto reports.
+// oxlint-disable effecttsgo/node-builtin-import -- CLI runner for scientific evals and Pareto reports.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";

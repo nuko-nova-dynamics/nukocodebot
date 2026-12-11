@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 /** An answer owed to a linked thread could not be saved, so the outbox tries the turn again. */
 export class NukoLinkedReplyNotSavedError extends Schema.TaggedError<NukoLinkedReplyNotSavedError>()(
   "NukoLinkedReplyNotSavedError",
-  { threadId: Schema.String },
+  { threadId: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return `A Bot's answer for linked thread ${this.threadId} could not be saved.`;

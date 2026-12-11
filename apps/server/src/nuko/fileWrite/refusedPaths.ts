@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Compare the native paths used by the filesystem.
+// oxlint-disable effecttsgo/node-builtin-import -- Compare the native paths used by the filesystem.
 import * as NodePath from "node:path";
 import { foldPath, refusedPathReason } from "../fileRead/refusedPaths.ts";
 

@@ -60,6 +60,7 @@ export class WaitError extends Schema.TaggedError<WaitError>()("NukoWaitError", 
 
 export class WaitProbeError extends Schema.TaggedError<WaitProbeError>()("NukoWaitProbeError", {
   message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 export class WaitProbes extends Context.Service<
@@ -107,7 +108,8 @@ export const defaultProbesLayer = Layer.effect(
       isBotBusy: Effect.fn("WaitProbes.isBotBusy")(function* (threadId: ThreadId) {
         return yield* isThreadBusyInSql(sql, threadId).pipe(
           Effect.mapError(
-            () => new WaitProbeError({ message: "Could not read target Bot run state." }),
+            (cause) =>
+              new WaitProbeError({ message: "Could not read target Bot run state.", cause }),
           ),
         );
       }),

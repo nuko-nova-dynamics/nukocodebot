@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off -- Ephemeral sandbox directory provisioning, path isolation, and AsyncLocalStorage-backed globalThis.fetch interception guard.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Ephemeral sandbox directory provisioning, path isolation, and AsyncLocalStorage-backed globalThis.fetch interception guard.
 import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

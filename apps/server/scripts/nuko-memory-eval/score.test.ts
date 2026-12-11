@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Temporary SQLite fixture for dreamInput.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Temporary SQLite fixture for dreamInput.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Uses SHA-256 for canonical evaluated case-set digests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for canonical evaluated case-set digests.
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import {

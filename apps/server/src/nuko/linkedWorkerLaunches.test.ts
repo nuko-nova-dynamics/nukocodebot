@@ -190,7 +190,7 @@ it.effect("evaluates link health warnings, renewal thresholds, and idle renewal 
       lastError: null,
     };
     const links = (enabled: boolean) => ({
-      enabled: Effect.succeed(enabled),
+      disabled: enabled ? undefined : "Linked environments are off.",
       names: Effect.succeed([{ environmentId: stored.environmentId, label: stored.label }]),
       get: () => Effect.succeedSome(stored),
     });

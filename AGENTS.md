@@ -11,8 +11,7 @@ Monorepo: `apps/server` (package `t3`), `apps/web`, `apps/desktop`, `apps/mobile
 ## Commands
 
 - Test specific files: `vp test run <files>`
-- Lint changed files: `vp lint <files>`
-- Typecheck: `vp run typecheck` (or `vp run --filter <pkg> typecheck`)
+- Format, lint and typecheck: `vp run check <paths>` (one pass with the Effect rules; plain `vp lint` and `vp check` fail on the unknown `effecttsgo` plugin)
 - Pre-push check: `vp run check:changed` (avoid repo-wide suites unless asked; CI runs them)
 
 ## Pull requests

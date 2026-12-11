@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercise the standalone installer with disposable files.
 import * as NodeAssert from "node:assert";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";

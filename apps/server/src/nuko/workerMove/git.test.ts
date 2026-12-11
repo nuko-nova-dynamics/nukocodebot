@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Use real Git and files in a disposable fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Use real Git and files in a disposable fixture.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

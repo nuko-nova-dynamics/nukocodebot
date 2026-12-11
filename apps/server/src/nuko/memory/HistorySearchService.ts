@@ -7,8 +7,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import {
-  messageSearchText,
   nonPlaceholderMessageCondition,
+  plainSearchText,
   searchableThreadCondition,
 } from "../../orchestration-v2/messageSearchIndex.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
@@ -38,6 +38,7 @@ export class HistorySearchError extends Schema.TaggedError<HistorySearchError>()
   "NukoHistorySearchError",
   {
     message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}
 
@@ -234,13 +235,6 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     Effect.map((rows) => rows.length > 0),
     Effect.orElseSucceed(() => false),
   );
-  const hasSearchTextCol = yield* sql<{ readonly name: string }>`
-    SELECT name FROM pragma_table_info('orchestration_v2_projection_messages')
-    WHERE name = 'search_text'
-  `.pipe(
-    Effect.map((rows) => rows.length > 0),
-    Effect.orElseSucceed(() => false),
-  );
 
   // A card answer is Julio's words once it reached the Bot; one no provider took waits on Send
   // again. Unknown: leave every card answer out.
@@ -250,9 +244,8 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
 
   const ftsMatchExpr = hasFts ? toPureFtsMatch(terms) : null;
   const canUseFts = ftsMatchExpr !== null;
-  const textExpr = hasSearchTextCol
-    ? messageSearchText(sql)
-    : sql.literal("json_extract(messages.payload_json, '$.text')");
+  // The stored text; a message is matched as it reads, decoded below as thread search does.
+  const textExpr = sql.literal("json_extract(messages.payload_json, '$.text')");
 
   // A worker of this Bot: a child by lineage, or grouped under it (create_threads, routines), and
   // neither a Bot nor a subagent. Keep the expressions identical to Nuko's two parent indexes.
@@ -384,7 +377,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
       const text =
         nukoIsQuestionAnswerMessage(row.messageId) && !deliveredAnswers.has(row.messageId)
           ? legacyAnswers.get(row.messageId)
-          : row.text;
+          : plainSearchText(row.text);
       if (text === undefined) continue;
       const redacted = maskSecretsIn(text).text;
       const normalized = normalizeExact(redacted);
@@ -793,7 +786,11 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     return yield* searchBotHistory(sql, input).pipe(
       Effect.mapError(
-        () => new HistorySearchError({ message: "Chat history could not be searched right now." }),
+        (cause) =>
+          new HistorySearchError({
+            message: "Chat history could not be searched right now.",
+            cause,
+          }),
       ),
     );
   });

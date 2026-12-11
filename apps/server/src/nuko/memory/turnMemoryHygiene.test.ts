@@ -1376,7 +1376,7 @@ describe("turnMemory hygiene", () => {
         expect(afterTtl).toContain("Staging deploys use Railway EU-West.");
 
         // Spanish explicit recall cue beyond the 200-char search cut still bypasses session dedup.
-        const longPrefix = `${"Checking staging deploy status for release verification. ".repeat(5)}`;
+        const longPrefix = "Checking staging deploy status for release verification. ".repeat(5);
         expect(longPrefix.length).toBeGreaterThan(200);
         for (const spanishCue of [
           `${longPrefix}Por favor recuérdame qué acordamos.`,

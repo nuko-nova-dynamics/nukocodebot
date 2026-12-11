@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  managedCapabilityDenial,
   type StandbyError,
   StandbyHandBack,
   type StandbyChatCopy,
@@ -108,14 +109,10 @@ const make = Effect.gen(function* () {
   const staging = new Map<string, StagedCopy>();
   yield* ensureCopyTables(sql).pipe(Effect.mapError(storageFailed));
 
-  const requireLinks = settings.getSettings.pipe(
-    Effect.mapError(storageFailed),
-    Effect.flatMap((value) =>
-      value.linkedEnvironmentsEnabled
-        ? Effect.void
-        : Effect.fail(standbyError("Turn on Linked environments on both machines.")),
-    ),
-  );
+  // Only a managed policy turns links off, and it holds while this server runs.
+  const linksDisabled = managedCapabilityDenial(settings.managedPolicy, "linkedEnvironments");
+  const requireLinks =
+    linksDisabled === undefined ? Effect.void : Effect.fail(standbyError(linksDisabled));
 
   const chat = yield* makeStandbyChat(sql, home, requireLinks);
 

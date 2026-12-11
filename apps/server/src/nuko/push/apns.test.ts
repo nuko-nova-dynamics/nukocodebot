@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The fixture exercises Node HTTP/2 and a temporary signing key.
+// oxlint-disable effecttsgo/node-builtin-import -- The fixture exercises Node HTTP/2 and a temporary signing key.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp2 from "node:http2";

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Uses randomUUID for forwarded launch dedupe IDs.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses randomUUID for forwarded launch dedupe IDs.
 import * as NodeCrypto from "node:crypto";
 
 import {
@@ -12,7 +12,6 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -59,10 +58,12 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
     botThreadId: ThreadId,
     options?: {
       readonly callerRun?: { readonly id: RunId; readonly enteredAt: number } | null | undefined;
-      readonly threads?: Pick<
-        ThreadManagementService.ThreadManagementServiceShape,
-        "getThreadShell" | "getThreadRecords"
-      > | undefined;
+      readonly threads?:
+        | Pick<
+            ThreadManagementService.ThreadManagementServiceShape,
+            "getThreadShell" | "getThreadRecords"
+          >
+        | undefined;
     },
   ): Effect.fn.Return<
     { readonly grant: LineageTaskGrant; readonly ownerText: string } | undefined
@@ -202,15 +203,13 @@ export const nukoPropagateRuleBundleAroundLaunch =
         );
       if (issued === null || alreadyAccepted) return yield* launch;
       return yield* launch.pipe(
-        Effect.onExit((exit) =>
-          Exit.isSuccess(exit)
-            ? Effect.void
-            : acceptedMeanwhile.pipe(
-                Effect.orElseSucceed(() => true),
-                Effect.flatMap((committed) =>
-                  committed ? Effect.void : Effect.ignore(store.deleteThreadBundle(workerThreadId)),
-                ),
-              ),
+        Effect.onError(() =>
+          acceptedMeanwhile.pipe(
+            Effect.orElseSucceed(() => true),
+            Effect.flatMap((committed) =>
+              committed ? Effect.void : Effect.ignore(store.deleteThreadBundle(workerThreadId)),
+            ),
+          ),
         ),
       );
     }).pipe(Effect.withSpan("Nuko.propagateRuleBundleAroundLaunch"));
@@ -248,10 +247,7 @@ export const nukoReconcileLinkedWorkerBundle = Effect.fn(
 /** Synchronously updates a local worker's task grant when its Bot sends a follow-up in a Julio turn. */
 export const nukoReconcileLocalWorkerTaskGrant = Effect.fn(
   "NukoConstitution.reconcileLocalWorkerTaskGrant",
-)(function* (
-  workerThreadId: ThreadId,
-  store: ConstitutionStore = activeConstitutionStore(),
-) {
+)(function* (workerThreadId: ThreadId, store: ConstitutionStore = activeConstitutionStore()) {
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   if (Option.isNone(scope) || scope.value.thread?.bot !== true) return;
   const botThreadId = scope.value.thread.threadId;

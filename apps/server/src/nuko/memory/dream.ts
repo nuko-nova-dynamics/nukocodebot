@@ -1355,7 +1355,7 @@ const activeDreamWakeRunId = Effect.fn("Dream.activeWakeRunId")(
     const chain = yield* nukoRunContinuationChain(threadsOpt.value, botThreadId, activeRunId);
     const chainIds = chain.length > 0 ? chain.map((run) => run.id) : [activeRunId];
     const rootRunId = chainIds.at(-1) ?? activeRunId;
-    const { messages = [] } = yield* threadsOpt.value
+    const { messages } = yield* threadsOpt.value
       .getThreadRecords(botThreadId, ["messages"], {
         messageRunIds: chainIds,
         messageRoles: ["user"],
@@ -1459,7 +1459,7 @@ export const nukoRecordDreamWakeApplication = Effect.fn("Dream.recordWakeApplica
   const threadsOpt = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
   if (Option.isNone(sqlOpt) || Option.isNone(threadsOpt)) return;
   const sql = sqlOpt.value;
-  const { messages = [] } = yield* threadsOpt.value
+  const { messages } = yield* threadsOpt.value
     .getThreadRecords(botThreadId, ["messages"], {
       messageRunIds: [runId],
       messageRoles: ["user"],

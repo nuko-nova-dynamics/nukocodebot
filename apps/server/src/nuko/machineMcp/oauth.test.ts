@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - A fake OAuth server and MCP server on loopback, and a temporary token folder.
-// @effect-diagnostics globalFetch:off - Plays the browser that follows the sign-in redirect.
+// oxlint-disable effecttsgo/node-builtin-import -- A fake OAuth server and MCP server on loopback, and a temporary token folder.
+// oxlint-disable effecttsgo/global-fetch -- Plays the browser that follows the sign-in redirect.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";

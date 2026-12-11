@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real files and display sockets in a temporary folder.
+// oxlint-disable effecttsgo/node-builtin-import -- Real files and display sockets in a temporary folder.
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";

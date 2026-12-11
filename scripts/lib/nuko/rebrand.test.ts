@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the repository check through its CLI.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the repository check through its CLI.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import { expect, it } from "vite-plus/test";

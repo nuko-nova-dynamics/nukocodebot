@@ -80,7 +80,8 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
         decodeJson(stdout).pipe(
           Effect.map(record),
           Effect.mapError(
-            () => new NukoGhError({ message: "gh returned an answer Nuko could not read." }),
+            (cause) =>
+              new NukoGhError({ message: "gh returned an answer Nuko could not read.", cause }),
           ),
         ),
       ),

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure SHA-256 fingerprinting for HTTP and file change watchers.
+// oxlint-disable effecttsgo/node-builtin-import -- Pure SHA-256 fingerprinting for HTTP and file change watchers.
 import * as NodeCrypto from "node:crypto";
 
 import type { McpServerConfig, ScheduledTaskWebhookFilter } from "@t3tools/contracts";

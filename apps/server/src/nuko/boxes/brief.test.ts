@@ -12,7 +12,7 @@ import { ensureUsageTables, recordObservation } from "./usage.ts";
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 const localYesterdayMidnight = (ms: number) => {
-  // @effect-diagnostics-next-line globalDate:off - Independent local midnight fixture.
+  // oxlint-disable-next-line effecttsgo/global-date -- Independent local midnight fixture.
   const date = new Date(ms);
   date.setHours(0, 0, 0, 0);
   date.setDate(date.getDate() - 1);

@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  managedCapabilityDenial,
   OrchestratorMcpFailure,
   ThreadId,
   TrimmedNonEmptyString,
@@ -689,6 +690,7 @@ const makeBridge = Effect.gen(function* () {
     return yield* decodeCallbackSuccess(input.success, answered.value.result).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the result decode detail is not shown to the agent
           new OrchestratorMcpFailure({
             code: "orchestration_error",
             message: "The origin task callback result did not match this version.",
@@ -981,7 +983,7 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
                 : false;
             if (!keepAlive) return;
           }
-          if (!(yield* input.links.enabled)) return;
+          if (input.links.disabled !== undefined) return;
           const linkOpt = yield* input.links
             .get(workerEnv)
             .pipe(Effect.orElseSucceed(() => Option.none<PeerLink>()));
@@ -1238,7 +1240,7 @@ export const createOpenWorkTaskBridgePump = Effect.fn("Nuko.createOpenWorkTaskBr
         const executor = input.executor;
         if (executor === undefined || executor.hasActiveTasks === undefined) return;
         yield* Effect.gen(function* () {
-          if (!(yield* input.links.enabled)) return;
+          if (input.links.disabled !== undefined) return;
           const hasTasks = yield* executor.hasActiveTasks!().pipe(
             Effect.orElseSucceed(() => false),
           );
@@ -1287,17 +1289,13 @@ export const verifyIncomingOpenWorkTaskCallback = Effect.fn(
     return { ok: false as const, response: HttpServerResponse.empty({ status: 403 }) };
   }
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const settings = yield* serverSettings.getSettings.pipe(
-    Effect.orElseSucceed(() => ({ linkedEnvironmentsEnabled: false })),
-  );
-  if (!settings.linkedEnvironmentsEnabled) {
+  // A managed policy turns links off here: they wait until it no longer does.
+  const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
+  if (linksDisabled !== undefined) {
     return {
       ok: false as const,
       response: HttpServerResponse.jsonUnsafe(
-        {
-          error: "linked_environments_off",
-          message: "Linked environments is off on this machine.",
-        },
+        { error: "linked_environments_off", message: linksDisabled },
         { status: 403, headers: { "cache-control": "no-store" } },
       ),
     };

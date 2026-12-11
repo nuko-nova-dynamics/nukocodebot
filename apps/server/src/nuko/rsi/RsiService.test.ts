@@ -1,9 +1,9 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds temp sealed corpus manifests for RSI receipt tests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds temp sealed corpus manifests for RSI receipt tests.
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creates isolated temp directories for sealed corpus tests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Creates isolated temp directories for sealed corpus tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolves temp sealed corpus paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolves temp sealed corpus paths.
 import * as NodePath from "node:path";
 
 import {

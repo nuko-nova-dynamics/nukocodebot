@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect Crypto does not import a private key for ES256.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect Crypto does not import a private key for ES256.
 import * as NodeCrypto from "node:crypto";
 import * as Redacted from "effect/Redacted";
 

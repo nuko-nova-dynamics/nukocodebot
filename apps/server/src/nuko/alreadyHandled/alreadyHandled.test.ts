@@ -415,7 +415,7 @@ describe("AlreadyHandled scorer, fallback classifier, service, and tool", () => 
 
         // Ensure cache-only never calls PeerLinks.list (which probes peers over the network)
         const linksLayer = Layer.mock(PeerLinks.PeerLinks)({
-          enabled: Effect.succeed(true),
+          disabled: undefined,
           list: Effect.die("checkAlreadyHandledFromCacheOnly must not probe peers via list()"),
         });
 

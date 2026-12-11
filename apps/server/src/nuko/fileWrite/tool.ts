@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Resolve paths according to the receiving host.
+// oxlint-disable effecttsgo/node-builtin-import -- Resolve paths according to the receiving host.
 import {
   EnvironmentId,
   OrchestratorMcpFailure,

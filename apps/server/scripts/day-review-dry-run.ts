@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalDateInEffect:off globalConsole:off globalErrorInEffectFailure:off multipleEffectProvide:off -- A read-only diagnostic CLI.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date-in-effect, effecttsgo/global-console, effecttsgo/global-error-in-effect-failure, effecttsgo/multiple-effect-provide -- A read-only diagnostic CLI.
 /**
  * The nightly day review run once by hand, read-only, on OpenCode's v1 runtime: real model calls,
  * record written to --out. Flags: --out --db --base-dir --bot --since --until --model --variant

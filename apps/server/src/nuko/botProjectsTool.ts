@@ -206,7 +206,7 @@ export const nukoBotProjectsUpdateAction = Effect.fn("Nuko.botProjectsUpdate")(f
 export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(nukoBotProjectsUpdateAction);
 
 export const nukoBotProjectLookupHandler = McpToolAccess.readsAsCaller(
-  (input: Schema.Schema.Type<typeof NukoBotProjectLookup.parametersSchema>) =>
+  (input: typeof NukoBotProjectLookup.parametersSchema.Type) =>
     Effect.gen(function* () {
       const { scope, bots, callerId } = yield* callerBot;
       const threads = yield* ThreadManagementService.ThreadManagementService;

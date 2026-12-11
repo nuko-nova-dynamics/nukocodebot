@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Descriptor-relative O_NOFOLLOW file probes and kernel fd path verification.
+// oxlint-disable effecttsgo/node-builtin-import -- Descriptor-relative O_NOFOLLOW file probes and kernel fd path verification.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -1168,6 +1168,7 @@ export const readOpenedDirectoryPage = Effect.fn("Nuko.readOpenedDirectoryPage")
           left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
         );
         const page = sorted.slice(offset, offset + pageSize);
+        // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- one lstat per entry of a page capped at pageSize, through the directory fd this async function holds open
         const entries: Array<OpenedDirectoryEntry> = await Promise.all(
           page.map(async (entry): Promise<OpenedDirectoryEntry> => {
             if (entry.isFile()) {

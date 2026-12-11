@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bounded reads at a byte offset, which FileSystem has no call for.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded reads at a byte offset, which FileSystem has no call for.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

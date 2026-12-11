@@ -90,7 +90,7 @@ export const makeNukoBotChatLine = (
     )
       return false;
     const firstRunId = item.runId;
-    const { runs = [] } = yield* projections
+    const { runs } = yield* projections
       .getThreadRecords(item.threadId, ["runs"], { runIds: [firstRunId] })
       .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
     return runs.some((run) => run.id === firstRunId && run.ordinal === 1);
@@ -145,7 +145,7 @@ export const makeNukoBotChatLine = (
    * final reply when a chat message started or joined it.
    */
   const runLine = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId, ended: boolean) {
-    const { turnItems = [] } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
       turnItemRunId: runId,
       turnItemTypes: [
         "user_message",
@@ -155,8 +155,7 @@ export const makeNukoBotChatLine = (
         "notification",
       ],
     });
-    const users: Array<ShownLine | null> = [];
-    for (const item of turnItems) users.push(yield* userLine(item));
+    const users = yield* Effect.forEach(turnItems, userLine);
     const localChatRun = turnItems.some(
       (item) =>
         (item.type === "user_message" &&
@@ -212,7 +211,7 @@ export const makeNukoBotChatLine = (
           messageTextById,
         }).at(-1);
       } else {
-        const { messages = [] } = yield* projections.getThreadRecords(threadId, ["messages"], {
+        const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
           messageRunIds: [runId],
           messageRoles: ["assistant"],
         });
@@ -294,7 +293,7 @@ export const makeNukoBotChatLine = (
     const existingAt = existingLine === undefined ? Number.NaN : Date.parse(existingLine.at);
     const existingMessagedAt =
       config.messagedAt === undefined ? Number.NaN : Date.parse(config.messagedAt);
-    const { runs = [] } = yield* projections
+    const { runs } = yield* projections
       .getThreadRecords(threadId, ["runs"], { latestRunLimit: 10 })
       .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
     if (runs.length === 0) return;
@@ -304,7 +303,7 @@ export const makeNukoBotChatLine = (
     let chatLinePolluted = false;
     let messagePreviewPolluted = false;
     for (const run of orderedRuns) {
-      const { turnItems = [] } = yield* projections
+      const { turnItems } = yield* projections
         .getThreadRecords(threadId, ["turnItems"], {
           turnItemRunId: run.id,
           turnItemTypes: [

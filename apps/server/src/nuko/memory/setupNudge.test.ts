@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A database file in a temp folder, as the server opens one.
+// oxlint-disable effecttsgo/node-builtin-import -- A database file in a temp folder, as the server opens one.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

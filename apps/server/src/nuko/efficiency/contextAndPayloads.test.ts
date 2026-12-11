@@ -1,7 +1,7 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creates temp fixture files for t3_bot_file_read tests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Creates temp fixture files for t3_bot_file_read tests.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds temp fixture paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds temp fixture paths.
 import * as NodePath from "node:path";
 
 import {

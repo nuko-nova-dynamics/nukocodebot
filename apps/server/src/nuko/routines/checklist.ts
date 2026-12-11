@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synchronous SHA-256 hashing for pure failure signatures.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous SHA-256 hashing for pure failure signatures.
 import * as NodeCrypto from "node:crypto";
 
 /**

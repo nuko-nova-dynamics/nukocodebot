@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synchronous SHA-256 hashing for content-addressed mail extraction cache.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous SHA-256 hashing for content-addressed mail extraction cache.
 import * as NodeCrypto from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -15,6 +15,7 @@ import type { BehestAccess } from "../watchers/sources.ts";
 
 class BehestReadError extends Schema.TaggedError<BehestReadError>()("BehestReadError", {
   message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 const LOOKBACK_DAYS = 14;
@@ -560,7 +561,9 @@ const request = Effect.fn("Nuko.behestRequest")(
       .pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-        Effect.mapError(() => new BehestReadError({ message: "Behest could not be reached." })),
+        Effect.mapError(
+          (cause) => new BehestReadError({ message: "Behest could not be reached.", cause }),
+        ),
       );
     if (response.status < 200 || response.status >= 300) {
       return yield* new BehestReadError({ message: `Behest answered ${response.status}.` });
@@ -568,7 +571,7 @@ const request = Effect.fn("Nuko.behestRequest")(
     return record(
       yield* response.json.pipe(
         Effect.mapError(
-          () => new BehestReadError({ message: "Behest's answer could not be read." }),
+          (cause) => new BehestReadError({ message: "Behest's answer could not be read.", cause }),
         ),
       ),
     );

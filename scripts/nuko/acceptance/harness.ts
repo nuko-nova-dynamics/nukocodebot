@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off globalDate:off globalConsole:off globalFetch:off globalTimers:off - Standalone Nuko test tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error, effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/global-timers -- Standalone Nuko test tooling.
 // Two disposable Nuko servers on this machine, linked with full access, with local stand-ins for
 // Apple's push service and the memory server. Nothing here touches ~/.t3, ~/.nuko/userdata or a
 // running Nuko; every process it starts is stopped by its process group.

@@ -121,7 +121,7 @@ export const nukoGuardSendToUser = Effect.gen(function* () {
   if (activeRunId === null) return { suppressUrgent: false };
   const chain = yield* nukoRunContinuationChain(threads, threadId, activeRunId);
   const chainIds = chain.length > 0 ? chain.map((run) => run.id) : [activeRunId];
-  const { messages = [] } = yield* threads
+  const { messages } = yield* threads
     .getThreadRecords(threadId, ["messages"], { messageRunIds: chainIds, messageRoles: ["user"] })
     .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
   if (messages.some(isServerPreCompactionFlushMessage)) {

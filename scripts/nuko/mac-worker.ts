@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off globalTimers:off - Standalone maintenance tooling that runs with Node built-ins only.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- Standalone maintenance tooling that runs with Node built-ins only.
 // Runs on the Mac that takes the catch-up's heavy checks (scripts/nuko/mac-verify.ts drives it
 // over SSH). The checks run in a Linux container under Docker Desktop, laid out as an instabox box,
 // so they see the fleet's platform and nothing of this Mac's user. This process never runs

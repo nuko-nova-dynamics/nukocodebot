@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses node:os and node:path for refused-path checks and canonical hashing.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses node:os and node:path for refused-path checks and canonical hashing.
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 

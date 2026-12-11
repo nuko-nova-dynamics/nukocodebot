@@ -599,7 +599,7 @@ describe("BotAutoSettleService sweep", () => {
                   }),
               }),
               Layer.mock(PeerLinks.PeerLinks)({
-                enabled: Effect.succeed(true),
+                disabled: undefined,
                 get: () =>
                   Effect.succeedSome({
                     environmentId: linkedEnv,
@@ -825,7 +825,7 @@ describe("BotAutoSettleService sweep", () => {
                   }),
               }),
               Layer.mock(PeerLinks.PeerLinks)({
-                enabled: Effect.succeed(true),
+                disabled: undefined,
                 get: () =>
                   Effect.succeedSome({
                     environmentId: linkedEnv,
@@ -1126,7 +1126,7 @@ describe("BotAutoSettleService sweep", () => {
                     return { sequence: 1, storedEvents: [] } as never;
                   }),
               }),
-              Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(false) }),
+              Layer.mock(PeerLinks.PeerLinks)({ disabled: "Linked environments are off." }),
               Layer.mock(PeerForwarding.PeerForwarding)({
                 call: () => Effect.fail(new Error("no linked calls expected") as never),
               }),

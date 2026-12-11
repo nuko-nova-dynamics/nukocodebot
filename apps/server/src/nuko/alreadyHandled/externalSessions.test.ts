@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Temporary directories and read-only SQLite fixture for external session scanner tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Temporary directories and read-only SQLite fixture for external session scanner tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

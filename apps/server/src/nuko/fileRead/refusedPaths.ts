@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure path arithmetic, shared by sync checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Pure path arithmetic, shared by sync checks.
 import * as NodePath from "node:path";
 
 // Credential stores t3_bot_file_read never opens, on this machine or for a linked one. The

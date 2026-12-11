@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off globalTimers:off - Standalone maintenance tooling that runs with Node built-ins only.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- Standalone maintenance tooling that runs with Node built-ins only.
 // Runs `vp test run` split across instabox boxes and merges their Vitest JSON reports; it exits
 // as one host's run would. Without instabox it runs on this host and says why.
 //   node scripts/nuko/shard-tests.ts [--shards N] [--report FILE] -- test run [flags] [files...]

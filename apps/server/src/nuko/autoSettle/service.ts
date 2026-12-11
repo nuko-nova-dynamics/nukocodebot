@@ -587,9 +587,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       }
 
       // 3. Linked workers owned by this Bot (on other machines) whose open work is reported or closed.
-      if (forwarding === undefined || links === undefined) continue;
-      const linksEnabled = yield* links.enabled.pipe(Effect.orElseSucceed(() => false));
-      if (!linksEnabled) continue;
+      if (forwarding === undefined || links === undefined || links.disabled !== undefined) continue;
 
       const linkedOpenWork = yield* sql<LinkedOpenWorkCandidateRow>`
         SELECT thread_id, bot_thread_id, environment_id, machine, state, outcome, round, ended_at, changed_at

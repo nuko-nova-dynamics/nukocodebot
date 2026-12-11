@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Temporary git repo fixtures for project-Bot heartbeat replay tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Temporary git repo fixtures for project-Bot heartbeat replay tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

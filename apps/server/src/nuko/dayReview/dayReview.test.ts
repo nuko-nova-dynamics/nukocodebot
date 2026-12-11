@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the read-only test hashes a real database file.
+// oxlint-disable effecttsgo/node-builtin-import -- the read-only test hashes a real database file.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

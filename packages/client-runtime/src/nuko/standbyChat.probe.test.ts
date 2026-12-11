@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - The fixture must accept real HTTP and upgrade requests on one port.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The fixture must accept real HTTP and upgrade requests on one port.
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 import { EnvironmentId, StandbyError, ThreadId } from "@t3tools/contracts";

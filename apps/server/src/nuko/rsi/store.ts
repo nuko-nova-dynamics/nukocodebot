@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Uses SHA-256 for canonical pre-check parameter hashing.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for canonical pre-check parameter hashing.
 import * as NodeCrypto from "node:crypto";
 
 import {

@@ -105,6 +105,7 @@ export const nukoFollowBotToolsNeedYou = Effect.fn("Nuko.followBotToolsNeedYou")
       Effect.tapCause((cause) =>
         Effect.logWarning("A Bot's tool statuses stopped updating; following again.", { cause }),
       ),
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- background follower: the event subscription must come back; the spaced retry runs until the service's scope closes
       Effect.retry(Schedule.spaced("1 second")),
       Effect.ignore,
     );

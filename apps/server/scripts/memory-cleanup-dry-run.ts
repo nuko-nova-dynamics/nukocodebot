@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalDateInEffect:off globalConsole:off globalErrorInEffectFailure:off multipleEffectProvide:off -- A diagnostic CLI.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date-in-effect, effecttsgo/global-console, effecttsgo/multiple-effect-provide -- A diagnostic CLI.
 /**
  * The nightly memory cleanup by hand, Hindsight only; a masked read-only dry run by default. Flags:
  * --env-file --db --bot --shared --out; --apply --limit N; --restore <entry id>; --seed-proof <bot>

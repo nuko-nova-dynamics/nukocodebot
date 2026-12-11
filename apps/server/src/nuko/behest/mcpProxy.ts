@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A one-way digest of the upstream binding.
+// oxlint-disable effecttsgo/node-builtin-import -- A one-way digest of the upstream binding.
 /**
  * A Bot's Behest MCP server, reached through this server. Provider processes keep their MCP
  * clients for the whole session, so a per-turn header cannot ride on the Bot's own connection.

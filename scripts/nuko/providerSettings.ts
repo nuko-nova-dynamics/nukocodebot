@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off globalDate:off globalConsole:off globalFetch:off - Standalone Nuko test tooling.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone Nuko test tooling.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

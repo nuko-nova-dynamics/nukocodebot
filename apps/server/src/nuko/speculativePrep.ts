@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Runs allowlisted read-only git probes with shell:false and GIT_OPTIONAL_LOCKS=0.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Runs allowlisted read-only git probes with shell:false and GIT_OPTIONAL_LOCKS=0.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 
@@ -621,7 +621,7 @@ export const defaultSpeculativeExecCommand: SpeculativeCommandRunner = (input) =
       const pid = child.pid;
       if (pid === undefined) return;
       sendProcessGroupSignal(child, "SIGTERM");
-      // @effect-diagnostics-next-line globalTimers:off -- Bounded SIGTERM->SIGKILL escalation in Promise-based subprocess reaper.
+      // oxlint-disable-next-line effecttsgo/global-timers -- Bounded SIGTERM->SIGKILL escalation in Promise-based subprocess reaper.
       killEscalationTimer = setTimeout(() => {
         killEscalationTimer = undefined;
         if (HostProcess.Platform.defaultValue() !== "win32") {
@@ -662,7 +662,7 @@ export const defaultSpeculativeExecCommand: SpeculativeCommandRunner = (input) =
       failWith(err);
     };
 
-    // @effect-diagnostics-next-line globalTimers:off -- Wall-clock ceiling for Promise-based subprocess probe.
+    // oxlint-disable-next-line effecttsgo/global-timers -- Wall-clock ceiling for Promise-based subprocess probe.
     const timeoutTimer = setTimeout(() => {
       const err = new Error(`Speculative probe timed out after ${input.timeoutMs}ms`);
       err.name = "AbortError";
@@ -1096,7 +1096,7 @@ async function executeProbesWithHardTimeout(input: {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const timeoutPromise = new Promise<null>((resolve) => {
-    // @effect-diagnostics-next-line globalTimers:off -- Hard wall-clock timeout race for Promise-based git probes.
+    // oxlint-disable-next-line effecttsgo/global-timers -- Hard wall-clock timeout race for Promise-based git probes.
     timer = setTimeout(() => {
       controller.abort();
       resolve(null);

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Uses SHA-256 for bounded tool-call signature digests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for bounded tool-call signature digests.
 import * as NodeCrypto from "node:crypto";
 
 import {

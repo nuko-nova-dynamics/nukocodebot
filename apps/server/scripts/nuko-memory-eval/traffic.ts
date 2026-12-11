@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads a copy of Nuko's database.
 /**
  * Replays the messages that recently started Bot turns through pre-turn recall, to measure speed
  * and timeouts on real traffic. Pass a copy of `statev2.sqlite`, never the live file.

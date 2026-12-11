@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalConsole:off - Standalone maintenance tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-console -- Standalone maintenance tooling.
 import * as NodePath from "node:path";
 import {
   args,

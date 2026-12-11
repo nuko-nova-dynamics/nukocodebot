@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off globalTimers:off - Standalone Nuko test tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Standalone Nuko test tooling.
 // The one process that starts the acceptance run's servers and CLI calls. It keeps their process
 // groups in memory only, ends them when the runner stops, disconnects or dies, and enforces the
 // run's wall-clock deadline itself, so a suspended runner cannot keep work running.

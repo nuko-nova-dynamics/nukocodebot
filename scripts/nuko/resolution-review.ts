@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone maintenance tooling.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone maintenance tooling.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

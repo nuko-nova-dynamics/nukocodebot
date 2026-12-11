@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Uses HMAC-SHA256 and timingSafeEqual.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses HMAC-SHA256 and timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";

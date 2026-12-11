@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Reads cached LiteLLM rate table from stateDir with mtime check.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Reads cached LiteLLM rate table from stateDir with mtime check.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds usage-model-rates.json path inside stateDir.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds usage-model-rates.json path inside stateDir.
 import * as NodePath from "node:path";
 
 import {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Node's typed junction API avoids Windows symlink privileges while keeping the probe isolated.
+// oxlint-disable effecttsgo/node-builtin-import -- Node's typed junction API avoids Windows symlink privileges while keeping the probe isolated.
 
 import { NUKO_ICON_PNG, NUKO_ICON_ICO } from "./lib/nuko/brandAssets.ts"; // nuko: build icons.
 import { resolveNukoMacSignIdentity, nukoMacSigningOptions } from "./lib/nuko/macSigning.ts"; // nuko: Developer ID signing.

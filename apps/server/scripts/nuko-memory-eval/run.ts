@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off -- A command-line eval prints and writes a report.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- A command-line eval prints and writes a report.
 /**
  * Nuko's memory eval; docs/nuko/research/memory-eval-2026-12.md explains each suite and number.
  * Every live call is a read. `coverage`, `traffic` and `replay` need a copy of Nuko's database.

@@ -1,4 +1,9 @@
-import { NukoBotTools, NukoBotToolsPeerReply, NukoBotToolsPeerRequest } from "@t3tools/contracts";
+import {
+  managedCapabilityDenial,
+  NukoBotTools,
+  NukoBotToolsPeerReply,
+  NukoBotToolsPeerRequest,
+} from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -37,6 +42,8 @@ export const botToolsPeerRouteLayer = Layer.unwrap(
     const botTools = yield* NukoBotToolsService;
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
+    // A managed policy turns links off here: the standby refuses its home's link until it no longer does.
+    const linksDisabled = managedCapabilityDenial(settings.managedPolicy, "linkedEnvironments");
     return HttpRouter.add(
       "POST",
       botToolsPeerRoute,
@@ -44,10 +51,7 @@ export const botToolsPeerRouteLayer = Layer.unwrap(
         const request = yield* HttpServerRequest.HttpServerRequest;
         // A browser never holds a link's token; refuse one before reading credentials.
         if (request.headers.origin !== undefined) return refused(403, "A peer link is required.");
-        const linksOn = yield* settings.getSettings.pipe(
-          Effect.map((value) => value.linkedEnvironmentsEnabled),
-        );
-        if (!linksOn) return refused(403, "Turn on Linked environments on both machines.");
+        if (linksDisabled !== undefined) return refused(403, linksDisabled);
         const auth = yield* EnvironmentAuth.EnvironmentAuth;
         const caller = yield* auth.authenticateMcpClient(request).pipe(Effect.option);
         if (Option.isNone(caller)) return refused(401, "The link was refused. Check both links.");

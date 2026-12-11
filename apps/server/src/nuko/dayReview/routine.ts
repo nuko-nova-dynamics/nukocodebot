@@ -113,9 +113,7 @@ export const peerLinkedReader = (input: {
     input.botProviderInstanceId,
   );
   return {
-    links: input.links.enabled.pipe(
-      Effect.flatMap((enabled) => (enabled ? input.links.list : Effect.succeed([]))),
-    ),
+    links: input.links.disabled === undefined ? input.links.list : Effect.succeed([]),
     listThreads: (environmentId, cursor) =>
       input.forwarding
         .call(scope, OrchestratorToolkit.tools.t3_thread_list, EnvironmentId.make(environmentId), {

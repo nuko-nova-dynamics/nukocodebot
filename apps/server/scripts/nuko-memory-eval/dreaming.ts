@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read-only queries to the memory host's databases.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only queries to the memory host's databases.
 /**
  * What the engines' own consolidation produced and cost: Hindsight's observations, Honcho's
  * dreams, Graphiti's ended facts. Every query runs in a read-only transaction or a read-only graph

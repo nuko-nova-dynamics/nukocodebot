@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Node owns the process group and deadline.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Node owns the process group and deadline.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStringDecoder from "node:string_decoder";
 

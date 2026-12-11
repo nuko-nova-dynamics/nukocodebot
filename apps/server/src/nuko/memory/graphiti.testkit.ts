@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Serve Graphiti responses on a loopback socket.
+// oxlint-disable effecttsgo/node-builtin-import -- Serve Graphiti responses on a loopback socket.
 import * as Effect from "effect/Effect";
 import * as NodeHttp from "node:http";
 

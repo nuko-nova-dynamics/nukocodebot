@@ -57,7 +57,8 @@ export const nukoThreadMoveCommand = Command.make("move", {
         const threadId = Option.isSome(flags.thread)
           ? yield* decodeThreadId(flags.thread.value.trim()).pipe(
               Effect.mapError(
-                () => new ThreadUsageError({ detail: `'${flags.thread}' is not a thread id.` }),
+                (cause) =>
+                  new ThreadUsageError({ detail: `'${flags.thread}' is not a thread id.`, cause }),
               ),
             )
           : undefined;

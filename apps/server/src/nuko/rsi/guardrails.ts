@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses Node crypto/fs/path/url for verifier-owned holdout manifest checks and HMAC-SHA256 scorecard receipts.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses Node crypto/fs/path/url for verifier-owned holdout manifest checks and HMAC-SHA256 scorecard receipts.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

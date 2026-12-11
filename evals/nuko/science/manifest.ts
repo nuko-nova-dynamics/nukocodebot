@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- SHA-256 file integrity checks for sealed holdouts.
+// oxlint-disable effecttsgo/node-builtin-import -- SHA-256 file integrity checks for sealed holdouts.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

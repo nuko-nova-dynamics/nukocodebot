@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the source's own CLI (gh, behest) with fixed arguments and hashes snapshot batch keys.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the source's own CLI (gh, behest) with fixed arguments and hashes snapshot batch keys.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 
@@ -92,6 +92,7 @@ export class WatchRunError extends Schema.TaggedError<WatchRunError>()("NukoWatc
   message: Schema.String,
   /** The source's command is not on the server's PATH. */
   notInstalled: Schema.optional(Schema.Boolean),
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 /** Reads a source: CLI stdout, Behest events, HTTP responses, or file probes. Tests replace it. */
@@ -206,7 +207,8 @@ export const makeRunnerLayer = (
       ) {
         const current = yield* settings.getSettings.pipe(
           Effect.mapError(
-            () => new WatchRunError({ message: "Could not read the server's settings." }),
+            (cause) =>
+              new WatchRunError({ message: "Could not read the server's settings.", cause }),
           ),
         );
         const access = behestAccess(current.mcpServers);

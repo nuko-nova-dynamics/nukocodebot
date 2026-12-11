@@ -5,7 +5,6 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
@@ -86,9 +85,7 @@ export const nukoHandToolsAroundLaunch =
                 new OrchestratorMcpFailure({ code: "invalid_request", message: error.message }),
             ),
             Effect.andThen(launch),
-            Effect.onExit((exit) =>
-              Exit.isSuccess(exit) ? Effect.void : tools.forgetUnlaunchedWorker(workerThreadId),
-            ),
+            Effect.onError(() => tools.forgetUnlaunchedWorker(workerThreadId)),
           );
       }).pipe(oneLaunchAtATime(caller.id));
     }).pipe(Effect.withSpan("Nuko.handToolsAroundLaunch"));

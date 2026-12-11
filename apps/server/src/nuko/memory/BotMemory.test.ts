@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Serve Hindsight and Honcho responses on a loopback socket.
+// oxlint-disable effecttsgo/node-builtin-import -- Serve Hindsight and Honcho responses on a loopback socket.
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,

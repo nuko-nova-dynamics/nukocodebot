@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real files in a temporary home folder.
+// oxlint-disable effecttsgo/node-builtin-import -- Real files in a temporary home folder.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -61,7 +61,7 @@ it.effect("a linked server's call writes at full access and is refused when narr
         ),
       ).pipe(
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
-        Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provide(Layer.mock(BotService.BotService)({ isBot: () => Effect.succeed(false) })),
         Layer.provide(
           Layer.mock(ServerConfig.ServerConfig)({

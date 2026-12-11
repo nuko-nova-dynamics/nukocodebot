@@ -65,8 +65,9 @@ vi.mock(import("./linkedCommandProcess.ts"), async (original) => {
       _timeout: number,
       _environment: NodeJS.ProcessEnv,
       _signal: AbortSignal,
-      secrets: Readonly<Record<string, string>> = {},
+      given?: Readonly<Record<string, string>>,
     ) => {
+      const secrets = given ?? {};
       fixture.runs.push({ command, secrets });
       const stdout = makeCommandSecretMask(secrets)(secrets.DEMO_LOGIN ?? "").text;
       return Promise.resolve({

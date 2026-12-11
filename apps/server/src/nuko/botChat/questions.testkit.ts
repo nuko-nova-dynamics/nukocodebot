@@ -326,7 +326,6 @@ export const withCardServer = <A, E>(
         databaseLayer: database,
         recoverOnStartup: input.restarted,
         continueThreadsAfterServerUpdate: input.continues ?? false,
-        runContinuationWorker: input.continues ?? false,
       },
     ),
     Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bounded read-only head/tail reads, O_NOFOLLOW opens, and read-only node:sqlite for external session files.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded read-only head/tail reads, O_NOFOLLOW opens, and read-only node:sqlite for external session files.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

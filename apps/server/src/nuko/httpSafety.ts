@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pins validated DNS addresses directly onto a proxy-free Node HTTP/HTTPS transport to prevent SSRF and DNS rebinding.
+// oxlint-disable effecttsgo/node-builtin-import -- Pins validated DNS addresses directly onto a proxy-free Node HTTP/HTTPS transport to prevent SSRF and DNS rebinding.
 import * as NodeCrypto from "node:crypto";
 import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeHttp from "node:http";

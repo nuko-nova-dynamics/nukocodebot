@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs the instabox CLI this device is signed in to.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the instabox CLI this device is signed in to.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -17,6 +17,7 @@ export class InstaboxError extends Schema.TaggedError<InstaboxError>()("NukoInst
   message: Schema.String,
   /** instabox's own error code, such as `not_found` or `spec_not_allowed`, when it gave one. */
   code: Schema.optional(Schema.String),
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 export interface InstaboxBox {
@@ -272,7 +273,8 @@ const json = (op: string, args: ReadonlyArray<string>, timeoutMs: number) =>
         return Effect.fail(new InstaboxError({ op, ...failureOf(stdout, stderr) }));
       return decodeJson(stdout).pipe(
         Effect.mapError(
-          () => new InstaboxError({ op, message: "instabox answered in an unexpected shape" }),
+          (cause) =>
+            new InstaboxError({ op, message: "instabox answered in an unexpected shape", cause }),
         ),
       );
     }),

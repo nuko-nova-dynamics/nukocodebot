@@ -59,7 +59,7 @@ import { holdsSecret } from "./secrets.ts";
 
 export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
   "MemoryUnavailable",
-  {},
+  { cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message() {
     return "Hindsight is unavailable.";
@@ -135,7 +135,7 @@ const post = (
     ...(report503 === undefined ? {} : { report503 }),
     // A bank exists only after its first save; recalling from one that was never written is empty.
     ...(recall ? { emptyOn404: { results: [] } } : {}),
-  }).pipe(Effect.mapError(() => new MemoryUnavailable()));
+  }).pipe(Effect.mapError((cause) => new MemoryUnavailable({ cause })));
 
 interface BankRecall {
   readonly bank: string;

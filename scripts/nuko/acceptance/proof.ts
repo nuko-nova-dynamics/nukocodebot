@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Proofs for standalone Nuko test tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Proofs for standalone Nuko test tooling.
 // Real processes and real time on purpose: run with `vp run nuko:test-acceptance` (node --test).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

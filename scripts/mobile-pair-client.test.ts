@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - run the Bash entry point with isolated command fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- run the Bash entry point with isolated command fixtures.
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { NUKO_APP_ID, NUKO_DEVELOPMENT_SCHEME } from "@t3tools/shared/nuko/identity";
 import * as NodeChildProcess from "node:child_process";

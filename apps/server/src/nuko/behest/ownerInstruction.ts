@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Ed25519 signing with Node's crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- Ed25519 signing with Node's crypto.
 /**
  * Behest's owner instruction: proof, signed by this server, that Julio's own message started a
  * Bot's run, so Behest runs what he asked without holding it for a second approval.

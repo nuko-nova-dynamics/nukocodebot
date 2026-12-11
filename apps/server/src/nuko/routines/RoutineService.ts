@@ -1319,40 +1319,39 @@ const make = Effect.gen(function* () {
     const classified = withModelFallback(rawClassified, runPromptText);
     // Julio gets a brief every day, even a run that found nothing; a failed one keeps the gaps.
     // A dream run verifies the full unclipped reply against persisted launch evidence and never leaks raw failures.
-    const result: RoutineRunOutcome = brief
-      ? {
-          kind: classified.kind === "failed" ? "failed" : "attention",
-          text: morningBriefText(
-            classified,
-            prompts.find((message) => message.scheduledTaskId !== undefined)?.text,
-          ),
-        }
-      : owner?.kind === "dream"
-        ? yield* Effect.gen(function* () {
-            const persistedDream = yield* findDreamRun(sql, occurrence.occurrenceId).pipe(
-              Effect.orElseSucceed(() => null),
-            );
-            if (classified.kind === "failed") {
-              yield* recordDreamSettlementOutcome(persistedDream, "failed", DREAM_FAILED_TEXT, sql);
-              return { kind: "failed", text: DREAM_FAILED_TEXT } as const;
-            }
-            if (classified.kind === "nothing") {
-              yield* recordDreamSettlementOutcome(persistedDream, "completed", "", sql);
-              return { kind: "nothing", text: "" } as const;
-            }
-            return yield* verifyDreamReplyAtSettlement(
-              finalReply ?? "",
-              persistedDream,
-              Option.isSome(maintenance)
-                ? {
-                    botThreadId: owner.botThreadId,
-                    baseDir: maintenance.value.config.baseDir,
-                    path: maintenance.value.path,
-                  }
-                : undefined,
-            );
-          })
-        : classified;
+    let result: RoutineRunOutcome = classified;
+    if (brief) {
+      result = {
+        kind: classified.kind === "failed" ? "failed" : "attention",
+        text: morningBriefText(
+          classified,
+          prompts.find((message) => message.scheduledTaskId !== undefined)?.text,
+        ),
+      };
+    } else if (owner?.kind === "dream") {
+      const persistedDream = yield* findDreamRun(sql, occurrence.occurrenceId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (classified.kind === "failed") {
+        yield* recordDreamSettlementOutcome(persistedDream, "failed", DREAM_FAILED_TEXT, sql);
+        result = { kind: "failed", text: DREAM_FAILED_TEXT };
+      } else if (classified.kind === "nothing") {
+        yield* recordDreamSettlementOutcome(persistedDream, "completed", "", sql);
+        result = { kind: "nothing", text: "" };
+      } else {
+        result = yield* verifyDreamReplyAtSettlement(
+          finalReply ?? "",
+          persistedDream,
+          Option.isSome(maintenance)
+            ? {
+                botThreadId: owner.botThreadId,
+                baseDir: maintenance.value.config.baseDir,
+                path: maintenance.value.path,
+              }
+            : undefined,
+        );
+      }
+    }
     const title = shell?.title ?? "A routine";
     // What a Bot raises on its own waits on Julio's list unless the run says he is needed now. A
     // heartbeat that fails is a failure too, but only its first failure in a row interrupts him.

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - An empty temporary home folder.
+// oxlint-disable effecttsgo/node-builtin-import -- An empty temporary home folder.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

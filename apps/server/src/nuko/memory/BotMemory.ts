@@ -349,6 +349,24 @@ export function make(
     return { config: hindsight, ...banks };
   });
 
+  /** The Hindsight bank a save to `memory` goes to, with its config. */
+  const hindsightBankFor = Effect.fn("BotMemory.hindsightBankFor")(function* (
+    caller: ThreadId,
+    memory: "own" | "shared",
+  ) {
+    const banks = yield* hindsightBanks(caller);
+    const bank = memory === "own" ? banks.own : banks.shared;
+    if (bank === undefined) {
+      return yield* new BankDenied({
+        message:
+          memory === "own"
+            ? "This bot has no memory bank assigned."
+            : "No shared memory bank is configured.",
+      });
+    }
+    return { config: banks.config, bank };
+  });
+
   const scopeFor = Effect.fn("BotMemory.scope")(function* (
     caller: ThreadId,
     bot: ThreadBotConfig,
@@ -520,19 +538,7 @@ export function make(
     const hindsightBank =
       hindsight === undefined && savers.length > 0
         ? undefined
-        : yield* Effect.gen(function* () {
-            const banks = yield* hindsightBanks(caller);
-            const bank = memory === "own" ? banks.own : banks.shared;
-            if (bank === undefined) {
-              return yield* new BankDenied({
-                message:
-                  memory === "own"
-                    ? "This bot has no memory bank assigned."
-                    : "No shared memory bank is configured.",
-              });
-            }
-            return { config: banks.config, bank };
-          });
+        : yield* hindsightBankFor(caller, memory);
     episodeSaveSeq += 1;
     const saverSaveId =
       saveId ??
@@ -560,7 +566,9 @@ export function make(
     // Persist new/updated expiry metadata before publishing to any engine so a SQLite failure
     // cannot leave an unexpiring engine copy or fail before the Undo receipt is created.
     if (expiresAtMs !== undefined) {
-      yield* writeExpiry(expiresAtMs).pipe(Effect.mapError(() => new MemoryUnavailable()));
+      yield* writeExpiry(expiresAtMs).pipe(
+        Effect.mapError((cause) => new MemoryUnavailable({ cause })),
+      );
     }
     if (hindsightBank !== undefined) {
       yield* retain(

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This machine's host name is one of its names.
 import * as NodeOS from "node:os";
 
 /**

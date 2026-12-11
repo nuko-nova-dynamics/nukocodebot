@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Creates isolated temporary symlink fixtures in tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Creates isolated temporary symlink fixtures in tests.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

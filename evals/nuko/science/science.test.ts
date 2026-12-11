@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off -- Uses ephemeral temp directories and tests globalThis.fetch interception inside SideEffectBarrier.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Uses ephemeral temp directories and tests globalThis.fetch interception inside SideEffectBarrier.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

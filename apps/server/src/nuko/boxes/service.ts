@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The link's label is this device's name; archives are files.
+// oxlint-disable effecttsgo/node-builtin-import -- The link's label is this device's name; archives are files.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -179,7 +179,7 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
     );
   if (!(yield* boxes.linksEnabled))
     return yield* refuse(
-      "Linked environments is off on this machine, and a box is a linked environment. Turn it on in Settings → Labs.",
+      "A managed policy turns linked environments off on this machine, and a box is a linked environment.",
     );
 
   const requestId = yield* boxRequestId(scope.requestNamespace, input.clientRequestId);
@@ -789,7 +789,8 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       controller,
       sql,
       environmentId: ownerEnvironmentId,
-      linksEnabled: links.enabled,
+      // Only a managed policy turns links off, and it holds while this server runs.
+      linksEnabled: Effect.succeed(links.disabled === undefined),
       projectRoot: (projectId) =>
         projects.getById(projectId).pipe(
           Effect.map(

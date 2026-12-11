@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Standalone CLI evaluation runner.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone CLI evaluation runner.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";

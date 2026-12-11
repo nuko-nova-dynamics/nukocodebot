@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Promise code around the MCP SDK; each idle timer is unref'd.
+// oxlint-disable effecttsgo/global-timers -- Promise code around the MCP SDK; each idle timer is unref'd.
 import {
   Client,
   InsufficientScopeError,
@@ -30,7 +30,7 @@ const STDERR_LINES = 20;
 
 export type NukoMachineMcpState = "ready" | "idle" | "needs-sign-in" | "offline";
 
-// @effect-diagnostics-next-line extendsNativeError:off - Thrown from promise code; the tool maps it.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Thrown from promise code; the tool maps it.
 export class NukoMachineMcpError extends Error {
   readonly kind: "needs-sign-in" | "offline" | "timeout" | "exited" | "failed";
   constructor(kind: NukoMachineMcpError["kind"], message: string) {

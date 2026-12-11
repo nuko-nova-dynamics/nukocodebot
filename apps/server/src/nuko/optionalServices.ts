@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Checks the instabox CLI's saved sign-in file.
+// oxlint-disable effecttsgo/node-builtin-import -- Checks the instabox CLI's saved sign-in file.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

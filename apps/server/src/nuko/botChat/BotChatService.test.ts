@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Serve Hindsight responses on a loopback socket.
+// oxlint-disable effecttsgo/node-builtin-import -- Serve Hindsight responses on a loopback socket.
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";

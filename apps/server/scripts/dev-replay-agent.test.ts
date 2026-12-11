@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the replay fixture files straight from disk.
 import * as NodeFS from "node:fs";
 
 import { describe, expect, it } from "@effect/vitest";

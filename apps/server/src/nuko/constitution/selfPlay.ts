@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Optional off-host instabox self-play execution.
+// oxlint-disable effecttsgo/node-builtin-import -- Optional off-host instabox self-play execution.
 import * as NodeChildProcess from "node:child_process";
 import type { ThreadId } from "@t3tools/contracts";
 import * as Config from "effect/Config";

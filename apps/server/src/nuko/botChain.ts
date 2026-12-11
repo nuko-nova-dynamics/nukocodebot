@@ -921,17 +921,16 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   const self = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
   if (!nukoIsBot(self)) return {};
   const me = namedBot(self);
-  const roster = needsRoster
-    ? yield* Effect.gen(function* () {
-        const others = yield* bots.otherBots(threadId);
-        const shells = yield* Effect.forEach(
-          others,
-          ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
-          { concurrency: 8 },
-        );
-        return [me, ...shells.filter((shell) => nukoIsBot(shell)).map(namedBot)];
-      })
-    : [me];
+  let roster = [me];
+  if (needsRoster) {
+    const others = yield* bots.otherBots(threadId);
+    const shells = yield* Effect.forEach(
+      others,
+      ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+      { concurrency: 8 },
+    );
+    roster = [me, ...shells.filter((shell) => nukoIsBot(shell)).map(namedBot)];
+  }
   const manager = want("chain") ? nukoReportsTo(me, roster) : undefined;
   const reports = want("chain") ? nukoDirectReports(me, roster) : [];
   const scope = yield* McpInvocationContext.McpInvocationContext;

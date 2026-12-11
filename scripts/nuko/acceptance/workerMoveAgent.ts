@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalTimers:off - Local ACP fixture for linked worker move proofs.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Local ACP fixture for linked worker move proofs.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";

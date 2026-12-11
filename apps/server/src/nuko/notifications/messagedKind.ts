@@ -626,7 +626,7 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
     const stopBeforeItemId = linkedViaBackground
       ? child.backgroundContinuationLaunchItemId
       : undefined;
-    const { turnItems: rawTurnItems = [] } = yield* projectionStore.getThreadRecords(
+    const { turnItems: rawTurnItems } = yield* projectionStore.getThreadRecords(
       threadId,
       ["turnItems"],
       {
@@ -688,7 +688,7 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
       inheritedHumanUnanswered = state.humanUnanswered;
       trackHumanInputs(turnItems);
     } else {
-      const { messages = [] } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
         messageRunIds: [ancestor.id],
         messageRoles: ["user", "assistant"],
       });
@@ -759,12 +759,12 @@ export const nukoIsBackgroundSourceHumanOwned = Effect.fnUntraced(function* <E>(
   threadId: ThreadId,
   source: { readonly runId: RunId; readonly itemId?: string | undefined },
 ) {
-  const { runs = [] } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+  const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
     runIds: [source.runId],
   });
   const run = runs.find((candidate) => candidate.id === source.runId);
   if (run === undefined) return false;
-  const { messages: startedMessages = [] } = yield* projectionStore.getThreadRecords(
+  const { messages: startedMessages } = yield* projectionStore.getThreadRecords(
     threadId,
     ["messages"],
     { messageIds: [run.userMessageId] },
@@ -776,7 +776,7 @@ export const nukoIsBackgroundSourceHumanOwned = Effect.fnUntraced(function* <E>(
     source.runId,
     startedBy,
   );
-  const { turnItems: rawTurnItems = [] } = yield* projectionStore.getThreadRecords(
+  const { turnItems: rawTurnItems } = yield* projectionStore.getThreadRecords(
     threadId,
     ["turnItems"],
     {
@@ -833,7 +833,7 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       runId,
       startedBy as OrchestrationV2ConversationMessage | undefined,
     );
-  const { turnItems = [] } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+  const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunId: runId,
     turnItemTypes: [
       "user_message",
@@ -1032,7 +1032,7 @@ export const nukoMessaged = Effect.fnUntraced(function* (
       : chain.length > 0
         ? chain.map((candidate) => candidate.id)
         : [runId];
-  const { messages: chainUserMessages = [] } = yield* projectionStore.getThreadRecords(
+  const { messages: chainUserMessages } = yield* projectionStore.getThreadRecords(
     threadId,
     ["messages"],
     {

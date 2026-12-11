@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Locates files and reads logind state; runs no listed tool.
+// oxlint-disable effecttsgo/node-builtin-import -- Locates files and reads logind state; runs no listed tool.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -204,6 +204,7 @@ const probeHere = Effect.fn("Nuko.probeMachineTools")(function* () {
   const home = yield* HostProcess.HomeDirectory;
   const probe = yield* NukoDesktopProbe;
   const tools = yield* Effect.promise(async (): Promise<NukoBotTools> => {
+    // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- a fixed short list of tool names, each probed by this async function's file checks
     const found = await Promise.all(
       NUKO_MACHINE_TOOLS.map(async (name) => {
         const located = await executableOn(snapshot.path, name);

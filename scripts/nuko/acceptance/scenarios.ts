@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off globalDate:off globalConsole:off globalFetch:off - Standalone Nuko test tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console -- Standalone Nuko test tooling.
 // Each scenario sends the Bot a message as Julio would type it and asserts on what the servers
 // recorded, not on wording, following the ids it creates: the Bot's run for Julio's message, the
 // worker thread and runs that follow, the wake for that worker, and the run that wake started.

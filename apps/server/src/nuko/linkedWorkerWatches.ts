@@ -701,7 +701,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       });
       const authorizeRelayWorker = Effect.fn("Nuko.authorizeRelayWorker")(
         function* (peerEnvironmentId: EnvironmentId, workerThreadId: ThreadId) {
-          if (!(yield* links.enabled)) return;
+          if (links.disabled !== undefined) return;
           const link = yield* links.get(peerEnvironmentId).pipe(Effect.orElseSucceed(Option.none));
           if (Option.isNone(link)) return;
           const currentTime = yield* DateTime.now;
@@ -755,7 +755,9 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       );
       linkedReply.send = (reply) =>
         replies.send(reply).pipe(
-          Effect.mapError(() => new NukoLinkedReplyNotSavedError({ threadId: reply.threadId })),
+          Effect.mapError(
+            (cause) => new NukoLinkedReplyNotSavedError({ threadId: reply.threadId, cause }),
+          ),
           Effect.tap((key) =>
             replies.attempt(key).pipe(Effect.ignoreCause, Effect.forkIn(replyScope)),
           ),
@@ -813,7 +815,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           authorizedSenders: ReadonlySet<ThreadId>,
           roster?: ReadonlyArray<RelayBotEntry>,
         ) {
-          if (authorizedSenders.size === 0 || !(yield* links.enabled)) return;
+          if (authorizedSenders.size === 0 || links.disabled !== undefined) return;
           const link = yield* links.get(peerEnvironmentId).pipe(Effect.orElseSucceed(Option.none));
           if (Option.isNone(link)) return;
           const currentTime = yield* DateTime.now;

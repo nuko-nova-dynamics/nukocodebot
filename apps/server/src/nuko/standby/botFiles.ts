@@ -9,9 +9,9 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect open flags cannot refuse symlinks or open a FIFO without blocking.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect open flags cannot refuse symlinks or open a FIFO without blocking.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - fstat verifies the opened descriptor before its contents leave this machine.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- fstat verifies the opened descriptor before its contents leave this machine.
 import * as NodeFSP from "node:fs/promises";
 
 import { memoryFolderName } from "../../bots/BotService.ts";

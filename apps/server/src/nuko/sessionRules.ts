@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Uses SHA-256 for cache-key digest of session rules.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for cache-key digest of session rules.
 import * as NodeCrypto from "node:crypto";
 
 import { nukoIsBot, type OrchestrationV2AppThread, type ThreadId } from "@t3tools/contracts";

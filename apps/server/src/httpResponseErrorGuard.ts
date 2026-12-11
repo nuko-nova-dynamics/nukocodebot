@@ -1,5 +1,5 @@
 // These guards run on the raw Node HTTP server before Effect handles requests.
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import
 import type * as NodeHttp from "node:http";
 import type * as NodeStream from "node:stream";
 import type { DatabaseMigrationProgress, ServerStartupStatus } from "@t3tools/contracts";
@@ -64,7 +64,7 @@ export function allowSlowRequestBodies<T extends NodeHttp.Server>(
     armed.add(request);
     const pathname = URL.parse(request.url ?? "", "http://localhost")?.pathname ?? "";
     if (request.method === "POST" && options.exemptPostPath(pathname)) return;
-    // @effect-diagnostics-next-line globalTimers:off -- runs on the raw Node server, before Effect handles the request.
+    // oxlint-disable-next-line effecttsgo/global-timers -- runs on the raw Node server, before Effect handles the request.
     const timer = setTimeout(() => {
       if (!request.complete) request.socket.destroy();
     }, options.timeoutMs ?? REQUEST_BODY_TIMEOUT_MS);

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - Standalone maintenance tooling.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Standalone maintenance tooling.
 // Starts the built server against a scratch base dir and exits non-zero unless it reports ready
 // within 60 s. Run `vp run --filter t3 build` first.
 import * as NodeChildProcess from "node:child_process";

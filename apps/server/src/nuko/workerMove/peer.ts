@@ -1,5 +1,5 @@
 import { nukoIsBot } from "@t3tools/contracts";
-// @effect-diagnostics nodeBuiltinImport:off - Prepare throwaway Git worktrees inside this server's data directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Prepare throwaway Git worktrees inside this server's data directory.
 import {
   CommandId,
   GitRefName,

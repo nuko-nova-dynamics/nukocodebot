@@ -36,12 +36,14 @@ class NukoPeerCheckError extends Schema.TaggedError<NukoPeerCheckError>()("NukoP
     "notStandingBy",
     "awaitingApproval",
   ]),
+  /** Why links are off here, from the managed policy that turns them off. */
+  disabled: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
     switch (this.kind) {
       case "linksOff":
-        return PeerLinks.LINKED_ENVIRONMENTS_OFF;
+        return this.disabled ?? "Linked environments are off on this machine.";
       case "unreachable":
         return "It can't be reached now.";
       case "refused":
@@ -96,7 +98,10 @@ const make = Effect.gen(function* () {
   const botOf = Effect.fn("Nuko.otherMachinesBot")(function* (threadId: string) {
     const thread = yield* projections
       .findThread(threadId as NukoBotToolsMachinesInput["threadId"])
-      .pipe(Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })));
+      .pipe(
+        // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this message
+        Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })),
+      );
     if (!nukoIsBot(thread, true))
       return yield* new NukoBotChatError({ message: `Thread ${threadId} is not a Bot.` });
     return thread;
@@ -125,8 +130,9 @@ const make = Effect.gen(function* () {
 
   const ask = Effect.fn("Nuko.askOtherMachine")(
     function* (target: EnvironmentId, bot: ThreadId, enrollmentId: string) {
-      // A saved link's token outlives the setting, so the setting is checked before using it.
-      if (!(yield* links.enabled)) return yield* new NukoPeerCheckError({ kind: "linksOff" });
+      // A saved link's token outlives a managed policy that turns links off, so it is checked first.
+      if (links.disabled !== undefined)
+        return yield* new NukoPeerCheckError({ kind: "linksOff", disabled: links.disabled });
       const link = yield* links.resolve(target).pipe(
         Effect.mapError(
           (error) =>
