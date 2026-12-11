@@ -177,6 +177,13 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     // nuko: a Bot's worker gets only the Bot's own tools it is handed here by name.
     botTools: Schema.optional(NukoBotWorkerToolNames),
     box: Schema.optional(NukoBoxOption), // nuko: a new instabox box for this thread (nuko/boxes)
+    // nuko: Bots pass true to bypass the already-handled advisory guard when distinct or requested.
+    overrideAlreadyHandled: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Bots only: set true to launch even when a recent owner thread matched this topic.",
+      }),
+    ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */

@@ -48,6 +48,7 @@ import { nukoSubjectKey } from "../botChat/askSource.ts";
 import * as BotChat from "../botChat/BotChatService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { nukoClip } from "../botChat/clip.ts";
+import { nukoGuardAlreadyHandledLaunch } from "../alreadyHandled/hooks.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
 import { makeBoxController } from "./controller.ts";
 import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
@@ -181,8 +182,14 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
       "Linked environments is off on this machine, and a box is a linked environment. Turn it on in Settings → Labs.",
     );
 
+  const requestId = yield* boxRequestId(scope.requestNamespace, input.clientRequestId);
+  const replayingBox =
+    input.clientRequestId !== undefined &&
+    (yield* readBox(boxes.sql, requestId).pipe(Effect.orElseSucceed(() => undefined))) !==
+      undefined;
+
   // The Bot launch guard runs here too: a box launch never reaches the local launch path.
-  if (input.message?.trim())
+  if (input.message?.trim()) {
     yield* nukoGuardThreadLaunch({
       brief: input.message,
       callerIsBot: scope.thread.bot === true,
@@ -190,6 +197,15 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
       // The brief runs on a new box, not on this machine.
       targetEnvironmentLabel: "instabox box",
     });
+    if (!replayingBox) {
+      yield* nukoGuardAlreadyHandledLaunch({
+        callerIsBot: scope.thread.bot === true,
+        title: input.title,
+        brief: input.message,
+        overrideAlreadyHandled: input.overrideAlreadyHandled,
+      });
+    }
+  }
 
   let repository = null;
   if (input.scratch !== true) {
@@ -212,7 +228,6 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
     repository = { ...checkout, title: project.title };
   }
 
-  const requestId = yield* boxRequestId(scope.requestNamespace, input.clientRequestId);
   // The box's threads inherit the switch that applies to the new thread: its project's, not the caller's.
   const callerProject = (yield* boxes.callerThread(scope.thread.threadId))?.projectId;
   const switchSize = yield* switchSizeFor(
@@ -225,6 +240,7 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
     projectId: _projectId,
     scratch: _scratch,
     clientRequestId: _clientRequestId,
+    overrideAlreadyHandled: _overrideAlreadyHandled,
     ...params
   } = input;
   return yield* boxes.controller

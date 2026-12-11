@@ -24,6 +24,7 @@ import {
   nukoRecordLiveOwnerCorrection,
 } from "../constitution/rsiCompiler.ts";
 import { RsiService } from "../rsi/RsiService.ts";
+import { nukoAlreadyHandledTurnNote } from "../alreadyHandled/hooks.ts";
 import * as IntentService from "../intents/IntentService.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { nukoOwner, ownerWords } from "../owner.ts";
@@ -1547,6 +1548,15 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
     if (commitKey === undefined) return Effect.void;
     return recovered === true ? commitFullRecallFor(commitKey) : commitRecallFor(commitKey);
   };
+  const alreadyHandledNote =
+    !slashCommand && prompt.trim() !== ""
+      ? yield* nukoAlreadyHandledTurnNote(
+          sql,
+          recallWords(message.text).slice(0, 600).toWellFormed(),
+        )
+      : null;
+  const withAlreadyHandled = (base: string) =>
+    alreadyHandledNote === null ? base : base + alreadyHandledNote;
   if (!typedByJulio(message) || slashCommand) {
     const acceptFor = (acceptedNativeThreadId?: string | null, recovered?: boolean) =>
       commitNote(acceptedNativeThreadId, recovered).pipe(
@@ -1554,8 +1564,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
         Effect.asVoid,
       );
     return {
-      text: withMemory,
-      fullText: fullWithMemory,
+      text: withAlreadyHandled(withMemory),
+      fullText: withAlreadyHandled(fullWithMemory),
       hasStandingIntents: false,
       onTurnAccepted: acceptFor(),
       onTurnAcceptedFor: acceptFor,
@@ -1618,10 +1628,16 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
       Effect.asVoid,
     );
   const deviceBlock = `\n\n${deviceContext}`;
+  const baseWithAlreadyHandled = withAlreadyHandled(withMemory);
+  const fullBaseWithAlreadyHandled = withAlreadyHandled(fullWithMemory);
   return {
-    text: (prepared.block === null ? withMemory : withMemory + prepared.block) + deviceBlock,
+    text:
+      (prepared.block === null ? baseWithAlreadyHandled : baseWithAlreadyHandled + prepared.block) +
+      deviceBlock,
     fullText:
-      (prepared.block === null ? fullWithMemory : fullWithMemory + prepared.block) + deviceBlock,
+      (prepared.block === null
+        ? fullBaseWithAlreadyHandled
+        : fullBaseWithAlreadyHandled + prepared.block) + deviceBlock,
     hasStandingIntents: prepared.block !== null,
     onTurnAccepted: acceptFor(),
     onTurnAcceptedFor: acceptFor,

@@ -38,14 +38,17 @@ import {
   resolveAlreadyHandledModels,
   type GrayZoneClassifier,
 } from "./modelFallback.ts";
-import { NukoPeerUserActivity } from "./peerTool.ts";
+import { NukoPeerUserActivity } from "./peerToolDef.ts";
 import {
+  buildActivityIndex,
   CODE_ONLY_DECISION_THRESHOLD,
   GRAY_ZONE_LOW_THRESHOLD,
   isEntryActionable,
   isEntryInProgress,
+  scoreActivityIndex,
   scoreUserActivity,
   STRONG_MATCH_THRESHOLD,
+  type ActivityCorpusIndex,
   type ScoredActivityCandidate,
 } from "./scorer.ts";
 import { UserActivitySnapshot, UserActivitySource, type UserActivityEntry } from "./types.ts";
@@ -130,6 +133,8 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
   function* (input: {
     readonly topic: string;
     readonly entries: ReadonlyArray<UserActivityEntry>;
+    readonly index?: ActivityCorpusIndex | undefined;
+    readonly sinceMs?: number | undefined;
     readonly unreachableMachines?: ReadonlyArray<string> | undefined;
     readonly truncated?: boolean | undefined;
     readonly mode?: "full" | "code_only" | undefined;
@@ -139,7 +144,14 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
     const startedMs = yield* Clock.currentTimeMillis;
     const nowMs = input.nowMs ?? startedMs;
     const mode = input.mode ?? "full";
-    const scored = scoreUserActivity(input.topic, input.entries, { topK: 3, nowMs });
+    const scored =
+      input.index !== undefined
+        ? scoreActivityIndex(input.topic, input.index, {
+            topK: 3,
+            nowMs,
+            sinceMs: input.sinceMs,
+          })
+        : scoreUserActivity(input.topic, input.entries, { topK: 3, nowMs });
     const summaries = scored.candidates.map(toCandidateSummary);
     const top = scored.candidates[0] ?? null;
     const topSummary = summaries[0] ?? null;
@@ -323,10 +335,19 @@ export const checkAlreadyHandled = Effect.fn("AlreadyHandled.check")(function* (
 
 const decodeSnapshot = Schema.decodeUnknownOption(Schema.fromJsonString(UserActivitySnapshot));
 const CACHE_READ_MAX_AGE_MS = 24 * 60 * 60_000;
+const cacheIndexBySql = new WeakMap<
+  SqlClient.SqlClient,
+  {
+    readonly signature: string;
+    readonly maxExcludedTs: number;
+    readonly minIncludedTs: number;
+    readonly index: ActivityCorpusIndex;
+  }
+>();
 
 /**
  * Ultra-fast (<1 ms) read-only cache check over `nuko_user_activity_cache`: makes zero network
- * calls, zero external filesystem scans, and zero model calls. Used by PR 4's turn-prompt hook.
+ * calls, zero external filesystem scans, and zero model calls. Used by the turn-prompt hook.
  */
 export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkFromCacheOnly")(
   function* (
@@ -343,15 +364,30 @@ export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkF
       MAX_LOOKBACK_DAYS,
       Math.max(1, Math.round(input.lookbackDays ?? DEFAULT_LOOKBACK_DAYS)),
     );
-    const sinceIso = DateTime.formatIso(
-      DateTime.makeUnsafe(nowMs - lookbackDays * 24 * 60 * 60_000),
-    );
+    const sinceMs = nowMs - lookbackDays * 24 * 60 * 60_000;
     const minFetchedMs = nowMs - CACHE_READ_MAX_AGE_MS;
 
-    const tableExists = yield* sql<{ readonly name: string }>`
-      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nuko_user_activity_cache'
-    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly name: string }>));
-    if (tableExists.length === 0) {
+    // Single lightweight metadata query (no sqlite_master probe, no JSON blobs on warm hits).
+    const metaRows = yield* sql<{
+      readonly cache_key: string;
+      readonly fetched_at_ms: number;
+      readonly snapshot_len: number;
+    }>`
+      SELECT cache_key, fetched_at_ms, LENGTH(snapshot_json) AS snapshot_len
+      FROM nuko_user_activity_cache
+      WHERE fetched_at_ms >= ${minFetchedMs}
+      ORDER BY fetched_at_ms DESC, cache_key ASC
+    `.pipe(
+      Effect.orElseSucceed(
+        () =>
+          [] as ReadonlyArray<{
+            readonly cache_key: string;
+            readonly fetched_at_ms: number;
+            readonly snapshot_len: number;
+          }>,
+      ),
+    );
+    if (metaRows.length === 0) {
       return yield* evaluateAlreadyHandledEntries({
         topic: input.topic,
         entries: [],
@@ -360,8 +396,11 @@ export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkF
       });
     }
 
+    const hasPeerRows = metaRows.some((row) => row.cache_key.startsWith("peer:"));
     let allowedPeers: ReadonlySet<string>;
-    if (input.allowedPeerEnvironmentIds !== undefined) {
+    if (!hasPeerRows) {
+      allowedPeers = new Set<string>();
+    } else if (input.allowedPeerEnvironmentIds !== undefined) {
       allowedPeers = input.allowedPeerEnvironmentIds;
     } else {
       // Never call PeerLinks.list here: it probes peers over the network (up to 3 s).
@@ -373,30 +412,20 @@ export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkF
       if (!linksEnabled) {
         allowedPeers = new Set<string>();
       } else {
-        const linksTableExists = yield* sql<{ readonly name: string }>`
-          SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'peer_environment_links'
-        `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly name: string }>));
-        if (linksTableExists.length > 0) {
-          const linkRows = yield* sql<{
-            readonly environment_id: string;
-            readonly access: string;
-            readonly expires_at: string;
-          }>`
-            SELECT environment_id, access, expires_at
-            FROM peer_environment_links
-            WHERE access = 'full-access'
-          `.pipe(
-            Effect.orElseSucceed(
-              () =>
-                [] as ReadonlyArray<{
-                  readonly environment_id: string;
-                  readonly access: string;
-                  readonly expires_at: string;
-                }>,
-            ),
-          );
+        const linkRowsOpt = yield* sql<{
+          readonly environment_id: string;
+          readonly expires_at: string;
+        }>`
+          SELECT environment_id, expires_at
+          FROM peer_environment_links
+          WHERE access = 'full-access'
+        `.pipe(
+          Effect.asSome,
+          Effect.orElseSucceed(() => Option.none()),
+        );
+        if (Option.isSome(linkRowsOpt)) {
           allowedPeers = new Set<string>(
-            linkRows
+            linkRowsOpt.value
               .filter((row) => {
                 const exp = Date.parse(row.expires_at);
                 return Number.isFinite(exp) && exp > nowMs;
@@ -426,44 +455,93 @@ export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkF
       }
     }
 
-    const rows = yield* sql<{
+    const eligibleKeys: Array<{
       readonly cache_key: string;
       readonly fetched_at_ms: number;
-      readonly snapshot_json: string;
-    }>`
-      SELECT cache_key, fetched_at_ms, snapshot_json
-      FROM nuko_user_activity_cache
-      WHERE fetched_at_ms >= ${minFetchedMs}
-      ORDER BY fetched_at_ms DESC
-    `.pipe(
-      Effect.orElseSucceed(
-        () =>
-          [] as ReadonlyArray<{
-            readonly cache_key: string;
-            readonly fetched_at_ms: number;
-            readonly snapshot_json: string;
-          }>,
-      ),
-    );
-
-    const rawEntries: Array<UserActivityEntry> = [];
-    for (const row of rows) {
+      readonly snapshot_len: number;
+    }> = [];
+    for (const row of metaRows) {
       if (row.cache_key.startsWith("peer:")) {
         const peerEnvId = row.cache_key.slice("peer:".length).split(":")[0] ?? "";
         if (peerEnvId === "" || !allowedPeers.has(peerEnvId)) continue;
       } else if (!row.cache_key.startsWith("local:")) {
         continue;
       }
-      const decoded = decodeSnapshot(row.snapshot_json);
-      if (Option.isNone(decoded)) continue;
-      for (const entry of decoded.value.entries) {
-        if (entry.updatedAt >= sinceIso) rawEntries.push(entry);
-      }
+      eligibleKeys.push(row);
     }
-    const entries = dedupeUserActivityEntries(rawEntries);
+
+    if (eligibleKeys.length === 0) {
+      return yield* evaluateAlreadyHandledEntries({
+        topic: input.topic,
+        entries: [],
+        mode: "code_only",
+        nowMs,
+      });
+    }
+
+    // Exact window-validity bounds avoid minute-rollover rebuilds while keeping IDF strictly in-window.
+    const signature = eligibleKeys
+      .map((row) => `${row.cache_key}:${row.fetched_at_ms}:${row.snapshot_len}`)
+      .join(",");
+    const cached = cacheIndexBySql.get(sql);
+    let index: ActivityCorpusIndex;
+    if (
+      cached !== undefined &&
+      cached.signature === signature &&
+      cached.maxExcludedTs < sinceMs &&
+      sinceMs <= cached.minIncludedTs
+    ) {
+      index = cached.index;
+    } else {
+      const eligibleSet = new Set(eligibleKeys.map((row) => row.cache_key));
+      const rows = yield* sql<{
+        readonly cache_key: string;
+        readonly snapshot_json: string;
+      }>`
+        SELECT cache_key, snapshot_json
+        FROM nuko_user_activity_cache
+        WHERE fetched_at_ms >= ${minFetchedMs}
+        ORDER BY fetched_at_ms DESC
+      `.pipe(
+        Effect.orElseSucceed(
+          () =>
+            [] as ReadonlyArray<{
+              readonly cache_key: string;
+              readonly snapshot_json: string;
+            }>,
+        ),
+      );
+      const rawEntries: Array<UserActivityEntry> = [];
+      for (const row of rows) {
+        if (!eligibleSet.has(row.cache_key)) continue;
+        const decoded = decodeSnapshot(row.snapshot_json);
+        if (Option.isNone(decoded)) continue;
+        for (const entry of decoded.value.entries) {
+          rawEntries.push(entry);
+        }
+      }
+      const inWindow: Array<UserActivityEntry> = [];
+      let maxExcludedTs = Number.NEGATIVE_INFINITY;
+      let minIncludedTs = Number.POSITIVE_INFINITY;
+      for (const entry of rawEntries) {
+        const parsed = Date.parse(entry.updatedAt);
+        const ts = Number.isFinite(parsed) ? parsed : 0;
+        if (ts >= sinceMs) {
+          inWindow.push(entry);
+          if (ts < minIncludedTs) minIncludedTs = ts;
+        } else if (ts > maxExcludedTs) {
+          maxExcludedTs = ts;
+        }
+      }
+      index = buildActivityIndex(dedupeUserActivityEntries(inWindow));
+      cacheIndexBySql.set(sql, { signature, maxExcludedTs, minIncludedTs, index });
+    }
+
     return yield* evaluateAlreadyHandledEntries({
       topic: input.topic,
-      entries,
+      entries: index.entries,
+      index,
+      sinceMs,
       mode: "code_only",
       nowMs,
     });
@@ -498,7 +576,7 @@ export const runFleetAlreadyHandledCheck = Effect.fn("AlreadyHandled.runFleetChe
   const externalConfigOpt = yield* Effect.serviceOption(ExternalSessionConfig);
   const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const rawExternalPaths = Option.match(externalConfigOpt, {
-    onNone: () => defaultExternalSessionPaths(),
+    onNone: () => (process.env.VITEST === "true" ? null : defaultExternalSessionPaths()),
     onSome: (config) => config.paths,
   });
   const resolvedExternalPaths = excludeStateDirFromExternalPaths(

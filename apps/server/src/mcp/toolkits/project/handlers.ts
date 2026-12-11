@@ -3,6 +3,7 @@ import { nukoLinkedBotLaunch } from "../../../nuko/linkedBotLaunchMode.ts"; // n
 import { nukoHandToolsAroundLaunch } from "../../../nuko/botTools/handTools.ts"; // nuko:
 import { nukoPropagateRuleBundleAroundLaunch } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { nukoGuardThreadLaunch } from "../../../nuko/constitution/preAction.ts"; // nuko:
+import { nukoGuardAlreadyHandledLaunch } from "../../../nuko/alreadyHandled/hooks.ts"; // nuko:
 import { nukoRegisterLaunchEffectProbe } from "../../../nuko/constitution/verifyEffect.ts"; // nuko:
 import { nukoBoxLaunch, nukoInheritBoxSwitch, nukoLaunchBox } from "../../../nuko/boxes/service.ts"; // nuko:
 import { nukoIsBoxLaunchPending } from "@t3tools/contracts"; // nuko:
@@ -525,6 +526,12 @@ const launchesThread = McpToolAccess.startsThreads(
           callerIsBot: botLaunch,
           botThreadId: caller?.id,
         });
+        yield* nukoGuardAlreadyHandledLaunch({
+          callerIsBot: botLaunch,
+          title: input.title,
+          brief: input.message,
+          overrideAlreadyHandled: input.overrideAlreadyHandled,
+        }); // nuko:
       }
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,

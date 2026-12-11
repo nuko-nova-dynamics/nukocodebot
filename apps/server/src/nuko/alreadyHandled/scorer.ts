@@ -144,9 +144,8 @@ export interface ScoreActivityResult {
   readonly zone: ScoreZone;
 }
 
-const recencyMultiplier = (updatedAtIso: string, nowMs: number): number => {
-  const updatedMs = Date.parse(updatedAtIso);
-  if (!Number.isFinite(updatedMs)) return 1.0;
+const recencyMultiplierFromMs = (updatedMs: number, nowMs: number): number => {
+  if (updatedMs <= 0 || nowMs <= 0) return 1.0;
   const ageMs = Math.max(0, nowMs - updatedMs);
   if (ageMs <= 24 * 60 * 60_000) return 1.08;
   if (ageMs <= 48 * 60 * 60_000) return 1.03;
@@ -160,32 +159,33 @@ const addWeightedTokens = (tf: Map<string, number>, text: string, weight: number
   }
 };
 
-/** Weighted BM25 + IDF-coverage scorer: strong (>=0.56), gray ([0.36,0.56)), or none (<0.36). */
-export const scoreUserActivity = (
-  query: string,
+export interface ActivityCorpusIndex {
+  readonly entries: ReadonlyArray<UserActivityEntry>;
+  readonly docTfs: ReadonlyArray<ReadonlyMap<string, number>>;
+  readonly docLens: ReadonlyArray<number>;
+  readonly docUpdatedMs: ReadonlyArray<number>;
+  readonly avgdl: number;
+  readonly idf: ReadonlyMap<string, number>;
+  readonly missingIdf: number;
+  readonly maxUpdatedMs: number;
+}
+
+/** Precomputes BM25 term frequencies and IDF table once for repeated <1 ms cache-only queries. */
+export const buildActivityIndex = (
   entries: ReadonlyArray<UserActivityEntry>,
-  options?: {
-    readonly topK?: number | undefined;
-    readonly nowMs?: number | undefined;
-    readonly strongThreshold?: number | undefined;
-    readonly grayLowThreshold?: number | undefined;
-  },
-): ScoreActivityResult => {
-  const topK = Math.max(1, options?.topK ?? DEFAULT_TOP_K);
-  const strongThreshold = options?.strongThreshold ?? STRONG_MATCH_THRESHOLD;
-  const grayLowThreshold = options?.grayLowThreshold ?? GRAY_ZONE_LOW_THRESHOLD;
-
-  const uniqueQueryTokens = Array.from(new Set(tokenizeActivityText(query)));
-  if (uniqueQueryTokens.length === 0 || entries.length === 0) {
-    return { candidates: [], topScore: 0, zone: "none" };
-  }
-
+): ActivityCorpusIndex => {
   const docCount = Math.max(1, entries.length);
   const docTfs: Array<Map<string, number>> = [];
   const docLens: Array<number> = [];
+  const docUpdatedMs: Array<number> = [];
   const df = new Map<string, number>();
+  let maxUpdatedMs = 0;
 
   for (const entry of entries) {
+    const parsed = Date.parse(entry.updatedAt);
+    const updatedMs = Number.isFinite(parsed) ? parsed : 0;
+    docUpdatedMs.push(updatedMs);
+    if (updatedMs > maxUpdatedMs) maxUpdatedMs = updatedMs;
     const tf = new Map<string, number>();
     addWeightedTokens(tf, entry.title, FIELD_WEIGHT_TITLE);
     addWeightedTokens(tf, entry.firstUser, FIELD_WEIGHT_FIRST_USER);
@@ -208,25 +208,55 @@ export const scoreUserActivity = (
     idf.set(token, Math.log(1 + (docCount - count + 0.5) / (count + 0.5)));
   }
 
-  const missingIdf = Math.log(1 + docCount);
+  return {
+    entries,
+    docTfs,
+    docLens,
+    docUpdatedMs,
+    avgdl,
+    idf,
+    missingIdf: Math.log(1 + docCount),
+    maxUpdatedMs,
+  };
+};
+
+/** Scores a query against a precomputed `ActivityCorpusIndex`. */
+export const scoreActivityIndex = (
+  query: string,
+  index: ActivityCorpusIndex,
+  options?: {
+    readonly topK?: number | undefined;
+    readonly nowMs?: number | undefined;
+    readonly sinceMs?: number | undefined;
+    readonly strongThreshold?: number | undefined;
+    readonly grayLowThreshold?: number | undefined;
+  },
+): ScoreActivityResult => {
+  const topK = Math.max(1, options?.topK ?? DEFAULT_TOP_K);
+  const strongThreshold = options?.strongThreshold ?? STRONG_MATCH_THRESHOLD;
+  const grayLowThreshold = options?.grayLowThreshold ?? GRAY_ZONE_LOW_THRESHOLD;
+
+  const uniqueQueryTokens = Array.from(new Set(tokenizeActivityText(query)));
+  if (uniqueQueryTokens.length === 0 || index.entries.length === 0) {
+    return { candidates: [], topScore: 0, zone: "none" };
+  }
+
   let queryIdfSum = 0;
   for (const token of uniqueQueryTokens) {
-    queryIdfSum += idf.get(token) ?? missingIdf;
+    queryIdfSum += index.idf.get(token) ?? index.missingIdf;
   }
   if (queryIdfSum <= 0) queryIdfSum = 1.0;
 
-  const nowMs =
-    options?.nowMs ??
-    entries.reduce((maxMs, entry) => {
-      const parsed = Date.parse(entry.updatedAt);
-      return Number.isFinite(parsed) && parsed > maxMs ? parsed : maxMs;
-    }, 0);
+  const nowMs = options?.nowMs ?? index.maxUpdatedMs;
+  const sinceMs = options?.sinceMs;
 
   const scored: Array<ScoredActivityCandidate> = [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i]!;
-    const tf = docTfs[i]!;
-    const dl = docLens[i]!;
+  for (let i = 0; i < index.entries.length; i += 1) {
+    const updatedMs = index.docUpdatedMs[i]!;
+    if (sinceMs !== undefined && updatedMs > 0 && updatedMs < sinceMs) continue;
+    const entry = index.entries[i]!;
+    const tf = index.docTfs[i]!;
+    const dl = index.docLens[i]!;
     let bm25 = 0;
     let matchedIdf = 0;
     const matchedTerms: Array<string> = [];
@@ -234,10 +264,10 @@ export const scoreUserActivity = (
     for (const token of uniqueQueryTokens) {
       const freq = tf.get(token);
       if (freq === undefined || freq <= 0) continue;
-      const termIdf = idf.get(token) ?? 0;
+      const termIdf = index.idf.get(token) ?? 0;
       bm25 +=
         (termIdf * (freq * (BM25_K1 + 1))) /
-        (freq + BM25_K1 * (1 - BM25_B + (BM25_B * dl) / avgdl));
+        (freq + BM25_K1 * (1 - BM25_B + (BM25_B * dl) / index.avgdl));
       matchedIdf += termIdf;
       matchedTerms.push(token);
     }
@@ -245,7 +275,7 @@ export const scoreUserActivity = (
 
     const coverage = matchedIdf / queryIdfSum;
     const normBm25 = bm25 / (bm25 + BM25_SQUASH_K);
-    const recency = nowMs > 0 ? recencyMultiplier(entry.updatedAt, nowMs) : 1.0;
+    const recency = nowMs > 0 ? recencyMultiplierFromMs(updatedMs, nowMs) : 1.0;
     const score = (BM25_BLEND_WEIGHT * normBm25 + COVERAGE_BLEND_WEIGHT * coverage) * recency;
 
     scored.push({
@@ -265,6 +295,21 @@ export const scoreUserActivity = (
 
   return { candidates, topScore, zone };
 };
+
+/** Weighted BM25 + IDF-coverage scorer: strong (>=0.56), gray ([0.36,0.56)), or none (<0.36). */
+export const scoreUserActivity = (
+  query: string,
+  entries: ReadonlyArray<UserActivityEntry>,
+  options?: {
+    readonly topK?: number | undefined;
+    readonly nowMs?: number | undefined;
+    readonly strongThreshold?: number | undefined;
+    readonly grayLowThreshold?: number | undefined;
+  },
+): ScoreActivityResult =>
+  entries.length === 0
+    ? { candidates: [], topScore: 0, zone: "none" }
+    : scoreActivityIndex(query, buildActivityIndex(entries), options);
 
 export const isEntryInProgress = (entry: UserActivityEntry): boolean => {
   const status = entry.status.toLowerCase();

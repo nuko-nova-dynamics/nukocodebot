@@ -14,6 +14,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, Tool } from "effect/ai";
 
 import * as BotService from "../../bots/BotService.ts";
@@ -21,6 +22,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoGuardSendToUser } from "../botCompaction.ts";
+import { nukoGuardAlreadyHandledAsk } from "../alreadyHandled/hooks.ts";
 import { nukoGuardBotAsk } from "../constitution/preAction.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import {
@@ -34,6 +36,7 @@ import {
   type NukoSubjectCardThere,
 } from "./askSource.ts";
 import { NukoBotChat, nukoSubjectCardOf } from "./BotChatService.ts";
+import { findOpenQuestionLike } from "./store.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 
 const AskOption = NukoBotQuestionOption.annotate({
@@ -68,6 +71,10 @@ const Parameters = Schema.Struct({
   draft: Schema.optional(NukoBotDraft).annotate({
     description:
       "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for {{owner}} to edit, with the options Send and Discard. Send reaches you with the text to send exactly as written.",
+  }),
+  overrideAlreadyHandled: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Set true to post this card even when a recent {{owner}} thread matched this topic.",
   }),
 });
 
@@ -213,6 +220,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     );
   const retire = (questionId: string) =>
     chat.value.subjects.retire(questionId).pipe(Effect.mapError((error) => failure(error.message)));
+  let existingLocalSubject = false;
   if (subject !== undefined) {
     const subjects = chat.value.subjects;
     let here = yield* subjects
@@ -221,6 +229,9 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     if (here !== null && here.status === "open" && (yield* retired(here.botThreadId))) {
       yield* retire(here.questionId);
       here = null;
+    }
+    if (here !== null) {
+      existingLocalSubject = true;
     }
     if (here === null) {
       // A linked machine's card: as it offered it here (it may have no link back), or found now.
@@ -266,6 +277,37 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       };
     }
     source = { ...target, title: read.title, questions: read.questions };
+  }
+  // Skip when subscribing to an existing local subject card or retrying an identical open card.
+  let existingOpenSameCard = existingLocalSubject;
+  if (
+    !existingOpenSameCard &&
+    input.source === undefined &&
+    input.overrideAlreadyHandled !== true
+  ) {
+    const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+    if (Option.isSome(sqlOpt)) {
+      const openLike = yield* findOpenQuestionLike(
+        sqlOpt.value,
+        callerId,
+        input.question,
+        options,
+        input.multiSelect === true,
+        input.draft,
+      ).pipe(Effect.orElseSucceed(() => null));
+      if (openLike !== null && openLike.source_key === (subject ?? null)) {
+        existingOpenSameCard = true;
+      }
+    }
+  }
+  if (!existingOpenSameCard) {
+    yield* nukoGuardAlreadyHandledAsk({
+      question: input.question,
+      draftSubject: input.draft?.kind === "email" ? input.draft.subject : undefined,
+      draftBody: input.draft?.body,
+      isWorkerSource: input.source !== undefined,
+      overrideAlreadyHandled: input.overrideAlreadyHandled,
+    });
   }
   // The card draws at this turn's tool result; the turn is stored so a lost result is noticed.
   const shell = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));

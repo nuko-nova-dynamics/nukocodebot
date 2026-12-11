@@ -11075,6 +11075,10 @@ Check the login screen.
           "body"
         ],
         "description": "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for Julio to edit, with the options Send and Discard. Send reaches you with the text to send exactly as written."
+      },
+      "overrideAlreadyHandled": {
+        "type": "boolean",
+        "description": "Set true to post this card even when a recent Julio thread matched this topic."
       }
     },
     "required": [
