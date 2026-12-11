@@ -168,13 +168,14 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   // work ends with the last of them. Undefined for a peer that does not report background work.
   const working = workerStillWorking(thread);
   // A watched run missing from the newest runs is older than all of them.
-  // nuko: a cancelled watched run is followed to its continuation even on a peer that does not
-  // report background work, so restart recovery's run keeps the watch.
+  // Follow a newer run even on peers that omit background-task status so run-scoped legacy watches
+  // emit the newer completion instead of an older superseded run; ignore folded queued steers.
+  const latestRunFolded = latestRun?.status === "cancelled" && latestRun.startedAt === null;
   const followsLater =
-    (working !== undefined || watchedRun?.status === "cancelled") &&
     target.runId !== undefined &&
     latestRun !== undefined &&
-    (watchedRun === undefined || latestRun.ordinal > watchedRun.ordinal);
+    (watchedRun === undefined || latestRun.ordinal > watchedRun.ordinal) &&
+    !(watchedRun !== undefined && latestRunFolded);
   // nuko: a queued run cancelled before it started never ran: its message joined the running turn,
   // or was dropped. The work ends with the newest run that did start, as for a local worker.
   const startedRun =
@@ -359,7 +360,9 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
     terminal.includes(run) &&
     run.status !== "interrupted" &&
     (run.status !== "completed" || working !== true);
-  if (working === true && !ending) {
+  const stillWorking =
+    working === true || (activeRun !== undefined && ACTIVE_RUN_STATUSES.has(activeRun.status));
+  if (stillWorking && !ending) {
     if (progressReplies.length > 0) {
       for (const item of progressReplies) {
         yield* wake(`reply:${item.runId}`, item.summary, "updated", "", [], {
@@ -456,8 +459,9 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
     stallTracker.clear(stallKey);
   }
   for (const settled of terminal) {
-    if (working !== undefined && settled.status === "completed" && (working || settled !== run))
-      continue;
+    // Only the closing `run` emits a completed-turn wake; older completed runs in the same
+    // observation window are superseded even when the peer omits `pendingBackgroundTasks`.
+    if (settled.status === "completed" && (working === true || settled !== run)) continue;
     // nuko: a run that stopped short with a later one after it is not news: the worker went on,
     // as restart recovery does with the runs a restart cancelled.
     if (settled !== run && settled.status !== "completed" && settled.status !== "failed") continue;

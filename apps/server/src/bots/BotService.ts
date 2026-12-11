@@ -1007,7 +1007,7 @@ const make = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const queued = yield* sql.withTransaction(
         Effect.gen(function* () {
-          if (yield* wakeBatch.sentAny(keys)) return undefined;
+          if (yield* wakeBatch.hasAny(keys)) return undefined;
           const { hold, urgent } = yield* holdFor(input, now);
           yield* wakeBatch.queue(
             input.botThreadId,

@@ -34,7 +34,281 @@ export interface WorkerReply {
 /** A question mark that ends a sentence, so not one inside a URL's query. */
 const QUESTION_MARK = /\?(?=$|[\s"'”’)\]*_`])/mu;
 
-const FENCED_CODE_BLOCK = /```[\s\S]*?```/gu;
+const FENCED_CODE_BLOCK = /```[^\n]*\n?([\s\S]*?)```/gu;
+const FENCED_CODE_BLOCK_WITH_QUOTE = /^([ \t]*(?:>[ \t]*)*)```[^\n]*\n?([\s\S]*?)```/gmu;
+
+const normalizeEchoLine = (line: string): string => {
+  const stripped = line
+    .replace(/^\s*(?:>\s*)+/u, "")
+    .replace(/^\s*(?:[-*•+]|\d+[.)])\s+/u, "")
+    .trim();
+  if (stripped === "") return "";
+  const inlineCodes: Array<string> = [];
+  const withTokens = stripped.replace(/`([^`\n]+)`/gu, (_, code: string) => {
+    const idx = inlineCodes.length;
+    inlineCodes.push(code);
+    return `\u0001CODE${idx}\u0001`;
+  });
+  return withTokens
+    .replace(/[*_`]+/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase()
+    .replace(/\u0001code(\d+)\u0001/gu, (_, idx: string) => inlineCodes[Number(idx)] ?? "");
+};
+
+const normalizeEchoBlock = (text: string): string =>
+  text
+    .split(/\r?\n/u)
+    .map(normalizeEchoLine)
+    .filter((line) => line !== "")
+    .join("\n");
+
+const ECHO_WRAPPER_WORDS =
+  "(?:echo|received|got\\s+it|acknowledged|understood|roger|copy|copied|noted|you\\s+asked|you\\s+said|quoting|re)";
+const ECHO_WRAPPER_LINE = new RegExp(`^${ECHO_WRAPPER_WORDS}\\b\\s*[:.!\\u2014\\u2013-]*$`, "iu");
+const ECHO_WRAPPER_PREFIX = new RegExp(
+  `^\\s*${ECHO_WRAPPER_WORDS}\\b\\s*(?:[:.!\\u2014\\u2013-]+\\s*|\\s+(?=[“"«‘']))`,
+  "iu",
+);
+
+const QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["“", "”"],
+  ["«", "»"],
+  ['"', '"'],
+  ["‘", "’"],
+  ["'", "'"],
+];
+
+const unwrapOuterQuotes = (text: string): { readonly text: string; readonly quoted: boolean } => {
+  const trimmed = text.trim().replace(/\.$/u, "").trim();
+  for (const [open, close] of QUOTE_PAIRS) {
+    if (trimmed.length >= 2 && trimmed.startsWith(open) && trimmed.endsWith(close)) {
+      return { text: trimmed.slice(open.length, -close.length), quoted: true };
+    }
+  }
+  return { text: text.trim(), quoted: false };
+};
+
+const isQuotedTextFromStarter = (
+  inner: string,
+  normalizedStarter: string,
+  starterFlat: string,
+  starterLines: ReadonlySet<string>,
+): boolean => {
+  const normBlock = normalizeEchoBlock(inner);
+  if (normBlock === "") return false;
+  if (normBlock === normalizedStarter) return true;
+  const flat = normBlock.replace(/\n+/gu, " ");
+  if (flat.length >= 12 && starterFlat.includes(flat)) return true;
+  const lines = normBlock.split("\n");
+  return (
+    lines.length > 0 &&
+    lines.every(
+      (line) => starterLines.has(line) || (line.length >= 8 && starterFlat.includes(line)),
+    )
+  );
+};
+
+const stripQuotedStarterSpans = (
+  text: string,
+  normalizedStarter: string,
+  starterFlat: string,
+  starterLines: ReadonlySet<string>,
+): { readonly text: string; readonly stripped: boolean } => {
+  let stripped = false;
+  let result = text;
+  const stripSpan = (pattern: RegExp) => {
+    result = result.replace(pattern, (full, inner: string) => {
+      if (isQuotedTextFromStarter(inner, normalizedStarter, starterFlat, starterLines)) {
+        stripped = true;
+        return "";
+      }
+      return full;
+    });
+  };
+  const optWrapper = `(?:${ECHO_WRAPPER_WORDS}\\b\\s*[:.!\\u2014\\u2013-]*\\s*)?`;
+  stripSpan(new RegExp(`${optWrapper}“([\\s\\S]+?)”\\.?`, "giu"));
+  stripSpan(new RegExp(`${optWrapper}«([\\s\\S]+?)»\\.?`, "giu"));
+  // Straight double quotes: match single-line spans first, then multi-line wrapper-led spans.
+  stripSpan(new RegExp(`${optWrapper}"([^"\\n]+)"\\.?`, "giu"));
+  stripSpan(new RegExp(`(?:^|\\n)\\s*${optWrapper}"([\\s\\S]+)"\\.?(?=\\s*(?:\\n|$))`, "giu"));
+  return { text: result, stripped };
+};
+
+const stripLeadingQuoteDepth = (line: string, depth: number): string => {
+  let out = line;
+  for (let i = 0; i < depth; i += 1) {
+    const next = out.replace(/^[ \t]*> ?/u, "");
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+};
+
+const normalizeCodeFenceInner = (inner: string, quoteDepth = 0): string =>
+  inner
+    .replace(/\r\n/gu, "\n")
+    .split("\n")
+    .map((line) => (quoteDepth > 0 ? stripLeadingQuoteDepth(line, quoteDepth) : line))
+    .join("\n")
+    .replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/gu, "");
+
+const extractCodeFenceInners = (text: string): ReadonlyArray<string> => {
+  const inners: Array<string> = [];
+  for (const match of text.matchAll(FENCED_CODE_BLOCK_WITH_QUOTE)) {
+    const quoteDepth = ((match[1] ?? "").match(/>/gu) ?? []).length;
+    const norm = normalizeCodeFenceInner(match[2] ?? "", quoteDepth);
+    if (norm !== "") inners.push(norm);
+  }
+  return inners;
+};
+
+const isEchoedCodeFence = (
+  normCode: string,
+  starterFenceInners: ReadonlySet<string>,
+  starterCodeBlock: string,
+  starterCaseSensitiveFlat: string,
+): boolean =>
+  normCode !== "" &&
+  (starterFenceInners.has(normCode) ||
+    normCode === starterCodeBlock ||
+    (normCode.length >= 20 && starterCaseSensitiveFlat.includes(normCode)));
+
+const matchesWholeEchoCandidate = (
+  candidate: string,
+  rawStarter: string,
+  normalizedStarter: string,
+  starterFenceInners: ReadonlySet<string>,
+  starterCodeBlock: string,
+  starterCaseSensitiveFlat: string,
+): boolean => {
+  if (
+    normalizedStarter.length >= 12 &&
+    candidate.replace(/\r\n/gu, "\n").trim() === rawStarter.replace(/\r\n/gu, "\n").trim()
+  ) {
+    return true;
+  }
+  const unwrapped = unwrapOuterQuotes(candidate);
+  const nonEmptyLines = candidate.split(/\r?\n/u).filter((line) => line.trim() !== "");
+  const allBlockquoted =
+    nonEmptyLines.length > 0 && nonEmptyLines.every((line) => /^\s*>/u.test(line));
+  const noneBlockquoted = nonEmptyLines.every((line) => !/^\s*>/u.test(line));
+  const uniformlyFramed =
+    unwrapped.quoted || allBlockquoted || (noneBlockquoted && normalizedStarter.length >= 12);
+  if (!uniformlyFramed) return false;
+  const unwrappedFences = extractCodeFenceInners(unwrapped.text);
+  const allFencesMatch = unwrappedFences.every((code) =>
+    isEchoedCodeFence(code, starterFenceInners, starterCodeBlock, starterCaseSensitiveFlat),
+  );
+  const normUnwrapped = normalizeEchoBlock(unwrapped.text);
+  return allFencesMatch && normUnwrapped !== "" && normUnwrapped === normalizedStarter;
+};
+
+/**
+ * Removes explicitly quoted or whole-message echoes of the Bot's own starter message so quoting
+ * instructions (e.g. `NEEDS BOT:` or `?`) never triggers a spurious echo wake, while preserving
+ * unquoted lines and any new or modified fenced code blocks in the worker's reply.
+ */
+export function stripEchoedStarterText(raw: string, starterText?: string | null): string {
+  const starter = starterText?.trim();
+  if (!starter) return raw;
+  const normalizedStarter = normalizeEchoBlock(starter);
+  if (normalizedStarter === "") return raw;
+  const starterFlat = normalizedStarter.replace(/\n+/gu, " ");
+  const starterLines = new Set(normalizedStarter.split("\n"));
+  const starterFenceInners = new Set(extractCodeFenceInners(starter));
+  const starterCodeBlock = normalizeCodeFenceInner(starter, 0);
+  const starterCaseSensitiveFlat = starterCodeBlock;
+
+  // Compare the verbatim reply before stripping wrappers so starters like "Review..." match cleanly.
+  if (
+    matchesWholeEchoCandidate(
+      raw,
+      starter,
+      normalizedStarter,
+      starterFenceInners,
+      starterCodeBlock,
+      starterCaseSensitiveFlat,
+    )
+  ) {
+    return "";
+  }
+  const withoutWrapper = raw.replace(ECHO_WRAPPER_PREFIX, "");
+  if (
+    withoutWrapper !== raw &&
+    matchesWholeEchoCandidate(
+      withoutWrapper,
+      starter,
+      normalizedStarter,
+      starterFenceInners,
+      starterCodeBlock,
+      starterCaseSensitiveFlat,
+    )
+  ) {
+    return "";
+  }
+
+  // Preserve new or modified fenced code blocks outside quote stripping; drop only echoed fences.
+  const preservedFences: Array<string> = [];
+  const withPlaceholders = raw.replace(
+    FENCED_CODE_BLOCK_WITH_QUOTE,
+    (full, quotePrefix: string, inner: string) => {
+      const quoteDepth = (quotePrefix.match(/>/gu) ?? []).length;
+      const normCode = normalizeCodeFenceInner(inner, quoteDepth);
+      if (
+        isEchoedCodeFence(normCode, starterFenceInners, starterCodeBlock, starterCaseSensitiveFlat)
+      ) {
+        return "";
+      }
+      const token = `\u0000NUKO_FENCE_${preservedFences.length}\u0000`;
+      preservedFences.push(full);
+      return token;
+    },
+  );
+  const restoreFences = (text: string): string =>
+    text.replace(
+      /\u0000NUKO_FENCE_(\d+)\u0000/gu,
+      (_, idx: string) => preservedFences[Number(idx)] ?? "",
+    );
+
+  const spanResult = stripQuotedStarterSpans(
+    withPlaceholders,
+    normalizedStarter,
+    starterFlat,
+    starterLines,
+  );
+  let strippedAny = spanResult.stripped || withPlaceholders !== raw;
+  const lines = spanResult.text.split(/\r?\n/u);
+  const keptLines: Array<string> = [];
+  for (const line of lines) {
+    if (/^\s*>/u.test(line)) {
+      const norm = normalizeEchoLine(line);
+      const echoedQuotedLine =
+        norm === "" || starterLines.has(norm) || (norm.length >= 8 && starterFlat.includes(norm));
+      if (echoedQuotedLine) {
+        strippedAny = true;
+        continue;
+      }
+    }
+    keptLines.push(line);
+  }
+  if (!strippedAny) return raw;
+  const remaining = keptLines.filter((line) => {
+    const norm = normalizeEchoLine(line);
+    if (norm === "") return false;
+    if (ECHO_WRAPPER_LINE.test(norm)) return false;
+    return true;
+  });
+  if (remaining.length === 0) return "";
+  return restoreFences(remaining.join("\n"));
+}
+
+/** Whether a worker reply contains nothing substantive beyond echoing the Bot's starter message. */
+export function isReplyEchoOfStarter(raw: string, starterText?: string | null): boolean {
+  if (!starterText?.trim() || raw.trim() === "") return false;
+  return stripEchoedStarterText(raw, starterText).trim() === "";
+}
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
@@ -138,8 +412,9 @@ const ADDRESSED_DELIVERY_CUE = ownerRegExp(
  * time-limited auth links/codes, action or relay requests, blockers/decisions, and answers or
  * commands addressed directly to the Bot. Pure progress notes stay quiet.
  */
-export function replyNeedsBot(raw: string, botName?: string): boolean {
-  const text = raw.replace(FENCED_CODE_BLOCK, "");
+export function replyNeedsBot(raw: string, botName?: string, starterText?: string | null): boolean {
+  const text = stripEchoedStarterText(raw, starterText).replace(FENCED_CODE_BLOCK, "");
+  if (text.trim() === "") return false;
   if (NEEDS_BOT_MARKER.test(text)) return true;
   const trimmedBot = botName?.trim();
   if (trimmedBot) {
@@ -288,6 +563,7 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
       readonly runId: string;
       readonly kind: "watcher" | "julio" | "autonomous";
       readonly text: string | null;
+      readonly starterText: string | null;
     }>`
         SELECT run.run_id AS runId,
           CASE
@@ -298,7 +574,8 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
               THEN 'watcher'
             ELSE 'julio'
           END AS kind,
-          json_extract(answer.payload_json, '$.text') AS text
+          json_extract(answer.payload_json, '$.text') AS text,
+          json_extract(starter.payload_json, '$.text') AS starterText
         FROM json_each(${encoded}) AS candidate
         JOIN orchestration_v2_projection_runs AS run ON run.run_id = candidate.value
         JOIN orchestration_v2_projection_messages AS starter
@@ -337,12 +614,20 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
       `.pipe(Effect.mapError(unreadableReplies));
     const grouped = new Map<
       string,
-      { readonly kind: "watcher" | "julio" | "autonomous"; readonly texts: Array<string> }
+      {
+        readonly kind: "watcher" | "julio" | "autonomous";
+        readonly starterText: string | null;
+        readonly texts: Array<string>;
+      }
     >();
     for (const row of rows) {
       const existing = grouped.get(row.runId);
       if (existing === undefined) {
-        grouped.set(row.runId, { kind: row.kind, texts: [row.text ?? ""] });
+        grouped.set(row.runId, {
+          kind: row.kind,
+          starterText: row.starterText ?? null,
+          texts: [row.text ?? ""],
+        });
       } else {
         existing.texts.push(row.text ?? "");
       }
@@ -353,7 +638,16 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
         known.set(runId, null);
         continue;
       }
-      const asks = entry.texts.some((text) => replyNeedsBot(text, watcher.title));
+      if (
+        entry.kind === "watcher" &&
+        entry.texts.every((text) => isReplyEchoOfStarter(text, entry.starterText))
+      ) {
+        known.set(runId, null);
+        continue;
+      }
+      const asks = entry.texts.some((text) =>
+        replyNeedsBot(text, watcher.title, entry.starterText),
+      );
       if (entry.kind === "autonomous") {
         // Pure progress on a subagent/notification turn stays invisible; only Bot-needed replies wake.
         known.set(runId, asks ? { origin: "watcher", asks: true } : null);
@@ -415,8 +709,16 @@ export const localWorkerReply = Effect.fn("Nuko.localWorkerReply")(function* (
   });
   const written = writtenReplies(answer.messages);
   if (written.length === 0) return undefined;
+  const starterText = trigger?.text;
+  if (
+    !autonomous &&
+    directOrigin === "watcher" &&
+    written.every((message) => isReplyEchoOfStarter(message.text, starterText))
+  ) {
+    return undefined;
+  }
   const asksFor = (botName?: string) =>
-    written.some((message) => replyNeedsBot(message.text, botName));
+    written.some((message) => replyNeedsBot(message.text, botName, starterText));
   const targetBotId = sender ?? options?.ownerId;
   const botName =
     targetBotId !== undefined
@@ -454,12 +756,18 @@ export const nukoRunAsks = Effect.fn("Nuko.runAsks")(function* (
   threadId: ThreadId,
   runId: RunId,
 ) {
-  const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+  const { runs, messages } = yield* threads.getThreadRecords(threadId, ["runs", "messages"], {
+    runIds: [runId],
     messageRunIds: [runId],
-    messageRoles: ["assistant"],
+    messageRoles: ["user", "assistant"],
   });
+  const starterId = runs[0]?.userMessageId;
+  const starterText =
+    starterId === undefined ? undefined : messages.find((m) => m.id === starterId)?.text;
   return writtenReplies(messages).some((message) =>
-    QUESTION_MARK.test(message.text.replace(FENCED_CODE_BLOCK, "")),
+    QUESTION_MARK.test(
+      stripEchoedStarterText(message.text, starterText).replace(FENCED_CODE_BLOCK, ""),
+    ),
   );
 });
 
@@ -496,6 +804,8 @@ export const workerReplyGuidance = () =>
   renderOwnerText(
     "If this answers something {{owner}} is waiting for, tell {{them}} the answer and say the worker is still working. Keep the work open and leave it unreported.",
   );
+
+export const FOLDED_WORKER_REPLY_LINE = /^Earlier reply in run \d+\./u;
 
 export function foldedWorkerReply(reply: WorkerReply) {
   const owner = ownerWords();

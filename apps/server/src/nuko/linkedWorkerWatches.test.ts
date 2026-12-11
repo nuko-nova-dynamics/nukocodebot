@@ -1183,3 +1183,139 @@ it.effect(
       expect(wakes[1]?.key).not.toBe(wakes[0]?.key);
     }),
 );
+
+it.effect(
+  "followLinkedWorker emits only one completed wake when multiple completed runs appear without pendingBackgroundTasks",
+  () =>
+    Effect.gen(function* () {
+      const wakes: BotWake[] = [];
+      const bots = {
+        wakeLinkedWorker: (wake: BotWake) =>
+          Effect.sync(() => {
+            wakes.push(wake);
+          }),
+      };
+      const firstRunId = RunId.make("run:older-completed");
+      const latestRunId = RunId.make("run:closing-completed");
+      const watched = { ...target, firstRunId };
+      const read = {
+        thread: {
+          title: "Linked worker",
+          activeRunId: null,
+          latestRunId,
+          pendingRequestCount: 0,
+        },
+        recentRuns: [
+          {
+            runId: firstRunId,
+            ordinal: 1,
+            status: "completed",
+            requestedAt: "2026-12-11T04:00:00.000Z",
+            startedAt: "2026-12-11T04:00:00.000Z",
+            completedAt: "2026-12-11T04:01:00.000Z",
+          },
+          {
+            runId: latestRunId,
+            ordinal: 2,
+            status: "completed",
+            requestedAt: "2026-12-11T04:01:05.000Z",
+            startedAt: "2026-12-11T04:01:05.000Z",
+            completedAt: "2026-12-11T04:02:00.000Z",
+          },
+        ],
+        items: [],
+        nextPosition: null,
+        hasMore: false,
+      } as unknown as OrchestratorMcpThreadReadResult;
+
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(read) },
+        bots,
+        scope,
+        botThreadId,
+        watched,
+      );
+
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]?.key).toContain(`run:${latestRunId}`);
+      expect(wakes[0]?.notification.summary).toBe("Linked worker's turn completed");
+
+      // A run-scoped watch pinned to the older run on a legacy peer also emits the newer completion.
+      const pinnedWakes: BotWake[] = [];
+      const pinnedWatch = { ...target, runId: firstRunId, firstRunId };
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(read) },
+        {
+          wakeLinkedWorker: (wake: BotWake) =>
+            Effect.sync(() => {
+              pinnedWakes.push(wake);
+            }),
+        },
+        scope,
+        botThreadId,
+        pinnedWatch,
+      );
+      expect(pinnedWakes).toHaveLength(1);
+      expect(pinnedWakes[0]?.key).toContain(`run:${latestRunId}`);
+      expect(pinnedWakes[0]?.ends).toEqual([pinnedWatch]);
+
+      // Legacy peer omitting pendingBackgroundTasks: an actionable completed reply from run A
+      // while newer run B is still running must be delivered as progress instead of dropped.
+      const legacyWakes: BotWake[] = [];
+      const legacyChecked = { ordinal: 0 };
+      const legacyRunA = RunId.make("run:legacy-a");
+      const legacyRunB = RunId.make("run:legacy-b");
+      const legacyWatch = { ...target, runId: legacyRunA, firstRunId: legacyRunA };
+      const poll1 = {
+        thread: {
+          title: "Legacy worker",
+          activeRunId: legacyRunB,
+          latestRunId: legacyRunB,
+          pendingRequestCount: 0,
+        },
+        recentRuns: [
+          {
+            runId: legacyRunA,
+            ordinal: 1,
+            status: "completed",
+            requestedAt: "2026-12-11T04:00:00.000Z",
+            startedAt: "2026-12-11T04:00:00.000Z",
+            completedAt: "2026-12-11T04:01:00.000Z",
+            nukoReplyOrigin: "watcher" as const,
+            nukoReplyAsks: true,
+          },
+          {
+            runId: legacyRunB,
+            ordinal: 2,
+            status: "running",
+            requestedAt: "2026-12-11T04:01:05.000Z",
+            startedAt: "2026-12-11T04:01:05.000Z",
+            completedAt: null,
+          },
+        ],
+        items: [],
+        nextPosition: null,
+        hasMore: false,
+      } as unknown as OrchestratorMcpThreadReadResult;
+      yield* followLinkedWorker(
+        { readThread: () => Effect.succeed(poll1) },
+        {
+          wakeLinkedWorker: (wake: BotWake) =>
+            Effect.sync(() => {
+              legacyWakes.push(wake);
+            }),
+        },
+        scope,
+        botThreadId,
+        legacyWatch,
+        0,
+        undefined,
+        undefined,
+        legacyChecked,
+      );
+      expect(legacyWakes).toHaveLength(1);
+      expect(legacyWakes[0]?.key).toContain(`reply:${legacyRunA}`);
+      expect(legacyWakes[0]?.worker?.phase).toBe("progress");
+      expect(legacyWakes[0]?.worker?.reply?.asks).toBe(true);
+    }),
+);

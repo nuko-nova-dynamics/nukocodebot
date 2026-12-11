@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { SqlClient } from "effect/sql/SqlClient";
 
+import { FOLDED_WORKER_REPLY_LINE } from "./workerReplies.ts";
+
 /**
  * How long a Bot's first server wake waits for others, so a burst becomes one turn. Zero sends
  * each wake at once; the Bot service test kit uses that.
@@ -149,34 +151,167 @@ interface Row {
   readonly supersedable?: number | null;
 }
 
+const notificationOutcomeOf = (row: Row): string | undefined => {
+  try {
+    const parsed = decodeNotification(row.notification_json) as { readonly outcome?: unknown };
+    return typeof parsed?.outcome === "string" ? parsed.outcome : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const RUN_ID_IN_WAKE_KEY = /(?:^|:)run:([^@\s]+)/u;
+
+const extractRunIdFromWakeKey = (wakeKey: string): string | null => {
+  if (wakeKey.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(wakeKey);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const last = parsed.at(-1);
+        if (typeof last === "string" && last.startsWith("run:")) {
+          const runId = last.slice("run:".length).split("@")[0]?.trim() ?? "";
+          if (runId !== "") return runId;
+        }
+      }
+    } catch {
+      // Fall through to string pattern extraction.
+    }
+  }
+  const match = RUN_ID_IN_WAKE_KEY.exec(wakeKey);
+  return match !== null && match[1] ? match[1] : null;
+};
+
+const foldedReplyLinesOf = (text: string): ReadonlyArray<string> =>
+  text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => FOLDED_WORKER_REPLY_LINE.test(line));
+
+const baseTerminalTextOf = (text: string): string =>
+  text
+    .split(/\r?\n/u)
+    .filter((line) => !FOLDED_WORKER_REPLY_LINE.test(line.trim()))
+    .join("\n")
+    .trim();
+
+const terminalDedupeKeysOf = (
+  subject: string,
+  outcome: string,
+  row: Row,
+): ReadonlyArray<string> => {
+  const runId = extractRunIdFromWakeKey(row.wake_key);
+  if (runId !== null) {
+    return [`${subject}\u0000${outcome}\u0000run:${runId}`];
+  }
+  const baseText = baseTerminalTextOf(row.text);
+  return baseText === "" ? [] : [`${subject}\u0000${outcome}\u0000text:${baseText}`];
+};
+
+const withCarriedFoldedReplies = (row: Row, carriedLines: ReadonlyArray<string>): Row => {
+  if (carriedLines.length === 0) return row;
+  const existing = new Set(foldedReplyLinesOf(row.text));
+  const missing = carriedLines.filter((line) => !existing.has(line));
+  if (missing.length === 0) return row;
+  const text = [row.text, ...missing].join("\n");
+  let notificationJson = row.notification_json;
+  try {
+    const parsed = decodeNotification(row.notification_json);
+    if (typeof parsed === "object" && parsed !== null) {
+      notificationJson = encodeNotification({
+        ...(parsed as Record<string, unknown>),
+        detail: text,
+      });
+    }
+  } catch {
+    // Keep original notification_json if unreadable.
+  }
+  return { ...row, text, notification_json: notificationJson };
+};
+
 /**
- * Drops explicitly supersedable (progress/stall) wakes that strictly predate a terminal end wake
- * for the same worker in the same batch. Non-supersedable wakes (e.g. `verifyEffect`, questions)
- * and any wake queued after the end are always preserved.
+ * Drops supersedable progress/stall wakes predating a terminal wake for the same worker, and
+ * collapses duplicate terminal wakes for the same run or identical base text while preserving
+ * distinct runs and carrying over folded unread-reply lines.
  */
 const filterSupersededRows = (rows: ReadonlyArray<Row>): ReadonlyArray<Row> => {
-  const latestTerminalRowIdBySubject = new Map<string, number>();
+  const latestTerminalRowBySubject = new Map<string, number>();
+  const latestTerminalByDedupeKey = new Map<string, number>();
   for (const row of rows) {
     const isTerminal = (row.is_terminal ?? 0) === 1 || row.worker_key != null;
     if (!isTerminal) continue;
     const subject = row.subject_key ?? row.worker_key ?? null;
     if (subject === null) continue;
-    const prev = latestTerminalRowIdBySubject.get(subject);
-    if (prev === undefined || row.row_id > prev) {
-      latestTerminalRowIdBySubject.set(subject, row.row_id);
+    const prevRowId = latestTerminalRowBySubject.get(subject);
+    if (prevRowId === undefined || row.row_id > prevRowId) {
+      latestTerminalRowBySubject.set(subject, row.row_id);
+    }
+    const outcome = notificationOutcomeOf(row);
+    if (outcome !== undefined) {
+      for (const dedupeKey of terminalDedupeKeysOf(subject, outcome, row)) {
+        const prevDedupeRowId = latestTerminalByDedupeKey.get(dedupeKey);
+        if (prevDedupeRowId === undefined || row.row_id > prevDedupeRowId) {
+          latestTerminalByDedupeKey.set(dedupeKey, row.row_id);
+        }
+      }
     }
   }
-  if (latestTerminalRowIdBySubject.size === 0) return rows;
-  const kept = rows.filter((row) => {
-    if ((row.supersedable ?? 0) !== 1) return true;
+  if (latestTerminalRowBySubject.size === 0) return rows;
+
+  const collapsedInto = new Map<number, number>();
+  const pendingFoldedByRow = new Map<number, Array<string>>();
+  const kept: Array<Row> = [];
+  for (const row of rows) {
     const isTerminal = (row.is_terminal ?? 0) === 1 || row.worker_key != null;
-    if (isTerminal) return true;
     const subject = row.subject_key ?? row.worker_key ?? null;
-    if (subject === null) return true;
-    const terminalRowId = latestTerminalRowIdBySubject.get(subject);
-    return terminalRowId === undefined || row.row_id >= terminalRowId;
+    if (subject === null) {
+      kept.push(row);
+      continue;
+    }
+    const latestTerminalRowId = latestTerminalRowBySubject.get(subject);
+    if (latestTerminalRowId === undefined) {
+      kept.push(row);
+      continue;
+    }
+    if (isTerminal) {
+      const outcome = notificationOutcomeOf(row);
+      let targetRowId = -1;
+      if (outcome !== undefined) {
+        for (const dedupeKey of terminalDedupeKeysOf(subject, outcome, row)) {
+          const candidate = latestTerminalByDedupeKey.get(dedupeKey);
+          if (candidate !== undefined && candidate > targetRowId) targetRowId = candidate;
+        }
+      }
+      if (targetRowId > row.row_id) {
+        collapsedInto.set(row.row_id, targetRowId);
+        const folded = foldedReplyLinesOf(row.text);
+        if (folded.length > 0) {
+          pendingFoldedByRow.set(row.row_id, [...folded]);
+        }
+        continue;
+      }
+      kept.push(row);
+      continue;
+    }
+    if ((row.supersedable ?? 0) !== 1 || row.row_id >= latestTerminalRowId) {
+      kept.push(row);
+    }
+  }
+  if (kept.length === 0) return rows;
+  if (pendingFoldedByRow.size === 0) return kept;
+  const carriedBySurvivingRow = new Map<number, Array<string>>();
+  for (const [fromRowId, lines] of pendingFoldedByRow) {
+    let dest = fromRowId;
+    while (collapsedInto.has(dest)) dest = collapsedInto.get(dest)!;
+    const bucket = carriedBySurvivingRow.get(dest) ?? [];
+    for (const line of lines) {
+      if (!bucket.includes(line)) bucket.push(line);
+    }
+    carriedBySurvivingRow.set(dest, bucket);
+  }
+  return kept.map((row) => {
+    const carried = carriedBySurvivingRow.get(row.row_id);
+    return carried === undefined ? row : withCarriedFoldedReplies(row, carried);
   });
-  return kept.length > 0 ? kept : rows;
 };
 
 const queued = (row: Row): QueuedWake => ({
@@ -200,6 +335,11 @@ const ENDED_BEFORE_WATCH_MS = 10 * 60_000;
  * twice.
  */
 export const makeBotWakeBatch = (sql: SqlClient) => ({
+  /** Whether a wake with one of these keys was already queued or sent. */
+  hasAny: (keys: ReadonlyArray<string>) =>
+    sql<{ n: number }>`
+      SELECT 1 AS n FROM nuko_bot_wakes WHERE ${sql.in("wake_key", keys)} LIMIT 1
+    `.pipe(Effect.map((rows) => rows.length > 0)),
   /** Whether a wake with one of these keys was sent. */
   sentAny: (keys: ReadonlyArray<string>) =>
     sql<{ n: number }>`
