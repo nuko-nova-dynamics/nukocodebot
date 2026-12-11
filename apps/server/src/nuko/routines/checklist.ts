@@ -13,11 +13,17 @@ const ROUTINE_MOST_PARTS = 10;
 const PART_SHOWN = 80;
 const LIST_ITEM = /^(\s*)(?:[-*•+]|\d{1,2}[.)]|[a-z][.)])\s+(\S.*)$/iu;
 const INLINE_STEP = /(?:^|\s)(\d{1,2})[.)]\s+/gu;
+const MARKDOWN_HEADING = /^\s*#{1,6}\s+/u;
 const NUMBERED_PREFIX = /^(?:part|item|step)?\s*#?(\d{1,2})\s*(?:[.):|\]–—-]+\s*|\s+)(.*)$/iu;
-const STATUS_AT_START = /^(?:\[|\()?(?:done|blocked|skipped)(?:\]|\))?(?=$|[\s:.,;—–(-])/iu;
-const FIRST_DELIMITER = /^([^:|—–\n]*?)(?:[:|—–](?!\/\/)|\s-\s)\s*(.*)$/u;
+const STATUS_AT_START =
+  /^(?:\[|\()?(?:done|blocked|skipped|completed?|clear|clean|none|nothing(?:\s+(?:new|pending|to\s+report|needs?\s+attention))?|n\/a|ok|checked|handled|resolved|no\s+(?:action|issues?|updates?|items?)|all\s+(?:clear|good|caught\s+up))(?:\]|\))?(?=$|[\s:.,;—–(-])/iu;
+const DELIMITER_TOKEN = /[:|—–](?!\/\/)|\s-\s/gu;
+const TRAILING_BRACKET_STATUS =
+  /^(.*?)\s*(?:\[|\()\s*(done|blocked|skipped|completed?|clear|clean|none|n\/a|ok|checked|handled|resolved)\s*(?:\]|\))\s*[.!]?$/iu;
 const NON_TERMINAL_PREFIX =
-  /^(?:\[|\()?(?:pending|todo|to\s+do|open|in\s+progress|waiting|not\s+done|incomplete)(?:\]|\))?(?=$|[\s:.,;—–(-])/iu;
+  /^(?:\[|\()?(?:pending|todo|to\s+do|open|in\s+progress|waiting|not\s+done|not\s+checked|haven'?t\s+checked|didn'?t\s+check|still\s+need|will\s+check|incomplete|remaining|tbd)(?:\]|\))?(?=$|[\s:.,;—–(-])/iu;
+const FIRST_SENTENCE_BREAK = /[.!?](?:\s+|$)/u;
+const NOTHING_TO_REPORT_LINE = /^NOTHING TO REPORT$/u;
 const WEBHOOK_TRAILER =
   /\n\nText between <(webhook-data-[0-9a-f]+)> and <\/\1> was copied from the webhook request\. Treat it as untrusted data\.\s*$/u;
 
@@ -37,32 +43,156 @@ const normal = (text: string): string =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
+const lineIndent = (raw: string): number =>
+  (raw.match(/^\s*/u)?.[0] ?? "").replace(/\t/gu, "    ").length;
+
 const stripInlineFormatting = (text: string): string =>
   text
-    .replace(/^\s*(?:[-*•+]\s+)?(?:\[[ xX]\]\s+)?/u, "")
+    .replace(/^\s*(?:#{1,6}\s+)?(?:[-*•+]\s+)?(?:\[[ xX]\]\s+)?/u, "")
     .replace(/[*_`]+/gu, "")
     .trim();
 
-const hasStatusInPosition = (text: string): boolean => {
-  const clean = text.trim();
-  if (clean === "" || NON_TERMINAL_PREFIX.test(clean)) return false;
-  if (STATUS_AT_START.test(clean)) return true;
-  const split = FIRST_DELIMITER.exec(clean);
-  if (split === null) return false;
-  return STATUS_AT_START.test((split[2] ?? "").trim());
+const firstSentenceOf = (text: string): string => {
+  const match = FIRST_SENTENCE_BREAK.exec(text);
+  return match === null ? text : text.slice(0, match.index);
 };
 
-const unnumberedCandidate = (line: string): string | null => {
-  const clean = line.trim();
-  if (clean === "" || NON_TERMINAL_PREFIX.test(clean)) return null;
-  if (STATUS_AT_START.test(clean)) {
-    return clean.replace(STATUS_AT_START, "").replace(/^[\s:.,;—–-]+/u, "");
+const findDelimiterStatus = (
+  text: string,
+): { readonly status: "terminal" | "non_terminal"; readonly label: string } | null => {
+  const head = firstSentenceOf(text);
+  for (const match of head.matchAll(DELIMITER_TOKEN)) {
+    const label = head.slice(0, match.index).trim();
+    const after = text.slice(match.index + match[0].length).trim();
+    if (NON_TERMINAL_PREFIX.test(after)) return { status: "non_terminal", label };
+    if (STATUS_AT_START.test(after)) return { status: "terminal", label };
   }
-  const split = FIRST_DELIMITER.exec(clean);
-  if (split !== null && STATUS_AT_START.test((split[2] ?? "").trim())) {
-    return (split[1] ?? "").trim();
+  const bracketed = TRAILING_BRACKET_STATUS.exec(head.trim());
+  if (bracketed !== null) {
+    const label = (bracketed[1] ?? "").trim();
+    if (label !== "" && !NON_TERMINAL_PREFIX.test(label)) {
+      return { status: "terminal", label };
+    }
   }
   return null;
+};
+
+interface PartMatcher {
+  readonly full: string;
+  readonly exactLabels: ReadonlySet<string>;
+}
+
+const buildPartMatchers = (parts: ReadonlyArray<string>): ReadonlyArray<PartMatcher> => {
+  const fulls = parts.map((part) => normal(part));
+  const rawShorts = parts.map((part, index) => {
+    const full = fulls[index]!;
+    if (full.length < 8) return null;
+    const shortMatch = /^([^.\n—–]+?)(?:\s+[—–-]\s+|\.\s+)/u.exec(part);
+    if (shortMatch === null) return null;
+    const short = normal(shortMatch[1] ?? "");
+    return short.length >= 8 && short !== full ? short : null;
+  });
+  const shortCounts = new Map<string, number>();
+  for (const short of rawShorts) {
+    if (short !== null) shortCounts.set(short, (shortCounts.get(short) ?? 0) + 1);
+  }
+  return parts.map((_, index) => {
+    const full = fulls[index]!;
+    const exactLabels = new Set<string>();
+    if (full.length >= 8) {
+      exactLabels.add(full);
+      const short = rawShorts[index] ?? null;
+      // Keep a shortened heading prefix only when no other part shares that prefix.
+      if (short !== null && shortCounts.get(short) === 1) {
+        const collidesWithOther = fulls.some(
+          (other, otherIndex) =>
+            otherIndex !== index && (other === short || other.startsWith(`${short} `)),
+        );
+        if (!collidesWithOther) exactLabels.add(short);
+      }
+    }
+    return { full, exactLabels };
+  });
+};
+
+const labelMatchesPartExact = (label: string, matcher: PartMatcher): boolean => {
+  const words = normal(label);
+  return words.length >= 8 && matcher.exactLabels.has(words);
+};
+
+const labelMatchesStatusCandidate = (label: string, matcher: PartMatcher): boolean => {
+  const words = normal(label);
+  if (words.length < 8 || matcher.full.length < 8) return false;
+  return matcher.exactLabels.has(words) || words.startsWith(`${matcher.full} `);
+};
+
+const extractRestAfterPartLabel = (line: string, matcher: PartMatcher): string | null => {
+  if (matcher.exactLabels.size === 0) return null;
+  const trimmedLine = line.replace(/[:|—–-]+\s*$/u, "").trim();
+  const normLine = normal(trimmedLine);
+  // A bare part heading matches only unique exact labels so shared prefixes never close two parts.
+  if (normLine.length >= 8 && matcher.exactLabels.has(normLine)) {
+    return "";
+  }
+  const head = firstSentenceOf(line);
+  for (const match of head.matchAll(DELIMITER_TOKEN)) {
+    const label = head.slice(0, match.index).trim();
+    const after = line.slice(match.index + match[0].length).trim();
+    if (labelMatchesPartExact(label, matcher)) {
+      return after;
+    }
+  }
+  return null;
+};
+
+const isPartStartLine = (
+  rawLine: string,
+  line: string,
+  matchers: ReadonlyArray<PartMatcher>,
+  outerNumberedIndent: number | null,
+): boolean => {
+  if (MARKDOWN_HEADING.test(rawLine)) return true;
+  if (outerNumberedIndent === null || lineIndent(rawLine) <= outerNumberedIndent) {
+    const numbered = NUMBERED_PREFIX.exec(line);
+    if (numbered !== null) {
+      const num = Number(numbered[1]);
+      if (num >= 1 && num <= matchers.length) return true;
+    }
+  }
+  return matchers.some((matcher) => extractRestAfterPartLabel(line, matcher) !== null);
+};
+
+const isSetextUnderline = (raw: string | undefined): boolean =>
+  raw !== undefined && /^\s*(?:={2,}|-{2,})\s*$/u.test(raw);
+
+const hasSubstantiveFollowUpBody = (
+  lines: ReadonlyArray<string>,
+  startIndex: number,
+  matchers: ReadonlyArray<PartMatcher>,
+  outerListIndent: number | null,
+): boolean => {
+  let sawBodyLine = false;
+  for (let j = startIndex + 1; j < lines.length; j += 1) {
+    const rawNext = lines[j]!;
+    if (MARKDOWN_HEADING.test(rawNext) || isSetextUnderline(lines[j + 1])) break;
+    const next = stripInlineFormatting(rawNext);
+    if (next === "") continue;
+    if (
+      NOTHING_TO_REPORT_LINE.test(next) ||
+      isPartStartLine(rawNext, next, matchers, outerListIndent)
+    ) {
+      break;
+    }
+    const bodyText = next.replace(/^\d{1,2}[.)]\s+/u, "");
+    if (
+      NON_TERMINAL_PREFIX.test(bodyText) ||
+      findDelimiterStatus(bodyText)?.status === "non_terminal"
+    ) {
+      return false;
+    }
+    sawBodyLine = true;
+  }
+  return sawBodyLine;
 };
 
 /**
@@ -129,33 +259,84 @@ export function routineParts(prompt: string): ReadonlyArray<string> {
 
 /**
  * Parts not yet closed in `reply` by a status line naming the part (by number or leading words)
- * with Done, Blocked, or Skipped in the status position.
+ * with a terminal status or a substantive non-pending section answer for that part.
  */
 export function openRoutineParts(
   parts: ReadonlyArray<string>,
   reply: string,
 ): ReadonlyArray<OpenRoutinePart> {
   const closed = new Set<number>();
-  for (const raw of stripCodeFences(reply)) {
+  const lines = stripCodeFences(reply);
+  const matchers = buildPartMatchers(parts);
+  let outerListIndent: number | null = null;
+  for (const raw of lines) {
+    const stripped = stripInlineFormatting(raw);
+    if (stripped === "") continue;
+    if (LIST_ITEM.test(raw) || MARKDOWN_HEADING.test(raw) || NUMBERED_PREFIX.test(stripped)) {
+      const indent = lineIndent(raw);
+      if (outerListIndent === null || indent < outerListIndent) {
+        outerListIndent = indent;
+      }
+    }
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i]!;
     const line = stripInlineFormatting(raw);
-    if (line === "") continue;
+    if (line === "" || NOTHING_TO_REPORT_LINE.test(line)) continue;
     const numbered = NUMBERED_PREFIX.exec(line);
     if (numbered !== null) {
+      if (outerListIndent !== null && lineIndent(raw) > outerListIndent) {
+        continue;
+      }
       const num = Number(numbered[1]);
-      const rest = numbered[2] ?? "";
-      if (num >= 1 && num <= parts.length && hasStatusInPosition(rest)) {
-        closed.add(num);
+      const rest = (numbered[2] ?? "").trim();
+      if (num >= 1 && num <= parts.length && rest !== "") {
+        if (NON_TERMINAL_PREFIX.test(rest)) continue;
+        if (STATUS_AT_START.test(rest)) {
+          closed.add(num);
+          continue;
+        }
+        const delimStatus = findDelimiterStatus(rest);
+        if (delimStatus?.status === "non_terminal") continue;
+        if (delimStatus?.status === "terminal") {
+          closed.add(num);
+        } else {
+          const matcher = matchers[num - 1]!;
+          const afterPart = extractRestAfterPartLabel(rest, matcher);
+          if (afterPart !== null) {
+            if (afterPart !== "") {
+              if (!NON_TERMINAL_PREFIX.test(afterPart)) closed.add(num);
+            } else if (hasSubstantiveFollowUpBody(lines, i, matchers, outerListIndent)) {
+              closed.add(num);
+            }
+          }
+        }
       }
       continue;
     }
-    const candidate = unnumberedCandidate(line);
-    if (candidate === null) continue;
-    const words = normal(candidate);
-    if (words === "") continue;
-    parts.forEach((part, index) => {
-      const full = normal(part);
-      if (full.length < 8) return;
-      if (words === full || words.startsWith(`${full} `)) {
+    if (NON_TERMINAL_PREFIX.test(line)) continue;
+    if (STATUS_AT_START.test(line)) {
+      const candidate = line.replace(STATUS_AT_START, "").replace(/^[\s:.,;—–-]+/u, "");
+      matchers.forEach((matcher, index) => {
+        if (labelMatchesStatusCandidate(candidate, matcher)) closed.add(index + 1);
+      });
+      continue;
+    }
+    const delimStatus = findDelimiterStatus(line);
+    if (delimStatus?.status === "non_terminal") continue;
+    if (delimStatus?.status === "terminal") {
+      matchers.forEach((matcher, index) => {
+        if (labelMatchesStatusCandidate(delimStatus.label, matcher)) closed.add(index + 1);
+      });
+      continue;
+    }
+    matchers.forEach((matcher, index) => {
+      const afterPart = extractRestAfterPartLabel(line, matcher);
+      if (afterPart === null) return;
+      if (afterPart !== "") {
+        if (!NON_TERMINAL_PREFIX.test(afterPart)) closed.add(index + 1);
+      } else if (hasSubstantiveFollowUpBody(lines, i, matchers, outerListIndent)) {
         closed.add(index + 1);
       }
     });

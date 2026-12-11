@@ -102,6 +102,202 @@ describe("routine checklist and auto-pause", () => {
     assert.notInclude(plainProse.text, "Checklist incomplete");
   });
 
+  it("handles colon-containing part titles, markdown headings, and substantive section answers without false Checklist incomplete noise", () => {
+    const whatsappPrompt = [
+      "Morning inbox sweep:",
+      "1. Gmail: needs Julio — flag emails needing a reply",
+      "2. WhatsApp: needs Julio — flag chats needing a reply",
+    ].join("\n");
+    const whatsappParts = routineParts(whatsappPrompt);
+    assert.deepStrictEqual(whatsappParts, [
+      "Gmail: needs Julio — flag emails needing a reply",
+      "WhatsApp: needs Julio — flag chats needing a reply",
+    ]);
+
+    // Colon in part title before status delimiter, markdown headings, and bracketed status all close cleanly.
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        [
+          "## 1. Gmail: needs Julio — Done (inbox clean)",
+          "## 2. WhatsApp: needs Julio — Done (no urgent chats)",
+        ].join("\n"),
+      ),
+      [],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        ["1. Done: Gmail clean.", "WhatsApp: needs Julio (Clear)"].join("\n"),
+      ),
+      [],
+    );
+
+    // Substantive answered section (inline or multi-line bullets) closes without literal "Done".
+    const inlineAnswered = classifyRoutineRun({
+      outcome: "completed",
+      finalReply: [
+        "1. Done: Gmail is clear.",
+        "2. WhatsApp: needs Julio — Alex asked if Friday at 2 PM works.",
+      ].join("\n"),
+      prompt: whatsappPrompt,
+    });
+    assert.strictEqual(inlineAnswered.kind, "attention");
+    assert.notInclude(inlineAnswered.text, "Checklist incomplete");
+
+    const headingBullets = classifyRoutineRun({
+      outcome: "completed",
+      finalReply: [
+        "1. Done: Gmail is clear.",
+        "## WhatsApp: needs Julio",
+        "- Alex asked if Friday at 2 PM works.",
+      ].join("\n"),
+      prompt: whatsappPrompt,
+    });
+    assert.strictEqual(headingBullets.kind, "attention");
+    assert.notInclude(headingBullets.text, "Checklist incomplete");
+
+    // Genuinely open/pending/bare/omitted parts still trigger Checklist incomplete.
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        ["1. Done: Gmail clean.", "2. WhatsApp: needs Julio"].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        [
+          "1. Done: Gmail clean.",
+          "2. WhatsApp: needs Julio — Still need to check unread chats.",
+        ].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        [
+          "1. Done: Gmail clean.",
+          "## WhatsApp: needs Julio",
+          "- Pending: bridge reconnecting",
+        ].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+
+    // Waiting before a later colon, a later non-terminal bullet, a following Markdown heading,
+    // nested sub-items under part 1, prose mentioning the part, and shared prefixes stay open.
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        [
+          "1. Done: Gmail clean.",
+          "2. WhatsApp: needs Julio — Waiting for approval: bridge access",
+        ].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        [
+          "1. Done: Gmail clean.",
+          "## WhatsApp: needs Julio",
+          "- Reviewed unread chats",
+          "- Still need to check archived chats",
+        ].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        ["1. Done: Gmail clean.", "## WhatsApp: needs Julio", "## Summary", "All clear."].join(
+          "\n",
+        ),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        ["1. Done: Gmail clean.", "  2. Checked that the mail filter is enabled"].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        [
+          "1. Done: Gmail clean.",
+          "WhatsApp needs Julio to reconnect the bridge: I could not open it",
+        ].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        ["Deploy queue — staging", "Deploy queue — production"],
+        "Deploy queue — staging: Done",
+      ),
+      [{ number: 2, text: "Deploy queue — production" }],
+    );
+
+    // Explicit `Blocked: Waiting...` still closes; indented numbered pending sub-items, setext
+    // headings, nested numbered items under bullets, and ambiguous bare headings stay open.
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        ["1. Done: Gmail clean.", "2. Blocked: Waiting for access."].join("\n"),
+      ),
+      [],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        [
+          "1. Done: Gmail clean.",
+          "## WhatsApp: needs Julio",
+          "  1. Reviewed unread chats",
+          "  2. Still need to check archived chats",
+        ].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        [
+          "1. Done: Gmail clean.",
+          "## WhatsApp: needs Julio",
+          "Summary",
+          "-------",
+          "All clear.",
+        ].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        whatsappParts,
+        ["- Gmail: needs Julio — Done", "  2. Checked that the mail filter is enabled"].join("\n"),
+      ),
+      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+    );
+    assert.deepStrictEqual(
+      openRoutineParts(
+        ["Deploy queue — staging", "Deploy queue — production"],
+        ["## Deploy queue", "- Staging drained."].join("\n"),
+      ),
+      [
+        { number: 1, text: "Deploy queue — staging" },
+        { number: 2, text: "Deploy queue — production" },
+      ],
+    );
+  });
+
   it("normalizes volatile values in failure signatures while preserving status and exit codes", () => {
     assert.strictEqual(
       failureSignature(
