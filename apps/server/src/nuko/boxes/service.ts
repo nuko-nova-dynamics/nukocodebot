@@ -260,7 +260,9 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
       params,
       requestId,
       switchSize,
-      notifyWhenEnds: notifyOnCompletion === true ? notifyWhenEnds : undefined,
+      // A Bot already hears its box worker end through its linked-worker watch.
+      notifyWhenEnds:
+        notifyOnCompletion === true && scope.thread.bot !== true ? notifyWhenEnds : undefined,
     })
     .pipe(
       Effect.catchTags({

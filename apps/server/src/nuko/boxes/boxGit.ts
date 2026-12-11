@@ -1,4 +1,7 @@
-/** Where provisioning clones a project on the box: `<BOX_WORK>/<request>/<repository>`. */
+/**
+ * Where provisioning clones a project on the box: `<BOX_WORK>/<request>/<repository>`, or
+ * `<BOX_WORK>/<request>-try-<n>/<repository>` when a clone was retried.
+ */
 const BOX_WORK = "/data/home/work";
 
 const shellWord = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -10,7 +13,9 @@ const shellWord = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  * `@@DONE` means the check did not finish.
  */
 export const gitCheckCommand = (requestId: string, worktreePath: string | null) => {
-  const roots = [`${BOX_WORK}/${requestId.replace(/[^A-Za-z0-9_-]/g, "")}/*`];
+  const request = requestId.replace(/[^A-Za-z0-9_-]/g, "");
+  // A retried clone works in its own folder, so the check covers every try.
+  const roots = [`${BOX_WORK}/${request}/*`, `${BOX_WORK}/${request}-try-*/*`];
   const extra = worktreePath === null ? "" : ` ${shellWord(worktreePath)}`;
   return [
     "seen=' '",
