@@ -2612,6 +2612,7 @@ it.effect(
           });
 
         const botTools = [
+          "t3_bot_already_handled", // nuko: already-handled check before a duplicate launch
           "t3_bot_approval", // nuko: P10 lets a Bot answer its workers' approvals
           "t3_bot_ask", // nuko: a Bot asks Julio on a question card
           "t3_bot_avatar_set",
