@@ -228,6 +228,32 @@ const setup = Effect.fn("test.setupIdleCompaction")(function* (
   };
 });
 
+/**
+ * Forks a wait for the next message the server writes on the thread that `matches`. The service
+ * dispatches from its own fiber, so a test waits for the message instead of a scheduler turn.
+ */
+const forkNextMessage = Effect.fn("test.forkNextMessage")(function* (
+  threadId: ThreadId,
+  matches: (message: { readonly id: MessageId; readonly text: string }) => boolean,
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  const afterSequence = yield* sink.latestSequence();
+  return yield* sink.stream({ threadId, afterSequence, eventType: "message.updated" }).pipe(
+    Stream.filter(({ event }) => event.type === "message.updated" && matches(event.payload)),
+    Stream.take(1),
+    Stream.runDrain,
+    Effect.forkScoped,
+  );
+});
+
+/** Forks a wait for the next `/compact` message the server writes on the thread. */
+const forkNextCompaction = (threadId: ThreadId) =>
+  forkNextMessage(threadId, (message) => message.text === "/compact");
+
+/** Forks a wait for the next pre-compaction flush the server writes on the thread. */
+const forkNextFlush = (threadId: ThreadId) =>
+  forkNextMessage(threadId, (message) => message.id.startsWith("pre-compact-flush:"));
+
 it.effect(
   "arms eligible idle threads on startup and settings change, skips expired/busy ones, and compacts once",
   () =>
@@ -280,8 +306,16 @@ it.effect("applies the 100,000 token Bot threshold during recovery", () =>
       usedTokens: 100_000,
       expiresInMs: 30_000,
     });
-    yield* atFloorFlush.start;
-    yield* TestClock.adjust(1);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const flushed = yield* forkNextFlush(ThreadId.make("at-floor-flush"));
+        const compacted = yield* forkNextCompaction(ThreadId.make("at-floor-tight"));
+        yield* atFloorFlush.start;
+        yield* TestClock.adjust(1);
+        yield* Fiber.join(flushed);
+        yield* Fiber.join(compacted);
+      }),
+    );
     assert.lengthOf(yield* below.compactions, 0);
     assert.lengthOf(yield* below.flushes, 0);
     assert.lengthOf(yield* atFloorFlush.flushes, 1);
@@ -404,23 +438,28 @@ it.effect(
   "compacts a Bot's chat while its cache is warm once the flush turn's checkpoint capture commits",
   () =>
     Effect.gen(function* () {
+      const threadId = ThreadId.make("flush-live");
       const bot = yield* setup({
-        id: "flush-live",
+        id: threadId,
         bot: true,
         usedTokens: 150_000,
         expiresInMs: minute,
       });
       yield* Effect.scoped(
         Effect.gen(function* () {
+          const flushed = yield* forkNextFlush(threadId);
           yield* bot.start;
           yield* TestClock.adjust(1);
+          yield* Fiber.join(flushed);
           assert.lengthOf(yield* bot.flushes, 1);
-          const flushRun = yield* completeFlushRun(ThreadId.make("flush-live"));
+          const flushRun = yield* completeFlushRun(threadId);
           yield* TestClock.adjust(1);
           // The orchestrator holds the run as unfinished until its capture commits.
           assert.lengthOf(yield* bot.compactions, 0);
+          const compacted = yield* forkNextCompaction(threadId);
           yield* commitFlushCapture(flushRun);
           yield* TestClock.adjust(1);
+          yield* Fiber.join(compacted);
           assert.lengthOf(yield* bot.compactions, 1);
         }),
       );
@@ -429,18 +468,21 @@ it.effect(
 
 it.effect("compacts a Bot's chat after a restart between its flush and its /compact", () =>
   Effect.gen(function* () {
+    const threadId = ThreadId.make("flush-restart");
     const bot = yield* setup({
-      id: "flush-restart",
+      id: threadId,
       bot: true,
       usedTokens: 150_000,
       expiresInMs: minute,
     });
     const flushRun = yield* Effect.scoped(
       Effect.gen(function* () {
+        const flushed = yield* forkNextFlush(threadId);
         yield* bot.start;
         yield* TestClock.adjust(1);
+        yield* Fiber.join(flushed);
         assert.lengthOf(yield* bot.flushes, 1);
-        const run = yield* completeFlushRun(ThreadId.make("flush-restart"));
+        const run = yield* completeFlushRun(threadId);
         yield* TestClock.adjust(1);
         return run;
       }),
@@ -448,7 +490,14 @@ it.effect("compacts a Bot's chat after a restart between its flush and its /comp
     // The server stops before the capture commits; the capture finishes before it starts again.
     yield* commitFlushCapture(flushRun);
     assert.lengthOf(yield* bot.compactions, 0);
-    yield* Effect.scoped(bot.start.pipe(Effect.andThen(TestClock.adjust(1))));
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const compacted = yield* forkNextCompaction(threadId);
+        yield* bot.start;
+        yield* TestClock.adjust(1);
+        yield* Fiber.join(compacted);
+      }),
+    );
     assert.lengthOf(yield* bot.compactions, 1);
   }).pipe(Effect.provide(layerTest)),
 );
@@ -460,8 +509,10 @@ it.effect("drops a Bot's pending /compact when Julio writes during the flush cap
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     yield* Effect.scoped(
       Effect.gen(function* () {
+        const flushed = yield* forkNextFlush(threadId);
         yield* bot.start;
         yield* TestClock.adjust(1);
+        yield* Fiber.join(flushed);
         const flushRun = yield* completeFlushRun(threadId);
         yield* TestClock.adjust(1);
         yield* orchestrator.dispatch({
@@ -482,20 +533,6 @@ it.effect("drops a Bot's pending /compact when Julio writes during the flush cap
     );
   }).pipe(Effect.provide(layerTest)),
 );
-
-/** Forks a wait for the next `/compact` message the server writes on the thread. */
-const forkNextCompaction = Effect.fn("test.forkNextCompaction")(function* (threadId: ThreadId) {
-  const sink = yield* EventSink.EventSinkV2;
-  const afterSequence = yield* sink.latestSequence();
-  return yield* sink.stream({ threadId, afterSequence, eventType: "message.updated" }).pipe(
-    Stream.filter(
-      ({ event }) => event.type === "message.updated" && event.payload.text === "/compact",
-    ),
-    Stream.take(1),
-    Stream.runDrain,
-    Effect.forkScoped,
-  );
-});
 
 /** What the server before this fix sent: `/compact` the moment the flush turn ended. */
 const dispatchCompactForRun = Effect.fn("test.dispatchCompactForRun")(function* (
@@ -521,9 +558,13 @@ it.effect("compacts after an upgrade from a server that dropped the Bot's /compa
   Effect.gen(function* () {
     const threadId = ThreadId.make("flush-upgrade");
     const bot = yield* setup({ id: threadId, bot: true, usedTokens: 150_000, expiresInMs: minute });
-    // The startup prune of expired compaction rows takes one more scheduler turn before the flush.
     yield* Effect.scoped(
-      bot.start.pipe(Effect.andThen(TestClock.adjust(1)), Effect.andThen(Effect.yieldNow)),
+      Effect.gen(function* () {
+        const flushed = yield* forkNextFlush(threadId);
+        yield* bot.start;
+        yield* TestClock.adjust(1);
+        yield* Fiber.join(flushed);
+      }),
     );
     assert.lengthOf(yield* bot.flushes, 1);
     const flushRun = yield* completeFlushRun(threadId);
@@ -562,11 +603,15 @@ it.effect.each([{ reportsCacheExpiry: true }, { reportsCacheExpiry: false }])(
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const flushRun = yield* Effect.scoped(
         Effect.gen(function* () {
+          const flushed = yield* forkNextFlush(threadId);
           yield* bot.start;
           yield* TestClock.adjust(1);
+          yield* Fiber.join(flushed);
           const run = yield* completeFlushRun(threadId, reportsCacheExpiry);
+          const compacted = yield* forkNextCompaction(threadId);
           yield* commitFlushCapture(run);
           yield* TestClock.adjust(1);
+          yield* Fiber.join(compacted);
           return run;
         }),
       );
@@ -630,11 +675,15 @@ it.effect.each([{ outcome: "failed" as const }, { outcome: "interrupted" as cons
       const providerThreadId = ProviderThreadId.make(`claude:${threadId}`);
       yield* Effect.scoped(
         Effect.gen(function* () {
+          const flushed = yield* forkNextFlush(threadId);
           yield* bot.start;
           yield* TestClock.adjust(1);
+          yield* Fiber.join(flushed);
           const flushRun = yield* completeFlushRun(threadId);
+          const compacted = yield* forkNextCompaction(threadId);
           yield* commitFlushCapture(flushRun);
           yield* TestClock.adjust(1);
+          yield* Fiber.join(compacted);
           const [compact] = yield* bot.compactions;
           assert.isDefined(compact);
           const { runs } = yield* store.getThreadRecords(threadId, ["runs"]);
@@ -747,7 +796,9 @@ it.effect.each([{ outcome: "failed" as const }, { outcome: "interrupted" as cons
           assert.lengthOf(yield* bot.compactions, 1);
           assert.lengthOf(yield* bot.flushes, 1);
           // The new spell flushes first, two minutes before the wake's cache expires.
+          const flushedAgain = yield* forkNextFlush(threadId);
           yield* TestClock.adjust(minute);
+          yield* Fiber.join(flushedAgain);
           assert.lengthOf(yield* bot.flushes, 2);
           assert.lengthOf(yield* bot.compactions, 1);
         }),

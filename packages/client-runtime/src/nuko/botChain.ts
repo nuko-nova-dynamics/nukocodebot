@@ -109,8 +109,16 @@ export type NukoMachineToolsState =
   | { readonly kind: "live"; readonly checkedAt: string; readonly missing: number }
   /** It answers, but its owner has not approved the Bot there, so it checked nothing. */
   | { readonly kind: "awaitingApproval" }
-  /** Linked environments is off on the home, so it did not ask; the last answer is kept. */
-  | { readonly kind: "linksOff"; readonly lastCheckedAt: string | null; readonly missing: number }
+  /**
+   * A managed policy turns linked environments off on the home, so it did not ask; the last
+   * answer is kept. `reason` is the server's denial, null from a server that sent none.
+   */
+  | {
+      readonly kind: "linksOff";
+      readonly lastCheckedAt: string | null;
+      readonly reason: string | null;
+      readonly missing: number;
+    }
   | {
       readonly kind: "unreachable";
       readonly lastCheckedAt: string | null;
@@ -127,7 +135,12 @@ export function nukoMachineToolsState(
     return { kind: "live", checkedAt: inspection.checkedAt, missing };
   if (inspection.awaitingApproval) return { kind: "awaitingApproval" };
   if (inspection.linksOff)
-    return { kind: "linksOff", lastCheckedAt: inspection.checkedAt, missing };
+    return {
+      kind: "linksOff",
+      lastCheckedAt: inspection.checkedAt,
+      reason: inspection.reason,
+      missing,
+    };
   return {
     kind: "unreachable",
     lastCheckedAt: inspection.checkedAt,

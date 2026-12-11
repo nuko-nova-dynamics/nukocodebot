@@ -326,6 +326,8 @@ export const withCardServer = <A, E>(
         databaseLayer: database,
         recoverOnStartup: input.restarted,
         continueThreadsAfterServerUpdate: input.continues ?? false,
+        // Server-sent work such as a restart continuation checks that the instance is enabled.
+        settings: ProviderReplayHarness.enabledInstanceSettings({ driver, modelSelection }),
       },
     ),
     Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(

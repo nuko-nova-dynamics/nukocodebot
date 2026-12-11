@@ -317,7 +317,7 @@ export type NukoBotToolsMachineInput = typeof NukoBotToolsMachineInput.Type;
  * The Bot's names as another machine sees them. Not `reachable`: the last answer the home server
  * kept since it started, `checkedAt` saying when, or no checks and a null `checkedAt` when none.
  * `awaitingApproval`: the machine answered, but its owner has not approved the Bot's copy there.
- * `linksOff`: the home did not ask, because Linked environments is off on the home.
+ * `linksOff`: a managed policy turns links off on the home, so it did not ask; `reason` says why.
  */
 export const NukoBotToolsMachineInspection = Schema.Struct({
   environmentId: EnvironmentId,

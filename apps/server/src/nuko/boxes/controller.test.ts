@@ -3,6 +3,7 @@ import {
   OrchestratorMcpFailure,
   PeerLinkError,
   ProjectId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, expect, it } from "@effect/vitest";
@@ -120,6 +121,7 @@ const harness = Effect.fn(function* (
   instabox: InstaboxClientShape,
   options: {
     readonly launchFails?: boolean;
+    readonly runId?: RunId;
     readonly spendStopUsd?: number;
     readonly fork?: BoxControllerDeps["fork"];
   } = {},
@@ -160,7 +162,7 @@ const harness = Effect.fn(function* (
         link: "t3-thread://box-thread",
         projectId: ProjectId.make("box-project"),
         modelSelection: {},
-        runId: null,
+        runId: options.runId ?? null,
         status: null,
       });
     })) as unknown as BoxControllerDeps["forward"];
@@ -265,6 +267,36 @@ it.effect("makes a box, links it with full access, launches there and wakes the 
     assert.isTrue(isManagedBox(boxEnv));
     assert.equal(wakes[0]?.outcome, "completed");
     assert.include(wakes[0]?.text ?? "", "t3-thread://box-thread");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("with notifyOnCompletion, waits for the launched run on the box's environment", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, wakes } = yield* harness(instabox.client, {
+      runId: RunId.make("box-run"),
+    });
+    const notices: Array<Record<string, unknown>> = [];
+    yield* controller.launch(
+      request({
+        notifyWhenEnds: (launched: Record<string, unknown>, environmentId: string) =>
+          Effect.sync(() => {
+            // The box's "ready" wake goes first and stays.
+            assert.equal(wakes.length, 1);
+            notices.push({ ...launched, environmentId });
+          }),
+      }),
+    );
+    expect(notices).toEqual([
+      {
+        threadId: "box-thread",
+        projectId: "box-project",
+        runId: "box-run",
+        link: "t3-thread://box-thread",
+        environmentId: boxEnv,
+      },
+    ]);
     managedBoxes.clear();
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

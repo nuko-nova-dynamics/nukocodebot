@@ -344,10 +344,24 @@ const launchesThread = McpToolAccess.startsThreads(
   (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
     Effect.gen(function* () {
-      const nukoBox = yield* nukoLaunchBox(input, linkOrigin); // nuko: box, or the instabox switch
-      if (nukoBox !== undefined)
-        return yield* nukoBoxLaunch({ ...input, box: nukoBox }, linkOrigin); // nuko:
       const scope = yield* McpInvocationContext.McpInvocationContext;
+      // nuko: box, or the instabox switch. The completion notice waits on the box's environment.
+      const nukoBox = yield* nukoLaunchBox(input, linkOrigin);
+      if (nukoBox !== undefined) {
+        const callerId = scope.thread?.threadId;
+        const services =
+          yield* Effect.context<Effect.Services<ReturnType<typeof notifyWhenLaunchEnds>>>();
+        return yield* nukoBoxLaunch(
+          { ...input, box: nukoBox },
+          linkOrigin,
+          callerId === undefined
+            ? undefined
+            : (launched, environmentId) =>
+                notifyWhenLaunchEnds({ ...launched, callerId }, environmentId).pipe(
+                  Effect.provideContext(services),
+                ),
+        );
+      }
       const context = yield* readCaller();
       const { caller } = context;
       // A retry with the same key replays the first launch: the ids derive

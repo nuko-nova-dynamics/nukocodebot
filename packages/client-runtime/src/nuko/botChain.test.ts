@@ -304,8 +304,13 @@ describe("nukoMachineToolsState", () => {
     ],
     [
       "linksOff",
-      { ...base, linksOff: true },
-      { kind: "linksOff", lastCheckedAt: base.checkedAt, missing: 1 },
+      { ...base, linksOff: true, reason: "Acme turned off linked environments." },
+      {
+        kind: "linksOff",
+        lastCheckedAt: base.checkedAt,
+        reason: "Acme turned off linked environments.",
+        missing: 1,
+      },
     ],
   ] as const)("%s", (_label, input, expected) => {
     expect(nukoMachineToolsState(input)).toMatchObject(expected);

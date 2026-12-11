@@ -385,6 +385,12 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
     gt`this machine`;
   const machine = elsewhere?.label ?? homeMachine;
   const remoteState = elsewhere === null ? null : nukoMachineToolsState(remote.data);
+  // The home's policy denial, as its server words it.
+  const linksOffReason =
+    remoteState?.kind === "linksOff"
+      ? (remoteState.reason ??
+        gt`Linked environments are off on ${{ home: homeMachine }} by its organization's policy.`)
+      : null;
   const shownDriver = elsewhere === null ? inspection.data?.driver : remote.data?.driver;
   const sourceLabel = (from: NukoBotToolSource | undefined) => {
     if (from === undefined) return gt`1Password, Agent Secrets`;
@@ -796,8 +802,8 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                       ? gt`Waiting for approval on ${{ machine }}. Approve it in Settings, Environments there.`
                       : remoteState.kind === "linksOff"
                         ? remoteState.lastCheckedAt === null
-                          ? gt`Linked environments is off on ${{ home: homeMachine }}. Turn it on in Settings → Labs to check ${{ machine }}.`
-                          : gt`Linked environments is off on ${{ home: homeMachine }}. Turn it on in Settings → Labs. ${{ machine }} was last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt) }}.`
+                          ? gt`Couldn't check ${{ machine }}: ${{ error: linksOffReason }}`
+                          : gt`Couldn't check ${{ machine }}: ${{ error: linksOffReason }} It was last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt) }}.`
                         : remoteState.lastCheckedAt === null
                           ? gt`${{ machine }} can't be reached now and hasn't been checked yet.`
                           : gt`${{ machine }}: last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt) }}, not reachable now.`}

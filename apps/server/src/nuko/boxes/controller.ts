@@ -7,6 +7,7 @@ import {
   type PeerLinkCreateInput,
   type PeerLinkError,
   type ProjectId,
+  type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import type * as Tool from "effect/ai/Tool";
@@ -65,6 +66,14 @@ type LaunchParams = Tool.Parameters<Launch>;
 /** What the box thread is launched with: the caller's request without `box` or a target. */
 export type BoxLaunchParams = Omit<LaunchParams, "box" | "environmentId" | "projectId" | "scratch">;
 
+/** The thread a box launch started there, for `notifyOnCompletion`. */
+export interface BoxLaunched {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly runId: RunId;
+  readonly link: string | undefined;
+}
+
 /** The repository a project launch clones onto the box, read from the caller's checkout. */
 export interface BoxRepository {
   readonly remoteUrl: string;
@@ -84,6 +93,13 @@ export interface BoxLaunchRequest {
   readonly requestId: string;
   /** The caller's instabox switch size when on: the box's threads inherit it. */
   readonly switchSize?: number | null | undefined;
+  /**
+   * With `notifyOnCompletion`: registers the caller's notice for when the launched thread's first
+   * run ends there. Best effort; it never fails the launch.
+   */
+  readonly notifyWhenEnds?:
+    | ((launched: BoxLaunched, environmentId: EnvironmentId) => Effect.Effect<void>)
+    | undefined;
 }
 
 /** `delegate_task`'s input as a box child gets it: no `box`, no isolation (the box is one). */
@@ -653,6 +669,16 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
         `Follow it with t3_thread_read or t3_thread_wait (timeoutMs 15000 or less) using threadId "${launched.threadId}" and environmentId "${target}". Request ${id}.`,
       ].join("\n"),
     });
+    if (request.notifyWhenEnds !== undefined && launched.runId !== null)
+      yield* request.notifyWhenEnds(
+        {
+          threadId: launched.threadId,
+          projectId: launched.projectId,
+          runId: launched.runId,
+          link: launched.link,
+        },
+        target,
+      );
   });
 
   /** Makes and links the box, clones the parent's repository there, then starts the task. */

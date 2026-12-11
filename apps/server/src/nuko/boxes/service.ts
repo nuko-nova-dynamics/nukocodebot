@@ -50,7 +50,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoGuardAlreadyHandledLaunch } from "../alreadyHandled/hooks.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
-import { makeBoxController } from "./controller.ts";
+import { type BoxLaunchRequest, makeBoxController } from "./controller.ts";
 import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
 import { InstaboxClient } from "./instabox.ts";
 import {
@@ -141,11 +141,13 @@ const hostLabel = () =>
 /**
  * `t3_thread_launch` with `box`: refuses what a box cannot take, then answers at once with the
  * box's name and a request id while the box is made; the caller's thread is woken when it is ready
- * or failed. It never launches here instead.
+ * or failed. It never launches here instead. With `notifyOnCompletion`, `notifyWhenEnds` is
+ * registered once the thread runs there, as for any launch on a linked environment.
  */
 export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
   input: LaunchParams,
   linkOrigin: unknown,
+  notifyWhenEnds?: BoxLaunchRequest["notifyWhenEnds"],
 ) {
   const size = nukoBoxSize(input.box);
   if (size === null) return yield* refuse("No box was asked for.");
@@ -245,6 +247,8 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
     scratch: _scratch,
     clientRequestId: _clientRequestId,
     overrideAlreadyHandled: _overrideAlreadyHandled,
+    // This server registers the notice below; the box does not get a second one.
+    notifyOnCompletion,
     ...params
   } = input;
   return yield* boxes.controller
@@ -256,6 +260,7 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
       params,
       requestId,
       switchSize,
+      notifyWhenEnds: notifyOnCompletion === true ? notifyWhenEnds : undefined,
     })
     .pipe(
       Effect.catchTags({

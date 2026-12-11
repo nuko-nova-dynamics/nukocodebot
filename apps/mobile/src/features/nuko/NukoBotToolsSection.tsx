@@ -408,6 +408,12 @@ export function NukoBotToolsSection(props: {
   const homeProvider =
     PROVIDER_DISPLAY_NAMES[(inspection.data?.driver ?? "") as ProviderDriverKind] ?? null;
   const remoteState = elsewhere === null ? null : nukoMachineToolsState(remote.data);
+  // The home's policy denial, as its server words it.
+  const linksOffReason =
+    remoteState?.kind === "linksOff"
+      ? (remoteState.reason ??
+        gt`Linked environments are off on the Bot's machine by its organization's policy.`)
+      : null;
   const stateLabel = (check: NukoBotToolCheck) => {
     const state = nukoBotToolCheckState(check);
     if (state === "ready") return gt`Ready`;
@@ -574,8 +580,8 @@ export function NukoBotToolsSection(props: {
                     ? gt`Waiting for approval on ${{ machine: elsewhere.label }}. Approve it in Settings, Environments there.`
                     : remoteState.kind === "linksOff"
                       ? remoteState.lastCheckedAt === null
-                        ? gt`Linked environments is off on the Bot's machine. Turn it on in Settings → Labs to check ${{ machine: elsewhere.label }}.`
-                        : gt`Linked environments is off on the Bot's machine. Turn it on in Settings → Labs. ${{ machine: elsewhere.label }} was last checked ${{ age: relativeTime(remoteState.lastCheckedAt) }} ago.`
+                        ? gt`Couldn't check ${{ machine: elsewhere.label }}: ${{ error: linksOffReason }}`
+                        : gt`Couldn't check ${{ machine: elsewhere.label }}: ${{ error: linksOffReason }} It was last checked ${{ age: relativeTime(remoteState.lastCheckedAt) }} ago.`
                       : remoteState.lastCheckedAt === null
                         ? gt`${{ machine: elsewhere.label }} can't be reached now and hasn't been checked yet.`
                         : gt`${{ machine: elsewhere.label }}: last checked ${{ age: relativeTime(remoteState.lastCheckedAt) }} ago, not reachable now.`
