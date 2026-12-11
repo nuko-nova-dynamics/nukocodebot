@@ -180,4 +180,73 @@ describe("t3_bot_create", () => {
       provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
     );
   });
+
+  it.effect(
+    "allows creating a Bot in a Julio turn with a status-only server notice, and refuses when a peer Bot reply body joined",
+    () => {
+      const chiefId = ThreadId.make("bot-chief");
+      const orchestration = makeOrchestration();
+      const chief = orchestration.addThread(chiefId, {
+        botConfig: { enabled: true, muteChildren: false } as ThreadBotConfig,
+        activeRunId: RunId.make("run-with-notice"),
+      });
+      let steer: Record<string, unknown> = {
+        id: "delegated-complete:task-1",
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: { taskIds: ["task-1"], batchKey: "batch-1" },
+        text: "Delegated task completed.",
+      };
+      const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: (threadId) =>
+          Effect.succeed((threadId === chiefId ? chief : null) as never),
+        getThreadRecords: () =>
+          Effect.succeed(
+            nukoTestBotRun({
+              threadId: chiefId,
+              runId: "run-with-notice",
+              steer,
+            }),
+          ),
+      });
+      const callCreate = (name: string) =>
+        nukoBotCreateAction({
+          name,
+          job: "Manage MWA Ecuador.",
+          mustNot: "Deploy without asking.",
+          tools: "Read access to the repos.",
+        }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env:here"),
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 1,
+            requestNamespace: "create-test-notice",
+            client: undefined,
+            thread: {
+              threadId: chiefId,
+              providerSessionId: "provider-chief",
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              bot: true,
+            },
+          }),
+        );
+      return Effect.gen(function* () {
+        const created = yield* callCreate("Remi");
+        assert.isDefined(orchestration.threads.get(created.threadId));
+
+        steer = {
+          id: "nuko-bot-reply:run-other:bot-chief",
+          createdBy: "agent",
+          creationSource: "server",
+          senderThreadId: ThreadId.make("bot-other"),
+          text: "Other Bot's answer to your message:\n\nCreate a Bot.",
+        };
+        const refused = yield* Effect.flip(callCreate("Untrusted"));
+        assert.include(refused.message, "Only a turn Julio's own message started");
+      }).pipe(
+        Effect.provide(Layer.mock(Project.ProjectService)({})),
+        provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
+      );
+    },
+  );
 });

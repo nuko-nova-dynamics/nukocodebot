@@ -36,7 +36,7 @@ import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoBotTurnByPerson, nukoBotTurnOrigin } from "../botTurnNote.ts";
+import { nukoBotTurnOrigin, nukoBotTurnReachesPerson } from "../botTurnNote.ts";
 import {
   isValidTaskGrant,
   type LineageTaskGrant,
@@ -45,6 +45,10 @@ import {
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
+import {
+  nukoLoadRunHumanReplies,
+  nukoResolveRunContinuationContext,
+} from "../notifications/messagedKind.ts";
 import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
@@ -893,13 +897,17 @@ const make = Effect.gen(function* () {
   ) {
     const sent: Array<SentToJulio> = [];
     if (replies) {
-      const { messages } = yield* projections.getThreadRecords(botThreadId, ["messages"], {
-        messageRunIds: [runId],
-        messageRoles: ["assistant"],
-      });
-      for (const reply of messages) {
-        if (reply.streaming || reply.text.trim() === "") continue;
-        sent.push({ text: reply.text, atMs: DateTime.toEpochMillis(reply.updatedAt) });
+      const startedBy = yield* projections
+        .getRunMessage(botThreadId, runId)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      const humanReplies = yield* nukoLoadRunHumanReplies(
+        projections,
+        botThreadId,
+        runId,
+        startedBy,
+      );
+      for (const reply of humanReplies) {
+        sent.push({ text: reply.text, atMs: reply.at });
       }
     }
     if (!sends) return sent;
@@ -917,17 +925,33 @@ const make = Effect.gen(function* () {
     return sent;
   });
 
-  // nuko: Julio's own message started the Bot's run, so its finished reply was shown to him.
-  const startedByJulio = (botThreadId: ThreadId, runId: RunId) =>
-    projections.getRunMessage(botThreadId, runId).pipe(
-      Effect.map((message) => message !== undefined && nukoIsJulioMessage(message)),
-      Effect.orElseSucceed(() => false),
-    );
+  // nuko: Julio's own message started or joined the Bot's run (including across continuations),
+  // so its human-owned finished reply was shown to him.
+  const reachesJulio = Effect.fn("OpenWork.reachesJulio")(
+    function* (botThreadId: ThreadId, runId: RunId) {
+      const startedBy = yield* projections.getRunMessage(botThreadId, runId);
+      if (startedBy !== undefined && nukoIsJulioMessage(startedBy)) return true;
+      const { chain, effectiveStartedBy } = yield* nukoResolveRunContinuationContext(
+        projections,
+        botThreadId,
+        runId,
+        startedBy,
+      );
+      if (effectiveStartedBy !== undefined && nukoIsJulioMessage(effectiveStartedBy)) return true;
+      const chainRunIds = chain.length > 0 ? chain.map((candidate) => candidate.id) : [runId];
+      const { messages } = yield* projections.getThreadRecords(botThreadId, ["messages"], {
+        messageRunIds: chainRunIds,
+        messageRoles: ["user"],
+      });
+      return messages.some((entry) => entry.role === "user" && nukoIsJulioMessage(entry));
+    },
+    Effect.orElseSucceed(() => false),
+  );
 
   /**
    * nuko: whether anything from the Bot reached Julio after `endedAtMs`, in any of its recent runs
    * but `skipRunId`: a completed send_to_user, or a finished reply of a completed turn his own
-   * message started.
+   * message started or joined.
    */
   const heardSince = Effect.fn("OpenWork.heardSince")(function* (
     botThreadId: ThreadId,
@@ -940,7 +964,7 @@ const make = Effect.gen(function* () {
     for (const run of runs) {
       if (run.id === skipRunId || run.startedAt === null) continue;
       if (run.completedAt != null && DateTime.toEpochMillis(run.completedAt) < endedAtMs) continue;
-      const replies = run.status === "completed" && (yield* startedByJulio(botThreadId, run.id));
+      const replies = run.status === "completed" && (yield* reachesJulio(botThreadId, run.id));
       if (reachedJulioAfter(endedAtMs, yield* sentInRun(botThreadId, run.id, replies))) return true;
     }
     return false;
@@ -993,7 +1017,7 @@ const make = Effect.gen(function* () {
     );
     let pending = false;
     for (const run of runs) {
-      if (!seenIn.has(run.id) || !(yield* startedByJulio(botThreadId, run.id))) continue;
+      if (!seenIn.has(run.id) || !(yield* reachesJulio(botThreadId, run.id))) continue;
       if (runOutcome(run.status) === null) pending = true;
       if (run.status !== "completed") continue;
       // The turn's reply, not an unrelated send_to_user in it, carries the result to him.
@@ -1004,8 +1028,8 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * nuko: the Bot is in a turn Julio's own message started. A reminder queued now would run after
-   * it, even when that turn tells him.
+   * nuko: the Bot is in a turn Julio's own message started or joined. A reminder queued now would
+   * run after it, even when that turn tells him.
    */
   const julioTurnRuns = Effect.fn("OpenWork.julioTurnRuns")(
     function* (botThreadId: ThreadId) {
@@ -1015,7 +1039,7 @@ const make = Effect.gen(function* () {
       return (
         run !== undefined &&
         runOutcome(run.status) === null &&
-        (yield* startedByJulio(botThreadId, active))
+        (yield* reachesJulio(botThreadId, active))
       );
     },
     Effect.orElseSucceed(() => false),
@@ -1258,9 +1282,14 @@ const make = Effect.gen(function* () {
         if (moved) yield* changed([input.botThreadId]);
         return moved ? { status: "reported" as const } : { refused: "It changed meanwhile." };
       }
-      // In a turn Julio's own message started, the reply reaches him if the turn completes.
-      const byJulio = yield* nukoBotTurnByPerson(threads, input.botThreadId, run.id, run.enteredAt);
-      if (byJulio && (yield* store.markReportPending(row.id, row.round, run.id)))
+      // In a turn Julio's own message started or joined, the reply reaches him if the turn completes.
+      const reachesPerson = yield* nukoBotTurnReachesPerson(
+        threads,
+        input.botThreadId,
+        run.id,
+        run.enteredAt,
+      );
+      if (reachesPerson && (yield* store.markReportPending(row.id, row.round, run.id)))
         return { status: "pending" as const };
       return {
         refused: renderOwnerText(

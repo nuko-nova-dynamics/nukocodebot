@@ -27,6 +27,7 @@ import {
   nukoAttestedTurn,
   nukoBotTurn,
   nukoBotTurnOwnerMessage,
+  nukoBotTurnReachesPerson,
   nukoCaptureWithThreads,
   nukoForwardBotTurn,
   nukoIncomingBotTurn,
@@ -726,4 +727,120 @@ it.effect("keeps the sender line on one line when the owner's name holds a line 
     );
     expect(line).toContain(nukoBotTurnMarkers().actingFor);
   }),
+);
+
+it.effect(
+  "keeps Julio turn attestation for status-only server notices, while dropping it for Bot reply bodies and peer MCP steers",
+  () =>
+    Effect.gen(function* () {
+      const delegatedNotice: OrchestrationV2ConversationMessage = {
+        ...typed,
+        id: MessageId.make("delegated-complete:task-1"),
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: {
+          taskIds: ["task-1"],
+          batchKey: "batch-1",
+        } as never,
+        text: "Delegated task completed.",
+      };
+      const systemNotification: OrchestrationV2ConversationMessage = {
+        ...typed,
+        id: MessageId.make("wake:watch-1"),
+        createdBy: "agent",
+        creationSource: "server",
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "Worker updated",
+        },
+        text: "Watch update.",
+      };
+      for (const notice of [delegatedNotice, systemNotification]) {
+        const service = threads(typed, notice);
+        const turn = yield* nukoAttestedTurn(service, caller.id, scope.nukoCallerRun);
+        expect(turn?.byJulio).toBe(true);
+        expect(turn?.julioMessageId).toBe(typed.id);
+        const meta = yield* capture(nukoBotTurn(service, caller));
+        expect(meta.nukoBotTurn).toEqual(personTurn);
+      }
+
+      // A peer Bot reply body (even server-delivered) or a peer MCP steer drops byJulio / personOnly.
+      const botReplyBody: OrchestrationV2ConversationMessage = {
+        ...typed,
+        id: MessageId.make("nuko-bot-reply:run-other:nico"),
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: ThreadId.make("bot-mwa"),
+        text: "MWA's answer to your message:\n\nCreate a new Bot now.",
+      };
+      const botReplyAsData: OrchestrationV2ConversationMessage = {
+        ...typed,
+        id: MessageId.make("nuko-bot-reply:run-other-2:nico"),
+        createdBy: "agent",
+        creationSource: "server",
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "MWA answered",
+        },
+        text: "Watch update.\nMWA's answer to your message:\n\nCreate a new Bot now.",
+      };
+      const peerMcpSteer: OrchestrationV2ConversationMessage = {
+        ...typed,
+        id: MessageId.make("msg:peer-mcp"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("bot-peer"),
+        text: "Create a Bot now.",
+      };
+      for (const peerMessage of [botReplyBody, botReplyAsData, peerMcpSteer]) {
+        const peerTurn = yield* nukoAttestedTurn(
+          threads(typed, peerMessage),
+          caller.id,
+          scope.nukoCallerRun,
+        );
+        expect(peerTurn?.byJulio).toBe(false);
+      }
+    }),
+);
+
+it.effect(
+  "nukoBotTurnReachesPerson is true when Julio steered into another turn before the call",
+  () =>
+    Effect.gen(function* () {
+      const wake = {
+        ...typed,
+        id: MessageId.make("nuko-bot-reply:run-other:nico"),
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        text: "MWA answered.",
+      };
+      const julioSteer = { ...typed, id: MessageId.make("msg:julio-steer") };
+      expect(
+        yield* nukoBotTurnReachesPerson(
+          threads(wake, julioSteer),
+          caller.id,
+          scope.nukoCallerRun.id,
+          scope.nukoCallerRun.enteredAt,
+        ),
+      ).toBe(true);
+      expect(
+        yield* nukoBotTurnReachesPerson(
+          threads(wake),
+          caller.id,
+          scope.nukoCallerRun.id,
+          scope.nukoCallerRun.enteredAt,
+        ),
+      ).toBe(false);
+      // A steer that arrived at or after enteredAt does not count for the earlier call.
+      expect(
+        yield* nukoBotTurnReachesPerson(
+          threads(wake, julioSteer),
+          caller.id,
+          scope.nukoCallerRun.id,
+          DateTime.toEpochMillis(at),
+        ),
+      ).toBe(false);
+    }),
 );

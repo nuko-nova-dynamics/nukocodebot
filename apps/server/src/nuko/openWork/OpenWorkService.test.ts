@@ -175,6 +175,19 @@ const world = () => {
     ThreadId,
     Array<{ runId: RunId; delegatedCompletion: { taskIds: ReadonlyArray<string> } }>
   >();
+  const runUserMessages = new Map<
+    string,
+    Array<{
+      id: MessageId;
+      role: "user";
+      text: string;
+      createdBy: "user" | "agent";
+      creationSource: "web" | "server" | "mcp";
+      senderThreadId?: ThreadId;
+      at: number;
+    }>
+  >();
+  const steeredJulioRuns = new Set<RunId>();
 
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
@@ -185,12 +198,25 @@ const world = () => {
     ) => {
       const run = filter.messageRunIds?.[0];
       const woken = run !== undefined && wakeRuns.has(run);
-      if (run === undefined || (!julioRuns.has(run) && !woken))
+      const steered = run !== undefined && steeredJulioRuns.has(run);
+      if (run === undefined || (!julioRuns.has(run) && !woken && !steered))
         return Effect.succeed({ runs: [], turnItems: [], messages: [] } as never);
       return Effect.succeed({
-        runs: [{ id: run, ordinal: 1, startedAt: DateTime.makeUnsafe(START), completedAt: null }],
+        runs: [
+          { id: run, ordinal: 1, startedAt: DateTime.makeUnsafe(START - 2), completedAt: null },
+        ],
         turnItems: [
           { type: "user_message", inputIntent: "turn_start", messageId: `m-${run}`, ordinal: 0 },
+          ...(steered
+            ? [
+                {
+                  type: "user_message",
+                  inputIntent: "steer",
+                  messageId: `m-${run}-steer`,
+                  ordinal: 1,
+                },
+              ]
+            : []),
         ],
         messages: [
           {
@@ -198,12 +224,27 @@ const world = () => {
             threadId,
             runId: run,
             role: "user",
-            createdBy: woken ? "agent" : "user",
-            creationSource: woken ? "server" : "web",
+            createdBy: woken || steered ? "agent" : "user",
+            creationSource: woken || steered ? "server" : "web",
             text: "How did it go?",
             attachments: [],
-            createdAt: DateTime.makeUnsafe(START - 1),
+            createdAt: DateTime.makeUnsafe(START - 2),
           },
+          ...(steered
+            ? [
+                {
+                  id: `m-${run}-steer`,
+                  threadId,
+                  runId: run,
+                  role: "user",
+                  createdBy: "user",
+                  creationSource: "web",
+                  text: "Report on that task too.",
+                  attachments: [],
+                  createdAt: DateTime.makeUnsafe(START - 1),
+                },
+              ]
+            : []),
         ],
       } as never);
     }) as never,
@@ -250,13 +291,22 @@ const world = () => {
           }),
         ),
       ),
-    getRunMessage: (threadId, runId) => Effect.succeed(starts.get(`${threadId}:${runId}`) as never),
+    getRunMessage: (threadId, runId) => {
+      const entry = starts.get(`${threadId}:${runId}`);
+      return Effect.succeed(
+        (entry === undefined
+          ? undefined
+          : { id: MessageId.make(`start-${runId}`), ...entry }) as never,
+      );
+    },
     getThreadRecords: ((
       threadId: ThreadId,
       fields: ReadonlyArray<string>,
       filter: {
         turnItemRunId?: RunId;
         messageRunIds?: ReadonlyArray<RunId>;
+        messageRoles?: ReadonlyArray<string>;
+        messageIds?: ReadonlyArray<MessageId>;
         runIds?: ReadonlyArray<RunId>;
         subagentChildThreadIds?: ReadonlyArray<ThreadId>;
         delegatedTaskMessagesOnly?: true;
@@ -292,15 +342,53 @@ const world = () => {
                       }),
                     ),
                   }
-                : {
-                    messages: (replies.get(`${threadId}:${filter.messageRunIds?.[0]}`) ?? []).map(
-                      (entry) => ({
-                        text: entry.text,
-                        streaming: false,
-                        updatedAt: DateTime.makeUnsafe(entry.at),
+                : filter.messageRoles?.includes("user")
+                  ? {
+                      messages: (filter.messageRunIds ?? []).flatMap((runId) => {
+                        const explicit = runUserMessages.get(`${threadId}:${runId}`);
+                        if (explicit !== undefined) {
+                          return explicit.map((entry) => ({
+                            ...entry,
+                            threadId,
+                            runId,
+                            createdAt: DateTime.makeUnsafe(entry.at),
+                            updatedAt: DateTime.makeUnsafe(entry.at),
+                            streaming: false,
+                            attachments: [],
+                          }));
+                        }
+                        if (julioRuns.has(runId)) {
+                          return [
+                            {
+                              id: MessageId.make(`m-${runId}`),
+                              threadId,
+                              runId,
+                              role: "user",
+                              createdBy: "user",
+                              creationSource: "web",
+                              text: "How did it go?",
+                              attachments: [],
+                              createdAt: DateTime.makeUnsafe(START - 2),
+                              updatedAt: DateTime.makeUnsafe(START - 2),
+                              streaming: false,
+                            },
+                          ];
+                        }
+                        return [];
                       }),
-                    ),
-                  }) as never,
+                    }
+                  : {
+                      messages: (replies.get(`${threadId}:${filter.messageRunIds?.[0]}`) ?? []).map(
+                        (entry, index) => ({
+                          id: MessageId.make(`reply-${filter.messageRunIds?.[0] ?? "r"}-${index}`),
+                          role: "assistant",
+                          text: entry.text,
+                          streaming: false,
+                          createdAt: DateTime.makeUnsafe(entry.at),
+                          updatedAt: DateTime.makeUnsafe(entry.at),
+                        }),
+                      ),
+                    }) as never,
       )) as never,
   });
   const bots = Layer.mock(BotService.BotService)({
@@ -345,6 +433,8 @@ const world = () => {
     refuseWakes,
     julioRuns,
     wakeRuns,
+    steeredJulioRuns,
+    runUserMessages,
     tasks,
     notices,
     start,
@@ -2035,6 +2125,150 @@ it.effect("queues no reminder behind Julio's running turn that has not read the 
         yield* service.sweep;
         assert.deepStrictEqual(w.wakes, []);
         assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("allows markReported in a wake turn that Julio's own message joined as a steer", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        yield* service.onMilestone(settled(worker, workerRun));
+        const id = openWorkOf(w.shells.get(bot))[0]!.id;
+        const joinedRun = RunId.make("run-bot-joined-by-julio");
+        w.shells.get(bot)!.activeRunId = joinedRun;
+        w.steeredJulioRuns.add(joinedRun);
+        const marked = yield* service.markReported({
+          botThreadId: bot,
+          id,
+          callerRun: { id: joinedRun, enteredAt: START },
+        });
+        assert.deepStrictEqual(marked, { status: "pending" });
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("does not close open work when a peer took reply ownership before the answer", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        yield* service.onMilestone(settled(worker, workerRun));
+        const id = openWorkOf(w.shells.get(bot))[0]!.id;
+        const mixedRun = RunId.make("run-bot-peer-owned");
+        w.shells.get(bot)!.activeRunId = mixedRun;
+        w.steeredJulioRuns.add(mixedRun);
+        // Julio steered in, then a peer Bot took reply ownership before the assistant answered.
+        w.starts.set(`${bot}:${mixedRun}`, {
+          text: "Wake",
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        w.runUserMessages.set(`${bot}:${mixedRun}`, [
+          {
+            id: MessageId.make("msg-julio-steer"),
+            role: "user",
+            text: "How did the login fix go?",
+            createdBy: "user",
+            creationSource: "web",
+            at: START + 1,
+          },
+          {
+            id: MessageId.make("msg-peer-takeover"),
+            role: "user",
+            text: "Peer question",
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: other,
+            at: START + 2,
+          },
+        ]);
+        w.replies.set(`${bot}:${mixedRun}`, [{ text: "Private peer answer.", at: START + 3 }]);
+        w.runs.set(`${bot}:${mixedRun}`, {
+          ordinal: 2,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(START + 3),
+        });
+        const marked = yield* service.markReported({
+          botThreadId: bot,
+          id,
+          callerRun: { id: mixedRun, enteredAt: START + 10 },
+        });
+        // Peer-owned reply was not shown to Julio, so it stays pending rather than already reported.
+        assert.deepStrictEqual(marked, { status: "pending" });
+        // Completing the run with only a peer-owned reply must NOT mark the item reported.
+        w.shells.get(bot)!.activeRunId = null;
+        yield* service.onMilestone(settled(bot, mixedRun));
+        assert.lengthOf(openWorkOf(w.shells.get(bot)), 1);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("recognizes a Julio steer across a restart continuation when checking heardSince", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        yield* service.onMilestone(settled(worker, workerRun));
+        const id = openWorkOf(w.shells.get(bot))[0]!.id;
+        const cutRun = RunId.make("run-bot-cut-steer");
+        const resumedRun = RunId.make("run-bot-resumed-steer");
+        w.starts.set(`${bot}:${cutRun}`, {
+          text: "Wake",
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        w.runUserMessages.set(`${bot}:${cutRun}`, [
+          {
+            id: MessageId.make("msg-julio-before-restart"),
+            role: "user",
+            text: "Tell me how the login test went.",
+            createdBy: "user",
+            creationSource: "web",
+            at: START + 1,
+          },
+        ]);
+        w.runs.set(`${bot}:${cutRun}`, {
+          ordinal: 2,
+          status: "interrupted",
+          completedAt: DateTime.makeUnsafe(START + 2),
+        });
+        w.starts.set(`${bot}:${resumedRun}`, {
+          text: "Continue where you left off.",
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        w.runs.set(`${bot}:${resumedRun}`, {
+          ordinal: 3,
+          status: "completed",
+          restartContinuationOfRunId: cutRun,
+          completedAt: DateTime.makeUnsafe(START + 10),
+        });
+        w.replies.set(`${bot}:${resumedRun}`, [
+          { text: "The login test is fixed.", at: START + 10 },
+        ]);
+        const wakeRun = RunId.make("run-bot-check");
+        w.shells.get(bot)!.activeRunId = wakeRun;
+        w.wakeRuns.add(wakeRun);
+        const marked = yield* service.markReported({
+          botThreadId: bot,
+          id,
+          callerRun: { id: wakeRun, enteredAt: START + 20 },
+        });
+        assert.deepStrictEqual(marked, { status: "reported" });
       }),
     );
   }).pipe(provideSql),

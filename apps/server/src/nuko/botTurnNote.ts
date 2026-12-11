@@ -368,6 +368,36 @@ const nukoIsAttestedJulioBotMessage = (
   message.nukoBotTurn.personRunId !== undefined &&
   message.nukoBotTurn.personOnly === true;
 
+/**
+ * Status-only server notices that may arrive in-band during an active turn (a delegated completion
+ * notice or a system notification without peer-authored reply content). Peer Bot reply bodies
+ * (`nuko-bot-reply:...`), MCP messages, guest messages, and group messages never qualify.
+ */
+const isServerNoticeMessage = (
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "id"
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "senderThreadId"
+    | "notification"
+    | "delegatedCompletion"
+    | "linkedSender"
+    | "nukoBotGroup"
+    | "context"
+  >,
+): boolean =>
+  message.creationSource === "server" &&
+  (message.createdBy === "agent" || message.createdBy === "system") &&
+  message.scheduledTaskId === undefined &&
+  message.senderThreadId === undefined &&
+  message.linkedSender === undefined &&
+  message.nukoBotGroup === undefined &&
+  message.context?.guest === undefined &&
+  !message.id.startsWith("nuko-bot-reply:") &&
+  (message.delegatedCompletion !== undefined || message.notification !== undefined);
+
 const MAX_ATTESTED_CONTINUATION_HOPS = 20;
 
 const trustedContinuationSourceRunId = (
@@ -560,9 +590,15 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     }
   }
   const julio = effectiveUserMessages.filter(nukoIsJulioMessage);
-  // Julio's turn: his own message started the run, and no one else's message joined it. A steer
-  // of his into a run something else started, such as a notification, does not make it his.
-  const byJulio = starter !== undefined && julio.length === effectiveUserMessages.length;
+  // Julio's turn: his own message started the run, and every other message in it (if any) is only
+  // a server-generated status notice (such as a Bot reply notice, delegated completion, or system
+  // notification) rather than another person, guest, group, or MCP thread steer. A steer of his
+  // into a run something else started does not make it his.
+  const byJulio =
+    starter !== undefined &&
+    effectiveUserMessages.every(
+      (message) => nukoIsJulioMessage(message) || isServerNoticeMessage(message),
+    );
   // A single-source attested Bot turn: one Bot's server-attested Julio-turn message started the
   // run before the call, and every message in the run came from that same Bot with the same
   // attestation (no mixed-source steers). Callers still verify the sender is a live manager Bot.
@@ -634,6 +670,22 @@ export const nukoBotTurnByPerson = (
 ) =>
   nukoBotTurnOrigin(threads, threadId, runId, enteredAt).pipe(
     Effect.map((origin) => origin === "julio"),
+  );
+
+/**
+ * Whether the Bot's completed reply for `runId` will reach the person: either their own message
+ * started the turn or their attested steer joined it before the call.
+ */
+export const nukoBotTurnReachesPerson = (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+  runId: RunId,
+  enteredAt: number,
+) =>
+  nukoAttestedTurn(threads, threadId, { id: runId, enteredAt }).pipe(
+    Effect.map(
+      (turn) => turn !== undefined && (turn.starter !== undefined || turn.steers.length > 0),
+    ),
   );
 
 /**

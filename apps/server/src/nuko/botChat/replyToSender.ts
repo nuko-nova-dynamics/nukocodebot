@@ -500,6 +500,9 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             mode: "queue" as const,
           });
       if (!withinLimits) return yield* asData;
+      // Always queue Bot-to-Bot automatic replies so peer-authored text never steers into a
+      // live turn Julio started or joined (even if Julio starts one right before dispatch).
+      const mode = nukoIsBot(recipient) ? ("queue" as const) : ("auto" as const);
       // The orchestrator checks these modes again under its lock, against the modes a live turn
       // started with, which can be above the thread's own after it was lowered. A mode refusal is not
       // recorded, so the same id then carries the answer as data.
@@ -514,7 +517,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           senderThreadId: bot.id,
           nukoAutoBotReply: true,
           text,
-          mode: "auto" as const,
+          mode,
         })
         .pipe(
           Effect.provideService(DispatchModeLimit, {

@@ -185,10 +185,9 @@ const world = (input: {
         if (send.threadId === input.failFor)
           return yield* Effect.die("The send committed but its turn item was not found.");
         const limit = yield* DispatchModeLimit;
-        // A steer goes into the live turn, which keeps the modes it started with.
+        // A mode-limited dispatch fails under the lock if the recipient's modes exceed the limit.
         if (
           limit !== undefined &&
-          send.mode === "auto" &&
           input.liveTurn?.threadId === send.threadId &&
           isRuntimeModeAbove(input.liveTurn.runtimeMode, limit.runtimeMode)
         ) {
@@ -248,13 +247,36 @@ describe("nukoDeliverBotReply", () => {
       assert.strictEqual(sent[0]?.threadId, chief);
       assert.strictEqual(sent[0]?.senderThreadId, report);
       assert.strictEqual(sent[0]?.creationSource, "server");
-      assert.strictEqual(sent[0]?.mode, "auto");
+      assert.strictEqual(sent[0]?.mode, "queue");
       assert.strictEqual(
         sent[0]?.text,
         "SH AHF's answer to your message:\n\nThe watch was refused.",
       );
     });
   });
+
+  it.effect(
+    "queues Bot-to-Bot answers unconditionally while non-Bot recipients still use auto",
+    () => {
+      const toBot = world({
+        messages: [fromBot(chief), answer("The watch is live.")],
+      });
+      const toWorkerThread = world({
+        messages: [fromBot(filmThread), answer("The watch is live.")],
+      });
+      return Effect.gen(function* () {
+        yield* reply(toBot.threads);
+        assert.strictEqual(toBot.sent.length, 1);
+        assert.strictEqual(toBot.sent[0]?.threadId, chief);
+        assert.strictEqual(toBot.sent[0]?.mode, "queue");
+
+        yield* reply(toWorkerThread.threads);
+        assert.strictEqual(toWorkerThread.sent.length, 1);
+        assert.strictEqual(toWorkerThread.sent[0]?.threadId, filmThread);
+        assert.strictEqual(toWorkerThread.sent[0]?.mode, "auto");
+      });
+    },
+  );
 
   it.effect("tells a Bot only that the turn ended when its message joined someone else's", () => {
     const julio = world({
