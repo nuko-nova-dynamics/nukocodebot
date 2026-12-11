@@ -63,7 +63,12 @@ describe("Nuko RSI WS RPC handlers", () => {
           changePayload: { promptBudgetChars: 1_400 },
         });
         yield* rsi.startExperiment({ botThreadId: BOT_ID, improvementId: imp.id });
-        yield* rsi.evaluateImprovement({ botThreadId: BOT_ID, improvementId: imp.id });
+        yield* rsi.evaluateImprovement({
+          botThreadId: BOT_ID,
+          improvementId: imp.id,
+          externalBaselineScore: 0.9,
+          externalCandidateScore: 1.0,
+        });
         yield* rsi.verifyImprovement({
           botThreadId: BOT_ID,
           improvementId: imp.id,

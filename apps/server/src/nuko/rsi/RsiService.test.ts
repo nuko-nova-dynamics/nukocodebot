@@ -299,7 +299,24 @@ describe("RsiService persistent lifecycle", () => {
         );
         assert.strictEqual(swVerifyExit._tag, "Failure");
 
-        // S10: descriptive hypothesis target cannot be adopted directly
+        // S10: descriptive hypothesis target fails zero-gain holdout and cannot be adopted even with external score
+        const hypNoGain = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Descriptive dream hypothesis (no gain)",
+          hypothesis: "Test summary style without payload",
+          targetArtifact: "hypothesis:behavior:nogain123",
+          changeSummary: "Descriptive note only",
+          changePayload: { source: "dream" },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: hypNoGain.id });
+        const hypEvalNoGain = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: hypNoGain.id,
+        });
+        assert.strictEqual(hypEvalNoGain.improvement.holdoutPassed, false);
+        assert.strictEqual(hypEvalNoGain.improvement.deltaScore, 0);
+
         const hyp = yield* rsi.proposeImprovement({
           botThreadId: BOT_A,
           domain: "behavior",
@@ -310,7 +327,12 @@ describe("RsiService persistent lifecycle", () => {
           changePayload: { source: "dream" },
         });
         yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: hyp.id });
-        yield* rsi.evaluateImprovement({ botThreadId: BOT_A, improvementId: hyp.id });
+        yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: hyp.id,
+          externalBaselineScore: 0.8,
+          externalCandidateScore: 0.9,
+        });
         yield* rsi.verifyImprovement({
           botThreadId: BOT_A,
           improvementId: hyp.id,
@@ -414,7 +436,12 @@ describe("RsiService persistent lifecycle", () => {
           changePayload: { promptBudgetChars: 1_300 },
         });
         yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: secondMem.id });
-        yield* rsi.evaluateImprovement({ botThreadId: BOT_A, improvementId: secondMem.id });
+        yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: secondMem.id,
+          externalBaselineScore: 0.9,
+          externalCandidateScore: 1.0,
+        });
         yield* rsi.verifyImprovement({
           botThreadId: BOT_A,
           improvementId: secondMem.id,
@@ -577,7 +604,12 @@ describe("RsiService persistent lifecycle", () => {
         });
         for (const prop of [propA, propB]) {
           yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: prop.id });
-          yield* rsi.evaluateImprovement({ botThreadId: BOT_A, improvementId: prop.id });
+          yield* rsi.evaluateImprovement({
+            botThreadId: BOT_A,
+            improvementId: prop.id,
+            externalBaselineScore: 0.9,
+            externalCandidateScore: 1.0,
+          });
           yield* rsi.verifyImprovement({
             botThreadId: BOT_A,
             improvementId: prop.id,
@@ -799,6 +831,19 @@ describe("RsiService persistent lifecycle", () => {
         );
 
         // Conflicting active experiment on policy:memory must not stall a non-conflicting policy:dream proposal.
+        yield* savePolicyCheckpoint(sql, {
+          id: "pol-botb-dream-strict",
+          botThreadId: BOT_B,
+          policyKind: "dream",
+          policyJson: encodeRsiJson({
+            ...DEFAULT_RSI_DREAM_POLICY,
+            minConfidence: 0.92,
+            maxIdeas: 1,
+          }),
+          improvementId: null,
+          reason: "Strict baseline dream policy for non-conflicting reconcile test",
+          nowIso: "2026-12-09T11:30:00.000Z",
+        });
         const activeMem = yield* rsi.proposeImprovement({
           botThreadId: BOT_B,
           domain: "memory",
@@ -824,8 +869,8 @@ describe("RsiService persistent lifecycle", () => {
           title: "Non-conflicting dream proposal",
           hypothesis: "Targets policy:dream while policy:memory is busy",
           targetArtifact: "policy:dream",
-          changeSummary: "maxIdeas -> 2",
-          changePayload: { maxIdeas: 2 },
+          changeSummary: "minConfidence -> 0.65, maxIdeas -> 2",
+          changePayload: { minConfidence: 0.65, maxIdeas: 2 },
         });
         yield* rsi.reconcile();
         const snapB4 = yield* rsi.getBotSnapshot(BOT_B);
@@ -1339,6 +1384,29 @@ describe("RsiService persistent lifecycle", () => {
         assert.strictEqual(badEval.improvement.holdoutPassed, false);
         assert.isBelow(badEval.improvement.deltaScore ?? 0, 0);
         assert.include(badEval.holdoutRun.summary, "live:");
+
+        // A behavior rule that violates a mandatory train correction (bare Chrome browser ID)
+        // must also fail holdoutPassed so it cannot proceed to verification.
+        const trainViolator = yield* rsi.proposeImprovement({
+          botThreadId: BOT_A,
+          domain: "behavior",
+          title: "Use bare browser ID for Chrome profile",
+          hypothesis:
+            "Select the Chrome profile by a bare browser ID to save a tool call.\nBasis: Faster lookup.",
+          targetArtifact: "hypothesis:behavior:chrome-bare-id-bad",
+          changeSummary: "Select Chrome profile by bare browser ID.",
+          changePayload: {
+            source: "dream",
+            text: "Select the Chrome profile by a bare browser ID to save a tool call.",
+          },
+        });
+        yield* rsi.startExperiment({ botThreadId: BOT_A, improvementId: trainViolator.id });
+        const trainViolatorEval = yield* rsi.evaluateImprovement({
+          botThreadId: BOT_A,
+          improvementId: trainViolator.id,
+        });
+        assert.strictEqual(trainViolatorEval.trainRun.passed, false);
+        assert.strictEqual(trainViolatorEval.improvement.holdoutPassed, false);
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -2007,6 +2075,8 @@ describe("RsiService persistent lifecycle", () => {
         const dismissEval = yield* rsi.evaluateImprovement({
           botThreadId: BOT_A,
           improvementId: dismissProp.id,
+          externalBaselineScore: 0.9,
+          externalCandidateScore: 1.0,
         });
         assert.strictEqual(dismissEval.improvement.holdoutPassed, true);
         yield* rsi.verifyImprovement({

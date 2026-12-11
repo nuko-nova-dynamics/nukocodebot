@@ -40,5 +40,22 @@ describe("evals/nuko/rsi deterministic runner & hill-climbing comparison", () =>
     const regressionDiff = compareRsiEvalRows(improved.rows, degraded.rows);
     expect(regressionDiff.promoted).toBe(false);
     expect(regressionDiff.regressions.length).toBeGreaterThan(0);
+
+    const unchangedDiff = compareRsiEvalRows(improved.rows, improved.rows);
+    expect(unchangedDiff.deltaAvgScore).toBe(0);
+    expect(unchangedDiff.promoted).toBe(false);
+
+    const costCutDiff = compareRsiEvalRows(improved.rows, improved.rows, { costCut: true });
+    expect(costCutDiff.deltaAvgScore).toBe(0);
+    expect(costCutDiff.promoted).toBe(true);
+
+    // Comparing a holdout-only run against a full train+holdout baseline matches identical case IDs.
+    const holdoutOnlyRows = improved.rows.filter((r) => r.split === "holdout");
+    const crossSplitUnchanged = compareRsiEvalRows(improved.rows, holdoutOnlyRows);
+    expect(crossSplitUnchanged.deltaAvgScore).toBe(0);
+    expect(crossSplitUnchanged.promoted).toBe(false);
+
+    // Passing an unchanged candidate policy to executeRsiEval fails the gain check.
+    expect(improved.results.every((r) => !r.passed)).toBe(true);
   });
 });

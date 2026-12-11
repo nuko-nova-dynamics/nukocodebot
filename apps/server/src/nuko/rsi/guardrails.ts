@@ -276,7 +276,7 @@ export const checkRsiExperimentBudget = Effect.fn("NukoRsi.checkExperimentBudget
   return { allowed: true as const, budget };
 });
 
-const COST_METRIC_KEYS = [
+export const COST_METRIC_KEYS = [
   "usdCost",
   "usd_cost",
   "costUsd",
@@ -296,12 +296,22 @@ const COST_METRIC_KEYS = [
   "memory_duplicates_injected",
   "promptChars",
   "prompt_chars",
+  "behavior_total_chars",
 ] as const;
 
-const hasCostImprovement = (improvement: RsiImprovement): boolean => {
-  const baseline = improvement.baselineMetrics;
-  const candidate = improvement.candidateMetrics;
-  if (baseline === null || candidate === null) return false;
+export const hasProvenMetricCostCut = (
+  baseline: RsiMetricBag | null | undefined,
+  candidate: RsiMetricBag | null | undefined,
+): boolean => {
+  if (
+    baseline === null ||
+    baseline === undefined ||
+    candidate === null ||
+    candidate === undefined
+  ) {
+    return false;
+  }
+  let anyImproved = false;
   for (const key of COST_METRIC_KEYS) {
     const baseVal = baseline[key];
     const candVal = candidate[key];
@@ -309,14 +319,17 @@ const hasCostImprovement = (improvement: RsiImprovement): boolean => {
       typeof baseVal === "number" &&
       typeof candVal === "number" &&
       Number.isFinite(baseVal) &&
-      Number.isFinite(candVal) &&
-      candVal < baseVal
+      Number.isFinite(candVal)
     ) {
-      return true;
+      if (candVal > baseVal) return false;
+      if (candVal < baseVal) anyImproved = true;
     }
   }
-  return false;
+  return anyImproved;
 };
+
+const hasCostImprovement = (improvement: RsiImprovement): boolean =>
+  hasProvenMetricCostCut(improvement.baselineMetrics, improvement.candidateMetrics);
 
 const CAPABILITY_HIGHER_IS_BETTER_KEYS = [
   "memory_score",

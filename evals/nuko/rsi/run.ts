@@ -15,6 +15,7 @@ import {
   runRsiSuiteEvaluation,
   type RsiSuiteEvaluationResult,
 } from "../../../apps/server/src/nuko/rsi/evaluator.ts";
+import { hasProvenMetricCostCut } from "../../../apps/server/src/nuko/rsi/guardrails.ts";
 
 export interface RsiEvalRow {
   readonly id: string;
@@ -49,6 +50,7 @@ const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 export function compareRsiEvalRows(
   baselineRows: ReadonlyArray<RsiEvalRow>,
   candidateRows: ReadonlyArray<RsiEvalRow>,
+  options?: { readonly costCut?: boolean | undefined },
 ): RsiBaselineDiff {
   const baseById = new Map(baselineRows.map((row) => [row.id, row]));
   const regressions: Array<{
@@ -74,22 +76,32 @@ export function compareRsiEvalRows(
 
   const avg = (rows: ReadonlyArray<RsiEvalRow>) =>
     rows.length === 0 ? 0 : round3(rows.reduce((sum, r) => sum + r.score, 0) / rows.length);
-  const baselineAvgScore = avg(baselineRows);
-  const candidateAvgScore = avg(candidateRows);
+  const matchedPairs = candidateRows
+    .map((cand) => {
+      const base = baseById.get(cand.id);
+      return base === undefined ? null : ([base, cand] as const);
+    })
+    .filter((pair): pair is readonly [RsiEvalRow, RsiEvalRow] => pair !== null);
+  const baselineAvgScore = avg(matchedPairs.map(([base]) => base));
+  const candidateAvgScore = avg(matchedPairs.map(([, cand]) => cand));
   const deltaAvgScore = round3(candidateAvgScore - baselineAvgScore);
   const allHoldoutPassed = candidateRows
     .filter((row) => row.split === "holdout")
     .every((row) => row.passed);
 
   return {
-    baselineCount: baselineRows.length,
-    candidateCount: candidateRows.length,
+    baselineCount: matchedPairs.length,
+    candidateCount: matchedPairs.length,
     baselineAvgScore,
     candidateAvgScore,
     deltaAvgScore,
     regressions,
     improvements,
-    promoted: regressions.length === 0 && allHoldoutPassed && deltaAvgScore >= 0,
+    promoted:
+      matchedPairs.length > 0 &&
+      regressions.length === 0 &&
+      allHoldoutPassed &&
+      (deltaAvgScore > 0 || (deltaAvgScore === 0 && options?.costCut === true)),
   };
 }
 
@@ -98,6 +110,7 @@ export function executeRsiEval(input: {
   readonly split: RsiEvalSplit | "all";
   readonly baseline?: RsiEvalPolicyBundle | undefined;
   readonly candidate?: RsiEvalPolicyBundle | undefined;
+  readonly requireGain?: boolean | undefined;
 }): {
   readonly results: ReadonlyArray<RsiSuiteEvaluationResult>;
   readonly rows: ReadonlyArray<RsiEvalRow>;
@@ -111,6 +124,7 @@ export function executeRsiEval(input: {
       split,
       baseline: input.baseline,
       candidate: input.candidate,
+      requireGain: input.requireGain ?? input.candidate !== undefined,
     }),
   );
   const rows: RsiEvalRow[] = results.flatMap((res) =>
@@ -175,10 +189,12 @@ if (isMain) {
     };
   }
 
+  const hasBaselineFile = baselinePath !== undefined && NodeFS.existsSync(baselinePath);
   const { results, rows, summaryMarkdown } = executeRsiEval({
     suite,
     split,
     candidate: candidateBundle,
+    requireGain: hasBaselineFile ? false : candidateBundle !== undefined,
   });
 
   NodeFS.mkdirSync(outDir, { recursive: true });
@@ -186,25 +202,54 @@ if (isMain) {
     NodePath.join(outDir, "results.jsonl"),
     rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
   );
+  const currentMetricsBySplit: Record<
+    string,
+    Readonly<Record<string, number>>
+  > = Object.fromEntries(results.map((r) => [r.split, r.metrics]));
+  NodeFS.writeFileSync(
+    NodePath.join(outDir, "metrics.json"),
+    JSON.stringify(currentMetricsBySplit, null, 2) + "\n",
+  );
 
   let diffSection = "";
+  let baselineDiff: RsiBaselineDiff | null = null;
   if (baselinePath !== undefined && NodeFS.existsSync(baselinePath)) {
     const baselineRows = NodeFS.readFileSync(baselinePath, "utf8")
       .split("\n")
       .filter((line) => line.trim() !== "")
       .map((line) => JSON.parse(line) as RsiEvalRow);
-    const diff = compareRsiEvalRows(baselineRows, rows);
+    const baselineMetricsPath = NodePath.join(NodePath.dirname(baselinePath), "metrics.json");
+    let savedBaselineCostCut = false;
+    if (NodeFS.existsSync(baselineMetricsPath)) {
+      const savedMetrics = JSON.parse(NodeFS.readFileSync(baselineMetricsPath, "utf8")) as Record<
+        string,
+        Readonly<Record<string, number>>
+      >;
+      const holdoutResult = results.find((r) => r.split === "holdout") ?? results[0];
+      const baseSplitMetrics =
+        holdoutResult === undefined ? undefined : savedMetrics[holdoutResult.split];
+      if (holdoutResult !== undefined && baseSplitMetrics !== undefined) {
+        savedBaselineCostCut = hasProvenMetricCostCut(baseSplitMetrics, holdoutResult.metrics);
+      }
+    }
+    const inlineCostCut = results.some(
+      (r) => r.passed && r.deltaScore === 0 && hasProvenMetricCostCut(r.baselineMetrics, r.metrics),
+    );
+    baselineDiff = compareRsiEvalRows(baselineRows, rows, {
+      costCut: savedBaselineCostCut || inlineCostCut,
+    });
     NodeFS.writeFileSync(
       NodePath.join(outDir, "baseline-diff.json"),
-      JSON.stringify(diff, null, 2) + "\n",
+      JSON.stringify(baselineDiff, null, 2) + "\n",
     );
-    diffSection = `\n## Baseline Comparison\n\n- Avg score: ${diff.baselineAvgScore} -> ${diff.candidateAvgScore} (delta ${diff.deltaAvgScore >= 0 ? "+" : ""}${diff.deltaAvgScore})\n- Improvements: ${diff.improvements.length}, Regressions: ${diff.regressions.length}\n- Promotion gate: ${diff.promoted ? "PROMOTE" : "REJECT"}\n`;
+    diffSection = `\n## Baseline Comparison\n\n- Avg score: ${baselineDiff.baselineAvgScore} -> ${baselineDiff.candidateAvgScore} (delta ${baselineDiff.deltaAvgScore >= 0 ? "+" : ""}${baselineDiff.deltaAvgScore})\n- Improvements: ${baselineDiff.improvements.length}, Regressions: ${baselineDiff.regressions.length}\n- Promotion gate: ${baselineDiff.promoted ? "PROMOTE" : "REJECT"}\n`;
   }
 
   const finalSummary = summaryMarkdown + diffSection;
   NodeFS.writeFileSync(NodePath.join(outDir, "summary.md"), finalSummary);
   process.stdout.write(finalSummary);
 
-  const allPassed = results.every((r) => r.passed);
+  const allPassed =
+    results.every((r) => r.passed) && (baselineDiff === null || baselineDiff.promoted);
   process.exit(allPassed ? 0 : 1);
 }

@@ -76,6 +76,7 @@ import {
   checkRsiExperimentBudget,
   classifyRsiRiskTier,
   extractTrustedScorecardMetrics,
+  hasProvenMetricCostCut,
   recordAndCheckBotPingPong,
   stripProtectedEvaluatorMetrics,
   type VerifiedScorecardReceipt,
@@ -1566,6 +1567,7 @@ const make = Effect.gen(function* () {
         behaviorPolicy: behaviorActive.policy,
       },
       liveCases: liveHoldoutCases,
+      requireGain: false,
     });
     const run: RsiEvaluationRun = {
       id: yield* makeId("eval"),
@@ -1697,6 +1699,13 @@ const make = Effect.gen(function* () {
       passingTestAfterFix: input.passingTestAfterFix,
       budgetConfig: candidateBudgetConfig,
     };
+    const hasExternalScore =
+      input.externalBaselineScore !== undefined || input.externalCandidateScore !== undefined;
+    const evaluatesPolicyBundle =
+      item.targetArtifact === "policy:memory" ||
+      item.targetArtifact === "policy:dream" ||
+      item.targetArtifact === "policy:behavior" ||
+      item.domain === "behavior";
     const trainEval = runRsiSuiteEvaluation({
       suite,
       split: "train",
@@ -1704,6 +1713,7 @@ const make = Effect.gen(function* () {
       candidate: candidateBundle,
       liveCases: liveTrainCases,
       candidateContext,
+      requireGain: false,
     });
     const holdoutEval = runRsiSuiteEvaluation({
       suite,
@@ -1712,6 +1722,7 @@ const make = Effect.gen(function* () {
       candidate: candidateBundle,
       liveCases: liveHoldoutCases,
       candidateContext,
+      requireGain: !hasExternalScore && evaluatesPolicyBundle,
     });
 
     const softwareProofOk =
@@ -1722,6 +1733,8 @@ const make = Effect.gen(function* () {
     const behaviorQualityOk =
       (item.targetArtifact !== "policy:behavior" && !isBehaviorHypothesis) ||
       (policySchemaValid && evaluateBehaviorPolicyQuality(candidateBundle.behaviorPolicy).valid);
+    const behaviorTrainSafetyOk =
+      (item.targetArtifact !== "policy:behavior" && !isBehaviorHypothesis) || trainEval.passed;
 
     const sanitizedExternalBaseline = stripProtectedEvaluatorMetrics(input.externalBaselineMetrics);
     const sanitizedExternalCandidate = stripProtectedEvaluatorMetrics(
@@ -1748,12 +1761,6 @@ const make = Effect.gen(function* () {
     const baselineScore = input.externalBaselineScore ?? holdoutEval.baselineScore;
     const candidateScore = input.externalCandidateScore ?? holdoutEval.candidateScore;
     const deltaScore = Math.round((candidateScore - baselineScore) * 1000) / 1000;
-    const holdoutPassed =
-      policySchemaValid &&
-      holdoutEval.passed &&
-      softwareProofOk &&
-      behaviorQualityOk &&
-      scorecardOk;
 
     const mergedBaselineMetrics: RsiMetricBag = {
       ...sanitizedExternalBaseline,
@@ -1764,6 +1771,18 @@ const make = Effect.gen(function* () {
       ...holdoutEval.metrics,
       ...trustedScorecardMetrics,
     };
+    const externalGainOk =
+      !hasExternalScore ||
+      deltaScore > 0 ||
+      (deltaScore >= 0 && hasProvenMetricCostCut(mergedBaselineMetrics, mergedCandidateMetrics));
+    const holdoutPassed =
+      policySchemaValid &&
+      holdoutEval.passed &&
+      externalGainOk &&
+      softwareProofOk &&
+      behaviorQualityOk &&
+      behaviorTrainSafetyOk &&
+      scorecardOk;
 
     const trainRun: RsiEvaluationRun = {
       id: yield* makeId("eval"),
@@ -1798,7 +1817,7 @@ const make = Effect.gen(function* () {
       metrics: mergedCandidateMetrics,
       summary: holdoutPassed
         ? holdoutEval.summary
-        : `${holdoutEval.summary}${policySchemaValid ? "" : " Policy payload failed schema validation."}${softwareProofOk ? "" : " Missing failing-then-passing software proof."}${behaviorQualityOk ? "" : " Behavior policy failed quality guard."}${scorecardOk ? "" : " Verified science scorecard rejected candidate."}`,
+        : `${holdoutEval.summary}${policySchemaValid ? "" : " Policy payload failed schema validation."}${softwareProofOk ? "" : " Missing failing-then-passing software proof."}${behaviorQualityOk ? "" : " Behavior policy failed quality guard."}${behaviorTrainSafetyOk ? "" : ` Behavior train safety check failed (${trainEval.summary}).`}${scorecardOk ? "" : " Verified science scorecard rejected candidate."}`,
       tokenCost: 0,
       usdCost: 0,
       createdAt: nowIso,
@@ -2738,6 +2757,7 @@ const make = Effect.gen(function* () {
               baseline: { memoryPolicy: prevMem, dreamPolicy: prevDream },
               candidate: { memoryPolicy: mem.policy, dreamPolicy: drm.policy },
               liveCases: liveHoldoutCases,
+              requireGain: false,
             });
             if (!holdout.passed) {
               const rb = yield* rollbackImprovement(
