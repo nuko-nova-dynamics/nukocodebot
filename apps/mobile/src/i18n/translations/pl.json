@@ -17008,5 +17008,64 @@
   "35bc791760320b00": "Zarchiwizowany Bot",
   "ce3f262bd0a4fd3a": "Oznacza ją jako zweryfikowaną.",
   "86dc54555113c565": "Oznacza ją jako niezweryfikowaną.",
-  "1d5cf28a4d73d04a": "Aktualizuje liczbę dowodów."
+  "1d5cf28a4d73d04a": "Aktualizuje liczbę dowodów.",
+  "2c8f2ebb62f8fddb": "Sprawdzanie ostatnich wątków",
+  "6eac42675434e5f2": ["Nie wysłano: ", ["reason"]],
+  "e6df1698599636f7": ["Ponad 25 MB, nie załączono: ", ["names"]],
+  "475e8515cbedfc39": "Dodaj odbiorcę.",
+  "743be81b303b0edf": "Jeden z odbiorców nie jest adresem e-mail.",
+  "44509e4d7909bfa9": "W jednym e-mailu można załączyć do 10 plików.",
+  "e277f026ba1e290b": "Wysyłanie",
+  "f5f701dcd64adcb4": [
+    "Wysłano z Twoimi zmianami z ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Wysłano z ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Oczekiwanie na zatwierdzenie w Behest",
+  "fdc33292ebed26f1": "Nie wysłano",
+  "4c887b4418a90d84": "Behest tego nie potwierdził. Zanim wyślesz ponownie, sprawdź folder Wysłane.",
+  "4bd8ae105f92e834": "Plik nie został przesłany. Usuń go, aby wysłać.",
+  "263139b18958d976": "Przesyłanie plików",
+  "56c0dfeb92a511c2": "Od",
+  "6fb9e57bf6373f78": "Do",
+  "12bcf0e09fc0d808": "DW",
+  "ffbd2cdbda881c1f": "UDW",
+  "2c4de3e3c8a2a8b9": ["Usuń ", ["name"]],
+  "d2a4bd487e0f39e7": ["Usuń ", ["address"]],
+  "f46caa34fab963ba": "Imię i nazwisko lub e-mail",
+  "fa48a5efd98290ae": "Załącz",
+  "af60fac8ab5dee03": [
+    "Odpowiedź do ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Odpowiedź do ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Nie przesłano",
+  "eb81860555570250": "DW i UDW",
+  "585c0adba553841b": "Załącz",
+  "0a2560648563f9ae": ["To nie jest adres e-mail: ", ["text"]],
+  "501f20e62483dd4e": "Wklejony obraz",
+  "f2cd10c956670c9b": "Nie udało się wkleić obrazu."
 }

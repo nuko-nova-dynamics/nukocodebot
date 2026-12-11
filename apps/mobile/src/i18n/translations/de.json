@@ -15935,5 +15935,64 @@
   "35bc791760320b00": "Archivierter Bot",
   "ce3f262bd0a4fd3a": "Markiert sie als verifiziert.",
   "86dc54555113c565": "Markiert sie als nicht verifiziert.",
-  "1d5cf28a4d73d04a": "Aktualisiert die Anzahl der Belege."
+  "1d5cf28a4d73d04a": "Aktualisiert die Anzahl der Belege.",
+  "2c8f2ebb62f8fddb": "Letzte Threads werden geprüft",
+  "6eac42675434e5f2": ["Nicht gesendet: ", ["reason"]],
+  "e6df1698599636f7": ["Über 25 MB, nicht angehängt: ", ["names"]],
+  "475e8515cbedfc39": "Füge jemanden als Empfänger hinzu.",
+  "743be81b303b0edf": "Ein Empfänger ist keine E-Mail-Adresse.",
+  "44509e4d7909bfa9": "Pro E-Mail sind bis zu 10 Dateien möglich.",
+  "e277f026ba1e290b": "Wird gesendet",
+  "f5f701dcd64adcb4": [
+    "Mit deinen Änderungen gesendet von ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Gesendet von ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Warten auf Freigabe in Behest",
+  "fdc33292ebed26f1": "Nicht gesendet",
+  "4c887b4418a90d84": "Behest hat es nicht bestätigt. Prüfe deinen Ordner „Gesendet“, bevor du es erneut sendest.",
+  "4bd8ae105f92e834": "Eine Datei wurde nicht hochgeladen. Entferne sie, um zu senden.",
+  "263139b18958d976": "Dateien werden hochgeladen",
+  "56c0dfeb92a511c2": "Von",
+  "6fb9e57bf6373f78": "An",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Bcc",
+  "2c4de3e3c8a2a8b9": [["name"], " entfernen"],
+  "d2a4bd487e0f39e7": [["address"], " entfernen"],
+  "f46caa34fab963ba": "Name oder E-Mail",
+  "fa48a5efd98290ae": "Anhängen",
+  "af60fac8ab5dee03": [
+    "Antwort auf ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Antwort auf ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Nicht hochgeladen",
+  "eb81860555570250": "Cc und Bcc",
+  "585c0adba553841b": "Anhängen",
+  "0a2560648563f9ae": ["Keine E-Mail-Adresse: ", ["text"]],
+  "501f20e62483dd4e": "Eingefügtes Bild",
+  "f2cd10c956670c9b": "Das Bild konnte nicht eingefügt werden."
 }

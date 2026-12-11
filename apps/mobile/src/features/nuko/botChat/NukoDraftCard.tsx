@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   NukoBotDraft,
+  NukoBotDraftMailState,
   NukoBotQuestionAnswer,
   ThreadId,
 } from "@t3tools/contracts";
@@ -11,14 +12,18 @@ import {
   nukoDraftCardView,
   nukoDraftEditOf,
   nukoDraftSendAnswer,
+  nukoDraftAddressKey,
   nukoDraftSendBlock,
+  nukoDraftSplitAddresses,
+  nukoDraftWithEdit,
   type NukoDraftCardView,
   type NukoDraftEdit,
+  type NukoDraftMailEdit,
 } from "@t3tools/shared/nuko/draftCard";
 import * as Haptics from "expo-haptics";
-import { T, useGT } from "gt-react-native";
-import { type ReactNode, useState } from "react";
-import { Modal, Platform, Pressable, View } from "react-native";
+import { T, useGT, Var } from "gt-react-native";
+import { type ReactNode, useRef, useState } from "react";
+import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import Animated, {
   type DerivedValue,
   type SharedValue,
@@ -36,8 +41,40 @@ import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { botChatEnvironment } from "./botChatState";
+import {
+  removePersistedComposerAttachmentFile,
+  type DraftComposerAttachment,
+} from "../../../lib/composerImages";
+import {
+  DraftBodyInput,
+  DraftContextLine,
+  DraftFileList,
+  DraftMailEditorFields,
+  DraftMailRows,
+  nukoDraftOversized,
+  uploadDraftAttachment,
+  type NukoDraftCardFile,
+} from "./NukoDraftMailFields";
 
 const CLIENT = Platform.OS === "android" ? "android" : "ios";
+
+type PastedImages = {
+  readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+  readonly error: string | null;
+};
+
+/** The card's own copy of a picked or pasted file, once it is uploaded or turned away. */
+const releaseLocalCopy = (attachment: DraftComposerAttachment) => {
+  if (attachment.fileUri !== undefined)
+    void removePersistedComposerAttachmentFile(attachment.fileUri);
+};
+
+const botFiles = (draft: NukoBotDraft): ReadonlyArray<NukoDraftCardFile> =>
+  (draft.mail?.attachments ?? []).map((attachment, index) => ({
+    key: `bot-${index}`,
+    status: "ready",
+    attachment,
+  }));
 
 /** Lines a body shows in the chat before "Show all"; a longer body folds so the feed stays readable. */
 const BODY_PREVIEW_LINES = 12;
@@ -98,15 +135,54 @@ function DraftBody(props: {
  */
 function DraftEditorSheet(props: {
   readonly visible: boolean;
+  readonly environmentId: EnvironmentId;
+  readonly botThreadId: ThreadId;
+  readonly questionId: string;
   readonly draft: NukoBotDraft;
   readonly edit: NukoDraftEdit;
+  readonly files: ReadonlyArray<NukoDraftCardFile>;
   readonly block: ReturnType<typeof nukoDraftSendBlock>;
   readonly onChange: (edit: NukoDraftEdit) => void;
+  readonly onAddFiles: (
+    attachments: ReadonlyArray<DraftComposerAttachment>,
+    error: string | null,
+  ) => void;
+  readonly onPasteImages: (converting: Promise<PastedImages>) => void;
+  readonly onRemoveFile: (key: string) => void;
+  /** A file problem to show while the sheet is open. */
+  readonly error: string | null;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const email = props.draft.kind === "email";
+  const [pending, setPending] = useState({ to: "", cc: "", bcc: "" });
+  const [unparsed, setUnparsed] = useState<string | null>(null);
+  /** Typed recipients become chips on Done; text that is not an address keeps the sheet open. */
+  const done = () => {
+    const mail = props.edit.mail;
+    if (mail === undefined) return props.onClose();
+    const next = { ...mail };
+    const left = { to: "", cc: "", bcc: "" };
+    for (const field of ["to", "cc", "bcc"] as const) {
+      const { addresses, rest } = nukoDraftSplitAddresses(pending[field]);
+      const taken = new Set(next[field].map(nukoDraftAddressKey));
+      next[field] = [
+        ...next[field],
+        ...addresses.filter((address) => !taken.has(nukoDraftAddressKey(address))),
+      ];
+      left[field] = rest;
+    }
+    props.onChange({ ...props.edit, mail: next });
+    setPending(left);
+    const rest = [left.to, left.cc, left.bcc].filter((text) => text !== "").join(", ");
+    if (rest !== "") {
+      setUnparsed(rest);
+      return;
+    }
+    setUnparsed(null);
+    props.onClose();
+  };
   return (
     <Modal
       visible={props.visible}
@@ -122,28 +198,80 @@ function DraftEditorSheet(props: {
               ? gt({ context: "title of the sheet that edits a Bot's email draft" })`Edit email`
               : gt({ context: "title of the sheet that edits a Bot's message draft" })`Edit message`
           }
-          onClose={props.onClose}
+          onClose={done}
           confirm={{
             label: gt({
               context: "button: close the draft editor and keep the edits on the card",
             })`Done`,
-            onPress: props.onClose,
+            onPress: done,
           }}
         />
         <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
-          <View
-            className="flex-1 gap-3 px-4"
-            style={{ paddingBottom: Math.max(insets.bottom, 16) }}
-          >
-            <View className="flex-row items-baseline gap-3 px-1">
-              <Text className="font-sans text-xs text-foreground-muted">
-                <T context="label on a Bot's email or message draft card: who gets it">To</T>
-              </Text>
-              <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
-                {props.draft.to}
-              </Text>
+          {/* Outside the scroll, under the fixed header: what Done or a file ran into stays in view, two lines at most. */}
+          {unparsed === null && props.error === null ? null : (
+            <View className="gap-1 px-5 pb-2">
+              {unparsed === null ? null : (
+                <Text numberOfLines={2} className="px-1 font-sans text-xs text-warning-foreground">
+                  {gt({
+                    context:
+                      "a Bot's email draft editor: typed recipients that are not email addresses",
+                  })`Not an email address: ${{ text: unparsed }}`}
+                </Text>
+              )}
+              {props.error === null ? null : (
+                <Text numberOfLines={2} className="px-1 font-sans text-xs text-warning-foreground">
+                  {props.error}
+                </Text>
+              )}
             </View>
-            {props.edit.subject === undefined ? null : (
+          )}
+          {/* Recipients, files and the body can outgrow the screen: the fields scroll under Done. */}
+          <ScrollView
+            className="flex-1"
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="grow gap-3 px-4"
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) }}
+          >
+            {props.edit.mail === undefined ? (
+              <View className="flex-row items-baseline gap-3 px-1">
+                <Text className="font-sans text-xs text-foreground-muted">
+                  <T context="label on a Bot's email or message draft card: who gets it">To</T>
+                </Text>
+                <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
+                  {props.draft.to}
+                </Text>
+              </View>
+            ) : (
+              <DraftMailEditorFields
+                environmentId={props.environmentId}
+                botThreadId={props.botThreadId}
+                questionId={props.questionId}
+                mail={props.edit.mail}
+                fromLocked={props.draft.mail?.context !== undefined}
+                files={props.files}
+                onChange={(mail: NukoDraftMailEdit) => props.onChange({ ...props.edit, mail })}
+                pending={pending}
+                onPendingChange={(field, text) => {
+                  setUnparsed(null);
+                  setPending((current) => ({ ...current, [field]: text }));
+                }}
+                onAddFiles={props.onAddFiles}
+                onRemoveFile={props.onRemoveFile}
+              />
+            )}
+            {props.edit.subject === undefined ? null : props.draft.mail?.context !== undefined ? (
+              // A reply keeps the subject of the mail it answers, as Behest sends it.
+              <View className="flex-row items-baseline gap-3 px-1">
+                <Text className="w-14 font-sans text-xs text-foreground-muted">
+                  <T context="label on a Bot's email draft card: the email's subject line">
+                    Subject
+                  </T>
+                </Text>
+                <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
+                  {props.edit.subject}
+                </Text>
+              </View>
+            ) : (
               <TextInput
                 accessibilityLabel={gt({
                   context: "a Bot's email draft card: subject field",
@@ -155,22 +283,18 @@ function DraftEditorSheet(props: {
                 onChangeText={(subject) => props.onChange({ ...props.edit, subject })}
               />
             )}
-            <TextInput
-              accessibilityLabel={
+            <DraftBodyInput
+              label={
                 email
                   ? gt({ context: "a Bot's email draft card: body field" })`Email body`
                   : gt({ context: "a Bot's message draft card: body field" })`Message`
               }
-              autoFocus
-              multiline
-              scrollEnabled
-              textAlignVertical="top"
               value={props.edit.body}
               onChangeText={(body) => props.onChange({ ...props.edit, body })}
-              className="min-h-0 flex-1"
+              {...(props.edit.mail === undefined ? {} : { onPasteImages: props.onPasteImages })}
             />
             <DraftBlockLine block={props.block} />
-          </View>
+          </ScrollView>
         </KeyboardAvoidingView>
       </View>
     </Modal>
@@ -188,6 +312,33 @@ function DraftBlockLine(props: { readonly block: ReturnType<typeof nukoDraftSend
       </Text>
     );
   }
+  if (props.block === "no-recipient") {
+    return (
+      <Text className="px-1 font-sans text-xs text-warning-foreground">
+        <T context="a Bot's email draft card: Send is off until it has a recipient">
+          Add someone to send it to.
+        </T>
+      </Text>
+    );
+  }
+  if (props.block === "bad-address") {
+    return (
+      <Text className="px-1 font-sans text-xs text-warning-foreground">
+        <T context="a Bot's email draft card: a recipient is not a valid email address">
+          One recipient is not an email address.
+        </T>
+      </Text>
+    );
+  }
+  if (props.block === "too-many-files") {
+    return (
+      <Text className="px-1 font-sans text-xs text-warning-foreground">
+        <T context="a Bot's email draft card: more files than an email can carry">
+          Up to 10 files can go on one email.
+        </T>
+      </Text>
+    );
+  }
   if (props.block === "subject-line") {
     return (
       <Text className="px-1 font-sans text-xs text-warning-foreground">
@@ -198,6 +349,54 @@ function DraftBlockLine(props: { readonly block: ReturnType<typeof nukoDraftSend
     );
   }
   return null;
+}
+
+/** Where an email the server sends stands in Behest, one sentence per state. */
+function MailLine(props: {
+  readonly mail: NukoBotDraftMailState;
+  readonly from: string;
+  readonly edited: boolean;
+}) {
+  const gt = useGT();
+  const reason = props.mail.reason ?? "";
+  switch (props.mail.state) {
+    case "sending":
+      return (
+        <T context="a Bot's email draft card: Julio pressed Send; Nuko is sending it through Behest">
+          Sending
+        </T>
+      );
+    case "sent":
+      return props.edited ? (
+        <T context="a Bot's email draft card: the email went out with Julio's edits, from this address">
+          Sent with your edits from <Var>{props.from}</Var>
+        </T>
+      ) : (
+        <T context="a Bot's email draft card: the email went out from this address">
+          Sent from <Var>{props.from}</Var>
+        </T>
+      );
+    case "held":
+      return (
+        <T context="a Bot's email draft card: Behest holds the email until it is approved there">
+          Waiting for approval in Behest
+        </T>
+      );
+    case "failed":
+      return reason === "" ? (
+        <T context="a Bot's email draft card: the email did not go out">Not sent</T>
+      ) : (
+        gt({ context: "a Bot's email draft card: the email did not go out, and why" })`Not sent: ${{
+          reason,
+        }}`
+      );
+    case "unsure":
+      return (
+        <T context="a Bot's email draft card: Behest did not confirm the send, so it may have gone">
+          Behest did not confirm it. Check your Sent folder before sending it again.
+        </T>
+      );
+  }
 }
 
 function DeliveryLine(props: {
@@ -212,7 +411,13 @@ function DeliveryLine(props: {
   // the mail service may still refuse it.
   const done =
     view.status === "sent" ? (
-      view.edited ? (
+      view.mail !== null ? (
+        <MailLine
+          mail={view.mail}
+          from={view.draft.mail?.from.address ?? ""}
+          edited={view.edited}
+        />
+      ) : view.edited ? (
         waiting ? (
           <T context="a Bot's draft card: Julio edited the draft and pressed Send; the Bot has not read it yet">
             Approved with your edits. Waiting for the Bot.
@@ -246,8 +451,19 @@ function DeliveryLine(props: {
         Answered
       </T>
     );
+  const mailProblem =
+    view.status === "sent" && (view.mail?.state === "failed" || view.mail?.state === "unsure");
   if (view.delivery !== "failed") {
-    return <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">{done}</Text>;
+    return (
+      <Text
+        className={cn(
+          "px-1 pt-0.5 font-sans text-xs",
+          mailProblem ? "text-warning-foreground" : "text-foreground-muted",
+        )}
+      >
+        {done}
+      </Text>
+    );
   }
   return (
     <View className="flex-row items-center gap-3 px-1 pt-0.5">
@@ -366,7 +582,28 @@ export function NukoDraftCard(props: {
   // Null until Julio edits: the card shows, and Send sends, the draft as it stands, even when the
   // stored draft arrives after the card first drew.
   const [edited, setEdited] = useState<NukoDraftEdit | null>(null);
-  const edit = edited ?? nukoDraftEditOf(draft);
+  const baseEdit = edited ?? nukoDraftEditOf(draft);
+  // Null until Julio adds or removes one: until then the files are the Bot's.
+  const [changedFiles, setFiles] = useState<ReadonlyArray<NukoDraftCardFile> | null>(null);
+  const files = changedFiles ?? botFiles(draft);
+  const added = useRef(0);
+  /** Pastes Julio removed before their images were in. */
+  const removedPastes = useRef(new Set<string>());
+  const edit: NukoDraftEdit =
+    baseEdit.mail === undefined
+      ? baseEdit
+      : {
+          ...baseEdit,
+          mail: {
+            ...baseEdit.mail,
+            attachments: files.flatMap((file) =>
+              file.status === "ready" ? [file.attachment] : [],
+            ),
+          },
+        };
+  const uploading = files.some((file) => file.status === "uploading");
+  // A file that did not upload would be left out silently: Send waits until he removes it.
+  const failedFile = files.some((file) => file.status === "failed");
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -407,6 +644,98 @@ export function NukoDraftCard(props: {
       })
       .finally(() => setBusy(false));
   };
+  const addFiles = (
+    picked: ReadonlyArray<DraftComposerAttachment>,
+    failed: string | null = null,
+  ) => {
+    if (draft.mail === undefined) return;
+    const oversized = nukoDraftOversized(picked);
+    oversized.forEach(releaseLocalCopy);
+    const problems = [
+      ...(failed === null ? [] : [failed]),
+      ...(oversized.length === 0
+        ? []
+        : [
+            gt({
+              context: "a Bot's email draft card: files over the size an email can carry",
+            })`Over 25 MB, not attached: ${{ names: oversized.map((file) => file.name).join(", ") }}`,
+          ]),
+    ];
+    setError(problems.length === 0 ? null : problems.join(" "));
+    const kept = picked.filter((file) => !oversized.includes(file));
+    const entries = kept.map((file) => {
+      added.current += 1;
+      return { key: `local-${added.current}`, file };
+    });
+    setFiles((current) => [
+      ...(current ?? botFiles(draft)),
+      ...entries.map(({ key, file }) => ({
+        key,
+        status: "uploading" as const,
+        name: file.name,
+        sizeBytes: file.sizeBytes ?? 0,
+      })),
+    ]);
+    for (const { key, file } of entries) {
+      void uploadDraftAttachment(props.environmentId, file).then((attachmentId) => {
+        // The server holds the upload now; a failed one is picked again.
+        releaseLocalCopy(file);
+        setFiles((current) =>
+          (current ?? []).map((entry) =>
+            entry.key !== key
+              ? entry
+              : attachmentId === null
+                ? { key, status: "failed", name: file.name, sizeBytes: file.sizeBytes ?? 0 }
+                : {
+                    key,
+                    status: "ready",
+                    attachment: {
+                      name: file.name,
+                      mimeType: file.mimeType,
+                      ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
+                      file: { type: "nuko", attachmentId },
+                    },
+                  },
+          ),
+        );
+      });
+    }
+  };
+  /** A paste shows at once as a file in progress, so Send waits until its images are in. */
+  const addPasted = (converting: Promise<PastedImages>) => {
+    if (draft.mail === undefined) return;
+    added.current += 1;
+    const key = `paste-${added.current}`;
+    const name = gt({ context: "a Bot's email draft card: an image being pasted" })`Pasted image`;
+    setFiles((current) => [
+      ...(current ?? botFiles(draft)),
+      { key, status: "uploading", name, sizeBytes: 0 },
+    ]);
+    const settle = (result: PastedImages) => {
+      // Removed while it converted: it does not join, and its copies go.
+      if (removedPastes.current.delete(key)) {
+        result.attachments.forEach(releaseLocalCopy);
+        return;
+      }
+      setFiles((current) => (current ?? []).filter((file) => file.key !== key));
+      addFiles(result.attachments, result.error);
+    };
+    void converting.then(settle, (cause: unknown) =>
+      settle({
+        attachments: [],
+        error:
+          cause instanceof Error
+            ? cause.message
+            : gt({
+                context: "a Bot's email draft card: a pasted image could not be added",
+              })`Could not paste the image.`,
+      }),
+    );
+  };
+  const removeFile = (key: string) => {
+    if (key.startsWith("paste-")) removedPastes.current.add(key);
+    setFiles((current) => (current ?? botFiles(draft)).filter((file) => file.key !== key));
+  };
   const sendAgain = () => {
     setBusy(true);
     void retry({
@@ -418,18 +747,16 @@ export function NukoDraftCard(props: {
   const email = draft.kind === "email";
   // Edits show only while the card is open; a sent card shows what went, any other the draft.
   const shown: NukoBotDraft =
-    view.status === "sent"
-      ? view.draft
-      : open
-        ? {
-            kind: draft.kind,
-            to: draft.to,
-            ...(draft.subject === undefined ? {} : { subject: edit.subject ?? draft.subject }),
-            body: edit.body,
-          }
-        : draft;
+    view.status === "sent" ? view.draft : open ? nukoDraftWithEdit(draft, edit) : draft;
   const struck = view.status === "discarded" || view.status === "closed";
-  const sendDisabled = !canOperate || busy || block !== null;
+  const sendDisabled = !canOperate || busy || block !== null || uploading || failedFile;
+  const shownFiles: ReadonlyArray<NukoDraftCardFile> = open
+    ? files
+    : (shown.mail?.attachments ?? []).map((attachment, index) => ({
+        key: `sent-${index}`,
+        status: "ready" as const,
+        attachment,
+      }));
   return (
     <View
       accessibilityLabel={
@@ -457,15 +784,21 @@ export function NukoDraftCard(props: {
             {props.question}
           </Text>
         </View>
+        {draft.mail?.context === undefined ? null : (
+          <DraftContextLine context={draft.mail.context} />
+        )}
+        {shown.mail === undefined ? null : <DraftMailRows mail={shown.mail} muted={struck} />}
         <View className="gap-1 px-1">
-          <View className="flex-row items-baseline gap-3">
-            <Text className="w-14 font-sans text-xs text-foreground-muted">
-              <T context="label on a Bot's email or message draft card: who gets it">To</T>
-            </Text>
-            <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
-              {shown.to}
-            </Text>
-          </View>
+          {shown.mail !== undefined ? null : (
+            <View className="flex-row items-baseline gap-3">
+              <Text className="w-14 font-sans text-xs text-foreground-muted">
+                <T context="label on a Bot's email or message draft card: who gets it">To</T>
+              </Text>
+              <Text selectable className="min-w-0 flex-1 font-sans text-[15px] text-foreground">
+                {shown.to}
+              </Text>
+            </View>
+          )}
           {shown.subject === undefined ? null : (
             <View className="flex-row items-baseline gap-3">
               <Text className="w-14 font-sans text-xs text-foreground-muted">
@@ -484,6 +817,7 @@ export function NukoDraftCard(props: {
           )}
         </View>
         <DraftBody body={shown.body} muted={struck} placement={placement} />
+        {shown.mail === undefined ? null : <DraftFileList files={shownFiles} />}
       </DraftPreview>
       <View
         className="gap-2"
@@ -496,6 +830,20 @@ export function NukoDraftCard(props: {
         {open ? (
           <>
             {error === null ? <DraftBlockLine block={block} /> : null}
+            {error === null && block === null && failedFile ? (
+              <Text className="px-1 font-sans text-xs text-warning-foreground">
+                <T context="a Bot's email draft card: a file did not upload, and Send is off until it is removed">
+                  A file did not upload. Remove it to send.
+                </T>
+              </Text>
+            ) : null}
+            {error === null && block === null && !failedFile && uploading ? (
+              <Text className="px-1 font-sans text-xs text-foreground-muted">
+                <T context="a Bot's email draft card: Send waits for files to finish uploading">
+                  Uploading files
+                </T>
+              </Text>
+            ) : null}
             {error === null ? null : (
               <Text className="px-1 font-sans text-xs text-warning-foreground">{error}</Text>
             )}
@@ -569,10 +917,18 @@ export function NukoDraftCard(props: {
             </View>
             <DraftEditorSheet
               visible={editing}
+              environmentId={props.environmentId}
+              botThreadId={props.botThreadId}
+              questionId={props.questionId}
               draft={draft}
               edit={edit}
+              files={files}
               block={block}
               onChange={setEdited}
+              onAddFiles={addFiles}
+              onPasteImages={addPasted}
+              onRemoveFile={removeFile}
+              error={error}
               onClose={() => setEditing(false)}
             />
           </>

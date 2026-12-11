@@ -15943,5 +15943,64 @@
   "35bc791760320b00": "Bot archivé",
   "ce3f262bd0a4fd3a": "La marque comme vérifiée.",
   "86dc54555113c565": "La marque comme non vérifiée.",
-  "1d5cf28a4d73d04a": "Met à jour son nombre de preuves."
+  "1d5cf28a4d73d04a": "Met à jour son nombre de preuves.",
+  "2c8f2ebb62f8fddb": "Vérification des fils récents",
+  "6eac42675434e5f2": ["Non envoyé : ", ["reason"]],
+  "e6df1698599636f7": ["Plus de 25 Mo, non joint : ", ["names"]],
+  "475e8515cbedfc39": "Ajoutez un destinataire.",
+  "743be81b303b0edf": "Un destinataire n’est pas une adresse e-mail.",
+  "44509e4d7909bfa9": "Un e-mail peut contenir jusqu’à 10 fichiers.",
+  "e277f026ba1e290b": "Envoi",
+  "f5f701dcd64adcb4": [
+    "Envoyé avec vos modifications depuis ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Envoyé depuis ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "En attente d’approbation dans Behest",
+  "fdc33292ebed26f1": "Non envoyé",
+  "4c887b4418a90d84": "Behest ne l’a pas confirmé. Vérifiez votre dossier Envoyés avant de le renvoyer.",
+  "4bd8ae105f92e834": "Un fichier n’a pas été envoyé. Retirez-le pour envoyer.",
+  "263139b18958d976": "Téléversement des fichiers",
+  "56c0dfeb92a511c2": "De",
+  "6fb9e57bf6373f78": "À",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Cci",
+  "2c4de3e3c8a2a8b9": ["Supprimer ", ["name"]],
+  "d2a4bd487e0f39e7": ["Supprimer ", ["address"]],
+  "f46caa34fab963ba": "Nom ou e-mail",
+  "fa48a5efd98290ae": "Joindre",
+  "af60fac8ab5dee03": [
+    "Réponse à ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Réponse à ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " : ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Non téléversé",
+  "eb81860555570250": "Cc et Cci",
+  "585c0adba553841b": "Joindre",
+  "0a2560648563f9ae": ["Ce n’est pas une adresse e-mail : ", ["text"]],
+  "501f20e62483dd4e": "Image collée",
+  "f2cd10c956670c9b": "Impossible de coller l’image."
 }

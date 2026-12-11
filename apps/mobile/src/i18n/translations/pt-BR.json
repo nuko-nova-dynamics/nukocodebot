@@ -15886,5 +15886,64 @@
   "35bc791760320b00": "Bot arquivado",
   "ce3f262bd0a4fd3a": "Marca como verificada.",
   "86dc54555113c565": "Marca como não verificada.",
-  "1d5cf28a4d73d04a": "Atualiza a contagem de evidências."
+  "1d5cf28a4d73d04a": "Atualiza a contagem de evidências.",
+  "2c8f2ebb62f8fddb": "Verificando threads recentes",
+  "6eac42675434e5f2": ["Não enviado: ", ["reason"]],
+  "e6df1698599636f7": ["Acima de 25 MB, não anexado: ", ["names"]],
+  "475e8515cbedfc39": "Adicione alguém para enviar.",
+  "743be81b303b0edf": "Um destinatário não é um endereço de e-mail.",
+  "44509e4d7909bfa9": "Um e-mail pode ter até 10 arquivos anexados.",
+  "e277f026ba1e290b": "Enviando",
+  "f5f701dcd64adcb4": [
+    "Enviado com suas edições de ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Enviado de ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Aguardando aprovação no Behest",
+  "fdc33292ebed26f1": "Não enviado",
+  "4c887b4418a90d84": "O Behest não confirmou. Verifique sua pasta Enviados antes de enviar de novo.",
+  "4bd8ae105f92e834": "Um arquivo não foi enviado. Remova-o para enviar.",
+  "263139b18958d976": "Enviando arquivos",
+  "56c0dfeb92a511c2": "De",
+  "6fb9e57bf6373f78": "Para",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Cco",
+  "2c4de3e3c8a2a8b9": ["Remover ", ["name"]],
+  "d2a4bd487e0f39e7": ["Remover ", ["address"]],
+  "f46caa34fab963ba": "Nome ou e-mail",
+  "fa48a5efd98290ae": "Anexar",
+  "af60fac8ab5dee03": [
+    "Respondendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Respondendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Não enviado",
+  "eb81860555570250": "Cc e Cco",
+  "585c0adba553841b": "Anexar",
+  "0a2560648563f9ae": ["Não é um endereço de e-mail: ", ["text"]],
+  "501f20e62483dd4e": "Imagem colada",
+  "f2cd10c956670c9b": "Não foi possível colar a imagem."
 }

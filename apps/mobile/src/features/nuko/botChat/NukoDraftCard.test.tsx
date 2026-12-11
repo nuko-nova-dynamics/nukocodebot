@@ -17,7 +17,11 @@ const mocks = vi.hoisted(() => {
   const answers: Array<NukoQuestionAnswerInput> = [];
   /** The latest props of each text field, by its accessibility label, so a test can type. */
   const inputs = new Map<string, { onChangeText: (text: string) => void; value: string }>();
+  const paste = { handler: null as ((uris: ReadonlyArray<string>) => void) | null };
+  const converting = { resolve: null as ((value: unknown) => void) | null };
   return {
+    paste,
+    converting,
     answers,
     inputs,
     getLiveState: () => liveState,
@@ -30,6 +34,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: (p: { children?: ReactNode }) => <div>{p.children}</div>,
+  ScrollView: (p: { children?: ReactNode }) => <div>{p.children}</div>,
   Modal: (p: { children?: ReactNode; visible?: boolean }) =>
     p.visible ? <div data-modal>{p.children}</div> : null,
   Pressable: (p: {
@@ -91,8 +96,67 @@ vi.mock("../../../components/ui/SheetHeader", () => ({
     </button>
   ),
 }));
+vi.mock("expo-paste-input", () => ({
+  TextInputWrapper: (p: { children?: ReactNode }) => <div>{p.children}</div>,
+}));
+vi.mock("../../../components/ui/Menu", () => ({
+  Menu: (p: {
+    children?: ReactNode;
+    actions: ReadonlyArray<{ id: string; title: string }>;
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+  }) => (
+    <div>
+      {p.children}
+      {p.actions.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          onClick={() => p.onPressAction({ nativeEvent: { event: action.id } })}
+        >
+          {action.title}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("../../../lib/attachmentUpload", async () => {
+  const Effect = await import("effect/Effect");
+  return {
+    uploadComposerAttachment: () =>
+      Effect.succeed("pending-11111111-2222-4333-8444-555555555555-jpg"),
+  };
+});
+vi.mock("../../../lib/composerImages", () => ({
+  pickComposerMedia: async () => ({
+    attachments: [
+      {
+        id: "picked",
+        type: "image",
+        name: "receipt.jpg",
+        mimeType: "image/jpeg",
+        sizeBytes: 1200,
+        previewUri: "file:///receipt.jpg",
+      },
+    ],
+    error: null,
+  }),
+  pickComposerFiles: async () => ({ files: [], error: null }),
+  convertPastedImagesToAttachments: () =>
+    new Promise((resolve) => {
+      mocks.converting.resolve = resolve;
+    }),
+  removePersistedComposerAttachmentFile: async () => undefined,
+}));
+vi.mock("../../../lib/useNativePaste", () => ({
+  useNativePaste: (handler: (uris: ReadonlyArray<string>) => void) => {
+    mocks.paste.handler = handler;
+    return () => undefined;
+  },
+}));
 vi.mock("./botChatState", () => ({
   botChatEnvironment: {
+    draftMailboxes: () => Symbol("mailboxes"),
+    draftContacts: () => Symbol("contacts"),
     live: () => Symbol("live"),
     answerQuestion: { kind: "answer", permissionAtom: () => Symbol("perm") },
     retryAnswer: { kind: "retry" },
@@ -283,6 +347,173 @@ describe("NukoDraftCard (mobile)", () => {
       expect(ui.button(label)).toBeDefined();
       expect(preview?.contains(ui.button(label)!)).toBe(false);
     }
+    ui.unmount();
+  });
+
+  it("sends the email with the recipients and files Julio left in the editor", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "management@elev8tionfitness.com",
+      subject: "Membership hold",
+      body: "Please hold my membership for December.",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        to: ["management@elev8tionfitness.com"],
+        cc: ["Ana Ruiz <ana.ruiz@example.com>"],
+        attachments: [
+          { name: "form.pdf", file: { type: "behest-upload", uploadId: "uploads/a/b/form.pdf" } },
+        ],
+      },
+    };
+    const ui = mount(card({ draft: mailDraft }));
+    // The card shows where it goes, by address, and its files.
+    expect(ui.container.textContent).toContain("judiazm@outlook.com");
+    expect(ui.container.textContent).toContain("Ana Ruiz <ana.ruiz@example.com>");
+    expect(ui.container.textContent).toContain("form.pdf");
+    await ui.press("Edit");
+    ui.type("Bcc", "me@example.com,");
+    const remove = (label: string) =>
+      act(async () =>
+        (ui.container.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement).click(),
+      );
+    await remove("Remove Ana Ruiz <ana.ruiz@example.com>");
+    await remove("Remove form.pdf");
+    await ui.press("Photo Library");
+    // The upload settles, and Send waits for it.
+    await vi.waitFor(() => expect(ui.container.textContent).not.toContain("Uploading files"));
+    await ui.press("Done");
+    await ui.press("Send");
+    expect(mocks.answers).toHaveLength(1);
+    expect(mocks.answers[0]!.answer).toEqual({
+      option: 0,
+      draft: {
+        ...mailDraft,
+        mail: {
+          from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+          to: ["management@elev8tionfitness.com"],
+          bcc: ["me@example.com"],
+          attachments: [
+            {
+              name: "receipt.jpg",
+              mimeType: "image/jpeg",
+              sizeBytes: 1200,
+              file: {
+                type: "nuko",
+                attachmentId: "pending-11111111-2222-4333-8444-555555555555-jpg",
+              },
+            },
+          ],
+        },
+      },
+    });
+    ui.unmount();
+  });
+
+  it("holds Send while a pasted image is converted and uploaded", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "a@b.example",
+      subject: "Receipt",
+      body: "Attached.",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        to: ["a@b.example"],
+      },
+    };
+    const ui = mount(card({ draft: mailDraft }));
+    await ui.press("Edit");
+    act(() => mocks.paste.handler!(["file:///pasted.png"]));
+    await ui.press("Done");
+    expect(ui.button("Send")!.disabled).toBe(true);
+    await act(async () =>
+      mocks.converting.resolve!({
+        attachments: [
+          {
+            id: "p",
+            type: "image",
+            name: "pasted.png",
+            mimeType: "image/png",
+            sizeBytes: 10,
+            previewUri: "file:///p.png",
+          },
+        ],
+        error: null,
+      }),
+    );
+    await vi.waitFor(() => expect(ui.button("Send")!.disabled).toBe(false));
+    await ui.press("Send");
+    expect(mocks.answers[0]!.answer).toMatchObject({
+      draft: { mail: { attachments: [{ name: "pasted.png" }] } },
+    });
+    ui.unmount();
+  });
+
+  it("makes typed recipients chips on Done, and stays open on one that is not an address", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "a@b.example",
+      subject: "Hi",
+      body: "Hello.",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        to: ["a@b.example"],
+      },
+    };
+    const ui = mount(card({ draft: mailDraft }));
+    await ui.press("Edit");
+    ui.type("To", "dana@acme");
+    await ui.press("Done");
+    expect(ui.container.textContent).toContain("Not an email address: dana@acme");
+    ui.type("To", "dana@acme.example");
+    await ui.press("Done");
+    expect(ui.container.querySelector("[data-modal]")).toBeNull();
+    await ui.press("Send");
+    expect(mocks.answers[0]!.answer).toMatchObject({
+      draft: { mail: { to: ["a@b.example", "dana@acme.example"] } },
+    });
+    ui.unmount();
+  });
+
+  it("leaves out a pasted image Julio removed before it was in", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "a@b.example",
+      subject: "Receipt",
+      body: "No image after all.",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        to: ["a@b.example"],
+      },
+    };
+    const ui = mount(card({ draft: mailDraft }));
+    await ui.press("Edit");
+    act(() => mocks.paste.handler!(["file:///pasted.png"]));
+    await act(async () =>
+      (
+        ui.container.querySelector('button[aria-label="Remove Pasted image"]') as HTMLButtonElement
+      ).click(),
+    );
+    await act(async () =>
+      mocks.converting.resolve!({
+        attachments: [
+          {
+            id: "p",
+            type: "image",
+            name: "pasted.png",
+            mimeType: "image/png",
+            sizeBytes: 10,
+            previewUri: "file:///p.png",
+          },
+        ],
+        error: null,
+      }),
+    );
+    await ui.press("Done");
+    expect(ui.container.textContent).not.toContain("pasted.png");
+    await ui.press("Send");
+    expect(
+      (mocks.answers[0]!.answer as { draft: NukoBotDraft }).draft.mail?.attachments,
+    ).toBeUndefined();
     ui.unmount();
   });
 });

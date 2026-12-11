@@ -15675,5 +15675,64 @@
   "35bc791760320b00": "Archived Bot",
   "ce3f262bd0a4fd3a": "Marks it verified.",
   "86dc54555113c565": "Marks it unverified.",
-  "1d5cf28a4d73d04a": "Updates its evidence count."
+  "1d5cf28a4d73d04a": "Updates its evidence count.",
+  "2c8f2ebb62f8fddb": "Checking recent threads",
+  "6eac42675434e5f2": ["Not sent: ", ["reason"]],
+  "e6df1698599636f7": ["Over 25 MB, not attached: ", ["names"]],
+  "475e8515cbedfc39": "Add someone to send it to.",
+  "743be81b303b0edf": "One recipient is not an email address.",
+  "44509e4d7909bfa9": "Up to 10 files can go on one email.",
+  "e277f026ba1e290b": "Sending",
+  "f5f701dcd64adcb4": [
+    "Sent with your edits from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Sent from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Waiting for approval in Behest",
+  "fdc33292ebed26f1": "Not sent",
+  "4c887b4418a90d84": "Behest did not confirm it. Check your Sent folder before sending it again.",
+  "4bd8ae105f92e834": "A file did not upload. Remove it to send.",
+  "263139b18958d976": "Uploading files",
+  "56c0dfeb92a511c2": "From",
+  "6fb9e57bf6373f78": "To",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Bcc",
+  "2c4de3e3c8a2a8b9": ["Remove ", ["name"]],
+  "d2a4bd487e0f39e7": ["Remove ", ["address"]],
+  "f46caa34fab963ba": "Name or email",
+  "fa48a5efd98290ae": "Attach",
+  "af60fac8ab5dee03": [
+    "Replying to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Replying to ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Not uploaded",
+  "eb81860555570250": "Cc and Bcc",
+  "585c0adba553841b": "Attach",
+  "0a2560648563f9ae": ["Not an email address: ", ["text"]],
+  "501f20e62483dd4e": "Pasted image",
+  "f2cd10c956670c9b": "Could not paste the image."
 }

@@ -15743,5 +15743,64 @@
   "35bc791760320b00": "Arkiverad Bot",
   "ce3f262bd0a4fd3a": "Markerar den som verifierad.",
   "86dc54555113c565": "Markerar den som overifierad.",
-  "1d5cf28a4d73d04a": "Uppdaterar antalet belägg."
+  "1d5cf28a4d73d04a": "Uppdaterar antalet belägg.",
+  "2c8f2ebb62f8fddb": "Kontrollerar senaste trådar",
+  "6eac42675434e5f2": ["Inte skickat: ", ["reason"]],
+  "e6df1698599636f7": ["Över 25 MB, inte bifogat: ", ["names"]],
+  "475e8515cbedfc39": "Lägg till någon att skicka det till.",
+  "743be81b303b0edf": "En mottagare är inte en e-postadress.",
+  "44509e4d7909bfa9": "Upp till 10 filer kan bifogas i ett e-postmeddelande.",
+  "e277f026ba1e290b": "Skickar",
+  "f5f701dcd64adcb4": [
+    "Skickat med dina ändringar från ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Skickat från ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Väntar på godkännande i Behest",
+  "fdc33292ebed26f1": "Inte skickat",
+  "4c887b4418a90d84": "Behest bekräftade det inte. Kontrollera mappen Skickat innan du skickar det igen.",
+  "4bd8ae105f92e834": "En fil laddades inte upp. Ta bort den för att skicka.",
+  "263139b18958d976": "Laddar upp filer",
+  "56c0dfeb92a511c2": "Från",
+  "6fb9e57bf6373f78": "Till",
+  "12bcf0e09fc0d808": "Kopia",
+  "ffbd2cdbda881c1f": "Dold kopia",
+  "2c4de3e3c8a2a8b9": ["Ta bort ", ["name"]],
+  "d2a4bd487e0f39e7": ["Ta bort ", ["address"]],
+  "f46caa34fab963ba": "Namn eller e-postadress",
+  "fa48a5efd98290ae": "Bifoga",
+  "af60fac8ab5dee03": [
+    "Svarar ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Svarar ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Inte uppladdad",
+  "eb81860555570250": "Kopia och dold kopia",
+  "585c0adba553841b": "Bifoga",
+  "0a2560648563f9ae": ["Inte en e-postadress: ", ["text"]],
+  "501f20e62483dd4e": "Inklistrad bild",
+  "f2cd10c956670c9b": "Det gick inte att klistra in bilden."
 }

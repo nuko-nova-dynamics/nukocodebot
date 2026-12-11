@@ -15899,5 +15899,64 @@
   "35bc791760320b00": "Bot archivado",
   "ce3f262bd0a4fd3a": "La marca como verificada.",
   "86dc54555113c565": "La marca como no verificada.",
-  "1d5cf28a4d73d04a": "Actualiza su número de evidencias."
+  "1d5cf28a4d73d04a": "Actualiza su número de evidencias.",
+  "2c8f2ebb62f8fddb": "Revisando hilos recientes",
+  "6eac42675434e5f2": ["No enviado: ", ["reason"]],
+  "e6df1698599636f7": ["Más de 25 MB, no adjuntado: ", ["names"]],
+  "475e8515cbedfc39": "Añade a alguien a quien enviarlo.",
+  "743be81b303b0edf": "Un destinatario no es una dirección de correo.",
+  "44509e4d7909bfa9": "Se pueden adjuntar hasta 10 archivos a un correo.",
+  "e277f026ba1e290b": "Enviando",
+  "f5f701dcd64adcb4": [
+    "Enviado con tus cambios desde ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Enviado desde ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Esperando aprobación en Behest",
+  "fdc33292ebed26f1": "No enviado",
+  "4c887b4418a90d84": "Behest no lo confirmó. Revisa tu carpeta de enviados antes de volver a enviarlo.",
+  "4bd8ae105f92e834": "Un archivo no se subió. Quítalo para enviar.",
+  "263139b18958d976": "Subiendo archivos",
+  "56c0dfeb92a511c2": "De",
+  "6fb9e57bf6373f78": "Para",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Cco",
+  "2c4de3e3c8a2a8b9": ["Quitar ", ["name"]],
+  "d2a4bd487e0f39e7": ["Quitar ", ["address"]],
+  "f46caa34fab963ba": "Nombre o correo",
+  "fa48a5efd98290ae": "Adjuntar",
+  "af60fac8ab5dee03": [
+    "Respondiendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Respondiendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "No subido",
+  "eb81860555570250": "Cc y Cco",
+  "585c0adba553841b": "Adjuntar",
+  "0a2560648563f9ae": ["No es una dirección de correo: ", ["text"]],
+  "501f20e62483dd4e": "Imagen pegada",
+  "f2cd10c956670c9b": "No se pudo pegar la imagen."
 }
