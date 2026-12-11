@@ -6,6 +6,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { assert, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -13,7 +14,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { type BoxControllerDeps, makeBoxController } from "./controller.ts";
+import { type BoxControllerDeps, cloneFolder, makeBoxController } from "./controller.ts";
 import { loginShell } from "./boxShell.ts";
 import { boxThreadsCommand, closeBoxCommand, openBoxCommand } from "./boxThreads.ts";
 import { ensureLifetimeTables, updateLifetime } from "./lifetimeStore.ts";
@@ -88,7 +89,10 @@ const fakeInstabox = (
         listed.push(box({ name: input.name, metadata: { ...input.metadata } }));
         return Effect.succeed(box({ name: input.name, metadata: { ...input.metadata } }));
       }),
-    get: () => Effect.succeed(null),
+    get: (idOrName) =>
+      Effect.succeed(
+        listed.find((entry) => entry.id === idOrName || entry.name === idOrName) ?? null,
+      ),
     list: (meta) =>
       Effect.suspend(() => {
         calls.push({ op: "list", args: meta });
@@ -123,6 +127,18 @@ const fakeInstabox = (
           calls.push({ op: "clone", args: command });
           return { exitCode: 0, stdout: "NUKO_CLONED\n", stderr: "" };
         }
+        // The checks before a delete: nothing runs, nothing unsaved, and the box closes and opens.
+        if (script === boxThreadsCommand)
+          return { exitCode: 0, stdout: "@@THREADSDONE\n", stderr: "" };
+        if (script === closeBoxCommand) {
+          calls.push({ op: "close", args: id });
+          return { exitCode: 0, stdout: "@@CLOSED\n", stderr: "" };
+        }
+        if (script === openBoxCommand) {
+          calls.push({ op: "open", args: id });
+          return { exitCode: 0, stdout: "@@OPENED\n", stderr: "" };
+        }
+        if (script.includes("@@DONE")) return { exitCode: 0, stdout: "@@DONE\n", stderr: "" };
         if (script.includes("worker-boot.json"))
           return { exitCode: 0, stdout: '{"status":"ok","notes":""}', stderr: "" };
         if (script.includes(".well-known"))
@@ -693,6 +709,338 @@ it.effect("the start sweep deletes a box a restart cut short, once, and tells it
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+/** A delegated task's box that a restart cut short once the task had started there. */
+const cutShortDelegate = Effect.fn(function* (
+  instabox: ReturnType<typeof fakeInstabox>,
+  sql: SqlClient.SqlClient,
+) {
+  const made = yield* instabox.client.create({
+    name: "cut-short",
+    snapshot: "nuko-worker",
+    idempotencyKey: "cut",
+    autoSuspend: "10m",
+    metadata: {
+      role: "nuko-worker",
+      "nuko-request": "cut",
+      "managed-by": "nuko",
+      "owner-env": owner,
+    },
+  });
+  yield* insertBox(sql, {
+    id: "cut",
+    box_name: "cut-short",
+    size: 4,
+    owner_environment: owner,
+    caller_thread_id: caller,
+    kind: "delegate",
+    parent_thread_id: caller,
+    depth: 1,
+    expires_at: "2099-01-01T00:00:00.000Z",
+    created_at: "2026-12-09T00:00:00.000Z",
+  });
+  yield* sql`UPDATE nuko_boxes SET box_id = ${made.id}, step = 'delegate' WHERE id = 'cut'`;
+  return made.id;
+});
+
+/** An instabox whose git check answers with what `answer` holds at the time. */
+const gitAnswering = (
+  instabox: ReturnType<typeof fakeInstabox>,
+  answer: () => Effect.Effect<
+    { readonly exitCode: number; readonly stdout: string },
+    InstaboxError
+  >,
+): InstaboxClientShape => ({
+  ...instabox.client,
+  ssh: fakeSsh((id, command, timeoutMs) =>
+    command.includes("@@DONE") ? answer() : instabox.client.ssh(id, loginShell(command), timeoutMs),
+  ),
+});
+
+const dirtyCheck = Effect.succeed({
+  exitCode: 0,
+  stdout: "@@REPO /data/home/work/cut/app\nS /data/home/work/cut/app:  M a.ts\n@@DONE\n",
+});
+const cleanCheck = Effect.succeed({
+  exitCode: 0,
+  stdout: "@@REPO /data/home/work/cut/app\n@@DONE\n",
+});
+
+it.effect(
+  "the start sweep keeps a cut-short box with unsaved work until a check comes back clean",
+  () =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      let check = dirtyCheck;
+      const { controller, sql, wakes } = yield* harness(gitAnswering(instabox, () => check));
+      const boxId = yield* cutShortDelegate(instabox, sql);
+      yield* controller.sweep();
+      yield* controller.sweep();
+      yield* controller.retryCleanups();
+      assert.notInclude(instabox.ops(), "remove");
+      const kept = yield* readBox(sql, "cut");
+      assert.equal(kept?.state, "failed");
+      assert.isNull(kept?.ended_at ?? null);
+      assert.equal(
+        kept?.last_error,
+        "kept: deleting it would lose 1 uncommitted or untracked file(s)",
+      );
+      // Told once, that the box was kept and how to delete it, not that it was deleted.
+      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:kept"]);
+      assert.include(wakes[0]?.text ?? "", "was kept");
+      assert.include(wakes[0]?.text ?? "", `instabox rm ${boxId}`);
+      assert.notInclude(wakes[0]?.text ?? "", "was deleted");
+
+      check = cleanCheck;
+      yield* TestClock.adjust("30 minutes");
+      yield* controller.retryCleanups();
+      expect(
+        instabox.calls.filter((call) => call.op === "remove").map((call) => call.args),
+      ).toEqual([boxId]);
+      assert.isNotNull((yield* readBox(sql, "cut"))?.ended_at ?? null);
+      expect(wakes).toHaveLength(1);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a git check that does not finish keeps the box, until the box is gone", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, wakes } = yield* harness(
+      gitAnswering(instabox, () =>
+        Effect.fail(new InstaboxError({ op: "ssh", message: "connection refused" })),
+      ),
+    );
+    const boxId = yield* cutShortDelegate(instabox, sql);
+    yield* controller.sweep();
+    assert.notInclude(instabox.ops(), "remove");
+    const kept = yield* readBox(sql, "cut");
+    assert.isNull(kept?.ended_at ?? null);
+    assert.include(kept?.last_error ?? "", "kept: ");
+    assert.include(kept?.last_error ?? "", "did not finish");
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:kept"]);
+
+    // Deleted by hand: the next pass finds no box and closes the row.
+    yield* instabox.client.remove(boxId);
+    yield* TestClock.adjust("30 minutes");
+    yield* controller.retryCleanups();
+    assert.isNotNull((yield* readBox(sql, "cut"))?.ended_at ?? null);
+    expect(wakes).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a launch whose answer was lost keeps a box with unsaved work instead of deleting it",
+  () =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const { controller, sql, wakes } = yield* harness(
+        gitAnswering(instabox, () => dirtyCheck),
+        { launchFails: true },
+      );
+      yield* controller.launch(request());
+      assert.notInclude(instabox.ops(), "remove");
+      const row = yield* readBox(sql, "box-req-1");
+      assert.equal(row?.state, "failed");
+      assert.isNull(row?.ended_at ?? null);
+      assert.include(row?.last_error ?? "", "kept: deleting it would lose");
+      expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-req-1:kept"]);
+      assert.include(wakes[0]?.text ?? "", 'failed at step "launch"');
+      managedBoxes.clear();
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a cut-short box is kept while a thread runs there or starts as it closes", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let threads = "@@THREAD\tbox-thread\t2026-12-09T00:00:00.000Z\t1\n@@THREADSDONE\n";
+    let afterClose: string | null = null;
+    const client: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: fakeSsh((id, command, timeoutMs) => {
+        if (command === boxThreadsCommand) return Effect.succeed({ exitCode: 0, stdout: threads });
+        if (command === closeBoxCommand && afterClose !== null) threads = afterClose;
+        return instabox.client.ssh(id, loginShell(command), timeoutMs);
+      }),
+    };
+    const { controller, sql, wakes } = yield* harness(client);
+    yield* cutShortDelegate(instabox, sql);
+    yield* controller.sweep();
+    assert.notInclude(instabox.ops(), "remove");
+    assert.equal((yield* readBox(sql, "cut"))?.last_error, "kept: a thread there is still running");
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:kept"]);
+
+    // Idle and clean at the first look, then a reply starts a run once the box is being closed.
+    threads = "@@THREAD\tbox-thread\t2026-12-09T00:00:00.000Z\t0\n@@THREADSDONE\n";
+    afterClose = "@@THREAD\tbox-thread\t2026-12-09T01:00:00.000Z\t1\n@@THREADSDONE\n";
+    yield* TestClock.adjust("30 minutes");
+    yield* controller.retryCleanups();
+    assert.notInclude(instabox.ops(), "remove");
+    expect(instabox.ops().filter((op) => op === "close" || op === "open")).toEqual([
+      "close",
+      "open",
+    ]);
+    assert.include(
+      (yield* readBox(sql, "cut"))?.last_error ?? "",
+      "changed while it was being closed",
+    );
+    expect(wakes).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a kept nested box is told to the caller here, not only to its parent box", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const { controller, sql, wakes } = yield* harness(gitAnswering(instabox, () => dirtyCheck));
+    const made = yield* instabox.client.create({
+      name: "nuko-box-n9",
+      snapshot: "nuko-worker",
+      idempotencyKey: "box-nested-9",
+      autoSuspend: "10m",
+      metadata: { "nuko-request": "box-nested-9", "managed-by": "nuko", "owner-env": owner },
+    });
+    yield* insertBox(sql, {
+      id: "box-nested-9",
+      box_name: "nuko-box-n9",
+      size: 4,
+      owner_environment: owner,
+      caller_thread_id: caller,
+      kind: "nested",
+      parent_thread_id: "thread-on-parent",
+      parent_environment_id: "parent-env",
+      depth: 2,
+      expires_at: "2099-01-01T00:00:00.000Z",
+      created_at: "2026-12-09T00:00:00.000Z",
+    });
+    yield* sql`UPDATE nuko_boxes SET box_id = ${made.id}, step = 'attach' WHERE id = 'box-nested-9'`;
+    yield* controller.sweep();
+    assert.notInclude(instabox.ops(), "remove");
+    expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:box-nested-9:kept"]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a nested box kept for its work is probed every 30 minutes, and deleted once saved", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let check = dirtyCheck;
+    let checks = 0;
+    const { controller, wakes } = yield* harness(
+      gitAnswering(instabox, () => {
+        checks++;
+        return check;
+      }),
+    );
+    yield* controller.nested({
+      parent: parentRow(1),
+      id: "box-nested-8",
+      threadId: "thread-on-parent",
+      boxName: "nuko-box-n8",
+      size: 4,
+      repository: null,
+    });
+    yield* controller.retireNested("box-nested-8");
+    // The reader's next pass, a minute later, leaves it alone: probing would keep it awake.
+    yield* TestClock.adjust("1 minute");
+    yield* controller.retireNested("box-nested-8");
+    assert.equal(checks, 1);
+    assert.notInclude(instabox.ops(), "remove");
+    check = cleanCheck;
+    yield* TestClock.adjust("29 minutes");
+    yield* controller.retireNested("box-nested-8");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
+    expect(wakes.filter((wake) => wake.key === "nuko-box:box-nested-8:kept")).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a file saved after the first git look, before the box closed, keeps the box", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let closed = false;
+    const client: InstaboxClientShape = {
+      ...instabox.client,
+      ssh: fakeSsh((id, command, timeoutMs) => {
+        if (command === closeBoxCommand) closed = true;
+        if (command === openBoxCommand) closed = false;
+        return command.includes("@@DONE")
+          ? closed
+            ? dirtyCheck
+            : cleanCheck
+          : instabox.client.ssh(id, loginShell(command), timeoutMs);
+      }),
+    };
+    const { controller, sql } = yield* harness(client);
+    yield* cutShortDelegate(instabox, sql);
+    yield* controller.sweep();
+    assert.notInclude(instabox.ops(), "remove");
+    expect(instabox.ops().filter((op) => op === "close" || op === "open")).toEqual([
+      "close",
+      "open",
+    ]);
+    assert.include((yield* readBox(sql, "cut"))?.last_error ?? "", "kept: deleting it would lose");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a failed removal is not tried again before the guard checks git again", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    let check = cleanCheck;
+    let attempts = 0;
+    const client: InstaboxClientShape = {
+      ...gitAnswering(instabox, () => check),
+      // The first removal fails, and meanwhile a file is saved there.
+      remove: (id) =>
+        Effect.suspend(() => {
+          attempts++;
+          if (attempts > 1) return instabox.client.remove(id);
+          check = dirtyCheck;
+          return Effect.fail(new InstaboxError({ op: "rm", message: "busy" }));
+        }),
+    };
+    const { controller, sql } = yield* harness(client);
+    yield* cutShortDelegate(instabox, sql);
+    yield* controller.sweep();
+    assert.equal(attempts, 1);
+    assert.include((yield* readBox(sql, "cut"))?.last_error ?? "", "kept: deleting it would lose");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "two cleanups of one box run one after the other, the second seeing the first's end",
+  () =>
+    Effect.gen(function* () {
+      const instabox = fakeInstabox();
+      const gate = yield* Deferred.make<void>();
+      let removes = 0;
+      const client: InstaboxClientShape = {
+        ...instabox.client,
+        // The first removal is still in flight when the second cleanup starts.
+        remove: (id) =>
+          Effect.suspend(() => {
+            removes++;
+            return removes === 1
+              ? Deferred.await(gate).pipe(Effect.andThen(instabox.client.remove(id)))
+              : instabox.client.remove(id);
+          }),
+      };
+      const { controller, sql } = yield* harness(client);
+      yield* cutShortDelegate(instabox, sql);
+      yield* sql`UPDATE nuko_boxes SET state = 'failed' WHERE id = 'cut'`;
+      const both = yield* Effect.all([controller.retryCleanups(), controller.retryCleanups()], {
+        concurrency: "unbounded",
+      }).pipe(Effect.forkChild);
+      for (let turn = 0; turn < 200; turn++) yield* Effect.yieldNow;
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(both);
+      assert.equal(removes, 1);
+      assert.isNotNull((yield* readBox(sql, "cut"))?.ended_at ?? null);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it("names a clone folder that could leave the request's folder `project`", () => {
+  assert.equal(cloneFolder("https://github.com/acme/nuko.git"), "nuko");
+  for (const url of ["https://github.com/acme/.", "https://github.com/acme/..", "git@h:a/..git"])
+    assert.equal(cloneFolder(url), "project", url);
+  assert.equal(cloneFolder("https://github.com/acme/.github"), ".github");
+});
+
 it.effect("the sweep retries a delete that failed, and restore marks ready boxes as managed", () =>
   Effect.gen(function* () {
     let removeFails = true;
@@ -1232,6 +1580,7 @@ it.effect("a clean nested box is deleted when its parent goes, once nothing runs
     assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "ready");
     expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);
     threads.busy = 0;
+    yield* TestClock.adjust("30 minutes");
     yield* controller.retireNested("box-nested-4");
     assert.equal((yield* readBox(sql, "box-nested-4"))?.state, "deleted");
     expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);

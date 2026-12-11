@@ -1,4 +1,15 @@
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+
+import { type BoxGitState, gitCheckCommand, lostWork, parseGitCheck } from "./boxGit.ts";
+import { type BoxShellResult, runOnBox } from "./boxShell.ts";
+import { type InstaboxClientShape, redact } from "./instabox.ts";
 import type { BoxThreadState } from "./lifetime.ts";
+
+const BOX_SSH_TIMEOUT_MS = 60_000;
+const GIT_CHECK_TIMEOUT_MS = 2 * 60_000;
+/** A box kept for its work is probed again at most this often, so it can still pause when idle. */
+const KEPT_RECHECK_MS = 30 * 60_000;
 
 /**
  * Every thread on the box, side chats included, read over `instabox ssh` from the box server's
@@ -55,4 +66,100 @@ export const threadsUnchanged = (
   if (after.some((thread) => thread.busy) || after.length !== before.length) return false;
   const seen = new Map(before.map((thread) => [thread.threadId, thread.updatedAt]));
   return after.every((thread) => seen.get(thread.threadId) === thread.updatedAt);
+};
+
+const ended = (
+  result:
+    | { readonly _tag: "Failure"; readonly failure: { readonly message: string } }
+    | { readonly _tag: "Success"; readonly success: BoxShellResult },
+) =>
+  result._tag === "Failure"
+    ? result.failure.message
+    : `exit ${result.success.exitCode}: ${redact(result.success.stderr.slice(-400)) || "no output"}`;
+
+/**
+ * The guard before any box is removed: `remove` (box closed) only when no thread runs, git is
+ * clean, and once closed the threads are unchanged and git is still clean; else `keep`, the box
+ * open again (a checkpointed box stays closed). A kept box is probed again only after 30 minutes.
+ */
+export const makeBoxSettle = (instabox: InstaboxClientShape) => {
+  const keptAt = new Map<string, number>();
+  const onBox = (boxId: string, command: string, marker: string) =>
+    runOnBox(instabox, boxId, command, BOX_SSH_TIMEOUT_MS).pipe(
+      Effect.map((result) => result.stdout.includes(marker)),
+      Effect.orElseSucceed(() => false),
+    );
+  const threadsOn = (boxId: string) =>
+    runOnBox(instabox, boxId, boxThreadsCommand, BOX_SSH_TIMEOUT_MS).pipe(Effect.result);
+  const gitOn = (requestId: string, boxId: string) =>
+    runOnBox(instabox, boxId, gitCheckCommand(requestId, null), GIT_CHECK_TIMEOUT_MS).pipe(
+      Effect.result,
+    );
+
+  const check = Effect.fn("Nuko.boxSettleCheck")(function* (
+    requestId: string,
+    boxId: string,
+    checkpointed: boolean,
+  ) {
+    const keep = (reason: string, git: BoxGitState | null = null) =>
+      ({ _tag: "keep", reason, lost: git !== null, git }) as const;
+    if (checkpointed && !(yield* onBox(boxId, closeBoxCommand, "@@CLOSED")))
+      return keep("the box could not be closed to new work");
+    // Git alone cannot see running work: a run or background work on any thread there, side
+    // chats included, keeps the box, as does a list that did not finish.
+    const listed = yield* threadsOn(boxId);
+    const threads = listed._tag === "Success" ? parseBoxThreads(listed.success.stdout) : null;
+    if (threads === null) return keep(`its threads could not be listed (${ended(listed)})`);
+    if (threads.some((thread) => thread.busy)) return keep("a thread there is still running");
+    const gitState = Effect.fn("Nuko.boxSettleGit")(function* () {
+      const checked = yield* gitOn(requestId, boxId);
+      const git = checked._tag === "Success" ? parseGitCheck(checked.success.stdout) : null;
+      if (git === null)
+        return keep(
+          `the git check did not finish (${ended(checked)}), so it may hold unsaved work`,
+        );
+      const lost = lostWork(git);
+      return lost === null ? git : keep(`deleting it would lose ${lost}`, git);
+    });
+    const first = yield* gitState();
+    if ("_tag" in first) return first;
+    if (checkpointed) return { _tag: "remove", reopen: Effect.void, git: first } as const;
+    const reopen = onBox(boxId, openBoxCommand, "@@OPENED").pipe(
+      Effect.flatMap((opened) =>
+        opened ? Effect.void : Effect.logWarning("Could not open a Nuko box again.", { boxId }),
+      ),
+    );
+    // Closed to every client, then listed and checked again: a run a client started after the
+    // first look, or a file saved through the box's terminal, keeps the box, which opens again.
+    if (!(yield* onBox(boxId, closeBoxCommand, "@@CLOSED"))) {
+      yield* reopen;
+      return keep("the box could not be closed to new work");
+    }
+    const relisted = yield* threadsOn(boxId);
+    const after = relisted._tag === "Success" ? parseBoxThreads(relisted.success.stdout) : null;
+    if (after === null || !threadsUnchanged(threads, after)) {
+      yield* reopen;
+      return keep("a thread there changed while it was being closed");
+    }
+    const last = yield* gitState();
+    if ("_tag" in last) {
+      yield* reopen;
+      return last;
+    }
+    return { _tag: "remove", reopen, git: last } as const;
+  });
+
+  return Effect.fn("Nuko.boxSettle")(function* (
+    requestId: string,
+    boxId: string,
+    checkpointed: boolean,
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const kept = keptAt.get(boxId);
+    if (kept !== undefined && nowMs - kept < KEPT_RECHECK_MS) return { _tag: "later" } as const;
+    const settled = yield* check(requestId, boxId, checkpointed);
+    if (settled._tag === "keep") keptAt.set(boxId, nowMs);
+    else keptAt.delete(boxId);
+    return settled;
+  });
 };

@@ -886,10 +886,13 @@ export const nukoBoxesLayer = Layer.effectDiscard(
       sql,
       instabox,
       ownerEnvironmentId,
-      // The parent-gone fallback shares the lifetime lock with the guarded delete.
+      // The parent-gone fallback and a failed task's cleanup share the lifetime lock with the
+      // guarded delete, which may be deleting the same ready nested box.
       controller: {
         ...controller,
         retireNested: (id: string) => lifetime.exclusive(controller.retireNested(id)),
+        failNested: (id: string, detail: string) =>
+          lifetime.exclusive(controller.failNested(id, detail)),
       },
       read: (environmentId, identify) =>
         callAsServer(environmentId, NukoPeerBoxRequests, { identify }).pipe(
