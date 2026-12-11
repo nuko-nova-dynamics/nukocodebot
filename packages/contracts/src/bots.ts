@@ -334,22 +334,72 @@ export function isBotChatMessage(message: {
   return message.createdBy === "user";
 }
 
+const RESTART_BACKGROUND_WORK_ONLY_SUMMARIES = new Set([
+  "T3 Code restarted and stopped background work",
+  "The agent runtime exited and stopped background work",
+]);
+const RESTART_BACKGROUND_WORK_NOTE_PREFIXES = [
+  "Note: the T3 server restarted, and this background work was cancelled before it finished.",
+  "Note: the agent runtime process exited, and this background work was cancelled before it finished.",
+] as const;
+const RESTART_CONTINUE_PROMPT_MARKER = "Continue where you left off.";
+const hasRestartContinueParagraph = (text: string): boolean =>
+  text.startsWith(RESTART_CONTINUE_PROMPT_MARKER) ||
+  text.includes(`\n\n${RESTART_CONTINUE_PROMPT_MARKER}`);
+
+/** Whether a turn-item id belongs to a server restart-continuation prompt (raw or percent-encoded). */
+export function isRestartContinuationTurnItemId(id: string): boolean {
+  return id.includes("restart-continuation:") || id.includes("restart-continuation%3A");
+}
+
 /**
- * The runs whose last reply a Bot's main chat shows: those a human chat message started or joined.
- * The history window can start inside a long turn and leave that message out, so a windowed
- * snapshot also names those runs in `nukoChatRunIds`.
+ * Whether a restart-continuation message only notifies the agent that background work from an
+ * already-settled turn was cancelled (not resuming an interrupted turn with "Continue where you
+ * left off."). In a Bot thread such wakes stay private unless the Bot calls `send_to_user`.
+ */
+export function isBotRestartBackgroundWorkNoticeMessage(message: {
+  readonly id?: string | undefined;
+  readonly text?: string | undefined;
+  readonly notification?: { readonly summary?: string | undefined } | undefined;
+}): boolean {
+  if (message.id !== undefined && !message.id.startsWith("message:restart-continuation:")) {
+    return false;
+  }
+  if (message.text !== undefined && hasRestartContinueParagraph(message.text)) {
+    return false;
+  }
+  if (
+    message.notification?.summary !== undefined &&
+    RESTART_BACKGROUND_WORK_ONLY_SUMMARIES.has(message.notification.summary)
+  ) {
+    return true;
+  }
+  return (
+    message.text !== undefined &&
+    RESTART_BACKGROUND_WORK_NOTE_PREFIXES.some((prefix) => message.text!.startsWith(prefix))
+  );
+}
+
+/**
+ * Runs whose final reply a Bot's main chat shows: human-started/joined runs and interrupted-turn
+ * continuations (mid-turn restart, usage-limit, or backup). Background wakes and settled-turn
+ * cancelled-work restart notices stay private; windowed snapshots also carry `nukoChatRunIds`.
  */
 export function botChatRunIds(projection: {
   readonly messages: ReadonlyArray<
     Parameters<typeof isBotChatMessage>[0] & {
       readonly role: string;
       readonly runId: string | null;
+      readonly text?: string | undefined;
+      readonly notification?: { readonly summary?: string | undefined } | undefined;
     }
   >;
   readonly runs?:
     | ReadonlyArray<{
         readonly id: string;
+        readonly userMessageId?: string | undefined;
         readonly restartContinuationOfRunId?: string | undefined;
+        readonly restartBackgroundWorkOnly?: true | undefined;
         readonly usageLimitContinuationOfRunId?: string | undefined;
         readonly manualContinuationOfRunId?: string | undefined;
         readonly backgroundContinuationOfRunId?: string | undefined;
@@ -359,25 +409,42 @@ export function botChatRunIds(projection: {
   readonly nukoChatRunIds?: ReadonlyArray<string> | undefined;
 }): Set<string> {
   const runIds = new Set<string>(projection.nukoChatRunIds);
+  const userMessageById = new Map<
+    string,
+    {
+      readonly id?: string | undefined;
+      readonly text?: string | undefined;
+      readonly notification?: { readonly summary?: string | undefined } | undefined;
+    }
+  >();
   for (const message of projection.messages) {
-    if (message.role === "user" && message.runId !== null && isBotChatMessage(message))
-      runIds.add(message.runId);
+    if (message.role === "user") {
+      if (message.id !== undefined) userMessageById.set(message.id, message);
+      if (message.runId !== null && isBotChatMessage(message)) runIds.add(message.runId);
+    }
   }
   const runs = projection.runs;
   if (runs !== undefined && runs.length > 0) {
-    for (const run of runs) {
-      if (run.nukoBotChatOwned === true) runIds.add(run.id);
-    }
     let added = true;
     while (added) {
       added = false;
       for (const run of runs) {
         if (runIds.has(run.id)) continue;
+        const restartParentId = (() => {
+          if (run.restartContinuationOfRunId === undefined) return undefined;
+          if (run.restartBackgroundWorkOnly === true) return undefined;
+          const starter =
+            (run.userMessageId !== undefined
+              ? userMessageById.get(run.userMessageId)
+              : undefined) ??
+            userMessageById.get(`message:restart-continuation:${run.restartContinuationOfRunId}`);
+          if (starter !== undefined && isBotRestartBackgroundWorkNoticeMessage(starter)) {
+            return undefined;
+          }
+          return run.restartContinuationOfRunId;
+        })();
         const parentId =
-          run.restartContinuationOfRunId ??
-          run.usageLimitContinuationOfRunId ??
-          run.manualContinuationOfRunId ??
-          run.backgroundContinuationOfRunId;
+          restartParentId ?? run.usageLimitContinuationOfRunId ?? run.manualContinuationOfRunId;
         if (parentId !== undefined && runIds.has(parentId)) {
           runIds.add(run.id);
           added = true;

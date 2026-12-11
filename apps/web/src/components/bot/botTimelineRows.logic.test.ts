@@ -1246,69 +1246,81 @@ describe("deriveBotTimelineRows", () => {
     ]);
   });
 
-  it("shows the final reply of a subagent wake continuing a human turn while hiding private routine subagent wakes", () => {
+  it("keeps background task wakes and settled-turn cancelled-work restart notices private, showing only explicit send_to_user bubbles", () => {
     const rHuman = RunId.make("run-human-review");
-    const rHumanWake = RunId.make("run-human-subagent-wake");
-    const rRoutineWake = RunId.make("run-routine-subagent-wake");
+    const rBgWake = RunId.make("run-human-bg-wake");
+    const rSettledRestart = RunId.make("run-settled-restart-wake");
 
-    const humanSubagentNotice = work("w-subagent-done-human", 2, {
-      runId: rHumanWake,
+    const bgNotice = work("w-bg-done", 2, {
+      runId: rBgWake,
       itemType: "notification",
       projectedItem: {
         item: {
           type: "notification",
           id: "turn-item:message:message:thread:bot:ordinal:1:abc",
-          runId: rHumanWake,
-          source: { kind: "subagent" },
+          runId: rBgWake,
+          source: { kind: "command" },
           outcome: "completed",
-          summary: 'Subagent "Email sweep" finished',
+          summary: 'Command "ACE test" finished',
         },
       } as never,
     });
-    const routineSubagentNotice = work("w-subagent-done-routine", 5, {
-      runId: rRoutineWake,
+    const settledRestartNotice = work("w-settled-restart", 5, {
+      runId: rSettledRestart,
       itemType: "notification",
       projectedItem: {
         item: {
           type: "notification",
-          id: "turn-item:message:message:thread:bot:ordinal:1:def",
-          runId: rRoutineWake,
-          source: { kind: "subagent" },
-          outcome: "completed",
-          summary: 'Subagent "Sentry reader" finished',
+          id: `turn-item:message:restart-continuation:${rHuman}`,
+          runId: rSettledRestart,
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "T3 Code restarted and stopped background work",
+          detail:
+            "Note: the T3 server restarted, and this background work was cancelled before it finished.",
         },
       } as never,
     });
 
-    const uReview = message(
-      "u-review",
-      "user",
-      0,
-      "Review emails and give me a handout.",
-      rHuman,
-    ) as Extract<TimelineEntry, { kind: "message" }>;
+    const uReview = message("u-review", "user", 0, "Test ACE Music on my OLED.", rHuman) as Extract<
+      TimelineEntry,
+      { kind: "message" }
+    >;
     const timelineEntries: TimelineEntry[] = [
       { ...uReview, message: { ...uReview.message, creationSource: "web" } },
-      message("a-still-working", "assistant", 1, "Still working: three readers running.", rHuman),
-      humanSubagentNotice,
-      message("a-intermediate", "assistant", 3, "Published the handout, saving notes.", rHumanWake),
-      work("w-save-note", 4, { runId: rHumanWake }),
-      message("a-handout-final", "assistant", 5, "Here is the handout link.", rHumanWake),
-      routineSubagentNotice,
-      message("a-routine-private", "assistant", 6, "Private routine summary.", rRoutineWake),
+      message("a-started", "assistant", 1, "Started the test in the background.", rHuman),
+      bgNotice,
+      {
+        kind: "sent-message",
+        id: "sent-ace-oled",
+        createdAt: "2026-12-11T19:01:00.000Z",
+        runId: rBgWake,
+        text: "ACE Music works on your OLED.",
+      },
+      message(
+        "a-bg-private-note",
+        "assistant",
+        4,
+        "ACE Music works on Julio's OLED, and I've told him.",
+        rBgWake,
+      ),
+      settledRestartNotice,
+      message(
+        "a-restart-private-note",
+        "assistant",
+        6,
+        "I'd already told Julio it was installing, so I'm not sending a separate message.",
+        rSettledRestart,
+      ),
     ];
 
-    const knownChatRunIds = new Set<string>([rHuman, rHumanWake]);
+    const knownChatRunIds = new Set<string>([rHuman]);
     const defaultRows = deriveBotTimelineRows(
       { timelineEntries, isWorking: false },
       null,
       knownChatRunIds,
     ).filter((row) => row.kind !== "bot-presence");
-    expect(defaultRows.map((row) => row.id)).toEqual([
-      "u-review",
-      "a-still-working",
-      "a-handout-final",
-    ]);
+    expect(defaultRows.map((row) => row.id)).toEqual(["u-review", "a-started", "sent-ace-oled"]);
 
     const devRows = deriveBotTimelineRows(
       { timelineEntries, isWorking: false },
@@ -1322,11 +1334,12 @@ describe("deriveBotTimelineRows", () => {
     ).filter((row) => row.kind !== "bot-presence");
     expect(devRows.map((row) => [row.id, row.nukoSystemActivity ?? null])).toEqual([
       ["u-review", null],
-      ["a-still-working", null],
-      ["w-subagent-done-human", "system-notification"],
-      ["a-handout-final", null],
-      ["w-subagent-done-routine", "system-notification"],
-      ["a-routine-private", "system-reply"],
+      ["a-started", null],
+      ["w-bg-done", "system-notification"],
+      ["sent-ace-oled", null],
+      ["a-bg-private-note", "system-reply"],
+      ["w-settled-restart", "system-notification"],
+      ["a-restart-private-note", "system-reply"],
     ]);
   });
 });

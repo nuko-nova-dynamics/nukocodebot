@@ -120,6 +120,9 @@ const world = (
       readonly userMessageId?: MessageId;
       readonly restartContinuationOfRunId?: RunId;
       readonly backgroundContinuationOfRunId?: RunId;
+      readonly requestedAt?: DateTime.Utc;
+      readonly startedAt?: DateTime.Utc | null;
+      readonly completedAt?: DateTime.Utc | null;
     }>;
     readonly replies?: ReadonlyArray<{ readonly at: number; readonly text: string }>;
     readonly activeRunId?: RunId | null;
@@ -172,14 +175,25 @@ const world = (
       getThreadRecords: (
         _threadId: ThreadId,
         fields: ReadonlyArray<string>,
-        filter: { readonly runIds?: ReadonlyArray<RunId>; readonly turnItemRunId?: RunId },
+        filter: {
+          readonly runIds?: ReadonlyArray<RunId>;
+          readonly latestRunLimit?: number;
+          readonly turnItemRunId?: RunId;
+        } = {},
       ) =>
         Effect.succeed(
           fields[0] === "runs"
             ? {
-                runs: (input.runs ?? [{ id: firstRunId, ordinal: 1 }]).filter(
-                  (run) => filter.runIds === undefined || filter.runIds.includes(run.id),
-                ),
+                runs: (() => {
+                  const filtered = (input.runs ?? [{ id: firstRunId, ordinal: 1 }]).filter(
+                    (run) => filter.runIds === undefined || filter.runIds.includes(run.id),
+                  );
+                  return filter.latestRunLimit === undefined
+                    ? filtered
+                    : [...filtered]
+                        .sort((left, right) => right.ordinal - left.ordinal)
+                        .slice(0, filter.latestRunLimit);
+                })(),
               }
             : fields[0] === "turnItems"
               ? {
@@ -876,6 +890,303 @@ it.effect(
       assert.deepStrictEqual(bgWorld.config().chatLine, {
         at: iso(2_000),
         text: "Watching the deploy.",
+      });
+
+      // Backfill repairs a pre-fix chatLine polluted by a background wake or settled-turn restart notice.
+      const repairHumanRun = RunId.make("run-repair-human");
+      const repairBgRun = RunId.make("run-repair-bg");
+      const repairSettledRestartRun = RunId.make("run-repair-settled-restart");
+      const repairWorld = world({
+        runs: [
+          { id: repairHumanRun, ordinal: 1, userMessageId: MessageId.make("julio-install") },
+          {
+            id: repairBgRun,
+            ordinal: 2,
+            backgroundContinuationOfRunId: repairHumanRun,
+            userMessageId: MessageId.make("bg-wake-install"),
+          },
+          {
+            id: repairSettledRestartRun,
+            ordinal: 3,
+            restartContinuationOfRunId: repairHumanRun,
+            userMessageId: MessageId.make(`message:restart-continuation:${repairHumanRun}`),
+          },
+        ],
+        initialChatLine: {
+          at: iso(5_000),
+          text: "I'd already told Julio it was installing, so I'm not sending a separate message.",
+        },
+        turnItemsByRun: {
+          [repairHumanRun]: [
+            userItem("julio-install", 1_000, "Install the update.", {
+              runId: repairHumanRun,
+              ordinal: 1,
+            }),
+            assistantItem("reply-install", 2_000, "Update is installing now.", {
+              runId: repairHumanRun,
+              ordinal: 2,
+            }),
+          ],
+          [repairBgRun]: [
+            notificationItem("bg-install-done", 3_000, "Background command finished", {
+              runId: repairBgRun,
+              ordinal: 1,
+            }),
+            assistantItem("bg-private-note", 3_500, "Private check note about Julio.", {
+              runId: repairBgRun,
+              ordinal: 2,
+            }),
+          ],
+          [repairSettledRestartRun]: [
+            notificationItem(
+              `turn-item:message:message%3Arestart-continuation%3A${encodeURIComponent(repairHumanRun)}`,
+              4_000,
+              "T3 Code restarted and stopped background work",
+              {
+                runId: repairSettledRestartRun,
+                ordinal: 1,
+              },
+            ),
+            assistantItem(
+              "restart-private-note",
+              5_000,
+              "I'd already told Julio it was installing, so I'm not sending a separate message.",
+              {
+                runId: repairSettledRestartRun,
+                ordinal: 2,
+              },
+            ),
+          ],
+        },
+      });
+      yield* repairWorld.reactor.backfill();
+      assert.deepStrictEqual(repairWorld.config().chatLine, {
+        at: iso(2_000),
+        text: "Update is installing now.",
+      });
+
+      // Backfill still repairs a polluted chatLine even after >10 silent routine runs push it past the latest-10 cap.
+      const silentRoutineRuns = Array.from({ length: 12 }, (_, idx) => {
+        const ordinal = idx + 4;
+        const t = (ordinal + 10) * 10_000;
+        return {
+          id: RunId.make(`run-silent-routine-${ordinal}`),
+          ordinal,
+          userMessageId: MessageId.make(`routine-wake:silent:${ordinal}`),
+          requestedAt: DateTime.makeUnsafe(t),
+          startedAt: DateTime.makeUnsafe(t),
+          completedAt: DateTime.makeUnsafe(t + 1_000),
+        };
+      });
+      const deepRepairWorld = world({
+        runs: [
+          {
+            id: repairHumanRun,
+            ordinal: 1,
+            userMessageId: MessageId.make("julio-install"),
+            requestedAt: DateTime.makeUnsafe(1_000),
+            startedAt: DateTime.makeUnsafe(1_000),
+            completedAt: DateTime.makeUnsafe(2_000),
+          },
+          {
+            id: repairSettledRestartRun,
+            ordinal: 2,
+            restartContinuationOfRunId: repairHumanRun,
+            userMessageId: MessageId.make(`message:restart-continuation:${repairHumanRun}`),
+            requestedAt: DateTime.makeUnsafe(4_000),
+            startedAt: DateTime.makeUnsafe(4_000),
+            completedAt: DateTime.makeUnsafe(5_000),
+          },
+          ...silentRoutineRuns,
+        ],
+        initialChatLine: {
+          at: iso(5_000),
+          text: "I'd already told Julio it was installing, so I'm not sending a separate message.",
+        },
+        turnItemsByRun: {
+          [repairHumanRun]: [
+            userItem("julio-install", 1_000, "Install the update.", {
+              runId: repairHumanRun,
+              ordinal: 1,
+            }),
+            assistantItem("reply-install", 2_000, "Update is installing now.", {
+              runId: repairHumanRun,
+              ordinal: 2,
+            }),
+          ],
+          [repairSettledRestartRun]: [
+            notificationItem(
+              `turn-item:message:message%3Arestart-continuation%3A${encodeURIComponent(repairHumanRun)}`,
+              4_000,
+              "T3 Code restarted and stopped background work",
+              {
+                runId: repairSettledRestartRun,
+                ordinal: 1,
+              },
+            ),
+            assistantItem(
+              "restart-private-note",
+              5_000,
+              "I'd already told Julio it was installing, so I'm not sending a separate message.",
+              {
+                runId: repairSettledRestartRun,
+                ordinal: 2,
+              },
+            ),
+          ],
+          ...Object.fromEntries(silentRoutineRuns.map((r) => [r.id, []])),
+        },
+      });
+      yield* deepRepairWorld.reactor.backfill();
+      assert.deepStrictEqual(deepRepairWorld.config().chatLine, {
+        at: iso(2_000),
+        text: "Update is installing now.",
+      });
+
+      // 10th-newest run took >5s to finish and leaked, while the 11th run holds the valid replacement.
+      const nineSilentRuns = Array.from({ length: 9 }, (_, idx) => {
+        const ordinal = idx + 3;
+        const t = (ordinal + 10) * 10_000;
+        return {
+          id: RunId.make(`run-nine-silent-${ordinal}`),
+          ordinal,
+          userMessageId: MessageId.make(`routine-wake:nine:${ordinal}`),
+          requestedAt: DateTime.makeUnsafe(t),
+          startedAt: DateTime.makeUnsafe(t),
+          completedAt: DateTime.makeUnsafe(t + 1_000),
+        };
+      });
+      const boundaryLeakWorld = world({
+        runs: [
+          {
+            id: repairHumanRun,
+            ordinal: 1,
+            userMessageId: MessageId.make("julio-install"),
+            requestedAt: DateTime.makeUnsafe(1_000),
+            startedAt: DateTime.makeUnsafe(1_000),
+            completedAt: DateTime.makeUnsafe(2_000),
+          },
+          {
+            id: repairSettledRestartRun,
+            ordinal: 2,
+            restartContinuationOfRunId: repairHumanRun,
+            userMessageId: MessageId.make(`message:restart-continuation:${repairHumanRun}`),
+            requestedAt: DateTime.makeUnsafe(3_000),
+            startedAt: DateTime.makeUnsafe(3_000),
+            completedAt: DateTime.makeUnsafe(20_000),
+          },
+          ...nineSilentRuns,
+        ],
+        initialChatLine: {
+          at: iso(20_000),
+          text: "Slow settled-restart private note.",
+        },
+        turnItemsByRun: {
+          [repairHumanRun]: [
+            userItem("julio-install", 1_000, "Install the update.", {
+              runId: repairHumanRun,
+              ordinal: 1,
+            }),
+            assistantItem("reply-install", 2_000, "Update is installing now.", {
+              runId: repairHumanRun,
+              ordinal: 2,
+            }),
+          ],
+          [repairSettledRestartRun]: [
+            notificationItem(
+              `turn-item:message:message%3Arestart-continuation%3A${encodeURIComponent(repairHumanRun)}`,
+              3_000,
+              "T3 Code restarted and stopped background work",
+              { runId: repairSettledRestartRun, ordinal: 1 },
+            ),
+            assistantItem("slow-private-note", 20_000, "Slow settled-restart private note.", {
+              runId: repairSettledRestartRun,
+              ordinal: 2,
+            }),
+          ],
+          ...Object.fromEntries(nineSilentRuns.map((r) => [r.id, []])),
+        },
+      });
+      yield* boundaryLeakWorld.reactor.backfill();
+      assert.deepStrictEqual(boundaryLeakWorld.config().chatLine, {
+        at: iso(2_000),
+        text: "Update is installing now.",
+      });
+
+      // A mid-turn restart of a settled-restart wake inherits no human ownership and is also repaired.
+      const chainedRestartRun = RunId.make("run-repair-chained-restart");
+      const chainedRestartWorld = world({
+        runs: [
+          {
+            id: repairHumanRun,
+            ordinal: 1,
+            userMessageId: MessageId.make("julio-install"),
+            requestedAt: DateTime.makeUnsafe(1_000),
+            startedAt: DateTime.makeUnsafe(1_000),
+            completedAt: DateTime.makeUnsafe(2_000),
+          },
+          {
+            id: repairSettledRestartRun,
+            ordinal: 2,
+            restartContinuationOfRunId: repairHumanRun,
+            userMessageId: MessageId.make(`message:restart-continuation:${repairHumanRun}`),
+            requestedAt: DateTime.makeUnsafe(4_000),
+            startedAt: DateTime.makeUnsafe(4_000),
+            completedAt: DateTime.makeUnsafe(5_000),
+          },
+          {
+            id: chainedRestartRun,
+            ordinal: 3,
+            restartContinuationOfRunId: repairSettledRestartRun,
+            userMessageId: MessageId.make(
+              `message:restart-continuation:${repairSettledRestartRun}`,
+            ),
+            requestedAt: DateTime.makeUnsafe(6_000),
+            startedAt: DateTime.makeUnsafe(6_000),
+            completedAt: DateTime.makeUnsafe(7_000),
+          },
+        ],
+        initialChatLine: {
+          at: iso(7_000),
+          text: "Finished the restarted private wake.",
+        },
+        turnItemsByRun: {
+          [repairHumanRun]: [
+            userItem("julio-install", 1_000, "Install the update.", {
+              runId: repairHumanRun,
+              ordinal: 1,
+            }),
+            assistantItem("reply-install", 2_000, "Update is installing now.", {
+              runId: repairHumanRun,
+              ordinal: 2,
+            }),
+          ],
+          [repairSettledRestartRun]: [
+            notificationItem(
+              `turn-item:message:message%3Arestart-continuation%3A${encodeURIComponent(repairHumanRun)}`,
+              4_000,
+              "T3 Code restarted and stopped background work",
+              { runId: repairSettledRestartRun, ordinal: 1 },
+            ),
+          ],
+          [chainedRestartRun]: [
+            notificationItem(
+              `turn-item:message:message%3Arestart-continuation%3A${encodeURIComponent(repairSettledRestartRun)}`,
+              6_000,
+              "T3 Code restarted mid-turn and resumed",
+              { runId: chainedRestartRun, ordinal: 1 },
+            ),
+            assistantItem("chained-private-note", 7_000, "Finished the restarted private wake.", {
+              runId: chainedRestartRun,
+              ordinal: 2,
+            }),
+          ],
+        },
+      });
+      yield* chainedRestartWorld.reactor.backfill();
+      assert.deepStrictEqual(chainedRestartWorld.config().chatLine, {
+        at: iso(2_000),
+        text: "Update is installing now.",
       });
     }),
 );

@@ -34,12 +34,7 @@ import {
 import { buildNukoPushDelivery } from "../push/events.ts";
 import { classifyApnsPushResponse } from "../push/service.ts";
 import { nukoBotConfigPatch } from "../botChain.ts";
-import {
-  nukoIsBackgroundSourceHumanOwned,
-  nukoLoadRunHumanReplies,
-  nukoMessaged,
-  nukoRunContinuationChain,
-} from "./messagedKind.ts";
+import { nukoLoadRunHumanReplies, nukoMessaged, nukoRunContinuationChain } from "./messagedKind.ts";
 import {
   ensureUserDeliveryOutboxTable,
   hasAllOutboxSendDeliveries,
@@ -1347,19 +1342,25 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
     );
 
     it.effect(
-      "delivers final replies of background subagent continuations from human turns while keeping routine subagent wakes private",
+      "keeps background-task wakes and settled-turn cancelled-work restart notices private while delivering send_to_user and interrupted-turn restarts",
       () =>
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           const runHuman = RunId.make("run:bg-vis:human");
           const runHumanWake = RunId.make("run:bg-vis:human-wake");
+          const runInterruptedRestart = RunId.make("run:bg-vis:interrupted-restart");
+          const runSettledRestartFlagged = RunId.make("run:bg-vis:settled-restart-flagged");
+          const runSettledRestartLegacy = RunId.make("run:bg-vis:settled-restart-legacy");
           const runRoutine = RunId.make("run:bg-vis:routine");
           const runRoutineWake = RunId.make("run:bg-vis:routine-wake");
+          const runDream = RunId.make("run:bg-vis:dream");
+          const runDreamWake = RunId.make("run:bg-vis:dream-wake");
+
           const julioMsg = makeMessage(
             MessageId.make("msg:bg-vis:julio"),
             runHuman,
             "user",
-            "Review JWC emails",
+            "Test ACE Music on my OLED",
             0,
             { createdBy: "user", creationSource: "web" },
           );
@@ -1371,12 +1372,78 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             60_000,
             { createdBy: "agent", creationSource: "provider" },
           );
-          const humanWakeReply = makeMessage(
+          const humanWakeClosingNote = makeMessage(
             MessageId.make("msg:bg-vis:human-wake-reply"),
             runHumanWake,
             "assistant",
-            "Here is the finished handout link.",
+            "ACE Music works on Julio's OLED, and I've told him.",
             120_000,
+          );
+          const interruptedRestartMsg = {
+            ...makeMessage(
+              MessageId.make(`message:restart-continuation:${runHuman}`),
+              runInterruptedRestart,
+              "user",
+              "Continue where you left off. Your last turn was cut short.",
+              130_000,
+              { createdBy: "agent", creationSource: "server" },
+            ),
+            notification: {
+              source: { kind: "system" as const },
+              outcome: "updated" as const,
+              summary: "T3 Code restarted and resumed this turn",
+            },
+          };
+          const interruptedRestartReply = makeMessage(
+            MessageId.make("msg:bg-vis:interrupted-restart-reply"),
+            runInterruptedRestart,
+            "assistant",
+            "Finished answering your question after restart.",
+            135_000,
+          );
+          const settledRestartFlaggedMsg = {
+            ...makeMessage(
+              MessageId.make(`message:restart-continuation:${runInterruptedRestart}`),
+              runSettledRestartFlagged,
+              "user",
+              "Note: the T3 server restarted, and this background work was cancelled before it finished.",
+              140_000,
+              { createdBy: "agent", creationSource: "server" },
+            ),
+            notification: {
+              source: { kind: "system" as const },
+              outcome: "updated" as const,
+              summary: "T3 Code restarted and stopped background work",
+            },
+          };
+          const settledRestartFlaggedReply = makeMessage(
+            MessageId.make("msg:bg-vis:settled-restart-flagged-reply"),
+            runSettledRestartFlagged,
+            "assistant",
+            "I'd already told Julio it was installing, so I'm not sending a separate message.",
+            145_000,
+          );
+          const settledRestartLegacyMsg = {
+            ...makeMessage(
+              MessageId.make(`message:restart-continuation:${runSettledRestartFlagged}`),
+              runSettledRestartLegacy,
+              "user",
+              "Note: the T3 server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:\n- subagent: Continue where you left off. (id a1)",
+              150_000,
+              { createdBy: "agent", creationSource: "server" },
+            ),
+            notification: {
+              source: { kind: "system" as const },
+              outcome: "updated" as const,
+              summary: "T3 Code restarted and stopped background work",
+            },
+          };
+          const settledRestartLegacyReply = makeMessage(
+            MessageId.make("msg:bg-vis:settled-restart-legacy-reply"),
+            runSettledRestartLegacy,
+            "assistant",
+            "Legacy pre-fix cancelled-work closing note about Julio.",
+            155_000,
           );
           const routineMsg = makeMessage(
             MessageId.make("routine-wake:sentry:1"),
@@ -1401,26 +1468,88 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             "Private routine subagent note.",
             300_000,
           );
+          const dreamStarter = makeMessage(
+            MessageId.make("nuko-list-only:routine-wake:dream:1"),
+            runDream,
+            "user",
+            "Nightly dream",
+            310_000,
+            { createdBy: "agent", creationSource: "server" },
+          );
+          const dreamWakeMsg = makeMessage(
+            MessageId.make("msg:bg-vis:dream-wake"),
+            runDreamWake,
+            "user",
+            "Background task completed.",
+            320_000,
+            { createdBy: "agent", creationSource: "provider" },
+          );
 
           const rHuman = makeRun(runHuman, 1, julioMsg.id, { status: "completed" });
           const rHumanWake = makeRun(runHumanWake, 2, humanWakeMsg.id, {
             status: "completed",
             completedAt: at(120_000),
             backgroundContinuationOfRunId: runHuman,
+            nukoBotChatOwned: true,
           });
-          const rRoutine = makeRun(runRoutine, 3, routineMsg.id, { status: "completed" });
-          const rRoutineWake = makeRun(runRoutineWake, 4, routineWakeMsg.id, {
+          const rInterruptedRestart = makeRun(runInterruptedRestart, 3, interruptedRestartMsg.id, {
+            status: "completed",
+            completedAt: at(135_000),
+            restartContinuationOfRunId: runHuman,
+          });
+          const rSettledRestartFlagged = makeRun(
+            runSettledRestartFlagged,
+            4,
+            settledRestartFlaggedMsg.id,
+            {
+              status: "completed",
+              completedAt: at(145_000),
+              restartContinuationOfRunId: runInterruptedRestart,
+              restartBackgroundWorkOnly: true,
+            },
+          );
+          const rSettledRestartLegacy = makeRun(
+            runSettledRestartLegacy,
+            5,
+            settledRestartLegacyMsg.id,
+            {
+              status: "completed",
+              completedAt: at(155_000),
+              restartContinuationOfRunId: runHuman,
+            },
+          );
+          const rRoutine = makeRun(runRoutine, 6, routineMsg.id, { status: "completed" });
+          const rRoutineWake = makeRun(runRoutineWake, 7, routineWakeMsg.id, {
             status: "completed",
             completedAt: at(300_000),
             backgroundContinuationOfRunId: runRoutine,
           });
+          const rDream = makeRun(runDream, 8, dreamStarter.id, { status: "completed" });
+          const rDreamWake = makeRun(runDreamWake, 9, dreamWakeMsg.id, {
+            status: "completed",
+            backgroundContinuationOfRunId: runDream,
+          });
 
           yield* seedProjectionTables(sql, {
-            runs: [rHuman, rHumanWake, rRoutine, rRoutineWake],
+            runs: [
+              rHuman,
+              rHumanWake,
+              rInterruptedRestart,
+              rSettledRestartFlagged,
+              rSettledRestartLegacy,
+              rRoutine,
+              rRoutineWake,
+            ],
             messages: [
               julioMsg,
               humanWakeMsg,
-              humanWakeReply,
+              humanWakeClosingNote,
+              interruptedRestartMsg,
+              interruptedRestartReply,
+              settledRestartFlaggedMsg,
+              settledRestartFlaggedReply,
+              settledRestartLegacyMsg,
+              settledRestartLegacyReply,
               routineMsg,
               routineWakeMsg,
               routineWakeReply,
@@ -1430,20 +1559,41 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           const chatRuns = yield* readNukoChatRunIds(sql, botId, [
             runHuman,
             runHumanWake,
+            runInterruptedRestart,
+            runSettledRestartFlagged,
+            runSettledRestartLegacy,
             runRoutine,
             runRoutineWake,
           ]);
-          assert.sameMembers([...chatRuns], [runHuman, runHumanWake]);
+          assert.sameMembers([...chatRuns], [runHuman, runInterruptedRestart]);
 
           const store = makeMemoryProjectionStore({
-            runs: [rHuman, rHumanWake, rRoutine, rRoutineWake],
+            runs: [
+              rHuman,
+              rHumanWake,
+              rInterruptedRestart,
+              rSettledRestartFlagged,
+              rSettledRestartLegacy,
+              rRoutine,
+              rRoutineWake,
+              rDream,
+              rDreamWake,
+            ],
             messages: [
               julioMsg,
               humanWakeMsg,
-              humanWakeReply,
+              humanWakeClosingNote,
+              interruptedRestartMsg,
+              interruptedRestartReply,
+              settledRestartFlaggedMsg,
+              settledRestartFlaggedReply,
+              settledRestartLegacyMsg,
+              settledRestartLegacyReply,
               routineMsg,
               routineWakeMsg,
               routineWakeReply,
+              dreamStarter,
+              dreamWakeMsg,
             ],
             turnItems: [
               makeUserItem(julioMsg, 1),
@@ -1454,294 +1604,111 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
                 ordinal: 1,
                 type: "notification",
                 status: "completed",
-                source: { kind: "subagent" },
+                source: { kind: "command" },
                 outcome: "completed",
-                summary: 'Subagent "Email sweep" finished',
+                summary: 'Command "ACE test" finished',
                 startedAt: at(60_000),
                 completedAt: at(60_000),
                 updatedAt: at(60_000),
               } as unknown as OrchestrationV2TurnItem,
-              makeAssistantItem(humanWakeReply, 2),
+              makeSendToUserItem(
+                TurnItemId.make("turn-item:bg-vis:send-to-user"),
+                runHumanWake,
+                "ACE Music works on your OLED.",
+                110_000,
+              ),
+              makeAssistantItem(humanWakeClosingNote, 3),
+              makeAssistantItem(interruptedRestartReply, 2),
+              makeAssistantItem(settledRestartFlaggedReply, 2),
+              makeAssistantItem(settledRestartLegacyReply, 2),
               makeUserItem(routineMsg, 1),
-              {
-                id: TurnItemId.make("turn-item:bg-vis:routine-notice"),
-                threadId: botId,
-                runId: runRoutineWake,
-                ordinal: 1,
-                type: "notification",
-                status: "completed",
-                source: { kind: "subagent" },
-                outcome: "completed",
-                summary: 'Subagent "Sentry check" finished',
-                startedAt: at(240_000),
-                completedAt: at(240_000),
-                updatedAt: at(240_000),
-              } as unknown as OrchestrationV2TurnItem,
               makeAssistantItem(routineWakeReply, 2),
-            ],
-            botConfig: { enabled: true, muteChildren: false },
-          });
-
-          const humanReplies = yield* nukoLoadRunHumanReplies(
-            store as never,
-            botId,
-            runHumanWake,
-            humanWakeMsg,
-          );
-          assert.lengthOf(humanReplies, 1);
-          assert.strictEqual(humanReplies[0]!.text, "Here is the finished handout link.");
-
-          const humanMessaged = yield* nukoMessaged(
-            store as never,
-            botId,
-            runHumanWake,
-            humanWakeMsg,
-          );
-          assert.strictEqual(humanMessaged.nukoBotChain.messagedPriority, "reply");
-          assert.strictEqual(
-            humanMessaged.nukoBotChain.messagePreview,
-            "Here is the finished handout link.",
-          );
-
-          const routineReplies = yield* nukoLoadRunHumanReplies(
-            store as never,
-            botId,
-            runRoutineWake,
-            routineWakeMsg,
-          );
-          assert.lengthOf(routineReplies, 0);
-        }),
-    );
-
-    it.effect(
-      "captures background launch ownership before later steers and keeps private-wake policy off background links",
-      () =>
-        Effect.gen(function* () {
-          const runRoutine = RunId.make("run:bg-steer:routine");
-          const runRoutineWakeBeforeSteer = RunId.make("run:bg-steer:routine-wake-before");
-          const runRoutineWakeAfterSteer = RunId.make("run:bg-steer:routine-wake-after");
-          const runHuman = RunId.make("run:bg-steer:human");
-          const runDream = RunId.make("run:bg-steer:dream");
-          const runDreamWake = RunId.make("run:bg-steer:dream-wake");
-
-          const routineStarter = makeMessage(
-            MessageId.make("routine-wake:sentry:2"),
-            runRoutine,
-            "user",
-            "Routine Sentry check",
-            0,
-            { createdBy: "agent", creationSource: "server" },
-          );
-          const ownerSteer = makeMessage(
-            MessageId.make("msg:bg-steer:owner-steer"),
-            runRoutine,
-            "user",
-            "Also check my contract email",
-            60_000,
-          );
-          const routineWakeBeforeMsg = makeMessage(
-            MessageId.make("msg:bg-steer:wake-before"),
-            runRoutineWakeBeforeSteer,
-            "user",
-            "Background task completed.",
-            120_000,
-            { createdBy: "agent", creationSource: "provider" },
-          );
-          const routineWakeBeforeReply = makeMessage(
-            MessageId.make("msg:bg-steer:wake-before-reply"),
-            runRoutineWakeBeforeSteer,
-            "assistant",
-            "Private Sentry crash log details.",
-            121_000,
-          );
-          const routineWakeAfterMsg = makeMessage(
-            MessageId.make("msg:bg-steer:wake-after"),
-            runRoutineWakeAfterSteer,
-            "user",
-            "Background task completed.",
-            180_000,
-            { createdBy: "agent", creationSource: "provider" },
-          );
-          const routineWakeAfterReply = makeMessage(
-            MessageId.make("msg:bg-steer:wake-after-reply"),
-            runRoutineWakeAfterSteer,
-            "assistant",
-            "Contract email findings ready.",
-            181_000,
-          );
-
-          const humanStarter = makeMessage(
-            MessageId.make("msg:bg-steer:human-start"),
-            runHuman,
-            "user",
-            "Check the email inbox",
-            200_000,
-          );
-          const peerSteer = makeMessage(
-            MessageId.make("msg:bg-steer:peer-steer"),
-            runHuman,
-            "user",
-            "Peer Bot follow-up",
-            240_000,
-            { senderThreadId: ThreadId.make("thread:peer-bot") },
-          );
-
-          const dreamStarter = makeMessage(
-            MessageId.make("nuko-list-only:routine-wake:dream:1"),
-            runDream,
-            "user",
-            "Nightly dream",
-            300_000,
-            { createdBy: "agent", creationSource: "server" },
-          );
-          const dreamWakeMsg = makeMessage(
-            MessageId.make("msg:bg-steer:dream-wake"),
-            runDreamWake,
-            "user",
-            "Background task completed.",
-            360_000,
-            { createdBy: "agent", creationSource: "provider" },
-          );
-
-          const routineTaskBeforeId = TurnItemId.make("turn-item:bg-steer:routine-task-before");
-          const routineTaskAfterId = TurnItemId.make("turn-item:bg-steer:routine-task-after");
-          const humanTaskBeforePeerId = TurnItemId.make("turn-item:bg-steer:human-task-before");
-          const humanTaskAfterPeerId = TurnItemId.make("turn-item:bg-steer:human-task-after");
-          const makeCommandItem = (
-            id: TurnItemId,
-            runId: RunId,
-            ordinal: number,
-          ): OrchestrationV2TurnItem =>
-            ({
-              id,
-              threadId: botId,
-              runId,
-              ordinal,
-              type: "command_execution",
-              status: "completed",
-              command: "check.sh",
-              startedAt: at(ordinal * 1_000),
-              completedAt: at(ordinal * 1_000),
-              updatedAt: at(ordinal * 1_000),
-            }) as unknown as OrchestrationV2TurnItem;
-
-          const rRoutine = makeRun(runRoutine, 1, routineStarter.id, { status: "completed" });
-          const rRoutineWakeBefore = makeRun(
-            runRoutineWakeBeforeSteer,
-            2,
-            routineWakeBeforeMsg.id,
-            {
-              status: "completed",
-              completedAt: at(121_000),
-              backgroundContinuationOfRunId: runRoutine,
-              backgroundContinuationLaunchItemId: routineTaskBeforeId,
-            },
-          );
-          const rRoutineWakeAfter = makeRun(runRoutineWakeAfterSteer, 3, routineWakeAfterMsg.id, {
-            status: "completed",
-            completedAt: at(181_000),
-            backgroundContinuationOfRunId: runRoutine,
-            backgroundContinuationLaunchItemId: routineTaskAfterId,
-          });
-          const rHuman = makeRun(runHuman, 4, humanStarter.id, { status: "completed" });
-          const rDream = makeRun(runDream, 5, dreamStarter.id, { status: "completed" });
-          const rDreamWake = makeRun(runDreamWake, 6, dreamWakeMsg.id, {
-            status: "completed",
-            backgroundContinuationOfRunId: runDream,
-          });
-
-          const store = makeMemoryProjectionStore({
-            runs: [rRoutine, rRoutineWakeBefore, rRoutineWakeAfter, rHuman, rDream, rDreamWake],
-            messages: [
-              routineStarter,
-              ownerSteer,
-              routineWakeBeforeMsg,
-              routineWakeBeforeReply,
-              routineWakeAfterMsg,
-              routineWakeAfterReply,
-              humanStarter,
-              peerSteer,
-              dreamStarter,
-              dreamWakeMsg,
-            ],
-            turnItems: [
-              makeUserItem(routineStarter, 1),
-              makeCommandItem(routineTaskBeforeId, runRoutine, 2),
-              makeUserItem(ownerSteer, 3),
-              makeCommandItem(routineTaskAfterId, runRoutine, 4),
-              makeAssistantItem(routineWakeBeforeReply, 2),
-              makeAssistantItem(routineWakeAfterReply, 2),
-              makeUserItem(humanStarter, 1),
-              makeCommandItem(humanTaskBeforePeerId, runHuman, 2),
-              makeUserItem(peerSteer, 3),
-              makeCommandItem(humanTaskAfterPeerId, runHuman, 4),
               makeUserItem(dreamStarter, 1),
             ],
             botConfig: { enabled: true, muteChildren: false },
           });
 
-          // S1: task launched by routine BEFORE owner steered stays private (even if itemId is absent).
-          assert.isFalse(
-            yield* nukoIsBackgroundSourceHumanOwned(store, botId, {
-              runId: runRoutine,
-              itemId: routineTaskBeforeId,
-            }),
+          // Background wake from a human turn stays private: closing note is NOT a human reply,
+          // and `nukoMessaged` previews only what the Bot explicitly sent via `send_to_user`.
+          assert.lengthOf(
+            yield* nukoLoadRunHumanReplies(store as never, botId, runHumanWake, humanWakeMsg),
+            0,
           );
-          assert.isFalse(
-            yield* nukoIsBackgroundSourceHumanOwned(store, botId, {
-              runId: runRoutine,
-            }),
+          const bgWakeMessaged = yield* nukoMessaged(
+            store as never,
+            botId,
+            runHumanWake,
+            humanWakeMsg,
           );
-          // Task launched AFTER owner steered belongs to the owner.
-          assert.isTrue(
-            yield* nukoIsBackgroundSourceHumanOwned(store, botId, {
-              runId: runRoutine,
-              itemId: routineTaskAfterId,
-            }),
-          );
-          // Human-launched task before peer steer stays human; task after peer steer is peer-owned.
-          assert.isTrue(
-            yield* nukoIsBackgroundSourceHumanOwned(store, botId, {
-              runId: runHuman,
-              itemId: humanTaskBeforePeerId,
-            }),
-          );
-          assert.isFalse(
-            yield* nukoIsBackgroundSourceHumanOwned(store, botId, {
-              runId: runHuman,
-              itemId: humanTaskAfterPeerId,
-            }),
+          assert.strictEqual(bgWakeMessaged.nukoBotChain.messagedPriority, null);
+          assert.strictEqual(
+            bgWakeMessaged.nukoBotChain.messagePreview,
+            "ACE Music works on your OLED.",
           );
 
-          // Delivery attribution respects launch item boundary on background continuations.
+          // Interrupted mid-turn restart continues Julio's turn and delivers its reply.
+          const resumedReplies = yield* nukoLoadRunHumanReplies(
+            store as never,
+            botId,
+            runInterruptedRestart,
+            interruptedRestartMsg,
+          );
+          assert.lengthOf(resumedReplies, 1);
+          assert.strictEqual(
+            resumedReplies[0]!.text,
+            "Finished answering your question after restart.",
+          );
+          const resumedMessaged = yield* nukoMessaged(
+            store as never,
+            botId,
+            runInterruptedRestart,
+            interruptedRestartMsg,
+          );
+          assert.strictEqual(resumedMessaged.nukoBotChain.messagedPriority, "reply");
+
+          // Settled-turn cancelled-background-work restart notices (both flagged and legacy) stay private.
           assert.lengthOf(
             yield* nukoLoadRunHumanReplies(
               store as never,
               botId,
-              runRoutineWakeBeforeSteer,
-              routineWakeBeforeMsg,
+              runSettledRestartFlagged,
+              settledRestartFlaggedMsg,
             ),
             0,
           );
-          const beforeMessaged = yield* nukoMessaged(
-            store as never,
-            botId,
-            runRoutineWakeBeforeSteer,
-            routineWakeBeforeMsg,
+          assert.strictEqual(
+            (yield* nukoMessaged(
+              store as never,
+              botId,
+              runSettledRestartFlagged,
+              settledRestartFlaggedMsg,
+            )).nukoBotChain.messagePreview,
+            null,
           );
-          assert.strictEqual(beforeMessaged.nukoBotChain.messagedPriority, null);
-          assert.strictEqual(beforeMessaged.nukoBotChain.messagePreview, null);
-
-          const afterReplies = yield* nukoLoadRunHumanReplies(
-            store as never,
-            botId,
-            runRoutineWakeAfterSteer,
-            routineWakeAfterMsg,
+          assert.lengthOf(
+            yield* nukoLoadRunHumanReplies(
+              store as never,
+              botId,
+              runSettledRestartLegacy,
+              settledRestartLegacyMsg,
+            ),
+            0,
           );
-          assert.lengthOf(afterReplies, 1);
-          assert.strictEqual(afterReplies[0]!.text, "Contract email findings ready.");
+          assert.strictEqual(
+            (yield* nukoMessaged(
+              store as never,
+              botId,
+              runSettledRestartLegacy,
+              settledRestartLegacyMsg,
+            )).nukoBotChain.messagePreview,
+            null,
+          );
 
-          // S5: private-wake policy chain (`nukoRunContinuationChain`) ignores background links.
+          // Routine wake and dream policy chain remain private and detached from background links.
+          assert.lengthOf(
+            yield* nukoLoadRunHumanReplies(store as never, botId, runRoutineWake, routineWakeMsg),
+            0,
+          );
           const dreamPolicyChain = yield* nukoRunContinuationChain(
             store as never,
             botId,
@@ -1750,152 +1717,6 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           assert.deepEqual(
             dreamPolicyChain.map((run) => run.id),
             [runDreamWake],
-          );
-
-          // S10: owner steer or sync card answer on a list-only routine must NOT leave the
-          // resulting human-owned background wake suppressed as messagedListOnly.
-          const runListOnly = RunId.make("run:bg-s10:list-only");
-          const runListOnlySteerWake = RunId.make("run:bg-s10:steer-wake");
-          const runListOnlyCard = RunId.make("run:bg-s10:card");
-          const runListOnlyCardWake = RunId.make("run:bg-s10:card-wake");
-          const listOnlyStarter = makeMessage(
-            MessageId.make("nuko-list-only:routine-wake:heartbeat:1"),
-            runListOnly,
-            "user",
-            "Heartbeat check",
-            400_000,
-            { createdBy: "agent", creationSource: "server" },
-          );
-          const listOnlyOwnerSteer = makeMessage(
-            MessageId.make("msg:bg-s10:owner-steer"),
-            runListOnly,
-            "user",
-            "Run the contract audit too",
-            410_000,
-          );
-          const listOnlySteerWakeMsg = makeMessage(
-            MessageId.make("msg:bg-s10:steer-wake"),
-            runListOnlySteerWake,
-            "user",
-            "Background task completed.",
-            420_000,
-            { createdBy: "agent", creationSource: "provider" },
-          );
-          const listOnlySteerWakeReply = makeMessage(
-            MessageId.make("msg:bg-s10:steer-wake-reply"),
-            runListOnlySteerWake,
-            "assistant",
-            "Contract audit handout ready.",
-            421_000,
-          );
-          const listOnlyCardStarter = makeMessage(
-            MessageId.make("nuko-list-only:routine-wake:heartbeat:2"),
-            runListOnlyCard,
-            "user",
-            "Heartbeat check 2",
-            430_000,
-            { createdBy: "agent", creationSource: "server" },
-          );
-          const listOnlyCardWakeMsg = makeMessage(
-            MessageId.make("msg:bg-s10:card-wake"),
-            runListOnlyCardWake,
-            "user",
-            "Background task completed.",
-            440_000,
-            { createdBy: "agent", creationSource: "provider" },
-          );
-          const listOnlyCardWakeReply = makeMessage(
-            MessageId.make("msg:bg-s10:card-wake-reply"),
-            runListOnlyCardWake,
-            "assistant",
-            "Card-triggered background check done.",
-            441_000,
-          );
-          const listOnlySteerTaskId = TurnItemId.make("turn-item:bg-s10:steer-task");
-          const listOnlyCardTaskId = TurnItemId.make("turn-item:bg-s10:card-task");
-          const s10Store = makeMemoryProjectionStore({
-            runs: [
-              makeRun(runListOnly, 7, listOnlyStarter.id, { status: "completed" }),
-              makeRun(runListOnlySteerWake, 8, listOnlySteerWakeMsg.id, {
-                status: "completed",
-                completedAt: at(421_000),
-                backgroundContinuationOfRunId: runListOnly,
-                backgroundContinuationLaunchItemId: listOnlySteerTaskId,
-                nukoBotChatOwned: true,
-              }),
-              makeRun(runListOnlyCard, 9, listOnlyCardStarter.id, { status: "completed" }),
-              makeRun(runListOnlyCardWake, 10, listOnlyCardWakeMsg.id, {
-                status: "completed",
-                completedAt: at(441_000),
-                backgroundContinuationOfRunId: runListOnlyCard,
-                backgroundContinuationLaunchItemId: listOnlyCardTaskId,
-                nukoBotChatOwned: true,
-              }),
-            ],
-            messages: [
-              listOnlyStarter,
-              listOnlyOwnerSteer,
-              listOnlySteerWakeMsg,
-              listOnlySteerWakeReply,
-              listOnlyCardStarter,
-              listOnlyCardWakeMsg,
-              listOnlyCardWakeReply,
-            ],
-            turnItems: [
-              makeUserItem(listOnlyStarter, 1),
-              makeUserItem(listOnlyOwnerSteer, 2),
-              makeCommandItem(listOnlySteerTaskId, runListOnly, 3),
-              makeAssistantItem(listOnlySteerWakeReply, 2),
-              makeUserItem(listOnlyCardStarter, 1),
-              {
-                id: TurnItemId.make("turn-item:bg-s10:sync-card"),
-                threadId: botId,
-                runId: runListOnlyCard,
-                ordinal: 2,
-                type: "user_input_request",
-                status: "completed",
-                requestId: "req:bg-s10:card",
-                questionAnswer: { approve: "Yes" },
-                startedAt: at(431_000),
-                completedAt: at(431_000),
-                updatedAt: at(431_000),
-              } as unknown as OrchestrationV2TurnItem,
-              makeCommandItem(listOnlyCardTaskId, runListOnlyCard, 3),
-              makeAssistantItem(listOnlyCardWakeReply, 2),
-            ],
-            botConfig: { enabled: true, muteChildren: false },
-          });
-
-          const steerWakeMessaged = yield* nukoMessaged(
-            s10Store as never,
-            botId,
-            runListOnlySteerWake,
-            listOnlySteerWakeMsg,
-          );
-          assert.strictEqual(steerWakeMessaged.nukoBotChain.messagedListOnly, null);
-          assert.strictEqual(steerWakeMessaged.nukoBotChain.messagedPriority, "reply");
-          assert.strictEqual(
-            steerWakeMessaged.nukoBotChain.messagePreview,
-            "Contract audit handout ready.",
-          );
-
-          assert.isTrue(
-            yield* nukoIsBackgroundSourceHumanOwned(s10Store, botId, {
-              runId: runListOnlyCard,
-              itemId: listOnlyCardTaskId,
-            }),
-          );
-          const cardWakeMessaged = yield* nukoMessaged(
-            s10Store as never,
-            botId,
-            runListOnlyCardWake,
-            listOnlyCardWakeMsg,
-          );
-          assert.strictEqual(cardWakeMessaged.nukoBotChain.messagedListOnly, null);
-          assert.strictEqual(cardWakeMessaged.nukoBotChain.messagedPriority, "reply");
-          assert.strictEqual(
-            cardWakeMessaged.nukoBotChain.messagePreview,
-            "Card-triggered background check done.",
           );
         }),
     );

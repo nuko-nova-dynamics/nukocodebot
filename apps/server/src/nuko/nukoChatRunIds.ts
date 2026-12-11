@@ -6,9 +6,9 @@ const MAX_CONTINUATION_HOPS = 20;
 const encodeRunIds = (runIds: ReadonlyArray<RunId>): string => JSON.stringify(runIds);
 
 /**
- * Returns the subset of `wantedRunIds` whose final assistant reply belongs in a Bot's main chat:
- * runs directly started or joined by a human chat message, plus runs that continue (after a server
- * restart, usage limit, or manual/backup retry) a human chat run. Mirrors `isBotChatMessage`.
+ * Runs whose final reply belongs in a Bot's main chat: human-started/joined runs and interrupted-turn
+ * continuations (mid-turn restart, usage-limit, or backup). Background wakes and settled-turn
+ * cancelled-work restart notices stay private unless a human joins them. Mirrors `botChatRunIds`.
  */
 export const readNukoChatRunIds = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -25,10 +25,31 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
       SELECT
         ca.target_run_id,
         COALESCE(
-          json_extract(r.payload_json, '$.restartContinuationOfRunId'),
+          CASE
+            WHEN json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NOT NULL
+              AND COALESCE(json_extract(r.payload_json, '$.restartBackgroundWorkOnly'), 0) != 1
+              AND NOT EXISTS (
+                SELECT 1
+                FROM orchestration_v2_projection_messages AS starter
+                WHERE starter.thread_id = ${threadId}
+                  AND starter.message_id = json_extract(r.payload_json, '$.userMessageId')
+                  AND starter.message_id LIKE 'message:restart-continuation:%'
+                  AND COALESCE(json_extract(starter.payload_json, '$.text'), '') NOT LIKE 'Continue where you left off.%'
+                  AND COALESCE(json_extract(starter.payload_json, '$.text'), '') NOT LIKE '%' || char(10, 10) || 'Continue where you left off.%'
+                  AND (
+                    json_extract(starter.payload_json, '$.notification.summary') IN (
+                      'T3 Code restarted and stopped background work',
+                      'The agent runtime exited and stopped background work'
+                    )
+                    OR COALESCE(json_extract(starter.payload_json, '$.text'), '') LIKE 'Note: the T3 server restarted, and this background work was cancelled before it finished.%'
+                    OR COALESCE(json_extract(starter.payload_json, '$.text'), '') LIKE 'Note: the agent runtime process exited, and this background work was cancelled before it finished.%'
+                  )
+              )
+            THEN json_extract(r.payload_json, '$.restartContinuationOfRunId')
+            ELSE NULL
+          END,
           json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-          json_extract(r.payload_json, '$.manualContinuationOfRunId'),
-          json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
+          json_extract(r.payload_json, '$.manualContinuationOfRunId')
         ),
         ca.depth + 1
       FROM continuation_ancestors AS ca
@@ -36,18 +57,33 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
         ON r.thread_id = ${threadId} AND r.run_id = ca.ancestor_run_id
       WHERE ca.depth < ${MAX_CONTINUATION_HOPS}
         AND COALESCE(
-          json_extract(r.payload_json, '$.restartContinuationOfRunId'),
+          CASE
+            WHEN json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NOT NULL
+              AND COALESCE(json_extract(r.payload_json, '$.restartBackgroundWorkOnly'), 0) != 1
+              AND NOT EXISTS (
+                SELECT 1
+                FROM orchestration_v2_projection_messages AS starter
+                WHERE starter.thread_id = ${threadId}
+                  AND starter.message_id = json_extract(r.payload_json, '$.userMessageId')
+                  AND starter.message_id LIKE 'message:restart-continuation:%'
+                  AND COALESCE(json_extract(starter.payload_json, '$.text'), '') NOT LIKE 'Continue where you left off.%'
+                  AND COALESCE(json_extract(starter.payload_json, '$.text'), '') NOT LIKE '%' || char(10, 10) || 'Continue where you left off.%'
+                  AND (
+                    json_extract(starter.payload_json, '$.notification.summary') IN (
+                      'T3 Code restarted and stopped background work',
+                      'The agent runtime exited and stopped background work'
+                    )
+                    OR COALESCE(json_extract(starter.payload_json, '$.text'), '') LIKE 'Note: the T3 server restarted, and this background work was cancelled before it finished.%'
+                    OR COALESCE(json_extract(starter.payload_json, '$.text'), '') LIKE 'Note: the agent runtime process exited, and this background work was cancelled before it finished.%'
+                  )
+              )
+            THEN json_extract(r.payload_json, '$.restartContinuationOfRunId')
+            ELSE NULL
+          END,
           json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-          json_extract(r.payload_json, '$.manualContinuationOfRunId'),
-          json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
+          json_extract(r.payload_json, '$.manualContinuationOfRunId')
         ) IS NOT NULL
     )
-    SELECT DISTINCT ca.target_run_id AS run_id
-    FROM continuation_ancestors AS ca
-    JOIN orchestration_v2_projection_runs AS r
-      ON r.thread_id = ${threadId} AND r.run_id = ca.ancestor_run_id
-    WHERE json_extract(r.payload_json, '$.nukoBotChatOwned') = 1
-    UNION
     SELECT DISTINCT ca.target_run_id AS run_id
     FROM continuation_ancestors AS ca
     JOIN orchestration_v2_projection_messages AS message

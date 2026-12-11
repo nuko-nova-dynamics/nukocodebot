@@ -9625,7 +9625,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
         ...(command.restartContinuationOfRunId === undefined
           ? {}
-          : { restartContinuationOfRunId: command.restartContinuationOfRunId }),
+          : {
+              restartContinuationOfRunId: command.restartContinuationOfRunId,
+              ...(command.restartBackgroundWorkOnly === true
+                ? { restartBackgroundWorkOnly: true as const }
+                : {}),
+            }),
         ...(command.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: command.manualContinuationOfRunId }),
@@ -10068,7 +10073,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
         ...(command.restartContinuationOfRunId === undefined
           ? {}
-          : { restartContinuationOfRunId: command.restartContinuationOfRunId }),
+          : {
+              restartContinuationOfRunId: command.restartContinuationOfRunId,
+              ...(command.restartBackgroundWorkOnly === true
+                ? { restartBackgroundWorkOnly: true as const }
+                : {}),
+            }),
         ...(command.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: command.manualContinuationOfRunId }),
@@ -10940,7 +10950,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
       ...(command.restartContinuationOfRunId === undefined
         ? {}
-        : { restartContinuationOfRunId: command.restartContinuationOfRunId }),
+        : {
+            restartContinuationOfRunId: command.restartContinuationOfRunId,
+            ...(command.restartBackgroundWorkOnly === true
+              ? { restartBackgroundWorkOnly: true as const }
+              : {}),
+          }),
       ...(command.manualContinuationOfRunId === undefined
         ? {}
         : { manualContinuationOfRunId: command.manualContinuationOfRunId }),

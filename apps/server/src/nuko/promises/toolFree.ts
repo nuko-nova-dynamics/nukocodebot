@@ -67,6 +67,7 @@ export const nukoWithoutServerOnlyFields = (
   const {
     scheduledTaskId: _scheduledTaskId,
     restartContinuationOfRunId: _restartContinuationOfRunId,
+    restartBackgroundWorkOnly: _restartBackgroundWorkOnly,
     backgroundContinuationOfRunId: _backgroundContinuationOfRunId,
     backgroundContinuationLaunchItemId: _backgroundContinuationLaunchItemId,
     nukoBotChatOwned: _nukoBotChatOwned,
