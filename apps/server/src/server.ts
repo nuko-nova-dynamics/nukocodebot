@@ -19,6 +19,7 @@ import { withCatchUpRoutine } from "./nuko/catchUpRoutine.ts"; // nuko:
 import { startNukoIdleCompaction } from "./nuko/idleCompactionRecovery.ts"; // nuko:
 import * as NukoPush from "./nuko/push/service.ts"; // nuko:
 import { memoryOutboxLayer } from "./nuko/memory/register.ts"; // nuko:
+import { botAutoSettleLayer } from "./nuko/autoSettle/service.ts"; // nuko:
 import { threadStateSyncLayer } from "./nuko/memory/threadStateSync.ts"; // nuko:
 import { nukoConstitutionLayer } from "./nuko/constitution/store.ts"; // nuko:
 import { nukoWorldFactsLayer } from "./nuko/constitution/preAction.ts"; // nuko:
@@ -1084,6 +1085,10 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.mergeAll(
         LinkedWorkers.layer,
         threadStateSyncLayer().pipe(
+          Layer.provide(LinkedWorkers.layer),
+          Layer.provide(ProjectionStoreV2.layer),
+        ),
+        botAutoSettleLayer().pipe(
           Layer.provide(LinkedWorkers.layer),
           Layer.provide(ProjectionStoreV2.layer),
         ),

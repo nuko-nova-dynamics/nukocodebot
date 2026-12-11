@@ -4475,6 +4475,68 @@ describe("OrchestratorMcpService thread lookup", () => {
     }),
   );
 
+  it.effect(
+    "skips automatic nuko-bot-reply sends to already-settled threads or the Bot's own linked worker",
+    () =>
+      Effect.gen(function* () {
+        const botId = ThreadId.make("bot:nico");
+        const settledWorker = {
+          ...liveThreadShell(ThreadId.make("mcp:launch:settled-worker"), { activeRunId: null }),
+          settledOverride: "settled" as const,
+          settledAt: DateTime.makeUnsafe("2026-12-10T20:00:00.000Z"),
+        };
+        const ownLinkedWorker = {
+          ...liveThreadShell(ThreadId.make("mcp:launch:own-linked-worker"), { activeRunId: null }),
+          linkOrigin: {
+            sessionId: "sess-1" as never,
+            label: "T3 Code · hermes-home",
+            access: "full-access" as const,
+            nukoBotThreadId: botId,
+          },
+        };
+        const sent = yield* Ref.make(0);
+        const linkedScope: McpInvocationScope = {
+          ...client,
+          // PeerForwarding hashes clientRequestId to `fwd:<sha256>` and arrives under `client:<session>`.
+          requestNamespace: "client:link-hermes",
+          client: {
+            sessionId: "link-hermes",
+            label: "T3 Code · hermes-home",
+            access: "full-access",
+            linked: true,
+            senderThread: {
+              environmentId: EnvironmentId.make("env:hermes"),
+              threadId: botId,
+              title: "Nico",
+              nukoBot: {},
+            },
+          },
+        };
+        for (const target of [settledWorker, ownLinkedWorker]) {
+          const error = yield* Effect.gen(function* () {
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* mcp
+              .sendToThread(linkedScope, {
+                threadId: target.id,
+                message: "Nico's answer to your message:\n\nDone.",
+                clientRequestId: `fwd:hashed-request-id-${target.id}`,
+                nukoAutoBotReply: true,
+              })
+              .pipe(Effect.flip);
+          }).pipe(
+            Effect.provide(
+              service([target], sent, {
+                getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+              }),
+            ),
+          );
+          assert.equal(error.code, "thread_not_sendable");
+          assert.include(error.message, "Skipped automatic Bot reply:");
+        }
+        assert.equal(yield* Ref.get(sent), 0);
+      }),
+  );
+
   it.effect("refuses waiting without orchestration capability before reading the target", () =>
     Effect.gen(function* () {
       const sent = yield* Ref.make(0);

@@ -609,6 +609,8 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     description:
       "Compare-and-swap precondition: send only if this messageId is still the latest message on the thread. Fails with code `newer_message` if a newer message arrived or no message matches.",
   }),
+  /** nuko: marks automatic Bot reply forwarding so settled or Bot-owned targets refuse it under lock. */
+  nukoAutoBotReply: Schema.optional(Schema.Boolean),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;

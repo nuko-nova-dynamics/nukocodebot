@@ -1,5 +1,6 @@
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
-import { nukoAgentText } from "@t3tools/contracts"; // nuko:
+import { nukoAgentText, nukoIsBot } from "@t3tools/contracts"; // nuko:
+import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
@@ -4135,6 +4136,32 @@ const make = Effect.gen(function* () {
         yield* assertLiveCallerForOtherThread(scope, parent, target);
         yield* assertTargetWithinLimits(limits, target.thread, scope.client);
 
+        // nuko: an automatic Bot reply ("<Bot>'s answer to your message") must never wake or
+        // unsettle an already-settled/archived thread, nor the sending Bot's own linked worker.
+        const isAutoBotReply =
+          input.nukoAutoBotReply === true ||
+          scope.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) ||
+          input.clientRequestId?.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true;
+        if (isAutoBotReply) {
+          const senderBotId = parent?.thread.id ?? scope.client?.senderThread?.threadId;
+          const ownedBySenderBot =
+            senderBotId !== undefined &&
+            !nukoIsBot(target.thread) &&
+            (target.thread.groupedUnderThreadId === senderBotId ||
+              target.thread.linkOrigin?.nukoBotThreadId === senderBotId);
+          if (
+            target.thread.settledOverride === "settled" ||
+            target.thread.settledAt != null ||
+            target.thread.archivedAt != null ||
+            ownedBySenderBot
+          ) {
+            return yield* failure(
+              "thread_not_sendable",
+              `Skipped automatic Bot reply: thread ${input.threadId} is already settled or owned by this Bot.`,
+            );
+          }
+        }
+
         const mode = input.mode ?? "auto";
         const key = yield* requestKey(input.clientRequestId);
         const messageId = stableOperationMessageId({
@@ -4172,6 +4199,7 @@ const make = Effect.gen(function* () {
             ...(input.ifLatestMessageId === undefined
               ? {}
               : { ifLatestMessageId: input.ifLatestMessageId }), // nuko:
+            ...(isAutoBotReply ? { nukoAutoBotReply: true } : {}), // nuko:
             createdBy: "agent",
             creationSource: "mcp",
           })
@@ -4179,14 +4207,18 @@ const make = Effect.gen(function* () {
             Effect.mapError((error) =>
               error._tag === "OrchestratorNewerMessageError"
                 ? failure("newer_message", error.message) // nuko:
-                : isThreadManagementError(error)
-                  ? threadManagementFailure(error)
-                  : error._tag === "OrchestratorSteerBlockedByQuestionError"
-                    ? failure("thread_not_sendable", error.message)
-                    : failure(
-                        "orchestration_error",
-                        `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                      ),
+                : error._tag === "OrchestratorDispatchError" &&
+                    typeof error.cause === "string" &&
+                    error.cause.startsWith("Skipped automatic Bot reply:")
+                  ? failure("thread_not_sendable", error.cause) // nuko:
+                  : isThreadManagementError(error)
+                    ? threadManagementFailure(error)
+                    : error._tag === "OrchestratorSteerBlockedByQuestionError"
+                      ? failure("thread_not_sendable", error.message)
+                      : failure(
+                          "orchestration_error",
+                          `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                        ),
             ),
           );
         return {

@@ -78,6 +78,7 @@ const shell = (
     readonly runtimeMode?: RuntimeMode;
     readonly background?: ReadonlyArray<Fake>;
     readonly groupedUnder?: ThreadId;
+    readonly settled?: boolean;
   } = {},
 ) => ({
   id,
@@ -90,6 +91,8 @@ const shell = (
   interactionMode: "default",
   archivedAt: null,
   deletedAt: null,
+  settledOverride: fields.settled ? "settled" : null,
+  settledAt: fields.settled ? DateTime.makeUnsafe("2026-12-10T18:00:00.000Z") : null,
   pendingBackgroundTasks: fields.background ?? [],
   groupedUnderThreadId: fields.groupedUnder ?? null,
 });
@@ -107,6 +110,7 @@ const world = (input: {
   readonly failFor?: ThreadId;
   /** The modes a live turn of this thread started with, which a limited send cannot steer. */
   readonly liveTurn?: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode };
+  readonly filmSettled?: boolean;
 }) => {
   const shells = new Map([
     [chief, shell(chief, "Nico")],
@@ -120,7 +124,14 @@ const world = (input: {
     ],
     // The answering Bot's own worker.
     [worker, shell(worker, "A worker", { bot: false, groupedUnder: report })],
-    [filmThread, shell(filmThread, "Launch film", { bot: false, groupedUnder: chief })],
+    [
+      filmThread,
+      shell(filmThread, "Launch film", {
+        bot: false,
+        groupedUnder: chief,
+        settled: input.filmSettled ?? false,
+      }),
+    ],
   ]);
   const runs = input.runs ?? [
     { id: runId, status: input.status ?? "completed", userMessageId: ask },
@@ -577,6 +588,20 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
       macThread,
     );
   });
+
+  it.effect(
+    "sends nothing to an already-settled thread so it is never unsettled by a Bot reply",
+    () => {
+      const { threads, sent } = world({
+        messages: [fromBot(filmThread), answer("All good.")],
+        filmSettled: true,
+      });
+      return Effect.gen(function* () {
+        yield* reply(threads);
+        assert.deepStrictEqual(sent, []);
+      });
+    },
+  );
 
   it.effect("sends nothing to a thread above the Bot's modes, where it would start a turn", () => {
     const { threads, sent } = world({

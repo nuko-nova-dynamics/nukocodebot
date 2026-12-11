@@ -15,6 +15,7 @@ import {
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
 import { readNukoChatRunIds } from "../nuko/nukoChatRunIds.ts"; // nuko:
+import { hasHeldWorkerEnd, hasPendingThreadReminder } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
@@ -707,6 +708,8 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<{ readonly threadId: ThreadId; readonly title: string }>,
     ProjectionStoreV2Error
   >;
+  /** True when a thread has a held worker end or scheduled/starting reminder blocking strict auto-settlement. */
+  readonly hasStrictAutoSettleBlocker?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Child threads of the thread's app-owned tasks, in task order, without decoding the tasks. */
   readonly listAppOwnedChildThreadIds: (
@@ -8245,6 +8248,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       ),
     );
+    const hasStrictAutoSettleBlocker: NonNullable<
+      ProjectionStoreV2Shape["hasStrictAutoSettleBlocker"]
+    > = Effect.fn("ProjectionStore.hasStrictAutoSettleBlocker")(function* (threadId: ThreadId) {
+      const [heldEnd, pendingReminder] = yield* Effect.all([
+        hasHeldWorkerEnd(sql, threadId),
+        hasPendingThreadReminder(sql, threadId),
+      ]);
+      return heldEnd || pendingReminder;
+    });
     const listAppOwnedChildThreadIds: ProjectionStoreV2Shape["listAppOwnedChildThreadIds"] = (
       threadId,
     ) =>
@@ -12533,6 +12545,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSubagentCount: readOnReader(getSubagentCount),
       listGroupedWorkerIds: readOnReader(listGroupedWorkerIds),
       listBots: readOnReader(listBots),
+      // Read on the writer connection so a reminder inserted right before the lock is always visible.
+      hasStrictAutoSettleBlocker,
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       findAppOwnedTaskThreadId: readOnReader(findAppOwnedTaskThreadId),

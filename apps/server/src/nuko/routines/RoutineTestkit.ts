@@ -106,6 +106,7 @@ export const makeRoutineWorld = () => {
   /** Offered each time the service asks for its next domain event, so after the last one ended. */
   const domainEventsIdle = Effect.runSync(Queue.unbounded<void>());
   const visited: Array<ThreadId> = [];
+  const settledThreads: Array<ThreadId> = [];
   /** Called after each launch, so a test can await one it did not start itself. */
   const onLaunch: Array<() => void> = [];
   let clock = 1;
@@ -291,7 +292,10 @@ export const makeRoutineWorld = () => {
     dispatch: (command) =>
       Effect.sync(() => {
         if (command.type === "thread.visit") visited.push(command.threadId);
-        return { sequence: visited.length, storedEvents: [] } as never;
+        if (command.type === "thread.settle" || command.type === "thread.auto-settle") {
+          settledThreads.push(command.threadId);
+        }
+        return { sequence: visited.length + settledThreads.length, storedEvents: [] } as never;
       }),
     sendToThread: (input) =>
       Effect.sync(() => {
@@ -397,6 +401,7 @@ export const makeRoutineWorld = () => {
     sent,
     deletedProjects,
     visited,
+    settledThreads,
     dispatched,
     /** Waits until the service follows domain events, once the server is up. */
     domainEventsStarted: Queue.take(domainEventsIdle),

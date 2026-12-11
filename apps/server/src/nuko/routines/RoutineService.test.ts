@@ -108,6 +108,8 @@ it.effect("runs each time in a fresh worker under its Bot, told how to report", 
       const isRoutineRun = yield* routineRunCheck;
       assert.isTrue(yield* isRoutineRun(first!.threadId!));
       assert.isFalse(yield* isRoutineRun(botId));
+      // NOTHING TO REPORT routine runs auto-settle at completion without waking the Bot.
+      assert.deepStrictEqual(world.settledThreads, [first!.threadId!]);
     }),
   );
 });

@@ -456,7 +456,13 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       if (asker.environmentId !== undefined) return yield* deliverLinked(asker);
       const recipientId = asker.threadId;
       const recipient = yield* threads.getThreadShell(recipientId);
-      if (recipient === null || recipient.deletedAt !== null || recipient.archivedAt !== null)
+      if (
+        recipient === null ||
+        recipient.deletedAt != null ||
+        recipient.archivedAt != null ||
+        recipient.settledOverride === "settled" ||
+        recipient.settledAt != null
+      )
         return;
       // The Bot's own workers hear from it through its own sends, and it hears them through
       // watches, so an answer pushed after each of their messages would only repeat itself.
@@ -506,6 +512,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
           createdBy: "agent",
           creationSource: "server",
           senderThreadId: bot.id,
+          nukoAutoBotReply: true,
           text,
           mode: "auto" as const,
         })
@@ -516,9 +523,15 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             refused,
           }),
           Effect.catch((error) =>
-            Effect.flatMap(Ref.get(refused), (refusal) =>
-              refusal === undefined ? Effect.fail(error) : asData,
-            ),
+            Effect.flatMap(Ref.get(refused), (refusal) => {
+              if (refusal !== undefined) return asData;
+              const cause =
+                typeof error === "object" && error !== null && "cause" in error
+                  ? String((error as { readonly cause: unknown }).cause ?? "")
+                  : "";
+              if (cause.startsWith("Skipped automatic Bot reply:")) return Effect.void;
+              return Effect.fail(error);
+            }),
           ),
         );
     });

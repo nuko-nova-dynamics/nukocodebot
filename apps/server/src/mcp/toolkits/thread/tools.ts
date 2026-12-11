@@ -50,6 +50,8 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
       "mark_unread",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
+    expectedLatestRunId: Schema.optional(RunId),
+    snapshotAt: Schema.optional(IsoDateTime),
   }),
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,

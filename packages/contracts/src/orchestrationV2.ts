@@ -3838,6 +3838,10 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     snapshotAt: Schema.DateTimeUtc,
     settledAt: Schema.optional(Schema.DateTimeUtc),
+    /** nuko: optional latest-run CAS guard checked under the dispatch lock. */
+    expectedLatestRunId: Schema.optional(RunId),
+    /** nuko: also enforce pin, snooze, auto-settle-disabled, guest-message and PR guards under lock. */
+    strictAutoSettle: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.unsettle"),
@@ -4086,6 +4090,8 @@ export const OrchestrationV2Command = Schema.Union([
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString),
     /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */
     requireOwnerBotThreadId: Schema.optional(ThreadId),
+    /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
+    nukoAutoBotReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,

@@ -744,6 +744,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               threadId: reply.threadId,
               message: reply.text,
               mode: "auto",
+              nukoAutoBotReply: true,
               clientRequestId: reply.requestId,
             },
           ),
@@ -759,10 +760,22 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       yield* Effect.forever(
         Effect.andThen(Effect.sleep(LINKED_REPLY_RETRY_EVERY), replies.retryDue()),
       ).pipe(Effect.forkScoped);
-      linkedReply.ownsLinkedWorker = (botThreadId, environmentId, threadId) =>
-        bots
-          .watches(botThreadId)
-          .pipe(Effect.map((watches) => nukoOwnsLinkedWorker(watches, environmentId, threadId)));
+      linkedReply.ownsLinkedWorker = Effect.fn("ownsLinkedWorker")(
+        function* (botThreadId, environmentId, threadId) {
+          const watches = yield* bots.watches(botThreadId);
+          if (nukoOwnsLinkedWorker(watches, environmentId, threadId)) return true;
+          // Watches clear when a linked worker finishes, so also check open work to keep
+          // replyToSender from forwarding "<Bot>'s answer to your message" into a finished worker.
+          const owned = yield* moveSql<{ readonly found: number }>`
+          SELECT 1 AS found FROM nuko_open_work
+          WHERE bot_thread_id = ${botThreadId}
+            AND environment_id = ${environmentId}
+            AND thread_id = ${threadId}
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => []));
+          return owned.length > 0;
+        },
+      );
       // Bots' cards that relay a worker's question read and answer it here or over the link.
       const askSources = yield* NukoAskSourceHolder;
       askSources.port = makeNukoAskSourcePort({

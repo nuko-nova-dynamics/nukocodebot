@@ -103,11 +103,16 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     // Only an unreachable machine is worth asking again; a refusal there will not change.
     const transient = failure === undefined || failure.code === "orchestration_error";
     if (!transient || now - entry.firstAt >= LINKED_REPLY_GIVE_UP_MS) {
-      yield* Effect.logWarning("A Bot's answer did not reach a thread on a linked machine.", {
-        environmentId: entry.environmentId,
-        threadId: entry.threadId,
-        error: failure?.message,
-      });
+      const skipped =
+        failure?.code === "thread_not_sendable" &&
+        failure.message.startsWith("Skipped automatic Bot reply:");
+      if (!skipped) {
+        yield* Effect.logWarning("A Bot's answer did not reach a thread on a linked machine.", {
+          environmentId: entry.environmentId,
+          threadId: entry.threadId,
+          error: failure?.message,
+        });
+      }
       return yield* put(key, undefined);
     }
     const delay = Math.min(MAX_RETRY_MS, FIRST_RETRY_MS * 2 ** entry.attempts);

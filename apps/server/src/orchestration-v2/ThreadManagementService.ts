@@ -187,6 +187,8 @@ export interface ThreadManagementSendInput {
   readonly ifLatestMessageId?: string;
   /** nuko: ownership guard checked under the dispatch lock for Bot-owned thread reminders. */
   readonly requireOwnerBotThreadId?: ThreadId;
+  /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
+  readonly nukoAutoBotReply?: boolean;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -554,6 +556,9 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
+    readonly expectedLatestRunId?: RunId | undefined;
+    readonly snapshotAt?: DateTime.Utc | undefined;
+    readonly strictAutoSettle?: boolean | undefined;
   }) => Effect.Effect<
     { readonly sequence: number } | { readonly settlesWhenTurnEnds: true },
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -1018,6 +1023,7 @@ const make = Effect.gen(function* () {
       ...(input.requireOwnerBotThreadId === undefined
         ? {}
         : { requireOwnerBotThreadId: input.requireOwnerBotThreadId }),
+      ...(input.nukoAutoBotReply === true ? { nukoAutoBotReply: true } : {}),
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
@@ -1533,7 +1539,23 @@ const make = Effect.gen(function* () {
   const settleThread: ThreadManagementServiceShape["settleThread"] = Effect.fn(
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
-    const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
+    if (input.snapshotAt !== undefined) {
+      const result = yield* dispatch({
+        type: "thread.auto-settle",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        snapshotAt: input.snapshotAt,
+        ...(input.expectedLatestRunId === undefined
+          ? {}
+          : { expectedLatestRunId: input.expectedLatestRunId }),
+        ...(input.strictAutoSettle === true ? { strictAutoSettle: true } : {}),
+      });
+      return { sequence: result.sequence };
+    }
+    const shell =
+      input.byOwnAgent && input.expectedLatestRunId === undefined
+        ? yield* orchestrator.getThreadShell(input.threadId)
+        : null;
     if (shell != null && shell.activeRunId !== null) {
       yield* settleAfterRun({
         projectId: shell.projectId,
@@ -1546,6 +1568,9 @@ const make = Effect.gen(function* () {
       type: "thread.settle",
       commandId: input.commandId,
       threadId: input.threadId,
+      ...(input.expectedLatestRunId === undefined
+        ? {}
+        : { expectedLatestRunId: input.expectedLatestRunId }),
     });
     return { sequence: result.sequence };
   });

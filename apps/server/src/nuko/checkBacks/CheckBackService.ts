@@ -4,11 +4,13 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
@@ -210,6 +212,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const projections = yield* ProjectionStoreV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const restartPaused = yield* NukoRestartPause;
   yield* ensureCheckBacksTable(sql);
   const lock = yield* Semaphore.make(1);
@@ -336,9 +339,6 @@ const make = Effect.gen(function* () {
           "noSync requires threadId (pass threadId to configure silence on a thread-scoped reminder).",
         );
       }
-      if (input.targetThreadId !== undefined) {
-        yield* verifyOwnedTargetThread(input.botThreadId, input.targetThreadId);
-      }
       const timingCount = [input.inDuration, input.delayMinutes, input.at, input.runAt].filter(
         (value) => value !== undefined,
       ).length;
@@ -388,17 +388,30 @@ const make = Effect.gen(function* () {
           : `nuko:checkback:${checkBackId}`;
       const runAt = DateTime.formatIso(DateTime.makeUnsafe(targetMs));
 
-      const inserted = yield* insertCheckBackIfUnderCap(sql, {
-        checkBackId,
-        botThreadId: input.botThreadId,
-        targetThreadId: input.targetThreadId ?? null,
-        runAt,
-        note: nukoClip(input.note, 500),
-        noSync,
-        setBy: input.setBy,
-        createdAt: nowIso,
-        wakeId,
-      }).pipe(Effect.mapError(storageFail));
+      const persist = Effect.gen(function* () {
+        if (input.targetThreadId !== undefined) {
+          yield* verifyOwnedTargetThread(input.botThreadId, input.targetThreadId);
+        }
+        return yield* insertCheckBackIfUnderCap(sql, {
+          checkBackId,
+          botThreadId: input.botThreadId,
+          targetThreadId: input.targetThreadId ?? null,
+          runAt,
+          note: nukoClip(input.note, 500),
+          noSync,
+          setBy: input.setBy,
+          createdAt: nowIso,
+          wakeId,
+        }).pipe(Effect.mapError(storageFail));
+      });
+      // Serialize thread-scoped reminder insertion against strict auto-settlement on the same lock.
+      const withThreadLock = Option.isSome(orchestratorOpt)
+        ? orchestratorOpt.value.withThreadLock
+        : undefined;
+      const inserted =
+        input.targetThreadId !== undefined && withThreadLock !== undefined
+          ? yield* withThreadLock(input.targetThreadId, persist)
+          : yield* persist;
       if (!inserted) {
         return yield* fail(
           `At most ${MAX_SCHEDULED_CHECK_BACKS_PER_BOT} scheduled check-backs per Bot. Cancel one first.`,

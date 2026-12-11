@@ -86,6 +86,7 @@ import {
   type OrchestrationV2TurnItem,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
+  pendingGuestMessageCount,
   orchestratorMcpQuestionBlocksSend,
   isIntermediateCheckpointBaseline,
   repositoryRewindCheckpoint,
@@ -690,6 +691,11 @@ export interface OrchestratorV2Shape {
   readonly getThreadEventSequence: (
     threadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
+  /** Runs an effect under the target thread's per-thread dispatch lock. */
+  readonly withThreadLock?: <A, E, R>(
+    threadId: ThreadId,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   readonly streamStoredEvents: Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   /** Events arrive projected for the wire and shared by every subscriber; never mutate them. */
   readonly streamStoredEventsFrom: (input?: {
@@ -8349,6 +8355,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorCommandRejectedError({
           commandId: command.commandId,
           commandType: command.type,
+        });
+      }
+    }
+    // nuko: Automatic Bot replies ("<Bot>'s answer to your message") must never wake or unsettle
+    // an already-settled/archived thread, nor the sending Bot's own worker, checked under lock.
+    if (command.nukoAutoBotReply === true) {
+      const senderBotId = command.senderThreadId ?? command.linkedSender?.threadId;
+      const ownedBySenderBot =
+        senderBotId !== undefined &&
+        !nukoIsBot(projection.thread) &&
+        (projection.thread.groupedUnderThreadId === senderBotId ||
+          projection.thread.linkOrigin?.nukoBotThreadId === senderBotId);
+      if (
+        projection.thread.settledOverride === "settled" ||
+        projection.thread.settledAt != null ||
+        projection.thread.archivedAt != null ||
+        ownedBySenderBot
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Skipped automatic Bot reply: thread ${command.threadId} is already settled or owned by this Bot.`,
         });
       }
     }
@@ -18270,9 +18298,57 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Thread ${command.threadId} changed before automatic settlement.`,
           });
         }
+        if (command.strictAutoSettle === true) {
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const snoozed =
+            thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs;
+          const hasBlockingPr = visibleThreadPullRequests(thread.pullRequests ?? []).some(
+            (link) =>
+              link.snapshot === null || link.snapshot.state === "open" || link.watch !== undefined,
+          );
+          if (
+            thread.archivedAt != null ||
+            thread.settledAt != null ||
+            thread.pinnedAt != null ||
+            thread.autoSettleDisabledAt != null ||
+            snoozed ||
+            pendingGuestMessageCount(thread.guestShare) > 0 ||
+            hasBlockingPr
+          ) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Thread ${command.threadId} is ineligible for strict automatic settlement.`,
+            });
+          }
+          if (
+            projectionStore.hasStrictAutoSettleBlocker !== undefined &&
+            (yield* projectionStore.hasStrictAutoSettleBlocker(command.threadId))
+          ) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Thread ${command.threadId} has a held end or scheduled reminder blocking strict auto-settlement.`,
+            });
+          }
+        }
         // The completion reaction starts or holds the queue just after a run ends; settling
         // first would cancel an automatic wake it was about to start.
-        const { runs } = yield* loadProjectionForCommand(command, ["runs"]);
+        const { runs, runtimeRequests } = yield* loadProjectionForCommand(
+          command,
+          command.strictAutoSettle === true ? ["runs", "runtimeRequests"] : ["runs"],
+        );
+        if (
+          command.strictAutoSettle === true &&
+          (runs.some((run) => run.status === "queued") ||
+            runtimeRequests.some((request) => request.status === "pending"))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Thread ${command.threadId} has queued runs or pending requests blocking strict auto-settlement.`,
+          });
+        }
         const endedAt = latestExecutedRun(runs)?.completedAt;
         if (
           endedAt != null &&
@@ -18291,6 +18367,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "thread.settle",
             commandId: command.commandId,
             threadId: command.threadId,
+            ...(command.expectedLatestRunId === undefined
+              ? {}
+              : { expectedLatestRunId: command.expectedLatestRunId }),
             ...(command.settledAt === undefined ? {} : { settledAt: command.settledAt }),
           },
           events,
@@ -18946,7 +19025,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
-            cause._tag === "OrchestratorNewerMessageError" // nuko:
+            cause._tag === "OrchestratorNewerMessageError" || // nuko:
+            (command.type === "thread.auto-settle" &&
+              command.strictAutoSettle === true &&
+              cause._tag === "OrchestratorDispatchError") // nuko:
           ) {
             return yield* cause;
           }
@@ -19935,6 +20017,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchAfterWorktreePreflight, // nuko:
+    withThreadLock: Effect.fn("OrchestratorV2.withThreadLock")(function <A, E, R>(
+      threadId: ThreadId,
+      effect: Effect.Effect<A, E, R>,
+    ) {
+      return threadDispatch.withLock(threadId, effect);
+    }), // nuko:
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

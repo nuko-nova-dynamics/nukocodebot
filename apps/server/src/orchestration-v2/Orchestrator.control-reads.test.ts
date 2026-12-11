@@ -3329,3 +3329,179 @@ it.effect("deletes a thread without reading its finished runs' history", () =>
     assert.isNotNull((yield* projections.getThread(threadId)).deletedAt);
   }).pipe(Effect.provide(layerTest)),
 );
+
+// nuko: lock-time guards for strict auto-settlement and automatic Bot replies.
+it.effect(
+  "enforces strictAutoSettle pin/request guards and nukoAutoBotReply rejection under the thread lock",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const botId = ThreadId.make("thread:bot-owner");
+      const threadId = ThreadId.make("thread:strict-auto-settle");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-bot-owner"),
+        threadId: botId,
+        projectId: ProjectId.make("project:strict-auto-settle"),
+        title: "Nico",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        botConfig: { enabled: true, muteChildren: false },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-strict-auto-settle"),
+        threadId,
+        projectId: ProjectId.make("project:strict-auto-settle"),
+        title: "Worker",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        groupedUnderThreadId: botId,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      assert.equal((yield* projections.getThread(threadId)).groupedUnderThreadId, botId);
+
+      const snapshotBeforePin = (yield* projections.getThread(threadId)).updatedAt;
+      yield* orchestrator.dispatch({
+        type: "thread.pin",
+        commandId: CommandId.make("pin-strict-auto-settle"),
+        threadId,
+      });
+      const pinnedThread = yield* projections.getThread(threadId);
+      assert.isNotNull(pinnedThread.pinnedAt);
+
+      // Even with a fresh snapshotAt and unchanged run ID, strictAutoSettle must never clear a pin.
+      const pinnedAttempt = yield* orchestrator
+        .dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make("auto-settle-while-pinned"),
+          threadId,
+          snapshotAt: pinnedThread.updatedAt,
+          strictAutoSettle: true,
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(pinnedAttempt));
+      assert.isNotNull((yield* projections.getThread(threadId)).pinnedAt);
+      assert.isNull((yield* projections.getThread(threadId)).settledAt);
+
+      // Stale snapshotAt before the pin also fails under the lock.
+      yield* orchestrator.dispatch({
+        type: "thread.unpin",
+        commandId: CommandId.make("unpin-strict-auto-settle"),
+        threadId,
+      });
+      const afterUnpin = yield* projections.getThread(threadId);
+      if (
+        DateTime.toEpochMillis(afterUnpin.updatedAt) > DateTime.toEpochMillis(snapshotBeforePin)
+      ) {
+        const staleAttempt = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make("auto-settle-stale"),
+            threadId,
+            snapshotAt: snapshotBeforePin,
+            strictAutoSettle: true,
+          })
+          .pipe(Effect.result);
+        assert.isTrue(Result.isFailure(staleAttempt));
+      }
+
+      // Automatic Bot reply to the sending Bot's own worker is rejected under the lock.
+      const ownWorkerReply = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("auto-reply-own-worker"),
+          threadId,
+          messageId: MessageId.make("msg-auto-reply-own"),
+          text: "Nico's answer to your message:\n\nDone.",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+          senderThreadId: botId,
+          nukoAutoBotReply: true,
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(ownWorkerReply));
+
+      // A newly scheduled reminder in SQLite blocks strictAutoSettle under the lock even when
+      // neither updatedAt nor latestRunId changed.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS nuko_thread_reminders (
+          check_back_id TEXT PRIMARY KEY,
+          bot_thread_id TEXT NOT NULL,
+          target_thread_id TEXT NOT NULL,
+          run_at TEXT NOT NULL,
+          note TEXT NOT NULL,
+          no_sync INTEGER NOT NULL,
+          state TEXT NOT NULL,
+          starting_at TEXT,
+          set_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          wake_id TEXT NOT NULL,
+          sent_at TEXT
+        )
+      `;
+      yield* sql`
+        INSERT INTO nuko_thread_reminders (
+          check_back_id, bot_thread_id, target_thread_id, run_at, note, no_sync, state, starting_at, set_by, created_at, wake_id, sent_at
+        ) VALUES (
+          'cb_lock_race', ${botId}, ${threadId}, '2099-01-01T00:00:00.000Z', 'Follow up', 1, 'scheduled', NULL, 'bot', '2026-12-11T00:00:00.000Z', 'wake_1', NULL
+        )
+      `;
+      const autoSettleCommandId = CommandId.make("auto-settle-same-run-retry");
+      const reminderBlocked = yield* orchestrator
+        .dispatch({
+          type: "thread.auto-settle",
+          commandId: autoSettleCommandId,
+          threadId,
+          snapshotAt: afterUnpin.updatedAt,
+          strictAutoSettle: true,
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(reminderBlocked));
+      assert.isNull((yield* projections.getThread(threadId)).settledAt);
+
+      yield* sql`UPDATE nuko_thread_reminders SET state = 'cancelled' WHERE check_back_id = 'cb_lock_race'`;
+
+      // Retrying with the exact same commandId must succeed once the reminder is cancelled
+      // (temporary strictAutoSettle refusals must not persist a rejected receipt).
+      yield* orchestrator.dispatch({
+        type: "thread.auto-settle",
+        commandId: autoSettleCommandId,
+        threadId,
+        snapshotAt: afterUnpin.updatedAt,
+        strictAutoSettle: true,
+      });
+      assert.isNotNull((yield* projections.getThread(threadId)).settledAt);
+
+      const postSettleReply = yield* orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("auto-reply-after-settle"),
+          threadId,
+          messageId: MessageId.make("msg-auto-reply-settled"),
+          text: "Other Bot's answer to your message:\n\nThanks.",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+          senderThreadId: ThreadId.make("thread:other-bot"),
+          nukoAutoBotReply: true,
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(postSettleReply));
+      assert.isNotNull((yield* projections.getThread(threadId)).settledAt);
+    }).pipe(Effect.provide(layerTest)),
+);

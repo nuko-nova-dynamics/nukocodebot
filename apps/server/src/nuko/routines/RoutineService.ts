@@ -36,6 +36,8 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import { hasPendingThreadReminder } from "../autoSettle/dbGuards.ts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -1463,6 +1465,40 @@ const make = Effect.gen(function* () {
         visitedAt: DateTime.formatIso(yield* DateTime.now),
       })
       .pipe(Effect.ignoreCause({ log: true }));
+    // Auto-settle quiet NOTHING TO REPORT routine threads at completion so they never pile up
+    // unsettled (the owner Bot is never woken for them).
+    if (
+      awaitLaterTurns &&
+      outcome === "completed" &&
+      result.kind === "nothing" &&
+      shell !== null &&
+      shell.deletedAt == null &&
+      shell.archivedAt == null &&
+      shell.settledOverride == null &&
+      shell.settledAt == null &&
+      shell.pinnedAt == null &&
+      shell.snoozedUntil == null &&
+      shell.autoSettleDisabledAt == null &&
+      shell.pendingRuntimeRequest == null &&
+      (shell.pendingGuestMessageCount ?? 0) === 0 &&
+      !prompts.some((message) => nukoIsJulioMessage(message)) &&
+      !visibleThreadPullRequests(shell.pullRequests ?? []).some(
+        (link) =>
+          link.snapshot === null || link.snapshot.state === "open" || link.watch !== undefined,
+      ) &&
+      !(yield* hasPendingThreadReminder(sql, threadId))
+    ) {
+      yield* threads
+        .dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make(`routine-settle:${occurrence.occurrenceId}:${run.ordinal}`),
+          threadId,
+          snapshotAt: shell.updatedAt ?? (yield* DateTime.now),
+          expectedLatestRunId: run.id,
+          strictAutoSettle: true,
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    }
     yield* notify;
     if (brief) {
       yield* recordBriefMailExtractionsFromRun(sql, {
