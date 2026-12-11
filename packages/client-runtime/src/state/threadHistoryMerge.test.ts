@@ -28,6 +28,7 @@ import {
   MAX_AUTO_CONTINUE_HISTORY_ITEMS,
   MAX_AUTO_CONTINUE_HISTORY_PAGES,
   mergeOlderHistoryIntoProjection,
+  mergeOlderNukoChatRunIdsIntoProjection,
   mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
@@ -268,6 +269,17 @@ describe("threadHistoryMerge", () => {
       ["agent-live", "claude-sonnet-live"],
     ]);
     expect(mergeOlderSubagentsIntoProjection(projection, undefined)).toBe(projection);
+  });
+
+  it("merges older pages' Bot chat run ids without duplicates", () => {
+    const projection = { ...v2Projection, nukoChatRunIds: ["run-1" as never] };
+    const merged = mergeOlderNukoChatRunIdsIntoProjection(projection, [
+      "run-1" as never,
+      "run-2" as never,
+    ]);
+    expect(merged.nukoChatRunIds).toEqual(["run-1", "run-2"]);
+    expect(mergeOlderNukoChatRunIdsIntoProjection(merged, ["run-2" as never])).toBe(merged);
+    expect(mergeOlderNukoChatRunIdsIntoProjection(projection, undefined)).toBe(projection);
   });
 
   it("merges older pages' folded Bot question ids without duplicates", () => {

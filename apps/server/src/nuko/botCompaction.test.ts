@@ -237,12 +237,18 @@ describe("Nuko Bot compaction", () => {
       "- Every question you asked Julio that he has not answered yet, with its Yes / No wording.",
     );
     expect(nukoBotCompactionInstructions()).toContain("- What Julio last asked for, in his words.");
+    expect(nukoBotCompactionInstructions()).toContain(
+      "- Every open item of work: its thread id, machine, state, and who started it (Julio or routine).",
+    );
     expect(nukoPreCompactionFlushText()).toContain("Do not call send_to_user or message Julio.");
     swapNukoOwner({ name: "Alex", pronouns: "they" });
     const alex = nukoBotCompactionInstructions();
     restore();
     expect(alex).toContain(
       "- Every question you asked Alex that they have not answered yet, with its Yes / No wording.",
+    );
+    expect(alex).toContain(
+      "- Every open item of work: its thread id, machine, state, and who started it (Alex or routine).",
     );
     expect(alex).toContain("- Approvals waiting on Alex, and what each one is for.");
     expect(alex).toContain("- What Alex last asked for, in their words.");

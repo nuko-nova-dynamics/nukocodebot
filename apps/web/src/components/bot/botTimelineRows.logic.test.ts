@@ -1204,4 +1204,88 @@ describe("deriveBotTimelineRows", () => {
       ["u-live", null],
     ]);
   });
+
+  it("shows the final reply of a subagent wake continuing a human turn while hiding private routine subagent wakes", () => {
+    const rHuman = RunId.make("run-human-review");
+    const rHumanWake = RunId.make("run-human-subagent-wake");
+    const rRoutineWake = RunId.make("run-routine-subagent-wake");
+
+    const humanSubagentNotice = work("w-subagent-done-human", 2, {
+      runId: rHumanWake,
+      itemType: "notification",
+      projectedItem: {
+        item: {
+          type: "notification",
+          id: "turn-item:message:message:thread:bot:ordinal:1:abc",
+          runId: rHumanWake,
+          source: { kind: "subagent" },
+          outcome: "completed",
+          summary: 'Subagent "Email sweep" finished',
+        },
+      } as never,
+    });
+    const routineSubagentNotice = work("w-subagent-done-routine", 5, {
+      runId: rRoutineWake,
+      itemType: "notification",
+      projectedItem: {
+        item: {
+          type: "notification",
+          id: "turn-item:message:message:thread:bot:ordinal:1:def",
+          runId: rRoutineWake,
+          source: { kind: "subagent" },
+          outcome: "completed",
+          summary: 'Subagent "Sentry reader" finished',
+        },
+      } as never,
+    });
+
+    const uReview = message(
+      "u-review",
+      "user",
+      0,
+      "Review emails and give me a handout.",
+      rHuman,
+    ) as Extract<TimelineEntry, { kind: "message" }>;
+    const timelineEntries: TimelineEntry[] = [
+      { ...uReview, message: { ...uReview.message, creationSource: "web" } },
+      message("a-still-working", "assistant", 1, "Still working: three readers running.", rHuman),
+      humanSubagentNotice,
+      message("a-intermediate", "assistant", 3, "Published the handout, saving notes.", rHumanWake),
+      work("w-save-note", 4, { runId: rHumanWake }),
+      message("a-handout-final", "assistant", 5, "Here is the handout link.", rHumanWake),
+      routineSubagentNotice,
+      message("a-routine-private", "assistant", 6, "Private routine summary.", rRoutineWake),
+    ];
+
+    const knownChatRunIds = new Set<string>([rHuman, rHumanWake]);
+    const defaultRows = deriveBotTimelineRows(
+      { timelineEntries, isWorking: false },
+      null,
+      knownChatRunIds,
+    ).filter((row) => row.kind !== "bot-presence");
+    expect(defaultRows.map((row) => row.id)).toEqual([
+      "u-review",
+      "a-still-working",
+      "a-handout-final",
+    ]);
+
+    const devRows = deriveBotTimelineRows(
+      { timelineEntries, isWorking: false },
+      null,
+      knownChatRunIds,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true,
+    ).filter((row) => row.kind !== "bot-presence");
+    expect(devRows.map((row) => [row.id, row.nukoSystemActivity ?? null])).toEqual([
+      ["u-review", null],
+      ["a-still-working", null],
+      ["w-subagent-done-human", "system-notification"],
+      ["a-handout-final", null],
+      ["w-subagent-done-routine", "system-notification"],
+      ["a-routine-private", "system-reply"],
+    ]);
+  });
 });

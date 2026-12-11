@@ -10029,6 +10029,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : bounded.hasMoreHistory
                   ? bounded.hasEarlierUserMessage
                   : page.hasEarlierUserMessage;
+            const nukoChatRunIds = yield* readPageNukoChatRunIds(threadId, rows);
             const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
             const messageIds = isDeferredTurnWork
               ? rows.flatMap(({ sourceThreadId, item }) =>
@@ -10056,6 +10057,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...(hasEarlierUserMessage === true ? { hasEarlierUserMessage: true as const } : {}),
               ...(isDeferredTurnWork ? { deferredTurn: true as const } : {}),
               ...(subagents.length === 0 ? {} : { subagents }),
+              ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
               ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
               ...(messages.length === 0 ? {} : { messages }),
             };
@@ -10499,6 +10501,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       // On bounded snapshots, include every drawn card outside the window so pending/requeued
       // turns, retry attempts, and live cross-device answers all fold in lockstep with Find.
       return [...drawnOutsideWindow].toSorted();
+    });
+
+    const readPageNukoChatRunIds = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+    ) {
+      const runIds = [
+        ...new Set(
+          rows.flatMap(({ sourceThreadId, item }) =>
+            sourceThreadId === threadId && item.runId !== null ? [item.runId] : [],
+          ),
+        ),
+      ];
+      if (runIds.length === 0) return [] as ReadonlyArray<RunId>;
+      const botRows = yield* sql<{ readonly ok: number }>`
+        SELECT 1 AS ok
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+          AND json_extract(payload_json, '$.botConfig.enabled') = 1
+        LIMIT 1
+      `;
+      if (botRows.length === 0) return [] as ReadonlyArray<RunId>;
+      return yield* readNukoChatRunIds(sql, threadId, runIds);
     });
 
     const readPageNukoFoldedQuestionIds = Effect.fnUntraced(function* (

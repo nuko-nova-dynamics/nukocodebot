@@ -11,6 +11,7 @@ import {
 } from "./orchestrationV2Projection.ts";
 import {
   mergeOlderHistoryIntoProjection,
+  mergeOlderNukoChatRunIdsIntoProjection,
   mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderMessagesIntoProjection,
   mergeOlderSubagentsIntoProjection,
@@ -110,26 +111,29 @@ export function prependThreadHistory(
   state: ThreadStreamState,
   history: Pick<
     OrchestrationV2ThreadHistoryPage,
-    "items" | "subagents" | "messages" | "nukoFoldedQuestionIds" // nuko:
+    "items" | "subagents" | "messages" | "nukoChatRunIds" | "nukoFoldedQuestionIds" // nuko:
   >,
   nextCursor: string | null,
 ): ThreadStreamState {
   if (state.projection === null) return state;
   return {
     ...state,
-    projection: mergeOlderNukoFoldedQuestionIdsIntoProjection(
-      // nuko:
-      mergeRestoredHistoryMessagesIntoProjection(
-        mergeOlderMessagesIntoProjection(
-          mergeOlderSubagentsIntoProjection(
-            mergeOlderHistoryIntoProjection(state.projection, history.items),
-            history.subagents,
+    projection: mergeOlderNukoChatRunIdsIntoProjection(
+      mergeOlderNukoFoldedQuestionIdsIntoProjection(
+        // nuko:
+        mergeRestoredHistoryMessagesIntoProjection(
+          mergeOlderMessagesIntoProjection(
+            mergeOlderSubagentsIntoProjection(
+              mergeOlderHistoryIntoProjection(state.projection, history.items),
+              history.subagents,
+            ),
+            history.messages,
           ),
-          history.messages,
+          history.items,
         ),
-        history.items,
+        history.nukoFoldedQuestionIds,
       ),
-      history.nukoFoldedQuestionIds,
+      history.nukoChatRunIds,
     ),
     historyCursor: nextCursor,
   };

@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type RunId,
 } from "@t3tools/contracts";
 import { isOrchestrationV2TurnItemVisible } from "@t3tools/shared/orchestrationV2Timeline";
 import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
@@ -593,6 +594,21 @@ export function mergeOlderMessagesIntoProjection(
     merged.push(withOrdinal[next++]!.message);
   }
   return { ...projection, messages: merged };
+}
+
+/** Merges older pages' Bot chat run ids so older background/restart continuations stay visible. */
+export function mergeOlderNukoChatRunIdsIntoProjection(
+  projection: OrchestrationV2ThreadProjection,
+  olderChatRunIds: ReadonlyArray<RunId> | undefined,
+): OrchestrationV2ThreadProjection {
+  if (olderChatRunIds === undefined || olderChatRunIds.length === 0) return projection;
+  const held = new Set(projection.nukoChatRunIds ?? []);
+  const added = olderChatRunIds.filter((id) => !held.has(id));
+  if (added.length === 0) return projection;
+  return {
+    ...projection,
+    nukoChatRunIds: [...(projection.nukoChatRunIds ?? []), ...added],
+  };
 }
 
 /** Merges older pages' folded Bot question ids so clients keep folding answers across history pages. */

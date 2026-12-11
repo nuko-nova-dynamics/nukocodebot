@@ -637,9 +637,9 @@ export const makeNukoUserDeliveryProcessor = (deps: {
       const urgent = sentUrgentFromToolItem({ toolName: item.toolName, output: item.output });
       const rawStartedBy =
         row.runId === null ? undefined : yield* projections.getRunMessage(row.threadId, row.runId);
-      const { chain, effectiveStartedBy } =
+      const { chain, effectiveStartedBy, inheritedOwner } =
         row.runId === null
-          ? { chain: [], effectiveStartedBy: rawStartedBy }
+          ? { chain: [], effectiveStartedBy: rawStartedBy, inheritedOwner: undefined }
           : yield* nukoResolveRunContinuationContext(
               projections,
               row.threadId,
@@ -649,7 +649,8 @@ export const makeNukoUserDeliveryProcessor = (deps: {
       const chainRunIds =
         chain.length > 0 ? chain.map((r) => r.id) : row.runId === null ? [] : [row.runId];
       const julioJoined =
-        chainRunIds.length === 0
+        inheritedOwner === "human" ||
+        (chainRunIds.length === 0
           ? false
           : (yield* projections.getThreadRecords(row.threadId, ["messages"], {
               messageRunIds: chainRunIds,
@@ -659,7 +660,7 @@ export const makeNukoUserDeliveryProcessor = (deps: {
                 nukoIsJulioMessage(message) &&
                 (message.runId !== row.runId ||
                   DateTime.toEpochMillis(message.createdAt) <= Date.parse(row.occurredAt)),
-            );
+            ));
       const messaged = nukoMessagedKind(
         effectiveStartedBy,
         nukoStoredPreview(text),
@@ -798,12 +799,8 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       }
       const runId = (row.runId ?? row.sourceId) as RunId;
       const startedBy = yield* projections.getRunMessage(row.threadId, runId);
-      const { chain, effectiveStartedBy } = yield* nukoResolveRunContinuationContext(
-        projections,
-        row.threadId,
-        runId,
-        startedBy,
-      );
+      const { chain, effectiveStartedBy, inheritedOwner } =
+        yield* nukoResolveRunContinuationContext(projections, row.threadId, runId, startedBy);
       const replies = yield* nukoLoadRunHumanReplies(
         projections as ProjectionStore.ProjectionStoreV2["Service"],
         row.threadId,
@@ -813,14 +810,16 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       const lastReply = replies.at(-1);
       if (lastReply === undefined) return null;
       const chainRunIds = chain.length > 0 ? chain.map((r) => r.id) : [runId];
-      const julioJoined = (yield* projections.getThreadRecords(row.threadId, ["messages"], {
-        messageRunIds: chainRunIds,
-        messageRoles: ["user"],
-      })).messages.some(
-        (message) =>
-          nukoIsJulioMessage(message) &&
-          (message.runId !== runId || DateTime.toEpochMillis(message.createdAt) <= lastReply.at),
-      );
+      const julioJoined =
+        inheritedOwner === "human" ||
+        (yield* projections.getThreadRecords(row.threadId, ["messages"], {
+          messageRunIds: chainRunIds,
+          messageRoles: ["user"],
+        })).messages.some(
+          (message) =>
+            nukoIsJulioMessage(message) &&
+            (message.runId !== runId || DateTime.toEpochMillis(message.createdAt) <= lastReply.at),
+        );
       const derived = nukoMessagedKind(
         effectiveStartedBy,
         nukoStoredPreview(lastReply.text),
@@ -863,9 +862,9 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       const urgent = sentUrgentFromToolItem({ toolName: item.toolName, output: item.output });
       const rawStartedBy =
         row.runId === null ? undefined : yield* projections.getRunMessage(row.threadId, row.runId);
-      const { chain, effectiveStartedBy } =
+      const { chain, effectiveStartedBy, inheritedOwner } =
         row.runId === null
-          ? { chain: [], effectiveStartedBy: rawStartedBy }
+          ? { chain: [], effectiveStartedBy: rawStartedBy, inheritedOwner: undefined }
           : yield* nukoResolveRunContinuationContext(
               projections,
               row.threadId,
@@ -875,7 +874,8 @@ export const makeNukoPushOutboxDeliverer = (deps: {
       const chainRunIds =
         chain.length > 0 ? chain.map((r) => r.id) : row.runId === null ? [] : [row.runId];
       const julioJoined =
-        chainRunIds.length === 0
+        inheritedOwner === "human" ||
+        (chainRunIds.length === 0
           ? false
           : (yield* projections.getThreadRecords(row.threadId, ["messages"], {
               messageRunIds: chainRunIds,
@@ -885,7 +885,7 @@ export const makeNukoPushOutboxDeliverer = (deps: {
                 nukoIsJulioMessage(message) &&
                 (message.runId !== row.runId ||
                   DateTime.toEpochMillis(message.createdAt) <= Date.parse(row.occurredAt)),
-            );
+            ));
       const derived = nukoMessagedKind(
         effectiveStartedBy,
         nukoStoredPreview(text),

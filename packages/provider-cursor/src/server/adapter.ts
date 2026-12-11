@@ -1311,6 +1311,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             // Cursor starts a new run from this text, so nothing is buffered.
             delivery: "message_text",
             detail: cursorBackgroundShellDetail(shell),
+            backgroundContinuationOfRunId: started.runId,
+            backgroundContinuationSources: [{ runId: started.runId }],
             notification: {
               ...backgroundWorkNotification([
                 {

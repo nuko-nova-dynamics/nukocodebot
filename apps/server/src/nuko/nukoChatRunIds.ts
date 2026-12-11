@@ -27,7 +27,8 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
         COALESCE(
           json_extract(r.payload_json, '$.restartContinuationOfRunId'),
           json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-          json_extract(r.payload_json, '$.manualContinuationOfRunId')
+          json_extract(r.payload_json, '$.manualContinuationOfRunId'),
+          json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
         ),
         ca.depth + 1
       FROM continuation_ancestors AS ca
@@ -37,9 +38,16 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
         AND COALESCE(
           json_extract(r.payload_json, '$.restartContinuationOfRunId'),
           json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-          json_extract(r.payload_json, '$.manualContinuationOfRunId')
+          json_extract(r.payload_json, '$.manualContinuationOfRunId'),
+          json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
         ) IS NOT NULL
     )
+    SELECT DISTINCT ca.target_run_id AS run_id
+    FROM continuation_ancestors AS ca
+    JOIN orchestration_v2_projection_runs AS r
+      ON r.thread_id = ${threadId} AND r.run_id = ca.ancestor_run_id
+    WHERE json_extract(r.payload_json, '$.nukoBotChatOwned') = 1
+    UNION
     SELECT DISTINCT ca.target_run_id AS run_id
     FROM continuation_ancestors AS ca
     JOIN orchestration_v2_projection_messages AS message
@@ -55,6 +63,14 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
         json_extract(message.payload_json, '$.linkedSender') IS NULL
         OR message.message_id LIKE 'thread:import:%:continue'
       )
+    UNION
+    SELECT DISTINCT ca.target_run_id AS run_id
+    FROM continuation_ancestors AS ca
+    JOIN orchestration_v2_projection_turn_items AS ti
+      ON ti.thread_id = ${threadId} AND ti.run_id = ca.ancestor_run_id
+    WHERE ti.type = 'user_input_request'
+      AND json_extract(ti.payload_json, '$.questionAnswer') IS NOT NULL
+      AND COALESCE(json_extract(ti.payload_json, '$.responseMode'), '') != 'message'
   `;
   return rows.map((row) => row.run_id);
 });

@@ -7545,6 +7545,24 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
       assert.lengthOf(harness.continuationRequests, 1);
+      const completedCommandItem = harness.events.find(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "command_execution" &&
+          event.turnItem.status === "completed",
+      );
+      assert.ok(completedCommandItem?.type === "turn_item.updated");
+      assert.isNotNull(completedCommandItem.turnItem.runId);
+      assert.equal(
+        harness.continuationRequests[0]?.backgroundContinuationOfRunId,
+        completedCommandItem.turnItem.runId,
+      );
+      assert.deepEqual(harness.continuationRequests[0]?.backgroundContinuationSources, [
+        {
+          runId: completedCommandItem.turnItem.runId,
+          itemId: completedCommandItem.turnItem.id,
+        },
+      ]);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

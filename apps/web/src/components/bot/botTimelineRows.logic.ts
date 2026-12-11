@@ -620,15 +620,15 @@ export function deriveBotTimelineRows(
         }
       } else if (workItem?.type === "notification" && workItem.source?.kind !== "nuko_bot_group") {
         const wakeRunId = entry.entry.runId ?? workItem.runId ?? null;
-        const isRestartContinuationNotice =
+        const isHumanContinuationNotice =
           wakeRunId !== null &&
           chatRunIds.has(wakeRunId) &&
-          String(workItem.id).includes("restart-continuation:");
-        if (
-          wakeRunId !== null &&
-          !humanSeenInWindow.has(wakeRunId) &&
-          !isRestartContinuationNotice
-        ) {
+          (String(workItem.id).includes("restart-continuation:") ||
+            workItem.source?.kind === "subagent" ||
+            workItem.source?.kind === "command" ||
+            workItem.source?.kind === "monitor" ||
+            workItem.source?.kind === "background_task");
+        if (wakeRunId !== null && !humanSeenInWindow.has(wakeRunId) && !isHumanContinuationNotice) {
           humanJoinedRuns.delete(wakeRunId);
         }
       }

@@ -13375,6 +13375,501 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect("forwards all active monitor launch sources when monitors span separate turns", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const attempt1 = "attempt-claude-monitor-span-1";
+      const attempt2 = "attempt-claude-monitor-span-2";
+      const run1 = RunId.make(`run-${attempt1}`);
+      const run2 = RunId.make(`run-${attempt2}`);
+
+      const launchMonitor = (input: {
+        readonly attemptId: string;
+        readonly ordinal: number;
+        readonly taskId: string;
+        readonly toolUseId: string;
+        readonly uuidSuffix: string;
+      }) =>
+        Effect.gen(function* () {
+          yield* harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make(input.attemptId),
+              providerTurnOrdinal: input.ordinal,
+              text: `Start monitor ${input.taskId}`,
+              attachments: [],
+            }),
+          );
+          for (const frame of [
+            claudeSdkFrame({
+              type: "assistant",
+              message: {
+                model: "claude-sonnet-4-6",
+                id: `msg_${input.toolUseId}`,
+                type: "message",
+                role: "assistant",
+                content: [
+                  {
+                    type: "tool_use",
+                    id: input.toolUseId,
+                    name: "Monitor",
+                    input: { description: input.taskId, command: "./watch.sh" },
+                  },
+                ],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 1, output_tokens: 1 },
+              },
+              parent_tool_use_id: null,
+              uuid: `00000000-0000-4000-8000-000000001${input.uuidSuffix}1`,
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+            claudeSdkFrame({
+              type: "system",
+              subtype: "task_started",
+              task_id: input.taskId,
+              tool_use_id: input.toolUseId,
+              description: input.taskId,
+              is_backgrounded: true,
+              task_type: "local_bash",
+              uuid: `00000000-0000-4000-8000-000000001${input.uuidSuffix}2`,
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+            claudeSdkFrame({
+              type: "user",
+              message: {
+                role: "user",
+                content: [
+                  {
+                    type: "tool_result",
+                    tool_use_id: input.toolUseId,
+                    content: `Monitor started (task ${input.taskId}).`,
+                  },
+                ],
+              },
+              parent_tool_use_id: null,
+              uuid: `00000000-0000-4000-8000-000000001${input.uuidSuffix}3`,
+              session_id: WAKE_NATIVE_SESSION,
+              tool_use_result: { taskId: input.taskId, persistent: false },
+            }),
+            makeResultFrame({
+              uuid: `00000000-0000-4000-8000-000000001${input.uuidSuffix}4`,
+              result: "STARTED",
+            }),
+          ]) {
+            yield* Queue.offer(harness.sdkMessages, frame);
+          }
+          yield* harness.awaitTerminal(input.ordinal);
+        });
+
+      yield* launchMonitor({
+        attemptId: attempt1,
+        ordinal: 1,
+        taskId: "mon-span-1",
+        toolUseId: "toolu_monitor_span_1",
+        uuidSuffix: "01",
+      });
+      yield* launchMonitor({
+        attemptId: attempt2,
+        ordinal: 2,
+        taskId: "mon-span-2",
+        toolUseId: "toolu_monitor_span_2",
+        uuidSuffix: "02",
+      });
+
+      // S7: bare init before a task-notification result is ambiguous with /loop and stays unattributed.
+      yield* harness.offerAndWait(wakeTurnInit);
+      yield* harness.offerAndWait(
+        makeAssistantTextFrame({
+          uuid: "00000000-0000-4000-8000-000000001031",
+          text: "Ambiguous bare wake.",
+        }),
+      );
+      yield* harness.awaitContinuation(1);
+
+      const unconfirmedReq = harness.continuationRequests[0];
+      assert.equal(unconfirmedReq?.backgroundContinuationOfRunId, undefined);
+      assert.equal(unconfirmedReq?.backgroundContinuationSources, undefined);
+
+      // Drain the unconfirmed wake with a non-monitor result (e.g. /loop), then buffer a confirmed
+      // Monitor event (init + assistant + task-notification result) behind a held turn so its
+      // origin is confirmed before offerWakeContinuation runs.
+      yield* harness.offerAndWait(
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000001032",
+          result: "Ambiguous bare wake.",
+        }),
+      );
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-monitor-span-drain-1"),
+          providerTurnOrdinal: 3,
+          text: "Background activity updated",
+          attachments: [],
+          messageCreatedBy: "agent",
+          messageCreationSource: "provider",
+        }),
+      );
+      yield* harness.awaitTerminal(3);
+
+      // Buffer a confirmed Monitor wake behind an active latch so its task-notification result is
+      // already in wakeBuffers when offerBufferedWake offers continuation 3.
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "init",
+          uuid: "00000000-0000-4000-8000-000000001041",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* harness.awaitContinuation(2);
+      assert.equal(harness.continuationRequests[1]?.backgroundContinuationSources, undefined);
+      yield* harness.offerAndWait(
+        makeAssistantTextFrame({
+          uuid: "00000000-0000-4000-8000-000000001042",
+          text: "First wake before split.",
+        }),
+      );
+      yield* harness.offerAndWait(
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000001043",
+          result: "First wake before split.",
+          origin: { kind: "task-notification" },
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "init",
+          uuid: "00000000-0000-4000-8000-000000001051",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* harness.offerAndWait(
+        makeAssistantTextFrame({
+          uuid: "00000000-0000-4000-8000-000000001052",
+          text: "Confirmed monitor update.",
+        }),
+      );
+      yield* harness.offerAndWait(
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000001053",
+          result: "Confirmed monitor update.",
+          origin: { kind: "task-notification" },
+        }),
+      );
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-monitor-span-drain-2"),
+          providerTurnOrdinal: 4,
+          text: "Background activity updated",
+          attachments: [],
+          messageCreatedBy: "agent",
+          messageCreationSource: "provider",
+        }),
+      );
+      yield* harness.awaitTerminal(4);
+      yield* harness.awaitContinuation(3);
+
+      const confirmedReq = harness.continuationRequests[2];
+      assert.equal(confirmedReq?.backgroundContinuationOfRunId, undefined);
+      assert.deepEqual(
+        confirmedReq?.backgroundContinuationSources?.map((source) => source.runId),
+        [run1, run2],
+      );
+      assert.isTrue(
+        confirmedReq?.backgroundContinuationSources?.every((source) => source.itemId !== undefined),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect(
+    "re-offers attribution when a second background task finishes before an attributed wake replays",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        const attempt1 = "attempt-claude-s6-human";
+        const attempt2 = "attempt-claude-s6-private";
+        const run1 = RunId.make(`run-${attempt1}`);
+        const run2 = RunId.make(`run-${attempt2}`);
+
+        const launchBgTask = (input: {
+          readonly attemptId: string;
+          readonly ordinal: number;
+          readonly taskId: string;
+          readonly toolUseId: string;
+          readonly uuidSuffix: string;
+        }) =>
+          Effect.gen(function* () {
+            yield* harness.runtime.startTurn(
+              makeClaudeTestTurnInput({
+                threadId: harness.threadId,
+                providerThread: harness.providerThread,
+                now,
+                attemptId: RunAttemptId.make(input.attemptId),
+                providerTurnOrdinal: input.ordinal,
+                text: `Start ${input.taskId}`,
+                attachments: [],
+              }),
+            );
+            for (const frame of [
+              claudeSdkFrame({
+                type: "assistant",
+                message: {
+                  model: "claude-sonnet-4-6",
+                  id: `msg_${input.toolUseId}`,
+                  type: "message",
+                  role: "assistant",
+                  content: [
+                    {
+                      type: "tool_use",
+                      id: input.toolUseId,
+                      name: "Bash",
+                      input: { command: `run-${input.taskId}.sh` },
+                    },
+                  ],
+                  stop_reason: null,
+                  stop_sequence: null,
+                  usage: { input_tokens: 1, output_tokens: 1 },
+                },
+                parent_tool_use_id: null,
+                uuid: `00000000-0000-4000-8000-000000002${input.uuidSuffix}1`,
+                session_id: WAKE_NATIVE_SESSION,
+              }),
+              claudeSdkFrame({
+                type: "system",
+                subtype: "task_started",
+                task_id: input.taskId,
+                tool_use_id: input.toolUseId,
+                description: input.taskId,
+                is_backgrounded: true,
+                task_type: "local_bash",
+                uuid: `00000000-0000-4000-8000-000000002${input.uuidSuffix}2`,
+                session_id: WAKE_NATIVE_SESSION,
+              }),
+              makeResultFrame({
+                uuid: `00000000-0000-4000-8000-000000002${input.uuidSuffix}3`,
+                result: "STARTED",
+              }),
+            ]) {
+              yield* Queue.offer(harness.sdkMessages, frame);
+            }
+            yield* harness.awaitTerminal(input.ordinal);
+          });
+
+        yield* launchBgTask({
+          attemptId: attempt1,
+          ordinal: 1,
+          taskId: "bg-s6-human",
+          toolUseId: "toolu_s6_human",
+          uuidSuffix: "01",
+        });
+        yield* launchBgTask({
+          attemptId: attempt2,
+          ordinal: 2,
+          taskId: "bg-s6-private",
+          toolUseId: "toolu_s6_private",
+          uuidSuffix: "02",
+        });
+
+        // First task completes and queues continuation 1 attributed only to run1.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "bg-s6-human",
+            status: "completed",
+            output_file: "/tmp/s6-human.out",
+            summary: "Human task finished",
+            uuid: "00000000-0000-4000-8000-000000002031",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(wakeTurnInit);
+        yield* harness.awaitContinuation(1);
+        assert.equal(harness.continuationRequests[0]?.backgroundContinuationOfRunId, run1);
+
+        // Before continuation 1 starts, the private task also finishes into the same wake buffer.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "bg-s6-private",
+            status: "completed",
+            output_file: "/tmp/s6-private.out",
+            summary: "Private task finished",
+            uuid: "00000000-0000-4000-8000-000000002032",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000002033",
+            text: "Combined private + human output.",
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000002034",
+            result: "Combined private + human output.",
+            origin: { kind: "task-notification" },
+          }),
+        );
+
+        // S6: Continuation 1 refuses to replay the cross-run private task and re-offers with both sources.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-s6-cont-1"),
+            providerTurnOrdinal: 3,
+            text: "Background activity updated",
+            attachments: [],
+            messageCreatedBy: "agent",
+            messageCreationSource: "provider",
+          }),
+        );
+        yield* harness.awaitTerminal(3);
+        yield* harness.awaitContinuation(2);
+
+        const cont1AssistantTexts = harness.events.flatMap((event) =>
+          event.type === "message.updated" && event.message.role === "assistant"
+            ? [event.message.text]
+            : [],
+        );
+        assert.notInclude(cont1AssistantTexts, "Combined private + human output.");
+        assert.equal(harness.continuationRequests[1]?.backgroundContinuationOfRunId, undefined);
+        assert.deepEqual(
+          harness.continuationRequests[1]?.backgroundContinuationSources?.map((s) => s.runId),
+          [run1, run2],
+        );
+
+        // Drain continuation 2 so the buffer is clear for S11.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-s6-cont-2"),
+            providerTurnOrdinal: 4,
+            text: "Background activity updated",
+            attachments: [],
+            messageCreatedBy: "agent",
+            messageCreationSource: "provider",
+          }),
+        );
+        yield* harness.awaitTerminal(4);
+
+        // S11: When a private /loop wake finishes ahead of a human command task_notification (even
+        // before that command's own init arrives), the /loop drain keeps the trailing notification
+        // buffered so the later wake keeps its human launch attribution.
+        yield* launchBgTask({
+          attemptId: "attempt-claude-s11-human",
+          ordinal: 5,
+          taskId: "bg-s11-human",
+          toolUseId: "toolu_s11_human",
+          uuidSuffix: "03",
+        });
+        const runS11 = RunId.make("run-attempt-claude-s11-human");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            uuid: "00000000-0000-4000-8000-000000002050",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.awaitContinuation(3);
+        assert.equal(harness.continuationRequests[2]?.backgroundContinuationOfRunId, undefined);
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000002051",
+            text: "Private loop wake.",
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000002052",
+            result: "Private loop wake.",
+          }),
+        );
+        // Command completion arrives behind the /loop result BEFORE its own init frame.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "bg-s11-human",
+            status: "completed",
+            output_file: "/tmp/s11-human.out",
+            summary: "Human task finished",
+            uuid: "00000000-0000-4000-8000-000000002060",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        // Drain the /loop wake: MUST leave the trailing command task_notification in wakeBuffers.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-s11-drain-loop"),
+            providerTurnOrdinal: 6,
+            text: "Background activity updated",
+            attachments: [],
+            messageCreatedBy: "agent",
+            messageCreationSource: "provider",
+          }),
+        );
+        yield* harness.awaitTerminal(6);
+        assert.lengthOf(harness.continuationRequests, 3);
+
+        // Now the human command wake's init arrives and offers continuation 4 WITH runS11 attribution!
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            uuid: "00000000-0000-4000-8000-000000002061",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.awaitContinuation(4);
+        assert.equal(harness.continuationRequests[3]?.backgroundContinuationOfRunId, runS11);
+        assert.deepEqual(
+          harness.continuationRequests[3]?.backgroundContinuationSources?.map((s) => s.runId),
+          [runS11],
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   const scheduleWakeupFrames = (input: {
     readonly toolUseId: string;
     readonly uuids: readonly [string, string];

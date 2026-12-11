@@ -961,6 +961,9 @@ export const OrchestrationV2Run = Schema.Struct({
   restartContinuationOfRunId: Schema.optional(RunId),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
+  backgroundContinuationOfRunId: Schema.optional(RunId),
+  backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
+  nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
   delegatedTaskId: Schema.optional(NodeId),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
@@ -4104,6 +4107,9 @@ export const OrchestrationV2Command = Schema.Union([
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
+    backgroundContinuationOfRunId: Schema.optional(RunId),
+    backgroundContinuationLaunchItemId: Schema.optional(TurnItemId),
+    nukoBotChatOwned: Schema.optional(Schema.Literal(true)), // nuko:
     steerFollowUpOfRunId: Schema.optional(RunId),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
@@ -5037,6 +5043,8 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     hasMoreHistory: Schema.Boolean,
     /** Records of the page's subagent items, which a bounded snapshot can omit. */
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
+    /** Bot chat run ids for rows on this page, so older continuation wakes stay visible after Load earlier. */
+    nukoChatRunIds: Schema.optionalKey(Schema.Array(RunId)), // nuko:
     /** Bot question ids whose drawn card lies outside this page, for folding answer messages. */
     nukoFoldedQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)), // nuko:
     /** Records of the page's message items, which a bounded snapshot can omit. */

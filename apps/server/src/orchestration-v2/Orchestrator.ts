@@ -8316,6 +8316,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
+      command.backgroundContinuationOfRunId,
       command.steerFollowUpOfRunId,
       command.delegatedCompletion?.parentRunId,
       ...(command.dispatchMode.type === "steer_active" ||
@@ -9482,6 +9483,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(command.backgroundContinuationOfRunId !== undefined &&
+        projection.runs.some((candidate) => candidate.id === command.backgroundContinuationOfRunId)
+          ? {
+              backgroundContinuationOfRunId: command.backgroundContinuationOfRunId,
+              ...(command.backgroundContinuationLaunchItemId === undefined
+                ? {}
+                : {
+                    backgroundContinuationLaunchItemId: command.backgroundContinuationLaunchItemId,
+                  }),
+              ...(command.nukoBotChatOwned === true ? { nukoBotChatOwned: true as const } : {}),
+            }
+          : {}),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
@@ -9913,6 +9926,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(command.backgroundContinuationOfRunId !== undefined &&
+        projection.runs.some((candidate) => candidate.id === command.backgroundContinuationOfRunId)
+          ? {
+              backgroundContinuationOfRunId: command.backgroundContinuationOfRunId,
+              ...(command.backgroundContinuationLaunchItemId === undefined
+                ? {}
+                : {
+                    backgroundContinuationLaunchItemId: command.backgroundContinuationLaunchItemId,
+                  }),
+              ...(command.nukoBotChatOwned === true ? { nukoBotChatOwned: true as const } : {}),
+            }
+          : {}),
         ...(dispatchMode.type === "defer_start" && dispatchMode.workspaceStrategy !== undefined
           ? { workspacePreparation: dispatchMode.workspaceStrategy }
           : {}),
@@ -10775,6 +10800,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.usageLimitContinuationOfRunId === undefined
         ? {}
         : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+      ...(command.backgroundContinuationOfRunId !== undefined &&
+      projection.runs.some((candidate) => candidate.id === command.backgroundContinuationOfRunId)
+        ? {
+            backgroundContinuationOfRunId: command.backgroundContinuationOfRunId,
+            ...(command.backgroundContinuationLaunchItemId === undefined
+              ? {}
+              : {
+                  backgroundContinuationLaunchItemId: command.backgroundContinuationLaunchItemId,
+                }),
+            ...(command.nukoBotChatOwned === true ? { nukoBotChatOwned: true as const } : {}),
+          }
+        : {}),
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       ...output,

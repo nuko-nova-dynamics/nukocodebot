@@ -823,6 +823,176 @@ describe("V2 thread find", () => {
         assert.equal(unanchoredFind.match?.entryId, "nuko-question-answer:q-unanchored-window");
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "carries nukoChatRunIds on history pages so older human-owned background wakes stay visible after Load earlier",
+    () =>
+      Effect.gen(function* () {
+        yield* createProject(projectId);
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const botThread = ThreadId.make("thread:bot-history-bg-wake");
+        const humanRun = RunId.make("run:bot-history-human");
+        const humanWakeRun = RunId.make("run:bot-history-human-wake");
+        const routineRun = RunId.make("run:bot-history-routine");
+        const routineWakeRun = RunId.make("run:bot-history-routine-wake");
+        const cardRun = RunId.make("run:bot-history-card");
+        const cardWakeRun = RunId.make("run:bot-history-card-wake");
+        const tailRun = RunId.make("run:bot-history-tail");
+        const created = thread(botThread, projectId);
+        if (created.type !== "thread.created") return;
+        const humanWakeEvent = run(botThread, humanWakeRun, 2);
+        const routineWakeEvent = run(botThread, routineWakeRun, 4);
+        const cardWakeEvent = run(botThread, cardWakeRun, 6);
+        if (
+          humanWakeEvent.type !== "run.created" ||
+          routineWakeEvent.type !== "run.created" ||
+          cardWakeEvent.type !== "run.created"
+        ) {
+          return;
+        }
+        yield* commit([
+          {
+            ...created,
+            payload: { ...created.payload, botConfig: { enabled: true, muteChildren: false } },
+          },
+          run(botThread, humanRun, 1),
+          {
+            ...humanWakeEvent,
+            payload: {
+              ...humanWakeEvent.payload,
+              backgroundContinuationOfRunId: humanRun,
+              nukoBotChatOwned: true,
+            },
+          },
+          run(botThread, routineRun, 3),
+          {
+            ...routineWakeEvent,
+            payload: { ...routineWakeEvent.payload, backgroundContinuationOfRunId: routineRun },
+          },
+          run(botThread, cardRun, 5),
+          {
+            ...cardWakeEvent,
+            payload: {
+              ...cardWakeEvent.payload,
+              backgroundContinuationOfRunId: cardRun,
+              nukoBotChatOwned: true,
+            },
+          },
+          run(botThread, tailRun, 7),
+          {
+            id: EventId.make("msg:bot-history-human"),
+            threadId: botThread,
+            occurredAt: at(1),
+            type: "message.updated",
+            payload: {
+              id: MessageId.make("msg:bot-history-human"),
+              threadId: botThread,
+              runId: humanRun,
+              nodeId: null,
+              role: "user",
+              text: "Check my inbox",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+              streaming: false,
+              createdAt: at(1),
+              updatedAt: at(1),
+            },
+          },
+          {
+            id: EventId.make("msg:bot-history-routine"),
+            threadId: botThread,
+            occurredAt: at(3),
+            type: "message.updated",
+            payload: {
+              id: MessageId.make("routine-wake:sentry:history"),
+              threadId: botThread,
+              runId: routineRun,
+              nodeId: null,
+              role: "user",
+              text: "Routine Sentry check",
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "server",
+              streaming: false,
+              createdAt: at(3),
+              updatedAt: at(3),
+            },
+          },
+        ]);
+
+        const humanPrompt: OrchestrationV2TurnItem = {
+          ...item("hist-human-prompt", 1, "Check my inbox", "user_message"),
+          threadId: botThread,
+          runId: humanRun,
+        };
+        const humanWakeReply: OrchestrationV2TurnItem = {
+          ...item("hist-human-wake-reply", 2, "Here is your handout link.", "assistant_message"),
+          threadId: botThread,
+          runId: humanWakeRun,
+        };
+        const routineWakeReply: OrchestrationV2TurnItem = {
+          ...item("hist-routine-wake-reply", 3, "Private Sentry note.", "assistant_message"),
+          threadId: botThread,
+          runId: routineWakeRun,
+        };
+        const syncCardAnswer: OrchestrationV2TurnItem = {
+          ...item("hist-card-answer", 4, "", "assistant_message"),
+          threadId: botThread,
+          runId: cardRun,
+          type: "user_input_request",
+          requestId: "req:hist-card" as never,
+          questions: [],
+          questionAnswer: {
+            requestId: "req:hist-card",
+            answers: { choice: "Proceed" },
+            attachmentsByQuestionId: {},
+          },
+        } as unknown as OrchestrationV2TurnItem;
+        const cardWakeReply: OrchestrationV2TurnItem = {
+          ...item("hist-card-wake-reply", 5, "Sync card wake reply.", "assistant_message"),
+          threadId: botThread,
+          runId: cardWakeRun,
+        };
+        const tailReply: OrchestrationV2TurnItem = {
+          ...item("hist-tail-reply", 6, "Later status update.", "assistant_message"),
+          threadId: botThread,
+          runId: tailRun,
+        };
+        yield* commit(
+          [
+            humanPrompt,
+            humanWakeReply,
+            routineWakeReply,
+            syncCardAnswer,
+            cardWakeReply,
+            tailReply,
+          ].map((payload) => ({
+            id: EventId.make(`${payload.id}:bg`),
+            threadId: botThread,
+            occurredAt: at(1),
+            type: "turn-item.updated" as const,
+            payload,
+          })),
+        );
+
+        const window = yield* projection.getThreadSnapshotWindow(botThread, { rowLimit: 1 });
+        const page = yield* projection.getThreadHistoryPage(
+          botThread,
+          encodeThreadHistoryCursor({
+            snapshotSequence: window.snapshotSequence,
+            sourceThreadId: botThread,
+            sourceItemId: tailReply.id,
+            position: 5,
+            ordinal: tailReply.ordinal,
+          }),
+        );
+        assert.sameMembers(
+          [...(page.nukoChatRunIds ?? [])],
+          [humanRun, humanWakeRun, cardRun, cardWakeRun],
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
 });
 
 describe("V2 history materialization", () => {

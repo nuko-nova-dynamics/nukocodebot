@@ -1,8 +1,11 @@
 import {
   CommandId,
+  nukoIsBot,
   type MessageId,
   type OrchestrationV2ThreadProjection,
+  type RunId,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -16,6 +19,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
+import { nukoIsBackgroundSourceHumanOwned } from "../nuko/notifications/messagedKind.ts"; // nuko:
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
 
@@ -131,6 +135,60 @@ export const layer = Layer.effectDiscard(
       },
     );
 
+    const resolveBackgroundContinuationAttribution = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+      sources: ReadonlyArray<ProviderContinuationRequests.ProviderBackgroundContinuationSource>,
+    ) {
+      if (sources.length === 0) {
+        return {
+          backgroundContinuationOfRunId: undefined as RunId | undefined,
+          backgroundContinuationLaunchItemId: undefined as TurnItemId | undefined,
+          nukoBotChatOwned: false,
+        };
+      }
+      if (nukoIsBot(projection.thread, true)) {
+        for (const source of sources) {
+          const humanOwned = yield* nukoIsBackgroundSourceHumanOwned(threads, threadId, source);
+          if (!humanOwned) {
+            return {
+              backgroundContinuationOfRunId: undefined as RunId | undefined,
+              backgroundContinuationLaunchItemId: undefined as TurnItemId | undefined,
+              nukoBotChatOwned: false,
+            };
+          }
+        }
+        const runIndex = new Map(projection.runs.map((run, index) => [run.id, index] as const));
+        const chosen = sources.reduce((best, candidate) =>
+          (runIndex.get(candidate.runId) ?? -1) >= (runIndex.get(best.runId) ?? -1)
+            ? candidate
+            : best,
+        );
+        return {
+          backgroundContinuationOfRunId: chosen.runId,
+          backgroundContinuationLaunchItemId: chosen.itemId,
+          nukoBotChatOwned: true,
+        };
+      }
+      const firstRunId = sources[0]!.runId;
+      if (!sources.every((source) => source.runId === firstRunId)) {
+        return {
+          backgroundContinuationOfRunId: undefined as RunId | undefined,
+          backgroundContinuationLaunchItemId: undefined as TurnItemId | undefined,
+          nukoBotChatOwned: false,
+        };
+      }
+      const firstItemId = sources[0]!.itemId;
+      return {
+        backgroundContinuationOfRunId: firstRunId,
+        backgroundContinuationLaunchItemId:
+          firstItemId !== undefined && sources.every((source) => source.itemId === firstItemId)
+            ? firstItemId
+            : undefined,
+        nukoBotChatOwned: false,
+      };
+    });
+
     const dispatchContinuation = Effect.fn("ProviderContinuationService.dispatchContinuation")(
       function* (request: ProviderContinuationRequests.ProviderContinuationRequest) {
         const projection = yield* threads.getThreadRecords(
@@ -237,6 +295,47 @@ export const layer = Layer.effectDiscard(
           yield* clearRetryAttempt(retryKey);
           return;
         }
+        let sources: ReadonlyArray<ProviderContinuationRequests.ProviderBackgroundContinuationSource> =
+          request.backgroundContinuationSources !== undefined
+            ? request.backgroundContinuationSources
+            : request.backgroundContinuationOfRunId !== undefined
+              ? [{ runId: request.backgroundContinuationOfRunId }]
+              : [];
+        if (
+          sources.length === 0 &&
+          request.notification?.source.kind === "subagent" &&
+          request.notification.source.childThreadId !== undefined
+        ) {
+          const childThreadId = request.notification.source.childThreadId;
+          const { subagents = [] } = yield* threads.getThreadRecords(request.threadId, [
+            "subagents",
+          ]);
+          const subagent = subagents.find((candidate) => candidate.childThreadId === childThreadId);
+          if (subagent?.runId !== null && subagent?.runId !== undefined) {
+            const { turnItems = [] } = yield* threads.getThreadRecords(
+              request.threadId,
+              ["turnItems"],
+              {
+                turnItemRunId: subagent.runId,
+                turnItemTypes: ["subagent"],
+              },
+            );
+            const launchItem = turnItems.find(
+              (item) => item.type === "subagent" && item.subagentId === subagent.id,
+            );
+            sources = [
+              {
+                runId: subagent.runId,
+                ...(launchItem === undefined ? {} : { itemId: launchItem.id }),
+              },
+            ];
+          }
+        }
+        const {
+          backgroundContinuationOfRunId,
+          backgroundContinuationLaunchItemId,
+          nukoBotChatOwned,
+        } = yield* resolveBackgroundContinuationAttribution(request.threadId, projection, sources);
         const messageId =
           request.messageId ??
           (yield* ids.allocate.message({
@@ -256,6 +355,15 @@ export const layer = Layer.effectDiscard(
               outcome: "updated",
               summary: "Background activity updated",
             },
+            ...(backgroundContinuationOfRunId === undefined
+              ? {}
+              : {
+                  backgroundContinuationOfRunId,
+                  ...(backgroundContinuationLaunchItemId === undefined
+                    ? {}
+                    : { backgroundContinuationLaunchItemId }),
+                  ...(nukoBotChatOwned ? { nukoBotChatOwned: true as const } : {}),
+                }),
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
             createdBy: "agent",

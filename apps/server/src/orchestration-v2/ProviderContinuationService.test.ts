@@ -8,10 +8,12 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2Notification,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -514,5 +516,270 @@ describe("ProviderContinuationService", () => {
         );
       });
     },
+  );
+
+  it.effect(
+    "forwards backgroundContinuationOfRunId and falls back to projection subagents by childThreadId",
+    () => {
+      return Effect.gen(function* () {
+        const dispatched = yield* Queue.unbounded<unknown>();
+        const childThreadId = ThreadId.make("thread-subagent-child-1");
+        const directParentRunId = RunId.make("run-direct-parent");
+        const subagentParentRunId = RunId.make("run-subagent-parent");
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({
+            ...request(),
+            backgroundContinuationOfRunId: directParentRunId,
+          });
+          const directCmd = (yield* Queue.take(dispatched)) as {
+            readonly backgroundContinuationOfRunId?: RunId;
+          };
+          assert.equal(directCmd.backgroundContinuationOfRunId, directParentRunId);
+
+          yield* requests.offer({
+            ...request(),
+            notification: {
+              source: { kind: "subagent", childThreadId },
+              outcome: "completed",
+              summary: 'Subagent "Email sweep" finished',
+            },
+          });
+          const fallbackCmd = (yield* Queue.take(dispatched)) as {
+            readonly backgroundContinuationOfRunId?: RunId;
+          };
+          assert.equal(fallbackCmd.backgroundContinuationOfRunId, subagentParentRunId);
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              dispatched,
+              getThreadRecords: () =>
+                Effect.succeed({
+                  ...projection,
+                  subagents: [
+                    {
+                      childThreadId,
+                      runId: subagentParentRunId,
+                    },
+                  ] as unknown as OrchestrationV2ThreadProjection["subagents"],
+                }),
+            }),
+          ),
+          Effect.scoped,
+        );
+      });
+    },
+  );
+
+  it.effect(
+    "gates Bot background continuation ownership at launch time and preserves multi-human-turn batches",
+    () =>
+      Effect.gen(function* () {
+        const dispatched = yield* Queue.unbounded<unknown>();
+        const now = DateTime.makeUnsafe("2026-12-11T02:00:00.000Z");
+        const runRoutineSteered = RunId.make("run-bot-routine-steered");
+        const runHuman1 = RunId.make("run-bot-human-1");
+        const runHuman2 = RunId.make("run-bot-human-2");
+
+        const routineMsgId = MessageId.make("routine-wake:sentry:1");
+        const steerMsgId = MessageId.make("msg-bot-owner-steer");
+        const human1MsgId = MessageId.make("msg-bot-human-1");
+        const human2MsgId = MessageId.make("msg-bot-human-2");
+
+        const routineTaskBeforeSteer = TurnItemId.make("item-routine-task-before-steer");
+        const routineTaskAfterSteer = TurnItemId.make("item-routine-task-after-steer");
+        const human1Task = TurnItemId.make("item-human-1-task");
+        const human2Task = TurnItemId.make("item-human-2-task");
+
+        const botProjection = {
+          ...projection,
+          thread: {
+            ...projection.thread,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            botConfig: { enabled: true },
+          },
+          runs: [
+            { id: runRoutineSteered, userMessageId: routineMsgId },
+            { id: runHuman1, userMessageId: human1MsgId },
+            { id: runHuman2, userMessageId: human2MsgId },
+          ],
+          messages: [
+            {
+              id: routineMsgId,
+              runId: runRoutineSteered,
+              role: "user",
+              createdBy: "agent",
+              creationSource: "server",
+              createdAt: now,
+            },
+            {
+              id: steerMsgId,
+              runId: runRoutineSteered,
+              role: "user",
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+            },
+            {
+              id: human1MsgId,
+              runId: runHuman1,
+              role: "user",
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+            },
+            {
+              id: human2MsgId,
+              runId: runHuman2,
+              role: "user",
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+            },
+          ],
+          turnItems: [
+            {
+              id: TurnItemId.make("item-routine-start"),
+              runId: runRoutineSteered,
+              ordinal: 1,
+              type: "user_message",
+              status: "completed",
+              messageId: routineMsgId,
+              createdBy: "agent",
+            },
+            {
+              id: routineTaskBeforeSteer,
+              runId: runRoutineSteered,
+              ordinal: 2,
+              type: "command_execution",
+              status: "completed",
+            },
+            {
+              id: TurnItemId.make("item-owner-steer"),
+              runId: runRoutineSteered,
+              ordinal: 3,
+              type: "user_message",
+              status: "completed",
+              messageId: steerMsgId,
+              createdBy: "user",
+            },
+            {
+              id: routineTaskAfterSteer,
+              runId: runRoutineSteered,
+              ordinal: 4,
+              type: "command_execution",
+              status: "completed",
+            },
+            {
+              id: TurnItemId.make("item-human-1-start"),
+              runId: runHuman1,
+              ordinal: 1,
+              type: "user_message",
+              status: "completed",
+              messageId: human1MsgId,
+              createdBy: "user",
+            },
+            {
+              id: human1Task,
+              runId: runHuman1,
+              ordinal: 2,
+              type: "dynamic_tool",
+              status: "completed",
+            },
+            {
+              id: TurnItemId.make("item-human-2-start"),
+              runId: runHuman2,
+              ordinal: 1,
+              type: "user_message",
+              status: "completed",
+              messageId: human2MsgId,
+              createdBy: "user",
+            },
+            {
+              id: human2Task,
+              runId: runHuman2,
+              ordinal: 2,
+              type: "dynamic_tool",
+              status: "completed",
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+
+          // S1: routine launches task before owner steers -> wake stays private (no continuation link).
+          yield* requests.offer({
+            ...request(),
+            backgroundContinuationOfRunId: runRoutineSteered,
+            backgroundContinuationSources: [
+              { runId: runRoutineSteered, itemId: routineTaskBeforeSteer },
+            ],
+          });
+          const leakedCmd = (yield* Queue.take(dispatched)) as {
+            readonly backgroundContinuationOfRunId?: RunId;
+            readonly backgroundContinuationLaunchItemId?: TurnItemId;
+          };
+          assert.equal(leakedCmd.backgroundContinuationOfRunId, undefined);
+          assert.equal(leakedCmd.backgroundContinuationLaunchItemId, undefined);
+
+          // Task launched after owner steered -> inherits human chat ownership with launch item id.
+          yield* requests.offer({
+            ...request(),
+            backgroundContinuationOfRunId: runRoutineSteered,
+            backgroundContinuationSources: [
+              { runId: runRoutineSteered, itemId: routineTaskAfterSteer },
+            ],
+          });
+          const steeredCmd = (yield* Queue.take(dispatched)) as {
+            readonly backgroundContinuationOfRunId?: RunId;
+            readonly backgroundContinuationLaunchItemId?: TurnItemId;
+            readonly nukoBotChatOwned?: true;
+          };
+          assert.equal(steeredCmd.backgroundContinuationOfRunId, runRoutineSteered);
+          assert.equal(steeredCmd.backgroundContinuationLaunchItemId, routineTaskAfterSteer);
+          assert.equal(steeredCmd.nukoBotChatOwned, true);
+
+          // S4: two monitors / completions from two separate human turns stay visible in chat.
+          yield* requests.offer({
+            ...request(),
+            backgroundContinuationSources: [
+              { runId: runHuman1, itemId: human1Task },
+              { runId: runHuman2, itemId: human2Task },
+            ],
+          });
+          const multiHumanCmd = (yield* Queue.take(dispatched)) as {
+            readonly backgroundContinuationOfRunId?: RunId;
+            readonly backgroundContinuationLaunchItemId?: TurnItemId;
+            readonly nukoBotChatOwned?: true;
+          };
+          assert.equal(multiHumanCmd.backgroundContinuationOfRunId, runHuman2);
+          assert.equal(multiHumanCmd.backgroundContinuationLaunchItemId, human2Task);
+          assert.equal(multiHumanCmd.nukoBotChatOwned, true);
+
+          // S4 fail-closed: mixing a human source and a routine source keeps the batch private.
+          yield* requests.offer({
+            ...request(),
+            backgroundContinuationSources: [
+              { runId: runHuman1, itemId: human1Task },
+              { runId: runRoutineSteered, itemId: routineTaskBeforeSteer },
+            ],
+          });
+          const mixedCmd = (yield* Queue.take(dispatched)) as {
+            readonly backgroundContinuationOfRunId?: RunId;
+            readonly nukoBotChatOwned?: true;
+          };
+          assert.equal(mixedCmd.backgroundContinuationOfRunId, undefined);
+          assert.equal(mixedCmd.nukoBotChatOwned, undefined);
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              dispatched,
+              getThreadRecords: () => Effect.succeed(botProjection),
+            }),
+          ),
+          Effect.scoped,
+        );
+      }),
   );
 });

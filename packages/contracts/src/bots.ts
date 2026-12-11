@@ -332,6 +332,8 @@ export function botChatRunIds(projection: {
         readonly restartContinuationOfRunId?: string | undefined;
         readonly usageLimitContinuationOfRunId?: string | undefined;
         readonly manualContinuationOfRunId?: string | undefined;
+        readonly backgroundContinuationOfRunId?: string | undefined;
+        readonly nukoBotChatOwned?: true | undefined;
       }>
     | undefined;
   readonly nukoChatRunIds?: ReadonlyArray<string> | undefined;
@@ -343,6 +345,9 @@ export function botChatRunIds(projection: {
   }
   const runs = projection.runs;
   if (runs !== undefined && runs.length > 0) {
+    for (const run of runs) {
+      if (run.nukoBotChatOwned === true) runIds.add(run.id);
+    }
     let added = true;
     while (added) {
       added = false;
@@ -351,7 +356,8 @@ export function botChatRunIds(projection: {
         const parentId =
           run.restartContinuationOfRunId ??
           run.usageLimitContinuationOfRunId ??
-          run.manualContinuationOfRunId;
+          run.manualContinuationOfRunId ??
+          run.backgroundContinuationOfRunId;
         if (parentId !== undefined && runIds.has(parentId)) {
           runIds.add(run.id);
           added = true;

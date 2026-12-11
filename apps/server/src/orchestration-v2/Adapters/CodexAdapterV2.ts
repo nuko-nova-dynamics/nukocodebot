@@ -6527,6 +6527,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       // Codex starts a new turn from this text, so nothing is buffered.
                       delivery: "message_text",
                       detail: codexBackgroundCommandDetail(payload.item),
+                      backgroundContinuationOfRunId: context.input.runId,
+                      backgroundContinuationSources: [
+                        { runId: context.input.runId, itemId: artifacts.turnItem.id },
+                      ],
                       notification: {
                         ...backgroundWorkNotification([
                           {

@@ -2821,6 +2821,13 @@ describe("CursorAdapterV2", () => {
           outputPath: "/terminals/8.txt",
         });
         assert.deepStrictEqual(yield* nextUpdate, [{ tasks: ["7 awaited"], sessionScoped: true }]);
+        assert.strictEqual(
+          wakes[0]?.backgroundContinuationOfRunId,
+          RunId.make("cursor-background-run"),
+        );
+        assert.deepStrictEqual(wakes[0]?.backgroundContinuationSources, [
+          { runId: RunId.make("cursor-background-run") },
+        ]);
 
         // Rolling back stops what the discarded runs left running, so it cannot wake the thread.
         yield* runtime.rollbackThread({

@@ -32,7 +32,7 @@ import { renderOwnerText } from "./owner.ts";
 export const nukoBotCompactionInstructions = (): string =>
   renderOwnerText(`This chat belongs to a Bot that keeps its lasting knowledge in notes and memory. In the summary, keep, verbatim where short:
 - Every question you asked {{owner}} that {{they}} {{verb:has|have}} not answered yet, with its Yes / No wording.
-- Every open item of work: its thread id, the machine it runs on, and its state.
+- Every open item of work: its thread id, machine, state, and who started it ({{owner}} or routine).
 - Approvals waiting on {{owner}}, and what each one is for.
 - Every commitment you made to {{owner}}, such as "I'll tell you when it finishes".
 - What {{owner}} last asked for, in {{their}} words.

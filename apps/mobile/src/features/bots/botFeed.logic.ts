@@ -802,10 +802,14 @@ export function createBotFeedDeriver() {
             }
           } else if (item.type === "notification" && item.source?.kind !== "nuko_bot_group") {
             const wakeRunId = activity.runId ?? item.runId;
-            const isRestartContinuationNotice =
+            const isHumanContinuationNotice =
               Boolean(wakeRunId && chatRunIds.has(wakeRunId)) &&
-              String(item.id).includes("restart-continuation:");
-            if (wakeRunId && !humanSeenInWindow.has(wakeRunId) && !isRestartContinuationNotice) {
+              (String(item.id).includes("restart-continuation:") ||
+                item.source?.kind === "subagent" ||
+                item.source?.kind === "command" ||
+                item.source?.kind === "monitor" ||
+                item.source?.kind === "background_task");
+            if (wakeRunId && !humanSeenInWindow.has(wakeRunId) && !isHumanContinuationNotice) {
               humanJoinedRuns.delete(wakeRunId);
             }
           }

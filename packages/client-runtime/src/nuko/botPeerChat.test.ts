@@ -433,6 +433,57 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.entryPeerMessage.has("a-resumed-final")).toBe(false);
   });
 
+  it("includes background continuations of human chat runs in botChatRunIds and excludes those of private wakes", () => {
+    const rHuman = RunId.make("run-human-1");
+    const rHumanSubagentWake = RunId.make("run-human-subagent-wake");
+    const rRoutine = RunId.make("run-routine-1");
+    const rRoutineSubagentWake = RunId.make("run-routine-subagent-wake");
+    const chatRunIds = botChatRunIds({
+      messages: [
+        {
+          id: "u-human",
+          role: "user",
+          runId: rHuman,
+          createdBy: "user",
+          creationSource: "web",
+        },
+        {
+          id: "u-human-subagent",
+          role: "user",
+          runId: rHumanSubagentWake,
+          createdBy: "agent",
+          creationSource: "provider",
+        },
+        {
+          id: "routine-wake:sentry",
+          role: "user",
+          runId: rRoutine,
+          createdBy: "agent",
+          creationSource: "server",
+        },
+        {
+          id: "u-routine-subagent",
+          role: "user",
+          runId: rRoutineSubagentWake,
+          createdBy: "agent",
+          creationSource: "provider",
+        },
+      ],
+      runs: [
+        { id: rHuman },
+        { id: rHumanSubagentWake, backgroundContinuationOfRunId: rHuman },
+        { id: rRoutine },
+        { id: rRoutineSubagentWake, backgroundContinuationOfRunId: rRoutine },
+        { id: RunId.make("run-aged-out-parent-wake"), nukoBotChatOwned: true },
+      ],
+    });
+    expect(chatRunIds.has(rHuman)).toBe(true);
+    expect(chatRunIds.has(rHumanSubagentWake)).toBe(true);
+    expect(chatRunIds.has("run-aged-out-parent-wake")).toBe(true);
+    expect(chatRunIds.has(rRoutine)).toBe(false);
+    expect(chatRunIds.has(rRoutineSubagentWake)).toBe(false);
+  });
+
   it("does not label peer-run commentary or tool-followed narration as a sent peer reply", () => {
     const rLabelled = RunId.make("run-commentary-labelled");
     const rUnlabelled = RunId.make("run-commentary-unlabelled");

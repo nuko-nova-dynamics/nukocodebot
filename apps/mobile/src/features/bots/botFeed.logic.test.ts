@@ -22,7 +22,10 @@ import {
   nukoSystemActivityOf,
 } from "./botFeed.logic";
 import { nukoFeedHoldsSentMessage, nukoIsSentMessage } from "../nuko/chat/sentMessageId";
-import { appendPendingThreadMessages, createThreadFeedGrouping } from "../threads/pending-thread-feed";
+import {
+  appendPendingThreadMessages,
+  createThreadFeedGrouping,
+} from "../threads/pending-thread-feed";
 
 const runId = RunId.make("turn-1");
 const threadId = ThreadId.make("bot");
@@ -881,6 +884,69 @@ describe("createBotFeedDeriver", () => {
     expect(liveDev.rows.map((row) => [row.id, nukoSystemActivityOf(row)])).toEqual([
       ["nuko-action:a-orphan-mem", "background-activity"],
       ["u-live", null],
+    ]);
+  });
+
+  it("shows the final reply of a subagent wake continuing a human turn while hiding private routine subagent wakes", () => {
+    const rHuman = RunId.make("run-human-review");
+    const rHumanWake = RunId.make("run-human-subagent-wake");
+    const rRoutineWake = RunId.make("run-routine-subagent-wake");
+
+    const humanNotice = group("g-human-subagent", 2, [
+      activity("a-human-subagent", 2, {
+        type: "notification",
+        id: "turn-item:message:message:thread:bot:ordinal:1:abc",
+        runId: rHumanWake,
+        source: { kind: "subagent" },
+        outcome: "completed",
+        summary: 'Subagent "Email sweep" finished',
+      }),
+    ]);
+    const routineNotice = group("g-routine-subagent", 5, [
+      activity("a-routine-subagent", 5, {
+        type: "notification",
+        id: "turn-item:message:message:thread:bot:ordinal:1:def",
+        runId: rRoutineWake,
+        source: { kind: "subagent" },
+        outcome: "completed",
+        summary: 'Subagent "Sentry reader" finished',
+      }),
+    ]);
+
+    const uReview = message(
+      "u-review",
+      "user",
+      0,
+      "Review emails and give me a handout.",
+      rHuman,
+    ) as Extract<ThreadFeedEntry, { type: "message" }>;
+    const feed: ThreadFeedEntry[] = [
+      { ...uReview, message: { ...uReview.message, creationSource: "mobile" } },
+      message("a-still-working", "assistant", 1, "Still working.", rHuman),
+      humanNotice,
+      message("a-intermediate", "assistant", 3, "Saving notes.", rHumanWake),
+      message("a-handout-final", "assistant", 4, "Here is the handout link.", rHumanWake),
+      routineNotice,
+      message("a-routine-private", "assistant", 6, "Private routine summary.", rRoutineWake),
+    ];
+
+    const derive = createBotFeedDeriver();
+    const chatRunIds = new Set<string>([rHuman, rHumanWake]);
+    const defaultResult = derive(feed, { ...settled, chatRunIds });
+    expect(defaultResult.rows.map((row) => row.id)).toEqual([
+      "u-review",
+      "a-still-working",
+      "a-handout-final",
+    ]);
+
+    const devResult = derive(feed, { ...settled, chatRunIds, developerView: true });
+    expect(devResult.rows.map((row) => [row.id, nukoSystemActivityOf(row)])).toEqual([
+      ["u-review", null],
+      ["a-still-working", null],
+      ["nuko-sys:a-human-subagent", "system-notification"],
+      ["a-handout-final", null],
+      ["nuko-sys:a-routine-subagent", "system-notification"],
+      ["a-routine-private", "system-reply"],
     ]);
   });
 });
