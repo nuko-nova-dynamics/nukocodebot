@@ -1,11 +1,12 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute, Navigate, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
+import { indexOpensDesk } from "../components/desk/desk.logic";
 import { NoProjectsHero } from "../components/NoProjectsHero";
 import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
@@ -22,6 +23,9 @@ import {
 } from "../state/entities";
 import { useEnvironments } from "../state/environments";
 
+/** How long `/` waits for every machine's threads before it falls back to a draft. */
+const INDEX_MACHINE_WAIT_MS = 4_000;
+
 function ChatIndexRouteView() {
   const { authGateState } = Route.useRouteContext();
   const { environments, isReady } = useEnvironments();
@@ -37,7 +41,16 @@ function ChatIndexRouteView() {
 function IndexDraftLanding() {
   const projects = useProjects();
   const threads = useVisibleThreadShells();
-  const bootstrapped = useAllEnvironmentShellsBootstrapped();
+  const allBootstrapped = useAllEnvironmentShellsBootstrapped();
+  // A machine can connect and never send its first shell, which would leave this page blank. After a
+  // short wait the draft starts anyway; a Bot that loads later still shows on the Desk.
+  const [waitedForMachines, setWaitedForMachines] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a one-shot timer held while the index is mounted
+  useEffect(() => {
+    const timer = window.setTimeout(() => setWaitedForMachines(true), INDEX_MACHINE_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const bootstrapped = allBootstrapped || waitedForMachines;
   const handleNewThread = useNewThreadHandler();
   const router = useRouter();
   // Read at effect time; this page can stay mounted while the router is already navigating away.
@@ -52,11 +65,20 @@ function IndexDraftLanding() {
       "updated_at",
     )[0] ?? null;
   const attempt = startState.retryRequest;
+  // Anyone with a Bot lands on the Desk; everyone else keeps the draft landing.
+  const opensDesk = indexOpensDesk(threads);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index
   useEffect(() => {
-    // Starting a draft after the user has left would replace the page they picked.
-    if (mostRecentProject === null || startedAttemptRef.current === attempt || !isStillOnIndex()) {
+    // Starting a draft after the user has left would replace the page they picked. A Bot on a
+    // machine that loads later sends the user to the Desk, so the draft waits for every machine.
+    if (
+      opensDesk ||
+      !bootstrapped ||
+      mostRecentProject === null ||
+      startedAttemptRef.current === attempt ||
+      !isStillOnIndex()
+    ) {
       return;
     }
     const projectRef = scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id);
@@ -73,7 +95,9 @@ function IndexDraftLanding() {
       .catch(() => {
         setStartState((state) => ({ ...state, failed: true }));
       });
-  }, [attempt, handleNewThread, mostRecentProject]);
+  }, [attempt, bootstrapped, handleNewThread, mostRecentProject, opensDesk]);
+
+  if (opensDesk) return <Navigate to="/desk" replace />;
 
   if (mostRecentProject !== null) {
     return startState.failed ? (
