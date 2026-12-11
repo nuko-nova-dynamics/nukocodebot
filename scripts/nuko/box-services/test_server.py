@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import importlib.util
+import io
 import json
 import os
 import socket
@@ -14,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 
 SERVER_PATH = Path(__file__).with_name('server.py')
@@ -595,16 +597,70 @@ class NeonTest(unittest.TestCase):
         self.assertNotIn('csecret', json.dumps(answer))
         self.assertEqual(self.refreshes[0]['refresh_token'], '1//refresh')
 
-    def test_refreshes_only_below_25_minutes_left(self) -> None:
+    def test_caches_briefly_then_refreshes_for_near_full_hour_tokens(self) -> None:
         self.write_grant()
         neon = self.neon()
         neon.token_file()
-        self.clock.now += 30 * 60
-        self.assertEqual(neon.token_file()['token']['expires_in'], 3599 - 1800)
+        self.clock.now += 4 * 60
+        self.assertEqual(neon.token_file()['token']['expires_in'], 3599 - 4 * 60)
         self.assertEqual(len(self.refreshes), 1)
-        self.clock.now += 6 * 60  # 1799 - 360 = 1439 s < 25 min
+        # Past the 5-minute cache TTL, boxes get a freshly minted ~60-minute token instead of a
+        # 30-minute leftover.
+        self.clock.now += 2 * 60
         self.assertEqual(neon.token_file()['token']['expires_in'], 3599)
         self.assertEqual(len(self.refreshes), 2)
+
+    def test_freshness_refresh_timeout_falls_back_while_cached_token_meets_floor(self) -> None:
+        self.write_grant()
+        fail_with: list[Exception] = []
+
+        def flaky_refresh(uri: str, form: dict) -> dict:
+            if fail_with:
+                raise fail_with[0]
+            return self.refresh(uri, form)
+
+        neon = server.NeonTokens(self.grant, refresh=flaky_refresh, clock=self.clock)
+        first = neon.token_file()
+        self.assertEqual(first['token']['expires_in'], 3599)
+
+        # Past the 5-minute cache TTL with 40 minutes still left: transient timeout serves cache.
+        self.clock.now += 20 * 60
+        fail_with.append(TimeoutError('timed out'))
+        cached = neon.token_file()
+        self.assertEqual(cached['token']['access_token'], 'ya29.access')
+        self.assertEqual(cached['token']['expires_in'], 3599 - 20 * 60)
+
+        # Non-transient refusal (e.g. 400 invalid_grant) does NOT fall back.
+        fail_with[0] = RuntimeError('Google refused the refresh (400 invalid_grant)')
+        with self.assertRaises(RuntimeError):
+            neon.token_file()
+
+        # Once below the 25-minute floor, a transient timeout also fails instead of serving stale.
+        self.clock.now += 16 * 60  # 36 minutes elapsed -> 23m59s left < 25m floor
+        fail_with[0] = TimeoutError('timed out')
+        with self.assertRaises(TimeoutError):
+            neon.token_file()
+
+    def test_google_refresh_classifies_5xx_even_with_non_object_json_body(self) -> None:
+        http_503 = urllib.error.HTTPError(
+            'https://oauth2.googleapis.com/token',
+            503,
+            'Service Unavailable',
+            hdrs={},  # type: ignore[arg-type]
+            fp=io.BytesIO(b'null'),
+        )
+        original = server._opener
+        try:
+
+            class _FakeOpener:
+                def open(self, *_args: object, **_kwargs: object) -> object:
+                    raise http_503
+
+            server._opener = _FakeOpener()  # type: ignore[assignment]
+            with self.assertRaises(server.TransientRefreshError):
+                server.google_refresh('https://oauth2.googleapis.com/token', {})
+        finally:
+            server._opener = original
 
     def test_short_lived_answer_is_refused(self) -> None:
         self.write_grant()

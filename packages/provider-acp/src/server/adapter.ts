@@ -838,6 +838,14 @@ export interface AcpAdapterV2Flavor {
   readonly restartRuntimeAfterInterrupt?: boolean;
   /** Prompt failures after which the agent process keeps failing until replaced. */
   readonly restartRuntimeAfterPromptError?: (error: unknown) => boolean;
+  /**
+   * Checked before starting or resuming a turn when no turn or background work is active.
+   * Returning true restarts the agent process so it picks up updated external credentials
+   * (such as an externally rewritten OAuth token file).
+   */
+  readonly shouldRestartRuntimeBeforeTurn?: (
+    runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+  ) => Effect.Effect<boolean>;
   readonly restartRuntimeOnEveryInterrupt?: boolean;
   readonly terminateRuntimeProcessGroupOnInterrupt?: boolean;
   readonly preserveRuntimeOnSettledInterrupt?: boolean;
@@ -11249,8 +11257,36 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const restartRuntimeAfterTeardownIfRequired = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
+          restartOptions?: { readonly checkFlavorRefresh?: boolean },
         ) {
-          const restartRequired = yield* Ref.get(runtimeRestartRequired);
+          let restartRequired = yield* Ref.get(runtimeRestartRequired);
+          if (
+            !restartRequired &&
+            restartOptions?.checkFlavorRefresh === true &&
+            flavor.shouldRestartRuntimeBeforeTurn !== undefined &&
+            (yield* Ref.get(activeTurn)) === null
+          ) {
+            const hasPendingWork = canReportBackgroundWork
+              ? sessionHasPendingBackgroundWork
+              : Effect.succeed(false);
+            if (!(yield* hasPendingWork)) {
+              const shouldRestart = yield* flavor
+                .shouldRestartRuntimeBeforeTurn(runtime)
+                .pipe(Effect.orElseSucceed(() => false));
+              if (shouldRestart) {
+                restartRequired = yield* runtimeCallbackPermit.withPermit(
+                  Effect.gen(function* () {
+                    if ((yield* Ref.get(activeTurn)) !== null || (yield* hasPendingWork)) {
+                      return false;
+                    }
+                    yield* advanceRuntimeCallbackGeneration;
+                    yield* Ref.set(runtimeRestartRequired, true);
+                    return true;
+                  }),
+                );
+              }
+            }
+          }
           if (!restartRequired) return false;
           yield* reportStartupPhase("launch");
           yield* restartAcpRuntime(threadId).pipe(
@@ -11636,6 +11672,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
               turnInput.threadId,
+              { checkFlavorRefresh: true },
             );
             const needsSessionActivation =
               (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
@@ -12618,6 +12655,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   });
                   const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
                     threadInput.providerThread.appThreadId,
+                    { checkFlavorRefresh: true },
                   ).pipe(Effect.tapError(() => restorePreviousItemIdentity));
                   if ((yield* Ref.get(activeSessionId)) !== sessionId || restartAfterInterrupt) {
                     yield* Ref.set(snapshot, emptySnapshotState());

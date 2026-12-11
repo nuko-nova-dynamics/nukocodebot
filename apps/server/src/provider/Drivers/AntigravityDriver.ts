@@ -764,7 +764,9 @@ export const AntigravityDriver: ProviderDriver<
         spawn,
         profileMcpNames,
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
-      const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
+      let compatibilityVerified = false;
+      const ensureCompatible = Effect.fn("AntigravityDriver.ensureCompatible")(function* () {
+        if (compatibilityVerified) return;
         // A launcher can select a different runtime based on the thread's environment.
         const observeVersion = executable.version === null && threadEnvironment === undefined;
         const attempt = observeVersion ? ++nextExternalAttempt : 0;
@@ -781,7 +783,7 @@ export const AntigravityDriver: ProviderDriver<
         if (refused) {
           return yield* new AcpErrors.AcpTransportError({ detail: refused.detail, cause: refused });
         }
-        return yield* runtime.start();
+        compatibilityVerified = true;
       });
       return {
         ...runtime,
@@ -791,7 +793,19 @@ export const AntigravityDriver: ProviderDriver<
               runtime.setMode(antigravitySessionMode(modeId, modeState)),
             ),
           ),
-        start: () => startCompatible().pipe(Effect.tapError(reportAuthRequired)),
+        start: () =>
+          ensureCompatible().pipe(
+            Effect.andThen(runtime.start()),
+            Effect.tapError(reportAuthRequired),
+          ),
+        newSession: (options) =>
+          ensureCompatible().pipe(Effect.andThen(runtime.newSession(options))),
+        loadSession: (sessionId, options) =>
+          ensureCompatible().pipe(Effect.andThen(runtime.loadSession(sessionId, options))),
+        resumeSession: (sessionId, options) =>
+          ensureCompatible().pipe(Effect.andThen(runtime.resumeSession(sessionId, options))),
+        forkSession: (sessionId, options, meta) =>
+          ensureCompatible().pipe(Effect.andThen(runtime.forkSession(sessionId, options, meta))),
       };
     });
 

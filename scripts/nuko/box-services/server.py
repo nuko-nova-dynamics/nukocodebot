@@ -675,6 +675,10 @@ class NoGrant(Exception):
     pass
 
 
+class TransientRefreshError(RuntimeError):
+    """Temporary upstream failure refreshing the Google grant (e.g. HTTP 5xx)."""
+
+
 def write_private_json(path: str, value: Any) -> None:
     """Writes JSON atomically: temp file in the same folder, mode 600, then rename."""
     folder = os.path.dirname(os.path.abspath(path))
@@ -703,11 +707,15 @@ def google_refresh(token_uri: str, form: dict[str, str], timeout: float = 20.0) 
         with _opener.open(request, timeout=timeout) as response:
             return json.loads(response.read(MAX_BODY))
     except urllib.error.HTTPError as error:
+        reason = 'error'
         try:
-            reason = json.loads(error.read(MAX_BODY)).get('error', 'error')
-        except ValueError:
-            reason = 'error'
-        raise RuntimeError(f'Google refused the refresh ({error.code} {reason})') from None
+            body = json.loads(error.read(MAX_BODY))
+            if isinstance(body, dict) and isinstance(body.get('error'), str) and body['error']:
+                reason = body['error']
+        except (OSError, ValueError):
+            pass
+        error_type = TransientRefreshError if error.code >= 500 else RuntimeError
+        raise error_type(f'Google refused the refresh ({error.code} {reason})') from None
 
 
 @contextmanager
@@ -726,7 +734,7 @@ DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
 
 class NeonTokens:
-    """Holds the box grant; refreshes it and hands out access tokens with enough time left."""
+    """Holds the box grant; refreshes it and hands out fresh access tokens."""
 
     def __init__(
         self,
@@ -734,13 +742,16 @@ class NeonTokens:
         refresh: Callable[[str, dict[str, str]], dict[str, Any]] = google_refresh,
         clock: Callable[[], float] = time.time,
         min_left: float = 25 * 60,
+        cache_ttl: float = 5 * 60,
     ):
         self.grant_file = grant_file
         self.refresh = refresh
         self.clock = clock
         self.min_left = min_left
+        self.cache_ttl = cache_ttl
         self._lock = threading.Lock()
-        self._access: tuple[str, str, float] | None = None  # token, type, expiry (epoch s)
+        # token, type, expiry (epoch s), fetched_at (epoch s)
+        self._access: tuple[str, str, float, float] | None = None
         # The refresh token the held access token came from: a replaced grant drops it.
         self._access_from: str | None = None
 
@@ -782,7 +793,8 @@ class NeonTokens:
         lifetime = answer.get('expires_in')
         if not isinstance(access, str) or not access or not isinstance(lifetime, int | float):
             raise RuntimeError('Google answered without an access token')
-        self._access = (access, str(answer.get('token_type') or 'Bearer'), self.clock() + lifetime)
+        now = self.clock()
+        self._access = (access, str(answer.get('token_type') or 'Bearer'), now + lifetime, now)
         self._access_from = grant['refresh_token']
         rotated = answer.get('refresh_token')
         if isinstance(rotated, str) and rotated and rotated != grant['refresh_token']:
@@ -801,20 +813,30 @@ class NeonTokens:
         """The agy token file for a box: never the refresh token."""
         with self._lock:
             grant = self._grant()
-            if (
-                self._access is None
-                or self._access_from != grant['refresh_token']
-                or self._access[2] - self.clock() < self.min_left
-            ):
-                grant = self._refresh_locked()
-                # Serve only a token from the grant that is in the file now.
-                current = self._grant()
-                if current['refresh_token'] != self._access_from:
+            now = self.clock()
+            grant_matches = self._access is not None and self._access_from == grant['refresh_token']
+            meets_floor = grant_matches and self._access[2] - now >= self.min_left
+            stale = grant_matches and now - self._access[3] >= self.cache_ttl
+            if not meets_floor or stale:
+                try:
                     grant = self._refresh_locked()
-                    if self._grant()['refresh_token'] != self._access_from:
-                        raise RuntimeError('the grant file kept changing during the refresh')
+                    # Serve only a token from the grant that is in the file now.
+                    current = self._grant()
+                    if current['refresh_token'] != self._access_from:
+                        grant = self._refresh_locked()
+                        if self._grant()['refresh_token'] != self._access_from:
+                            raise RuntimeError('the grant file kept changing during the refresh')
+                except (OSError, TransientRefreshError) as error:
+                    if not (
+                        meets_floor
+                        and self._access is not None
+                        and self._grant()['refresh_token'] == self._access_from
+                        and self._access[2] - self.clock() >= self.min_left
+                    ):
+                        raise
+                    log.warning('neon freshness refresh failed; serving cached token: %s', error)
             assert self._access is not None
-            access, token_type, expiry = self._access
+            access, token_type, expiry, _fetched_at = self._access
             if expiry - self.clock() < self.min_left:
                 raise RuntimeError('Google issued a token with less than 25 minutes left')
         left = int(expiry - self.clock())

@@ -2,7 +2,7 @@
 
 A small service on hermes-home that gives Nuko's instabox worker boxes three things without giving them any of hermes-home's keys:
 
-- **Neon (Antigravity) tokens.** It holds one Google grant made for boxes, refreshes it, and hands a box an access token with at least 25 minutes left. It never returns the refresh token or the client secret.
+- **Neon (Antigravity) tokens.** It holds one Google grant made for boxes, refreshes it, and hands each box a fresh access token (reusing a cached token for at most 5 minutes so boxes receive close to the full hour). It never returns the refresh token or the client secret.
 - **Egress for Antigravity.** An HTTP CONNECT proxy on the same port that lets a box reach only Antigravity's Google hosts, from hermes-home's address. Google sees hermes-home, never a box.
 - **Shared memory.** A relay that speaks the part of Hindsight's and Graphiti's APIs a box's Nuko uses, limited to the shared bank (`nuko-shared`), append-only and rate-limited. hermes-home's memory keys stay on hermes-home.
 
@@ -31,17 +31,17 @@ No API keys, no bank prefix, no bot banks, no Honcho (Honcho is the model of Jul
 
 ## Routes
 
-| Route | Allowed | Rate per box |
-|---|---|---|
-| `GET /healthz` | Anyone; says which bank and engines are configured, nothing else | none |
-| `GET /whoami` | Box callers; answers `{"box", "node"}` from the caller check alone (a box's boot asks it) | 6/min |
-| `GET /neon/token` | Box callers | 6/min |
-| `POST /hindsight/v1/default/banks/<bank>/memories/recall` | `<bank>` = the shared bank; fields `query` (≤ 8,000 chars), `budget` (`low` only), `max_tokens` (≤ 8,192), `prefer_observations`, `include.source_facts.max_tokens`, `types` | 60/min |
-| `POST /hindsight/v1/default/banks/<bank>/memories` | One item: `content` (≤ 30,000 chars), `document_id`, `timestamp`, `metadata` (≤ 20 short text fields) | 20/min |
-| `GET /hindsight/v1/default/banks/<bank>/memories/list?limit=1` | Nuko's readability check | 30/min |
-| `POST /graphiti/v1/search` | Shared group: forwarded. Any other group: `{"facts": []}` | 60/min |
-| `POST /graphiti/v1/episodes` | Shared group: forwarded. Any other group: `{"added": false}`, dropped | 10/min |
-| `CONNECT <host>:443` | Box callers; `<host>` one of the allowed hosts below (Antigravity's and Go's), port 443 only | 240 new tunnels/min, 48 open |
+| Route                                                          | Allowed                                                                                                                                                                      | Rate per box                 |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `GET /healthz`                                                 | Anyone; says which bank and engines are configured, nothing else                                                                                                             | none                         |
+| `GET /whoami`                                                  | Box callers; answers `{"box", "node"}` from the caller check alone (a box's boot asks it)                                                                                    | 6/min                        |
+| `GET /neon/token`                                              | Box callers                                                                                                                                                                  | 6/min                        |
+| `POST /hindsight/v1/default/banks/<bank>/memories/recall`      | `<bank>` = the shared bank; fields `query` (≤ 8,000 chars), `budget` (`low` only), `max_tokens` (≤ 8,192), `prefer_observations`, `include.source_facts.max_tokens`, `types` | 60/min                       |
+| `POST /hindsight/v1/default/banks/<bank>/memories`             | One item: `content` (≤ 30,000 chars), `document_id`, `timestamp`, `metadata` (≤ 20 short text fields)                                                                        | 20/min                       |
+| `GET /hindsight/v1/default/banks/<bank>/memories/list?limit=1` | Nuko's readability check                                                                                                                                                     | 30/min                       |
+| `POST /graphiti/v1/search`                                     | Shared group: forwarded. Any other group: `{"facts": []}`                                                                                                                    | 60/min                       |
+| `POST /graphiti/v1/episodes`                                   | Shared group: forwarded. Any other group: `{"added": false}`, dropped                                                                                                        | 10/min                       |
+| `CONNECT <host>:443`                                           | Box callers; `<host>` one of the allowed hosts below (Antigravity's and Go's), port 443 only                                                                                 | 240 new tunnels/min, 48 open |
 
 Everything else answers 403: other hosts or ports through CONNECT, other banks, `PATCH` (retire), `DELETE` (forget), memory detail reads, Graphiti deletes and fact ends, query strings on recall and retain. All boxes together are also held to 300 requests a minute.
 
@@ -86,15 +86,30 @@ What it misses:
 `NUKO_BOX_NEON_GRANT_FILE` (default `~/.nuko/box-services/neon-grant.json`, mode 600, owned by hermes) holds:
 
 ```json
-{"type": "nuko-box-neon-grant", "client_id": "…", "client_secret": "…", "refresh_token": "…",
- "token_uri": "https://oauth2.googleapis.com/token", "auth_method": "consumer", "email": "…"}
+{
+  "type": "nuko-box-neon-grant",
+  "client_id": "…",
+  "client_secret": "…",
+  "refresh_token": "…",
+  "token_uri": "https://oauth2.googleapis.com/token",
+  "auth_method": "consumer",
+  "email": "…"
+}
 ```
 
-The service refreshes it every 30 minutes and whenever a box asks and the held token has under 25 minutes left; if Google returns a new refresh token it rewrites the file atomically. A box gets agy's token file shape with no refresh token:
+The service refreshes the grant every 30 minutes in the background and whenever a box asks and the held access token is 5 minutes old (or has under 25 minutes left), so boxes receive a token with close to the full hour left; if Google returns a new refresh token it rewrites the file atomically. A box gets agy's token file shape with no refresh token:
 
 ```json
-{"token": {"access_token": "…", "token_type": "Bearer", "expiry": "2026-12-09T20:00:00Z", "expires_in": 3412},
- "auth_method": "consumer", "id_token_email": "…"}
+{
+  "token": {
+    "access_token": "…",
+    "token_type": "Bearer",
+    "expiry": "2026-12-09T20:00:00Z",
+    "expires_in": 3412
+  },
+  "auth_method": "consumer",
+  "id_token_email": "…"
+}
 ```
 
 Without the file, `/neon/token` answers `503 {"error": "no grant configured", "retry": false}`. A refresh Google refuses answers 502 without Google's reason (it is in the service log).
@@ -134,7 +149,7 @@ Run in one sitting, in this order. Steps 1 and 2 turn on memory for boxes; step 
 **1. Tailscale policy grant** (admin console, Access controls). Add next to the existing `tag:agentbox` grant for the model pool:
 
 ```json
-{"src": ["tag:agentbox"], "dst": ["100.105.15.37"], "ip": ["tcp:8890"]}
+{ "src": ["tag:agentbox"], "dst": ["100.105.15.37"], "ip": ["tcp:8890"] }
 ```
 
 `100.105.15.37` is hermes-home (`nico-native`).
