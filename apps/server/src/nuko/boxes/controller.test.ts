@@ -14,9 +14,10 @@ import * as TestClock from "effect/testing/TestClock";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { type BoxControllerDeps, makeBoxController } from "./controller.ts";
+import { loginShell } from "./boxShell.ts";
 import { boxThreadsCommand, closeBoxCommand, openBoxCommand } from "./boxThreads.ts";
 import { ensureLifetimeTables, updateLifetime } from "./lifetimeStore.ts";
-import { type InstaboxBox, type InstaboxClientShape, InstaboxError } from "./instabox.ts";
+import { type InstaboxBox, type InstaboxClientShape, InstaboxError, redact } from "./instabox.ts";
 import { daySpendUsd, hourlyCostUsd, limitRefusal, MAX_LIVE_BOXES } from "./limits.ts";
 import { isManagedBox, managedBoxes } from "./registry.ts";
 import { boxStore, insertBox, readBox } from "./store.ts";
@@ -40,6 +41,23 @@ const loginScript = (command: unknown) => {
   for (const part of parts) assert.notInclude(part, "'");
   return parts.join("'");
 };
+
+/** A fake `ssh` that sees the script inside the login shell, as `runOnBox` sends it. */
+const fakeSsh =
+  (
+    handler: (
+      id: string,
+      script: string,
+      timeoutMs?: number,
+    ) => Effect.Effect<
+      { readonly exitCode: number; readonly stdout: string; readonly stderr?: string },
+      InstaboxError
+    >,
+  ): InstaboxClientShape["ssh"] =>
+  (id, command, timeoutMs) =>
+    handler(id, loginScript(command), timeoutMs).pipe(
+      Effect.map((result) => ({ stderr: "", ...result })),
+    );
 
 const box = (overrides: Partial<InstaboxBox> = {}): InstaboxBox => ({
   id: "m_box1",
@@ -95,17 +113,27 @@ const fakeInstabox = (
       }),
     ssh: (id, command) =>
       Effect.sync(() => {
-        if (command.includes("git clone")) {
-          calls.push({ op: "clone", args: command });
-          return { exitCode: 0, stdout: "NUKO_CLONED\n" };
+        // Every command reaches the box in a login shell, where its Secrets are set.
+        const script = loginScript(command);
+        if (script.includes("git ls-remote")) {
+          calls.push({ op: "probe", args: command });
+          return { exitCode: 0, stdout: "NUKO_REPOSITORY_READABLE\n", stderr: "" };
         }
-        if (command.includes("worker-boot.json"))
-          return { exitCode: 0, stdout: '{"status":"ok","notes":""}' };
-        if (command.includes(".well-known"))
-          return { exitCode: 0, stdout: JSON.stringify({ environmentId: boxEnv }) };
-        if (command.includes(" pair "))
-          return { exitCode: 0, stdout: "https://box.example/pair#token=pairing-code-123456\n" };
-        return { exitCode: 1, stdout: "" };
+        if (script.includes("git clone")) {
+          calls.push({ op: "clone", args: command });
+          return { exitCode: 0, stdout: "NUKO_CLONED\n", stderr: "" };
+        }
+        if (script.includes("worker-boot.json"))
+          return { exitCode: 0, stdout: '{"status":"ok","notes":""}', stderr: "" };
+        if (script.includes(".well-known"))
+          return { exitCode: 0, stdout: JSON.stringify({ environmentId: boxEnv }), stderr: "" };
+        if (script.includes(" pair "))
+          return {
+            exitCode: 0,
+            stdout: "https://box.example/pair#token=pairing-code-123456\n",
+            stderr: "",
+          };
+        return { exitCode: 1, stdout: "", stderr: "" };
       }),
     remove: (id) =>
       Effect.sync(() => {
@@ -306,6 +334,232 @@ it.effect(
       expect(forwarded[0]?.params).toMatchObject({ projectId: "box-project" });
       managedBoxes.clear();
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+type ShellAnswer = { readonly exitCode: number; readonly stdout: string; readonly stderr: string };
+
+/**
+ * The default fake, except that the credential probe and the clone answer from `probes` and
+ * `clones` in turn (the last answer repeats). Records each in `instabox.calls`.
+ */
+const scriptedClone = (
+  instabox: ReturnType<typeof fakeInstabox>,
+  answers: { readonly probes?: Array<ShellAnswer>; readonly clones: Array<ShellAnswer> },
+): InstaboxClientShape => {
+  const next = (list: Array<ShellAnswer>) =>
+    (list.length > 1 ? list.shift() : list[0]) as ShellAnswer;
+  const readable = { exitCode: 0, stdout: "NUKO_REPOSITORY_READABLE\n", stderr: "" };
+  return {
+    ...instabox.client,
+    ssh: fakeSsh((id, script, timeoutMs) =>
+      script.includes("git ls-remote")
+        ? Effect.sync(() => {
+            instabox.calls.push({ op: "probe", args: script });
+            return answers.probes === undefined ? readable : next(answers.probes);
+          })
+        : script.includes("git clone")
+          ? Effect.sync(() => {
+              instabox.calls.push({ op: "clone", args: script });
+              return next(answers.clones);
+            })
+          : instabox.client.ssh(id, loginShell(script), timeoutMs),
+    ),
+  };
+};
+
+const cloned: ShellAnswer = { exitCode: 0, stdout: "NUKO_CLONED\n", stderr: "" };
+const privateRepo = { remoteUrl: "https://github.com/acme/nuko.git", title: "Nuko", branch: null };
+
+it.effect("a clone cut off by a dropped connection is tried again and the launch goes on", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const client = scriptedClone(instabox, {
+      clones: [
+        { exitCode: 255, stdout: "", stderr: "Connection to box closed by remote host.\n" },
+        cloned,
+      ],
+    });
+    const { controller, sql, forwarded, prepared } = yield* harness(client);
+    const fiber = yield* controller
+      .launch(request({ repository: privateRepo }))
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("10 seconds");
+    yield* Fiber.join(fiber);
+    expect(instabox.ops().filter((op) => op === "probe" || op === "clone")).toEqual([
+      "probe",
+      "clone",
+      "probe",
+      "clone",
+    ]);
+    // The cut-off try may still run on the box: the next clones into a folder of its own, and
+    // only the folder of the try that finished becomes the project.
+    const clones = instabox.calls.filter((call) => call.op === "clone").map((call) => call.args);
+    assert.include(String(clones[0]), "'/data/home/work/box-req-1/nuko'");
+    // Beside the first try's folder, never inside it, whatever the repository is called.
+    assert.include(String(clones[1]), "'/data/home/work/box-req-1-try-2/nuko'");
+    expect(prepared[0]?.params).toMatchObject({
+      workspaceRoot: "/data/home/work/box-req-1-try-2/nuko",
+    });
+    assert.equal((yield* readBox(sql, "box-req-1"))?.state, "ready");
+    expect(forwarded.map((call) => call.tool)).toEqual(["t3_thread_launch"]);
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a clone waits until git on the box can sign in with the box's credential", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const notYet = {
+      exitCode: 128,
+      stdout: "",
+      stderr:
+        "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
+    };
+    const client = scriptedClone(instabox, {
+      probes: [notYet, notYet, { exitCode: 0, stdout: "NUKO_REPOSITORY_READABLE\n", stderr: "" }],
+      clones: [cloned],
+    });
+    const { controller, sql } = yield* harness(client);
+    const fiber = yield* controller
+      .launch(request({ repository: privateRepo }))
+      .pipe(Effect.forkChild);
+    // Pauses of 2 and 4 seconds between probes.
+    yield* TestClock.adjust("2 seconds");
+    yield* TestClock.adjust("4 seconds");
+    yield* Fiber.join(fiber);
+    expect(instabox.ops().filter((op) => op === "probe" || op === "clone")).toEqual([
+      "probe",
+      "probe",
+      "probe",
+      "clone",
+    ]);
+    assert.equal((yield* readBox(sql, "box-req-1"))?.state, "ready");
+    managedBoxes.clear();
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a clone that cannot work keeps git's exit code and stderr, with no token in them", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const client = scriptedClone(instabox, {
+      clones: [
+        {
+          exitCode: 128,
+          stdout: "",
+          stderr:
+            "Cloning into '/data/home/work/box-req-1/nuko'...\nfatal: Remote branch gone not found in upstream origin\nhttps://x-access-token:ibsec_placeholder@github.com/acme/nuko.git\n",
+        },
+      ],
+    });
+    const { controller, sql, wakes } = yield* harness(client);
+    yield* controller.launch(request({ repository: { ...privateRepo, branch: "gone" } }));
+    // A missing branch is not tried again.
+    expect(instabox.ops().filter((op) => op === "clone")).toHaveLength(1);
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.state, "failed");
+    assert.equal(row?.step, "project");
+    assert.include(row?.last_error ?? "", "exit 128");
+    assert.include(row?.last_error ?? "", "Remote branch gone not found");
+    assert.notInclude(row?.last_error ?? "", "ibsec_placeholder");
+    assert.include(wakes[0]?.text ?? "", "Remote branch gone not found");
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a clone that keeps failing stops after three tries and reports each", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const client = scriptedClone(instabox, {
+      clones: [
+        {
+          exitCode: 128,
+          stdout: "",
+          stderr: `error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502 ${"x".repeat(300)}\nfatal: early EOF\n`,
+        },
+      ],
+    });
+    const { controller, sql } = yield* harness(client);
+    const fiber = yield* controller
+      .launch(request({ repository: privateRepo }))
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("10 seconds");
+    yield* TestClock.adjust("30 seconds");
+    yield* Fiber.join(fiber);
+    expect(instabox.ops().filter((op) => op === "clone")).toHaveLength(3);
+    const error = (yield* readBox(sql, "box-req-1"))?.last_error ?? "";
+    // A nested box's wake passes the detail through redact, which keeps 400 characters: every
+    // try's exit code and git's last words still fit.
+    const wake = redact(`step "project": ${error}`);
+    for (const attempt of [1, 2, 3]) assert.include(wake, `try ${attempt}: exit 128`);
+    expect(wake.match(/early EOF/g)).toHaveLength(3);
+    expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a repository the box cannot read after a failed clone keeps the clone's error", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const readable = { exitCode: 0, stdout: "NUKO_REPOSITORY_READABLE\n", stderr: "" };
+    const client = scriptedClone(instabox, {
+      probes: [
+        readable,
+        {
+          exitCode: 128,
+          stdout: "",
+          stderr: `${"remote: progress ".repeat(30)}\nfatal: unable to access: Could not resolve host\n`,
+        },
+      ],
+      clones: [{ exitCode: 128, stdout: "", stderr: "fatal: early EOF\n" }],
+    });
+    const { controller, sql } = yield* harness(client);
+    const fiber = yield* controller
+      .launch(request({ repository: privateRepo }))
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("10 seconds");
+    for (const seconds of [2, 4, 8, 16, 30, 30, 30, 30, 30])
+      yield* TestClock.adjust(`${seconds} seconds`);
+    yield* Fiber.join(fiber);
+    const error = (yield* readBox(sql, "box-req-1"))?.last_error ?? "";
+    // The last try first, so a wake that keeps only the start still has it.
+    assert.match(error, /failed on the box: try 2: could not read the repository .*resolve host/);
+    assert.include(error, "earlier: try 1: exit 128: fatal: early EOF");
+    // The nested wake's 400 characters keep the probe's exit code and the earlier clone's error.
+    const wake = redact(`step "project": ${error}`);
+    assert.match(wake, /try 2: could not read the repository .*exit 128: .*resolve host/);
+    assert.include(wake, "try 1: exit 128: fatal: early EOF");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a box whose credential never works fails after the wait, with git's answer", () =>
+  Effect.gen(function* () {
+    const instabox = fakeInstabox();
+    const client = scriptedClone(instabox, {
+      probes: [
+        {
+          exitCode: 128,
+          stdout: "",
+          stderr: "remote: Invalid username or token.\nfatal: Authentication failed\n",
+        },
+      ],
+      clones: [cloned],
+    });
+    const { controller, sql } = yield* harness(client);
+    const fiber = yield* controller
+      .launch(request({ repository: privateRepo }))
+      .pipe(Effect.forkChild);
+    // Pauses of 2, 4, 8 and 16 seconds, then 30 until the 3 minutes are spent, never past them.
+    for (const seconds of [2, 4, 8, 16, 30, 30, 30, 30, 30])
+      yield* TestClock.adjust(`${seconds} seconds`);
+    yield* Fiber.join(fiber);
+    // No probe starts once the 3 minutes are spent.
+    expect(instabox.ops().filter((op) => op === "probe")).toHaveLength(9);
+    assert.notInclude(instabox.ops(), "clone");
+    const row = yield* readBox(sql, "box-req-1");
+    assert.equal(row?.step, "project");
+    assert.include(row?.last_error ?? "", "could not read the repository");
+    assert.include(row?.last_error ?? "", "https://github.com/acme/nuko.git");
+    assert.include(row?.last_error ?? "", "Authentication failed");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("refuses past the org's box limit or the day's spend, and makes nothing", () =>
@@ -910,7 +1164,7 @@ it.effect("a nested box with unsaved work is kept when its parent goes, and its 
     const instabox = fakeInstabox();
     const dirty: InstaboxClientShape = {
       ...instabox.client,
-      ssh: (id, command, timeoutMs) =>
+      ssh: fakeSsh((id, command, timeoutMs) =>
         command === boxThreadsCommand
           ? Effect.succeed({ exitCode: 0, stdout: "@@THREADSDONE\n" })
           : command.includes("@@DONE")
@@ -918,7 +1172,8 @@ it.effect("a nested box with unsaved work is kept when its parent goes, and its 
                 exitCode: 0,
                 stdout: "@@REPO /data/home/work/x/app\nS /w: M a.ts\n@@DONE\n",
               })
-            : instabox.client.ssh(id, command, timeoutMs),
+            : instabox.client.ssh(id, loginShell(command), timeoutMs),
+      ),
     };
     const { controller, sql, wakes } = yield* harness(dirty);
     yield* controller.nested({
@@ -947,7 +1202,7 @@ it.effect("a clean nested box is deleted when its parent goes, once nothing runs
     const threads = { busy: 0 };
     const clean: InstaboxClientShape = {
       ...instabox.client,
-      ssh: (id, command, timeoutMs) =>
+      ssh: fakeSsh((id, command, timeoutMs) =>
         command === boxThreadsCommand
           ? Effect.succeed({
               exitCode: 0,
@@ -959,7 +1214,8 @@ it.effect("a clean nested box is deleted when its parent goes, once nothing runs
               ? Effect.succeed({ exitCode: 0, stdout: "@@CLOSED\n" })
               : command === openBoxCommand
                 ? Effect.succeed({ exitCode: 0, stdout: "@@OPENED\n" })
-                : instabox.client.ssh(id, command, timeoutMs),
+                : instabox.client.ssh(id, loginShell(command), timeoutMs),
+      ),
     };
     const { controller, sql } = yield* harness(clean);
     yield* controller.nested({
@@ -988,7 +1244,7 @@ it.effect("a nested box stays when a side chat starts between its parent-gone ch
     const box = { lists: 0, open: true, opened: 0 };
     const racing: InstaboxClientShape = {
       ...instabox.client,
-      ssh: (id, command, timeoutMs) =>
+      ssh: fakeSsh((id, command, timeoutMs) =>
         command === boxThreadsCommand
           ? Effect.sync(() => {
               box.lists += 1;
@@ -1009,7 +1265,8 @@ it.effect("a nested box stays when a side chat starts between its parent-gone ch
                     box.opened += 1;
                     return { exitCode: 0, stdout: "@@OPENED\n" };
                   })
-                : instabox.client.ssh(id, command, timeoutMs),
+                : instabox.client.ssh(id, loginShell(command), timeoutMs),
+      ),
     };
     const { controller, sql } = yield* harness(racing);
     yield* controller.nested({
@@ -1032,7 +1289,7 @@ const nestedBoxWithFront = (instabox: ReturnType<typeof fakeInstabox>, removeFai
   const front = { open: true, opened: 0 };
   const client: InstaboxClientShape = {
     ...instabox.client,
-    ssh: (id, command, timeoutMs) =>
+    ssh: fakeSsh((id, command, timeoutMs) =>
       command === boxThreadsCommand
         ? Effect.succeed({ exitCode: 0, stdout: "@@THREADSDONE\n" })
         : command.includes("@@DONE")
@@ -1048,7 +1305,8 @@ const nestedBoxWithFront = (instabox: ReturnType<typeof fakeInstabox>, removeFai
                   front.opened += 1;
                   return { exitCode: 0, stdout: "@@OPENED\n" };
                 })
-              : instabox.client.ssh(id, command, timeoutMs),
+              : instabox.client.ssh(id, loginShell(command), timeoutMs),
+    ),
     remove: (id) =>
       removeFails
         ? Effect.fail(new InstaboxError({ op: "rm", message: "busy" }))
@@ -1114,13 +1372,14 @@ it.effect(
       const { client: base, front } = nestedBoxWithFront(instabox, false);
       const client: InstaboxClientShape = {
         ...base,
-        ssh: (id, command, timeoutMs) =>
+        ssh: fakeSsh((id, command, timeoutMs) =>
           command === boxThreadsCommand
             ? Effect.succeed({
                 exitCode: 0,
                 stdout: "@@THREAD\tside-chat\t2026-12-09T21:00:00Z\t1\n@@THREADSDONE\n",
               })
-            : base.ssh(id, command, timeoutMs),
+            : base.ssh(id, loginShell(command), timeoutMs),
+        ),
       };
       const { controller, sql } = yield* harness(client);
       yield* controller.nested({

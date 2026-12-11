@@ -67,13 +67,17 @@ export interface InstaboxClientShape {
   ) => Effect.Effect<string, InstaboxError>;
   /**
    * Runs a command on the box over `instabox ssh`. Never `exec`: instabox keeps exec output, and a
-   * pairing code must not be kept anywhere.
+   * pairing code must not be kept anywhere. Callers go through `runOnBox` (boxShell.ts). `stderr`
+   * holds both the command's and instabox's own, such as a dropped connection.
    */
   readonly ssh: (
     id: string,
     command: string,
     timeoutMs?: number,
-  ) => Effect.Effect<{ readonly exitCode: number; readonly stdout: string }, InstaboxError>;
+  ) => Effect.Effect<
+    { readonly exitCode: number; readonly stdout: string; readonly stderr: string },
+    InstaboxError
+  >;
   /** Deletes a box by id. */
   readonly remove: (id: string) => Effect.Effect<void, InstaboxError>;
 }
@@ -110,6 +114,7 @@ const parseBox = (value: unknown): InstaboxBox | null => {
 /** Long opaque strings (keys, tokens, codes) never reach a log or an error message. */
 export const redact = (value: string) =>
   value
+    .replace(/:\/\/[^/@\s]+@/g, "://<redacted>@")
     .replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>")
     .split("\n")
     .filter((line) => line.trim() !== "")
@@ -348,9 +353,7 @@ const cliInstaboxClient: InstaboxClientShape = {
       }),
     ),
   ssh: (id, command, timeoutMs = 2 * MINUTE) =>
-    run("ssh", ["ssh", id, "--no-paste", "--", command], timeoutMs).pipe(
-      Effect.map(({ exitCode, stdout }) => ({ exitCode, stdout })),
-    ),
+    run("ssh", ["ssh", id, "--no-paste", "--", command], timeoutMs),
   remove: (id) =>
     json("rm", ["rm", "--yes", id], 3 * MINUTE).pipe(
       Effect.asVoid,

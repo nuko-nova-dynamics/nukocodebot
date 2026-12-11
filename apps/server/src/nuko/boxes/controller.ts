@@ -15,6 +15,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import type * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -25,6 +26,7 @@ import type {
 } from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import { type InstaboxClientShape, type InstaboxError, redact } from "./instabox.ts";
+import { type BoxShellResult, runOnBox, shellWord } from "./boxShell.ts";
 import { boxSpec, limitRefusal, liveBoxCount } from "./limits.ts";
 import { managedBoxes } from "./registry.ts";
 import { boxesIn, type BoxKind, type BoxRow, insertBox, readBox, updateBox } from "./store.ts";
@@ -50,6 +52,12 @@ const ANSWER_TIMEOUT_MS = 3 * 60_000;
 const PUBLISH_TIMEOUT_MS = 4 * 60_000;
 const POLL = Duration.seconds(3);
 const CLONE_TIMEOUT_MS = 15 * 60_000;
+/** How long a new box may take before git there can read the repository with its credential. */
+const REPOSITORY_WAIT_MS = 3 * 60_000;
+const REPOSITORY_PROBE_TIMEOUT_MS = 60_000;
+/** Clone tries, and the pause before each try after the first. */
+const CLONE_ATTEMPTS = 3;
+const CLONE_BACKOFF = [Duration.seconds(10), Duration.seconds(30)] as const;
 const GIT_CHECK_TIMEOUT_MS = 2 * 60_000;
 const BOX_SSH_TIMEOUT_MS = 60_000;
 const BOX_NODE = "/data/home/.local/share/fnm/node-versions/v26.13.1/installation/bin/node";
@@ -263,31 +271,61 @@ const pairingCodeFrom = (stdout: string) => {
 const pairCommand = (label: string) =>
   `cd ~/.nuko/current && ${BOX_NODE} apps/server/dist/bin.mjs pair --base-dir ${BOX_HOME}/.nuko --label ${label} --ttl 10m ${PAIR_SCOPES.map((scope) => `--scope ${scope}`).join(" ")} 2>/dev/null | sed -n 's/^Pairing URL: //p' | head -1`;
 
-/** A single-quoted shell word. */
-const shellWord = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
-
 /**
- * Runs `script` in a login shell. `instabox ssh <box> -- <command>` runs a non-login shell, which
- * lacks the box's Secrets: GH_TOKEN and the git and gh credentials that use it are set only by the
- * login profile.
+ * Asks the repository for its HEAD with the box's GitHub credential: it answers only once the
+ * box's Secrets reach git (the outbound proxy swaps the placeholder in GH_TOKEN for the token).
  */
-const loginShell = (script: string) => `bash -lc ${shellWord(script)}`;
+const repositoryProbeCommand = (remoteUrl: string) =>
+  [
+    "export GIT_TERMINAL_PROMPT=0",
+    `git ls-remote --quiet -- ${shellWord(remoteUrl)} HEAD > /dev/null`,
+    "echo NUKO_REPOSITORY_READABLE",
+  ].join(" && ");
 
 /**
  * Clones over `instabox ssh`, not through the published port, whose proxy drops a request that is
- * quiet for about 21 seconds (a private clone took 38). The folder is new for each request, so it
- * never meets the snapshot's own checkouts, such as ~/Projects/nuko. A private repository needs
- * the box's GitHub credential, so it runs in a login shell, and git never waits on a prompt.
+ * quiet for about 21 seconds (a private clone took 38). The folder is new for each request and
+ * each try, so it never meets the snapshot's own checkouts, such as ~/Projects/nuko, or another
+ * try's clone. Git never waits on a prompt.
  */
 const cloneCommand = (remoteUrl: string, destination: string, branch: string | null) =>
-  loginShell(
-    [
-      "set -e",
-      "export GIT_TERMINAL_PROMPT=0",
-      `mkdir -p ${shellWord(destination.slice(0, destination.lastIndexOf("/")))}`,
-      `git clone --quiet ${branch === null ? "" : `--branch ${shellWord(branch)} `}-- ${shellWord(remoteUrl)} ${shellWord(destination)}`,
-      "echo NUKO_CLONED",
-    ].join("; "),
+  [
+    "set -e",
+    "export GIT_TERMINAL_PROMPT=0",
+    `mkdir -p ${shellWord(destination.slice(0, destination.lastIndexOf("/")))}`,
+    `git clone --quiet ${branch === null ? "" : `--branch ${shellWord(branch)} `}-- ${shellWord(remoteUrl)} ${shellWord(destination)}`,
+    "echo NUKO_CLONED",
+  ].join("; ");
+
+/**
+ * `text` in at most about `max` characters: its start up to the exit code, when that comes early,
+ * and its end, where git's error is.
+ */
+const shortened = (text: string, max: number) => {
+  if (text.length <= max) return text;
+  const code = /exit -?\d+: /.exec(text);
+  const head =
+    code !== null && code.index + code[0].length <= max / 2
+      ? text.slice(0, code.index + code[0].length)
+      : text.slice(0, 16);
+  return `${head}…${text.slice(-(max - head.length - 1))}`;
+};
+
+/**
+ * How a command on the box ended, for an error: its exit code and the end of its stderr. Only the
+ * last 400 characters go to redact, which keeps the start of what it gets: git's error is last.
+ */
+const commandFailure = (result: BoxShellResult) =>
+  `exit ${result.exitCode}: ${redact(result.stderr.slice(-400)) || redact(result.stdout.slice(-400)) || "no output"}`;
+
+/**
+ * A clone failure that another try cannot fix: the branch or repository is not there, the box's
+ * disk is full, or the clone ran out its time. Anything else (a dropped connection, GitHub busy or
+ * limiting, a credential not ready) is tried again.
+ */
+const cloneFailureIsFinal = (detail: string) =>
+  /Remote branch .* not found|No space left on device|already exists and is not an empty|instabox timed out/i.test(
+    detail,
   );
 
 /** A folder name for the clone: the repository's own name. */
@@ -459,9 +497,9 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     const boot = yield* until(
       "boot",
       BOOT_TIMEOUT_MS,
-      instabox
-        .ssh(created.id, "cat ~/.nuko/worker-boot.json 2>/dev/null")
-        .pipe(Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? parseBoot(stdout) : null))),
+      runOnBox(instabox, created.id, "cat ~/.nuko/worker-boot.json 2>/dev/null").pipe(
+        Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? parseBoot(stdout) : null)),
+      ),
       "the box did not finish booting in 10 minutes",
     );
     if (/tailscale|proxy keys|1Password/i.test(boot.notes))
@@ -470,9 +508,11 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     const environmentId = yield* until(
       "boot",
       ANSWER_TIMEOUT_MS,
-      instabox
-        .ssh(created.id, `curl -s http://127.0.0.1:${BOX_PORT}/.well-known/t3/environment`)
-        .pipe(Effect.map(({ stdout }) => parseEnvironmentId(stdout))),
+      runOnBox(
+        instabox,
+        created.id,
+        `curl -s http://127.0.0.1:${BOX_PORT}/.well-known/t3/environment`,
+      ).pipe(Effect.map(({ stdout }) => parseEnvironmentId(stdout))),
       `Nuko on the box did not answer on port ${BOX_PORT}`,
     );
 
@@ -492,7 +532,7 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
   /** A pairing code from the box, read over ssh: never kept, never logged. */
   const pairingCode = Effect.fn("Nuko.boxPairingCode")(function* (boxId: string) {
     const code = pairingCodeFrom(
-      (yield* instaboxStep("link", instabox.ssh(boxId, pairCommand(deps.ownerLabel)))).stdout,
+      (yield* instaboxStep("link", runOnBox(instabox, boxId, pairCommand(deps.ownerLabel)))).stdout,
     );
     if (code === null) return yield* failAt("link", "the box gave no pairing code");
     return code;
@@ -544,7 +584,57 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
       ),
     );
 
-  /** Clones the repository on the box over ssh into a folder new for this request. */
+  /** How a command on the box ended when it did not print `marker`, or null when it did. */
+  const missedMarker = (result: Result.Result<BoxShellResult, InstaboxError>, marker: string) =>
+    result._tag === "Failure"
+      ? result.failure.message
+      : result.success.exitCode === 0 && result.success.stdout.includes(marker)
+        ? null
+        : commandFailure(result.success);
+
+  /**
+   * Waits until git on the box can read the repository with the box's credential, so a clone never
+   * starts before it can sign in. Polls with a growing pause; no probe or pause runs past
+   * REPOSITORY_WAIT_MS. Answers null when it can, else the last probe's failure.
+   */
+  const awaitRepository = Effect.fn("Nuko.boxAwaitRepository")(function* (
+    boxId: string,
+    remoteUrl: string,
+  ) {
+    const deadline = (yield* Clock.currentTimeMillis) + REPOSITORY_WAIT_MS;
+    // The URL ends the clone's error, so this stays short enough to keep the exit code.
+    const gaveUp = (failure: string) =>
+      `could not read the repository with the box's GitHub credential in ${REPOSITORY_WAIT_MS / 60_000} minutes (${failure})`;
+    let pause = 2_000;
+    let failure = "no answer";
+    for (;;) {
+      const left = deadline - (yield* Clock.currentTimeMillis);
+      if (left <= 0) return gaveUp(failure);
+      const probed = yield* runOnBox(
+        instabox,
+        boxId,
+        repositoryProbeCommand(remoteUrl),
+        Math.min(REPOSITORY_PROBE_TIMEOUT_MS, left),
+      ).pipe(Effect.result);
+      const missed = missedMarker(probed, "NUKO_REPOSITORY_READABLE");
+      if (missed === null) return null;
+      failure = missed;
+      const remaining = deadline - (yield* Clock.currentTimeMillis);
+      if (remaining <= 0) return gaveUp(failure);
+      yield* Effect.logWarning("A new box cannot read the repository yet; waiting.", {
+        boxId,
+        failure,
+      });
+      yield* Effect.sleep(Duration.millis(Math.min(pause, remaining)));
+      pause = Math.min(pause * 2, 30_000);
+    }
+  });
+
+  /**
+   * Clones with up to CLONE_ATTEMPTS tries, each after the credential wait and into a folder of
+   * its own that no other try's folder contains (a cut-off try may still run). The error puts the
+   * last try first and shortens each try, so a nested box's 400-character wake keeps all of them.
+   */
   const cloneOnBox = Effect.fn("Nuko.boxClone")(function* (
     row: BoxRow,
     boxId: string,
@@ -552,18 +642,43 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     branch: string | null,
   ) {
     yield* setStep(row.id, "project");
-    const destination = `${BOX_HOME}/work/${row.id}/${cloneFolder(repository.remoteUrl)}`;
-    const cloned = yield* instaboxStep(
-      "project",
-      instabox.ssh(
+    const folder = cloneFolder(repository.remoteUrl);
+    const failures: Array<string> = [];
+    const failed = (last: string) =>
+      failAt(
+        "project",
+        [
+          `git clone failed on the box: ${shortened(last, 220)}`,
+          ...(failures.length === 0 ? [] : [`earlier: ${failures.toReversed().join("; ")}`]),
+          `(${repository.remoteUrl})`,
+        ].join(". "),
+      );
+    for (let attempt = 1; ; attempt++) {
+      const destination =
+        attempt === 1
+          ? `${BOX_HOME}/work/${row.id}/${folder}`
+          : `${BOX_HOME}/work/${row.id}-try-${attempt}/${folder}`;
+      const unreadable = yield* awaitRepository(boxId, repository.remoteUrl);
+      if (unreadable !== null) return yield* failed(`try ${attempt}: ${unreadable}`);
+      const cloned = yield* runOnBox(
+        instabox,
         boxId,
         cloneCommand(repository.remoteUrl, destination, branch),
         CLONE_TIMEOUT_MS,
-      ),
-    );
-    if (cloned.exitCode !== 0 || !cloned.stdout.includes("NUKO_CLONED"))
-      return yield* failAt("project", `git clone of ${repository.remoteUrl} failed on the box`);
-    return destination;
+      ).pipe(Effect.result);
+      const failure = missedMarker(cloned, "NUKO_CLONED");
+      if (failure === null) return destination;
+      const pause = CLONE_BACKOFF[attempt - 1];
+      if (cloneFailureIsFinal(failure) || attempt >= CLONE_ATTEMPTS || pause === undefined)
+        return yield* failed(`try ${attempt}: ${failure}`);
+      failures.push(`try ${attempt}: ${shortened(failure, 45)}`);
+      yield* Effect.logWarning("A box clone failed; trying again.", {
+        box: row.box_name,
+        attempt,
+        failure,
+      });
+      yield* Effect.sleep(pause);
+    }
   });
 
   /** Clones the repository on the box and registers it there as a project. */
@@ -951,7 +1066,7 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     if (row?.kind !== "nested" || row.state !== "ready" || row.box_id === null) return;
     if (row.last_error?.startsWith("kept: ") === true) return;
     const onBox = (command: string, marker: string) =>
-      instabox.ssh(row.box_id as string, command, BOX_SSH_TIMEOUT_MS).pipe(
+      runOnBox(instabox, row.box_id as string, command, BOX_SSH_TIMEOUT_MS).pipe(
         Effect.map((result) => result.stdout.includes(marker)),
         Effect.orElseSucceed(() => false),
       );
@@ -968,14 +1083,20 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     if (checkpointed && !(yield* onBox(closeBoxCommand, "@@CLOSED"))) return;
     // A run or background work on any thread there, side chats included, waits for the next
     // pass, as does a list that did not finish: git alone cannot see running work.
-    const listed = yield* instabox
-      .ssh(row.box_id, boxThreadsCommand, BOX_SSH_TIMEOUT_MS)
-      .pipe(Effect.result);
+    const listed = yield* runOnBox(
+      instabox,
+      row.box_id,
+      boxThreadsCommand,
+      BOX_SSH_TIMEOUT_MS,
+    ).pipe(Effect.result);
     const threads = listed._tag === "Success" ? parseBoxThreads(listed.success.stdout) : null;
     if (threads === null || threads.some((thread) => thread.busy)) return;
-    const checked = yield* instabox
-      .ssh(row.box_id, gitCheckCommand(row.id, null), GIT_CHECK_TIMEOUT_MS)
-      .pipe(Effect.result);
+    const checked = yield* runOnBox(
+      instabox,
+      row.box_id,
+      gitCheckCommand(row.id, null),
+      GIT_CHECK_TIMEOUT_MS,
+    ).pipe(Effect.result);
     const git = checked._tag === "Success" ? parseGitCheck(checked.success.stdout) : null;
     // A check that did not finish is tried again at the next pass.
     if (git === null) return;
@@ -1001,9 +1122,12 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
       // Closed to every client, then listed again: a side chat a paired client started after the
       // first look keeps the box, which opens again and waits for the next pass.
       if (!(yield* onBox(closeBoxCommand, "@@CLOSED"))) return yield* reopen;
-      const relisted = yield* instabox
-        .ssh(row.box_id, boxThreadsCommand, BOX_SSH_TIMEOUT_MS)
-        .pipe(Effect.result);
+      const relisted = yield* runOnBox(
+        instabox,
+        row.box_id,
+        boxThreadsCommand,
+        BOX_SSH_TIMEOUT_MS,
+      ).pipe(Effect.result);
       const after = relisted._tag === "Success" ? parseBoxThreads(relisted.success.stdout) : null;
       if (after === null || !threadsUnchanged(threads, after)) return yield* reopen;
     }
