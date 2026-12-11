@@ -527,6 +527,11 @@ export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   number: Schema.optional(PositiveInt.annotate({ description: "Default: the branch's PR." })),
   repository: Schema.optional(TrimmedNonEmptyString),
+  host: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "Default: this project's host.",
+    }),
+  ),
 });
 export type ThreadPullRequestInput = typeof ThreadPullRequestInput.Type;
 
