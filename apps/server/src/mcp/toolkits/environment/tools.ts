@@ -62,9 +62,12 @@ const Machine = Schema.Struct({
   }),
   cpuCount: Schema.Number,
   cpuUsedPercent: Schema.NullOr(Schema.Number),
+  loadAverage15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  loadPerCpu15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   memoryAvailableGb: Schema.Number,
   memoryTotalGb: Schema.Number,
   diskFreeGb: Schema.NullOr(Schema.Number),
+  overloaded: Schema.optionalKey(Schema.Boolean),
 });
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,

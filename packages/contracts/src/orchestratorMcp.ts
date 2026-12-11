@@ -844,6 +844,23 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 
+export const OrchestratorMcpEnvironmentLinkMachine = Schema.Struct({
+  pressure: Schema.Struct({
+    memory: Schema.Literals(["none", "elevated", "severe"]),
+    cpu: Schema.Literals(["none", "elevated", "severe"]),
+    io: Schema.Literals(["none", "elevated", "severe"]),
+    disk: Schema.Literals(["none", "elevated", "severe"]),
+  }),
+  cpuCount: Schema.Number,
+  cpuUsedPercent: Schema.NullOr(Schema.Number),
+  loadAverage15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  loadPerCpu15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  memoryAvailableGb: Schema.Number,
+  overloaded: Schema.Boolean,
+});
+export type OrchestratorMcpEnvironmentLinkMachine =
+  typeof OrchestratorMcpEnvironmentLinkMachine.Type;
+
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
@@ -853,12 +870,16 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,
   lastError: Schema.NullOr(Schema.String),
+  /** Latest load snapshot when the peer answered within the probe budget. */
+  machine: Schema.optionalKey(OrchestratorMcpEnvironmentLinkMachine),
 });
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
   environmentId: EnvironmentId,
   links: Schema.Array(OrchestratorMcpEnvironmentLink),
+  /** Preferred host for launching a new worker under the load threshold, when one is reachable. */
+  recommendedWorkerEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
   /** What to do when the machine the user means is not among `links`. */
   notListed: Schema.String,
 });

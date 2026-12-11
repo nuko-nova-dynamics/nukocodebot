@@ -1,4 +1,5 @@
 import * as DocumentText from "../provider/DocumentText.ts";
+import { managedBoxes } from "../nuko/boxes/registry.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -863,6 +864,36 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         expect(failureOf(relayed), name).toMatchObject({ code: "capability_denied" });
       }
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("t3_environment_links never probes or recommends managed InstaBoxes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const b = yield* serveBox(seen, linkSession);
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "auto");
+      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+      yield* Effect.addFinalizer(() => Effect.sync(() => managedBoxes.delete(box.environmentId)));
+      managedBoxes.set(box.environmentId, b.url);
+      yield* Ref.set(b.bearers, []);
+
+      const listed = yield* a.call("thread:laptop-full", "t3_environment_links", {});
+      expect(listed.isError).toBe(false);
+      expect(yield* Ref.get(b.bearers)).toEqual([]);
+      const structured = listed.structuredContent as {
+        readonly links: ReadonlyArray<{
+          readonly environmentId: string;
+          readonly machine?: unknown;
+        }>;
+        readonly recommendedWorkerEnvironmentId?: string | null;
+      };
+      expect(structured.links).toHaveLength(1);
+      expect(structured.links[0]?.machine).toBeUndefined();
+      expect(structured.recommendedWorkerEnvironmentId).not.toBe(box.environmentId);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

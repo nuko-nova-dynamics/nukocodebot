@@ -114,6 +114,10 @@ export const HostResourcesSnapshot = Schema.Struct({
   sampledAt: NonNegativeInt,
   cpuUtilization: Schema.NullOr(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
   cpuCount: NonNegativeInt,
+  /** 15-minute OS load average; absent from older servers, null on Windows. */
+  loadAverage15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  /** 15-minute OS load average divided by host online CPU count (matches host-wide loadavg scope). */
+  loadPerCpu15m: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   availableMemoryBytes: NonNegativeInt,
   totalMemoryBytes: NonNegativeInt,
   /** Absent from older servers. */

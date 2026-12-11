@@ -26,6 +26,7 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import {
+  CLAUDE_STARTUP_RETRY_DELAY,
   ClaudeAgentSdkQueryRunner,
   type ClaudeAgentSdkQueryOpenInput,
   layerQueryRunner,
@@ -214,6 +215,10 @@ it.effect("reopens a stalled MCP registration before delivering the resumed prom
     yield* Effect.promise(() => disposalStarted.promise);
     assert.equal(querySpy.mock.calls.length, 1);
     finishDisposal.resolve();
+    // Wait for the short retry backoff before attempt 2 launches.
+    yield* TestClock.adjust("1 second");
+    assert.equal(querySpy.mock.calls.length, 1);
+    yield* TestClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
     const session = yield* Fiber.join(opening);
     yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
 
@@ -301,6 +306,9 @@ it.effect.each([["times out a CLI that never boots", "5 minutes", false]] as con
       yield* TestClock.adjust(bootWait);
       if (boots) booted.resolve();
       else {
+        yield* TestClock.adjust("1 second");
+        assert.equal(querySpy.mock.calls.length, 1);
+        yield* TestClock.adjust(CLAUDE_STARTUP_RETRY_DELAY);
         yield* Effect.promise(() => attempts[1]!.promise);
         yield* TestClock.adjust(bootWait);
       }

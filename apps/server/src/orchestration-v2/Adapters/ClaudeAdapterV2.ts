@@ -1033,6 +1033,9 @@ export class ClaudeCodeStartupExitError extends Schema.TaggedError<ClaudeCodeSta
   }
 }
 
+/** Backoff before automatically retrying a Claude CLI startup timeout so a host load spike can clear. */
+export const CLAUDE_STARTUP_RETRY_DELAY = "5 seconds" as const;
+
 class ClaudeMcpRegistrationTimeoutError extends Schema.TaggedError<ClaudeMcpRegistrationTimeoutError>()(
   "ClaudeMcpRegistrationTimeoutError",
   { phase: Schema.Literals(["initialize", "setMcpServers"]) },
@@ -2497,6 +2500,7 @@ export const layerQueryRunner: Layer.Layer<
           Effect.catchIf(
             (error) => isClaudeMcpRegistrationTimeoutError(error.cause),
             Effect.fnUntraced(function* () {
+              yield* Effect.sleep(CLAUDE_STARTUP_RETRY_DELAY);
               const { resume, ...options } = input.options;
               if (resume !== undefined) return yield* openQuery(input);
               const sessionId = yield* random.uuidV4();

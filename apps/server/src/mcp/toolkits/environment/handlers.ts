@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
+import { computeLoadPerCpu15m, isMachineOverloaded } from "../../../nuko/fleetLoadPreference.ts"; // nuko:
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -252,7 +253,12 @@ const machine = Effect.gen(function* () {
   const [snapshot, pressure] = yield* Effect.all([hostResources.read, hostResources.readPressure], {
     concurrency: "unbounded",
   });
-  return {
+  const loadAverage15m = snapshot.loadAverage15m ?? null;
+  const loadPerCpu15m =
+    snapshot.loadPerCpu15m !== undefined
+      ? snapshot.loadPerCpu15m
+      : computeLoadPerCpu15m(loadAverage15m, snapshot.cpuCount);
+  const summary = {
     pressure: {
       memory: pressure.memory,
       cpu: pressure.cpu,
@@ -262,12 +268,18 @@ const machine = Effect.gen(function* () {
     cpuCount: snapshot.cpuCount,
     cpuUsedPercent:
       snapshot.cpuUtilization === null ? null : Math.round(snapshot.cpuUtilization * 100),
+    loadAverage15m,
+    loadPerCpu15m,
     memoryAvailableGb: gigabytes(snapshot.availableMemoryBytes),
     memoryTotalGb: gigabytes(snapshot.totalMemoryBytes),
     diskFreeGb:
       snapshot.diskFreeBytes === undefined || snapshot.diskFreeBytes === null
         ? null
         : gigabytes(snapshot.diskFreeBytes),
+  };
+  return {
+    ...summary,
+    overloaded: isMachineOverloaded(summary),
   };
 });
 
