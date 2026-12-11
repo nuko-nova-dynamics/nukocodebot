@@ -16,6 +16,7 @@ import {
   parseBoxThreads,
 } from "./boxThreads.ts";
 import { type InstaboxBox, type InstaboxClientShape, redact } from "./instabox.ts";
+import { runOnBox } from "./boxShell.ts";
 import {
   upperBoundCostUsd,
   type DeleteReason,
@@ -498,16 +499,16 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
 
   /** Runs a command on the box over ssh; true when its output carries `marker`. */
   const onBox = (boxId: string, command: string, marker: string) =>
-    instabox.ssh(boxId, command, BOX_SSH_TIMEOUT_MS).pipe(
+    runOnBox(instabox, boxId, command, BOX_SSH_TIMEOUT_MS).pipe(
       Effect.map((result) => result.stdout.includes(marker)),
       Effect.orElseSucceed(() => false),
     );
 
   /** Every thread on the box, side chats included, from its own projection over ssh. */
   const boxThreads = Effect.fn("Nuko.boxThreads")(function* (boxId: string) {
-    const read = yield* instabox
-      .ssh(boxId, boxThreadsCommand, BOX_SSH_TIMEOUT_MS)
-      .pipe(Effect.mapError((error): Failure => ({ message: `thread list: ${error.message}` })));
+    const read = yield* runOnBox(instabox, boxId, boxThreadsCommand, BOX_SSH_TIMEOUT_MS).pipe(
+      Effect.mapError((error): Failure => ({ message: `thread list: ${error.message}` })),
+    );
     const threads = parseBoxThreads(read.stdout);
     if (threads === null)
       return yield* Effect.fail<Failure>({ message: "thread list did not finish on the box" });
@@ -628,9 +629,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       if ([...threadsBefore.success, ...listedBefore.success].some((other) => other.busy))
         return "changed" as Outcome;
 
-      const checked = yield* instabox
-        .ssh(row.box_id, gitCheckCommand(row.id, thread.worktreePath), GIT_CHECK_TIMEOUT_MS)
-        .pipe(Effect.result);
+      const checked = yield* runOnBox(
+        instabox,
+        row.box_id,
+        gitCheckCommand(row.id, thread.worktreePath),
+        GIT_CHECK_TIMEOUT_MS,
+      ).pipe(Effect.result);
       const git = checked._tag === "Success" ? parseGitCheck(checked.success.stdout) : null;
       if (git === null) {
         yield* updateLifetime(sql, row.id, {
@@ -877,9 +881,12 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const deleteOrphan = Effect.fn("Nuko.boxDeleteOrphan")(function* (box: InstaboxBox) {
     if (heldOrphans.has(box.id)) return;
     const request = box.metadata["nuko-request"] ?? "none";
-    const checked = yield* instabox
-      .ssh(box.id, gitCheckCommand(request, null), GIT_CHECK_TIMEOUT_MS)
-      .pipe(Effect.result);
+    const checked = yield* runOnBox(
+      instabox,
+      box.id,
+      gitCheckCommand(request, null),
+      GIT_CHECK_TIMEOUT_MS,
+    ).pipe(Effect.result);
     const git = checked._tag === "Success" ? parseGitCheck(checked.success.stdout) : null;
     if (git === null) return;
     const lost = lostWork(git);

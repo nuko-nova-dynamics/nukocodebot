@@ -690,6 +690,16 @@ export default defineConfig({
         rules: { "t3code/no-raw-mcp-registration": "off" },
       },
       {
+        // Every command on a box goes through runOnBox, in a login shell with the box's Secrets.
+        files: ["apps/server/src/nuko/**"],
+        excludeFiles: [
+          "apps/server/src/nuko/boxes/boxShell.ts",
+          "apps/server/src/nuko/boxes/instabox.ts",
+          "**/*.test.ts",
+        ],
+        rules: { "t3code/no-raw-box-commands": "error" },
+      },
+      {
         // The client RPC, the layer that builds it, and the tests that stand in for a person.
         files: [
           "apps/server/src/ws.ts",

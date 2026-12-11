@@ -70,6 +70,7 @@ export const buildInstaboxSelfPlayCommand = (input: {
     `box=${baseName}-$$`,
     `instabox create --snapshot ${snapshot} --name "$box" --delete-after 1h`,
     `trap 'instabox rm --yes --no-wait "$box" >/dev/null 2>&1 || true' EXIT`,
+    // oxlint-disable-next-line t3code/no-raw-box-commands -- a test box from its own snapshot, run in a login shell already (bash -lc); not a Nuko worker box.
     `instabox exec --timeout 300 "$box" -- bash -lc ${shellQuote(remoteCmd)}`,
   ].join(" && ");
 };

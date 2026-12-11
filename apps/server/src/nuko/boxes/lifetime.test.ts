@@ -99,7 +99,7 @@ const world = () => {
         }
         calls.push(`ssh ${id}`);
         return { exitCode: 0, stdout: command.includes("@@DONE") ? state.git : "" };
-      }),
+      }).pipe(Effect.map((result) => ({ stderr: "", ...result }))),
     remove: (id) =>
       Effect.sync(() => {
         calls.push(`rm ${id}`);
