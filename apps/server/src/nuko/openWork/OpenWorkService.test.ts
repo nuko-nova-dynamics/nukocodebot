@@ -278,7 +278,12 @@ const world = () => {
       ),
     getRun: (threadId, runId) => {
       const run = runs.get(`${threadId}:${runId}`);
-      return Effect.succeed((run === undefined ? undefined : { id: runId, ...run }) as never);
+      // A run's userMessageId is required; it names the message getRunMessage returns.
+      return Effect.succeed(
+        (run === undefined
+          ? undefined
+          : { id: runId, userMessageId: MessageId.make(`start-${runId}`), ...run }) as never,
+      );
     },
     hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(stops.has(runId)),
     getMessagesById: (_threadId, ids) =>
@@ -325,7 +330,10 @@ const world = () => {
               ? {
                   runs: [...runs]
                     .filter(([key]) => key.startsWith(`${threadId}:`))
-                    .map(([key, run]) => ({ id: key.slice(threadId.length + 1), ...run }))
+                    .map(([key, run]) => {
+                      const id = key.slice(threadId.length + 1);
+                      return { id, userMessageId: MessageId.make(`start-${id}`), ...run };
+                    })
                     .filter((run) => filter.runIds?.includes(run.id as RunId) ?? true),
                   providerTurns: [],
                   turnItems: [],
