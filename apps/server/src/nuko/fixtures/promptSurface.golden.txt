@@ -6161,6 +6161,10 @@ Check the login screen.
         "type": "string",
         "description": "Compare-and-swap precondition: send only if this messageId is still the latest message in the target Bot's thread. On a race, nothing is sent and the call fails with code 'newer_message' containing the newer message(s)."
       },
+      "includeOwnerMessage": {
+        "type": "boolean",
+        "description": "Set true when forwarding or handing off the owner's current message (attaches their attested verbatim quote even across paraphrases or languages); set false to suppress it for unrelated messages."
+      },
       "clientRequestId": {
         "type": "string"
       }
@@ -6419,6 +6423,10 @@ Check the login screen.
       "ifLatestMessageId": {
         "type": "string",
         "description": "Compare-and-swap precondition: post only if this messageId is still the latest message in the group chat. Defaults to the waking group message's ID inside a group-woken turn; on a race, nothing is posted and the call fails with code 'newer_message' showing the newer message(s)."
+      },
+      "includeOwnerMessage": {
+        "type": "boolean",
+        "description": "Set true when forwarding the owner's current message to the group; set false to suppress attaching the owner's verbatim quote."
       },
       "clientRequestId": {
         "type": "string"
