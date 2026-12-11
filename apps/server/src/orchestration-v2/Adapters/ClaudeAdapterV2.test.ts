@@ -5943,6 +5943,235 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect(
+    "places a post-stream assistant steer echo before its streamed reply, after an intervening peer reply",
+    () =>
+      Effect.gen(function* () {
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const harness = yield* makeWakeHarnessWithOptions({});
+        const firstInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-streamed-steer-order"),
+          text: "Peer worker message starting the turn.",
+          attachments: [],
+        });
+        yield* harness.runtime.startTurn(firstInput);
+        const providerTurnId = idAllocator.derive.providerTurn({
+          driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+          nativeTurnId: `turn:${firstInput.attemptId}`,
+        });
+
+        // Queue Julio's steer while Claude is still answering the peer opener.
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: firstInput.runId,
+          providerThread: harness.providerThread,
+          providerTurnId,
+          message: {
+            createdBy: "user",
+            creationSource: "mobile",
+            messageId: MessageId.make("julio-streamed-steer"),
+            text: "Settle threads that are done and check Ember.",
+            attachments: [],
+          },
+        });
+        const streamedSteerUuid = harness.offeredMessages.at(-1)?.uuid;
+        assert.isDefined(streamedSteerUuid);
+
+        // Peer's reply finishes while Julio's steer is queued.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            uuid: "00000000-0000-4000-8000-000000019100",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            user_message_uuids: [harness.promptUuid(0)],
+            message: {
+              id: "msg_peer_opener",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [{ type: "text", text: "Checking RepWitness." }],
+            },
+          }),
+        );
+        yield* harness.until(() =>
+          harness.events.some(
+            (event) =>
+              event.type === "message.updated" && event.message.text === "Checking RepWitness.",
+          ),
+        );
+
+        // Claude then streams the answer to Julio before the completed `assistant` snapshot echoes the steer uuid.
+        const streamedMsgId = "msg_streamed_steer_reply";
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            uuid: "00000000-0000-4000-8000-000000019101",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            event: {
+              type: "message_start",
+              message: {
+                id: streamedMsgId,
+                type: "message",
+                role: "assistant",
+                model: "claude-opus-4-6",
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 10, output_tokens: 1 },
+              },
+            },
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            uuid: "00000000-0000-4000-8000-000000019102",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            event: {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "" },
+            },
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            uuid: "00000000-0000-4000-8000-000000019103",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            event: {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Settled those threads and checked Ember." },
+            },
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            uuid: "00000000-0000-4000-8000-000000019104",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            event: {
+              type: "content_block_stop",
+              index: 0,
+            },
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            uuid: "00000000-0000-4000-8000-000000019105",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            user_message_uuids: [streamedSteerUuid],
+            message: {
+              id: streamedMsgId,
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [{ type: "text", text: "Settled those threads and checked Ember." }],
+            },
+          }),
+        );
+
+        // An unstreamed assistant echo (no prior emitted item for its message id) still sets atPromptStart.
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: firstInput.runId,
+          providerThread: harness.providerThread,
+          providerTurnId,
+          message: {
+            createdBy: "user",
+            creationSource: "mobile",
+            messageId: MessageId.make("julio-unstreamed-steer"),
+            text: "One more follow-up.",
+            attachments: [],
+          },
+        });
+        const unstreamedSteerUuid = harness.offeredMessages.at(-1)?.uuid;
+        assert.isDefined(unstreamedSteerUuid);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            uuid: "00000000-0000-4000-8000-000000019106",
+            session_id: WAKE_NATIVE_SESSION,
+            parent_tool_use_id: null,
+            user_message_uuids: [unstreamedSteerUuid],
+            message: {
+              id: "msg_unstreamed_steer_reply",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [{ type: "text", text: "Handled follow-up." }],
+            },
+          }),
+        );
+
+        yield* harness.until(
+          () =>
+            harness.events.filter(
+              (event) => event.type === "steer.updated" && event.status === "completed",
+            ).length === 2,
+        );
+        const expectedStreamedReplyItemId = idAllocator.derive.turnItemFromProviderItem({
+          driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+          nativeItemId: `${streamedMsgId}:text:0`,
+        });
+        const steerEvents = harness.events.flatMap((event) =>
+          event.type === "steer.updated" && event.status === "completed"
+            ? [
+                {
+                  messageId: event.messageId,
+                  atPromptStart: event.atPromptStart ?? false,
+                  beforeTurnItemId: event.beforeTurnItemId,
+                },
+              ]
+            : [],
+        );
+        assert.deepEqual(steerEvents, [
+          {
+            messageId: MessageId.make("julio-streamed-steer"),
+            atPromptStart: false,
+            beforeTurnItemId: expectedStreamedReplyItemId,
+          },
+          {
+            messageId: MessageId.make("julio-unstreamed-steer"),
+            atPromptStart: true,
+            beforeTurnItemId: undefined,
+          },
+        ]);
+
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            ...makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000019107",
+              result: "Handled follow-up.",
+            }),
+            user_message_uuids: [streamedSteerUuid, unstreamedSteerUuid],
+          }),
+        );
+        yield* harness.awaitTerminal(1);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   // regression: #34393 a provider switch replayed a $skill from the handoff history
   it.effect("dispatches only skills from the user's text, not from inline handoff history", () =>
     Effect.gen(function* () {

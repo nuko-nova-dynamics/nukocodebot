@@ -4,6 +4,7 @@ import { nukoStageBotReplies, nukoWakeBotReplies } from "../nuko/botChat/replyTo
 import { nukoStageUserDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
 import {
   CommandId,
+  EventId,
   nukoReportsUpTo, // nuko:
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
@@ -134,6 +135,10 @@ export interface EventSinkV2Shape {
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly moveTurnItemToEnd?: OrchestrationV2TurnItem["id"];
+    readonly moveTurnItemBefore?: {
+      readonly itemId: OrchestrationV2TurnItem["id"];
+      readonly beforeItemId: OrchestrationV2TurnItem["id"];
+    };
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeWithEffects: (input: {
     /**
@@ -425,6 +430,10 @@ const layerBase: Layer.Layer<
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
+      moveTurnItemBefore?: {
+        readonly itemId: OrchestrationV2TurnItem["id"];
+        readonly beforeItemId: OrchestrationV2TurnItem["id"];
+      },
     ) => {
       const runOrdinals = new Map(
         events.flatMap((event) =>
@@ -435,18 +444,65 @@ const layerBase: Layer.Layer<
       );
       return Effect.forEach(
         events,
-        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
-          event.type === "turn-item.updated"
-            ? turnItemPositions
-                .normalize(
-                  event.payload,
-                  event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
-                  event.payload.id === moveTurnItemToEnd,
-                )
-                .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+        (event): Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, unknown> => {
+          if (event.type !== "turn-item.updated") {
+            return Effect.succeed([event]);
+          }
+          const runOrdinal =
+            event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId);
+          if (moveTurnItemBefore !== undefined && event.payload.id === moveTurnItemBefore.itemId) {
+            return Effect.gen(function* () {
+              const moved = yield* turnItemPositions.moveBefore({
+                threadId: event.payload.threadId,
+                turnItemId: event.payload.id,
+                beforeTurnItemId: moveTurnItemBefore.beforeItemId,
+                runId: event.payload.runId,
+                ...(runOrdinal === undefined ? {} : { runOrdinal }),
+              });
+              const out: Array<OrchestrationV2DomainEvent> = [];
+              if (moved.parkedOrdinal !== undefined) {
+                const current = yield* projectionStore.getTurnItem({
+                  threadId: event.payload.threadId,
+                  itemId: event.payload.id,
+                });
+                if (current !== null) {
+                  out.push({
+                    ...event,
+                    id: EventId.make(`${event.id}:park`),
+                    payload: { ...current, ordinal: moved.parkedOrdinal },
+                  });
+                }
+              }
+              for (const [index, shifted] of moved.shifted.entries()) {
+                const existing = yield* projectionStore.getTurnItem({
+                  threadId: event.payload.threadId,
+                  itemId: shifted.turnItemId,
+                });
+                if (existing === null || existing.ordinal === shifted.ordinal) continue;
+                out.push({
+                  ...event,
+                  id: EventId.make(`${event.id}:shift:${index}`),
+                  runId: existing.runId ?? event.runId,
+                  nodeId: existing.nodeId ?? event.nodeId,
+                  payload: { ...existing, ordinal: shifted.ordinal },
+                });
+              }
+              out.push({
+                ...event,
+                payload:
+                  event.payload.ordinal === moved.ordinal
+                    ? event.payload
+                    : { ...event.payload, ordinal: moved.ordinal },
+              });
+              return out;
+            });
+          }
+          return turnItemPositions
+            .normalize(event.payload, runOrdinal, event.payload.id === moveTurnItemToEnd)
+            .pipe(Effect.map((payload) => [{ ...event, payload }]));
+        },
         { concurrency: 1 },
-      );
+      ).pipe(Effect.map((groups) => groups.flat()));
     };
 
     // The enclosing write or commit span already traces this projection bookkeeping.
@@ -521,7 +577,7 @@ const layerBase: Layer.Layer<
 
     const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
-        Pick<Parameters<EventSinkV2Shape["write"]>[0], "moveTurnItemToEnd">,
+        Pick<Parameters<EventSinkV2Shape["write"]>[0], "moveTurnItemToEnd" | "moveTurnItemBefore">,
     ) {
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.command_id": input.commandId ?? null,
@@ -561,6 +617,7 @@ const layerBase: Layer.Layer<
               ? yield* guardUserInputCancellations(events)
               : events,
             input.moveTurnItemToEnd,
+            input.moveTurnItemBefore,
           );
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),

@@ -171,6 +171,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     status: Schema.Literals(["pending", "completed", "cancelled"]),
     /** Acceptance arrived before the provider emitted the reply to the steer. */
     atPromptStart: Schema.optional(Schema.Literal(true)),
+    /** Acceptance arrived after this reply item already began streaming; place the steer before it. */
+    beforeTurnItemId: Schema.optional(TurnItemId),
     /** Terminal/error cleanup when the provider did not confirm reading the steer. */
     unconfirmedCleanup: Schema.optional(Schema.Literal(true)),
   }),

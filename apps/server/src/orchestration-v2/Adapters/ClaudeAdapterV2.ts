@@ -6064,6 +6064,7 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
 interface PublishedClaudeText {
   readonly context: ActiveClaudeTurnContext;
   readonly nativeItemId: string;
+  readonly claudeMessageId?: string;
   readonly text: string;
   readonly status: "running" | "completed" | "interrupted";
   readonly startedAt: DateTime.Utc;
@@ -6088,6 +6089,7 @@ interface ActiveClaudeTurnContext {
   readonly providerTurnOrdinal: number;
   readonly startedAt: DateTime.Utc;
   readonly itemOrdinals: Map<string, number>;
+  readonly firstTurnItemByMessageId: Map<string, OrchestrationV2TurnItem["id"]>;
   readonly planIds: Map<string, OrchestrationV2PlanArtifact["id"]>;
   readonly assistant: {
     fallbackText: string;
@@ -6102,6 +6104,7 @@ interface ActiveClaudeTurnContext {
     readonly streamItems: Map<
       string,
       {
+        readonly messageId: string;
         readonly startedAt: DateTime.Utc;
         status: "completed" | "interrupted";
         // Set when the block stops; the snapshot only corrects it.
@@ -6134,7 +6137,12 @@ interface ActiveClaudeTurnContext {
     } | null;
     readonly blocks: Map<
       string,
-      { readonly startedAt: DateTime.Utc; readonly ordinal: number; text: string }
+      {
+        readonly messageId: string;
+        readonly startedAt: DateTime.Utc;
+        readonly ordinal: number;
+        text: string;
+      }
     >;
     cutOff?: boolean;
   };
@@ -10190,6 +10198,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const emitClaudePlanProjection = Effect.fnUntraced(function* (input: {
           readonly context: ActiveClaudeTurnContext;
           readonly nativeItemId: string;
+          readonly claudeMessageId?: string;
           readonly kind: "todo_list" | "proposed_plan";
           readonly steps?: ReadonlyArray<OrchestrationV2PlanStep>;
           readonly markdown?: string;
@@ -10287,6 +10296,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 };
           const latestPlanKey = `${input.context.input.threadId}:${input.kind}`;
           const previousPlan = (yield* Ref.get(latestPlanByKind)).get(latestPlanKey);
+          recordFirstMessageTurnItem(input.context, input.claudeMessageId, turnItem.id);
           yield* Effect.all(
             [
               ...(previousPlan === undefined ||
@@ -11102,12 +11112,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
         });
 
+        const recordFirstMessageTurnItem = (
+          context: ActiveClaudeTurnContext,
+          claudeMessageId: string | undefined,
+          turnItemId: OrchestrationV2TurnItem["id"],
+        ) => {
+          if (
+            claudeMessageId !== undefined &&
+            !context.firstTurnItemByMessageId.has(claudeMessageId)
+          ) {
+            context.firstTurnItemByMessageId.set(claudeMessageId, turnItemId);
+          }
+        };
+
         const ensureReasoningBlock = Effect.fnUntraced(function* (
           context: ActiveClaudeTurnContext,
           itemId: string,
+          messageId: string,
         ) {
           if (!context.reasoning.blocks.has(itemId)) {
             context.reasoning.blocks.set(itemId, {
+              messageId,
               startedAt: yield* DateTime.now,
               ordinal: yield* resolveItemOrdinal(context, itemId),
               text: "",
@@ -11125,14 +11150,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (block === undefined || update.text.length === 0) return;
               block.text = update.text;
               const now = yield* DateTime.now;
+              const turnItemId = idAllocator.derive.turnItemFromProviderItem({
+                driver: CLAUDE_PROVIDER,
+                nativeItemId: update.itemId,
+              });
+              recordFirstMessageTurnItem(context, block.messageId, turnItemId);
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CLAUDE_PROVIDER,
                 turnItem: {
-                  id: idAllocator.derive.turnItemFromProviderItem({
-                    driver: CLAUDE_PROVIDER,
-                    nativeItemId: update.itemId,
-                  }),
+                  id: turnItemId,
                   threadId: context.input.threadId,
                   runId: context.input.runId,
                   nodeId: context.input.rootNodeId,
@@ -11182,6 +11209,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? { phase: "commentary" as const }
                 : {}),
           });
+          recordFirstMessageTurnItem(input.context, input.claudeMessageId, artifacts.turnItem.id);
           yield* Effect.all(
             [
               emitProviderEvent({
@@ -11229,6 +11257,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* publishAssistantArtifacts({
                 context,
                 nativeItemId: update.itemId,
+                claudeMessageId: item.messageId,
                 text: update.text,
                 status: update.completed ? item.status : "running",
                 startedAt: item.startedAt,
@@ -11302,6 +11331,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           status: "pending" | "completed" | "cancelled",
           atPromptStart = false,
           unconfirmedCleanup = false,
+          beforeTurnItemId?: OrchestrationV2TurnItem["id"],
         ) =>
           emitProviderEvent({
             type: "steer.updated",
@@ -11311,6 +11341,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             messageId,
             status,
             ...(atPromptStart ? { atPromptStart: true } : {}),
+            ...(beforeTurnItemId === undefined ? {} : { beforeTurnItemId }),
             ...(unconfirmedCleanup ? { unconfirmedCleanup: true } : {}),
           });
 
@@ -11333,6 +11364,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           context.heldResult = undefined;
         };
 
+        const resolveClaudeSteerPlacement = (
+          context: ActiveClaudeTurnContext,
+          message: SDKMessage,
+          lifecycle: ReturnType<typeof claudePromptLifecycle>,
+        ): {
+          readonly atPromptStart: boolean;
+          readonly beforeTurnItemId?: OrchestrationV2TurnItem["id"];
+        } => {
+          if (lifecycle !== null) return { atPromptStart: lifecycle.state === "started" };
+          if (message.type === "result") return { atPromptStart: false };
+          if (message.type === "assistant") {
+            if (message.parent_tool_use_id != null) return { atPromptStart: false };
+            const firstItemId = context.firstTurnItemByMessageId.get(message.message.id);
+            return firstItemId !== undefined
+              ? { atPromptStart: false, beforeTurnItemId: firstItemId }
+              : { atPromptStart: true };
+          }
+          if (message.type === "stream_event") {
+            if (message.parent_tool_use_id != null) return { atPromptStart: false };
+            if (message.event.type === "message_start") return { atPromptStart: true };
+            const streamMessageId = context.reasoning.messageId ?? context.streamUsage?.messageId;
+            const firstItemId =
+              streamMessageId == null
+                ? undefined
+                : context.firstTurnItemByMessageId.get(streamMessageId);
+            return firstItemId !== undefined
+              ? { atPromptStart: false, beforeTurnItemId: firstItemId }
+              : { atPromptStart: true };
+          }
+          return { atPromptStart: true };
+        };
+
         const markSteersAccepted = Effect.fnUntraced(function* (
           context: ActiveClaudeTurnContext,
           message: SDKMessage,
@@ -11346,18 +11409,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : lifecycle.state === "started"
                 ? [lifecycle.uuid]
                 : [];
+          const placement = resolveClaudeSteerPlacement(context, message, lifecycle);
           for (const uuid of accepted) {
             const steer = context.pendingSteers.get(uuid);
             if (steer === undefined) continue;
             context.pendingSteers.delete(uuid);
             // Claude now answers this steer, and that answer's result ends the turn.
             absorbHeldResult(context);
-            // A result echo arrives after the reply, too late to use as its start position.
+            // Move the steer right before the reply that echoes it: to the end when the reply has
+            // not emitted items yet, or immediately before its first already-streamed item.
             yield* emitSteerStatus(
               context,
               steer.messageId,
               "completed",
-              message.type !== "result",
+              placement.atPromptStart,
+              false,
+              placement.beforeTurnItemId,
             );
           }
           // Claude removed the steer before reading it. Its item stays pending, so the orchestrator
@@ -11859,6 +11926,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const emitAssistantTextArtifacts = Effect.fnUntraced(function* (input: {
           readonly context: ActiveClaudeTurnContext;
           readonly nativeItemId: string;
+          readonly claudeMessageId?: string;
           readonly text: string;
         }) {
           if (input.context.assistant.emittedNativeItemIds.has(input.nativeItemId)) {
@@ -13282,7 +13350,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               reasoning.nextBlockIndex.set(reasoning.messageId, index + 1);
               const itemId = `${reasoning.messageId}:thinking:${index}`;
               reasoning.streamBlocks.set(event.index, itemId);
-              yield* ensureReasoningBlock(context, itemId);
+              yield* ensureReasoningBlock(context, itemId, reasoning.messageId);
               yield* reasoningDeltas.append({
                 turnId: context.nativeTurnId,
                 itemId,
@@ -13312,6 +13380,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               assistant.streamBlocks.set(event.index, itemId);
               assistant.lastReply = null;
               assistant.streamItems.set(itemId, {
+                messageId: reasoning.messageId,
                 startedAt: yield* DateTime.now,
                 status: "completed",
                 text: null,
@@ -13412,6 +13481,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   yield* emitAssistantTextArtifacts({
                     context,
                     nativeItemId: update.itemId,
+                    claudeMessageId: update.messageId,
                     text: update.text,
                   });
                 }
@@ -13421,7 +13491,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const index = context.reasoning.snapshotBlockIndex.get(message.message.id) ?? 0;
               context.reasoning.snapshotBlockIndex.set(message.message.id, index + 1);
               const itemId = `${message.message.id}:thinking:${index}`;
-              yield* ensureReasoningBlock(context, itemId);
+              yield* ensureReasoningBlock(context, itemId, message.message.id);
               const finalText = block.thinking || context.reasoning.blocks.get(itemId)?.text;
               const completedText = yield* reasoningDeltas.complete({
                 turnId: context.nativeTurnId,
@@ -14171,6 +14241,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* emitClaudePlanProjection({
                 context,
                 nativeItemId: toolUse.id,
+                ...(message.type === "assistant" ? { claudeMessageId: message.message.id } : {}),
                 kind: "todo_list",
                 steps: claudeTodoSteps(nativeToolInput),
               }).pipe(Effect.orDie);
@@ -14187,6 +14258,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   toolName: toolUse.name.replace(/^mcp__claude_ai_/u, "mcp__"),
                 }),
             });
+            if (message.type === "assistant" && parentToolUseIdFromSdkMessage(message) === null) {
+              recordFirstMessageTurnItem(
+                context,
+                message.message.id,
+                idAllocator.derive.turnItemFromProviderItem({
+                  driver: CLAUDE_PROVIDER,
+                  nativeItemId: toolUse.id,
+                }),
+              );
+            }
             const heldPlan = heldProposedPlansByToolUseId.get(toolUse.id);
             if (heldPlan !== undefined) {
               heldProposedPlansByToolUseId.delete(toolUse.id);
@@ -14388,6 +14469,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const startedAt = yield* emitAssistantTextArtifacts({
               context,
               nativeItemId: assistantText.nativeItemId,
+              ...(message.type === "assistant" && message.parent_tool_use_id === null
+                ? { claudeMessageId: message.message.id }
+                : {}),
               text,
             });
             if (
@@ -16508,6 +16592,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               providerTurnOrdinal,
               startedAt,
               itemOrdinals: new Map(),
+              firstTurnItemByMessageId: new Map(),
               planIds: new Map(),
               assistant: {
                 fallbackText: "",

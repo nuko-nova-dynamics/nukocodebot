@@ -5,6 +5,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  EnvironmentId,
   MessageId,
   GitCommandError,
   type ModelSelection,
@@ -23,6 +24,7 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+  ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -38,6 +40,7 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
+import { nukoRunHumanRepliesFromTurnItems } from "../nuko/notifications/messagedKind.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -1360,6 +1363,188 @@ layer("ProviderEventIngestorV2", (it) => {
       yield* steerUpdated("completed");
       assert.equal((yield* projected)?.ordinal, readSteer?.ordinal);
     }),
+  );
+
+  it.effect(
+    "places a completed steer with beforeTurnItemId after an intervening peer reply and before its own streamed reply",
+    () =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId: threadEvent.threadId,
+        });
+        const runId = RunId.make("run:steer-before-reply");
+        const peerOpenerMessageId = MessageId.make("message:peer-opener");
+        const humanSteerMessageId = MessageId.make("message:human-steer");
+        const peerOpener: OrchestrationV2TurnItem = {
+          id: idAllocator.derive.userTurnItem({ messageId: peerOpenerMessageId }),
+          threadId: threadEvent.threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: peerOpenerMessageId,
+          inputIntent: "turn_start",
+          linkedSender: {
+            environmentId: EnvironmentId.make("env-mac"),
+            threadId: ThreadId.make("thread-repwitness"),
+            title: "RepWitness",
+          },
+          text: "NEEDS BOT: RepWitness update.",
+          attachments: [],
+        };
+        const humanSteer: OrchestrationV2TurnItem = {
+          id: idAllocator.derive.userTurnItem({ messageId: humanSteerMessageId }),
+          threadId: threadEvent.threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: humanSteerMessageId,
+          inputIntent: "steer",
+          text: "Settle threads that are done and check Ember.",
+          attachments: [],
+        };
+        const peerReply: OrchestrationV2TurnItem = {
+          id: TurnItemId.make("turn-item:peer-reply"),
+          threadId: threadEvent.threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "assistant_message",
+          messageId: MessageId.make("message:peer-reply"),
+          text: "Checked RepWitness.",
+          streaming: false,
+          phase: "final_answer",
+        };
+        const humanReply: OrchestrationV2TurnItem = {
+          id: TurnItemId.make("turn-item:human-reply"),
+          threadId: threadEvent.threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "assistant_message",
+          messageId: MessageId.make("message:human-reply"),
+          text: "Settled those threads and checked Ember.",
+          streaming: false,
+          phase: "final_answer",
+        };
+
+        yield* eventSink.write({ events: [threadEvent] });
+        const ingest = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          ingestor.ingestNormalized({
+            providerSessionId,
+            providerInstanceId: modelSelection.instanceId,
+            threadId: threadEvent.threadId,
+            event,
+          });
+
+        // Peer opens the turn; Julio's steer queues before peer's reply finishes.
+        yield* ingest({ type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: peerOpener });
+        yield* ingest({ type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: humanSteer });
+        yield* ingest({
+          type: "steer.updated",
+          driver: CODEX_DRIVER,
+          threadId: threadEvent.threadId,
+          runId,
+          messageId: humanSteerMessageId,
+          status: "pending",
+        });
+        yield* ingest({ type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: peerReply });
+        yield* ingest({ type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: humanReply });
+
+        // Post-stream echo places Julio's steer immediately before humanReply.
+        yield* ingest({
+          type: "steer.updated",
+          driver: CODEX_DRIVER,
+          threadId: threadEvent.threadId,
+          runId,
+          messageId: humanSteerMessageId,
+          status: "completed",
+          beforeTurnItemId: humanReply.id,
+        });
+
+        const { turnItems } = yield* projectionStore.getThreadRecords(threadEvent.threadId, [
+          "turnItems",
+        ]);
+        const orderedIds = [...turnItems]
+          .toSorted((left, right) => left.ordinal - right.ordinal)
+          .map((item) => item.id);
+        assert.deepEqual(orderedIds, [peerOpener.id, peerReply.id, humanSteer.id, humanReply.id]);
+
+        // Only Julio's reply is human-owned; the intervening peer reply stays peer-owned.
+        assert.deepEqual(
+          nukoRunHumanRepliesFromTurnItems(turnItems).map((entry) => entry.text),
+          ["Settled those threads and checked Ember."],
+        );
+
+        // Repeating the completion is idempotent.
+        yield* ingest({
+          type: "steer.updated",
+          driver: CODEX_DRIVER,
+          threadId: threadEvent.threadId,
+          runId,
+          messageId: humanSteerMessageId,
+          status: "completed",
+          beforeTurnItemId: humanReply.id,
+        });
+        const { turnItems: afterRepeat } = yield* projectionStore.getThreadRecords(
+          threadEvent.threadId,
+          ["turnItems"],
+        );
+        assert.deepEqual(
+          [...afterRepeat]
+            .toSorted((left, right) => left.ordinal - right.ordinal)
+            .map((item) => item.id),
+          orderedIds,
+        );
+      }),
   );
 
   it.effect("stores a bounded copy of a large file-change diff in both SQLite tables", () =>

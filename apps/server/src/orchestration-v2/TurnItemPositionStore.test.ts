@@ -56,3 +56,88 @@ it.effect("reuses an item's position without attempting another allocation inser
     );
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "moveBefore places a queued item immediately before its target across intervening items",
+  () =>
+    Effect.gen(function* () {
+      const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+      const threadId = ThreadId.make("thread:move-before");
+      const runId = RunId.make("run:move-before");
+      const peerOpener = TurnItemId.make("item:peer-opener");
+      const humanSteer = TurnItemId.make("item:human-steer");
+      const peerReply = TurnItemId.make("item:peer-reply");
+      const humanThinking = TurnItemId.make("item:human-thinking");
+      const humanReply = TurnItemId.make("item:human-reply");
+
+      const openerOrd = yield* positions.allocate({
+        threadId,
+        turnItemId: peerOpener,
+        runId,
+        runOrdinal: 1,
+        placement: "run_start",
+      });
+      const steerOrd = yield* positions.allocate({
+        threadId,
+        turnItemId: humanSteer,
+        runId,
+        runOrdinal: 1,
+      });
+      const peerReplyOrd = yield* positions.allocate({
+        threadId,
+        turnItemId: peerReply,
+        runId,
+        runOrdinal: 1,
+      });
+      const thinkingOrd = yield* positions.allocate({
+        threadId,
+        turnItemId: humanThinking,
+        runId,
+        runOrdinal: 1,
+      });
+      const humanReplyOrd = yield* positions.allocate({
+        threadId,
+        turnItemId: humanReply,
+        runId,
+        runOrdinal: 1,
+      });
+      assert.deepEqual(
+        [openerOrd, steerOrd, peerReplyOrd, thinkingOrd, humanReplyOrd],
+        [1_000_000, 1_000_001, 1_000_002, 1_000_003, 1_000_004],
+      );
+
+      const moved = yield* positions.moveBefore({
+        threadId,
+        turnItemId: humanSteer,
+        beforeTurnItemId: humanThinking,
+        runId,
+        runOrdinal: 1,
+      });
+      assert.equal(moved.ordinal, 1_000_003);
+      assert.isUndefined(moved.parkedOrdinal);
+      // Highest ordinal shifts first so replay updates never collide on UNIQUE(thread_id, ordinal).
+      assert.deepEqual(moved.shifted, [
+        { turnItemId: humanReply, ordinal: 1_000_005 },
+        { turnItemId: humanThinking, ordinal: 1_000_004 },
+      ]);
+
+      // Repeating moveBefore when already immediately before the target is a no-op.
+      const repeated = yield* positions.moveBefore({
+        threadId,
+        turnItemId: humanSteer,
+        beforeTurnItemId: humanThinking,
+        runId,
+        runOrdinal: 1,
+      });
+      assert.deepEqual(repeated, { ordinal: 1_000_003, shifted: [] });
+
+      // New allocations continue after the shifted maximum.
+      const next = yield* positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make("item:after-human-reply"),
+        runId,
+        runOrdinal: 1,
+      });
+      assert.equal(next, 1_000_006);
+    }).pipe(Effect.provide(layerTest)),
+);

@@ -831,17 +831,27 @@ export const layer: Layer.Layer<
             }
             if (input.writeIfRunCurrent === undefined) {
               const update = events[0];
+              const steerReposition =
+                input.event.type === "steer.updated" &&
+                input.event.status === "completed" &&
+                update?.type === "turn-item.updated" &&
+                update.payload.type === "user_message"
+                  ? input.event.beforeTurnItemId !== undefined
+                    ? {
+                        moveTurnItemBefore: {
+                          itemId: update.payload.id,
+                          beforeItemId: input.event.beforeTurnItemId,
+                        },
+                      }
+                    : input.event.atPromptStart
+                      ? { moveTurnItemToEnd: update.payload.id }
+                      : {}
+                  : {};
               return yield* eventSink
                 .write({
                   guardPendingUserInputCancellations: true,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                  ...(input.event.type === "steer.updated" &&
-                  input.event.status === "completed" &&
-                  input.event.atPromptStart &&
-                  update?.type === "turn-item.updated" &&
-                  update.payload.type === "user_message"
-                    ? { moveTurnItemToEnd: update.payload.id }
-                    : {}),
+                  ...steerReposition,
                   events,
                 })
                 .pipe(retryLockTimeout, Effect.mapError(mapWriteError));

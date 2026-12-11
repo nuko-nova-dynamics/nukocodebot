@@ -28,6 +28,25 @@ export interface TurnItemPositionStoreV2Shape {
     readonly keepExisting?: boolean;
     readonly moveToEnd?: boolean;
   }) => Effect.Effect<number, TurnItemPositionStoreError>;
+  readonly moveBefore: (input: {
+    readonly threadId: ThreadId;
+    readonly turnItemId: TurnItemId;
+    readonly beforeTurnItemId: TurnItemId;
+    readonly runId: RunId | null;
+    readonly runOrdinal?: number;
+  }) => Effect.Effect<
+    {
+      readonly ordinal: number;
+      /** Set only when the moved item lay after `beforeTurnItemId` and vacated its old slot first. */
+      readonly parkedOrdinal?: number;
+      /** Items shifted up by 1, ordered highest new ordinal first for conflict-free replay. */
+      readonly shifted: ReadonlyArray<{
+        readonly turnItemId: TurnItemId;
+        readonly ordinal: number;
+      }>;
+    },
+    TurnItemPositionStoreError
+  >;
   readonly normalize: (
     item: OrchestrationV2TurnItem,
     runOrdinal?: number,
@@ -144,8 +163,167 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           ),
       );
 
+    const moveBefore: TurnItemPositionStoreV2Shape["moveBefore"] =
+      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+      Effect.fnUntraced(
+        function* ({
+          threadId,
+          turnItemId,
+          beforeTurnItemId,
+          runId,
+          runOrdinal: suppliedRunOrdinal,
+        }) {
+          const runRows =
+            runId === null || suppliedRunOrdinal !== undefined
+              ? []
+              : yield* sql<{ readonly ordinal: number }>`
+                SELECT ordinal
+                FROM orchestration_v2_projection_runs
+                WHERE thread_id = ${threadId} AND run_id = ${runId}
+                LIMIT 1
+              `;
+          const runOrdinal = suppliedRunOrdinal ?? runRows[0]?.ordinal ?? null;
+          const lowerBound = runOrdinal === null ? 0 : runOrdinal * 1_000_000;
+          const upperBound = runOrdinal === null ? 999_999 : lowerBound + 999_999;
+
+          const beforeRows = yield* sql<{ readonly ordinal: number }>`
+            SELECT ordinal
+            FROM orchestration_v2_turn_item_positions
+            WHERE thread_id = ${threadId} AND turn_item_id = ${beforeTurnItemId}
+            LIMIT 1
+          `;
+          const beforeOrdinal = beforeRows[0]?.ordinal;
+          if (
+            beforeOrdinal === undefined ||
+            beforeTurnItemId === turnItemId ||
+            beforeOrdinal < lowerBound ||
+            beforeOrdinal > upperBound
+          ) {
+            const ordinal = yield* allocate({
+              threadId,
+              turnItemId,
+              runId,
+              ...(suppliedRunOrdinal === undefined ? {} : { runOrdinal: suppliedRunOrdinal }),
+              moveToEnd: true,
+            });
+            return { ordinal, shifted: [] };
+          }
+
+          const existing = yield* sql<{ readonly ordinal: number }>`
+            SELECT ordinal
+            FROM orchestration_v2_turn_item_positions
+            WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
+            LIMIT 1
+          `;
+          const current = existing[0]?.ordinal;
+          if (current !== undefined && current >= lowerBound && current < beforeOrdinal) {
+            const between = yield* sql<{ readonly occupied: number }>`
+              SELECT 1 AS occupied
+              FROM orchestration_v2_turn_item_positions
+              WHERE thread_id = ${threadId}
+                AND ordinal > ${current}
+                AND ordinal < ${beforeOrdinal}
+              LIMIT 1
+            `;
+            if (between.length === 0) {
+              return { ordinal: current, shifted: [] };
+            }
+          }
+
+          const moveBackwardInRun =
+            current !== undefined && current > beforeOrdinal && current <= upperBound;
+          const toShift = moveBackwardInRun
+            ? yield* sql<{ readonly turnItemId: TurnItemId; readonly ordinal: number }>`
+                SELECT turn_item_id AS "turnItemId", ordinal
+                FROM orchestration_v2_turn_item_positions
+                WHERE thread_id = ${threadId}
+                  AND ordinal >= ${beforeOrdinal}
+                  AND ordinal < ${current}
+                ORDER BY ordinal DESC
+              `
+            : yield* sql<{ readonly turnItemId: TurnItemId; readonly ordinal: number }>`
+                SELECT turn_item_id AS "turnItemId", ordinal
+                FROM orchestration_v2_turn_item_positions
+                WHERE thread_id = ${threadId}
+                  AND ordinal >= ${beforeOrdinal}
+                  AND ordinal <= ${upperBound}
+                  AND turn_item_id <> ${turnItemId}
+                ORDER BY ordinal DESC
+              `;
+
+          let parkedOrdinal: number | undefined;
+          if (moveBackwardInRun) {
+            const maxRows = yield* sql<{ readonly maxOrdinal: number }>`
+              SELECT MAX(ordinal) AS "maxOrdinal"
+              FROM orchestration_v2_turn_item_positions
+              WHERE thread_id = ${threadId}
+                AND ordinal >= ${lowerBound}
+                AND ordinal <= ${upperBound}
+            `;
+            const candidate = (maxRows[0]?.maxOrdinal ?? current) + 1;
+            if (candidate > upperBound) {
+              return { ordinal: current, shifted: [] };
+            }
+            parkedOrdinal = candidate;
+            yield* sql`
+              UPDATE orchestration_v2_turn_item_positions
+              SET ordinal = ${parkedOrdinal}
+              WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
+            `;
+          } else if ((toShift[0]?.ordinal ?? beforeOrdinal) >= upperBound) {
+            const ordinal = yield* allocate({
+              threadId,
+              turnItemId,
+              runId,
+              ...(suppliedRunOrdinal === undefined ? {} : { runOrdinal: suppliedRunOrdinal }),
+              moveToEnd: true,
+            });
+            return { ordinal, shifted: [] };
+          }
+
+          const shifted: Array<{ readonly turnItemId: TurnItemId; readonly ordinal: number }> = [];
+          for (const row of toShift) {
+            const nextOrdinal = row.ordinal + 1;
+            yield* sql`
+              UPDATE orchestration_v2_turn_item_positions
+              SET ordinal = ${nextOrdinal}
+              WHERE thread_id = ${threadId} AND turn_item_id = ${row.turnItemId}
+            `;
+            shifted.push({ turnItemId: row.turnItemId, ordinal: nextOrdinal });
+          }
+
+          if (current !== undefined) {
+            yield* sql`
+              UPDATE orchestration_v2_turn_item_positions
+              SET ordinal = ${beforeOrdinal}
+              WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
+            `;
+          } else {
+            yield* sql`
+              INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+              VALUES (${threadId}, ${turnItemId}, ${beforeOrdinal})
+            `;
+          }
+
+          return {
+            ordinal: beforeOrdinal,
+            ...(parkedOrdinal === undefined ? {} : { parkedOrdinal }),
+            shifted,
+          };
+        },
+        (effect, { threadId, turnItemId }) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isTurnItemPositionStoreError(cause)
+                ? cause
+                : new TurnItemPositionStoreError({ threadId, turnItemId, cause }),
+            ),
+          ),
+      );
+
     return TurnItemPositionStoreV2.of({
       allocate,
+      moveBefore,
       // Per-event normalization shares the enclosing orchestration span.
       normalize: Effect.fnUntraced(function* (item, runOrdinal, moveToEnd = false) {
         return yield* allocate({
