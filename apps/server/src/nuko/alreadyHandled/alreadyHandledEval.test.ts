@@ -13,6 +13,7 @@ interface EvalCase {
   readonly label: AlreadyHandledVerdict;
   readonly positive: boolean;
   readonly expectedIds: ReadonlyArray<string>;
+  readonly excludeThreadIds?: ReadonlyArray<string> | undefined;
   readonly request: string;
 }
 
@@ -50,11 +51,11 @@ const makeGrayZoneOracleStub = (testCase: EvalCase): GrayZoneClassifier => {
     );
 };
 
-describe("AlreadyHandled 34-case synthetic benchmark eval", () => {
-  it("contains 34 synthetic cases (18 positive, 16 negative) with zero unmasked PII or VINs", () => {
-    expect(cases).toHaveLength(34);
+describe("AlreadyHandled 37-case synthetic benchmark eval", () => {
+  it("contains 37 synthetic cases (18 positive, 19 negative) with zero unmasked PII or VINs", () => {
+    expect(cases).toHaveLength(37);
     expect(cases.filter((c) => c.positive)).toHaveLength(18);
-    expect(cases.filter((c) => !c.positive)).toHaveLength(16);
+    expect(cases.filter((c) => !c.positive)).toHaveLength(19);
 
     const rawVinPattern =
       /(?<![A-Za-z0-9])(?=[A-HJ-NPR-Za-hj-npr-z0-9]*[G-HJ-NPR-Zg-hj-npr-z])(?=(?:[A-Za-z]*[0-9]){4})[A-HJ-NPR-Za-hj-npr-z0-9]{17}(?![A-Za-z0-9])/u;
@@ -83,6 +84,9 @@ describe("AlreadyHandled 34-case synthetic benchmark eval", () => {
       const scored = scoreUserActivity(testCase.request, entries, {
         topK: 3,
         nowMs: referenceNowMs,
+        ...(testCase.excludeThreadIds === undefined
+          ? {}
+          : { excludeThreadIds: new Set(testCase.excludeThreadIds) }),
       });
       if (scored.zone === "gray") grayCount += 1;
       const actionableTop =
@@ -120,7 +124,7 @@ describe("AlreadyHandled 34-case synthetic benchmark eval", () => {
     expect(recall).toBeGreaterThanOrEqual(0.88);
     expect(f1).toBeGreaterThanOrEqual(0.94);
     expect(top3Recall).toBe(1.0);
-    expect(tn).toBeGreaterThanOrEqual(15);
+    expect(tn).toBeGreaterThanOrEqual(18);
     expect(grayCount / cases.length).toBeLessThanOrEqual(0.45);
   });
 
@@ -141,6 +145,9 @@ describe("AlreadyHandled 34-case synthetic benchmark eval", () => {
             mode: "full",
             nowMs: referenceNowMs,
             classifier: makeGrayZoneOracleStub(testCase),
+            ...(testCase.excludeThreadIds === undefined
+              ? {}
+              : { excludeThreadIds: new Set(testCase.excludeThreadIds) }),
           });
           if (res.stage === "model_primary" || res.stage === "model_fallback") {
             modelEscalations += 1;
@@ -167,9 +174,102 @@ describe("AlreadyHandled 34-case synthetic benchmark eval", () => {
         expect(precision).toBe(1.0);
         expect(recall).toBe(1.0);
         expect(f1).toBe(1.0);
-        expect(tn).toBe(16);
+        expect(tn).toBe(19);
         expect(modelEscalations).toBeGreaterThan(0);
-        expect(modelEscalations).toBeLessThanOrEqual(16);
+        expect(modelEscalations).toBeLessThanOrEqual(18);
+      }),
+  );
+
+  it.effect(
+    "individually rejects OLED Codex login, RepWitness source-thread/unrelated launches, and alias stem double-counting in both modes",
+    () =>
+      Effect.gen(function* () {
+        const shortOled =
+          "Reconnect Expired Codex Login\nReconnect the expired Codex login on OLED";
+        const inflectedOled =
+          "Reconnecting Expired Codex Login\nReconnecting the expired Codex login on OLED";
+        for (const mode of ["code_only", "full"] as const) {
+          for (const topic of [shortOled, inflectedOled]) {
+            const oledRes = yield* evaluateAlreadyHandledEntries({
+              topic,
+              entries,
+              mode,
+              nowMs: referenceNowMs,
+            });
+            expect(oledRes.verdict).not.toBe("already_handled");
+            expect(oledRes.verdict).not.toBe("in_progress");
+          }
+
+          for (const caseId of [
+            "N17_repwitness_source_thread_requested_launch",
+            "N18_repwitness_unrelated_launch",
+            "N19_oled_codex_login_vs_box_and_whatsapp",
+          ]) {
+            const testCase = cases.find((c) => c.id === caseId)!;
+            const res = yield* evaluateAlreadyHandledEntries({
+              topic: testCase.request,
+              entries,
+              mode,
+              nowMs: referenceNowMs,
+              ...(testCase.excludeThreadIds === undefined
+                ? {}
+                : { excludeThreadIds: new Set(testCase.excludeThreadIds) }),
+            });
+            expect(res.verdict).not.toBe("already_handled");
+            expect(res.verdict).not.toBe("in_progress");
+          }
+        }
+
+        // Below-threshold capped candidates must not reach the gray-zone classifier even when
+        // another candidate opens the gray zone.
+        const withCodexDoc: ReadonlyArray<UserActivityEntry> = [
+          ...entries,
+          {
+            ...entries[0]!,
+            id: "syn-codex-docs",
+            title: "Codex login documentation notes",
+            firstUser: "Document how Codex CLI login stores OAuth tokens.",
+            lastMsg: "Updated Codex login documentation.",
+          },
+        ];
+        const seenByClassifier: Array<string> = [];
+        yield* evaluateAlreadyHandledEntries({
+          topic: shortOled,
+          entries: withCodexDoc,
+          mode: "full",
+          nowMs: referenceNowMs,
+          classifier: ({ candidates }) => {
+            for (const c of candidates) seenByClassifier.push(c.entry.id);
+            return Effect.succeed({
+              verdict: "related_but_different",
+              matchedId: null,
+              confidence: 0.8,
+              reason: "distinct",
+              modelUsed: "stub",
+              usedFailover: false,
+            });
+          },
+        });
+        expect(seenByClassifier).not.toContain("syn-38-nuko");
+
+        // Overlapping stem forms ("alias" + "aliases") must merge into one concept slot.
+        const aliasEntries: ReadonlyArray<UserActivityEntry> = [
+          ...entries,
+          {
+            ...entries[0]!,
+            id: "syn-alias-shell",
+            title: "Configure zsh shell alias shortcuts",
+            firstUser: "Add a quick zsh shell alias for git status.",
+            lastMsg: "Added the zsh shell alias to ~/.zshrc.",
+          },
+        ];
+        const aliasScored = scoreUserActivity("Alias rollout: migrate aliases", aliasEntries, {
+          topK: 3,
+          nowMs: referenceNowMs,
+        });
+        const aliasHit = aliasScored.candidates.find((c) => c.entry.id === "syn-alias-shell");
+        expect(aliasHit?.matchedTerms ?? []).toHaveLength(1);
+        expect(aliasScored.zone).toBe("none");
       }),
   );
 });

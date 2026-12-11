@@ -126,6 +126,8 @@ export interface CheckAlreadyHandledInput {
   readonly mode?: "full" | "code_only" | undefined;
   readonly forceRefresh?: boolean | undefined;
   readonly nowMs?: number | undefined;
+  /** Thread IDs (or `envId/threadId`) to ignore, such as the requesting/source thread. */
+  readonly excludeThreadIds?: ReadonlySet<string> | undefined;
 }
 
 /** Runs weighted BM25 + coverage scoring, escalating gray-zone matches to the optional classifier (failing open). */
@@ -140,6 +142,7 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
     readonly mode?: "full" | "code_only" | undefined;
     readonly nowMs?: number | undefined;
     readonly classifier?: GrayZoneClassifier | null | undefined;
+    readonly excludeThreadIds?: ReadonlySet<string> | undefined;
   }) {
     const startedMs = yield* Clock.currentTimeMillis;
     const nowMs = input.nowMs ?? startedMs;
@@ -150,8 +153,13 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
             topK: 3,
             nowMs,
             sinceMs: input.sinceMs,
+            excludeThreadIds: input.excludeThreadIds,
           })
-        : scoreUserActivity(input.topic, input.entries, { topK: 3, nowMs });
+        : scoreUserActivity(input.topic, input.entries, {
+            topK: 3,
+            nowMs,
+            excludeThreadIds: input.excludeThreadIds,
+          });
     const summaries = scored.candidates.map(toCandidateSummary);
     const top = scored.candidates[0] ?? null;
     const topSummary = summaries[0] ?? null;
@@ -246,8 +254,9 @@ export const evaluateAlreadyHandledEntries = Effect.fn("AlreadyHandled.evaluateE
     }
 
     const classifier = input.classifier ?? null;
-    const actionableCandidates = scored.candidates.filter((candidate) =>
-      isEntryActionable(candidate.entry),
+    const actionableCandidates = scored.candidates.filter(
+      (candidate) =>
+        isEntryActionable(candidate.entry) && candidate.score >= GRAY_ZONE_LOW_THRESHOLD,
     );
     if (actionableCandidates.length === 0) {
       return yield* finish({
@@ -330,6 +339,7 @@ export const checkAlreadyHandled = Effect.fn("AlreadyHandled.check")(function* (
     mode: input.mode,
     nowMs: input.nowMs,
     classifier,
+    excludeThreadIds: input.excludeThreadIds,
   });
 });
 
@@ -357,6 +367,7 @@ export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkF
       readonly lookbackDays?: number | undefined;
       readonly nowMs?: number | undefined;
       readonly allowedPeerEnvironmentIds?: ReadonlySet<string> | undefined;
+      readonly excludeThreadIds?: ReadonlySet<string> | undefined;
     },
   ) {
     const nowMs = input.nowMs ?? (yield* Clock.currentTimeMillis);
@@ -544,6 +555,7 @@ export const checkAlreadyHandledFromCacheOnly = Effect.fn("AlreadyHandled.checkF
       sinceMs,
       mode: "code_only",
       nowMs,
+      excludeThreadIds: input.excludeThreadIds,
     });
   },
 );

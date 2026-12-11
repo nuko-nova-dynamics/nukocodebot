@@ -187,7 +187,7 @@ export const buildAlreadyHandledPrompt = (
     "Choose exactly one kind:",
     '- "already_handled": one candidate completed and handled this same specific task (never pick failed, error, cancelled, or interrupted candidates).',
     '- "in_progress": one candidate is actively running or waiting on this same specific task right now.',
-    '- "related_but_different": same person, project, repo, or theme, but a DIFFERENT specific task or question.',
+    '- "related_but_different": same person, project, repo, machine, or theme, but a DIFFERENT specific task, target machine, or question (or a thread that sent briefs requesting this launch rather than performing it).',
     '- "new": unrelated to all candidates.',
     'Return one JSON object with key "findings" containing one element:',
     '{"findings":[{"kind":"already_handled|in_progress|related_but_different|new","severity":90,"machine":"<candidate machine or none>","threadId":"<exact candidate id or empty string>","evidence":"<one short sentence>","suggestedAction":"none"}]}',

@@ -631,6 +631,60 @@
       "updatedAt": "2026-06-13T04:30:00.000Z",
       "firstUser": "Investigate why Stripe billing metering quota probes keep failing with HTTP 429 rate-limit errors too frequently.",
       "lastMsg": "Traced HTTP 429 responses on the metering endpoint to five worker hosts polling every 3 minutes without backoff."
+    },
+    {
+      "id": "syn-36-nuko",
+      "source": "nuko",
+      "machine": "build-node",
+      "environmentId": "env-build-node",
+      "link": "[RepWitness App UI Polish](t3-thread://v2/env-build-node/syn-36-nuko)",
+      "title": "RepWitness App UI Polish",
+      "project": "repwitness",
+      "branch": "feat/ui-polish",
+      "pullRequests": [],
+      "model": "claude-opus-5-5",
+      "status": "completed",
+      "settled": false,
+      "createdAt": "2026-06-15T16:40:00.000Z",
+      "updatedAt": "2026-06-15T17:24:00.000Z",
+      "firstUser": "Polish the RepWitness App UI screens, spacing, and card hierarchy, then prepare follow-up briefs for Nico to launch.",
+      "lastMsg": "Finished the RepWitness App UI polish pass and sent Nico the two follow-up launch briefs for notification sounds and camera capture."
+    },
+    {
+      "id": "syn-37-nuko",
+      "source": "nuko",
+      "machine": "dev-laptop",
+      "environmentId": "env-dev-laptop",
+      "link": "[Fix Box Clone Script](t3-thread://v2/env-dev-laptop/syn-37-nuko)",
+      "title": "Fix Box Clone Script",
+      "project": "nuko",
+      "branch": "fix/box-clone-shell",
+      "pullRequests": [],
+      "model": "claude-opus-5-5",
+      "status": "completed",
+      "settled": true,
+      "createdAt": "2026-06-15T14:00:00.000Z",
+      "updatedAt": "2026-06-15T14:30:00.000Z",
+      "firstUser": "Fix git clone inside a freshly provisioned box when non-login shell misses expired git credentials.",
+      "lastMsg": "Switched box clone to run inside a login shell so credentials load cleanly before cloning."
+    },
+    {
+      "id": "syn-38-nuko",
+      "source": "nuko",
+      "machine": "dev-laptop",
+      "environmentId": "env-dev-laptop",
+      "link": "[Reconnect WhatsApp Bridge Session](t3-thread://v2/env-dev-laptop/syn-38-nuko)",
+      "title": "Reconnect WhatsApp Bridge Session",
+      "project": "messaging-ops",
+      "branch": null,
+      "pullRequests": [],
+      "model": "claude-opus-5-5",
+      "status": "completed",
+      "settled": true,
+      "createdAt": "2026-06-15T15:00:00.000Z",
+      "updatedAt": "2026-06-15T15:18:00.000Z",
+      "firstUser": "The WhatsApp bridge login expired overnight; reconnect the WhatsApp session and verify outbound messages flow.",
+      "lastMsg": "Reconnected the expired WhatsApp bridge login session and confirmed outbound delivery."
     }
   ],
   "cases": [
@@ -871,6 +925,28 @@
       "positive": false,
       "expectedIds": [],
       "request": "Investigate why nightly analytics exports timed out on the reporting cluster and raise the batch concurrency cap."
+    },
+    {
+      "id": "N17_repwitness_source_thread_requested_launch",
+      "label": "new",
+      "positive": false,
+      "expectedIds": [],
+      "excludeThreadIds": ["syn-36-nuko"],
+      "request": "RepWitness App UI Polish follow-up: wire notification sounds and camera capture settings per the brief sent to Nico."
+    },
+    {
+      "id": "N18_repwitness_unrelated_launch",
+      "label": "related_but_different",
+      "positive": false,
+      "expectedIds": [],
+      "request": "RepWitness Backend Webhook Retry Queue: add exponential backoff and dead-letter alerting for missed event deliveries."
+    },
+    {
+      "id": "N19_oled_codex_login_vs_box_and_whatsapp",
+      "label": "related_but_different",
+      "positive": false,
+      "expectedIds": [],
+      "request": "Reconnect Expired Codex Login on OLED: refresh the Codex CLI OAuth token on the OLED machine and verify codex exec works."
     }
   ]
 }
