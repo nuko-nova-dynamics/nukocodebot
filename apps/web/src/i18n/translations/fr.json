@@ -6639,6 +6639,7 @@
   "027bdc483b9e206d": ["Creating ", ["bot"]],
   "5cafc88f615667df": "Creating a Bot",
   "a069b8e067b76254": "Waiting for you",
+  "2c8f2ebb62f8fddb": "Vérification des fils récents",
   "d81010540a986c58": "Closing a question",
   "a8b5e857ce63a303": "Sending a message",
   "29e1cd2e00442fca": "Starting a worker",
@@ -24297,13 +24298,36 @@
       }
     ]
   ],
+  "6eac42675434e5f2": ["Non envoyé : ", ["reason"]],
+  "6fb9e57bf6373f78": "À",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Cci",
   "b0297272e5623064": "Cela n'a pas abouti. Réessayez.",
+  "e6df1698599636f7": ["Plus de 25 Mo, non joint : ", ["names"]],
   "570fd02e18146ebb": ["Brouillon d'e-mail : ", ["question"]],
   "57106bc3bc7efa0e": ["Brouillon de message : ", ["question"]],
   "b3180b819074eda9": "Objet",
   "e2c2c843f4aa24b3": "Corps de l'e-mail",
   "9f1bbc156f0ffe1f": "Message",
   "28d19e49e8473310": ["Résolue : ", ["reason"]],
+  "e277f026ba1e290b": "Envoi",
+  "f5f701dcd64adcb4": [
+    "Envoyé avec vos modifications depuis ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Envoyé depuis ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "En attente d’approbation dans Behest",
+  "fdc33292ebed26f1": "Non envoyé",
+  "4c887b4418a90d84": "Behest ne l’a pas confirmé. Vérifiez votre dossier Envoyés avant de le renvoyer.",
   "02b59400b8d40a33": "Approuvé avec vos modifications. En attente du Bot.",
   "93912e07843c4f14": "Approuvé avec vos modifications",
   "8a0902352bd18b99": "Approuvé. En attente du Bot.",
@@ -24314,13 +24338,46 @@
   "d741516a1e9aeb6b": "Répondu",
   "95455587b8a90cca": "Votre réponse n'a pas atteint le Bot.",
   "35199634f3fc1706": "Renvoyer",
+  "dbf02a24dea3b8bb": "Trop long pour être envoyé.",
+  "475e8515cbedfc39": "Ajoutez un destinataire.",
+  "743be81b303b0edf": "Un destinataire n’est pas une adresse e-mail.",
+  "44509e4d7909bfa9": "Un e-mail peut contenir jusqu’à 10 fichiers.",
+  "4bd8ae105f92e834": "Un fichier n’a pas été envoyé. Retirez-le pour envoyer.",
+  "263139b18958d976": "Téléversement des fichiers",
   "550b3f569de7f2fc": "À",
   "6409b809baa10369": "Objet",
-  "dbf02a24dea3b8bb": "Trop long pour être envoyé.",
+  "d3fe4d253c91938a": "De",
+  "eb81860555570250": "Cc et Cci",
+  "9810cad8ea91594b": "Déposez pour joindre à l’e-mail",
   "08384fa5c35eb921": "Supprimer",
   "27bad61b4fa170da": "Envoyer",
   "2e91d614f0c4c1e0": "Résolue",
   "899ff727727fb6d3": "Écartée",
+  "b8ec165d30de2072": "De",
+  "d2a4bd487e0f39e7": ["Supprimer ", ["address"]],
+  "f46caa34fab963ba": "Nom ou e-mail",
+  "2c4de3e3c8a2a8b9": ["Supprimer ", ["name"]],
+  "af60fac8ab5dee03": [
+    "Réponse à ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Réponse à ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " : ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Non téléversé",
+  "585c0adba553841b": "Joindre",
   "99c0961ffe42d09d": "Discussion de groupe de Bots",
   "36ef2b597abd98d1": "un autre Bot",
   "fefea8f634d14e3d": "un autre fil",

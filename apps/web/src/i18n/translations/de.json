@@ -6675,6 +6675,7 @@
   "027bdc483b9e206d": ["Creating ", ["bot"]],
   "5cafc88f615667df": "Creating a Bot",
   "a069b8e067b76254": "Waiting for you",
+  "2c8f2ebb62f8fddb": "Letzte Threads werden geprüft",
   "d81010540a986c58": "Closing a question",
   "a8b5e857ce63a303": "Sending a message",
   "29e1cd2e00442fca": "Starting a worker",
@@ -24270,13 +24271,36 @@
       }
     ]
   ],
+  "6eac42675434e5f2": ["Nicht gesendet: ", ["reason"]],
+  "6fb9e57bf6373f78": "An",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Bcc",
   "b0297272e5623064": "Das hat nicht geklappt. Versuch es noch einmal.",
+  "e6df1698599636f7": ["Über 25 MB, nicht angehängt: ", ["names"]],
   "570fd02e18146ebb": ["E-Mail-Entwurf: ", ["question"]],
   "57106bc3bc7efa0e": ["Nachrichtenentwurf: ", ["question"]],
   "b3180b819074eda9": "Betreff",
   "e2c2c843f4aa24b3": "E-Mail-Text",
   "9f1bbc156f0ffe1f": "Nachricht",
   "28d19e49e8473310": ["Erledigt: ", ["reason"]],
+  "e277f026ba1e290b": "Wird gesendet",
+  "f5f701dcd64adcb4": [
+    "Mit deinen Änderungen gesendet von ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Gesendet von ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Warten auf Freigabe in Behest",
+  "fdc33292ebed26f1": "Nicht gesendet",
+  "4c887b4418a90d84": "Behest hat es nicht bestätigt. Prüfe deinen Ordner „Gesendet“, bevor du es erneut sendest.",
   "02b59400b8d40a33": "Mit deinen Änderungen freigegeben. Wartet auf den Bot.",
   "93912e07843c4f14": "Mit deinen Änderungen freigegeben",
   "8a0902352bd18b99": "Freigegeben. Wartet auf den Bot.",
@@ -24287,13 +24311,46 @@
   "d741516a1e9aeb6b": "Beantwortet",
   "95455587b8a90cca": "Deine Antwort hat den Bot nicht erreicht.",
   "35199634f3fc1706": "Erneut senden",
+  "dbf02a24dea3b8bb": "Zu lang zum Senden.",
+  "475e8515cbedfc39": "Füge jemanden als Empfänger hinzu.",
+  "743be81b303b0edf": "Ein Empfänger ist keine E-Mail-Adresse.",
+  "44509e4d7909bfa9": "Pro E-Mail sind bis zu 10 Dateien möglich.",
+  "4bd8ae105f92e834": "Eine Datei wurde nicht hochgeladen. Entferne sie, um zu senden.",
+  "263139b18958d976": "Dateien werden hochgeladen",
   "550b3f569de7f2fc": "An",
   "6409b809baa10369": "Betreff",
-  "dbf02a24dea3b8bb": "Zu lang zum Senden.",
+  "d3fe4d253c91938a": "Von",
+  "eb81860555570250": "Cc und Bcc",
+  "9810cad8ea91594b": "Zum Anhängen an die E-Mail ablegen",
   "08384fa5c35eb921": "Verwerfen",
   "27bad61b4fa170da": "Senden",
   "2e91d614f0c4c1e0": "Aufgelöst",
   "899ff727727fb6d3": "Verworfen",
+  "b8ec165d30de2072": "Von",
+  "d2a4bd487e0f39e7": [["address"], " entfernen"],
+  "f46caa34fab963ba": "Name oder E-Mail",
+  "2c4de3e3c8a2a8b9": [["name"], " entfernen"],
+  "af60fac8ab5dee03": [
+    "Antwort auf ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Antwort auf ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Nicht hochgeladen",
+  "585c0adba553841b": "Anhängen",
   "99c0961ffe42d09d": "Bot-Gruppenchat",
   "36ef2b597abd98d1": "ein anderer Bot",
   "fefea8f634d14e3d": "ein anderer Thread",

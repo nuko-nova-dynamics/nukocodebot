@@ -10,6 +10,8 @@ import {
   type NukoBotToolsMachinesInput,
   type NukoBotWorkerToolsInput,
   type NukoBotToolTryAgainInput,
+  type NukoDraftContactsInput,
+  type NukoDraftMailboxesInput,
   type NukoMessageSeenInput,
   type NukoMemoryUndoInput,
   type NukoOpenWorkDismissInput,
@@ -36,6 +38,7 @@ import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { ProposalService } from "../proposals/ProposalService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 import { NukoQuestionDelivery } from "./questions.ts";
+import { NukoDraftMail } from "../behest/draftMail.ts";
 import { ownerWords } from "../owner.ts";
 
 /** The other-machines service, which only the routes get, for each connection's handlers. */
@@ -60,7 +63,22 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
   const botTools = yield* Effect.serviceOption(NukoBotToolsService);
   const otherMachines = yield* Effect.serviceOption(NukoOtherMachines);
   const questions = yield* Effect.serviceOption(NukoQuestionDelivery);
+  const draftMail = yield* Effect.serviceOption(NukoDraftMail);
   const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
+  const noMail = new NukoBotChatError({ message: "This server cannot send email through Behest." });
+  /** The Bot's open email card that sends through Behest; its Bot's Behest answers the lookup. */
+  const mailCard = (threadId: NukoDraftMailboxesInput["threadId"], questionId: string) =>
+    Option.isNone(service) || Option.isNone(draftMail)
+      ? Effect.fail(noMail)
+      : service.value.delivery
+          .find(questionId)
+          .pipe(
+            Effect.flatMap((stored) =>
+              stored?.botThreadId === threadId && stored.draft?.mail !== undefined
+                ? Effect.succeed(draftMail.value)
+                : Effect.fail(new NukoBotChatError({ message: "That card has no email to send." })),
+            ),
+          );
   return {
     [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: (input: NukoBotToolsInspectInput) =>
       Option.isNone(botTools)
@@ -187,6 +205,14 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
                   : Effect.succeed(null),
               ),
             ),
+    [NUKO_BOT_CHAT_WS_METHODS.draftMailboxes]: (input: NukoDraftMailboxesInput) =>
+      mailCard(input.threadId, input.questionId).pipe(
+        Effect.flatMap((mail) => mail.mailboxes(input.threadId)),
+      ),
+    [NUKO_BOT_CHAT_WS_METHODS.draftContacts]: (input: NukoDraftContactsInput) =>
+      mailCard(input.threadId, input.questionId).pipe(
+        Effect.flatMap((mail) => mail.contacts(input.threadId, input.mailboxId, input.query)),
+      ),
     [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: () =>
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.questionsWaiting,
     [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: (input: NukoMemoryUndoInput) =>

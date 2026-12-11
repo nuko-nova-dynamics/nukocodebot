@@ -6612,6 +6612,7 @@
   "027bdc483b9e206d": ["Creating ", ["bot"]],
   "5cafc88f615667df": "Creating a Bot",
   "a069b8e067b76254": "Waiting for you",
+  "2c8f2ebb62f8fddb": "Verificando threads recentes",
   "d81010540a986c58": "Closing a question",
   "a8b5e857ce63a303": "Sending a message",
   "29e1cd2e00442fca": "Starting a worker",
@@ -24198,13 +24199,36 @@
       }
     ]
   ],
+  "6eac42675434e5f2": ["Não enviado: ", ["reason"]],
+  "6fb9e57bf6373f78": "Para",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Cco",
   "b0297272e5623064": "Não deu certo. Tente de novo.",
+  "e6df1698599636f7": ["Acima de 25 MB, não anexado: ", ["names"]],
   "570fd02e18146ebb": ["Rascunho de e-mail: ", ["question"]],
   "57106bc3bc7efa0e": ["Rascunho de mensagem: ", ["question"]],
   "b3180b819074eda9": "Assunto",
   "e2c2c843f4aa24b3": "Corpo do e-mail",
   "9f1bbc156f0ffe1f": "Mensagem",
   "28d19e49e8473310": ["Resolvida: ", ["reason"]],
+  "e277f026ba1e290b": "Enviando",
+  "f5f701dcd64adcb4": [
+    "Enviado com suas edições de ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Enviado de ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Aguardando aprovação no Behest",
+  "fdc33292ebed26f1": "Não enviado",
+  "4c887b4418a90d84": "O Behest não confirmou. Verifique sua pasta Enviados antes de enviar de novo.",
   "02b59400b8d40a33": "Aprovado com suas edições. Aguardando o Bot.",
   "93912e07843c4f14": "Aprovado com suas edições",
   "8a0902352bd18b99": "Aprovado. Aguardando o Bot.",
@@ -24215,13 +24239,46 @@
   "d741516a1e9aeb6b": "Respondida",
   "95455587b8a90cca": "Sua resposta não chegou ao Bot.",
   "35199634f3fc1706": "Enviar novamente",
+  "dbf02a24dea3b8bb": "Longo demais para enviar.",
+  "475e8515cbedfc39": "Adicione alguém para enviar.",
+  "743be81b303b0edf": "Um destinatário não é um endereço de e-mail.",
+  "44509e4d7909bfa9": "Um e-mail pode ter até 10 arquivos anexados.",
+  "4bd8ae105f92e834": "Um arquivo não foi enviado. Remova-o para enviar.",
+  "263139b18958d976": "Enviando arquivos",
   "550b3f569de7f2fc": "Para",
   "6409b809baa10369": "Assunto",
-  "dbf02a24dea3b8bb": "Longo demais para enviar.",
+  "d3fe4d253c91938a": "De",
+  "eb81860555570250": "Cc e Cco",
+  "9810cad8ea91594b": "Solte para anexar ao e-mail",
   "08384fa5c35eb921": "Descartar",
   "27bad61b4fa170da": "Enviar",
   "2e91d614f0c4c1e0": "Resolvida",
   "899ff727727fb6d3": "Dispensado",
+  "b8ec165d30de2072": "De",
+  "d2a4bd487e0f39e7": ["Remover ", ["address"]],
+  "f46caa34fab963ba": "Nome ou e-mail",
+  "2c4de3e3c8a2a8b9": ["Remover ", ["name"]],
+  "af60fac8ab5dee03": [
+    "Respondendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Respondendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "Não enviado",
+  "585c0adba553841b": "Anexar",
   "99c0961ffe42d09d": "Chat em grupo de Bots",
   "36ef2b597abd98d1": "outro Bot",
   "fefea8f634d14e3d": "outro tópico",

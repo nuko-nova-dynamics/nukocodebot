@@ -107,6 +107,18 @@ export function createBotChatEnvironmentAtoms<R, E>(
       tag: NUKO_BOT_CHAT_WS_METHODS.questionState,
       staleTimeMs: 60_000,
     }),
+    /** The mailboxes an email draft card can send from, read from the Bot's Behest. */
+    draftMailboxes: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:draft-mailboxes",
+      tag: NUKO_BOT_CHAT_WS_METHODS.draftMailboxes,
+      staleTimeMs: 5 * 60_000,
+    }),
+    /** Contacts that match what the user types in an email draft's To, Cc or Bcc. */
+    draftContacts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:draft-contacts",
+      tag: NUKO_BOT_CHAT_WS_METHODS.draftContacts,
+      staleTimeMs: 60_000,
+    }),
     /** Per Bot, its question cards that wait on the user, for Needs you. */
     questionsWaiting: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:nuko:bot-chat:questions-waiting",

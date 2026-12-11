@@ -57,6 +57,8 @@ import {
 } from "./answerTaken.ts";
 import { nukoStopRequestedSince } from "./stopHeld.ts";
 import { NukoBotChat, type NukoStoredQuestion, nukoSubjectCardOf } from "./BotChatService.ts";
+import type { QuestionMailRecord, QuestionMailState } from "./store.ts";
+import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../behest/draftMail.ts";
 import { ownerWords } from "../owner.ts";
 
 /**
@@ -75,6 +77,8 @@ const LOOK_SPACING_MS = 250;
 const NUKO_SOURCE_ANSWER_WAIT_MS = 10 * 60_000;
 /** One read or answer of a worker question on another machine. */
 const SOURCE_CALL_TIMEOUT = "15 seconds";
+/** How long an approved email keeps trying to reach Behest before it fails without going out. */
+const NUKO_MAIL_SEND_WAIT_MS = 10 * 60_000;
 /** A Bot stops following another Bot's card that no look could read for this long. */
 const SHARED_FOLLOW_MAX_MS = 7 * 24 * 60 * 60_000;
 /** A card whose asking turn is unknown is drawn above the composer after this long. */
@@ -90,15 +94,42 @@ const quote = (text: string) =>
  * The draft Julio sent from a card, quoted after his answer: the Bot wrote most of it, so none of
  * it may read as his words, and the Bot sends it as written.
  */
-function nukoSentDraftText(sent: NukoBotDraft, asked: NukoBotDraft | null): string {
+function nukoSentDraftText(
+  sent: NukoBotDraft,
+  asked: NukoBotDraft | null,
+  mail: NukoMailOutcome | null,
+): string {
   const what = sent.kind === "email" ? "email" : "message";
-  // Only the Bot whose card drew the draft sends it; a Bot that followed that card does not.
+  const owner = ownerWords();
+  const edited =
+    asked !== null &&
+    (asked.subject !== sent.subject ||
+      asked.body !== sent.body ||
+      JSON.stringify(asked.mail ?? null) !== JSON.stringify(sent.mail ?? null));
+  // Only the Bot whose card drew the draft sends it; a Bot that followed that card does not. An
+  // email with mail fields goes out from Nuko itself, so no Bot sends it.
   const act =
-    asked === null
-      ? `The Bot whose card showed it sends it; do not send it yourself.`
-      : asked.subject !== sent.subject || asked.body !== sent.body
-        ? `${ownerWords().Name} edited it. Send it exactly as written below, once.`
-        : `${ownerWords().Name} did not change it. Send it exactly as written below, once.`;
+    mail !== null
+      ? nukoMailOutcomeText(mail, edited)
+      : asked === null
+        ? sent.mail === undefined
+          ? `The Bot whose card showed it sends it; do not send it yourself.`
+          : `Nuko sends it through Behest for the Bot whose card showed it; do not send it yourself.`
+        : edited
+          ? `${owner.Name} edited it. Send it exactly as written below, once.`
+          : `${owner.Name} did not change it. Send it exactly as written below, once.`;
+  const fields =
+    sent.mail === undefined
+      ? `To: ${sent.to}`
+      : [
+          `From: ${sent.mail.from.address}`,
+          ...(sent.mail.to.length === 0 ? [] : [`To: ${sent.mail.to.join(", ")}`]),
+          ...((sent.mail.cc ?? []).length === 0 ? [] : [`Cc: ${sent.mail.cc!.join(", ")}`]),
+          ...((sent.mail.bcc ?? []).length === 0 ? [] : [`Bcc: ${sent.mail.bcc!.join(", ")}`]),
+          ...((sent.mail.attachments ?? []).length === 0
+            ? []
+            : [`Files: ${sent.mail.attachments!.map((file) => file.name).join(", ")}`]),
+        ].join("\n");
   const subject = sent.subject === undefined ? "" : `\nSubject: ${sent.subject}`;
   // Nuko's line picks the form before any of the draft, so nothing in the draft can change it. A
   // body with only "\n" breaks is quoted line by line, trailing spaces too; quoting would turn
@@ -106,7 +137,7 @@ function nukoSentDraftText(sent: NukoBotDraft, asked: NukoBotDraft | null): stri
   const asJson = /\r|[\u0085\u2028\u2029]/u.test(sent.body);
   const how = !asJson
     ? ""
-    : asked === null
+    : asked === null || mail !== null
       ? " Its body is the JSON string below."
       : " Its body is the JSON string below: decode it and send exactly that text.";
   const body = asJson
@@ -115,12 +146,46 @@ function nukoSentDraftText(sent: NukoBotDraft, asked: NukoBotDraft | null): stri
         (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
       )}`
     : sent.body;
-  const exact = `To: ${sent.to}${subject}\n\n${body}`
+  const exact = `${fields}${subject}\n\n${body}`
     .split(/\r\n|[\r\n\u0085\u2028\u2029]/u)
     .map((line) => (line === "" ? ">" : `> ${line}`))
     .join("\n");
-  return `${quote(`Nuko: ${ownerWords().Name} pressed Send on this ${what}. ${act}${how}`)}\n${exact}`;
+  return `${quote(`Nuko: ${owner.Name} pressed Send on this ${what}. ${act}${how}`)}\n${exact}`;
 }
+
+/** Where an email Nuko sent for a draft card ended in Behest, for the Bot that asked. */
+export interface NukoMailOutcome {
+  readonly state: "sent" | "held" | "failed" | "unsure";
+  readonly reason?: string;
+}
+
+const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim().slice(0, 300);
+
+function nukoMailOutcomeText(mail: NukoMailOutcome, edited: boolean): string {
+  const owner = ownerWords();
+  const changes = edited ? `${owner.Name} edited it, and ` : "";
+  const why = mail.reason === undefined ? "" : ` (${oneLine(mail.reason)})`;
+  switch (mail.state) {
+    case "sent":
+      return `${changes}Nuko sent it through Behest as written below. It is gone: do not send it again.`;
+    case "held":
+      return `${changes}Nuko gave it to Behest, which holds it for an approval${why}; Behest sends it once approved. Do not send it again or another way.`;
+    case "failed":
+      return `${changes}Nuko could not send it through Behest${why}. It did not go out. Do not send it yourself or another way; tell ${owner.them} why in one line.`;
+    case "unsure":
+      return `${changes}Nuko asked Behest to send it, but Behest did not confirm${why}, so it may have gone. Do not send it again; ask ${owner.them} to check the Sent folder.`;
+  }
+}
+
+/** The outcome of the email a card's Send asked Nuko to send, once it settled; null for none. */
+export const nukoMailOutcome = (question: NukoStoredQuestion): NukoMailOutcome | null => {
+  const state = question.mailState;
+  if (state !== "sent" && state !== "held" && state !== "failed" && state !== "unsure") {
+    return null;
+  }
+  const reason = question.mailRecord.reason;
+  return reason === undefined ? { state } : { state, reason };
+};
 
 /**
  * Julio's message to the Bot. Everything the Bot wrote (the question and the options he picked) is
@@ -134,6 +199,8 @@ export function nukoQuestionAnswerText(
   note?: string,
   /** The draft the card asked to send, as the Bot wrote it. */
   draft: NukoBotDraft | null = null,
+  /** Where the email Nuko sent for it ended, when Nuko sent it. */
+  mail: NukoMailOutcome | null = null,
 ): string {
   const noted = note === undefined ? "" : `\n\n${quote(`Nuko: ${note}`)}`;
   if (!("option" in answer) && !("options" in answer)) {
@@ -153,7 +220,7 @@ export function nukoQuestionAnswerText(
   const own = typed === "" ? letters : `${letters}\n\n${typed}`;
   const sent =
     "option" in answer && answer.draft !== undefined
-      ? `\n\n${nukoSentDraftText(answer.draft, draft)}`
+      ? `\n\n${nukoSentDraftText(answer.draft, draft, mail)}`
       : "";
   return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}${sent}${noted}`;
 }
@@ -209,6 +276,8 @@ interface Deps {
   readonly sources?: () => NukoAskSourcePort | undefined;
   /** A Bot's name, for its cards offered to linked machines. */
   readonly titleOf?: (botThreadId: ThreadId) => Effect.Effect<string>;
+  /** Sends the emails Julio approves on draft cards through Behest; absent without it. */
+  readonly mail?: () => NukoDraftMailPort | undefined;
 }
 
 /** What the Bot's thread holds of one attempt to deliver an answer. */
@@ -286,6 +355,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         answer,
         nukoSourceNote(question),
         question.draft,
+        nukoMailOutcome(question),
       ),
       attachments: [],
       // Behind a running turn; an idle Bot starts it at once.
@@ -421,9 +491,84 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return (yield* chat.delivery.find(question.questionId)) ?? question;
   });
 
+  /**
+   * The email Julio approved goes out through Behest before the Bot hears of it, one step per
+   * look: saved as a draft, then that draft sent. A step with no answer is never repeated once it
+   * may have sent mail. Null: not settled yet; the next look tries again.
+   */
+  const sendMail = Effect.fn("Nuko.questionDelivery.sendMail")(function* (
+    question: NukoStoredQuestion,
+  ) {
+    const draft =
+      question.answer !== null && "option" in question.answer ? question.answer.draft : undefined;
+    const record = question.mailRecord;
+    const move = (
+      from: ReadonlyArray<QuestionMailState>,
+      to: QuestionMailState,
+      next: QuestionMailRecord,
+    ) => chat.delivery.mailMove(question, from, to, next);
+    /** Where a send that went out ended; it moves on only from `sending`. */
+    const settled = (step: NukoMailStep, sent: QuestionMailRecord) =>
+      step.kind === "done"
+        ? move(["sending"], "sent", {
+            ...sent,
+            ...(step.id === null ? {} : { messageId: step.id }),
+          })
+        : step.kind === "held"
+          ? move(["sending"], "held", {
+              ...sent,
+              ...(step.heldId === null ? {} : { heldId: step.heldId }),
+              reason: step.reason,
+            })
+          : step.kind === "refused"
+            ? move(["sending"], "failed", { ...sent, reason: step.reason })
+            : move(["sending"], "unsure", { ...sent, reason: step.reason });
+    const port = deps.mail?.();
+    const waited = Effect.map(
+      Clock.currentTimeMillis,
+      (now) => now - Math.max(question.deliverySince, since) >= NUKO_MAIL_SEND_WAIT_MS,
+    );
+    if (draft?.mail === undefined || port === undefined) {
+      yield* move(["pending", "sending"], "failed", {
+        ...record,
+        reason: "This server cannot send email through Behest.",
+      });
+    } else if (question.mailState === "pending") {
+      const prepared = yield* port.prepare(question.botThreadId, question.questionId, draft);
+      if (prepared.kind === "ready") {
+        // Stored before the send goes, so a send cut off by a restart is never sent again.
+        if (!(yield* move(["pending"], "sending", record))) return null;
+        yield* settled(
+          yield* port.send(question.botThreadId, question.questionId, draft, prepared.files),
+          record,
+        );
+      } else if (prepared.kind === "unreachable") {
+        // Nothing went out yet, so a later look may try again.
+        if (!(yield* waited)) return null;
+        yield* move(["pending"], "failed", { ...record, reason: prepared.reason });
+      } else {
+        yield* move(["pending"], "failed", {
+          ...record,
+          reason: "reason" in prepared ? prepared.reason : "Behest did not take the files.",
+        });
+      }
+    } else {
+      // A send went out and the server stopped before Behest answered: it may have gone, and
+      // Behest has no way to send it at most once again, so it is never repeated.
+      yield* move(["sending"], "unsure", { ...record, reason: "Behest did not confirm the send." });
+    }
+    return yield* chat.delivery.find(question.questionId);
+  });
+
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (asked: NukoStoredQuestion) {
     if (asked.delivery === null || asked.delivery === "delivered") return;
     let question = asked;
+    // Each pass moves the email one step on, or stops this look.
+    while (question.mailState === "pending" || question.mailState === "sending") {
+      const next = yield* sendMail(question);
+      if (next === null) return;
+      question = next;
+    }
     if (question.sourceState === "pending" || question.sourceState === "tried") {
       const forwarded = yield* forward(question);
       if (forwarded === null) return;
@@ -908,8 +1053,10 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const sources = yield* NukoAskSourceHolder;
+    const mail = yield* Effect.serviceOption(NukoDraftMail);
     return yield* makeNukoQuestionDelivery({
       sources: () => sources.port,
+      mail: () => Option.getOrUndefined(Option.map(mail, (service) => service.port)),
       chat: yield* NukoBotChat,
       projections: yield* ProjectionStore.ProjectionStoreV2,
       dispatch: threads.dispatch,

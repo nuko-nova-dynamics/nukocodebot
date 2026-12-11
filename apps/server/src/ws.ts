@@ -1241,6 +1241,7 @@ const SPLIT_WS_RPC_PREFIXES = [
   "issueTrackers",
   "provider",
   "orchestration",
+  "nuko.botChat",
 ] as const;
 type SplitWsRpc = Extract<
   ServerWsRpc,

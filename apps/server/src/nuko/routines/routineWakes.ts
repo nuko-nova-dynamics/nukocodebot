@@ -7,6 +7,7 @@ import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as BotChatCas from "../botChatCas.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
 import * as NukoQuestions from "../botChat/questions.ts";
+import * as NukoDraftMail from "../behest/draftMail.ts";
 import * as CheckBacks from "../checkBacks/CheckBackService.ts";
 import * as Intents from "../intents/IntentService.ts";
 import * as HistorySearch from "../memory/HistorySearchService.ts";
@@ -76,6 +77,7 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
       decorateBots(bots).pipe(
         Layer.provideMerge(RoutineService.layer),
         Layer.provideMerge(NukoQuestions.layer),
+        Layer.provideMerge(NukoDraftMail.layer),
         Layer.provideMerge(NukoBotChat.layer),
         Layer.provideMerge(BotChatCas.layer),
         Layer.provideMerge(

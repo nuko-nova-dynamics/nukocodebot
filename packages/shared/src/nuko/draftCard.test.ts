@@ -3,7 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   NUKO_DRAFT_DISCARD_ANSWER,
+  nukoDraftAddress,
   nukoDraftCardView,
+  nukoDraftSplitAddresses,
+  nukoDraftToLine,
   nukoDraftEditOf,
   nukoDraftEdited,
   nukoDraftSendAnswer,
@@ -74,7 +77,7 @@ describe("draft card", () => {
         card({ ...answered, answer: { option: 0 }, picked: [0], sentDraft }),
         draft,
       ),
-    ).toEqual({ status: "sent", draft: sentDraft, edited: true, delivery: "waiting" });
+    ).toEqual({ status: "sent", draft: sentDraft, edited: true, delivery: "waiting", mail: null });
     expect(
       nukoDraftCardView(
         card({ ...answered, delivery: "delivered", answer: { option: 1 }, picked: [1] }),
@@ -97,5 +100,78 @@ describe("draft card", () => {
         draft,
       ),
     ).toEqual({ status: "closed", by: "bot", reason: "Sent from Gmail" });
+  });
+});
+
+const email: NukoBotDraft = {
+  kind: "email",
+  to: "management@elev8tionfitness.com",
+  subject: "Membership freeze",
+  body: "Please freeze my membership.",
+  mail: {
+    from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+    to: ["management@elev8tionfitness.com"],
+    context: { mode: "reply", threadId: "thr_9" },
+  },
+};
+
+describe("email draft fields", () => {
+  it("reads addresses as typed or pasted", () => {
+    expect(nukoDraftAddress(" ana@example.com ")).toBe("ana@example.com");
+    expect(nukoDraftAddress('"Ana Ruiz" <ana@example.com>')).toBe("Ana Ruiz <ana@example.com>");
+    expect(nukoDraftAddress("Ana")).toBeNull();
+    expect(nukoDraftAddress("ana@example")).toBeNull();
+    expect(nukoDraftSplitAddresses("ana@example.com; Bo <bo@x.example>, nope\n")).toEqual({
+      addresses: ["ana@example.com", "Bo <bo@x.example>"],
+      rest: "nope",
+    });
+    expect(nukoDraftToLine({ to: [], cc: [], bcc: ["me@example.com"] })).toBe(
+      "Bcc: me@example.com",
+    );
+  });
+
+  it("sends the mail fields Julio left, with a To line written from them, and what it answers kept", () => {
+    const edit = nukoDraftEditOf(email);
+    expect(nukoDraftEdited(email, edit)).toBe(false);
+    const changed = {
+      ...edit,
+      mail: {
+        ...edit.mail!,
+        from: { mailboxId: "mb_gmail", address: "julio@gmail.example" },
+        to: [...edit.mail!.to, "Ana <ana@example.com>"],
+        bcc: ["me@example.com"],
+      },
+    };
+    expect(nukoDraftEdited(email, changed)).toBe(true);
+    expect(nukoDraftSendAnswer(email, changed)).toEqual({
+      option: 0,
+      draft: {
+        ...email,
+        to: "management@elev8tionfitness.com, Ana <ana@example.com>",
+        mail: {
+          from: { mailboxId: "mb_gmail", address: "julio@gmail.example" },
+          to: ["management@elev8tionfitness.com", "Ana <ana@example.com>"],
+          bcc: ["me@example.com"],
+          context: { mode: "reply", threadId: "thr_9" },
+        },
+      },
+    });
+  });
+
+  it("blocks Send with no recipient, a bad address, or too many files", () => {
+    const edit = nukoDraftEditOf(email);
+    expect(nukoDraftSendBlock(email, { ...edit, mail: { ...edit.mail!, to: [] } })).toBe(
+      "no-recipient",
+    );
+    expect(nukoDraftSendBlock(email, { ...edit, mail: { ...edit.mail!, cc: ["Ana"] } })).toBe(
+      "bad-address",
+    );
+    const file = { name: "a.png", file: { type: "nuko" as const, attachmentId: "pending-x" } };
+    expect(
+      nukoDraftSendBlock(email, {
+        ...edit,
+        mail: { ...edit.mail!, attachments: Array.from({ length: 11 }, () => file) },
+      }),
+    ).toBe("too-many-files");
   });
 });

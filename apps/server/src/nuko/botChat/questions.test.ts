@@ -41,6 +41,8 @@ import {
   nukoQuestionAnswerText,
 } from "./questions.ts";
 import { nukoAnswersHeldByStop } from "./stopHeld.ts";
+import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../behest/draftMail.ts";
+import { nukoDraftEditOf, nukoDraftSendAnswer } from "@t3tools/shared/nuko/draftCard";
 import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
@@ -479,7 +481,7 @@ it.effect("a card whose stored tool result exists stays in the chat, and moves u
 );
 
 /** A Bot thread whose runs and provider turns a test sets as its turns go. */
-const deliveryWorld = () => {
+const deliveryWorld = (mail?: NukoDraftMailPort) => {
   const runs = new Map<string, Record<string, unknown>>();
   const messages = new Map<string, { readonly runId: RunId }>();
   const state = {
@@ -489,6 +491,7 @@ const deliveryWorld = () => {
     stops: new Map<string, number>(),
     sends: 0,
     starts: 0,
+    texts: [] as Array<string>,
   };
   const setRun = (id: string, fields: Record<string, unknown>) =>
     runs.set(id, { id: RunId.make(id), activeAttemptId: `attempt:${id}`, ...fields });
@@ -529,6 +532,7 @@ const deliveryWorld = () => {
             if (command.type === "queued-run.start") state.starts += 1;
             if (command.type === "message.dispatch") {
               state.sends += 1;
+              state.texts.push(command.text);
               messages.set(command.messageId, { runId: RunId.make("run-answer") });
               setRun("run-answer", { status: "queued", queueHeld: false });
             }
@@ -537,6 +541,7 @@ const deliveryWorld = () => {
         continuationPending: () => Effect.succeed(false),
         stopRequestedSince: (_threadId, since) =>
           Effect.succeed([...state.stops.values()].some((at) => at >= since)),
+        ...(mail === undefined ? {} : { mail: () => mail }),
       }),
   };
 };
@@ -987,6 +992,360 @@ it("quotes the draft Julio sent, so none of the Bot's text reads as his words", 
   assert.isTrue(crlf.endsWith('\n> Body (JSON): "One\\r\\nTwo\\u2028Three"'));
   assert.notInclude(crlf, "> One\n");
 });
+
+// An email the server sends through Behest: Julio's Send is what goes, once, and never the Bot.
+const mailDraft = {
+  kind: "email" as const,
+  to: "management@elev8tionfitness.com",
+  subject: "Membership freeze",
+  body: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+  mail: {
+    from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+    to: ["management@elev8tionfitness.com"],
+    attachments: [
+      {
+        name: "form.pdf",
+        file: { type: "behest-upload" as const, uploadId: "uploads/a/b/form.pdf" },
+      },
+    ],
+    context: {
+      mode: "reply" as const,
+      threadId: "thr_9",
+      messageId: "msg_latest",
+      from: "Elev8tion",
+      subject: "Membership",
+    },
+  },
+};
+const sendOptions = [{ label: "Send" }, { label: "Discard" }];
+const fakeDraftMail = Layer.succeed(NukoDraftMail, {
+  mailboxes: () => Effect.succeed({ mailboxes: [] }),
+  contacts: () => Effect.succeed({ contacts: [] }),
+  fromMailbox: (_bot, mailboxId) =>
+    mailboxId === "mb_outlook"
+      ? Effect.succeed({ mailboxId, address: "judiazm@outlook.com" })
+      : Effect.fail(`Your Behest agent cannot send from mailbox ${mailboxId}.`),
+  pinReply: (_bot, threadId) =>
+    threadId === "thr_9"
+      ? Effect.succeed({
+          mailbox: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+          messageId: "msg_latest",
+          to: ["Elev8tion Fitness <hello@elev8tionfitness.com>"],
+          from: "Elev8tion Fitness <hello@elev8tionfitness.com>",
+          subject: "Your membership renews Dec 1",
+          sentAt: "2026-12-09T21:12:00.000Z",
+          excerpt: "Reply if you would like to pause.",
+        })
+      : threadId === "thr_spaced" || threadId === "thr_long"
+        ? Effect.succeed({
+            mailbox: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+            messageId: "msg_x",
+            to: ["shop@example.com"],
+            from: "shop@example.com",
+            subject: threadId === "thr_spaced" ? "Order  41" : "x".repeat(400),
+            sentAt: "",
+            excerpt: "",
+          })
+        : Effect.fail("No such thread."),
+  available: () => Effect.succeed(true),
+  port: { prepare: () => Effect.die(""), send: () => Effect.die("") },
+});
+
+/** Behest as the delivery sees it: each step answers with what the test queued for it. */
+const mailPort = (steps: { prepare: Array<"ready" | NukoMailStep>; send: Array<NukoMailStep> }) => {
+  const calls = { prepared: 0, sends: [] as Array<unknown> };
+  const port: NukoDraftMailPort = {
+    prepare: () =>
+      Effect.sync(() => {
+        calls.prepared += 1;
+        const next = steps.prepare.shift() ?? "ready";
+        return next === "ready" ? { kind: "ready" as const, files: [] } : next;
+      }),
+    send: (_bot, _questionId, sent) =>
+      Effect.sync(() => {
+        calls.sends.push(sent);
+        return steps.send.shift() ?? { kind: "unreachable", reason: "no answer" };
+      }),
+  };
+  return { port, calls };
+};
+
+it.effect(
+  "Send on an email card goes out through Behest as Julio left it, before the Bot hears",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const behest = mailPort({ prepare: ["ready"], send: [{ kind: "done", id: "msg_sent" }] });
+      const world = deliveryWorld(behest.port);
+      const delivery = yield* world.deps(chat);
+      const { questionId } = yield* chat.ask({
+        botThreadId: botId,
+        question: "Send this reply to Elev8tion?",
+        options: sendOptions,
+        draft: mailDraft,
+        runId: null,
+      });
+      const edit = nukoDraftEditOf(mailDraft);
+      const answer = nukoDraftSendAnswer(mailDraft, {
+        ...edit,
+        body: "Hi,\n\nPlease freeze it for December and January.\n\nJulio",
+        mail: { ...edit.mail!, cc: ["Ana <ana@example.com>"], bcc: ["me@example.com"] },
+      });
+      yield* delivery.answer({ threadId: botId, questionId, answer, client: "ios" });
+      yield* delivery.reconcile;
+      assert.deepStrictEqual(behest.calls.sends, ["option" in answer ? answer.draft : null]);
+      const state = yield* chat.questionState(questionId);
+      assert.deepStrictEqual(state?.mail, { state: "sent" });
+      assert.deepStrictEqual(state?.sentDraft?.mail?.bcc, ["me@example.com"]);
+      // The Bot hears it went, with every field, and that it must not send it.
+      assert.strictEqual(world.state.sends, 1);
+      const text = world.state.texts[0]!;
+      assert.include(text, "Julio edited it, and Nuko sent it through Behest as written below.");
+      assert.include(text, "do not send it again");
+      assert.include(text, "> From: judiazm@outlook.com\n> To: management@elev8tionfitness.com");
+      assert.include(text, "> Cc: Ana <ana@example.com>\n> Bcc: me@example.com\n> Files: form.pdf");
+      // Later looks never send it again.
+      yield* delivery.reconcile;
+      yield* delivery.reconcile;
+      assert.strictEqual(behest.calls.sends.length, 1);
+    }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect(
+  "a send Behest did not answer is never repeated; files that did not upload are tried again",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const steps = {
+        prepare: [{ kind: "unreachable", reason: "Behest could not be reached." }] as Array<
+          "ready" | NukoMailStep
+        >,
+        send: [] as Array<NukoMailStep>,
+      };
+      const behest = mailPort(steps);
+      const world = deliveryWorld(behest.port);
+      const delivery = yield* world.deps(chat);
+      const { questionId } = yield* chat.ask({
+        botThreadId: botId,
+        question: "Send this reply to Elev8tion?",
+        options: sendOptions,
+        draft: mailDraft,
+        runId: null,
+      });
+      yield* delivery.answer({
+        threadId: botId,
+        questionId,
+        answer: nukoDraftSendAnswer(mailDraft, nukoDraftEditOf(mailDraft)),
+        client: "web",
+      });
+      yield* delivery.reconcile;
+      // Nothing went out yet: it waits, and the Bot hears nothing.
+      assert.deepStrictEqual((yield* chat.questionState(questionId))?.mail, { state: "sending" });
+      assert.strictEqual(world.state.sends, 0);
+      assert.strictEqual(behest.calls.sends.length, 0);
+      // The files go up this time; the send gets no answer.
+      steps.send.push({ kind: "unreachable", reason: "Behest did not answer within 30 seconds." });
+      yield* delivery.reconcile;
+      assert.strictEqual(behest.calls.prepared, 2);
+      assert.strictEqual(behest.calls.sends.length, 1);
+      assert.deepStrictEqual((yield* chat.questionState(questionId))?.mail, {
+        state: "unsure",
+        reason: "Behest did not answer within 30 seconds.",
+      });
+      assert.include(world.state.texts[0]!, "so it may have gone. Do not send it again");
+      yield* delivery.reconcile;
+      assert.strictEqual(behest.calls.sends.length, 1);
+    }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("a send cut off by a restart is never sent again", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const behest = mailPort({ prepare: [], send: [{ kind: "done", id: "msg_sent" }] });
+    const world = deliveryWorld(behest.port);
+    const delivery = yield* world.deps(chat);
+    const { questionId } = yield* chat.ask({
+      botThreadId: botId,
+      question: "Send this reply to Elev8tion?",
+      options: sendOptions,
+      draft: mailDraft,
+      runId: null,
+    });
+    yield* chat.recordAnswer({
+      threadId: botId,
+      questionId,
+      answer: nukoDraftSendAnswer(mailDraft, nukoDraftEditOf(mailDraft)),
+      source: "web",
+    });
+    // The server stopped after the send went out, before Behest answered it.
+    const stored = (yield* chat.delivery.find(questionId))!;
+    yield* chat.delivery.mailMove(stored, ["pending"], "sending", {});
+    yield* delivery.reconcile;
+    assert.strictEqual(behest.calls.sends.length, 0);
+    assert.deepStrictEqual((yield* chat.questionState(questionId))?.mail, {
+      state: "unsure",
+      reason: "Behest did not confirm the send.",
+    });
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("an email card refuses Send that drops its mail fields or changes what it answers", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const { questionId } = yield* chat.ask({
+      botThreadId: botId,
+      question: "Send this reply to Elev8tion?",
+      options: sendOptions,
+      draft: mailDraft,
+      runId: null,
+    });
+    const answer = (value: NukoQuestionAnswerInput["answer"]) =>
+      chat.recordAnswer({ threadId: botId, questionId, answer: value, source: "mobile" }).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+    // An app that cannot show Cc, Bcc or files would approve what Julio never saw.
+    assert.include(yield* answer({ option: 0 }), "Update Nuko");
+    const { mail: _mail, ...bare } = mailDraft;
+    assert.include(yield* answer({ option: 0, draft: bare }), "Update Nuko");
+    const moved = {
+      ...mailDraft,
+      mail: { ...mailDraft.mail, context: { mode: "reply" as const, threadId: "thr_other" } },
+    };
+    assert.include(yield* answer({ option: 0, draft: moved }), "replies to cannot change");
+    const injected = {
+      ...mailDraft,
+      mail: {
+        ...mailDraft.mail,
+        attachments: [
+          { name: "x.pdf", file: { type: "behest-upload" as const, uploadId: "uploads/z/x.pdf" } },
+        ],
+      },
+    };
+    assert.include(yield* answer({ option: 0, draft: injected }), "not one the Bot attached");
+    // A reply goes to the sender of the mail it answers, with its subject: neither can change.
+    const readdressed = { ...mailDraft, mail: { ...mailDraft.mail, to: ["dana@acme.example"] } };
+    assert.include(yield* answer({ option: 0, draft: readdressed }), "Add others in Cc");
+    assert.include(
+      yield* answer({ option: 0, draft: { ...mailDraft, subject: "Other" } }),
+      "subject cannot change",
+    );
+    // Its one-line To is the server's, written from the recipients he left.
+    const sent = yield* chat.recordAnswer({
+      threadId: botId,
+      questionId,
+      answer: {
+        option: 0,
+        draft: {
+          ...mailDraft,
+          to: "someone-else@example.com",
+          mail: { ...mailDraft.mail, cc: ["dana@acme.example"], attachments: [] },
+        },
+      },
+      source: "mobile",
+    });
+    assert.isTrue(sent.accepted);
+    assert.strictEqual(sent.question.sentDraft?.to, "management@elev8tionfitness.com");
+    assert.deepStrictEqual(sent.question.mail, { state: "sending" });
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect(
+  "t3_bot_ask checks an email's From with Behest and writes its To from the recipients",
+  () =>
+    Effect.gen(function* () {
+      const result = yield* toolWorld(true)(
+        nukoBotAskAction({
+          question: "Send this reply to Elev8tion?",
+          options,
+          draft: {
+            kind: "email",
+            subject: "Membership freeze",
+            body: "Please freeze my membership.",
+            mail: {
+              from: "mb_outlook",
+              to: ["Management <management@elev8tionfitness.com>"],
+              bcc: ["me@example.com"],
+              attachments: [{ uploadId: "uploads/a/b/form.pdf" }],
+              replyTo: { threadId: "thr_9" },
+            },
+          },
+        }),
+      ).pipe(Effect.provide(fakeDraftMail));
+      const event = result.nukoChat;
+      if (event?.kind !== "question" || event.draft === undefined)
+        throw new Error("Expected a draft");
+      // A reply goes where Behest's reply goes, with its subject, whatever the Bot wrote.
+      assert.strictEqual(event.draft.to, "Elev8tion Fitness <hello@elev8tionfitness.com>");
+      assert.strictEqual(event.draft.subject, "Re: Your membership renews Dec 1");
+      // Exactly as Behest sends it, spaces and all; one a card cannot show is refused.
+      const spaced = yield* toolWorld(true)(
+        nukoBotAskAction({
+          question: "Send it?",
+          options,
+          draft: { kind: "email", body: "Hi", mail: { replyTo: { threadId: "thr_spaced" } } },
+        }),
+      ).pipe(Effect.provide(fakeDraftMail));
+      if (spaced.nukoChat?.kind !== "question") throw new Error("Expected a card");
+      assert.strictEqual(spaced.nukoChat.draft?.subject, "Re: Order  41");
+      const long = yield* toolWorld(true)(
+        nukoBotAskAction({
+          question: "Send it?",
+          options,
+          draft: { kind: "email", body: "Hi", mail: { replyTo: { threadId: "thr_long" } } },
+        }),
+      ).pipe(Effect.provide(fakeDraftMail), Effect.flip);
+      assert.include(long.message, "cannot show it as it goes");
+      assert.deepStrictEqual(event.draft.mail?.from, {
+        mailboxId: "mb_outlook",
+        address: "judiazm@outlook.com",
+      });
+      assert.deepStrictEqual(event.draft.mail?.attachments, [
+        { name: "form.pdf", file: { type: "behest-upload", uploadId: "uploads/a/b/form.pdf" } },
+      ]);
+      // What it answers comes from Behest, pinned to the thread's latest message, not from the Bot.
+      assert.deepStrictEqual(event.draft.mail?.context, {
+        mode: "reply",
+        threadId: "thr_9",
+        messageId: "msg_latest",
+        from: "Elev8tion Fitness <hello@elev8tionfitness.com>",
+        subject: "Your membership renews Dec 1",
+        sentAt: "2026-12-09T21:12:00.000Z",
+        excerpt: "Reply if you would like to pause.",
+      });
+      const refused = yield* toolWorld(true)(
+        nukoBotAskAction({
+          question: "Send it?",
+          options,
+          draft: {
+            kind: "email",
+            subject: "Hi",
+            body: "Hi",
+            mail: { from: "mb_work", to: ["a@b.example"] },
+          },
+        }),
+      ).pipe(Effect.provide(fakeDraftMail), Effect.flip);
+      assert.include(refused.message, "cannot send from mailbox mb_work");
+      const bad = yield* toolWorld(true)(
+        nukoBotAskAction({
+          question: "Send it?",
+          options,
+          draft: {
+            kind: "email",
+            subject: "Hi",
+            body: "Hi",
+            mail: { from: "mb_outlook", to: ["not an address"] },
+          },
+        }),
+      ).pipe(Effect.provide(fakeDraftMail), Effect.flip);
+      assert.include(bad.message, "not an email address");
+      // With Behest set up, an email the Bot would send itself is refused: only Nuko sends one.
+      const plain = yield* toolWorld(true)(
+        nukoBotAskAction({ question: "Send it?", options, draft }),
+      ).pipe(Effect.provide(fakeDraftMail), Effect.flip);
+      assert.include(plain.message, "Give mail for an email");
+    }).pipe(Effect.provide(chatLayer())),
+);
 
 it.effect("a one-choice card refuses a list of options", () =>
   Effect.gen(function* () {

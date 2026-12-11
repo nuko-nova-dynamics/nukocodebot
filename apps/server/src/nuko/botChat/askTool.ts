@@ -2,6 +2,9 @@ import {
   EnvironmentId,
   NUKO_BOT_QUESTION_MAX_CHARS,
   NUKO_BOT_QUESTION_OPTIONS_MAX,
+  NUKO_BOT_DRAFT_ATTACHMENTS_MAX,
+  NUKO_BOT_DRAFT_RECIPIENTS_MAX,
+  NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS,
   NukoBotDraft,
   NukoBotQuestionId,
   NukoBotQuestionOption,
@@ -38,10 +41,67 @@ import {
 import { NukoBotChat, nukoSubjectCardOf } from "./BotChatService.ts";
 import { findOpenQuestionLike } from "./store.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
+import { NukoDraftMail } from "../behest/draftMail.ts";
+import {
+  nukoDraftAddress,
+  nukoDraftEditOf,
+  nukoDraftSendBlock,
+  nukoDraftToLine,
+} from "@t3tools/shared/nuko/draftCard";
 
 const AskOption = NukoBotQuestionOption.annotate({
   description: "label: a short choice, such as Yes, test it. detail: optional, one line on it.",
 });
+
+const AskAddresses = Schema.Array(
+  Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(320)),
+).check(Schema.isMaxLength(NUKO_BOT_DRAFT_RECIPIENTS_MAX));
+const AskRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
+
+/** The draft a Bot passes: like `NukoBotDraft`, with Behest ids where the card shows names. */
+const AskDraft = Schema.Struct({
+  kind: NukoBotDraft.fields.kind,
+  to: Schema.optional(NukoBotDraft.fields.to),
+  subject: NukoBotDraft.fields.subject,
+  body: NukoBotDraft.fields.body,
+  mail: Schema.optional(
+    Schema.Struct({
+      from: Schema.optional(AskRef).annotate({
+        description:
+          "The Behest mailbox id it goes out from (whoami). A reply goes from its thread's mailbox, so leave it out there.",
+      }),
+      to: Schema.optional(AskAddresses),
+      cc: Schema.optional(AskAddresses),
+      bcc: Schema.optional(AskAddresses),
+      attachments: Schema.optional(
+        Schema.Array(
+          Schema.Union([
+            Schema.Struct({
+              uploadId: AskRef,
+              name: Schema.optional(Schema.String.check(Schema.isMaxLength(255))),
+            }),
+            Schema.Struct({
+              messageId: AskRef,
+              attachmentId: AskRef,
+              name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+            }),
+          ]),
+        ).check(Schema.isMaxLength(NUKO_BOT_DRAFT_ATTACHMENTS_MAX)),
+      ).annotate({
+        description:
+          "Files: an uploadId from behest attachments upload, or a file a mail carries (messageId, attachmentId, name).",
+      }),
+      replyTo: Schema.optional(Schema.Struct({ threadId: AskRef })).annotate({
+        description:
+          "A reply in this Behest thread, to its latest message, which the card shows. It goes to that message's sender with Re: and its subject, so to and subject are left out; add others with cc.",
+      }),
+    }),
+  ).annotate({
+    description:
+      "Email only, for mail you send through Behest: from (mailbox id), to, cc, bcc, attachments, and replyTo.",
+  }),
+});
+type AskDraft = typeof AskDraft.Type;
 
 const Parameters = Schema.Struct({
   question: TrimmedNonEmptyString.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)).annotate({
@@ -68,9 +128,9 @@ const Parameters = Schema.Struct({
     description:
       "When the question is about an email, message, issue or PR: its id, such as the mail's Behest thread id, a WhatsApp message id, or the issue or PR URL. If another Bot, here or on a linked machine, already asks {{owner}} about it, your card is refused and {{their}} answer on that card comes to you too.",
   }),
-  draft: Schema.optional(NukoBotDraft).annotate({
+  draft: Schema.optional(AskDraft).annotate({
     description:
-      "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for {{owner}} to edit, with the options Send and Discard. Send reaches you with the text to send exactly as written.",
+      "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for {{owner}} to edit, with the options Send and Discard. For an email from a Behest mailbox, add mail instead of to: Nuko then sends it through Behest when {{they}} {{verb:presses|press}} Send, exactly as {{they}} left it, and tells you how it went; never send it yourself. Without mail, Send reaches you with the text to send exactly as written.",
   }),
   overrideAlreadyHandled: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -119,6 +179,145 @@ export const NukoBotAsk = Tool.make("t3_bot_ask", {
 
 const failure = mcpFailure;
 
+const decodeDraft = Schema.decodeUnknownEffect(NukoBotDraft);
+// One line each on the card: the summary of the mail it answers.
+const flat = (text: string | undefined, max: number) =>
+  text === undefined ? undefined : text.replace(/\s+/gu, " ").trim().slice(0, max);
+
+/**
+ * The draft as the card stores it. With mail, the From mailbox is checked with the Bot's Behest
+ * and the one-line `to` is written from the recipients, so the card shows what will go.
+ */
+const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (callerId: ThreadId, ask: AskDraft) {
+  const subject = ask.subject;
+  if (ask.mail === undefined) {
+    // Only Nuko sends an email exactly as Julio left it: one through Behest must say how.
+    const behest = yield* Effect.serviceOption(NukoDraftMail);
+    if (
+      ask.kind === "email" &&
+      Option.isSome(behest) &&
+      (yield* behest.value.available(callerId))
+    ) {
+      return yield* failure(
+        `Give mail for an email: Nuko sends it through Behest when ${ownerWords().Name} presses Send.`,
+      );
+    }
+    if (ask.to === undefined || ask.to.trim() === "") {
+      return yield* failure("Give the draft's to, or mail for an email sent through Behest.");
+    }
+    return yield* decodeDraft({
+      kind: ask.kind,
+      to: ask.to,
+      ...(subject === undefined ? {} : { subject }),
+      body: ask.body,
+    }).pipe(Effect.mapError((error) => failure(`The draft is not valid: ${error.message}`)));
+  }
+  const mail = ask.mail;
+  if (ask.kind !== "email") return yield* failure("Only an email takes mail.");
+  const sender = yield* Effect.serviceOption(NukoDraftMail);
+  if (Option.isNone(sender)) {
+    return yield* failure("This server cannot send email through Behest. Leave out mail.");
+  }
+  const reply =
+    mail.replyTo === undefined
+      ? null
+      : yield* sender.value
+          .pinReply(callerId, mail.replyTo.threadId)
+          .pipe(Effect.mapError((reason) => failure(reason)));
+  if (reply !== null && mail.from !== undefined && mail.from !== reply.mailbox.mailboxId) {
+    return yield* failure(
+      `A reply goes from its thread's mailbox, ${reply.mailbox.mailboxId} (${reply.mailbox.address}).`,
+    );
+  }
+  if (reply === null && mail.from === undefined) {
+    return yield* failure("Give mail.from, the Behest mailbox id it goes out from.");
+  }
+  const from =
+    reply !== null
+      ? reply.mailbox
+      : yield* sender.value
+          .fromMailbox(callerId, mail.from!)
+          .pipe(Effect.mapError((reason) => failure(reason)));
+  const addresses = (list: ReadonlyArray<string> | undefined) => {
+    const out: string[] = [];
+    for (const raw of list ?? []) {
+      const address = nukoDraftAddress(raw);
+      if (address === null) return raw;
+      out.push(address);
+    }
+    return out;
+  };
+  // A reply goes to whom Behest's reply goes: the card shows them, and they cannot change.
+  const to = reply === null ? addresses(mail.to) : [...reply.to];
+  const cc = addresses(mail.cc);
+  const bcc = addresses(mail.bcc);
+  for (const list of [to, cc, bcc]) {
+    if (typeof list === "string") return yield* failure(`${list} is not an email address.`);
+  }
+  const lists = { to: to as string[], cc: cc as string[], bcc: bcc as string[] };
+  const attachments = (mail.attachments ?? []).map((file) =>
+    "uploadId" in file
+      ? {
+          name: file.name ?? file.uploadId.slice(file.uploadId.lastIndexOf("/") + 1),
+          file: { type: "behest-upload" as const, uploadId: file.uploadId },
+        }
+      : {
+          name: file.name,
+          file: {
+            type: "behest-message" as const,
+            messageId: file.messageId,
+            attachmentId: file.attachmentId,
+          },
+        },
+  );
+  const context =
+    reply === null || mail.replyTo === undefined
+      ? undefined
+      : {
+          mode: "reply" as const,
+          threadId: mail.replyTo.threadId,
+          messageId: reply.messageId,
+          ...(reply.from === "" ? {} : { from: flat(reply.from, 320) }),
+          ...(reply.subject === "" ? {} : { subject: flat(reply.subject, 300) }),
+          ...(reply.sentAt === "" ? {} : { sentAt: reply.sentAt }),
+          ...(reply.excerpt === "" ? {} : { excerpt: reply.excerpt.trim().slice(0, 1_000) }),
+        };
+  // Behest's reply subject, which the card shows and Julio cannot change.
+  const replySubject =
+    reply === null
+      ? null
+      : /^\s*re\s*:/iu.test(reply.subject)
+        ? reply.subject
+        : `Re: ${reply.subject}`;
+  if (
+    replySubject !== null &&
+    (replySubject.length > NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS ||
+      /[\r\n\u0085\u2028\u2029]/u.test(replySubject))
+  ) {
+    return yield* failure(
+      "This thread's subject is too long or not one line, so a card cannot show it as it goes. Write a new email instead.",
+    );
+  }
+  const draft = yield* decodeDraft({
+    kind: "email",
+    to: nukoDraftToLine(lists),
+    // A reply's subject exactly as Behest sends it; a new email's as the Bot wrote it, one line.
+    subject: replySubject ?? flat(subject ?? "", 300) ?? "",
+    body: ask.body,
+    mail: {
+      from,
+      to: lists.to,
+      ...(lists.cc.length === 0 ? {} : { cc: lists.cc }),
+      ...(lists.bcc.length === 0 ? {} : { bcc: lists.bcc }),
+      ...(attachments.length === 0 ? {} : { attachments }),
+      ...(context === undefined ? {} : { context }),
+    },
+  }).pipe(Effect.mapError((error) => failure(`The draft is not valid: ${error.message}`)));
+  const blocked = nukoDraftSendBlock(draft, nukoDraftEditOf(draft));
+  if (blocked !== null) return yield* failure(`The draft cannot be sent as it is: ${blocked}.`);
+  return draft;
+});
+
 export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeof Parameters.Type) {
   const { callerId } = yield* requireBotCaller(
     `Only a Bot asks ${ownerWords().name} with a question card.`,
@@ -130,7 +329,8 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   if (input.draft !== undefined && (input.multiSelect === true || input.source !== undefined)) {
     return yield* failure("A draft card takes one choice and no source.");
   }
-  const options = (input.draft === undefined ? input.options : DRAFT_OPTIONS).map((option) => ({
+  const draft = input.draft === undefined ? undefined : yield* nukoAskDraft(callerId, input.draft);
+  const options = (draft === undefined ? input.options : DRAFT_OPTIONS).map((option) => ({
     label: option.label.trim(),
     ...(option.detail === undefined || option.detail.trim() === ""
       ? {}
@@ -150,9 +350,9 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   if (subjectKey === null) return yield* failure("Give subject the item's id.");
   // A draft is its own approval: an earlier answer about the mail must not stand in for it.
   const subject =
-    subjectKey === undefined || input.draft === undefined
+    subjectKey === undefined || draft === undefined
       ? subjectKey
-      : nukoDraftSubjectKey(subjectKey, input.draft);
+      : nukoDraftSubjectKey(subjectKey, draft);
   yield* nukoGuardBotAsk({ botThreadId: callerId, question: input.question, options });
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const port = (yield* NukoAskSourceHolder).port;
@@ -293,7 +493,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
         input.question,
         options,
         input.multiSelect === true,
-        input.draft,
+        draft,
       ).pipe(Effect.orElseSucceed(() => null));
       if (openLike !== null && openLike.source_key === (subject ?? null)) {
         existingOpenSameCard = true;
@@ -303,8 +503,8 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   if (!existingOpenSameCard) {
     yield* nukoGuardAlreadyHandledAsk({
       question: input.question,
-      draftSubject: input.draft?.kind === "email" ? input.draft.subject : undefined,
-      draftBody: input.draft?.body,
+      draftSubject: draft?.kind === "email" ? draft.subject : undefined,
+      draftBody: draft?.body,
       isWorkerSource: input.source !== undefined,
       overrideAlreadyHandled: input.overrideAlreadyHandled,
     });
@@ -317,7 +517,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       question: input.question,
       options,
       ...(input.multiSelect === true ? { multiSelect: true } : {}),
-      ...(input.draft === undefined ? {} : { draft: input.draft }),
+      ...(draft === undefined ? {} : { draft: draft }),
       runId: shell?.activeRunId ?? null,
       listOnly,
       ...(source === undefined ? {} : { source }),
@@ -404,7 +604,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     question: input.question,
     options,
     multiSelect: input.multiSelect,
-    draft: input.draft,
+    draft: draft,
   };
   return {
     nukoChat: {

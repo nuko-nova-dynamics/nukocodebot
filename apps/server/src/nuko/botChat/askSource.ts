@@ -108,7 +108,14 @@ export const nukoSubjectOfKey = (key: string) =>
  * hold it. FNV-1a over the draft, so every machine makes the same key.
  */
 export const nukoDraftSubjectKey = (subjectKey: string, draft: NukoBotDraft): string => {
-  const text = JSON.stringify([draft.kind, draft.to, draft.subject ?? null, draft.body]);
+  const text = JSON.stringify([
+    draft.kind,
+    draft.to,
+    draft.subject ?? null,
+    draft.body,
+    // Absent for drafts the Bot sends, so their keys stay what they were.
+    ...(draft.mail === undefined ? [] : [draft.mail]),
+  ]);
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(text)) {
     hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);

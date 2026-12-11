@@ -6612,6 +6612,7 @@
   "027bdc483b9e206d": ["Creating ", ["bot"]],
   "5cafc88f615667df": "Creating a Bot",
   "a069b8e067b76254": "Waiting for you",
+  "2c8f2ebb62f8fddb": "Revisando hilos recientes",
   "d81010540a986c58": "Closing a question",
   "a8b5e857ce63a303": "Sending a message",
   "29e1cd2e00442fca": "Starting a worker",
@@ -24176,13 +24177,36 @@
       }
     ]
   ],
+  "6eac42675434e5f2": ["No enviado: ", ["reason"]],
+  "6fb9e57bf6373f78": "Para",
+  "12bcf0e09fc0d808": "Cc",
+  "ffbd2cdbda881c1f": "Cco",
   "b0297272e5623064": "No se pudo completar. Inténtalo de nuevo.",
+  "e6df1698599636f7": ["Más de 25 MB, no adjuntado: ", ["names"]],
   "570fd02e18146ebb": ["Borrador de correo: ", ["question"]],
   "57106bc3bc7efa0e": ["Borrador de mensaje: ", ["question"]],
   "b3180b819074eda9": "Asunto",
   "e2c2c843f4aa24b3": "Cuerpo del correo",
   "9f1bbc156f0ffe1f": "Mensaje",
   "28d19e49e8473310": ["Resuelta: ", ["reason"]],
+  "e277f026ba1e290b": "Enviando",
+  "f5f701dcd64adcb4": [
+    "Enviado con tus cambios desde ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "3f8062c2eb47d6d4": [
+    "Enviado desde ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e866a0d57b14d537": "Esperando aprobación en Behest",
+  "fdc33292ebed26f1": "No enviado",
+  "4c887b4418a90d84": "Behest no lo confirmó. Revisa tu carpeta de enviados antes de volver a enviarlo.",
   "02b59400b8d40a33": "Aprobado con tus cambios. Esperando al Bot.",
   "93912e07843c4f14": "Aprobado con tus cambios",
   "8a0902352bd18b99": "Aprobado. Esperando al Bot.",
@@ -24193,13 +24217,46 @@
   "d741516a1e9aeb6b": "Respondida",
   "95455587b8a90cca": "Tu respuesta no llegó al Bot.",
   "35199634f3fc1706": "Enviar de nuevo",
+  "dbf02a24dea3b8bb": "Demasiado largo para enviar.",
+  "475e8515cbedfc39": "Añade a alguien a quien enviarlo.",
+  "743be81b303b0edf": "Un destinatario no es una dirección de correo.",
+  "44509e4d7909bfa9": "Se pueden adjuntar hasta 10 archivos a un correo.",
+  "4bd8ae105f92e834": "Un archivo no se subió. Quítalo para enviar.",
+  "263139b18958d976": "Subiendo archivos",
   "550b3f569de7f2fc": "Para",
   "6409b809baa10369": "Asunto",
-  "dbf02a24dea3b8bb": "Demasiado largo para enviar.",
+  "d3fe4d253c91938a": "De",
+  "eb81860555570250": "Cc y Cco",
+  "9810cad8ea91594b": "Suelta para adjuntar al correo",
   "08384fa5c35eb921": "Descartar",
   "27bad61b4fa170da": "Enviar",
   "2e91d614f0c4c1e0": "Resuelta",
   "899ff727727fb6d3": "Descartada",
+  "b8ec165d30de2072": "De",
+  "d2a4bd487e0f39e7": ["Quitar ", ["address"]],
+  "f46caa34fab963ba": "Nombre o correo",
+  "2c4de3e3c8a2a8b9": ["Quitar ", ["name"]],
+  "af60fac8ab5dee03": [
+    "Respondiendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "28bae94494b3baf7": [
+    "Respondiendo a ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8db68acc7b15d9c0": "No subido",
+  "585c0adba553841b": "Adjuntar",
   "99c0961ffe42d09d": "Chat grupal de Bots",
   "36ef2b597abd98d1": "otro Bot",
   "fefea8f634d14e3d": "otro hilo",

@@ -5257,14 +5257,117 @@ Check the login screen.
             "type": "string",
             "minLength": 1,
             "maxLength": 4000
+          },
+          "mail": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "The Behest mailbox id it goes out from (whoami). A reply goes from its thread's mailbox, so leave it out there."
+              },
+              "to": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 320
+                },
+                "maxItems": 50
+              },
+              "cc": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 320
+                },
+                "maxItems": 50
+              },
+              "bcc": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 320
+                },
+                "maxItems": 50
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "uploadId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "name": {
+                          "type": "string",
+                          "maxLength": 255
+                        }
+                      },
+                      "required": [
+                        "uploadId"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "messageId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "attachmentId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        }
+                      },
+                      "required": [
+                        "messageId",
+                        "attachmentId",
+                        "name"
+                      ]
+                    }
+                  ]
+                },
+                "maxItems": 10,
+                "description": "Files: an uploadId from behest attachments upload, or a file a mail carries (messageId, attachmentId, name)."
+              },
+              "replyTo": {
+                "type": "object",
+                "properties": {
+                  "threadId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "threadId"
+                ],
+                "description": "A reply in this Behest thread, to its latest message, which the card shows. It goes to that message's sender with Re: and its subject, so to and subject are left out; add others with cc."
+              }
+            },
+            "description": "Email only, for mail you send through Behest: from (mailbox id), to, cc, bcc, attachments, and replyTo."
           }
         },
         "required": [
           "kind",
-          "to",
           "body"
         ],
-        "description": "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for Julio to edit, with the options Send and Discard. Send reaches you with the text to send exactly as written."
+        "description": "When you ask to send an email or message you wrote: kind, to, subject (emails), body. The card shows it for Julio to edit, with the options Send and Discard. For an email from a Behest mailbox, add mail instead of to: Nuko then sends it through Behest when he presses Send, exactly as he left it, and tells you how it went; never send it yourself. Without mail, Send reaches you with the text to send exactly as written."
       },
       "overrideAlreadyHandled": {
         "type": "boolean",
@@ -5446,6 +5549,173 @@ Check the login screen.
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 4000
+                      },
+                      "mail": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "object",
+                            "properties": {
+                              "mailboxId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500,
+                                "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                              },
+                              "address": {
+                                "type": "string",
+                                "minLength": 2,
+                                "maxLength": 320,
+                                "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                              }
+                            },
+                            "required": [
+                              "mailboxId",
+                              "address"
+                            ]
+                          },
+                          "to": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 320,
+                              "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                            },
+                            "maxItems": 50
+                          },
+                          "cc": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 320,
+                              "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                            },
+                            "maxItems": 50
+                          },
+                          "bcc": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 2,
+                              "maxLength": 320,
+                              "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                            },
+                            "maxItems": 50
+                          },
+                          "attachments": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 255,
+                                  "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                                },
+                                "mimeType": {
+                                  "type": "string",
+                                  "maxLength": 255,
+                                  "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                                },
+                                "sizeBytes": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "file": {
+                                  "type": "object",
+                                  "properties": {
+                                    "type": {
+                                      "type": "string",
+                                      "enum": [
+                                        "behest-message",
+                                        "behest-upload",
+                                        "nuko"
+                                      ]
+                                    },
+                                    "messageId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 500,
+                                      "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                                    },
+                                    "attachmentId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 500,
+                                      "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                                    },
+                                    "uploadId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 500,
+                                      "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                                    }
+                                  },
+                                  "required": [
+                                    "type"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "file"
+                              ]
+                            },
+                            "maxItems": 10
+                          },
+                          "context": {
+                            "type": "object",
+                            "properties": {
+                              "mode": {
+                                "type": "string",
+                                "enum": [
+                                  "reply"
+                                ]
+                              },
+                              "threadId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500,
+                                "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                              },
+                              "messageId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500,
+                                "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                              },
+                              "from": {
+                                "type": "string",
+                                "maxLength": 320,
+                                "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                              },
+                              "subject": {
+                                "type": "string",
+                                "maxLength": 300,
+                                "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                              },
+                              "sentAt": {
+                                "type": "string",
+                                "maxLength": 64,
+                                "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*$"
+                              },
+                              "excerpt": {
+                                "type": "string",
+                                "maxLength": 1000
+                              }
+                            },
+                            "required": [
+                              "mode"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to"
+                        ]
                       }
                     },
                     "required": [

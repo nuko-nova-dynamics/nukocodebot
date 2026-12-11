@@ -4,6 +4,8 @@ import {
   NukoBotChatError,
   type NukoBotChatState,
   NukoBotDraft,
+  type NukoBotDraftMail,
+  type NukoBotDraftMailState,
   NUKO_DRAFT_SEND_OPTION,
   type NukoBotQuestion,
   type NukoBotQuestionAnswer,
@@ -38,6 +40,16 @@ import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
+import {
+  nukoDraftEditOf,
+  nukoDraftSameMail,
+  nukoDraftSendBlock,
+  nukoDraftWithEdit,
+} from "@t3tools/shared/nuko/draftCard";
+import {
+  parseThreadSegmentFromAttachmentId,
+  PENDING_ATTACHMENT_THREAD_SEGMENT,
+} from "../../attachmentStore.ts";
 import { nukoClip } from "./clip.ts";
 import {
   NUKO_SUBJECT_ANSWER_HOLD_MS,
@@ -100,7 +112,10 @@ import {
   listUndeliveredQuestions,
   type QuestionDelivery,
   type QuestionRow,
+  type QuestionMailRecord,
+  type QuestionMailState,
   type QuestionSourceState,
+  setMailStateRow,
   setSourceStateRow,
   rearmDeliveryRow,
   reaskQuestionRow,
@@ -159,6 +174,9 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly movedTo: NukoSharedCard | null;
   /** When Julio answered or the card closed. */
   readonly answeredAt: string | null;
+  /** After Send on an email the server sends through Behest; null otherwise. */
+  readonly mailState: QuestionMailState | null;
+  readonly mailRecord: QuestionMailRecord;
 }
 
 /** A Bot keeps at most this many question cards open; Julio answers before it asks more. */
@@ -318,6 +336,16 @@ export class NukoBotChat extends Context.Service<
         question: NukoStoredQuestion,
         to: Exclude<QuestionSourceState, "open" | "pending">,
         from?: ReadonlyArray<"pending" | "tried">,
+      ) => Effect.Effect<boolean, NukoBotChatError>;
+      /**
+       * Moves a Send's email on in Behest, only from one of `from`; false when a look already
+       * moved it.
+       */
+      readonly mailMove: (
+        question: NukoStoredQuestion,
+        from: ReadonlyArray<QuestionMailState>,
+        to: QuestionMailState,
+        record: QuestionMailRecord,
       ) => Effect.Effect<boolean, NukoBotChatError>;
       /** Closes an open relay card whose worker question was settled where it was asked. */
       readonly closeSettled: (
@@ -517,7 +545,8 @@ const sameDraft = (left: NukoBotDraft, right: NukoBotDraft) =>
   left.kind === right.kind &&
   left.to === right.to &&
   left.subject === right.subject &&
-  left.body === right.body;
+  left.body === right.body &&
+  nukoDraftSameMail(left.mail, right.mail);
 
 const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
   questionId: row.question_id,
@@ -589,15 +618,60 @@ const draftAnswer = (
   if (answer.option !== NUKO_DRAFT_SEND_OPTION) {
     return sent === null ? answer : "Only Send carries the draft.";
   }
-  if (sent === null) return { option: answer.option, draft };
-  if (sent.kind !== draft.kind || sent.to !== draft.to) {
-    return "The draft's recipient cannot change.";
+  // An app that cannot show an email's mail fields would approve what Julio never saw.
+  if (draft.mail !== undefined && sent?.mail === undefined) {
+    return "This app can't show every field of this email. Update Nuko to send it.";
   }
+  if (sent === null) return { option: answer.option, draft };
+  if (sent.kind !== draft.kind) return "The draft's kind cannot change.";
   if ((sent.subject === undefined) !== (draft.subject === undefined)) {
     return "The draft's subject line cannot be added or removed.";
   }
   if (sent.body.trim() === "") return "The draft is empty.";
-  return { option: answer.option, draft: sent };
+  if (draft.mail === undefined || sent.mail === undefined) {
+    if (sent.mail !== undefined) return "That draft has no mail fields to send.";
+    if (sent.to !== draft.to) return "The draft's recipient cannot change.";
+    return { option: answer.option, draft: sent };
+  }
+  const mailRefused = nukoDraftMailRefusal(draft.mail, sent.mail);
+  if (mailRefused !== null) return mailRefused;
+  if (draft.mail.context !== undefined && sent.subject !== draft.subject) {
+    return "A reply's subject cannot change.";
+  }
+  const edit = nukoDraftEditOf(sent);
+  const blocked = nukoDraftSendBlock(draft, edit);
+  if (blocked !== null) return `The draft cannot go: ${blocked}.`;
+  // The one-line recipient is the server's, written from the recipients he left.
+  return { option: answer.option, draft: nukoDraftWithEdit(draft, edit) };
+};
+
+/** A file Julio added on the card: an upload this server holds and no thread has claimed. */
+const nukoIsPendingAttachmentId = (attachmentId: string) =>
+  parseThreadSegmentFromAttachmentId(attachmentId) === PENDING_ATTACHMENT_THREAD_SEGMENT;
+
+/**
+ * Why the mail fields Julio sent are refused: what it replies to stays, and the only files it
+ * may carry are the Bot's own and ones he added on the card.
+ */
+const nukoDraftMailRefusal = (asked: NukoBotDraftMail, sent: NukoBotDraftMail): string | null => {
+  if (JSON.stringify(asked.context ?? null) !== JSON.stringify(sent.context ?? null)) {
+    return "What the email replies to cannot change.";
+  }
+  // Behest's reply goes to the sender of the mail it answers: the card shows who, fixed.
+  if (asked.context !== undefined && JSON.stringify(asked.to) !== JSON.stringify(sent.to)) {
+    return "Whom a reply goes to cannot change. Add others in Cc.";
+  }
+  const botFiles = new Set((asked.attachments ?? []).map((file) => JSON.stringify(file)));
+  for (const file of sent.attachments ?? []) {
+    if (file.file.type === "nuko") {
+      if (!nukoIsPendingAttachmentId(file.file.attachmentId)) {
+        return "A file on the email is not one added on the card.";
+      }
+    } else if (!botFiles.has(JSON.stringify(file))) {
+      return "A file on the email is not one the Bot attached.";
+    }
+  }
+  return null;
 };
 
 /** Ticked options in card order, each once, so the same picks always store the same answer. */
@@ -637,6 +711,7 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
   const aboveComposer = row.anchor === "composer";
   const draft = parseDraft(row.draft_json);
   const sentDraft = sentDraftOf(answer);
+  const mail = mailStateOf(row);
   return {
     questionId: row.question_id,
     createdAt: row.created_at,
@@ -648,6 +723,7 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
     ...(row.multi_select === 1 ? { multiSelect: true } : {}),
     ...(draft === null ? {} : { draft }),
     ...(sentDraft === null ? {} : { sentDraft }),
+    ...(mail === null ? {} : { mail }),
     // Closed cards stay `answered` + `delivered` on the wire so older apps decode and settle them.
     status: row.status === "open" ? "open" : "answered",
     answer: shown,
@@ -704,7 +780,31 @@ const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   askedRunId: row.asked_run_id,
   anchor: row.anchor,
   startRequested: row.start_requested === 1,
+  mailState: row.mail_state,
+  mailRecord: parseMailRecord(row.mail_json),
 });
+
+const parseMailRecord = (json: string | null): QuestionMailRecord => {
+  if (json === null) return {};
+  try {
+    const value = JSON.parse(json) as Record<string, unknown>;
+    const record: Record<string, string> = {};
+    for (const key of ["messageId", "heldId", "reason"]) {
+      if (typeof value[key] === "string") record[key] = value[key];
+    }
+    return record;
+  } catch {
+    return {};
+  }
+};
+
+/** What Julio's app shows of a Send's email in Behest. */
+const mailStateOf = (row: QuestionRow): NukoBotDraftMailState | null => {
+  if (row.mail_state === null) return null;
+  const reason = parseMailRecord(row.mail_json).reason;
+  const state = row.mail_state === "pending" ? "sending" : row.mail_state;
+  return reason === undefined ? { state } : { state, reason: nukoClip(reason, 500) };
+};
 
 /** A card here about a subject as a linked machine sees it, or as a `shared` row copies it. */
 export const nukoSubjectCardOf = (
@@ -1503,6 +1603,11 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     ),
     sourceMove: (question, to, from) =>
       setSourceStateRow(sql, question.questionId, to, from).pipe(Effect.mapError(unreadable)),
+    mailMove: (question, from, to, record) =>
+      setMailStateRow(sql, question.questionId, from, to, record).pipe(
+        Effect.mapError(unreadable),
+        Effect.tap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
+      ),
     closeSettled: (question, reason) =>
       now.pipe(
         Effect.flatMap((at) =>

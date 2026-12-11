@@ -256,7 +256,24 @@ const QUESTION_COLUMNS = [
   ["shared_json", "TEXT"],
   ["announce_pending", "INTEGER NOT NULL DEFAULT 0"],
   ["draft_json", "TEXT"],
+  ["mail_state", "TEXT"],
+  ["mail_json", "TEXT"],
 ] as const;
+
+/**
+ * Where an email the server sends through Behest stands after Julio's Send: `pending` until its
+ * files are in Behest, `sending` once the one send went out with no answer yet, then `sent`,
+ * `held` for an approval in Behest, `failed` (it did not go) or `unsure` (no answer, so it may
+ * have gone). Null for every other card.
+ */
+export type QuestionMailState = "pending" | "sending" | "sent" | "held" | "failed" | "unsure";
+
+/** What Behest answered, as `mail_json`. */
+export interface QuestionMailRecord {
+  readonly messageId?: string;
+  readonly heldId?: string;
+  readonly reason?: string;
+}
 
 /**
  * Where Julio's answer to a card that relays a worker's question stands with that worker: `open`
@@ -336,6 +353,10 @@ export interface QuestionRow {
   readonly announce_pending: number;
   /** The email or message the card asks to send, as `NukoBotDraft` JSON; null for none. */
   readonly draft_json: string | null;
+  /** After Send on an email the server sends through Behest; null otherwise. */
+  readonly mail_state: QuestionMailState | null;
+  /** `QuestionMailRecord` JSON. */
+  readonly mail_json: string | null;
 }
 
 export const insertQuestion = (
@@ -670,8 +691,26 @@ export const recordAnswerRow = (
     UPDATE nuko_bot_questions
     SET status = 'answered', answer_json = ${JSON.stringify(answer)}, answered_at = ${at},
       answer_source = ${source}, delivery = 'pending', delivery_attempt = 0, delivery_since = ${at},
-      source_state = CASE WHEN source_json IS NULL THEN NULL ELSE 'pending' END
+      source_state = CASE WHEN source_json IS NULL THEN NULL ELSE 'pending' END,
+      mail_state = ${"option" in answer && answer.draft?.mail !== undefined ? "pending" : null}
     WHERE question_id = ${questionId} AND status = 'open'
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/**
+ * Moves a Send's email on in Behest, only from one of `from`: a look that finds it moved already
+ * leaves it, so no step runs twice.
+ */
+export const setMailStateRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  from: ReadonlyArray<QuestionMailState>,
+  to: QuestionMailState,
+  record: QuestionMailRecord,
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions SET mail_state = ${to}, mail_json = ${JSON.stringify(record)}
+    WHERE question_id = ${questionId} AND ${sql.in("mail_state", from)}
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 

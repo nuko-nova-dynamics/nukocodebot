@@ -78,13 +78,85 @@ export const NUKO_BOT_DRAFT_BODY_MAX_CHARS = 4_000;
 export const NUKO_DRAFT_SEND_OPTION = 0;
 export const NUKO_DRAFT_DISCARD_OPTION = 1;
 
+export const NUKO_BOT_DRAFT_RECIPIENTS_MAX = 50;
+export const NUKO_BOT_DRAFT_ATTACHMENTS_MAX = 10;
+/** Behest takes files up to 25 MB. */
+export const NUKO_BOT_DRAFT_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+const NUKO_BOT_DRAFT_EXCERPT_MAX_CHARS = 1_000;
+
+/** One email address, bare or as `Name <address>`. */
+const DraftAddress = Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(320), OneLine);
+const DraftRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500), OneLine);
+const DraftRecipients = Schema.Array(DraftAddress).check(
+  Schema.isMaxLength(NUKO_BOT_DRAFT_RECIPIENTS_MAX),
+);
+
+/** A file on an email draft, and where its bytes are. */
+export const NukoBotDraftAttachment = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255), OneLine),
+  mimeType: Schema.optional(Schema.String.check(Schema.isMaxLength(255), OneLine)),
+  sizeBytes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  file: Schema.Union([
+    /** A file a mail in Behest carries, which the Bot attached. */
+    Schema.Struct({
+      type: Schema.Literal("behest-message"),
+      messageId: DraftRef,
+      attachmentId: DraftRef,
+    }),
+    /** A file the Bot sent to a Behest upload link. */
+    Schema.Struct({ type: Schema.Literal("behest-upload"), uploadId: DraftRef }),
+    /** A file Julio added on the card, held by this server until the email goes. */
+    Schema.Struct({ type: Schema.Literal("nuko"), attachmentId: DraftRef }),
+  ]),
+});
+export type NukoBotDraftAttachment = typeof NukoBotDraftAttachment.Type;
+
+/**
+ * The mail fields of an email the server sends through Behest when Julio presses Send. Julio can
+ * change the mailbox it goes from, the recipients and the files; never what it replies to.
+ */
+export const NukoBotDraftMail = Schema.Struct({
+  /** The Behest mailbox it goes out from. */
+  from: Schema.Struct({ mailboxId: DraftRef, address: DraftAddress }),
+  to: DraftRecipients,
+  cc: Schema.optional(DraftRecipients),
+  bcc: Schema.optional(DraftRecipients),
+  attachments: Schema.optional(
+    Schema.Array(NukoBotDraftAttachment).check(Schema.isMaxLength(NUKO_BOT_DRAFT_ATTACHMENTS_MAX)),
+  ),
+  /**
+   * A reply in a Behest thread; absent for a new email. The server pins the message it answers
+   * (the thread's latest when the card was made) and fills the rest from Behest, so the card
+   * shows what it answers.
+   */
+  context: Schema.optional(
+    Schema.Struct({
+      mode: Schema.Literal("reply"),
+      threadId: Schema.optional(DraftRef),
+      messageId: Schema.optional(DraftRef),
+      from: Schema.optional(Schema.String.check(Schema.isMaxLength(320), OneLine)),
+      subject: Schema.optional(
+        Schema.String.check(Schema.isMaxLength(NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS), OneLine),
+      ),
+      sentAt: Schema.optional(Schema.String.check(Schema.isMaxLength(64), OneLine)),
+      excerpt: Schema.optional(
+        Schema.String.check(Schema.isMaxLength(NUKO_BOT_DRAFT_EXCERPT_MAX_CHARS)),
+      ),
+    }),
+  ),
+});
+export type NukoBotDraftMail = typeof NukoBotDraftMail.Type;
+
 /**
  * An email or message a Bot wants to send, shown on its question card for Julio to edit. Send on
- * the card is his approval: it answers the card with the text as he left it.
+ * the card is his approval: it answers the card with the draft as he left it.
  */
 export const NukoBotDraft = Schema.Struct({
   kind: Schema.Literals(["email", "message"]),
-  /** Who gets it. Julio cannot change it on the card. */
+  /**
+   * Who gets it, as one line. With `mail`, the server writes it from `mail.to`; without, Julio
+   * cannot change it on the card.
+   */
   to: Schema.String.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(NUKO_BOT_DRAFT_TO_MAX_CHARS),
@@ -97,8 +169,22 @@ export const NukoBotDraft = Schema.Struct({
     Schema.isMinLength(1),
     Schema.isMaxLength(NUKO_BOT_DRAFT_BODY_MAX_CHARS),
   ),
+  /** An email the server sends through Behest on Send. Absent: the Bot sends it itself. */
+  mail: Schema.optional(NukoBotDraftMail),
 });
 export type NukoBotDraft = typeof NukoBotDraft.Type;
+
+/**
+ * Where an email the server sends through Behest stands after Send: `sending` until Behest
+ * answers, then `sent`, `held` (it waits for an approval in Behest), `failed` (it did not go), or
+ * `unsure` (Behest did not answer, so it may have gone).
+ */
+export const NukoBotDraftMailState = Schema.Struct({
+  state: Schema.Literals(["sending", "sent", "held", "failed", "unsure"]),
+  /** Why it failed or waits, in Behest's words. */
+  reason: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type NukoBotDraftMailState = typeof NukoBotDraftMailState.Type;
 
 export const NukoBotChatEvent = Schema.Union([
   Schema.Struct({
@@ -280,6 +366,8 @@ export const NukoBotQuestion = Schema.Struct({
   draft: Schema.optional(NukoBotDraft),
   /** After Send: the draft as Julio sent it, edited or not. */
   sentDraft: Schema.optional(NukoBotDraft),
+  /** After Send on an email the server sends: where it stands in Behest. */
+  mail: Schema.optional(NukoBotDraftMailState),
   /** Every option Julio picked, in card order. Absent from older servers: read `answer.option`. */
   picked: Schema.optional(Schema.Array(OptionIndex)),
   answeredAt: Schema.NullOr(IsoDateTime),
@@ -368,6 +456,38 @@ export const NukoQuestionStateInput = Schema.Struct({
   questionId: NukoBotQuestionId,
 });
 export type NukoQuestionStateInput = typeof NukoQuestionStateInput.Type;
+
+/** The mailboxes an email draft card can send from, read from the Bot's Behest. */
+export const NukoDraftMailboxesInput = Schema.Struct({
+  threadId: ThreadId,
+  questionId: NukoBotQuestionId,
+});
+export type NukoDraftMailboxesInput = typeof NukoDraftMailboxesInput.Type;
+
+export const NukoDraftMailboxes = Schema.Struct({
+  mailboxes: Schema.Array(
+    Schema.Struct({
+      mailboxId: Schema.String,
+      address: Schema.String,
+      displayName: Schema.optional(Schema.String),
+    }),
+  ),
+});
+export type NukoDraftMailboxes = typeof NukoDraftMailboxes.Type;
+
+/** Contacts in the sending mailbox that match what Julio types in To, Cc or Bcc. */
+export const NukoDraftContactsInput = Schema.Struct({
+  threadId: ThreadId,
+  questionId: NukoBotQuestionId,
+  mailboxId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  query: Schema.String.check(Schema.isMaxLength(200)),
+});
+export type NukoDraftContactsInput = typeof NukoDraftContactsInput.Type;
+
+export const NukoDraftContacts = Schema.Struct({
+  contacts: Schema.Array(Schema.Struct({ name: Schema.String, address: Schema.String })),
+});
+export type NukoDraftContacts = typeof NukoDraftContacts.Type;
 
 /** Send again on a card whose answer did not reach the Bot. The stored answer goes out. */
 export const NukoQuestionRetryInput = Schema.Struct({
@@ -570,6 +690,8 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   inspectToolsOn: "nuko.botChat.inspectToolsOn",
   projectTools: "nuko.botChat.projectTools",
   questionState: "nuko.botChat.questionState",
+  draftMailboxes: "nuko.botChat.draftMailboxes",
+  draftContacts: "nuko.botChat.draftContacts",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -707,6 +829,16 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: Schema.NullOr(NukoBotQuestion),
     error,
   }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.draftMailboxes, {
+    payload: NukoDraftMailboxesInput,
+    success: NukoDraftMailboxes,
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.draftContacts, {
+    payload: NukoDraftContactsInput,
+    success: NukoDraftContacts,
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
@@ -738,6 +870,10 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.projectTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.questionState]: AuthOrchestrationReadScope,
+  // Lookups through the Bot's Behest agent, for whoever can answer its cards. Queries, so the
+  // client does not guard them; the server still asks for the operate scope.
+  [NUKO_BOT_CHAT_WS_METHODS.draftMailboxes]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.draftContacts]: AuthOrchestrationOperateScope,
   ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
@@ -765,4 +901,6 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.projectTools]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.questionState]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.draftMailboxes]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.draftContacts]: "nukoBotChat",
 } as const;

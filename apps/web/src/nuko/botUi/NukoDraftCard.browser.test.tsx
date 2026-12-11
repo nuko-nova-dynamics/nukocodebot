@@ -42,6 +42,11 @@ vi.mock(
   },
 );
 
+// The fake server takes no uploads: a file Julio adds is held as this upload id.
+vi.mock(import("./draftFileUpload"), () => ({
+  uploadDraftFile: async () => "pending-11111111-2222-4333-8444-555555555555-png",
+}));
+
 vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
@@ -104,6 +109,17 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
       }),
     ),
   );
+  const mailboxes = answerRpc(NUKO_BOT_CHAT_WS_METHODS.draftMailboxes, () =>
+    Effect.succeed({
+      mailboxes: [
+        { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        { mailboxId: "mb_gmail", address: "julio@gmail.example" },
+      ],
+    }),
+  );
+  const contacts = answerRpc(NUKO_BOT_CHAT_WS_METHODS.draftContacts, () =>
+    Effect.succeed({ contacts: [{ name: "Ana Ruiz", address: "ana.ruiz@example.com" }] }),
+  );
   const answers: Array<NukoQuestionAnswerInput> = [];
   const answerHandler = answerRpc(
     NUKO_BOT_CHAT_WS_METHODS.answerQuestion,
@@ -148,6 +164,8 @@ async function openDraftChat(name: string, card: NukoBotQuestion) {
     [Symbol.asyncDispose]: async () => {
       await screen[Symbol.asyncDispose]();
       answerHandler[Symbol.dispose]();
+      mailboxes[Symbol.dispose]();
+      contacts[Symbol.dispose]();
       subscribe[Symbol.dispose]();
       env[Symbol.dispose]();
       style.remove();
@@ -215,5 +233,95 @@ describe("Bot draft card", () => {
     await expect.element(page.getByText("Sent from my phone.")).toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Email body" })).not.toBeInTheDocument();
     expect(ctx.answers).toEqual([]);
+  });
+
+  it("sends an email with the mailbox, recipients and files Julio left on the card", async () => {
+    const mailDraft: NukoBotDraft = {
+      kind: "email",
+      to: "management@elev8tionfitness.com",
+      body: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
+      subject: "Membership freeze",
+      mail: {
+        from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+        to: ["management@elev8tionfitness.com"],
+        attachments: [
+          { name: "form.pdf", file: { type: "behest-upload", uploadId: "uploads/a/b/form.pdf" } },
+        ],
+      },
+    };
+    await using ctx = await openDraftChat("bot-draft-mail", {
+      ...draftCard("draft-mail"),
+      question: "Send this email to Elev8tion?",
+      draft: mailDraft,
+    });
+    const card = ctx.card();
+    await userEvent.click(card.getByRole("combobox", { name: "From" }));
+    await userEvent.click(page.getByRole("option", { name: "julio@gmail.example" }));
+    await userEvent.click(card.getByRole("button", { name: "Cc and Bcc" }));
+    await userEvent.type(card.getByRole("combobox", { name: "Cc" }), "ana");
+    await userEvent.click(page.getByRole("option", { name: /Ana Ruiz/ }));
+    await userEvent.type(card.getByRole("combobox", { name: "Bcc" }), "me@example.com,");
+    await userEvent.click(card.getByRole("button", { name: "Remove form.pdf" }));
+    const body = card.getByRole("textbox", { name: "Email body" });
+    await userEvent.click(body);
+    const image = new File([new Uint8Array([137, 80, 78, 71])], "receipt.png", {
+      type: "image/png",
+    });
+    const paste = new DataTransfer();
+    paste.items.add(image);
+    body
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: paste, bubbles: true, cancelable: true }),
+      );
+    await expect.element(card.getByText("receipt.png")).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Send", exact: true }));
+
+    await vi.waitFor(() =>
+      expect(ctx.answers).toEqual([
+        expect.objectContaining({
+          questionId: "draft-mail",
+          answer: {
+            option: 0,
+            draft: {
+              ...mailDraft,
+              to: "management@elev8tionfitness.com",
+              mail: {
+                from: { mailboxId: "mb_gmail", address: "julio@gmail.example" },
+                to: ["management@elev8tionfitness.com"],
+                cc: ["Ana Ruiz <ana.ruiz@example.com>"],
+                bcc: ["me@example.com"],
+                attachments: [
+                  {
+                    name: "receipt.png",
+                    mimeType: "image/png",
+                    sizeBytes: 4,
+                    file: {
+                      type: "nuko",
+                      attachmentId: "pending-11111111-2222-4333-8444-555555555555-png",
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      ]),
+    );
+    ctx.push({
+      ...draftCard("draft-mail"),
+      question: "Send this email to Elev8tion?",
+      draft: mailDraft,
+      status: "answered",
+      answer: { option: 0 },
+      picked: [0],
+      sentDraft: ("option" in ctx.answers[0]!.answer ? ctx.answers[0]!.answer.draft : undefined)!,
+      mail: { state: "sent" },
+      answeredAt: "2026-12-09T15:02:00.000Z",
+      delivery: "pending",
+    });
+    await expect
+      .element(card.getByText(/^Sent with your edits from\s*julio@gmail\.example$/))
+      .toBeVisible();
   });
 });
