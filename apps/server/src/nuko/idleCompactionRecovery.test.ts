@@ -521,7 +521,10 @@ it.effect("compacts after an upgrade from a server that dropped the Bot's /compa
   Effect.gen(function* () {
     const threadId = ThreadId.make("flush-upgrade");
     const bot = yield* setup({ id: threadId, bot: true, usedTokens: 150_000, expiresInMs: minute });
-    yield* Effect.scoped(bot.start.pipe(Effect.andThen(TestClock.adjust(1))));
+    // The startup prune of expired compaction rows takes one more scheduler turn before the flush.
+    yield* Effect.scoped(
+      bot.start.pipe(Effect.andThen(TestClock.adjust(1)), Effect.andThen(Effect.yieldNow)),
+    );
     assert.lengthOf(yield* bot.flushes, 1);
     const flushRun = yield* completeFlushRun(threadId);
     // The old server's dispatch lands during the capture, is dropped, and keeps its receipt.

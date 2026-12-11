@@ -11,7 +11,7 @@ import {
   type OrchestrationV2TurnItem,
   type RsiTelemetryCategory,
   type RsiTelemetryTriggerKind,
-  type ThreadId,
+  ThreadId,
   type UsageModelPriceOverride,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -80,10 +80,114 @@ export interface FallbackTokenRate {
 }
 
 /**
+ * Canonical model aliases for pricing lookup when a provider alias is missing or carries zeroed
+ * placeholder rates in `usage-model-rates.json` (for example `gpt-sol-latest` -> `gpt-6.2-sol`).
+ */
+const MODEL_RATE_ALIASES: Readonly<Record<string, string>> = {
+  "gpt-sol-latest": "gpt-6.2-sol",
+};
+
+const splitModelIdentifier = (model: string | null | undefined) => {
+  const trimmed = (model ?? "").trim();
+  if (trimmed === "") {
+    return { trimmed: "", providerPrefix: "", bare: "", bracketSuffix: "" };
+  }
+  const bracketIdx = trimmed.indexOf("[");
+  const withoutBracket = bracketIdx === -1 ? trimmed : trimmed.slice(0, bracketIdx);
+  const bracketSuffix = bracketIdx === -1 ? "" : trimmed.slice(bracketIdx);
+  const slashIdx = withoutBracket.lastIndexOf("/");
+  const providerPrefix = slashIdx === -1 ? "" : withoutBracket.slice(0, slashIdx + 1);
+  const bare = slashIdx === -1 ? withoutBracket : withoutBracket.slice(slashIdx + 1);
+  return { trimmed, providerPrefix, bare, bracketSuffix };
+};
+
+const normalizeBareModelName = (model: string | null | undefined): string =>
+  splitModelIdentifier(model).bare.toLowerCase();
+
+export function resolvePricingModelAlias(model: string | null | undefined): string {
+  const { trimmed, providerPrefix, bare, bracketSuffix } = splitModelIdentifier(model);
+  if (trimmed === "") return "";
+  const canonicalBare = MODEL_RATE_ALIASES[bare.toLowerCase()];
+  if (canonicalBare === undefined) return trimmed;
+  return `${providerPrefix}${canonicalBare}${bracketSuffix}`;
+}
+
+/**
+ * Returns pricing lookup candidates in precedence order: all provider-qualified keys
+ * (`raw`, `qualifiedCanonical`, `qualifiedRawBase`, `qualifiedCanonicalBase`) BEFORE bare keys
+ * (`bareRaw`, `bareCanonical`, `bareRawBase`, `bareCanonicalBase`), so a bare bracketed alias
+ * override never beats a provider-qualified base override.
+ */
+const resolvePricingModelCandidates = (model: string | null | undefined): ReadonlyArray<string> => {
+  const { trimmed, providerPrefix, bare, bracketSuffix } = splitModelIdentifier(model);
+  if (trimmed === "") return [];
+  const candidates: Array<string> = [trimmed];
+  const add = (candidate: string) => {
+    if (candidate !== "" && !candidates.includes(candidate)) {
+      candidates.push(candidate);
+    }
+  };
+  const canonicalBare = MODEL_RATE_ALIASES[bare.toLowerCase()];
+
+  if (providerPrefix !== "") {
+    if (canonicalBare !== undefined) {
+      add(`${providerPrefix}${canonicalBare}${bracketSuffix}`);
+    }
+    if (bracketSuffix !== "") {
+      add(`${providerPrefix}${bare}`);
+      if (canonicalBare !== undefined) {
+        add(`${providerPrefix}${canonicalBare}`);
+      }
+    }
+  }
+
+  add(`${bare}${bracketSuffix}`);
+  if (canonicalBare !== undefined) {
+    add(`${canonicalBare}${bracketSuffix}`);
+  }
+  if (bracketSuffix !== "") {
+    add(bare);
+    if (canonicalBare !== undefined) {
+      add(canonicalBare);
+    }
+  }
+
+  return candidates;
+};
+
+const hasPositiveRate = (
+  rate: ReturnType<typeof lookupRate>,
+): rate is NonNullable<ReturnType<typeof lookupRate>> =>
+  rate !== null &&
+  (rate.inputCostPerToken > 0 ||
+    rate.outputCostPerToken > 0 ||
+    rate.cacheReadCostPerToken > 0 ||
+    rate.cacheCreationCostPerToken > 0);
+
+/**
  * Grounded USD-per-token fallback pricing used before an external LiteLLM rate table is loaded
- * or when a model identifier is not yet present in the fetched table.
+ * or when a model identifier is not yet present (or carries zeroed rates) in the fetched table.
+ * More specific model prefixes appear before broader family keys.
  */
 export const FALLBACK_MODEL_RATES: Readonly<Record<string, FallbackTokenRate>> = {
+  "claude-opus-5": {
+    inputPerToken: 4 / 1_000_000,
+    outputPerToken: 20 / 1_000_000,
+    cacheReadPerToken: 0.2 / 1_000_000,
+    cacheCreationPerToken: 5 / 1_000_000,
+  },
+  "claude-fable": {
+    inputPerToken: 8 / 1_000_000,
+    outputPerToken: 40 / 1_000_000,
+    cacheReadPerToken: 0.2 / 1_000_000,
+    cacheCreationPerToken: 10 / 1_000_000,
+  },
+  "claude-haiku-5": {
+    inputPerToken: 0.1 / 1_000_000,
+    outputPerToken: 0.5 / 1_000_000,
+    cacheReadPerToken: 0.01 / 1_000_000,
+    cacheCreationPerToken: 0.125 / 1_000_000,
+  },
   "claude-opus": {
     inputPerToken: 15 / 1_000_000,
     outputPerToken: 75 / 1_000_000,
@@ -102,6 +206,30 @@ export const FALLBACK_MODEL_RATES: Readonly<Record<string, FallbackTokenRate>> =
     cacheReadPerToken: 0.08 / 1_000_000,
     cacheCreationPerToken: 1.0 / 1_000_000,
   },
+  "gpt-6.2-astra": {
+    inputPerToken: 8 / 1_000_000,
+    outputPerToken: 40 / 1_000_000,
+    cacheReadPerToken: 0.4 / 1_000_000,
+    cacheCreationPerToken: 10 / 1_000_000,
+  },
+  "gpt-6.2-sol": {
+    inputPerToken: 2 / 1_000_000,
+    outputPerToken: 10 / 1_000_000,
+    cacheReadPerToken: 0.1 / 1_000_000,
+    cacheCreationPerToken: 2.5 / 1_000_000,
+  },
+  "gpt-6": {
+    inputPerToken: 2 / 1_000_000,
+    outputPerToken: 10 / 1_000_000,
+    cacheReadPerToken: 0.1 / 1_000_000,
+    cacheCreationPerToken: 2.5 / 1_000_000,
+  },
+  "gpt-sol": {
+    inputPerToken: 2 / 1_000_000,
+    outputPerToken: 10 / 1_000_000,
+    cacheReadPerToken: 0.1 / 1_000_000,
+    cacheCreationPerToken: 2.5 / 1_000_000,
+  },
   "gpt-5": {
     inputPerToken: 1.25 / 1_000_000,
     outputPerToken: 10 / 1_000_000,
@@ -119,6 +247,12 @@ export const FALLBACK_MODEL_RATES: Readonly<Record<string, FallbackTokenRate>> =
     outputPerToken: 10 / 1_000_000,
     cacheReadPerToken: 0.3125 / 1_000_000,
     cacheCreationPerToken: 1.25 / 1_000_000,
+  },
+  "gemini-4-neon": {
+    inputPerToken: 3 / 1_000_000,
+    outputPerToken: 15 / 1_000_000,
+    cacheReadPerToken: 0.15 / 1_000_000,
+    cacheCreationPerToken: 0,
   },
   "gemini-4": {
     inputPerToken: 2 / 1_000_000,
@@ -149,10 +283,10 @@ const roundUsd6 = (value: number): number => {
 };
 
 const resolveFallbackRate = (model: string | null | undefined): FallbackTokenRate => {
-  const normalized = (model ?? "").trim().toLowerCase();
+  const aliased = resolvePricingModelAlias(model);
+  const normalized = aliased.trim().toLowerCase();
   if (normalized === "") return DEFAULT_FALLBACK_RATE;
-  const slash = normalized.lastIndexOf("/");
-  const bare = slash === -1 ? normalized : normalized.slice(slash + 1);
+  const bare = normalizeBareModelName(normalized);
   for (const key of FALLBACK_RATE_KEYS) {
     if (bare.includes(key) || normalized.includes(key)) {
       const rate = FALLBACK_MODEL_RATES[key];
@@ -212,21 +346,33 @@ export function estimateTurnPricingExact(input: EstimateTurnUsdCostInput): Estim
     primaryInputTokens - cachedTokens - cacheCreationTokens,
   );
   const model = (input.model ?? "").trim();
+  const aliasedModel = resolvePricingModelAlias(model);
+  const pricingCandidates = resolvePricingModelCandidates(model);
   const overrideTable =
     input.overrides !== undefined && Object.keys(input.overrides).length > 0
       ? createOverrideRateTable(input.overrides)
       : undefined;
 
-  if (
-    model !== "" &&
-    ((overrideTable !== undefined && overrideTable.has(model)) ||
-      (input.rateTable !== undefined && lookupRate(input.rateTable, model) !== null))
-  ) {
+  const overrideModel =
+    overrideTable === undefined
+      ? undefined
+      : pricingCandidates.find((candidate) => overrideTable.has(candidate));
+
+  const rateTableModel =
+    input.rateTable === undefined
+      ? undefined
+      : pricingCandidates.find((candidate) =>
+          hasPositiveRate(lookupRate(input.rateTable!, candidate)),
+        );
+
+  const pricedModel = overrideModel ?? rateTableModel;
+
+  if (pricedModel !== undefined) {
     const rateTable = input.rateTable ?? new Map();
     const primaryPriced = priceUsageWithCacheSavings(
       rateTable,
       {
-        model,
+        model: pricedModel,
         totals: {
           uncachedInputTokens: primaryUncachedInputTokens,
           cachedInputTokens: cachedTokens,
@@ -246,7 +392,7 @@ export function estimateTurnPricingExact(input: EstimateTurnUsdCostInput): Estim
       const otherPriced = priceUsageWithCacheSavings(
         rateTable,
         {
-          model,
+          model: pricedModel,
           totals: {
             uncachedInputTokens: otherInputTokens,
             cachedInputTokens: 0,
@@ -269,7 +415,7 @@ export function estimateTurnPricingExact(input: EstimateTurnUsdCostInput): Estim
   }
 
   const uncachedInputTokens = primaryUncachedInputTokens + otherInputTokens;
-  const fallback = resolveFallbackRate(model);
+  const fallback = resolveFallbackRate(aliasedModel || model);
   const cost =
     uncachedInputTokens * fallback.inputPerToken +
     cachedTokens * fallback.cacheReadPerToken +
@@ -293,6 +439,247 @@ export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedT
 
 export function estimateTurnUsdCost(input: EstimateTurnUsdCostInput): number {
   return estimateTurnPricing(input).usdCost;
+}
+
+export interface TaskTurnCostRecord {
+  /** Root task or thread identifier used to group related attempts, retries, and verifier runs. */
+  readonly taskId: string;
+  readonly threadId?: string | undefined;
+  readonly usdCost: number;
+  readonly cacheSavingsUsd?: number | undefined;
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly reasoningTokens?: number | undefined;
+  readonly durationMs?: number | undefined;
+  readonly outcome?: string | undefined;
+  readonly triggerKind?: string | undefined;
+  /** 1-indexed attempt number for the task; values >= 2 count as retry attempts. */
+  readonly attemptNumber?: number | undefined;
+  readonly isRetry?: boolean | undefined;
+  readonly isVerifier?: boolean | undefined;
+  /** Optional explicit resolution marker; when omitted, inferred from turn outcomes. */
+  readonly resolved?: boolean | undefined;
+}
+
+export interface TaskCostRollup {
+  readonly taskId: string;
+  readonly resolved: boolean;
+  readonly totalUsdCost: number;
+  readonly totalCacheSavingsUsd: number;
+  readonly attemptUsdCost: number;
+  readonly retryUsdCost: number;
+  readonly failedTurnUsdCost: number;
+  readonly verifierUsdCost: number;
+  readonly totalTurns: number;
+  readonly attemptCount: number;
+  readonly retryTurns: number;
+  readonly failedTurns: number;
+  readonly verifierTurns: number;
+  readonly totalInputTokens: number;
+  readonly totalOutputTokens: number;
+  readonly totalReasoningTokens: number;
+  readonly totalDurationMs: number;
+}
+
+export interface CostPerResolvedTaskSummary {
+  readonly totalTasks: number;
+  readonly resolvedTasks: number;
+  readonly unresolvedTasks: number;
+  readonly resolutionRate: number;
+  readonly totalUsdCost: number;
+  readonly resolvedOnlyUsdCost: number;
+  readonly wastedUnresolvedUsdCost: number;
+  readonly retryUsdCost: number;
+  readonly failedTurnUsdCost: number;
+  readonly verifierUsdCost: number;
+  /**
+   * Total economic spend across all tasks (attempts, retries, failed turns, verifier runs, and
+   * unresolved tasks) divided by resolved tasks. Null when zero tasks resolved.
+   */
+  readonly costPerResolvedTaskUsd: number | null;
+  /** Mean full lifecycle spend across resolved tasks only. Null when zero tasks resolved. */
+  readonly meanResolvedTaskCostUsd: number | null;
+  readonly tasks: ReadonlyArray<TaskCostRollup>;
+}
+
+const FAILED_TURN_OUTCOMES = new Set(["failed", "interrupted", "cancelled"]);
+
+const safeUsd = (value: number | undefined): number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+
+/**
+ * Pure rollup computing total economic cost per resolved task across attempts, retries, failed
+ * turns, and verifier runs grouped by `taskId`.
+ */
+export function computeCostPerResolvedTask(
+  records: ReadonlyArray<TaskTurnCostRecord>,
+): CostPerResolvedTaskSummary {
+  const byTask = new Map<string, Array<TaskTurnCostRecord>>();
+  for (const record of records) {
+    const key = record.taskId.trim();
+    if (key === "") continue;
+    const list = byTask.get(key);
+    if (list === undefined) {
+      byTask.set(key, [record]);
+    } else {
+      list.push(record);
+    }
+  }
+
+  const tasks: Array<TaskCostRollup> = [];
+  let resolvedTasks = 0;
+  let totalUsdCost = 0;
+  let resolvedOnlyUsdCost = 0;
+  let wastedUnresolvedUsdCost = 0;
+  let totalRetryUsdCost = 0;
+  let totalFailedTurnUsdCost = 0;
+  let totalVerifierUsdCost = 0;
+
+  for (const [taskId, turns] of byTask) {
+    let taskUsd = 0;
+    let taskCacheSavings = 0;
+    let attemptUsd = 0;
+    let retryUsd = 0;
+    let failedUsd = 0;
+    let verifierUsd = 0;
+    let attemptCount = 0;
+    let retryTurns = 0;
+    let failedTurns = 0;
+    let verifierTurns = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalReasoningTokens = 0;
+    let totalDurationMs = 0;
+
+    let sawFailedNonVerifier = false;
+    let explicitResolved: boolean | undefined;
+    let lastNonVerifierOutcome: string | undefined;
+    let lastWorkAttempt = 0;
+    let maxExplicitWorkAttempt = 0;
+    let sawAnyVerifier = false;
+    const verifierOutcomeByAttempt = new Map<number, string>();
+
+    for (const turn of turns) {
+      const cost = safeUsd(turn.usdCost);
+      const cacheSavings = safeUsd(turn.cacheSavingsUsd);
+      const outcome = (turn.outcome ?? "").trim().toLowerCase();
+      const isVerifier = turn.isVerifier === true || turn.triggerKind === "rsi_verifier";
+      const isFailed = FAILED_TURN_OUTCOMES.has(outcome);
+      const explicitAttempt =
+        typeof turn.attemptNumber === "number" &&
+        Number.isFinite(turn.attemptNumber) &&
+        turn.attemptNumber >= 1
+          ? Math.floor(turn.attemptNumber)
+          : undefined;
+
+      taskUsd += cost;
+      taskCacheSavings += cacheSavings;
+      totalInputTokens += safeTokenCount(turn.inputTokens);
+      totalOutputTokens += safeTokenCount(turn.outputTokens);
+      totalReasoningTokens += safeTokenCount(turn.reasoningTokens);
+      totalDurationMs += safeTokenCount(turn.durationMs);
+
+      if (isVerifier) {
+        verifierTurns += 1;
+        verifierUsd += cost;
+        sawAnyVerifier = true;
+        const verifiedAttempt = explicitAttempt ?? lastWorkAttempt;
+        verifierOutcomeByAttempt.set(verifiedAttempt, outcome);
+      } else {
+        attemptCount += 1;
+        attemptUsd += cost;
+        const workAttempt = explicitAttempt ?? attemptCount;
+        lastWorkAttempt = workAttempt;
+        if (explicitAttempt !== undefined && explicitAttempt > maxExplicitWorkAttempt) {
+          maxExplicitWorkAttempt = explicitAttempt;
+        }
+        lastNonVerifierOutcome = outcome;
+
+        const isRetry =
+          turn.isRetry !== undefined
+            ? turn.isRetry
+            : explicitAttempt !== undefined
+              ? explicitAttempt > 1
+              : sawFailedNonVerifier;
+        if (isRetry) {
+          retryTurns += 1;
+          retryUsd += cost;
+        }
+      }
+
+      if (isFailed) {
+        failedTurns += 1;
+        failedUsd += cost;
+        if (!isVerifier) sawFailedNonVerifier = true;
+      }
+      if (turn.resolved !== undefined) {
+        explicitResolved = turn.resolved;
+      }
+    }
+
+    const finalAttemptVerifierOutcome =
+      lastWorkAttempt > 0 ? verifierOutcomeByAttempt.get(lastWorkAttempt) : undefined;
+    const resolved =
+      explicitResolved !== undefined
+        ? explicitResolved
+        : lastWorkAttempt > 0 &&
+          lastNonVerifierOutcome === "completed" &&
+          (!sawAnyVerifier || finalAttemptVerifierOutcome === "completed");
+
+    const roundedTaskUsd = roundUsd6(taskUsd);
+    const rollup: TaskCostRollup = {
+      taskId,
+      resolved,
+      totalUsdCost: roundedTaskUsd,
+      totalCacheSavingsUsd: roundUsd6(taskCacheSavings),
+      attemptUsdCost: roundUsd6(attemptUsd),
+      retryUsdCost: roundUsd6(retryUsd),
+      failedTurnUsdCost: roundUsd6(failedUsd),
+      verifierUsdCost: roundUsd6(verifierUsd),
+      totalTurns: turns.length,
+      attemptCount: Math.max(attemptCount, maxExplicitWorkAttempt),
+      retryTurns,
+      failedTurns,
+      verifierTurns,
+      totalInputTokens,
+      totalOutputTokens,
+      totalReasoningTokens,
+      totalDurationMs,
+    };
+    tasks.push(rollup);
+
+    totalUsdCost += taskUsd;
+    totalRetryUsdCost += retryUsd;
+    totalFailedTurnUsdCost += failedUsd;
+    totalVerifierUsdCost += verifierUsd;
+    if (resolved) {
+      resolvedTasks += 1;
+      resolvedOnlyUsdCost += taskUsd;
+    } else {
+      wastedUnresolvedUsdCost += taskUsd;
+    }
+  }
+
+  const totalTasks = tasks.length;
+  const unresolvedTasks = totalTasks - resolvedTasks;
+  const resolutionRate = totalTasks === 0 ? 0 : resolvedTasks / totalTasks;
+
+  return {
+    totalTasks,
+    resolvedTasks,
+    unresolvedTasks,
+    resolutionRate,
+    totalUsdCost: roundUsd6(totalUsdCost),
+    resolvedOnlyUsdCost: roundUsd6(resolvedOnlyUsdCost),
+    wastedUnresolvedUsdCost: roundUsd6(wastedUnresolvedUsdCost),
+    retryUsdCost: roundUsd6(totalRetryUsdCost),
+    failedTurnUsdCost: roundUsd6(totalFailedTurnUsdCost),
+    verifierUsdCost: roundUsd6(totalVerifierUsdCost),
+    costPerResolvedTaskUsd: resolvedTasks > 0 ? roundUsd6(totalUsdCost / resolvedTasks) : null,
+    meanResolvedTaskCostUsd:
+      resolvedTasks > 0 ? roundUsd6(resolvedOnlyUsdCost / resolvedTasks) : null,
+    tasks,
+  };
 }
 
 const DREAM_TITLE_PATTERN = /\b(?:nightly\s+)?dream\b/iu;
@@ -818,24 +1205,76 @@ function estimateTurnModelCalls(items: ReadonlyArray<OrchestrationV2TurnItem>): 
   return calls;
 }
 
-const resolveOwningBotThreadId = Effect.fn("NukoRsi.resolveOwningBotThreadId")(function* (
+export const resolveOwningBotThreadId = Effect.fn("NukoRsi.resolveOwningBotThreadId")(function* (
   projections: ProjectionStore.ProjectionStoreV2["Service"],
   thread: OrchestrationV2AppThread,
 ) {
   if (nukoIsBot(thread)) return thread.id;
-  if (thread.groupedUnderThreadId != null) {
-    const grouped = yield* projections
-      .findThread(thread.groupedUnderThreadId)
+
+  const visited = new Set<string>();
+  let current: OrchestrationV2AppThread | null = thread;
+  let localBotId: ThreadId | null = null;
+  let linkedBotId: ThreadId | null = null;
+
+  while (current !== null && !visited.has(current.id)) {
+    visited.add(current.id);
+
+    // Stop immediately at any user fork: neither a fork nor any subagent descending from a fork
+    // may leak into Bot telemetry, even if it inherited `linkOrigin.nukoBotThreadId`.
+    if (current.lineage.relationshipToParent === "fork") {
+      return null;
+    }
+
+    const currentId = current.id;
+    if (nukoIsBot(current)) {
+      return currentId;
+    }
+
+    if (localBotId === null && current.groupedUnderThreadId != null) {
+      const grouped = yield* projections
+        .findThread(current.groupedUnderThreadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (grouped !== null && nukoIsBot(grouped)) {
+        localBotId = grouped.id;
+      }
+    }
+
+    const originBotId = current.linkOrigin?.nukoBotThreadId?.trim();
+    if (linkedBotId === null && originBotId !== undefined && originBotId !== "") {
+      linkedBotId = ThreadId.make(originBotId);
+    }
+
+    // If this node is not a subagent and we already identified a local owning Bot, stop here.
+    if (current.lineage.relationshipToParent !== "subagent" && localBotId !== null) {
+      return localBotId;
+    }
+
+    if (current.lineage.parentThreadId === null) {
+      break;
+    }
+
+    const parent: OrchestrationV2AppThread | null = yield* projections
+      .findThread(current.lineage.parentThreadId)
       .pipe(Effect.orElseSucceed(() => null));
-    if (grouped !== null && nukoIsBot(grouped)) return grouped.id;
+    if (parent === null) {
+      // Parent row is missing locally (e.g. remote host or pruned row): preserve explicit remote
+      // `linkOrigin.nukoBotThreadId` or any local Bot found along the walked prefix.
+      break;
+    }
+
+    if (current.lineage.relationshipToParent === "subagent") {
+      current = parent;
+      continue;
+    }
+
+    const parentId = parent.id;
+    if (nukoIsBot(parent)) {
+      return parentId;
+    }
+    break;
   }
-  if (thread.lineage.parentThreadId !== null) {
-    const parent = yield* projections
-      .findThread(thread.lineage.parentThreadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    if (parent !== null && nukoIsBot(parent)) return parent.id;
-  }
-  return null;
+
+  return localBotId ?? linkedBotId;
 });
 
 export function computeCacheHitRate(inputTokens: number, cachedTokens: number): number {

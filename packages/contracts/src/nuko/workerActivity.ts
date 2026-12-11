@@ -11,6 +11,17 @@ export const NukoWorkerLastItem = Schema.Struct({
 });
 export type NukoWorkerLastItem = typeof NukoWorkerLastItem.Type;
 
+export const NukoWorkerToolOutcome = Schema.Struct({
+  itemId: Schema.optional(Schema.String),
+  toolName: Schema.String,
+  normalizedArgsHash: Schema.String,
+  failed: Schema.Boolean,
+  errorCodeOrDigest: Schema.String,
+  isWriteOrEdit: Schema.optional(Schema.Boolean),
+  observedAtMs: Schema.optional(Schema.Number),
+});
+export type NukoWorkerToolOutcome = typeof NukoWorkerToolOutcome.Type;
+
 export const nukoWorkerActivityFields = {
   /** Newest activity on the active run (turn item, message, or live command output); absent from older peers. */
   nukoLastActivityAt: Schema.optional(IsoDateTime),
@@ -18,4 +29,6 @@ export const nukoWorkerActivityFields = {
   nukoLastItem: Schema.optional(NukoWorkerLastItem),
   /** True while the active run awaits a declared background task or subagent; absent from older peers. */
   nukoAwaitingBackgroundWork: Schema.optional(Schema.Boolean),
+  /** Bounded, redacted recent settled tool outcomes for active livelock detection; opt-in for watch polls only. */
+  nukoRecentToolOutcomes: Schema.optional(Schema.Array(NukoWorkerToolOutcome)),
 };

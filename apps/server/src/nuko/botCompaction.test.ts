@@ -14,6 +14,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -24,16 +26,20 @@ import {
 } from "../orchestration-v2/IdleCompaction.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
+  ensureCompactionStateTable,
+  isCompactionStateExpired,
+  isServerPreCompactionFlushMessage,
   loadNukoCompactionState,
-  nukoBotCompactionInstructions,
   NUKO_BOT_COMPACTION_MAX_BYTES,
+  NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS,
+  nukoBotCompactionInstructions,
   nukoBotCompactionPrompt,
-  nukoPreCompactionFlushText,
   nukoClaudeCompactionText,
   nukoCompactionCommand,
-  isServerPreCompactionFlushMessage,
   nukoGuardSendToUser,
+  nukoPreCompactionFlushText,
   nukoShouldDropMaintenanceDispatch,
+  pruneExpiredCompactionStateRows,
 } from "./botCompaction.ts";
 import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
 
@@ -489,5 +495,171 @@ describe("Nuko Bot compaction", () => {
       });
       yield* nukoGuardSendToUser.pipe(Effect.provide(Layer.merge(scopeLayer, normalThreadsLayer)));
     }),
+  );
+
+  it.effect(
+    "deterministically prunes expired deadline-only and expired cache rows while preserving active and pending-flush rows",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureCompactionStateTable(sql);
+
+        // Seed 21 expired deadline-only rows (matching observed buypower shape) + 1 active future row.
+        for (let i = 1; i <= 21; i += 1) {
+          const expiredDeadline = NOW_MS - NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS - i * 60_000;
+          yield* sql`
+            INSERT INTO nuko_compaction_state (
+              thread_id, deadline_ms, last_known_end_ms, flushed_for_spell,
+              pending_flush_message_id, pre_flush_run_id, spell_run_id
+            ) VALUES (
+              ${`stale-deadline-${i}`}, ${expiredDeadline}, NULL, 0, NULL, NULL, NULL
+            )
+          `;
+        }
+        // Active future deadline-only row (must remain).
+        yield* sql`
+          INSERT INTO nuko_compaction_state (
+            thread_id, deadline_ms, last_known_end_ms, flushed_for_spell,
+            pending_flush_message_id, pre_flush_run_id, spell_run_id
+          ) VALUES (
+            'active-future-deadline', ${NOW_MS + 17 * MINUTE_MS}, NULL, 0, NULL, NULL, NULL
+          )
+        `;
+        // Row with expired last_known_end_ms and no pending flush (must be pruned).
+        yield* sql`
+          INSERT INTO nuko_compaction_state (
+            thread_id, deadline_ms, last_known_end_ms, flushed_for_spell,
+            pending_flush_message_id, pre_flush_run_id, spell_run_id
+          ) VALUES (
+            'expired-cache-end', ${NOW_MS - 10 * MINUTE_MS}, ${NOW_MS - 1_000}, 1, NULL, 'run-old', 'run-spell'
+          )
+        `;
+        // Row with warm last_known_end_ms > nowMs (must remain even if deadline_ms is old).
+        yield* sql`
+          INSERT INTO nuko_compaction_state (
+            thread_id, deadline_ms, last_known_end_ms, flushed_for_spell,
+            pending_flush_message_id, pre_flush_run_id, spell_run_id
+          ) VALUES (
+            'warm-bot-spell', ${NOW_MS - 10 * MINUTE_MS}, ${NOW_MS + 20 * MINUTE_MS}, 1, NULL, 'run-warm', 'run-warm-spell'
+          )
+        `;
+        // Row with in-flight pending_flush_message_id (must NEVER be pruned).
+        yield* sql`
+          INSERT INTO nuko_compaction_state (
+            thread_id, deadline_ms, last_known_end_ms, flushed_for_spell,
+            pending_flush_message_id, pre_flush_run_id, spell_run_id
+          ) VALUES (
+            'inflight-flush', ${NOW_MS - 60 * MINUTE_MS}, ${NOW_MS - 30 * MINUTE_MS}, 0, 'pre-compact-flush:inflight:run-1', 'run-1', 'run-1'
+          )
+        `;
+
+        expect(
+          isCompactionStateExpired(
+            { deadlineMs: NOW_MS - NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS - 1 },
+            NOW_MS,
+          ),
+        ).toBe(true);
+        expect(
+          isCompactionStateExpired(
+            {
+              deadlineMs: NOW_MS - 60 * MINUTE_MS,
+              pendingFlushMessageId: "pre-compact-flush:inflight:run-1",
+            },
+            NOW_MS,
+          ),
+        ).toBe(false);
+
+        const pruned = yield* pruneExpiredCompactionStateRows(sql, NOW_MS);
+        expect(pruned.prunedCount).toBe(22);
+
+        const remaining = yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM nuko_compaction_state ORDER BY thread_id ASC
+        `;
+        expect(remaining.map((r) => r.thread_id)).toEqual([
+          "active-future-deadline",
+          "inflight-flush",
+          "warm-bot-spell",
+        ]);
+
+        // Startup loadNukoCompactionState also prunes rows expired by current clock time.
+        yield* TestClock.setTime(NOW_MS + 30 * MINUTE_MS);
+        yield* loadNukoCompactionState;
+        const afterStartup = yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM nuko_compaction_state ORDER BY thread_id ASC
+        `;
+        // At NOW_MS + 30m: active-future-deadline (+17m + 5m grace = +22m <= +30m) and warm-bot-spell (+20m <= +30m) expire; inflight-flush stays.
+        expect(afterStartup.map((r) => r.thread_id)).toEqual(["inflight-flush"]);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            SqlitePersistence.layerMemory,
+            Layer.mock(EffectOutbox.EffectOutboxV2)({ get: () => Effect.succeedNone }),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "keepDeadline persists before pruning and pruneExpired never evicts a concurrently warmed in-memory entry",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureCompactionStateTable(sql);
+        yield* TestClock.setTime(NOW_MS);
+
+        const state = yield* loadNukoCompactionState;
+        const threadId = ThreadId.make("bot-race-safe");
+
+        // Seed an expired row directly in SQLite (simulating an old persisted row not in memory).
+        const staleDeadline = NOW_MS - NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS - 60_000;
+        yield* sql`
+          INSERT INTO nuko_compaction_state (
+            thread_id, deadline_ms, last_known_end_ms, flushed_for_spell,
+            pending_flush_message_id, pre_flush_run_id, spell_run_id
+          ) VALUES (
+            ${threadId}, ${staleDeadline}, NULL, 0, NULL, NULL, NULL
+          )
+        `;
+
+        // Calling keepDeadline with a fresh future deadline must persist first so maybePruneExpired
+        // cannot delete the row or evict the live in-memory entry.
+        const freshDeadline = NOW_MS + 10 * MINUTE_MS;
+        const kept = yield* state.keepDeadline(threadId, undefined, freshDeadline);
+        expect(kept).toBe(freshDeadline);
+
+        const afterKeep = yield* sql<{
+          readonly thread_id: string;
+          readonly deadline_ms: number | null;
+        }>`
+          SELECT thread_id, deadline_ms FROM nuko_compaction_state WHERE thread_id = ${threadId}
+        `;
+        expect(afterKeep).toEqual([{ thread_id: threadId, deadline_ms: freshDeadline }]);
+
+        // Simulate a stale DB row whose in-memory entry was concurrently warmed with a fresh deadline
+        // before pruneExpired ran: SQL DELETE ... RETURNING returns threadId, but the live in-memory
+        // re-check prevents eviction and re-persists the live warmed state.
+        yield* sql`
+          UPDATE nuko_compaction_state
+          SET deadline_ms = ${staleDeadline}, last_known_end_ms = NULL
+          WHERE thread_id = ${threadId}
+        `;
+        const pruned = yield* state.pruneExpired(NOW_MS);
+        expect(pruned.prunedThreadIds).not.toContain(threadId);
+
+        const afterReconcile = yield* sql<{
+          readonly thread_id: string;
+          readonly deadline_ms: number | null;
+        }>`
+          SELECT thread_id, deadline_ms FROM nuko_compaction_state WHERE thread_id = ${threadId}
+        `;
+        expect(afterReconcile).toEqual([{ thread_id: threadId, deadline_ms: freshDeadline }]);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            SqlitePersistence.layerMemory,
+            Layer.mock(EffectOutbox.EffectOutboxV2)({ get: () => Effect.succeedNone }),
+          ),
+        ),
+      ),
   );
 });

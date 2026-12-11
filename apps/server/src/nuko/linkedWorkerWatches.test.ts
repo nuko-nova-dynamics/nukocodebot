@@ -24,7 +24,11 @@ import {
 } from "./linkedWorkerWatches.ts";
 import { managedBoxes } from "./boxes/registry.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
-import { makeWorkerStallTracker, WORKER_STALL_THRESHOLD_MS } from "./workerStallWatch.ts";
+import {
+  buildWorkerToolOutcome,
+  makeWorkerStallTracker,
+  WORKER_STALL_THRESHOLD_MS,
+} from "./workerStallWatch.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "./owner.ts";
 
@@ -1047,5 +1051,135 @@ it.effect(
       expect(wakes[1]?.key).toBe(wakes[0]?.key);
       expect(LINKED_WORKER_WATCH_INTERVAL).toBe("5 seconds");
       expect(makeLinkedWatchCursors()).toBeDefined();
+    }),
+);
+
+it.effect(
+  "followLinkedWorker triggers livelock alerts from bounded peer tool outcomes and rolls over streak keys after recovery",
+  () =>
+    Effect.gen(function* () {
+      const startMs = Date.parse("2026-12-05T05:30:00.000Z");
+      yield* TestClock.setTime(startMs + 60_000);
+      const wakes: BotWake[] = [];
+      const bots = {
+        wakeLinkedWorker: (wake: BotWake) =>
+          Effect.sync(() => {
+            wakes.push(wake);
+          }),
+      };
+
+      const watched = { ...target, runId: RunId.make("run:linked-livelock") };
+      const base = {
+        thread: {
+          title: "Linked builder",
+          activeRunId: watched.runId,
+          latestRunId: watched.runId,
+          pendingRequestCount: 0,
+          blockedOnThreadWait: false,
+          pendingBackgroundTasks: [],
+          nukoLastActivityAt: "2026-12-05T05:31:00.000Z",
+        },
+        recentRuns: [
+          {
+            runId: watched.runId,
+            ordinal: 1,
+            status: "running",
+            requestedAt: "2026-12-05T05:30:00.000Z",
+            startedAt: "2026-12-05T05:30:00.000Z",
+            completedAt: null,
+          },
+        ],
+        items: [],
+        nextPosition: null,
+        hasMore: false,
+      } as unknown as OrchestratorMcpThreadReadResult;
+
+      const failOutcome = (id: string, offsetMs: number) =>
+        buildWorkerToolOutcome({
+          itemId: id,
+          toolName: "command_execution",
+          args: "pnpm build",
+          failed: true,
+          exitCode: 1,
+          errorOutput: "TS2307: missing module",
+          observedAtMs: startMs + offsetMs,
+        });
+      const editOutcome = (id: string, offsetMs: number) =>
+        buildWorkerToolOutcome({
+          itemId: id,
+          toolName: "file_change",
+          args: "src/index.ts",
+          failed: false,
+          isWriteOrEdit: true,
+          observedAtMs: startMs + offsetMs,
+        });
+
+      const stallTracker = makeWorkerStallTracker();
+      const poll = (read: OrchestratorMcpThreadReadResult, tracker = stallTracker) =>
+        followLinkedWorker(
+          { readThread: () => Effect.succeed(read) },
+          bots,
+          scope,
+          botThreadId,
+          watched,
+          0,
+          {
+            linkedRead: () => Effect.void,
+            linkedEnded: () => Effect.void,
+            // Even if silence-stall says already alerted for this timestamp, livelock alerts must fire.
+            hasStallAlerted: () => Effect.succeed(true),
+          },
+          undefined,
+          undefined,
+          undefined,
+          tracker,
+        );
+
+      const streak1 = [
+        failOutcome("lk-1", 10_000),
+        failOutcome("lk-2", 20_000),
+        failOutcome("lk-3", 30_000),
+      ];
+      yield* poll({
+        ...base,
+        thread: { ...base.thread, nukoRecentToolOutcomes: streak1 },
+      });
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]?.notification.summary).toContain("retry livelock");
+      expect(wakes[0]?.key).toContain("@run-window:");
+
+      // Same streak continues -> no duplicate wake.
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoRecentToolOutcomes: [...streak1, failOutcome("lk-4", 40_000)],
+        },
+      });
+      expect(wakes).toHaveLength(1);
+
+      // Recovery followed by a second livelock streak produces a NEW wake key and fires again.
+      const recovered = [...streak1, editOutcome("lk-5", 50_000)];
+      yield* poll({
+        ...base,
+        thread: { ...base.thread, nukoRecentToolOutcomes: recovered },
+      });
+      expect(wakes).toHaveLength(1);
+
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoRecentToolOutcomes: [
+            ...recovered,
+            failOutcome("lk-6", 60_000),
+            failOutcome("lk-7", 70_000),
+            failOutcome("lk-8", 80_000),
+          ],
+        },
+      });
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]?.key).toContain("@after:lk-5:");
+      expect(wakes[1]?.key).not.toBe(wakes[0]?.key);
     }),
 );

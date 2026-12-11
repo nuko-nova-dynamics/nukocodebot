@@ -4026,6 +4026,7 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               shell,
               activeRun: target.runs.find((candidate) => candidate.id === baseThread.activeRunId),
+              ...(input.nukoWatchAfter === undefined ? {} : { includeRecentToolOutcomes: true }),
             }); // nuko:
       const thread = { ...baseThread, ...nukoActivity }; // nuko:
       const recentRuns = target.runs

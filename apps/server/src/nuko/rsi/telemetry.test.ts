@@ -43,9 +43,13 @@ import { computeEffectiveConfidence, listWeaknesses, readTelemetrySummary } from
 import {
   FALLBACK_MODEL_RATES,
   classifyTelemetryCategory,
+  computeCostPerResolvedTask,
+  estimateTurnPricing,
   estimateTurnUsdCost,
   handleOrchestrationDomainEventForRsi,
   recordTurnTelemetryAndDetectWeaknesses,
+  resolveOwningBotThreadId,
+  resolvePricingModelAlias,
 } from "./telemetry.ts";
 
 const T0 = "2026-12-08T06:00:00.000Z";
@@ -1005,6 +1009,591 @@ describe("Nuko RSI telemetry & cost observer", () => {
         assert.deepStrictEqual(hbFollowupRow, [{ trigger_kind: "user" }]);
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+
+  it.effect(
+    "restores telemetry for linked worker threads and linked subagents via linkOrigin.nukoBotThreadId while excluding user forks",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const remoteBotId = ThreadId.make("bot-hermes-home-nico");
+        const linkedRootWorkerId = ThreadId.make("worker-buypower-root");
+        const linkedSubagentDirectId = ThreadId.make("worker-buypower-sub-direct");
+        const linkedSubagentInheritedId = ThreadId.make("worker-buypower-sub-inherited");
+        const userForkOfLinkedId = ThreadId.make("user-fork-of-linked");
+
+        const linkOrigin = {
+          sessionId: "sess-hermes-buypower",
+          label: "hermes-home",
+          access: "auto" as const,
+          nukoBotThreadId: remoteBotId,
+        };
+
+        const linkedRootWorker = makeThread({
+          id: linkedRootWorkerId,
+          title: "Run linked build",
+          botConfig: null,
+          linkOrigin,
+        });
+        const linkedSubagentDirect = makeThread({
+          id: linkedSubagentDirectId,
+          title: "Linked subagent direct",
+          botConfig: null,
+          linkOrigin,
+          lineage: {
+            parentThreadId: linkedRootWorkerId,
+            relationshipToParent: "subagent",
+            rootThreadId: linkedRootWorkerId,
+          },
+        });
+        const linkedSubagentInherited = makeThread({
+          id: linkedSubagentInheritedId,
+          title: "Linked subagent inherited",
+          botConfig: null,
+          lineage: {
+            parentThreadId: linkedRootWorkerId,
+            relationshipToParent: "subagent",
+            rootThreadId: linkedRootWorkerId,
+          },
+        });
+        const userForkOfLinked = makeThread({
+          id: userForkOfLinkedId,
+          title: "User fork of linked worker",
+          botConfig: null,
+          linkOrigin,
+          lineage: {
+            parentThreadId: linkedRootWorkerId,
+            relationshipToParent: "fork",
+            rootThreadId: linkedRootWorkerId,
+          },
+        });
+
+        // No local Bot threads exist in projections (mirrors linked worker host like buypower).
+        const projections = makeMockProjections({
+          threads: new Map([
+            [linkedRootWorkerId, linkedRootWorker],
+            [linkedSubagentDirectId, linkedSubagentDirect],
+            [linkedSubagentInheritedId, linkedSubagentInherited],
+            [userForkOfLinkedId, userForkOfLinked],
+          ]),
+        });
+
+        assert.strictEqual(
+          yield* resolveOwningBotThreadId(projections, linkedRootWorker),
+          remoteBotId,
+        );
+        assert.strictEqual(
+          yield* resolveOwningBotThreadId(projections, linkedSubagentDirect),
+          remoteBotId,
+        );
+        assert.strictEqual(
+          yield* resolveOwningBotThreadId(projections, linkedSubagentInherited),
+          remoteBotId,
+        );
+        assert.isNull(yield* resolveOwningBotThreadId(projections, userForkOfLinked));
+
+        // Multi-hop subagent ancestry, subagent-of-fork exclusion, cycle safety, and missing-parent preservation.
+        const multiHopSubId = ThreadId.make("worker-buypower-sub-hop2");
+        const subagentOfForkId = ThreadId.make("subagent-of-user-fork");
+        const missingParentSubId = ThreadId.make("subagent-missing-parent");
+        const cycleAId = ThreadId.make("cycle-a");
+        const cycleBId = ThreadId.make("cycle-b");
+
+        const multiHopSub = makeThread({
+          id: multiHopSubId,
+          title: "2-hop linked subagent",
+          botConfig: null,
+          lineage: {
+            parentThreadId: linkedSubagentInheritedId,
+            relationshipToParent: "subagent",
+            rootThreadId: linkedRootWorkerId,
+          },
+        });
+        const subagentOfFork = makeThread({
+          id: subagentOfForkId,
+          title: "Subagent under user fork carrying inherited linkOrigin",
+          botConfig: null,
+          linkOrigin,
+          lineage: {
+            parentThreadId: userForkOfLinkedId,
+            relationshipToParent: "subagent",
+            rootThreadId: linkedRootWorkerId,
+          },
+        });
+        const missingParentSub = makeThread({
+          id: missingParentSubId,
+          title: "Remote subagent whose parent row is absent locally",
+          botConfig: null,
+          linkOrigin,
+          lineage: {
+            parentThreadId: ThreadId.make("parent-not-present-locally"),
+            relationshipToParent: "subagent",
+            rootThreadId: ThreadId.make("parent-not-present-locally"),
+          },
+        });
+        const cycleA = makeThread({
+          id: cycleAId,
+          title: "Cycle A",
+          botConfig: null,
+          lineage: {
+            parentThreadId: cycleBId,
+            relationshipToParent: "subagent",
+            rootThreadId: cycleAId,
+          },
+        });
+        const cycleB = makeThread({
+          id: cycleBId,
+          title: "Cycle B",
+          botConfig: null,
+          lineage: {
+            parentThreadId: cycleAId,
+            relationshipToParent: "subagent",
+            rootThreadId: cycleAId,
+          },
+        });
+
+        const extendedProjections = makeMockProjections({
+          threads: new Map([
+            [linkedRootWorkerId, linkedRootWorker],
+            [linkedSubagentDirectId, linkedSubagentDirect],
+            [linkedSubagentInheritedId, linkedSubagentInherited],
+            [userForkOfLinkedId, userForkOfLinked],
+            [multiHopSubId, multiHopSub],
+            [subagentOfForkId, subagentOfFork],
+            [missingParentSubId, missingParentSub],
+            [cycleAId, cycleA],
+            [cycleBId, cycleB],
+          ]),
+        });
+        assert.strictEqual(
+          yield* resolveOwningBotThreadId(extendedProjections, multiHopSub),
+          remoteBotId,
+        );
+        assert.isNull(yield* resolveOwningBotThreadId(extendedProjections, subagentOfFork));
+        assert.strictEqual(
+          yield* resolveOwningBotThreadId(extendedProjections, missingParentSub),
+          remoteBotId,
+        );
+        assert.isNull(yield* resolveOwningBotThreadId(extendedProjections, cycleA));
+
+        const updatedBots: Array<ThreadId> = [];
+        const handler = handleOrchestrationDomainEventForRsi({
+          sql,
+          projections,
+          onUpdated: (id) =>
+            Effect.sync(() => {
+              updatedBots.push(id);
+            }),
+        });
+
+        yield* handler(
+          makeProviderTurnEvent(linkedRootWorkerId, {
+            id: ProviderTurnId.make("pt-linked-root"),
+            model: "claude-opus-5-5",
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              inputTokens: 1_000_000,
+              cachedInputTokens: 980_000,
+              outputTokens: 5_000,
+              hasSubagents: false,
+            },
+          }),
+        );
+        yield* handler(
+          makeProviderTurnEvent(linkedSubagentDirectId, {
+            id: ProviderTurnId.make("pt-linked-sub-direct"),
+            model: "gpt-sol-latest",
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              inputTokens: 500_000,
+              cachedInputTokens: 450_000,
+              outputTokens: 4_000,
+              hasSubagents: false,
+            },
+          }),
+        );
+        yield* handler(
+          makeProviderTurnEvent(linkedSubagentInheritedId, {
+            id: ProviderTurnId.make("pt-linked-sub-inherited"),
+            model: "gemini-4-neon-high",
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              inputTokens: 200_000,
+              cachedInputTokens: 180_000,
+              outputTokens: 2_000,
+              hasSubagents: false,
+            },
+          }),
+        );
+        yield* handler(
+          makeProviderTurnEvent(userForkOfLinkedId, {
+            id: ProviderTurnId.make("pt-user-fork"),
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              inputTokens: 50_000,
+              outputTokens: 1_000,
+              hasSubagents: false,
+            },
+          }),
+        );
+
+        assert.deepStrictEqual(updatedBots, [remoteBotId, remoteBotId, remoteBotId]);
+        const rows = yield* sql<{
+          readonly id: string;
+          readonly bot_thread_id: string;
+          readonly thread_id: string;
+          readonly usd_cost: number;
+        }>`
+          SELECT id, bot_thread_id, thread_id, usd_cost
+          FROM nuko_rsi_telemetry
+          WHERE bot_thread_id = ${remoteBotId}
+          ORDER BY id ASC
+        `;
+        assert.lengthOf(rows, 3);
+        assert.deepStrictEqual(
+          rows.map((row) => row.id),
+          ["turn:pt-linked-root", "turn:pt-linked-sub-direct", "turn:pt-linked-sub-inherited"],
+        );
+        for (const row of rows) {
+          assert.isAbove(row.usd_cost, 0);
+        }
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it("resolves gpt-sol-latest cleanly to gpt-6.2-sol rates (preferring provider-qualified keys) even when rateTable has zeroed placeholder rates", () => {
+    assert.strictEqual(resolvePricingModelAlias("gpt-sol-latest"), "gpt-6.2-sol");
+    assert.strictEqual(resolvePricingModelAlias("openai/gpt-sol-latest"), "openai/gpt-6.2-sol");
+
+    const rateTableWithProviderQualified = parseRateTable({
+      "openai/gpt-sol-latest": {
+        input_cost_per_token: 0,
+        output_cost_per_token: 0,
+      },
+      "openai/gpt-6.2-sol": {
+        input_cost_per_token: 3 / 1_000_000,
+        output_cost_per_token: 15 / 1_000_000,
+        cache_read_input_token_cost: 0.3 / 1_000_000,
+      },
+      "gpt-6.2-sol": {
+        input_cost_per_token: 2 / 1_000_000,
+        output_cost_per_token: 10 / 1_000_000,
+        cache_read_input_token_cost: 0.1 / 1_000_000,
+      },
+    });
+    // Provider-qualified canonical key (`openai/gpt-6.2-sol`) wins over bare `gpt-6.2-sol` in rateTable.
+    const qualifiedRateCost = estimateTurnUsdCost({
+      model: "openai/gpt-sol-latest",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      rateTable: rateTableWithProviderQualified,
+    });
+    assert.strictEqual(qualifiedRateCost, 3);
+
+    // Provider-qualified override (`openai/gpt-6.2-sol`) wins over bare override (`gpt-6.2-sol`).
+    const qualifiedOverrideCost = estimateTurnUsdCost({
+      model: "openai/gpt-sol-latest",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      overrides: {
+        "openai/gpt-6.2-sol": {
+          inputCostPerMillionTokens: 5,
+          outputCostPerMillionTokens: 25,
+        },
+        "gpt-6.2-sol": {
+          inputCostPerMillionTokens: 1,
+          outputCostPerMillionTokens: 5,
+        },
+      },
+    });
+    assert.strictEqual(qualifiedOverrideCost, 5);
+
+    // Provider-qualified base override (`openai/gpt-6.2-sol` at $2) MUST beat a bare bracketed
+    // alias override (`gpt-6.2-sol[1m]` at $10) for `openai/gpt-sol-latest[1m]`.
+    const qualifiedBaseBeatsBareBracketCost = estimateTurnUsdCost({
+      model: "openai/gpt-sol-latest[1m]",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      overrides: {
+        "openai/gpt-6.2-sol": {
+          inputCostPerMillionTokens: 2,
+          outputCostPerMillionTokens: 10,
+        },
+        "gpt-6.2-sol[1m]": {
+          inputCostPerMillionTokens: 10,
+          outputCostPerMillionTokens: 50,
+        },
+      },
+    });
+    assert.strictEqual(qualifiedBaseBeatsBareBracketCost, 2);
+
+    // When only bare `gpt-6.2-sol` exists, provider-qualified `openai/gpt-sol-latest` falls back to bare canonical.
+    const rateTableWithZeroPlaceholder = parseRateTable({
+      "gpt-sol-latest": {
+        input_cost_per_token: 0,
+        output_cost_per_token: 0,
+        cache_read_input_token_cost: 0,
+      },
+      "gpt-6.2-sol": {
+        input_cost_per_token: 2 / 1_000_000,
+        output_cost_per_token: 10 / 1_000_000,
+        cache_read_input_token_cost: 0.1 / 1_000_000,
+        cache_creation_input_token_cost: 2.5 / 1_000_000,
+      },
+    });
+    const bareFallbackCost = estimateTurnUsdCost({
+      model: "openai/gpt-sol-latest",
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      rateTable: rateTableWithZeroPlaceholder,
+    });
+    assert.strictEqual(bareFallbackCost, 2);
+
+    // Matches observed buypower unpriced gpt-sol-latest workload: 21.9M input (93.2% cached), 0.11M output.
+    const inputTokens = 21_900_000;
+    const cachedTokens = Math.round(inputTokens * 0.932);
+    const outputTokens = 110_000;
+
+    const aliasPriced = estimateTurnPricing({
+      model: "gpt-sol-latest",
+      inputTokens,
+      cachedTokens,
+      outputTokens,
+      modelCalls: 233,
+      rateTable: rateTableWithZeroPlaceholder,
+    });
+    const canonicalPriced = estimateTurnPricing({
+      model: "gpt-6.2-sol",
+      inputTokens,
+      cachedTokens,
+      outputTokens,
+      modelCalls: 233,
+      rateTable: rateTableWithZeroPlaceholder,
+    });
+    assert.strictEqual(aliasPriced.usdCost, canonicalPriced.usdCost);
+    assert.strictEqual(aliasPriced.cacheSavingsUsd, canonicalPriced.cacheSavingsUsd);
+    assert.isAbove(aliasPriced.usdCost, 6.0);
+    assert.isBelow(aliasPriced.usdCost, 6.3);
+
+    // Fallback pricing without a rateTable also aligns gpt-sol-latest with gpt-6.2-sol.
+    const fallbackAlias = estimateTurnUsdCost({
+      model: "openai/gpt-sol-latest",
+      inputTokens: 1_000_000,
+      cachedTokens: 900_000,
+      outputTokens: 10_000,
+    });
+    const fallbackCanonical = estimateTurnUsdCost({
+      model: "gpt-6.2-sol",
+      inputTokens: 1_000_000,
+      cachedTokens: 900_000,
+      outputTokens: 10_000,
+    });
+    // 100k*2e-6 (0.2) + 900k*0.1e-6 (0.09) + 10k*10e-6 (0.1) = 0.39
+    assert.strictEqual(fallbackAlias, 0.39);
+    assert.strictEqual(fallbackCanonical, 0.39);
+
+    // Current Claude Opus 5 fallback uses $4/M in, $0.20/M cache read, $20/M out.
+    const opus5Cost = estimateTurnUsdCost({
+      model: "claude-opus-5-5",
+      inputTokens: 1_000_000,
+      cachedTokens: 990_000,
+      outputTokens: 10_000,
+    });
+    // 10k*4e-6 (0.04) + 990k*0.2e-6 (0.198) + 10k*20e-6 (0.2) = 0.438
+    assert.strictEqual(opus5Cost, 0.438);
+  });
+
+  it("computes total economic cost per resolved task across attempts, retries, failed turns, and verifiers", () => {
+    const empty = computeCostPerResolvedTask([]);
+    assert.strictEqual(empty.totalTasks, 0);
+    assert.strictEqual(empty.resolvedTasks, 0);
+    assert.isNull(empty.costPerResolvedTaskUsd);
+    assert.isNull(empty.meanResolvedTaskCostUsd);
+
+    const summary = computeCostPerResolvedTask([
+      // Task A: failed attempt 1 ($0.40) + retry attempt 2 ($0.30) + verifier ($0.10) = $0.80 (resolved)
+      {
+        taskId: "task-a",
+        usdCost: 0.4,
+        cacheSavingsUsd: 1.2,
+        inputTokens: 100_000,
+        outputTokens: 4_000,
+        reasoningTokens: 1_200,
+        durationMs: 30_000,
+        outcome: "failed",
+        triggerKind: "worker",
+        attemptNumber: 1,
+      },
+      {
+        taskId: "task-a",
+        usdCost: 0.3,
+        cacheSavingsUsd: 1.5,
+        inputTokens: 120_000,
+        outputTokens: 3_000,
+        reasoningTokens: 900,
+        durationMs: 25_000,
+        outcome: "completed",
+        triggerKind: "worker",
+        attemptNumber: 2,
+      },
+      {
+        taskId: "task-a",
+        usdCost: 0.1,
+        cacheSavingsUsd: 0.5,
+        inputTokens: 40_000,
+        outputTokens: 1_000,
+        durationMs: 10_000,
+        outcome: "completed",
+        triggerKind: "rsi_verifier",
+      },
+      // Task B: clean single-attempt resolve ($0.20)
+      {
+        taskId: "task-b",
+        usdCost: 0.2,
+        inputTokens: 50_000,
+        outputTokens: 2_000,
+        durationMs: 15_000,
+        outcome: "completed",
+        triggerKind: "worker",
+      },
+      // Task C: cancelled attempt ($0.50) + interrupted retry ($0.50) = $1.00 (unresolved)
+      {
+        taskId: "task-c",
+        usdCost: 0.5,
+        outcome: "cancelled",
+        triggerKind: "worker",
+      },
+      {
+        taskId: "task-c",
+        usdCost: 0.5,
+        outcome: "interrupted",
+        triggerKind: "worker",
+      },
+    ]);
+
+    assert.strictEqual(summary.totalTasks, 3);
+    assert.strictEqual(summary.resolvedTasks, 2);
+    assert.strictEqual(summary.unresolvedTasks, 1);
+    assert.closeTo(summary.resolutionRate, 2 / 3, 1e-6);
+    assert.strictEqual(summary.totalUsdCost, 2.0);
+    assert.strictEqual(summary.resolvedOnlyUsdCost, 1.0);
+    assert.strictEqual(summary.wastedUnresolvedUsdCost, 1.0);
+    assert.strictEqual(summary.retryUsdCost, 0.8);
+    assert.strictEqual(summary.failedTurnUsdCost, 1.4);
+    assert.strictEqual(summary.verifierUsdCost, 0.1);
+    // Economic cost per resolved task = $2.00 / 2 resolved = $1.00; mean resolved task cost = $1.00 / 2 = $0.50.
+    assert.strictEqual(summary.costPerResolvedTaskUsd, 1.0);
+    assert.strictEqual(summary.meanResolvedTaskCostUsd, 0.5);
+
+    const taskA = summary.tasks.find((t) => t.taskId === "task-a")!;
+    assert.isTrue(taskA.resolved);
+    assert.strictEqual(taskA.totalUsdCost, 0.8);
+    assert.strictEqual(taskA.attemptCount, 2);
+    assert.strictEqual(taskA.retryTurns, 1);
+    assert.strictEqual(taskA.failedTurns, 1);
+    assert.strictEqual(taskA.verifierTurns, 1);
+    assert.strictEqual(taskA.verifierUsdCost, 0.1);
+    assert.strictEqual(taskA.totalInputTokens, 260_000);
+    assert.strictEqual(taskA.totalReasoningTokens, 2_100);
+
+    const taskC = summary.tasks.find((t) => t.taskId === "task-c")!;
+    assert.isFalse(taskC.resolved);
+    assert.strictEqual(taskC.retryTurns, 1);
+    assert.strictEqual(taskC.failedTurns, 2);
+
+    // Strict resolution, attempt-scoped verifier association, and verifier exclusion from attempt/retry counts.
+    const edgeSummary = computeCostPerResolvedTask([
+      // Missing outcome must NOT default to "completed" -> unresolved.
+      { taskId: "missing-outcome", usdCost: 0.25, triggerKind: "worker" },
+      // Non-completed verifier outcome ("pending") -> unresolved; verifier attemptNumber: 2 must not inflate work attempts or retries.
+      {
+        taskId: "pending-verifier",
+        usdCost: 0.2,
+        outcome: "completed",
+        triggerKind: "worker",
+        attemptNumber: 1,
+      },
+      {
+        taskId: "pending-verifier",
+        usdCost: 0.05,
+        outcome: "pending",
+        isVerifier: true,
+        attemptNumber: 2,
+      },
+      // Stale attempt-1 passing verifier must NOT resolve an unverified attempt 2.
+      {
+        taskId: "stale-verifier",
+        usdCost: 0.1,
+        outcome: "completed",
+        triggerKind: "worker",
+        attemptNumber: 1,
+      },
+      {
+        taskId: "stale-verifier",
+        usdCost: 0.05,
+        outcome: "completed",
+        isVerifier: true,
+        attemptNumber: 1,
+      },
+      {
+        taskId: "stale-verifier",
+        usdCost: 0.15,
+        outcome: "completed",
+        triggerKind: "worker",
+        attemptNumber: 2,
+      },
+      // Out-of-order late attempt-1 verifier failure must NOT override attempt-2 verifier pass.
+      {
+        taskId: "attempt-scoped-verifier",
+        usdCost: 0.1,
+        outcome: "completed",
+        triggerKind: "worker",
+        attemptNumber: 1,
+      },
+      {
+        taskId: "attempt-scoped-verifier",
+        usdCost: 0.2,
+        outcome: "completed",
+        triggerKind: "worker",
+        attemptNumber: 2,
+      },
+      {
+        taskId: "attempt-scoped-verifier",
+        usdCost: 0.05,
+        outcome: "completed",
+        isVerifier: true,
+        attemptNumber: 2,
+      },
+      {
+        taskId: "attempt-scoped-verifier",
+        usdCost: 0.05,
+        outcome: "failed",
+        isVerifier: true,
+        attemptNumber: 1,
+      },
+    ]);
+
+    const missingOutcome = edgeSummary.tasks.find((t) => t.taskId === "missing-outcome")!;
+    assert.isFalse(missingOutcome.resolved);
+
+    const pendingVerifier = edgeSummary.tasks.find((t) => t.taskId === "pending-verifier")!;
+    assert.isFalse(pendingVerifier.resolved);
+    assert.strictEqual(pendingVerifier.attemptCount, 1);
+    assert.strictEqual(pendingVerifier.retryTurns, 0);
+    assert.strictEqual(pendingVerifier.retryUsdCost, 0);
+    assert.strictEqual(pendingVerifier.verifierTurns, 1);
+
+    const staleVerifier = edgeSummary.tasks.find((t) => t.taskId === "stale-verifier")!;
+    assert.isFalse(staleVerifier.resolved);
+
+    const attemptScoped = edgeSummary.tasks.find((t) => t.taskId === "attempt-scoped-verifier")!;
+    assert.isTrue(attemptScoped.resolved);
+    assert.strictEqual(attemptScoped.attemptCount, 2);
+    assert.strictEqual(attemptScoped.retryTurns, 1);
+    assert.strictEqual(attemptScoped.verifierTurns, 2);
+  });
 });
 
 describe("Nuko RSI protected holdout benchmark fixtures", () => {

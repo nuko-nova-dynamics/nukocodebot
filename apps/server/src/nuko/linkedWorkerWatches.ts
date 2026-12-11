@@ -392,17 +392,18 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       waitingForInput: thread.pendingRequestCount > 0,
       awaitingBackgroundWork: activeRunAwaitingBackground,
       nowMs,
+      recentToolOutcomes: thread.nukoRecentToolOutcomes,
     });
     if (alert !== undefined) {
       const alreadyAlerted =
-        openWork?.hasStallAlerted === undefined
-          ? false
-          : yield* openWork.hasStallAlerted({
+        alert.reason !== "livelock" && openWork?.hasStallAlerted !== undefined
+          ? yield* openWork.hasStallAlerted({
               botThreadId,
               environmentId: target.environmentId,
               threadId: target.threadId,
               lastActivityAtMs: alert.lastActivityAtMs,
-            });
+            })
+          : false;
       if (!alreadyAlerted) {
         const stallGuard =
           openWork?.snapshotStallGuard === undefined
@@ -430,10 +431,14 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
           { releaseBatchWatches: false, supersedable: true },
         ).pipe(
           Effect.tapError(() =>
-            Effect.sync(() => stallTracker.clearAlert(stallKey, alert.lastActivityAtMs)),
+            Effect.sync(() =>
+              stallTracker.clearAlert(stallKey, alert.lastActivityAtMs, alert.livelock?.signature),
+            ),
           ),
         );
-        if (delivered !== false && openWork?.noteStallAlerted !== undefined) {
+        if (delivered === false) {
+          stallTracker.clearAlert(stallKey, alert.lastActivityAtMs, alert.livelock?.signature);
+        } else if (openWork?.noteStallAlerted !== undefined) {
           // Guard with the OpenWork round and activity captured before delivery (covers follow-up
           // runs and post-background-wait timestamps while still rejecting late writes after resume).
           yield* openWork.noteStallAlerted({

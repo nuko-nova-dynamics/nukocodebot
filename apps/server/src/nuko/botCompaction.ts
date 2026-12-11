@@ -12,6 +12,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -312,6 +313,91 @@ interface CompactionStateRow {
   readonly spell_run_id: string | null;
 }
 
+/** Grace period past `deadline_ms` (when `last_known_end_ms` is absent) before pruning a stale row. */
+export const NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS = 5 * 60_000;
+
+/** Minimum interval between automatic in-process expired-row sweeps. */
+const NUKO_COMPACTION_PRUNE_INTERVAL_MS = 15 * 60_000;
+
+export interface CompactionStateExpirationCheck {
+  readonly deadlineMs?: number | null | undefined;
+  readonly lastKnownEndMs?: number | null | undefined;
+  readonly flushedForSpell?: boolean | undefined;
+  readonly pendingFlushMessageId?: string | null | undefined;
+  readonly preFlushRunId?: string | null | undefined;
+  readonly spellRunId?: string | null | undefined;
+}
+
+/**
+ * Pure predicate deciding whether a `nuko_compaction_state` row has expired and can be safely
+ * pruned. Rows with an in-flight `pendingFlushMessageId` are never pruned.
+ */
+export function isCompactionStateExpired(
+  state: CompactionStateExpirationCheck,
+  nowMs: number,
+  graceMs = NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS,
+): boolean {
+  if (!Number.isFinite(nowMs)) return false;
+  if (state.pendingFlushMessageId != null && state.pendingFlushMessageId !== "") return false;
+  const safeGraceMs = Number.isFinite(graceMs) && graceMs >= 0 ? graceMs : 0;
+  if (state.lastKnownEndMs != null) {
+    return state.lastKnownEndMs <= nowMs;
+  }
+  if (state.deadlineMs != null) {
+    return state.deadlineMs <= nowMs - safeGraceMs;
+  }
+  return (
+    state.flushedForSpell !== true &&
+    (state.preFlushRunId == null || state.preFlushRunId === "") &&
+    (state.spellRunId == null || state.spellRunId === "")
+  );
+}
+
+export interface PruneCompactionStateResult {
+  readonly prunedThreadIds: ReadonlyArray<ThreadId>;
+  readonly prunedCount: number;
+}
+
+/**
+ * Deterministically prunes expired rows from `nuko_compaction_state` (expired `last_known_end_ms`,
+ * deadline-only rows past `graceMs`, and empty shell rows), never pruning rows with a pending flush.
+ */
+export const pruneExpiredCompactionStateRows = Effect.fn("Nuko.pruneExpiredCompactionStateRows")(
+  function* (
+    sql: SqlClient.SqlClient,
+    nowMs: number,
+    options?: { readonly graceMs?: number | undefined },
+  ) {
+    if (!Number.isFinite(nowMs)) {
+      return { prunedThreadIds: [], prunedCount: 0 };
+    }
+    yield* ensureCompactionStateTable(sql);
+    const rawGraceMs = options?.graceMs ?? NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS;
+    const graceMs = Number.isFinite(rawGraceMs) && rawGraceMs >= 0 ? Math.floor(rawGraceMs) : 0;
+    const deadlineCutoffMs = nowMs - graceMs;
+
+    const deletedRows = yield* sql<{ readonly thread_id: string }>`
+      DELETE FROM nuko_compaction_state
+      WHERE pending_flush_message_id IS NULL
+        AND (
+          (last_known_end_ms IS NOT NULL AND last_known_end_ms <= ${nowMs})
+          OR (last_known_end_ms IS NULL AND deadline_ms IS NOT NULL AND deadline_ms <= ${deadlineCutoffMs})
+          OR (
+            last_known_end_ms IS NULL
+            AND deadline_ms IS NULL
+            AND flushed_for_spell = 0
+            AND pre_flush_run_id IS NULL
+            AND spell_run_id IS NULL
+          )
+        )
+      RETURNING thread_id
+    `;
+
+    const prunedThreadIds = deletedRows.map((row) => row.thread_id as ThreadId);
+    return { prunedThreadIds, prunedCount: prunedThreadIds.length };
+  },
+);
+
 export const ensureCompactionStateTable = Effect.fn("Nuko.ensureCompactionStateTable")(function* (
   sql: SqlClient.SqlClient,
 ) {
@@ -418,6 +504,50 @@ function makeNukoCompactionState(
   initial?: ReadonlyMap<ThreadId, ThreadCompactionState>,
 ) {
   const states = new Map<ThreadId, ThreadCompactionState>(initial);
+  let lastPrunedAtMs = Number.NEGATIVE_INFINITY;
+
+  const pruneExpired = Effect.fn("Nuko.pruneExpiredCompactionState")(function* (
+    nowMs: number,
+    options?: { readonly graceMs?: number | undefined },
+  ): Effect.fn.Return<PruneCompactionStateResult> {
+    const graceMs = options?.graceMs ?? NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS;
+    const prunedSet = new Set<ThreadId>();
+    for (const [threadId, state] of states) {
+      if (isCompactionStateExpired(state, nowMs, graceMs)) {
+        states.delete(threadId);
+        prunedSet.add(threadId);
+      }
+    }
+    if (sql !== undefined) {
+      const sqlPruned = yield* pruneExpiredCompactionStateRows(sql, nowMs, { graceMs }).pipe(
+        Effect.orElseSucceed((): PruneCompactionStateResult => ({
+          prunedThreadIds: [],
+          prunedCount: 0,
+        })),
+      );
+      for (const id of sqlPruned.prunedThreadIds) {
+        const current = states.get(id);
+        if (current !== undefined) {
+          if (!isCompactionStateExpired(current, nowMs, graceMs)) {
+            yield* persist(id, current);
+            continue;
+          }
+          states.delete(id);
+        }
+        prunedSet.add(id);
+      }
+    }
+    lastPrunedAtMs = nowMs;
+    const prunedThreadIds = [...prunedSet];
+    return { prunedThreadIds, prunedCount: prunedThreadIds.length };
+  });
+
+  const maybePruneExpired = (nowMs: number): Effect.Effect<void> => {
+    if (!Number.isFinite(nowMs) || nowMs - lastPrunedAtMs < NUKO_COMPACTION_PRUNE_INTERVAL_MS) {
+      return Effect.void;
+    }
+    return pruneExpired(nowMs).pipe(Effect.asVoid, Effect.ignore);
+  };
 
   const getOrCreate = (threadId: ThreadId): ThreadCompactionState => {
     let state = states.get(threadId);
@@ -526,8 +656,11 @@ function makeNukoCompactionState(
       upstreamWindow: CompactionWindow | null,
     ): Effect.Effect<CompactionWindow | null> {
       const threadId = records.thread.id;
-      if (!nukoIsBot(records.thread, true)) return Effect.succeed(upstreamWindow);
+      if (!nukoIsBot(records.thread, true)) {
+        return maybePruneExpired(nowMs).pipe(Effect.as(upstreamWindow));
+      }
       return Effect.gen(function* () {
+        yield* maybePruneExpired(nowMs);
         const latestRun = records.runs
           .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
           .reduce<(typeof records.runs)[number] | undefined>(
@@ -617,8 +750,15 @@ function makeNukoCompactionState(
       const deadlineMs = Math.min(effectiveInherited ?? windowStartMs, windowStartMs);
       const entry = getOrCreate(threadId);
       entry.deadlineMs = deadlineMs;
-      return persist(threadId, entry).pipe(Effect.as(deadlineMs));
+      return persist(threadId, entry).pipe(
+        Effect.andThen(Clock.currentTimeMillis),
+        Effect.flatMap((nowMs) => maybePruneExpired(nowMs)),
+        Effect.as(deadlineMs),
+      );
     },
+
+    /** Deterministically prunes expired deadline/cache rows from both memory and SQLite. */
+    pruneExpired,
 
     /**
      * Chooses flush vs `/compact`, dispatches it, and updates persisted state in crash-safe order:
@@ -809,6 +949,8 @@ export const loadNukoCompactionState = Effect.gen(function* () {
   if (Option.isNone(sqlOpt)) return makeNukoCompactionState(outbox);
   const sql = sqlOpt.value;
   yield* ensureCompactionStateTable(sql).pipe(Effect.ignore);
+  const nowMs = yield* Clock.currentTimeMillis;
+  yield* pruneExpiredCompactionStateRows(sql, nowMs).pipe(Effect.ignore);
   const rows = yield* sql<CompactionStateRow>`SELECT * FROM nuko_compaction_state`.pipe(
     Effect.orElseSucceed(() => []),
   );
