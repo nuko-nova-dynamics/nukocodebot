@@ -909,7 +909,7 @@ describe("createBotFeedDeriver", () => {
         runId: rSettledRestart,
         source: { kind: "system" },
         outcome: "updated",
-        summary: "T3 Code restarted and stopped background work",
+        summary: "Nuko restarted and stopped background work",
         detail:
           "Note: the T3 server restarted, and this background work was cancelled before it finished.",
       }),
