@@ -71,6 +71,7 @@ it("parses the box's git check and says what a delete would lose", () => {
   assert.include(gitCheckCommand("row-1", "/x/it's"), `'/x/it'\\''s'`);
   assert.include(gitCheckCommand("../evil;rm", null), "/data/home/work/evilrm/*");
   assert.include(gitCheckCommand("row-1", null), "/data/home/work/row-1-try-*/*");
+  assert.include(gitCheckCommand("row-1", null), "/data/home/work/row-1/.[!.]*");
 });
 
 it("normalizes pull request URLs and prices a box from creation", () => {

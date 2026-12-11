@@ -14,8 +14,12 @@ const shellWord = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  */
 export const gitCheckCommand = (requestId: string, worktreePath: string | null) => {
   const request = requestId.replace(/[^A-Za-z0-9_-]/g, "");
-  // A retried clone works in its own folder, so the check covers every try.
-  const roots = [`${BOX_WORK}/${request}/*`, `${BOX_WORK}/${request}-try-*/*`];
+  // A retried clone works in its own folder, so the check covers every try, and a clone folder
+  // can start with a dot (a repository named `.github`).
+  const roots = [`${BOX_WORK}/${request}`, `${BOX_WORK}/${request}-try-*`].flatMap((dir) => [
+    `${dir}/*`,
+    `${dir}/.[!.]*`,
+  ]);
   const extra = worktreePath === null ? "" : ` ${shellWord(worktreePath)}`;
   return [
     "seen=' '",
