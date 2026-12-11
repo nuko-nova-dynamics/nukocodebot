@@ -162,6 +162,7 @@ function toArmEfficiency(
   let totalToolErrors = 0;
   let avoidedMeasured = 0;
   let avoidedEstimated = 0;
+  let usdPricingAvailable = true;
 
   for (const r of results) {
     const pricing = estimateTurnPricingExact({
@@ -172,6 +173,7 @@ function toArmEfficiency(
       cacheCreationTokens: r.cacheCreationTokens ?? 0,
       modelCalls: Math.max(1, r.modelCalls),
     });
+    if (!pricing.usdPricingAvailable) usdPricingAvailable = false;
     totalUsd += pricing.usdCost;
     totalCacheSavings += pricing.cacheSavingsUsd;
     totalTokensPerCall += (r.inputTokens + r.outputTokens) / Math.max(1, r.modelCalls);
@@ -201,6 +203,7 @@ function toArmEfficiency(
     toolErrors: totalToolErrors / count,
     avoidedWorkTokensMeasured: avoidedMeasured / count,
     avoidedWorkTokensEstimated: avoidedEstimated / count,
+    usdPricingAvailable,
   };
 }
 
@@ -538,8 +541,14 @@ function runPairedEvaluationResolved(input: PairedEvaluationResolvedInput): Pair
             hardFloor: record.hardFloor,
             baselineTrials: record.baselineTrials,
             candidateTrials: record.candidateTrials,
-            baselineCostUsd: record.baselineEfficiency.usdCost,
-            candidateCostUsd: record.candidateEfficiency.usdCost,
+            // Unpriced usage reads as $0, so withhold cost from both arms rather than claim savings.
+            ...(record.baselineEfficiency.usdPricingAvailable !== false &&
+            record.candidateEfficiency.usdPricingAvailable !== false
+              ? {
+                  baselineCostUsd: record.baselineEfficiency.usdCost,
+                  candidateCostUsd: record.candidateEfficiency.usdCost,
+                }
+              : {}),
             baselineTokensPerCall: record.baselineEfficiency.tokensPerModelCall,
             candidateTokensPerCall: record.candidateEfficiency.tokensPerModelCall,
           })),

@@ -1146,4 +1146,112 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
         ),
       ),
   );
+
+  it.effect(
+    "persists measurementMode='measured' alongside legacy estimated avoided-work rows",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureRsiTables(sql);
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+        yield* recordAvoidedWorkRow(sql, {
+          id: "aw-measured-1",
+          botThreadId: botA,
+          kind: "recipe_unchanged",
+          measurementMode: "measured",
+          measuredTokensSaved: 24_000,
+          estimatedTokensSaved: 0,
+          estimatedUsdSaved: 0.12,
+          detail: "Measured skip via trailing routine average",
+          createdAt: nowIso,
+        });
+        yield* recordAvoidedWorkRow(sql, {
+          id: "aw-estimated-1",
+          botThreadId: botA,
+          kind: "heartbeat_skip",
+          estimatedTokensSaved: 18_000,
+          estimatedUsdSaved: 0.04,
+          detail: "Estimated skip",
+          createdAt: nowIso,
+        });
+
+        const rows = yield* sql<{
+          readonly id: string;
+          readonly measurement_mode: string;
+          readonly measured_tokens_saved: number;
+          readonly estimated_tokens_saved: number;
+        }>`
+          SELECT id, measurement_mode, measured_tokens_saved, estimated_tokens_saved
+          FROM nuko_rsi_avoided_work
+          WHERE bot_thread_id = ${botA}
+          ORDER BY id ASC
+        `;
+        expect(rows).toEqual([
+          {
+            id: "aw-estimated-1",
+            measurement_mode: "estimated",
+            measured_tokens_saved: 0,
+            estimated_tokens_saved: 18_000,
+          },
+          {
+            id: "aw-measured-1",
+            measurement_mode: "measured",
+            measured_tokens_saved: 24_000,
+            estimated_tokens_saved: 0,
+          },
+        ]);
+
+        const summary = yield* readTelemetrySummary(sql, botA, 168);
+        expect(summary.avoidedWork?.totalEvents).toBe(2);
+        expect(summary.avoidedWork?.measuredTokensSaved).toBe(24_000);
+        expect(summary.avoidedWork?.estimatedTokensSaved).toBe(18_000);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "upgrades a legacy nuko_rsi_avoided_work table safely under concurrent ensureRsiTables calls and backfills measurement_mode",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        // Simulate legacy DB schema before measurement_mode column existed.
+        yield* sql`
+          CREATE TABLE nuko_rsi_avoided_work (
+            id TEXT PRIMARY KEY,
+            bot_thread_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            measured_tokens_saved INTEGER NOT NULL DEFAULT 0,
+            estimated_tokens_saved INTEGER NOT NULL DEFAULT 0,
+            estimated_usd_saved REAL NOT NULL DEFAULT 0,
+            detail TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          INSERT INTO nuko_rsi_avoided_work (
+            id, bot_thread_id, kind, measured_tokens_saved, estimated_tokens_saved,
+            estimated_usd_saved, detail, created_at
+          ) VALUES
+            ('legacy-measured', ${botA}, 'recipe_unchanged', 12000, 0, 0.05, 'legacy measured', ${nowIso}),
+            ('legacy-estimated', ${botA}, 'heartbeat_skip', 0, 18000, 0.04, 'legacy estimated', ${nowIso})
+        `;
+
+        // Concurrent ensureRsiTables calls must never throw duplicate column errors.
+        yield* Effect.all(
+          Array.from({ length: 8 }, () => ensureRsiTables(sql)),
+          { concurrency: "unbounded" },
+        );
+
+        const rows = yield* sql<{ readonly id: string; readonly measurement_mode: string }>`
+          SELECT id, measurement_mode
+          FROM nuko_rsi_avoided_work
+          ORDER BY id ASC
+        `;
+        expect(rows).toEqual([
+          { id: "legacy-estimated", measurement_mode: "estimated" },
+          { id: "legacy-measured", measurement_mode: "measured" },
+        ]);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });

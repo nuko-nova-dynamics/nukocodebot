@@ -77,6 +77,7 @@ import {
 } from "../memory/dream.ts";
 import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
+import { invalidatePreCheckBindingsForDefinitionChange } from "../rsi/store.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ensureVoiceCheck, ensureVoiceCheckTable, isVoiceCheck } from "../voice/check.ts";
 import {
@@ -747,6 +748,9 @@ const make = Effect.gen(function* () {
         existing.schedule,
         schedule.type === "webhook" ? { type: "webhook", signature: null } : schedule,
       );
+    const definitionChanged =
+      existing !== null &&
+      (prompt !== existing.prompt || projectId !== existing.projectId || scheduleChanged);
     const resetsFailures =
       existing !== null &&
       ((liveEnabled && !existing.enabled) ||
@@ -821,12 +825,22 @@ const make = Effect.gen(function* () {
         webhookEveryMs: requestedWebhookMs,
       };
       yield* updateRoutineOwner(sql, id, { pending }).pipe(Effect.mapError(saveFailed));
+      if (definitionChanged) {
+        yield* invalidatePreCheckBindingsForDefinitionChange(sql, id).pipe(
+          Effect.ignoreCause({ log: true }),
+        );
+      }
       if (resetsFailures) {
         yield* resetRoutineFailures(sql, id, internal).pipe(Effect.ignoreCause({ log: true }));
       }
       createdRequestId = requestId;
     } else {
       yield* upsert({ enabled: liveEnabled });
+      if (definitionChanged) {
+        yield* invalidatePreCheckBindingsForDefinitionChange(sql, id).pipe(
+          Effect.ignoreCause({ log: true }),
+        );
+      }
       // The user's own save is their approval of how often it runs; so is a Bot's change in a
       // turn the user's message started. A Bot may always slow its webhook down.
       const trigger =

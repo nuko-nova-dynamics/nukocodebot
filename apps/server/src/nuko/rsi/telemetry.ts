@@ -262,13 +262,6 @@ export const FALLBACK_MODEL_RATES: Readonly<Record<string, FallbackTokenRate>> =
   },
 };
 
-const DEFAULT_FALLBACK_RATE: FallbackTokenRate = {
-  inputPerToken: 2 / 1_000_000,
-  outputPerToken: 8 / 1_000_000,
-  cacheReadPerToken: 0.2 / 1_000_000,
-  cacheCreationPerToken: 2.5 / 1_000_000,
-};
-
 const FALLBACK_RATE_KEYS = Object.keys(FALLBACK_MODEL_RATES);
 
 const safeTokenCount = (value: number | undefined): number =>
@@ -282,10 +275,10 @@ const roundUsd6 = (value: number): number => {
   return Math.round(value * 1_000_000) / 1_000_000;
 };
 
-const resolveFallbackRate = (model: string | null | undefined): FallbackTokenRate => {
+const resolveFallbackRate = (model: string | null | undefined): FallbackTokenRate | null => {
   const aliased = resolvePricingModelAlias(model);
   const normalized = aliased.trim().toLowerCase();
-  if (normalized === "") return DEFAULT_FALLBACK_RATE;
+  if (normalized === "") return null;
   const bare = normalizeBareModelName(normalized);
   for (const key of FALLBACK_RATE_KEYS) {
     if (bare.includes(key) || normalized.includes(key)) {
@@ -293,7 +286,7 @@ const resolveFallbackRate = (model: string | null | undefined): FallbackTokenRat
       if (rate !== undefined) return rate;
     }
   }
-  return DEFAULT_FALLBACK_RATE;
+  return null;
 };
 
 export interface EstimateTurnUsdCostInput {
@@ -315,6 +308,7 @@ export interface EstimateTurnUsdCostInput {
 export interface EstimatedTurnPricing {
   readonly usdCost: number;
   readonly cacheSavingsUsd: number;
+  readonly usdPricingAvailable: boolean;
 }
 
 /**
@@ -337,7 +331,7 @@ export function estimateTurnPricingExact(input: EstimateTurnUsdCostInput): Estim
       : 1;
 
   if (inputTokens === 0 && outputTokens === 0 && cachedTokens === 0 && cacheCreationTokens === 0) {
-    return { usdCost: 0, cacheSavingsUsd: 0 };
+    return { usdCost: 0, cacheSavingsUsd: 0, usdPricingAvailable: true };
   }
 
   // Provider turn usage counts `inputTokens` inclusive of cached reads/writes; avoid double billing.
@@ -411,11 +405,24 @@ export function estimateTurnPricingExact(input: EstimateTurnUsdCostInput): Estim
     return {
       usdCost: sanitizeNonNegativeUsd(totalCostUsd),
       cacheSavingsUsd: sanitizeNonNegativeUsd(primaryPriced.cacheSavingsUsd),
+      usdPricingAvailable: true,
     };
   }
 
-  const uncachedInputTokens = primaryUncachedInputTokens + otherInputTokens;
   const fallback = resolveFallbackRate(aliasedModel || model);
+  if (fallback === null) {
+    // Zero-rate placeholders for paid models resolve through the fallback rates above; with no
+    // fallback match, a rate-table entry listed at $0 (such as a local model) is known-free.
+    const listedAtZero =
+      input.rateTable !== undefined &&
+      pricingCandidates.some((candidate) => lookupRate(input.rateTable!, candidate) !== null);
+    return {
+      usdCost: 0,
+      cacheSavingsUsd: 0,
+      usdPricingAvailable: listedAtZero,
+    };
+  }
+  const uncachedInputTokens = primaryUncachedInputTokens + otherInputTokens;
   const cost =
     uncachedInputTokens * fallback.inputPerToken +
     cachedTokens * fallback.cacheReadPerToken +
@@ -426,6 +433,7 @@ export function estimateTurnPricingExact(input: EstimateTurnUsdCostInput): Estim
   return {
     usdCost: sanitizeNonNegativeUsd(cost),
     cacheSavingsUsd: sanitizeNonNegativeUsd(cacheSavings),
+    usdPricingAvailable: true,
   };
 }
 
@@ -434,6 +442,7 @@ export function estimateTurnPricing(input: EstimateTurnUsdCostInput): EstimatedT
   return {
     usdCost: roundUsd6(exact.usdCost),
     cacheSavingsUsd: roundUsd6(exact.cacheSavingsUsd),
+    usdPricingAvailable: exact.usdPricingAvailable,
   };
 }
 
@@ -800,7 +809,8 @@ export interface RecordTurnTelemetryInput {
   readonly modelCalls?: number | undefined;
   readonly otherInputTokens?: number | undefined;
   readonly otherOutputTokens?: number | undefined;
-  readonly usdCost?: number | undefined;
+  readonly usdCost?: number | null | undefined;
+  readonly usdPricingAvailable?: boolean | undefined;
   readonly cacheSavingsUsd?: number | undefined;
   readonly rateTable?: ModelRateTable | undefined;
   readonly priceOverrides?: Readonly<Record<string, UsageModelPriceOverride>> | undefined;
@@ -874,7 +884,20 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     rateTable: input.rateTable,
     overrides: input.priceOverrides,
   });
-  const usdCost = input.usdCost === undefined ? priced.usdCost : roundUsd6(input.usdCost);
+  const usdPricingAvailable =
+    input.usdPricingAvailable !== undefined
+      ? input.usdPricingAvailable
+      : input.usdCost === null
+        ? false
+        : input.usdCost !== undefined
+          ? true
+          : priced.usdPricingAvailable;
+  const usdCost =
+    input.usdCost === undefined
+      ? priced.usdCost
+      : input.usdCost === null
+        ? 0
+        : roundUsd6(input.usdCost);
   const cacheSavingsUsd =
     input.cacheSavingsUsd === undefined ? priced.cacheSavingsUsd : roundUsd6(input.cacheSavingsUsd);
 
@@ -896,7 +919,8 @@ export const recordTurnTelemetryAndDetectWeaknesses = Effect.fn(
     cachedTokens,
     cacheCreationTokens,
     reasoningTokens,
-    usdCost,
+    usdCost: usdPricingAvailable ? usdCost : null,
+    usdPricingAvailable,
     cacheSavingsUsd,
     durationMs,
     toolErrors,

@@ -89,6 +89,8 @@ export interface ArmCaseEfficiency {
   readonly toolErrors: number;
   readonly avoidedWorkTokensMeasured?: number | undefined;
   readonly avoidedWorkTokensEstimated?: number | undefined;
+  /** False when any turn's model has no known USD rate, so `usdCost` undercounts. */
+  readonly usdPricingAvailable?: boolean | undefined;
 }
 
 export interface ScorecardBuildInput {
@@ -295,15 +297,22 @@ function computeEfficiencyVector(
   const baseResolvedCount = diffs.filter((d) => d.baselineMajorityPassed).length;
   const candResolvedCount = diffs.filter((d) => d.candidateMajorityPassed).length;
 
-  const usdRatioCi = computeCostPerResolvedRatioBootstrapCi(
-    cases.map((c, idx) => ({
-      baselineCost: c.baselineEfficiency.usdCost,
-      candidateCost: c.candidateEfficiency.usdCost,
-      baselineResolved: diffs[idx]!.baselineMajorityPassed,
-      candidateResolved: diffs[idx]!.candidateMajorityPassed,
-    })),
-    { resamples, seed: seed + 17 },
+  const usdPriced = cases.every(
+    (c) =>
+      c.baselineEfficiency.usdPricingAvailable !== false &&
+      c.candidateEfficiency.usdPricingAvailable !== false,
   );
+  const usdRatioCi = !usdPriced
+    ? null
+    : computeCostPerResolvedRatioBootstrapCi(
+        cases.map((c, idx) => ({
+          baselineCost: c.baselineEfficiency.usdCost,
+          candidateCost: c.candidateEfficiency.usdCost,
+          baselineResolved: diffs[idx]!.baselineMajorityPassed,
+          candidateResolved: diffs[idx]!.candidateMajorityPassed,
+        })),
+        { resamples, seed: seed + 17 },
+      );
 
   const tokenDeltas = cases.map(
     (c) => c.candidateEfficiency.tokensPerModelCall - c.baselineEfficiency.tokensPerModelCall,
@@ -326,9 +335,10 @@ function computeEfficiencyVector(
   const candToolCalls = cases.reduce((s, c) => s + c.candidateEfficiency.toolCalls, 0);
   const candToolErrors = cases.reduce((s, c) => s + c.candidateEfficiency.toolErrors, 0);
 
-  const rawUsdPerResolvedBaseline = baseResolvedCount > 0 ? baseUsdTotal / baseResolvedCount : null;
+  const rawUsdPerResolvedBaseline =
+    usdPriced && baseResolvedCount > 0 ? baseUsdTotal / baseResolvedCount : null;
   const rawUsdPerResolvedCandidate =
-    candResolvedCount > 0 ? candUsdTotal / candResolvedCount : null;
+    usdPriced && candResolvedCount > 0 ? candUsdTotal / candResolvedCount : null;
 
   return {
     metrics: {

@@ -40,6 +40,11 @@ import {
 } from "./routineStore.ts";
 import { routineLaunches } from "./routineTasks.ts";
 import { decorateBots } from "./routineWakes.ts";
+import {
+  getRoutinePreCheckBinding,
+  readRoutineDefinitionHash,
+  upsertRoutinePreCheckBinding,
+} from "../rsi/store.ts";
 
 const fifteenMinutes = { type: "interval", everyMs: 15 * 60_000 } as const;
 const fiveMinutes = 5 * 60_000;
@@ -1315,6 +1320,71 @@ it.effect(
         getProviders: Effect.succeed([provider]),
       } as never),
       Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
+);
+
+it.effect(
+  "disables an active pre-check binding when a routine's prompt or project is edited",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { routines } = yield* services;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "CI Check", prompt: "Check CI queue.", projectId: acme },
+          { kind: "user", by: "page" },
+        );
+        const initialHash = yield* readRoutineDefinitionHash(sql, routine.task.id);
+        yield* upsertRoutinePreCheckBinding(sql, {
+          taskId: routine.task.id,
+          botThreadId: botId,
+          preCheckRecipeId: "rcp-edit-test",
+          params: {},
+          routineDefinitionHash: initialHash,
+          enabled: true,
+        });
+        assert.isTrue((yield* getRoutinePreCheckBinding(sql, routine.task.id))?.enabled);
+
+        // Editing the prompt rotates routine_definition_hash and disables the stale pre-check binding.
+        yield* routines.save(
+          {
+            id: routine.task.id,
+            botThreadId: botId,
+            prompt: "Check CI queue and release blockers.",
+          },
+          { kind: "user", by: "page" },
+        );
+        const afterPromptEdit = yield* getRoutinePreCheckBinding(sql, routine.task.id);
+        assert.isNotNull(afterPromptEdit);
+        assert.isFalse(afterPromptEdit?.enabled);
+
+        // Re-bind for the new definition, then edit projectId: binding must be disabled again.
+        const updatedHash = yield* readRoutineDefinitionHash(sql, routine.task.id);
+        assert.notStrictEqual(updatedHash, initialHash);
+        yield* upsertRoutinePreCheckBinding(sql, {
+          taskId: routine.task.id,
+          botThreadId: botId,
+          preCheckRecipeId: "rcp-edit-test",
+          params: {},
+          routineDefinitionHash: updatedHash,
+          enabled: true,
+        });
+        assert.isTrue((yield* getRoutinePreCheckBinding(sql, routine.task.id))?.enabled);
+
+        yield* routines.save(
+          {
+            id: routine.task.id,
+            botThreadId: botId,
+            projectId: null,
+          },
+          { kind: "user", by: "page" },
+        );
+        const afterProjectEdit = yield* getRoutinePreCheckBinding(sql, routine.task.id);
+        assert.isFalse(afterProjectEdit?.enabled);
+      }),
     );
   },
 );

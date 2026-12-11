@@ -15,7 +15,12 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { defaultPauseWhenAway } from "../routines/routineStore.ts";
-import { ensureRsiTables } from "./store.ts";
+import {
+  type AmortizationCandidateInput,
+  type EvaluatedAmortizationCandidate,
+  rankRecipeAmortizationCandidates,
+} from "./amortization.ts";
+import { ensureRsiTables, listEnabledRoutinePreCheckBindings } from "./store.ts";
 
 const VALID_TRIGGER_KINDS: ReadonlySet<RsiTelemetryTriggerKind> = new Set([
   "user",
@@ -82,6 +87,7 @@ function buildUsageReviewSuggestions(input: {
   readonly byTrigger: ReadonlyArray<RsiUsageReviewTriggerRow>;
   readonly byModel: ReadonlyArray<RsiUsageReviewModelRow>;
   readonly topRoutines: ReadonlyArray<RsiUsageReviewRoutineRow>;
+  readonly recipeCandidates?: ReadonlyArray<EvaluatedAmortizationCandidate> | undefined;
 }): ReadonlyArray<RsiUsageReviewSuggestion> {
   const suggestions: RsiUsageReviewSuggestion[] = [];
   if (input.totalTurns === 0 && input.totalTokens === 0) return suggestions;
@@ -182,6 +188,27 @@ function buildUsageReviewSuggestions(input: {
     });
   }
 
+  const recipeCandidates = input.recipeCandidates ?? [];
+  const topCandidate = recipeCandidates[0];
+  if (topCandidate !== undefined) {
+    const shortTopTitle = clipText(topCandidate.title, 70);
+    const rankedLines = recipeCandidates.slice(0, 3).map((candidate, index) => {
+      const label = clipText(candidate.title, 64);
+      const skipPct = Math.round(candidate.skipRate * 100);
+      const netTokens = candidate.expectedNetTokensHorizon.toLocaleString();
+      return `${index + 1}. "${label}" on ${clipText(candidate.botName, 48)} (N*=${candidate.breakEvenRuns} runs, p_skip=${skipPct}%, est. 14d net $${candidate.expectedNetUsdHorizon.toFixed(2)} / ${netTokens} tokens)`;
+    });
+    pushSuggestion({
+      id: "recipe-breakeven-candidates",
+      severity: topCandidate.expectedNetUsdHorizon >= 2 ? "warning" : "info",
+      title:
+        recipeCandidates.length === 1
+          ? `Compile "${shortTopTitle}" into a pre-check recipe (N*=${topCandidate.breakEvenRuns}, ~$${topCandidate.expectedNetUsdHorizon.toFixed(2)}/14d)`
+          : `${recipeCandidates.length} routines amortize as pre-check recipes (top: ${shortTopTitle}, N*=${topCandidate.breakEvenRuns})`,
+      detail: `Ranked by 14-day net return after build cost (require K>=5 exact shadow matches before adoption): ${rankedLines.join("; ")}.`,
+    });
+  }
+
   return suggestions;
 }
 
@@ -211,6 +238,8 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
           AND name IN (
             'nuko_routine_runs',
             'nuko_routines',
+            'nuko_morning_brief',
+            'nuko_voice_check',
             'scheduled_tasks',
             'orchestration_v2_projection_messages',
             'orchestration_v2_projection_threads'
@@ -219,6 +248,8 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
   );
   const hasRoutineRuns = existingTables.has("nuko_routine_runs");
   const hasRoutines = existingTables.has("nuko_routines");
+  const hasMorningBrief = existingTables.has("nuko_morning_brief");
+  const hasVoiceCheck = existingTables.has("nuko_voice_check");
   const hasScheduledTasks = existingTables.has("scheduled_tasks");
   const hasProjectionMessages = existingTables.has("orchestration_v2_projection_messages");
   const hasProjectionThreads = existingTables.has("orchestration_v2_projection_threads");
@@ -254,9 +285,11 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
         t.run_id,
         t.category,
         t.trigger_kind,
+        t.model,
         t.input_tokens,
         t.output_tokens,
         t.usd_cost,
+        t.usd_pricing_available,
         NULLIF(t.routine_title, '') AS routine_title,
         ${threadTitleExpr} AS thread_title,
         COALESCE(${resolvedTaskIdExpr}) AS resolved_task_id
@@ -294,7 +327,23 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
       ${hasScheduledTasks ? "CASE WHEN MAX(st.task_id) IS NOT NULL THEN 1 ELSE 0 END" : "0"} AS task_exists,
       COUNT(DISTINCT COALESCE(NULLIF(res.run_id, ''), res.thread_id)) AS runs,
       COALESCE(SUM(res.input_tokens + res.output_tokens), 0) AS total_tokens,
-      COALESCE(SUM(res.usd_cost), 0) AS usd_cost
+      COALESCE(SUM(res.usd_cost), 0) AS usd_cost,
+      COALESCE(SUM(CASE WHEN res.usd_pricing_available = 1 THEN 1 ELSE 0 END), 0) AS priced_rows,
+      COALESCE(SUM(CASE WHEN res.usd_pricing_available = 0 THEN 1 ELSE 0 END), 0) AS unpriced_rows,
+      COALESCE(SUM(CASE
+        WHEN res.usd_pricing_available IS NULL
+          AND res.usd_cost <= 0
+          AND (res.input_tokens + res.output_tokens) > 0
+          AND (
+            res.model IS NULL
+            OR TRIM(res.model) = ''
+            OR LOWER(TRIM(res.model)) LIKE 'local%'
+            OR LOWER(TRIM(res.model)) LIKE 'ollama%'
+            OR LOWER(TRIM(res.model)) LIKE '%unknown%'
+          )
+        THEN 1
+        ELSE 0
+      END), 0) AS legacy_unpriced_rows
     FROM resolved AS res
     ${hasRoutines ? "LEFT JOIN nuko_routines AS r ON r.task_id = res.resolved_task_id" : ""}
     ${hasScheduledTasks ? "LEFT JOIN scheduled_tasks AS st ON st.task_id = res.resolved_task_id" : ""}
@@ -303,10 +352,19 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
       'unattributed:' || res.bot_thread_id || ':' || COALESCE(NULLIF(res.trigger_kind, ''), res.category)
     )
     ORDER BY usd_cost DESC, total_tokens DESC
-    LIMIT 15
   `;
 
-  const [botRows, dayRow, triggerRows, modelRows, routineRows] = yield* Effect.all([
+  const [
+    botRows,
+    dayRow,
+    triggerRows,
+    modelRows,
+    allRoutineRows,
+    boundRows,
+    routineNothingRows,
+    briefRows,
+    voiceRows,
+  ] = yield* Effect.all([
     sql<{
       readonly bot_thread_id: string;
       readonly turns: number;
@@ -416,8 +474,44 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
       readonly runs: number;
       readonly total_tokens: number;
       readonly usd_cost: number;
+      readonly priced_rows: number;
+      readonly unpriced_rows: number;
+      readonly legacy_unpriced_rows: number;
     }>(routineQuerySql, [windowSince]),
+    listEnabledRoutinePreCheckBindings(sql),
+    hasRoutineRuns
+      ? sql<{
+          readonly task_id: string;
+          readonly settled_runs: number;
+          readonly nothing_runs: number;
+        }>`
+          SELECT
+            task_id,
+            COUNT(*) AS settled_runs,
+            COALESCE(SUM(CASE WHEN result_kind = 'nothing' THEN 1 ELSE 0 END), 0) AS nothing_runs
+          FROM nuko_routine_runs
+          WHERE state = 'settled'
+            AND started_at >= ${windowSince}
+          GROUP BY task_id
+        `
+      : Effect.succeed(
+          [] as ReadonlyArray<{
+            readonly task_id: string;
+            readonly settled_runs: number;
+            readonly nothing_runs: number;
+          }>,
+        ),
+    hasMorningBrief
+      ? sql<{ readonly task_id: string }>`SELECT task_id FROM nuko_morning_brief`
+      : Effect.succeed([] as ReadonlyArray<{ readonly task_id: string }>),
+    hasVoiceCheck
+      ? sql<{ readonly task_id: string }>`SELECT task_id FROM nuko_voice_check`
+      : Effect.succeed([] as ReadonlyArray<{ readonly task_id: string }>),
   ]);
+
+  const routineRows = allRoutineRows.slice(0, 15);
+  const briefTaskIds = new Set(briefRows.map((row) => row.task_id));
+  const voiceTaskIds = new Set(voiceRows.map((row) => row.task_id));
 
   let totalTurns = 0;
   let totalTokens = 0;
@@ -436,7 +530,7 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
 
   // nuko: an archived Bot is not among the live Bots' names; its thread keeps its title.
   const unnamedBotIds = [
-    ...new Set([...botRows, ...routineRows].map((row) => row.bot_thread_id)),
+    ...new Set([...botRows, ...allRoutineRows].map((row) => row.bot_thread_id)),
   ].filter((id) => !input.botNames.has(ThreadId.make(id)));
   const storedBotNames = new Map<string, string>();
   if (hasProjectionThreads && unnamedBotIds.length > 0) {
@@ -531,6 +625,53 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
     };
   });
 
+  const boundTaskIds = new Set(boundRows.map((row) => row.taskId));
+  const empiricalSkipRateByTask = new Map<string, number>();
+  for (const row of routineNothingRows) {
+    if (row.settled_runs >= 3) {
+      empiricalSkipRateByTask.set(
+        row.task_id,
+        Math.min(0.95, Math.max(0, row.nothing_runs / row.settled_runs)),
+      );
+    }
+  }
+  const observationWindowDays = Math.max(1 / 24, windowHours / 24);
+  const amortizationInputs: AmortizationCandidateInput[] = allRoutineRows
+    .filter((row) => {
+      if (row.task_exists !== 1) return false;
+      if (row.kind !== null) return false;
+      if (briefTaskIds.has(row.task_id) || voiceTaskIds.has(row.task_id)) return false;
+      if (row.prompt === catchUpRoutinePrompt) return false;
+      if (scheduleTypeFromJson(row.schedule_json) === "webhook") return false;
+      return true;
+    })
+    .map((row) => {
+      const botThreadId = ThreadId.make(row.bot_thread_id);
+      const runs = Math.max(1, row.runs);
+      const empiricalSkip = empiricalSkipRateByTask.get(row.task_id);
+      const usdUnavailable =
+        row.usd_cost <= 0 &&
+        row.total_tokens > 0 &&
+        row.priced_rows === 0 &&
+        (row.unpriced_rows > 0 || row.legacy_unpriced_rows > 0);
+      return {
+        taskId: row.task_id,
+        title: row.title,
+        botThreadId,
+        botName: labelForBot(botThreadId),
+        observedRuns: row.runs,
+        observationWindowDays,
+        avgTokensPerRun: Math.round(row.total_tokens / runs),
+        avgUsdPerRun: usdUnavailable ? null : row.usd_cost / runs,
+        usdPricingAvailable: !usdUnavailable,
+        ...(empiricalSkip === undefined ? {} : { estimatedSkipRate: empiricalSkip }),
+        scheduleType: scheduleTypeFromJson(row.schedule_json),
+        enabled: row.enabled === 1,
+        alreadyHasPreCheck: boundTaskIds.has(row.task_id),
+      };
+    });
+  const rankedRecipeCandidates = rankRecipeAmortizationCandidates(amortizationInputs);
+
   const roundedTotalUsd = roundUsd4(totalUsdCost);
   const suggestions = buildUsageReviewSuggestions({
     totalTurns,
@@ -540,6 +681,7 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
     byTrigger,
     byModel,
     topRoutines,
+    recipeCandidates: rankedRecipeCandidates.qualified,
   });
 
   return {

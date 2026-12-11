@@ -349,6 +349,24 @@ describe("checkRsiExperimentBudget", () => {
           );
           yield* sql`DELETE FROM nuko_rsi_telemetry WHERE id = 'tel-linked-worker'`;
 
+          // An experiment turn on a model with no known USD rate records $0, so the USD cap
+          // cannot be trusted until it is priced.
+          yield* recordTelemetryRow(sql, {
+            id: "tel-unpriced-experiment",
+            botThreadId: BOT_A,
+            threadId: BOT_A,
+            category: "experiment",
+            inputTokens: 1_000,
+            outputTokens: 100,
+            usdCost: 0,
+            createdAt: "2026-12-08T11:26:00.000Z",
+          });
+          yield* sql`UPDATE nuko_rsi_telemetry SET usd_pricing_available = 0 WHERE id = 'tel-unpriced-experiment'`;
+          const unpriced = yield* checkRsiExperimentBudget(sql, BOT_A, "policy:memory");
+          expect(unpriced.allowed).toBe(false);
+          expect(unpriced.allowed ? "" : unpriced.reason).toContain("no known USD rate");
+          yield* sql`DELETE FROM nuko_rsi_telemetry WHERE id = 'tel-unpriced-experiment'`;
+
           // Peer Bot verifier spend attributed to the peer Bot still counts against the proposing Bot's cap.
           const peerBot = ThreadId.make("bot-peer-verifier");
           yield* insertImprovement(

@@ -1,7 +1,9 @@
 import {
   type ModelSelection,
   NUKO_DREAM_CHECKLIST,
+  NukoRsiError,
   nukoIsBot,
+  type ProjectId,
   type ServerSettings,
 } from "@t3tools/contracts";
 import {
@@ -9,6 +11,7 @@ import {
   ScheduledTaskError,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -52,7 +55,22 @@ import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistr
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
-import { ensureRsiTables, recordAvoidedWorkRow } from "../rsi/store.ts";
+import { searchKnowledge } from "../rsi/knowledge.ts";
+import {
+  captureRoutineShadowPredictionsAtLaunch,
+  evaluateRoutinePreCheckRecipe,
+  type RecipeStepExecutor,
+  type RecipeStepSpec,
+} from "../rsi/recipes.ts";
+import {
+  discardPendingRoutinePreCheckSnapshot,
+  discardPendingRoutineShadowPredictions,
+  ensureRsiTables,
+  getRoutinePreCheckBinding,
+  readTelemetrySummary,
+  recordAvoidedWorkRow,
+  removeRoutinePreCheckBinding,
+} from "../rsi/store.ts";
 import { makeDayReviewRunner } from "../dayReview/routine.ts";
 import { makeNightlyCleanupRunner } from "../memory/nightlyCleanup/routine.ts";
 import {
@@ -217,6 +235,117 @@ const briefEnvironmentId = Effect.serviceOption(ServerEnvironment.ServerEnvironm
   ),
 );
 
+/**
+ * Optional authorized executor for routine pre-check recipes. When absent, the launch gate
+ * runs only read-only SQLite-backed steps and fails closed to the full LLM routine for others.
+ */
+export class RoutinePreCheckExecutor extends Context.Service<
+  RoutinePreCheckExecutor,
+  RecipeStepExecutor
+>()("t3/nuko/routines/routineTasks/RoutinePreCheckExecutor") {}
+
+export const makeReadOnlySqlPreCheckExecutor = (
+  sql: SqlClient.SqlClient,
+  projections: ProjectionStore.ProjectionStoreV2["Service"],
+): RecipeStepExecutor => ({
+  executeStep: Effect.fn("RoutineLaunch.readOnlyPreCheckStep")(function* (
+    botThreadId: ThreadId,
+    step: RecipeStepSpec,
+  ) {
+    yield* ensureRsiTables(sql).pipe(
+      Effect.mapError((err) => new NukoRsiError({ message: err.message })),
+    );
+    const params = step.params ?? {};
+    switch (step.kind) {
+      case "knowledge_search": {
+        const query =
+          typeof params["query"] === "string" && params["query"].trim().length > 0
+            ? params["query"].trim().slice(0, 320)
+            : "";
+        if (query === "") {
+          return yield* new NukoRsiError({
+            message: `Pre-check step "${step.id}" (knowledge_search) requires params.query.`,
+          });
+        }
+        const limit =
+          typeof params["limit"] === "number" && Number.isFinite(params["limit"])
+            ? Math.min(20, Math.max(1, Math.round(params["limit"])))
+            : 8;
+        const bot = yield* projections
+          .findThread(botThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        const allowedProjectIds: ReadonlyArray<ProjectId> = [
+          ...(bot?.projectId != null ? [bot.projectId] : []),
+          ...(bot?.botConfig?.projects ?? []).map(
+            (project: { readonly projectId: ProjectId }) => project.projectId,
+          ),
+        ];
+        const entries = yield* searchKnowledge(sql, {
+          botThreadId,
+          allowedProjectIds,
+          query,
+          includeStale: params["includeStale"] === true,
+          limit,
+        }).pipe(Effect.mapError((err) => new NukoRsiError({ message: err.message })));
+        return entries.map((e) => ({
+          id: e.id,
+          topic: e.topic,
+          claim: e.claim,
+          scope: e.scope,
+          effectiveConfidence: e.effectiveConfidence,
+          status: e.status,
+        }));
+      }
+      case "project_snapshot": {
+        const [openWeaknesses, activeExperiments, telemetry] = yield* Effect.all([
+          sql<{
+            readonly id: string;
+            readonly title: string;
+            readonly priority_score: number;
+          }>`
+            SELECT id, title, priority_score
+            FROM nuko_rsi_weaknesses
+            WHERE bot_thread_id = ${botThreadId}
+              AND status = 'open'
+            ORDER BY priority_score DESC, updated_at DESC, id ASC
+          `,
+          sql<{
+            readonly id: string;
+            readonly title: string;
+            readonly stage: string;
+          }>`
+            SELECT id, title, stage
+            FROM nuko_rsi_improvements
+            WHERE bot_thread_id = ${botThreadId}
+              AND stage IN ('experimenting', 'verified')
+            ORDER BY updated_at DESC, id ASC
+          `,
+          readTelemetrySummary(sql, botThreadId, 168),
+        ]).pipe(Effect.mapError((err) => new NukoRsiError({ message: err.message })));
+        return {
+          openWeaknesses: openWeaknesses.map((w) => ({
+            id: w.id,
+            title: w.title,
+            priorityScore: w.priority_score,
+          })),
+          activeExperiments: activeExperiments.map((i) => ({
+            id: i.id,
+            title: i.title,
+            stage: i.stage,
+          })),
+          todayUsdCost: telemetry.todayUsdCost,
+          cacheHitRate: telemetry.cacheHitRate ?? 0,
+        };
+      }
+      case "bot_memory_read":
+      case "file_read":
+        return yield* new NukoRsiError({
+          message: `Pre-check step "${step.id}" (${step.kind}) requires an authorized RoutinePreCheckExecutor.`,
+        });
+    }
+  }),
+});
+
 export const routineLaunches = Layer.effect(
   ThreadLaunchService.ThreadLaunchService,
   Effect.gen(function* () {
@@ -233,6 +362,10 @@ export const routineLaunches = Layer.effect(
       registry: yield* Effect.serviceOption(ProviderInstanceRegistry),
     };
     const providers = yield* Effect.serviceOption(ProviderRegistry);
+    const customPreCheckExecutor = yield* Effect.serviceOption(RoutinePreCheckExecutor);
+    const preCheckExecutor = Option.getOrElse(customPreCheckExecutor, () =>
+      makeReadOnlySqlPreCheckExecutor(sql, projections),
+    );
     const dayReview = yield* makeDayReviewRunner;
     const nightlyCleanup = yield* makeNightlyCleanupRunner;
     yield* ensureRoutineTables(sql);
@@ -788,6 +921,94 @@ export const routineLaunches = Layer.effect(
         return yield* skip(input, owner, startedAt, dreamPrepared.skipReason);
       }
 
+      // Deterministic symbolic pre-check gate for scheduled custom routines: skip with zero LLM
+      // cost only when an adopted, shadow-verified pre-check recipe proves nothing to report.
+      // Webhook fires, catch-up fires, manual runs, prior failures, errors, timeouts, missing
+      // params, or unfamiliar shapes always fall back immediately to the full LLM.
+      if (
+        owner.kind === null &&
+        !brief &&
+        !voice &&
+        !isCatchUp &&
+        !isManualFire(input.commandId) &&
+        !isWebhookFire(input.commandId) &&
+        owner.consecutiveFailures === 0
+      ) {
+        const launchDefinition = {
+          prompt: message.text,
+          projectId: input.projectId,
+          kind: owner.kind,
+        };
+        const preCheckBinding = yield* getRoutinePreCheckBinding(sql, taskId).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (
+          preCheckBinding !== null &&
+          preCheckBinding.enabled &&
+          preCheckBinding.botThreadId === owner.botThreadId
+        ) {
+          const callTimeExecutor = yield* Effect.serviceOption(RoutinePreCheckExecutor);
+          const activeExecutor = Option.getOrElse(callTimeExecutor, () => preCheckExecutor);
+          const preCheckResult = yield* evaluateRoutinePreCheckRecipe(sql, {
+            botThreadId: owner.botThreadId,
+            taskId,
+            recipeId: preCheckBinding.preCheckRecipeId,
+            occurrenceId: input.commandId,
+            executor: activeExecutor,
+            runtimeParams: preCheckBinding.params,
+            launchDefinition,
+            verifyAndCommitSkip: Effect.fn("RoutineLaunch.verifyAndCommitPreCheckSkip")(
+              function* (txSql, skipReason) {
+                const liveOwner = yield* findRoutineOwner(txSql, taskId);
+                if (
+                  liveOwner === null ||
+                  liveOwner.kind !== null ||
+                  liveOwner.botThreadId !== owner.botThreadId ||
+                  liveOwner.disabledReason !== null ||
+                  liveOwner.consecutiveFailures !== 0
+                ) {
+                  return false;
+                }
+                const existingOcc = yield* findOccurrence(txSql, input.commandId);
+                if (existingOcc !== null) {
+                  return false;
+                }
+                yield* insertOccurrence(txSql, {
+                  occurrenceId: input.commandId,
+                  taskId: owner.taskId,
+                  threadId: null,
+                  messageId: null,
+                  state: "skipped",
+                  startedAt,
+                  skipReason,
+                });
+                return true;
+              },
+            ),
+          });
+          if (preCheckResult.decision === "skip") {
+            yield* PubSub.publish(events.changed, undefined);
+            return yield* refused(input, preCheckResult.skipReason);
+          }
+        }
+        // Server-owned shadow prediction capture for any candidate pre-check watches registered on
+        // this routine. Runs strictly before the LLM launches; settlement compares it to the
+        // authoritative server result without trusting caller-supplied outcomes.
+        const shadowCallTimeExecutor = yield* Effect.serviceOption(RoutinePreCheckExecutor);
+        const shadowActiveExecutor = Option.getOrElse(
+          shadowCallTimeExecutor,
+          () => preCheckExecutor,
+        );
+        yield* captureRoutineShadowPredictionsAtLaunch(sql, {
+          botThreadId: owner.botThreadId,
+          taskId,
+          occurrenceId: input.commandId,
+          executor: shadowActiveExecutor,
+          startedAt,
+          launchDefinition,
+        }).pipe(Effect.ignoreCause);
+      }
+
       // Chosen here and stored first, so clients know the worker before it can finish.
       const threadId = ThreadId.make(yield* random.uuidV4().pipe(Effect.orDie));
       if (owner.kind === "dream" && dreamPrepared !== null) {
@@ -845,7 +1066,13 @@ export const routineLaunches = Layer.effect(
           .launch(prepared)
           .pipe(
             Effect.tapError((error) =>
-              markOccurrence(sql, input.commandId, "abandoned", error.message).pipe(Effect.ignore),
+              Effect.all([
+                markOccurrence(sql, input.commandId, "abandoned", error.message).pipe(
+                  Effect.ignore,
+                ),
+                discardPendingRoutinePreCheckSnapshot(sql, input.commandId).pipe(Effect.ignore),
+                discardPendingRoutineShadowPredictions(sql, input.commandId).pipe(Effect.ignore),
+              ]),
             ),
           );
         yield* markOccurrence(sql, input.commandId, "running").pipe(Effect.ignore);
@@ -935,6 +1162,9 @@ export const routineScheduledTasks = <E, R, E2, R2>(
             Effect.gen(function* () {
               const result = yield* base.delete(input);
               yield* deleteRoutineOwner(sql, input.id).pipe(Effect.ignoreCause({ log: true }));
+              yield* removeRoutinePreCheckBinding(sql, input.id).pipe(
+                Effect.ignoreCause({ log: true }),
+              );
               yield* clearAwayPausePromptIfEmpty(sql).pipe(Effect.ignoreCause({ log: true }));
               yield* PubSub.publish(events.changed, undefined);
               return result;

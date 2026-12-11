@@ -16,6 +16,11 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { DREAM_WAKE_ID_PREFIX, pruneDreamRuns } from "../memory/dream.ts";
+import {
+  clearRoutinePreCheckBaseline,
+  settleRoutinePreCheckShadowPredictions,
+  settleRoutinePreCheckSnapshot,
+} from "../rsi/store.ts";
 
 /**
  * Which Bot owns each routine, its last result and its approvals, and one row per occurrence of
@@ -362,6 +367,7 @@ export const resetRoutineFailures = Effect.fn("RoutineStore.resetFailures")(func
           failure_epoch = COALESCE(failure_epoch, 0) + 1
       WHERE task_id = ${taskId}
     `.pipe(Effect.asVoid);
+    yield* clearRoutinePreCheckBaseline(sql, taskId).pipe(Effect.ignore);
     return;
   }
   yield* sql`
@@ -376,6 +382,7 @@ export const resetRoutineFailures = Effect.fn("RoutineStore.resetFailures")(func
         last_auto_paused_occurrence_id = NULL
     WHERE task_id = ${taskId}
   `.pipe(Effect.asVoid);
+  yield* clearRoutinePreCheckBaseline(sql, taskId).pipe(Effect.ignore);
 });
 
 /** Routines whose auto-pause disable still needs to be completed before announcing the pause. */
@@ -713,12 +720,15 @@ export const settleOccurrence = (
         last_auto_paused_occurrence_id: string | null;
         last_attention_sig: string | null;
         last_attention_at: string | null;
+        last_result_started_at: string | null;
       }>`
         SELECT failure_epoch, auto_pause_occurrence_id, last_auto_paused_occurrence_id,
-               last_attention_sig, last_attention_at
+               last_attention_sig, last_attention_at, last_result_started_at
         FROM nuko_routines
         WHERE task_id = ${occurrence.taskId}
       `;
+      const prevResultStartedAt = ownersBefore[0]?.last_result_started_at ?? null;
+      const isLatest = prevResultStartedAt === null || prevResultStartedAt <= occurrence.startedAt;
       const prevAttentionSig = ownersBefore[0]?.last_attention_sig ?? null;
       const prevAttentionAt = ownersBefore[0]?.last_attention_at ?? null;
       const dedupWindowMs = result.attentionDedupWindowMs ?? 0;
@@ -804,6 +814,20 @@ export const settleOccurrence = (
         WHERE task_id = ${occurrence.taskId}
           AND (last_result_started_at IS NULL OR last_result_started_at <= ${occurrence.startedAt})
       `;
+      yield* settleRoutinePreCheckSnapshot(sql, {
+        taskId: occurrence.taskId,
+        occurrenceId: occurrence.occurrenceId,
+        resultKind: result.kind,
+        settledAt: result.at,
+        isLatest,
+      });
+      yield* settleRoutinePreCheckShadowPredictions(sql, {
+        taskId: occurrence.taskId,
+        occurrenceId: occurrence.occurrenceId,
+        resultKind: result.kind,
+        settledAt: result.at,
+        isLatest,
+      });
       const epoch = ownersBefore[0]?.failure_epoch ?? 0;
       const existingPendingId = ownersBefore[0]?.auto_pause_occurrence_id ?? null;
       const lastAutoPausedId = ownersBefore[0]?.last_auto_paused_occurrence_id ?? null;

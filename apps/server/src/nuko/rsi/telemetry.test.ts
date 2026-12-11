@@ -207,6 +207,33 @@ describe("Nuko RSI telemetry & cost observer", () => {
       outputTokens: 1,
     });
     assert.strictEqual(tiny, 0.000006);
+
+    // Unlisted model (e.g. Ollama) with empty rate table must NOT fabricate fallback USD pricing.
+    const unlistedOllama = estimateTurnPricing({
+      model: "ollama/qwen3:32b",
+      inputTokens: 25_000,
+      outputTokens: 2_000,
+      rateTable: new Map(),
+    });
+    assert.strictEqual(unlistedOllama.usdPricingAvailable, false);
+    assert.strictEqual(unlistedOllama.usdCost, 0);
+    assert.strictEqual(unlistedOllama.cacheSavingsUsd, 0);
+
+    // Explicit $0 known model in the rate table stays priced as available with $0 cost.
+    const freeModelTable = parseRateTable({
+      "ollama/qwen3:32b": {
+        input_cost_per_token: 0,
+        output_cost_per_token: 0,
+      },
+    });
+    const knownFreeModel = estimateTurnPricing({
+      model: "ollama/qwen3:32b",
+      inputTokens: 25_000,
+      outputTokens: 2_000,
+      rateTable: freeModelTable,
+    });
+    assert.strictEqual(knownFreeModel.usdPricingAvailable, true);
+    assert.strictEqual(knownFreeModel.usdCost, 0);
   });
 
   it("classifies dream, experiment, routine, worker/subagent, and direct bot chat categories", () => {

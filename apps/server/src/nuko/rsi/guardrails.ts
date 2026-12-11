@@ -229,6 +229,13 @@ export const checkRsiExperimentBudget = Effect.fn("NukoRsi.checkExperimentBudget
     };
   }
 
+  if (experimentSpend.todayUnpricedTurns > 0) {
+    return {
+      allowed: false as const,
+      reason: `Daily USD budget cannot be checked: ${experimentSpend.todayUnpricedTurns} experiment turn(s) in the last 24h used a model with no known USD rate.`,
+    };
+  }
+
   if (experimentSpend.todayUsdCost >= budget.dailyUsdBudget) {
     return {
       allowed: false as const,

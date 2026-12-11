@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Uses SHA-256 for canonical pre-check parameter hashing.
+import * as NodeCrypto from "node:crypto";
+
 import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_BUDGET_VALUES,
@@ -76,6 +79,245 @@ export const parseRsiJsonObject = (raw: string): Record<string, unknown> | null 
     return null;
   }
 };
+
+const RESERVED_CANONICAL_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "prototype",
+  "constructor",
+]);
+
+const canonicalizeForHash = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalizeForHash);
+  if (value !== null && typeof value === "object") {
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(value as Record<string, unknown>).toSorted()) {
+      if (RESERVED_CANONICAL_KEYS.has(key)) continue;
+      out[key] = canonicalizeForHash((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+};
+
+/** Deterministic SHA-256 hash of any JSON-serializable value (coalescing `undefined` to `"null"`). */
+export const computeCanonicalJsonHash = (value: unknown): string =>
+  NodeCrypto.createHash("sha256")
+    .update(JSON.stringify(canonicalizeForHash(value)) ?? "null")
+    .digest("hex");
+
+export interface RoutineDefinitionFingerprintInput {
+  readonly taskId: string;
+  readonly prompt: string | null;
+  readonly projectId: string | null;
+  readonly kind: string | null;
+  readonly scheduleJson: string | null;
+}
+
+const canonicalizeScheduleForFingerprint = (scheduleJson: string | null): unknown => {
+  if (scheduleJson === null) return null;
+  const parsed = parseRsiJsonObject(scheduleJson);
+  if (parsed === null) return scheduleJson;
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key === "signature") continue;
+    copy[key] = value;
+  }
+  return copy;
+};
+
+/**
+ * Deterministic fingerprint of a routine's execution-defining fields (`prompt`, `projectId`,
+ * `kind`, `schedule`). Any edit to those fields rotates the hash and invalidates prior
+ * shadow approvals and active pre-check bindings.
+ */
+export const computeRoutineDefinitionHash = (input: RoutineDefinitionFingerprintInput): string =>
+  computeCanonicalJsonHash({
+    v: 1,
+    taskId: input.taskId,
+    prompt: input.prompt ?? "",
+    projectId: input.projectId ?? "",
+    kind: input.kind ?? null,
+    schedule: canonicalizeScheduleForFingerprint(input.scheduleJson),
+  });
+
+export const readRoutineDefinitionHash = Effect.fn("NukoRsi.readRoutineDefinitionHash")(function* (
+  sql: SqlClient.SqlClient,
+  taskId: string,
+) {
+  const tables = new Set(
+    (yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name IN ('scheduled_tasks', 'nuko_routines')
+    `).map((row) => row.name),
+  );
+  let prompt: string | null = null;
+  let projectId: string | null = null;
+  let scheduleJson: string | null = null;
+  let kind: string | null = null;
+
+  if (tables.has("scheduled_tasks")) {
+    const taskRows = yield* sql<{
+      readonly prompt: string | null;
+      readonly project_id: string | null;
+      readonly schedule_json: string | null;
+    }>`
+      SELECT prompt, project_id, schedule_json
+      FROM scheduled_tasks
+      WHERE task_id = ${taskId}
+      LIMIT 1
+    `;
+    const taskRow = taskRows[0];
+    if (taskRow !== undefined) {
+      prompt = taskRow.prompt;
+      projectId = taskRow.project_id;
+      scheduleJson = taskRow.schedule_json;
+    }
+  }
+  if (tables.has("nuko_routines")) {
+    const routineRows = yield* sql<{ readonly kind: string | null }>`
+      SELECT kind FROM nuko_routines WHERE task_id = ${taskId} LIMIT 1
+    `;
+    kind = routineRows[0]?.kind ?? null;
+  }
+
+  return computeRoutineDefinitionHash({
+    taskId,
+    prompt,
+    projectId,
+    kind,
+    scheduleJson,
+  });
+});
+
+export interface LaunchRoutineDefinitionPayload {
+  readonly prompt: string;
+  readonly projectId: string;
+  readonly kind?: string | null | undefined;
+  readonly scheduleJson?: string | null | undefined;
+}
+
+export interface ResolvedLaunchRoutineDefinition {
+  readonly dbDefinitionHash: string;
+  readonly launchDefinitionHash: string;
+  readonly hasScheduledTaskRow: boolean;
+  readonly matchesCurrentDb: boolean;
+}
+
+/**
+ * Computes a launch's `routineDefinitionHash` from the actual launch payload and checks it
+ * against the current DB row so edits between dispatch and launch fail closed.
+ */
+export const resolveLaunchRoutineDefinitionHash = Effect.fn(
+  "NukoRsi.resolveLaunchRoutineDefinitionHash",
+)(function* (
+  sql: SqlClient.SqlClient,
+  taskId: string,
+  launchPayload: LaunchRoutineDefinitionPayload,
+) {
+  const tables = new Set(
+    (yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name IN ('scheduled_tasks', 'nuko_routines')
+    `).map((row) => row.name),
+  );
+  let dbPrompt: string | null = null;
+  let dbProjectId: string | null = null;
+  let dbScheduleJson: string | null = null;
+  let dbKind: string | null = null;
+  let hasScheduledTaskRow = false;
+
+  if (tables.has("scheduled_tasks")) {
+    const taskRows = yield* sql<{
+      readonly prompt: string | null;
+      readonly project_id: string | null;
+      readonly schedule_json: string | null;
+    }>`
+      SELECT prompt, project_id, schedule_json
+      FROM scheduled_tasks
+      WHERE task_id = ${taskId}
+      LIMIT 1
+    `;
+    const taskRow = taskRows[0];
+    if (taskRow !== undefined) {
+      hasScheduledTaskRow = true;
+      dbPrompt = taskRow.prompt;
+      dbProjectId = taskRow.project_id;
+      dbScheduleJson = taskRow.schedule_json;
+    }
+  }
+  if (tables.has("nuko_routines")) {
+    const routineRows = yield* sql<{ readonly kind: string | null }>`
+      SELECT kind FROM nuko_routines WHERE task_id = ${taskId} LIMIT 1
+    `;
+    dbKind = routineRows[0]?.kind ?? null;
+  }
+
+  const dbDefinitionHash = computeRoutineDefinitionHash({
+    taskId,
+    prompt: dbPrompt,
+    projectId: dbProjectId,
+    kind: dbKind,
+    scheduleJson: dbScheduleJson,
+  });
+
+  const effectiveKind = launchPayload.kind !== undefined ? launchPayload.kind : dbKind;
+  const effectiveScheduleJson =
+    launchPayload.scheduleJson !== undefined ? launchPayload.scheduleJson : dbScheduleJson;
+  const launchDefinitionHash = computeRoutineDefinitionHash({
+    taskId,
+    prompt: launchPayload.prompt,
+    projectId: launchPayload.projectId,
+    kind: effectiveKind,
+    scheduleJson: effectiveScheduleJson,
+  });
+
+  const matchesCurrentDb =
+    hasScheduledTaskRow &&
+    (dbPrompt ?? "") === launchPayload.prompt &&
+    (dbProjectId ?? "") === launchPayload.projectId &&
+    dbKind === effectiveKind &&
+    launchDefinitionHash === dbDefinitionHash;
+
+  return {
+    dbDefinitionHash,
+    launchDefinitionHash,
+    hasScheduledTaskRow,
+    matchesCurrentDb,
+  } satisfies ResolvedLaunchRoutineDefinition;
+});
+
+const isDuplicateColumnSqlError = (err: unknown): boolean => {
+  const message =
+    err instanceof Error
+      ? `${err.message} ${String((err as { readonly cause?: unknown }).cause ?? "")}`
+      : String(err);
+  return message.toLowerCase().includes("duplicate column name");
+};
+
+const ensureTableColumn = (
+  sql: SqlClient.SqlClient,
+  table: string,
+  column: string,
+  definition: string,
+  afterAddSql?: string,
+) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      const cols = new Set(
+        (yield* sql.unsafe<{ readonly name: string }>(`PRAGMA table_info(${table})`)).map(
+          (col) => col.name,
+        ),
+      );
+      if (!cols.has(column)) {
+        yield* sql
+          .unsafe(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+          .pipe(Effect.catchIf(isDuplicateColumnSqlError, () => Effect.void));
+      }
+      if (afterAddSql !== undefined) {
+        yield* sql.unsafe(afterAddSql);
+      }
+    }),
+  );
 
 export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
   sql: SqlClient.SqlClient,
@@ -250,6 +492,7 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
   if (!telemetryCols.has("started_at")) {
     yield* sql.unsafe("ALTER TABLE nuko_rsi_telemetry ADD COLUMN started_at TEXT");
   }
+  yield* ensureTableColumn(sql, "nuko_rsi_telemetry", "usd_pricing_available", "INTEGER");
 
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_rsi_avoided_work (
@@ -259,10 +502,18 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
       measured_tokens_saved INTEGER NOT NULL DEFAULT 0,
       estimated_tokens_saved INTEGER NOT NULL DEFAULT 0,
       estimated_usd_saved REAL NOT NULL DEFAULT 0,
+      measurement_mode TEXT NOT NULL DEFAULT 'estimated',
       detail TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     )
   `;
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_avoided_work",
+    "measurement_mode",
+    "TEXT NOT NULL DEFAULT 'estimated'",
+    "UPDATE nuko_rsi_avoided_work SET measurement_mode = 'measured' WHERE measured_tokens_saved > 0 AND estimated_tokens_saved = 0 AND measurement_mode <> 'measured'",
+  );
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_rsi_avoided_work_bot_time_idx
     ON nuko_rsi_avoided_work (bot_thread_id, created_at)
@@ -284,10 +535,12 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
       estimated_tokens_saved INTEGER NOT NULL DEFAULT 0,
       last_run_at TEXT,
       last_outcome TEXT,
+      shadow_rejected_version INTEGER,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )
   `;
+  yield* ensureTableColumn(sql, "nuko_rsi_recipes", "shadow_rejected_version", "INTEGER");
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_rsi_recipes_bot_status_idx
     ON nuko_rsi_recipes (bot_thread_id, status, updated_at DESC)
@@ -327,6 +580,176 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_rsi_recipe_runs_recipe_time_idx
     ON nuko_rsi_recipe_runs (recipe_id, created_at DESC)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_recipe_shadow_runs (
+      id TEXT PRIMARY KEY,
+      recipe_id TEXT NOT NULL,
+      bot_thread_id TEXT NOT NULL,
+      task_id TEXT,
+      occurrence_id TEXT,
+      recipe_version INTEGER NOT NULL,
+      params_hash TEXT NOT NULL DEFAULT '',
+      routine_definition_hash TEXT NOT NULL DEFAULT '',
+      predicted_decision TEXT NOT NULL,
+      actual_outcome TEXT NOT NULL,
+      exact_match INTEGER NOT NULL,
+      false_suppression INTEGER NOT NULL DEFAULT 0,
+      snapshot_hash TEXT,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      UNIQUE (task_id, recipe_id, recipe_version, occurrence_id)
+    )
+  `;
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_recipe_shadow_runs",
+    "params_hash",
+    "TEXT NOT NULL DEFAULT ''",
+  );
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_recipe_shadow_runs",
+    "routine_definition_hash",
+    "TEXT NOT NULL DEFAULT ''",
+  );
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_recipe_shadow_runs_recipe_idx
+    ON nuko_rsi_recipe_shadow_runs (recipe_id, recipe_version, created_at DESC)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_recipe_shadow_runs_scope_idx
+    ON nuko_rsi_recipe_shadow_runs (
+      recipe_id,
+      recipe_version,
+      task_id,
+      params_hash,
+      routine_definition_hash,
+      created_at DESC
+    )
+  `;
+  yield* sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS nuko_rsi_recipe_shadow_runs_unique_occ_idx
+    ON nuko_rsi_recipe_shadow_runs (task_id, recipe_id, recipe_version, occurrence_id)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_routine_precheck_bindings (
+      task_id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      pre_check_recipe_id TEXT NOT NULL,
+      params_json TEXT NOT NULL DEFAULT '{}',
+      params_hash TEXT NOT NULL DEFAULT '',
+      routine_definition_hash TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      baseline_recipe_version INTEGER,
+      baseline_params_hash TEXT,
+      last_snapshot_hash TEXT,
+      last_snapshot_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `;
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_routine_precheck_bindings",
+    "params_hash",
+    "TEXT NOT NULL DEFAULT ''",
+  );
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_routine_precheck_bindings",
+    "routine_definition_hash",
+    "TEXT NOT NULL DEFAULT ''",
+  );
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_routine_precheck_bindings",
+    "baseline_recipe_version",
+    "INTEGER",
+  );
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_routine_precheck_bindings",
+    "baseline_params_hash",
+    "TEXT",
+  );
+  yield* ensureTableColumn(sql, "nuko_rsi_routine_precheck_bindings", "last_snapshot_hash", "TEXT");
+  yield* ensureTableColumn(sql, "nuko_rsi_routine_precheck_bindings", "last_snapshot_json", "TEXT");
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_routine_precheck_bindings_bot_idx
+    ON nuko_rsi_routine_precheck_bindings (bot_thread_id, enabled)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_routine_precheck_pending_snapshots (
+      occurrence_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
+      bot_thread_id TEXT NOT NULL,
+      recipe_id TEXT NOT NULL,
+      recipe_version INTEGER NOT NULL,
+      params_hash TEXT NOT NULL,
+      routine_definition_hash TEXT NOT NULL DEFAULT '',
+      snapshot_hash TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `;
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_routine_precheck_pending_snapshots",
+    "routine_definition_hash",
+    "TEXT NOT NULL DEFAULT ''",
+  );
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_routine_precheck_pending_task_idx
+    ON nuko_rsi_routine_precheck_pending_snapshots (task_id, created_at DESC)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_routine_precheck_shadow_watches (
+      task_id TEXT NOT NULL,
+      recipe_id TEXT NOT NULL,
+      bot_thread_id TEXT NOT NULL,
+      recipe_version INTEGER NOT NULL,
+      params_json TEXT NOT NULL DEFAULT '{}',
+      params_hash TEXT NOT NULL DEFAULT '',
+      routine_definition_hash TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_snapshot_hash TEXT,
+      last_snapshot_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (task_id, recipe_id)
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_routine_precheck_shadow_watches_task_idx
+    ON nuko_rsi_routine_precheck_shadow_watches (task_id, enabled)
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_rsi_routine_precheck_shadow_pending (
+      occurrence_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      bot_thread_id TEXT NOT NULL,
+      recipe_id TEXT NOT NULL,
+      recipe_version INTEGER NOT NULL,
+      params_hash TEXT NOT NULL,
+      routine_definition_hash TEXT NOT NULL,
+      predicted_decision TEXT NOT NULL,
+      snapshot_hash TEXT,
+      snapshot_json TEXT,
+      detail TEXT NOT NULL DEFAULT '',
+      settled_at TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (occurrence_id, recipe_id)
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_routine_precheck_shadow_pending_task_idx
+    ON nuko_rsi_routine_precheck_shadow_pending (task_id, occurrence_id)
   `;
 
   yield* sql`
@@ -1588,7 +2011,8 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
     readonly cachedTokens?: number;
     readonly cacheCreationTokens?: number;
     readonly reasoningTokens?: number;
-    readonly usdCost: number;
+    readonly usdCost: number | null;
+    readonly usdPricingAvailable?: boolean | undefined;
     readonly cacheSavingsUsd?: number;
     readonly durationMs?: number;
     readonly toolErrors?: number;
@@ -1604,13 +2028,22 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
     readonly createdAt: string;
   },
 ) {
+  const usdPricingAvailableDb =
+    entry.usdPricingAvailable !== undefined
+      ? entry.usdPricingAvailable
+        ? 1
+        : 0
+      : entry.usdCost === null
+        ? 0
+        : 1;
+  const normalizedUsdCost = entry.usdCost === null ? 0 : Math.max(0, entry.usdCost);
   if (entry.ignoreOnConflict === true) {
     yield* sql`
       INSERT OR IGNORE INTO nuko_rsi_telemetry (
         id, bot_thread_id, thread_id, run_id, provider_turn_id, category, trigger_kind, provider,
         model, input_tokens, cache_eligible_input_tokens, output_tokens, cached_tokens,
         cache_creation_tokens, reasoning_tokens,
-        usd_cost, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
+        usd_cost, usd_pricing_available, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
         correction_occurred, recall_injected_chars, recall_stale_filtered, recall_duplicates_filtered,
         outcome, started_at, created_at
       ) VALUES (
@@ -1627,7 +2060,8 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
         ${Math.max(0, Math.round(entry.cachedTokens ?? 0))},
         ${Math.max(0, Math.round(entry.cacheCreationTokens ?? 0))},
         ${Math.max(0, Math.round(entry.reasoningTokens ?? 0))},
-        ${Math.max(0, entry.usdCost)},
+        ${normalizedUsdCost},
+        ${usdPricingAvailableDb},
         ${Math.max(0, entry.cacheSavingsUsd ?? 0)},
         ${Math.max(0, Math.round(entry.durationMs ?? 0))},
         ${Math.max(0, Math.round(entry.toolErrors ?? 0))},
@@ -1650,7 +2084,7 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
       routine_task_id, routine_title, provider,
       model, input_tokens, cache_eligible_input_tokens, output_tokens, cached_tokens,
       cache_creation_tokens, reasoning_tokens,
-      usd_cost, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
+      usd_cost, usd_pricing_available, cache_savings_usd, duration_ms, tool_errors, compaction_occurred, stall_occurred,
       correction_occurred, recall_injected_chars, recall_stale_filtered, recall_duplicates_filtered,
       outcome, started_at, created_at
     ) VALUES (
@@ -1668,7 +2102,8 @@ export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(functi
       ${Math.max(0, Math.round(entry.cachedTokens ?? 0))},
       ${Math.max(0, Math.round(entry.cacheCreationTokens ?? 0))},
       ${Math.max(0, Math.round(entry.reasoningTokens ?? 0))},
-      ${Math.max(0, entry.usdCost)},
+      ${normalizedUsdCost},
+      ${usdPricingAvailableDb},
       ${Math.max(0, entry.cacheSavingsUsd ?? 0)},
       ${Math.max(0, Math.round(entry.durationMs ?? 0))},
       ${Math.max(0, Math.round(entry.toolErrors ?? 0))},
@@ -1709,6 +2144,8 @@ export function subscribeAvoidedWorkRecorded(
   };
 }
 
+export type AvoidedWorkMeasurementMode = "measured" | "estimated";
+
 export const recordAvoidedWorkRow = Effect.fn("NukoRsi.recordAvoidedWorkRow")(function* (
   sql: SqlClient.SqlClient,
   entry: {
@@ -1718,21 +2155,28 @@ export const recordAvoidedWorkRow = Effect.fn("NukoRsi.recordAvoidedWorkRow")(fu
     readonly measuredTokensSaved?: number;
     readonly estimatedTokensSaved?: number;
     readonly estimatedUsdSaved?: number;
+    readonly measurementMode?: AvoidedWorkMeasurementMode | undefined;
     readonly detail?: string;
     readonly createdAt: string;
   },
 ) {
+  const measuredTokens = Math.max(0, Math.round(entry.measuredTokensSaved ?? 0));
+  const estimatedTokens = Math.max(0, Math.round(entry.estimatedTokensSaved ?? 0));
+  const measurementMode: AvoidedWorkMeasurementMode =
+    entry.measurementMode ??
+    (measuredTokens > 0 && estimatedTokens === 0 ? "measured" : "estimated");
   const inserted = yield* sql<{ readonly id: string }>`
     INSERT OR IGNORE INTO nuko_rsi_avoided_work (
       id, bot_thread_id, kind, measured_tokens_saved, estimated_tokens_saved,
-      estimated_usd_saved, detail, created_at
+      estimated_usd_saved, measurement_mode, detail, created_at
     ) VALUES (
       ${entry.id},
       ${entry.botThreadId},
       ${entry.kind},
-      ${Math.max(0, Math.round(entry.measuredTokensSaved ?? 0))},
-      ${Math.max(0, Math.round(entry.estimatedTokensSaved ?? 0))},
+      ${measuredTokens},
+      ${estimatedTokens},
       ${Math.max(0, entry.estimatedUsdSaved ?? 0)},
+      ${measurementMode},
       ${(entry.detail ?? "").slice(0, 320)},
       ${entry.createdAt}
     )
@@ -2176,10 +2620,12 @@ export const readRsiExperimentTelemetry24h = Effect.fn("NukoRsi.readExperimentTe
     const rows = yield* sql<{
       readonly tokens: number;
       readonly usd: number;
+      readonly unpriced: number;
     }>`
       SELECT
         COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
-        COALESCE(SUM(usd_cost), 0) AS usd
+        COALESCE(SUM(usd_cost), 0) AS usd,
+        COALESCE(SUM(CASE WHEN usd_pricing_available = 0 THEN 1 ELSE 0 END), 0) AS unpriced
       FROM nuko_rsi_telemetry
       WHERE created_at >= ${daySince}
         AND (
@@ -2206,6 +2652,8 @@ export const readRsiExperimentTelemetry24h = Effect.fn("NukoRsi.readExperimentTe
     return {
       todayTokens: rows[0]?.tokens ?? 0,
       todayUsdCost: roundUsd4(rows[0]?.usd ?? 0),
+      /** Turns whose model has no known USD rate; their spend is missing from todayUsdCost. */
+      todayUnpricedTurns: rows[0]?.unpriced ?? 0,
     };
   },
 );
@@ -2592,3 +3040,1648 @@ export const readLiveEvalPoolWatermark = Effect.fn("NukoRsi.readLiveEvalPoolWate
   const row = rows[0];
   return `${row?.count ?? 0}:${row?.occ_sum ?? 0}:${row?.max_updated_at ?? ""}`;
 });
+
+export const MIN_SHADOW_PROMOTION_RUNS = 5;
+
+export type ShadowPredictedDecision = "skip" | "run_llm" | "fallback_llm";
+export type ShadowActualOutcome = "nothing_to_report" | "actionable" | "failed";
+export type ShadowPromotionState = "pending" | "promotion_ready" | "rejected";
+
+export function classifyShadowComparison(
+  predictedDecision: ShadowPredictedDecision,
+  actualOutcome: ShadowActualOutcome,
+): { readonly exactMatch: boolean; readonly falseSuppression: boolean } {
+  // Predicting skip when the live LLM found actionable work (or failed) is a hard false suppression.
+  const falseSuppression = predictedDecision === "skip" && actualOutcome !== "nothing_to_report";
+  const exactMatch =
+    (predictedDecision === "skip" && actualOutcome === "nothing_to_report") ||
+    (predictedDecision === "run_llm" && actualOutcome === "actionable") ||
+    (predictedDecision === "fallback_llm" && actualOutcome === "failed");
+  return { exactMatch, falseSuppression };
+}
+
+export function mapRoutineResultKindToShadowOutcome(
+  resultKind: string | null | undefined,
+): ShadowActualOutcome | null {
+  if (resultKind === "nothing") return "nothing_to_report";
+  if (resultKind === "attention") return "actionable";
+  if (resultKind === "failed") return "failed";
+  return null;
+}
+
+export interface ShadowRunRecord {
+  readonly id: string;
+  readonly recipeId: string;
+  readonly botThreadId: ThreadId;
+  readonly taskId: string | null;
+  readonly occurrenceId: string | null;
+  readonly recipeVersion: number;
+  readonly paramsHash: string;
+  readonly routineDefinitionHash: string;
+  readonly predictedDecision: ShadowPredictedDecision;
+  readonly actualOutcome: ShadowActualOutcome;
+  readonly exactMatch: boolean;
+  readonly falseSuppression: boolean;
+  readonly snapshotHash: string | null;
+  readonly detail: string;
+  readonly createdAt: string;
+}
+
+export interface ShadowPromotionEvaluation {
+  readonly state: ShadowPromotionState;
+  readonly canPromote: boolean;
+  readonly recipeId: string;
+  readonly recipeVersion: number;
+  readonly taskId: string | null;
+  readonly paramsHash: string | null;
+  readonly routineDefinitionHash: string | null;
+  readonly totalShadowRuns: number;
+  readonly exactMatchCount: number;
+  readonly consecutiveExactMatches: number;
+  readonly requiredConsecutiveMatches: number;
+  readonly falseSuppressions: number;
+  readonly skipCount: number;
+  readonly exactMatchRate: number;
+  readonly reason: string;
+}
+
+interface ShadowRunRow {
+  readonly id: string;
+  readonly recipe_id: string;
+  readonly bot_thread_id: string;
+  readonly task_id: string | null;
+  readonly occurrence_id: string | null;
+  readonly recipe_version: number;
+  readonly params_hash?: string | null;
+  readonly routine_definition_hash?: string | null;
+  readonly predicted_decision: string;
+  readonly actual_outcome: string;
+  readonly exact_match: number;
+  readonly false_suppression: number;
+  readonly snapshot_hash: string | null;
+  readonly detail: string;
+  readonly created_at: string;
+}
+
+export const shadowRunFromRow = (row: ShadowRunRow): ShadowRunRecord => ({
+  id: row.id,
+  recipeId: row.recipe_id,
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  taskId: row.task_id,
+  occurrenceId: row.occurrence_id,
+  recipeVersion: row.recipe_version,
+  paramsHash: row.params_hash ?? "",
+  routineDefinitionHash: row.routine_definition_hash ?? "",
+  predictedDecision: row.predicted_decision as ShadowPredictedDecision,
+  actualOutcome: row.actual_outcome as ShadowActualOutcome,
+  exactMatch: row.exact_match === 1,
+  falseSuppression: row.false_suppression === 1,
+  snapshotHash: row.snapshot_hash,
+  detail: row.detail,
+  createdAt: row.created_at,
+});
+
+export const hasShadowRejectionForVersion = Effect.fn("NukoRsi.hasShadowRejectionForVersion")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      readonly botThreadId: ThreadId;
+      readonly recipeId: string;
+      readonly recipeVersion: number;
+    },
+  ) {
+    const rows = yield* sql<{ readonly hit: number }>`
+      SELECT 1 AS hit
+      FROM nuko_rsi_recipe_shadow_runs
+      WHERE recipe_id = ${input.recipeId}
+        AND bot_thread_id = ${input.botThreadId}
+        AND recipe_version = ${input.recipeVersion}
+        AND false_suppression = 1
+      LIMIT 1
+    `;
+    return rows.length > 0;
+  },
+);
+
+export const readShadowPromotionEvaluation = Effect.fn("NukoRsi.readShadowPromotionEvaluation")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      readonly botThreadId: ThreadId;
+      readonly recipeId: string;
+      readonly taskId?: string | undefined;
+      readonly recipeVersion?: number | undefined;
+      readonly paramsHash?: string | undefined;
+      readonly routineDefinitionHash?: string | undefined;
+      readonly minConsecutiveMatches?: number | undefined;
+    },
+  ) {
+    const rawMin = input.minConsecutiveMatches;
+    const requiredConsecutiveMatches = Math.max(
+      MIN_SHADOW_PROMOTION_RUNS,
+      rawMin !== undefined && Number.isFinite(rawMin)
+        ? Math.round(rawMin)
+        : MIN_SHADOW_PROMOTION_RUNS,
+    );
+
+    let recipeVersion = input.recipeVersion;
+    if (recipeVersion === undefined) {
+      const recipeRows = yield* sql<{ readonly current_version: number }>`
+        SELECT current_version FROM nuko_rsi_recipes
+        WHERE id = ${input.recipeId} AND bot_thread_id = ${input.botThreadId}
+        LIMIT 1
+      `;
+      recipeVersion = recipeRows[0]?.current_version ?? 1;
+    }
+
+    const routineRunsTable = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name = 'nuko_routine_runs'
+    `;
+    const hasRoutineRuns = routineRunsTable.length > 0;
+    const requestedTaskId = input.taskId?.trim() || undefined;
+    const requestedParamsHash = input.paramsHash?.trim() || undefined;
+    const requestedRoutineDefHash = input.routineDefinitionHash?.trim() || undefined;
+
+    const whereClauses: Array<string> = [
+      "s.recipe_id = ?",
+      "s.bot_thread_id = ?",
+      "s.recipe_version = ?",
+    ];
+    const queryParams: Array<string | number> = [input.recipeId, input.botThreadId, recipeVersion];
+    if (requestedTaskId !== undefined) {
+      whereClauses.push("s.task_id = ?");
+      queryParams.push(requestedTaskId);
+    }
+    if (requestedParamsHash !== undefined) {
+      whereClauses.push("s.params_hash = ?");
+      queryParams.push(requestedParamsHash);
+    }
+    if (requestedRoutineDefHash !== undefined) {
+      whereClauses.push("s.routine_definition_hash = ?");
+      queryParams.push(requestedRoutineDefHash);
+    }
+    const whereSql = whereClauses.join(" AND ");
+
+    const rawRows = hasRoutineRuns
+      ? yield* sql.unsafe<ShadowRunRow>(
+          `SELECT s.*
+           FROM nuko_rsi_recipe_shadow_runs AS s
+           LEFT JOIN nuko_routine_runs AS rr
+             ON rr.occurrence_id = s.occurrence_id AND rr.task_id = s.task_id
+           WHERE ${whereSql}
+           ORDER BY COALESCE(rr.started_at, s.created_at) ASC, s.created_at ASC, s.occurrence_id ASC, s.rowid ASC`,
+          queryParams,
+        )
+      : yield* sql.unsafe<ShadowRunRow>(
+          `SELECT s.*
+           FROM nuko_rsi_recipe_shadow_runs AS s
+           WHERE ${whereSql}
+           ORDER BY s.created_at ASC, s.occurrence_id ASC, s.rowid ASC`,
+          queryParams,
+        );
+
+    const distinctTaskIds = new Set<string>();
+    const distinctParamsHashes = new Set<string>();
+    const distinctRoutineDefHashes = new Set<string>();
+    for (const row of rawRows) {
+      if (row.task_id !== null && row.task_id.trim() !== "") {
+        distinctTaskIds.add(row.task_id);
+      }
+      if (row.params_hash != null && row.params_hash.trim() !== "") {
+        distinctParamsHashes.add(row.params_hash);
+      }
+      if (row.routine_definition_hash != null && row.routine_definition_hash.trim() !== "") {
+        distinctRoutineDefHashes.add(row.routine_definition_hash);
+      }
+    }
+
+    // Deduplicate strictly by (task_id, occurrence_id) so duplicate submissions can never inflate K.
+    const seenOccurrences = new Set<string>();
+    const rows: Array<ShadowRunRow> = [];
+    let anyFalseSuppression = 0;
+    for (const row of rawRows) {
+      if (row.false_suppression === 1) {
+        anyFalseSuppression += 1;
+      }
+      if (
+        row.task_id === null ||
+        row.task_id.trim() === "" ||
+        row.occurrence_id === null ||
+        row.occurrence_id.trim() === ""
+      ) {
+        continue;
+      }
+      const key = `${row.task_id}::${row.occurrence_id}`;
+      if (seenOccurrences.has(key)) continue;
+      seenOccurrences.add(key);
+      rows.push(row);
+    }
+
+    const resolvedTaskId =
+      requestedTaskId ?? (distinctTaskIds.size === 1 ? [...distinctTaskIds][0]! : null);
+    const resolvedParamsHash =
+      requestedParamsHash ??
+      (distinctParamsHashes.size === 1 ? [...distinctParamsHashes][0]! : null);
+    const resolvedRoutineDefHash =
+      requestedRoutineDefHash ??
+      (distinctRoutineDefHashes.size === 1 ? [...distinctRoutineDefHashes][0]! : null);
+
+    let exactMatchCount = 0;
+    let consecutiveExactMatches = 0;
+    let falseSuppressions = 0;
+    let skipCount = 0;
+
+    for (const row of rows) {
+      if (row.false_suppression === 1) {
+        falseSuppressions += 1;
+        consecutiveExactMatches = 0;
+      } else if (row.exact_match === 1) {
+        exactMatchCount += 1;
+        consecutiveExactMatches += 1;
+        if (row.predicted_decision === "skip" && row.actual_outcome === "nothing_to_report") {
+          skipCount += 1;
+        }
+      } else {
+        consecutiveExactMatches = 0;
+      }
+    }
+    if (anyFalseSuppression > falseSuppressions) {
+      falseSuppressions = anyFalseSuppression;
+    }
+
+    const totalShadowRuns = rows.length;
+    const exactMatchRate =
+      totalShadowRuns === 0 ? 0 : Math.round((exactMatchCount / totalShadowRuns) * 10_000) / 10_000;
+
+    if (falseSuppressions > 0) {
+      return {
+        state: "rejected",
+        canPromote: false,
+        recipeId: input.recipeId,
+        recipeVersion,
+        taskId: resolvedTaskId,
+        paramsHash: resolvedParamsHash,
+        routineDefinitionHash: resolvedRoutineDefHash,
+        totalShadowRuns,
+        exactMatchCount,
+        consecutiveExactMatches: 0,
+        requiredConsecutiveMatches,
+        falseSuppressions,
+        skipCount,
+        exactMatchRate,
+        reason: `Rejected: ${falseSuppressions} false suppression${falseSuppressions === 1 ? "" : "s"} detected during shadow verification.`,
+      };
+    }
+
+    if (requestedTaskId === undefined && distinctTaskIds.size > 1) {
+      return {
+        state: "pending",
+        canPromote: false,
+        recipeId: input.recipeId,
+        recipeVersion,
+        taskId: null,
+        paramsHash: resolvedParamsHash,
+        routineDefinitionHash: resolvedRoutineDefHash,
+        totalShadowRuns,
+        exactMatchCount,
+        consecutiveExactMatches: 0,
+        requiredConsecutiveMatches,
+        falseSuppressions: 0,
+        skipCount,
+        exactMatchRate,
+        reason: `Shadow verification spans ${distinctTaskIds.size} routines; specify taskId to evaluate per-(taskId, recipeVersion, paramsHash, routineDefinitionHash) promotion.`,
+      };
+    }
+
+    if (requestedParamsHash === undefined && distinctParamsHashes.size > 1) {
+      return {
+        state: "pending",
+        canPromote: false,
+        recipeId: input.recipeId,
+        recipeVersion,
+        taskId: resolvedTaskId,
+        paramsHash: null,
+        routineDefinitionHash: resolvedRoutineDefHash,
+        totalShadowRuns,
+        exactMatchCount,
+        consecutiveExactMatches: 0,
+        requiredConsecutiveMatches,
+        falseSuppressions: 0,
+        skipCount,
+        exactMatchRate,
+        reason: `Shadow verification spans ${distinctParamsHashes.size} parameter bindings; specify params to evaluate per-(taskId, recipeVersion, paramsHash, routineDefinitionHash) promotion.`,
+      };
+    }
+
+    if (requestedRoutineDefHash === undefined && distinctRoutineDefHashes.size > 1) {
+      return {
+        state: "pending",
+        canPromote: false,
+        recipeId: input.recipeId,
+        recipeVersion,
+        taskId: resolvedTaskId,
+        paramsHash: resolvedParamsHash,
+        routineDefinitionHash: null,
+        totalShadowRuns,
+        exactMatchCount,
+        consecutiveExactMatches: 0,
+        requiredConsecutiveMatches,
+        falseSuppressions: 0,
+        skipCount,
+        exactMatchRate,
+        reason: `Shadow verification spans ${distinctRoutineDefHashes.size} routine definitions; verify against the current routine definition before promoting.`,
+      };
+    }
+
+    if (resolvedTaskId === null) {
+      return {
+        state: "pending",
+        canPromote: false,
+        recipeId: input.recipeId,
+        recipeVersion,
+        taskId: null,
+        paramsHash: resolvedParamsHash,
+        routineDefinitionHash: resolvedRoutineDefHash,
+        totalShadowRuns,
+        exactMatchCount,
+        consecutiveExactMatches,
+        requiredConsecutiveMatches,
+        falseSuppressions: 0,
+        skipCount,
+        exactMatchRate,
+        reason: `Shadow verification in progress: 0/${requiredConsecutiveMatches} consecutive unique matches (taskId required).`,
+      };
+    }
+
+    if (consecutiveExactMatches >= requiredConsecutiveMatches && skipCount >= 1) {
+      return {
+        state: "promotion_ready",
+        canPromote: true,
+        recipeId: input.recipeId,
+        recipeVersion,
+        taskId: resolvedTaskId,
+        paramsHash: resolvedParamsHash,
+        routineDefinitionHash: resolvedRoutineDefHash,
+        totalShadowRuns,
+        exactMatchCount,
+        consecutiveExactMatches,
+        requiredConsecutiveMatches,
+        falseSuppressions: 0,
+        skipCount,
+        exactMatchRate,
+        reason: `Promotion ready: ${consecutiveExactMatches}/${requiredConsecutiveMatches} consecutive unique exact shadow matches (${skipCount} verified skip${skipCount === 1 ? "" : "s"}, 0 false suppressions).`,
+      };
+    }
+
+    if (consecutiveExactMatches >= requiredConsecutiveMatches && skipCount === 0) {
+      return {
+        state: "pending",
+        canPromote: false,
+        recipeId: input.recipeId,
+        recipeVersion,
+        taskId: resolvedTaskId,
+        paramsHash: resolvedParamsHash,
+        routineDefinitionHash: resolvedRoutineDefHash,
+        totalShadowRuns,
+        exactMatchCount,
+        consecutiveExactMatches,
+        requiredConsecutiveMatches,
+        falseSuppressions: 0,
+        skipCount: 0,
+        exactMatchRate,
+        reason: `Shadow verification requires at least 1 verified skip (skipCount=0) alongside ${consecutiveExactMatches}/${requiredConsecutiveMatches} consecutive unique exact matches.`,
+      };
+    }
+
+    return {
+      state: "pending",
+      canPromote: false,
+      recipeId: input.recipeId,
+      recipeVersion,
+      taskId: resolvedTaskId,
+      paramsHash: resolvedParamsHash,
+      routineDefinitionHash: resolvedRoutineDefHash,
+      totalShadowRuns,
+      exactMatchCount,
+      consecutiveExactMatches,
+      requiredConsecutiveMatches,
+      falseSuppressions: 0,
+      skipCount,
+      exactMatchRate,
+      reason: `Shadow verification in progress: ${consecutiveExactMatches}/${requiredConsecutiveMatches} consecutive unique exact matches (${skipCount} verified skip${skipCount === 1 ? "" : "s"}, 0 false suppressions).`,
+    };
+  },
+);
+
+export interface RoutinePreCheckBinding {
+  readonly taskId: string;
+  readonly botThreadId: ThreadId;
+  readonly preCheckRecipeId: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly paramsHash: string;
+  readonly routineDefinitionHash: string;
+  readonly enabled: boolean;
+  readonly baselineRecipeVersion: number | null;
+  readonly baselineParamsHash: string | null;
+  readonly lastSnapshotHash: string | null;
+  readonly lastSnapshotJson: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+interface RoutinePreCheckBindingRow {
+  readonly task_id: string;
+  readonly bot_thread_id: string;
+  readonly pre_check_recipe_id: string;
+  readonly params_json: string;
+  readonly params_hash: string;
+  readonly routine_definition_hash?: string | null;
+  readonly enabled: number;
+  readonly baseline_recipe_version: number | null;
+  readonly baseline_params_hash: string | null;
+  readonly last_snapshot_hash: string | null;
+  readonly last_snapshot_json: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+const bindingFromRow = (row: RoutinePreCheckBindingRow): RoutinePreCheckBinding => {
+  const params = parseRsiJsonObject(row.params_json) ?? {};
+  const paramsHash = row.params_hash !== "" ? row.params_hash : computeCanonicalJsonHash(params);
+  return {
+    taskId: row.task_id,
+    botThreadId: ThreadId.make(row.bot_thread_id),
+    preCheckRecipeId: row.pre_check_recipe_id,
+    params,
+    paramsHash,
+    routineDefinitionHash: row.routine_definition_hash ?? "",
+    enabled: row.enabled === 1,
+    baselineRecipeVersion: row.baseline_recipe_version ?? null,
+    baselineParamsHash: row.baseline_params_hash ?? null,
+    lastSnapshotHash: row.last_snapshot_hash ?? null,
+    lastSnapshotJson: row.last_snapshot_json ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
+
+export const upsertRoutinePreCheckBindingInTx = Effect.fn(
+  "NukoRsi.upsertRoutinePreCheckBindingInTx",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly taskId: string;
+    readonly botThreadId: ThreadId;
+    readonly preCheckRecipeId: string;
+    readonly params?: Readonly<Record<string, unknown>> | undefined;
+    readonly routineDefinitionHash?: string | undefined;
+    readonly enabled?: boolean | undefined;
+    readonly nowIso: string;
+  },
+) {
+  const normalizedParams = input.params ?? {};
+  const paramsJson = encodeRsiJson(normalizedParams);
+  const paramsHash = computeCanonicalJsonHash(normalizedParams);
+  const routineDefinitionHash =
+    input.routineDefinitionHash ?? (yield* readRoutineDefinitionHash(sql, input.taskId));
+  const enabled = input.enabled === false ? 0 : 1;
+
+  const existingRows = yield* sql<RoutinePreCheckBindingRow>`
+    SELECT * FROM nuko_rsi_routine_precheck_bindings
+    WHERE task_id = ${input.taskId}
+    LIMIT 1
+  `;
+  const existing = existingRows[0];
+  const bindingChanged =
+    existing === undefined ||
+    existing.bot_thread_id !== input.botThreadId ||
+    existing.pre_check_recipe_id !== input.preCheckRecipeId ||
+    (existing.params_hash !== ""
+      ? existing.params_hash
+      : computeCanonicalJsonHash(parseRsiJsonObject(existing.params_json) ?? {})) !== paramsHash ||
+    (existing.routine_definition_hash ?? "") !== routineDefinitionHash;
+
+  if (bindingChanged) {
+    yield* sql`
+      DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+      WHERE task_id = ${input.taskId}
+    `;
+  }
+
+  yield* sql`
+    INSERT INTO nuko_rsi_routine_precheck_bindings (
+      task_id, bot_thread_id, pre_check_recipe_id, params_json, params_hash,
+      routine_definition_hash, enabled,
+      baseline_recipe_version, baseline_params_hash, last_snapshot_hash, last_snapshot_json,
+      created_at, updated_at
+    ) VALUES (
+      ${input.taskId}, ${input.botThreadId}, ${input.preCheckRecipeId},
+      ${paramsJson}, ${paramsHash}, ${routineDefinitionHash}, ${enabled},
+      NULL, NULL, NULL, NULL,
+      ${input.nowIso}, ${input.nowIso}
+    )
+    ON CONFLICT (task_id) DO UPDATE SET
+      bot_thread_id = excluded.bot_thread_id,
+      pre_check_recipe_id = excluded.pre_check_recipe_id,
+      params_json = excluded.params_json,
+      params_hash = excluded.params_hash,
+      routine_definition_hash = excluded.routine_definition_hash,
+      enabled = excluded.enabled,
+      baseline_recipe_version = CASE
+        WHEN ${bindingChanged ? 1 : 0} = 1 THEN NULL
+        ELSE nuko_rsi_routine_precheck_bindings.baseline_recipe_version
+      END,
+      baseline_params_hash = CASE
+        WHEN ${bindingChanged ? 1 : 0} = 1 THEN NULL
+        ELSE nuko_rsi_routine_precheck_bindings.baseline_params_hash
+      END,
+      last_snapshot_hash = CASE
+        WHEN ${bindingChanged ? 1 : 0} = 1 THEN NULL
+        ELSE nuko_rsi_routine_precheck_bindings.last_snapshot_hash
+      END,
+      last_snapshot_json = CASE
+        WHEN ${bindingChanged ? 1 : 0} = 1 THEN NULL
+        ELSE nuko_rsi_routine_precheck_bindings.last_snapshot_json
+      END,
+      updated_at = excluded.updated_at
+  `;
+
+  const rows = yield* sql<RoutinePreCheckBindingRow>`
+    SELECT * FROM nuko_rsi_routine_precheck_bindings
+    WHERE task_id = ${input.taskId}
+    LIMIT 1
+  `;
+  const row = rows[0];
+  return row !== undefined
+    ? bindingFromRow(row)
+    : {
+        taskId: input.taskId,
+        botThreadId: input.botThreadId,
+        preCheckRecipeId: input.preCheckRecipeId,
+        params: normalizedParams,
+        paramsHash,
+        routineDefinitionHash,
+        enabled: enabled === 1,
+        baselineRecipeVersion: null,
+        baselineParamsHash: null,
+        lastSnapshotHash: null,
+        lastSnapshotJson: null,
+        createdAt: input.nowIso,
+        updatedAt: input.nowIso,
+      };
+});
+
+export const upsertRoutinePreCheckBinding = Effect.fn("NukoRsi.upsertRoutinePreCheckBinding")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      readonly taskId: string;
+      readonly botThreadId: ThreadId;
+      readonly preCheckRecipeId: string;
+      readonly params?: Readonly<Record<string, unknown>> | undefined;
+      readonly routineDefinitionHash?: string | undefined;
+      readonly enabled?: boolean | undefined;
+    },
+  ) {
+    yield* ensureRsiTables(sql);
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    return yield* sql.withTransaction(upsertRoutinePreCheckBindingInTx(sql, { ...input, nowIso }));
+  },
+);
+
+export const getRoutinePreCheckBinding = Effect.fn("NukoRsi.getRoutinePreCheckBinding")(function* (
+  sql: SqlClient.SqlClient,
+  taskId: string,
+) {
+  yield* ensureRsiTables(sql);
+  const rows = yield* sql<RoutinePreCheckBindingRow>`
+    SELECT * FROM nuko_rsi_routine_precheck_bindings
+    WHERE task_id = ${taskId}
+    LIMIT 1
+  `;
+  const row = rows[0];
+  return row === undefined ? null : bindingFromRow(row);
+});
+
+export const listEnabledRoutinePreCheckBindings = Effect.fn(
+  "NukoRsi.listEnabledRoutinePreCheckBindings",
+)(function* (sql: SqlClient.SqlClient, botThreadId?: ThreadId | undefined) {
+  yield* ensureRsiTables(sql);
+  const rows =
+    botThreadId !== undefined
+      ? yield* sql<RoutinePreCheckBindingRow>`
+          SELECT * FROM nuko_rsi_routine_precheck_bindings
+          WHERE bot_thread_id = ${botThreadId} AND enabled = 1
+          ORDER BY updated_at DESC
+        `
+      : yield* sql<RoutinePreCheckBindingRow>`
+          SELECT * FROM nuko_rsi_routine_precheck_bindings
+          WHERE enabled = 1
+          ORDER BY updated_at DESC
+        `;
+  return rows.map(bindingFromRow);
+});
+
+export const removeRoutinePreCheckBinding = Effect.fn("NukoRsi.removeRoutinePreCheckBinding")(
+  function* (sql: SqlClient.SqlClient, taskId: string) {
+    yield* ensureRsiTables(sql);
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+          WHERE task_id = ${taskId}
+        `;
+        yield* sql`
+          DELETE FROM nuko_rsi_routine_precheck_bindings
+          WHERE task_id = ${taskId}
+        `;
+        yield* sql`
+          DELETE FROM nuko_rsi_routine_precheck_shadow_pending
+          WHERE task_id = ${taskId}
+        `;
+        yield* sql`
+          DELETE FROM nuko_rsi_routine_precheck_shadow_watches
+          WHERE task_id = ${taskId}
+        `;
+      }),
+    );
+  },
+);
+
+const hasPreCheckBaselineTables = (sql: SqlClient.SqlClient) =>
+  sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table'
+      AND name IN ('nuko_rsi_routine_precheck_bindings', 'nuko_rsi_routine_precheck_pending_snapshots')
+  `.pipe(Effect.map((rows) => rows.length === 2));
+
+const hasShadowWatchTables = (sql: SqlClient.SqlClient) =>
+  sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table'
+      AND name IN (
+        'nuko_rsi_routine_precheck_shadow_watches',
+        'nuko_rsi_routine_precheck_shadow_pending',
+        'nuko_rsi_recipe_shadow_runs',
+        'nuko_rsi_recipes'
+      )
+  `.pipe(Effect.map((rows) => rows.length === 4));
+
+export const recordPendingRoutinePreCheckSnapshot = Effect.fn(
+  "NukoRsi.recordPendingRoutinePreCheckSnapshot",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly occurrenceId: string;
+    readonly taskId: string;
+    readonly botThreadId: ThreadId;
+    readonly recipeId: string;
+    readonly recipeVersion: number;
+    readonly paramsHash: string;
+    readonly routineDefinitionHash?: string | undefined;
+    readonly snapshotHash: string;
+    readonly snapshotJson: string;
+    readonly createdAt: string;
+  },
+) {
+  const routineDefinitionHash = input.routineDefinitionHash ?? "";
+  yield* sql`
+    INSERT INTO nuko_rsi_routine_precheck_pending_snapshots (
+      occurrence_id, task_id, bot_thread_id, recipe_id, recipe_version,
+      params_hash, routine_definition_hash, snapshot_hash, snapshot_json, created_at
+    ) VALUES (
+      ${input.occurrenceId}, ${input.taskId}, ${input.botThreadId}, ${input.recipeId},
+      ${input.recipeVersion}, ${input.paramsHash}, ${routineDefinitionHash},
+      ${input.snapshotHash}, ${input.snapshotJson}, ${input.createdAt}
+    )
+    ON CONFLICT (occurrence_id) DO UPDATE SET
+      task_id = excluded.task_id,
+      bot_thread_id = excluded.bot_thread_id,
+      recipe_id = excluded.recipe_id,
+      recipe_version = excluded.recipe_version,
+      params_hash = excluded.params_hash,
+      routine_definition_hash = excluded.routine_definition_hash,
+      snapshot_hash = excluded.snapshot_hash,
+      snapshot_json = excluded.snapshot_json,
+      created_at = excluded.created_at
+  `;
+});
+
+export const discardPendingRoutinePreCheckSnapshot = Effect.fn(
+  "NukoRsi.discardPendingRoutinePreCheckSnapshot",
+)(function* (sql: SqlClient.SqlClient, occurrenceId: string) {
+  if (!(yield* hasPreCheckBaselineTables(sql))) return;
+  yield* sql`
+    DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+    WHERE occurrence_id = ${occurrenceId}
+  `;
+});
+
+export const clearRoutinePreCheckBaseline = Effect.fn("NukoRsi.clearRoutinePreCheckBaseline")(
+  function* (sql: SqlClient.SqlClient, taskId: string, nowIso?: string | undefined) {
+    if (!(yield* hasPreCheckBaselineTables(sql))) return;
+    const at = nowIso ?? DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+      WHERE task_id = ${taskId}
+    `;
+    yield* sql`
+      UPDATE nuko_rsi_routine_precheck_bindings
+      SET baseline_recipe_version = NULL,
+          baseline_params_hash = NULL,
+          last_snapshot_hash = NULL,
+          last_snapshot_json = NULL,
+          updated_at = ${at}
+      WHERE task_id = ${taskId}
+    `;
+  },
+);
+
+/**
+ * Disables any active pre-check binding or shadow watch for `taskId` whose recorded
+ * `routine_definition_hash` no longer matches `currentRoutineDefinitionHash`, and clears
+ * any stale baselines or pending snapshots so an edited routine always runs the live LLM first.
+ */
+export const invalidatePreCheckBindingsForDefinitionChange = Effect.fn(
+  "NukoRsi.invalidatePreCheckBindingsForDefinitionChange",
+)(function* (
+  sql: SqlClient.SqlClient,
+  taskId: string,
+  currentRoutineDefinitionHash?: string | undefined,
+  nowIso?: string | undefined,
+) {
+  const hasBaseline = yield* hasPreCheckBaselineTables(sql);
+  const hasShadow = yield* hasShadowWatchTables(sql);
+  if (!hasBaseline && !hasShadow) return;
+  const expectedHash =
+    currentRoutineDefinitionHash ?? (yield* readRoutineDefinitionHash(sql, taskId));
+  const at = nowIso ?? DateTime.formatIso(yield* DateTime.now);
+  if (hasBaseline) {
+    yield* sql`
+      DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+      WHERE task_id = ${taskId}
+        AND routine_definition_hash <> ${expectedHash}
+    `;
+    yield* sql`
+      UPDATE nuko_rsi_routine_precheck_bindings
+      SET enabled = 0,
+          baseline_recipe_version = NULL,
+          baseline_params_hash = NULL,
+          last_snapshot_hash = NULL,
+          last_snapshot_json = NULL,
+          updated_at = ${at}
+      WHERE task_id = ${taskId}
+        AND routine_definition_hash <> ${expectedHash}
+    `;
+  }
+  if (hasShadow) {
+    yield* sql`
+      DELETE FROM nuko_rsi_routine_precheck_shadow_pending
+      WHERE task_id = ${taskId}
+        AND settled_at IS NULL
+        AND routine_definition_hash <> ${expectedHash}
+    `;
+    yield* sql`
+      UPDATE nuko_rsi_routine_precheck_shadow_watches
+      SET enabled = 0,
+          last_snapshot_hash = NULL,
+          last_snapshot_json = NULL,
+          updated_at = ${at}
+      WHERE task_id = ${taskId}
+        AND routine_definition_hash <> ${expectedHash}
+    `;
+  }
+});
+
+export const disablePreCheckBindingsForRecipe = Effect.fn(
+  "NukoRsi.disablePreCheckBindingsForRecipe",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly botThreadId: ThreadId;
+    readonly recipeId: string;
+    readonly nowIso: string;
+    readonly taskId?: string | undefined;
+  },
+) {
+  const hasBaseline = yield* hasPreCheckBaselineTables(sql);
+  const hasShadow = yield* hasShadowWatchTables(sql);
+  if (hasBaseline) {
+    if (input.taskId !== undefined) {
+      yield* sql`
+        DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+        WHERE bot_thread_id = ${input.botThreadId}
+          AND recipe_id = ${input.recipeId}
+          AND task_id = ${input.taskId}
+      `;
+      yield* sql`
+        UPDATE nuko_rsi_routine_precheck_bindings
+        SET enabled = 0,
+            baseline_recipe_version = NULL,
+            baseline_params_hash = NULL,
+            last_snapshot_hash = NULL,
+            last_snapshot_json = NULL,
+            updated_at = ${input.nowIso}
+        WHERE bot_thread_id = ${input.botThreadId}
+          AND pre_check_recipe_id = ${input.recipeId}
+          AND task_id = ${input.taskId}
+      `;
+    } else {
+      yield* sql`
+        DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+        WHERE bot_thread_id = ${input.botThreadId}
+          AND recipe_id = ${input.recipeId}
+      `;
+      yield* sql`
+        UPDATE nuko_rsi_routine_precheck_bindings
+        SET enabled = 0,
+            baseline_recipe_version = NULL,
+            baseline_params_hash = NULL,
+            last_snapshot_hash = NULL,
+            last_snapshot_json = NULL,
+            updated_at = ${input.nowIso}
+        WHERE bot_thread_id = ${input.botThreadId}
+          AND pre_check_recipe_id = ${input.recipeId}
+      `;
+    }
+  }
+  if (hasShadow) {
+    if (input.taskId !== undefined) {
+      yield* sql`
+        UPDATE nuko_rsi_routine_precheck_shadow_watches
+        SET enabled = 0,
+            last_snapshot_hash = NULL,
+            last_snapshot_json = NULL,
+            updated_at = ${input.nowIso}
+        WHERE bot_thread_id = ${input.botThreadId}
+          AND recipe_id = ${input.recipeId}
+          AND task_id = ${input.taskId}
+      `;
+    } else {
+      yield* sql`
+        UPDATE nuko_rsi_routine_precheck_shadow_watches
+        SET enabled = 0,
+            last_snapshot_hash = NULL,
+            last_snapshot_json = NULL,
+            updated_at = ${input.nowIso}
+        WHERE bot_thread_id = ${input.botThreadId}
+          AND recipe_id = ${input.recipeId}
+      `;
+    }
+  }
+});
+
+/**
+ * Advances or clears a routine's scoped pre-check digest baseline ONLY after the routine
+ * occurrence settles (matching heartbeat's settlement contract: advance on non-failed,
+ * clear on failed, never advance before settlement).
+ */
+export const settleRoutinePreCheckSnapshot = Effect.fn("NukoRsi.settleRoutinePreCheckSnapshot")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      readonly taskId: string;
+      readonly occurrenceId: string;
+      readonly resultKind: string | null;
+      readonly settledAt: string;
+      readonly isLatest?: boolean | undefined;
+    },
+  ) {
+    if (!(yield* hasPreCheckBaselineTables(sql))) return;
+    const pendingRows = yield* sql<{
+      readonly occurrence_id: string;
+      readonly task_id: string;
+      readonly recipe_id: string;
+      readonly recipe_version: number;
+      readonly params_hash: string;
+      readonly routine_definition_hash?: string | null;
+      readonly snapshot_hash: string;
+      readonly snapshot_json: string;
+    }>`
+      SELECT occurrence_id, task_id, recipe_id, recipe_version, params_hash,
+             routine_definition_hash, snapshot_hash, snapshot_json
+      FROM nuko_rsi_routine_precheck_pending_snapshots
+      WHERE occurrence_id = ${input.occurrenceId}
+        AND task_id = ${input.taskId}
+      LIMIT 1
+    `;
+    const pending = pendingRows[0];
+
+    if (input.resultKind === "failed") {
+      if (input.isLatest !== false) {
+        yield* sql`
+          UPDATE nuko_rsi_routine_precheck_bindings
+          SET baseline_recipe_version = NULL,
+              baseline_params_hash = NULL,
+              last_snapshot_hash = NULL,
+              last_snapshot_json = NULL,
+              updated_at = ${input.settledAt}
+          WHERE task_id = ${input.taskId}
+        `;
+      }
+      if (pending !== undefined) {
+        yield* sql`
+          DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+          WHERE occurrence_id = ${input.occurrenceId}
+        `;
+      }
+      return;
+    }
+
+    if (pending === undefined) return;
+    if (input.isLatest !== false) {
+      const pendingDefHash = pending.routine_definition_hash ?? "";
+      yield* sql`
+        UPDATE nuko_rsi_routine_precheck_bindings
+        SET baseline_recipe_version = ${pending.recipe_version},
+            baseline_params_hash = ${pending.params_hash},
+            last_snapshot_hash = ${pending.snapshot_hash},
+            last_snapshot_json = ${pending.snapshot_json},
+            updated_at = ${input.settledAt}
+        WHERE task_id = ${pending.task_id}
+          AND pre_check_recipe_id = ${pending.recipe_id}
+          AND (params_hash = ${pending.params_hash} OR params_hash = '')
+          AND (${pendingDefHash} = '' OR routine_definition_hash = ${pendingDefHash} OR routine_definition_hash = '')
+      `;
+    }
+    yield* sql`
+      DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+      WHERE occurrence_id = ${input.occurrenceId}
+    `;
+  },
+);
+
+export interface RoutinePreCheckShadowWatch {
+  readonly taskId: string;
+  readonly recipeId: string;
+  readonly botThreadId: ThreadId;
+  readonly recipeVersion: number;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly paramsHash: string;
+  readonly routineDefinitionHash: string;
+  readonly enabled: boolean;
+  readonly lastSnapshotHash: string | null;
+  readonly lastSnapshotJson: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+interface RoutinePreCheckShadowWatchRow {
+  readonly task_id: string;
+  readonly recipe_id: string;
+  readonly bot_thread_id: string;
+  readonly recipe_version: number;
+  readonly params_json: string;
+  readonly params_hash: string;
+  readonly routine_definition_hash: string;
+  readonly enabled: number;
+  readonly last_snapshot_hash: string | null;
+  readonly last_snapshot_json: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+const shadowWatchFromRow = (row: RoutinePreCheckShadowWatchRow): RoutinePreCheckShadowWatch => {
+  const params = parseRsiJsonObject(row.params_json) ?? {};
+  const paramsHash = row.params_hash !== "" ? row.params_hash : computeCanonicalJsonHash(params);
+  return {
+    taskId: row.task_id,
+    recipeId: row.recipe_id,
+    botThreadId: ThreadId.make(row.bot_thread_id),
+    recipeVersion: row.recipe_version,
+    params,
+    paramsHash,
+    routineDefinitionHash: row.routine_definition_hash,
+    enabled: row.enabled === 1,
+    lastSnapshotHash: row.last_snapshot_hash ?? null,
+    lastSnapshotJson: row.last_snapshot_json ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
+
+export const registerRoutinePreCheckShadowWatch = Effect.fn(
+  "NukoRsi.registerRoutinePreCheckShadowWatch",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly taskId: string;
+    readonly recipeId: string;
+    readonly botThreadId: ThreadId;
+    readonly recipeVersion: number;
+    readonly params?: Readonly<Record<string, unknown>> | undefined;
+    readonly routineDefinitionHash?: string | undefined;
+    readonly enabled?: boolean | undefined;
+  },
+) {
+  yield* ensureRsiTables(sql);
+  const nowIso = DateTime.formatIso(yield* DateTime.now);
+  const normalizedParams = input.params ?? {};
+  const paramsJson = encodeRsiJson(normalizedParams);
+  const paramsHash = computeCanonicalJsonHash(normalizedParams);
+  const routineDefinitionHash =
+    input.routineDefinitionHash ?? (yield* readRoutineDefinitionHash(sql, input.taskId));
+  const enabled = input.enabled === false ? 0 : 1;
+
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const existingRows = yield* sql<RoutinePreCheckShadowWatchRow>`
+        SELECT * FROM nuko_rsi_routine_precheck_shadow_watches
+        WHERE task_id = ${input.taskId} AND recipe_id = ${input.recipeId}
+        LIMIT 1
+      `;
+      const existing = existingRows[0];
+      const changed =
+        existing === undefined ||
+        existing.bot_thread_id !== input.botThreadId ||
+        existing.recipe_version !== input.recipeVersion ||
+        existing.params_hash !== paramsHash ||
+        existing.routine_definition_hash !== routineDefinitionHash;
+
+      if (changed) {
+        yield* sql`
+          DELETE FROM nuko_rsi_routine_precheck_shadow_pending
+          WHERE task_id = ${input.taskId}
+            AND recipe_id = ${input.recipeId}
+            AND settled_at IS NULL
+        `;
+      }
+
+      yield* sql`
+        INSERT INTO nuko_rsi_routine_precheck_shadow_watches (
+          task_id, recipe_id, bot_thread_id, recipe_version, params_json, params_hash,
+          routine_definition_hash, enabled, last_snapshot_hash, last_snapshot_json,
+          created_at, updated_at
+        ) VALUES (
+          ${input.taskId}, ${input.recipeId}, ${input.botThreadId}, ${input.recipeVersion},
+          ${paramsJson}, ${paramsHash}, ${routineDefinitionHash}, ${enabled},
+          NULL, NULL, ${nowIso}, ${nowIso}
+        )
+        ON CONFLICT (task_id, recipe_id) DO UPDATE SET
+          bot_thread_id = excluded.bot_thread_id,
+          recipe_version = excluded.recipe_version,
+          params_json = excluded.params_json,
+          params_hash = excluded.params_hash,
+          routine_definition_hash = excluded.routine_definition_hash,
+          enabled = excluded.enabled,
+          last_snapshot_hash = CASE
+            WHEN ${changed ? 1 : 0} = 1 THEN NULL
+            ELSE nuko_rsi_routine_precheck_shadow_watches.last_snapshot_hash
+          END,
+          last_snapshot_json = CASE
+            WHEN ${changed ? 1 : 0} = 1 THEN NULL
+            ELSE nuko_rsi_routine_precheck_shadow_watches.last_snapshot_json
+          END,
+          updated_at = excluded.updated_at
+      `;
+    }),
+  );
+
+  const rows = yield* sql<RoutinePreCheckShadowWatchRow>`
+    SELECT * FROM nuko_rsi_routine_precheck_shadow_watches
+    WHERE task_id = ${input.taskId} AND recipe_id = ${input.recipeId}
+    LIMIT 1
+  `;
+  return shadowWatchFromRow(rows[0]!);
+});
+
+export const listEnabledRoutinePreCheckShadowWatches = Effect.fn(
+  "NukoRsi.listEnabledRoutinePreCheckShadowWatches",
+)(function* (sql: SqlClient.SqlClient, taskId: string, botThreadId: ThreadId) {
+  if (!(yield* hasShadowWatchTables(sql))) return [];
+  const rows = yield* sql<RoutinePreCheckShadowWatchRow>`
+    SELECT * FROM nuko_rsi_routine_precheck_shadow_watches
+    WHERE task_id = ${taskId}
+      AND bot_thread_id = ${botThreadId}
+      AND enabled = 1
+    ORDER BY created_at ASC, recipe_id ASC
+  `;
+  return rows.map(shadowWatchFromRow);
+});
+
+export interface PendingRoutineShadowPrediction {
+  readonly occurrenceId: string;
+  readonly taskId: string;
+  readonly botThreadId: ThreadId;
+  readonly recipeId: string;
+  readonly recipeVersion: number;
+  readonly paramsHash: string;
+  readonly routineDefinitionHash: string;
+  readonly predictedDecision: ShadowPredictedDecision;
+  readonly snapshotHash: string | null;
+  readonly snapshotJson: string | null;
+  readonly detail: string;
+  readonly settledAt: string | null;
+  readonly createdAt: string;
+}
+
+interface PendingRoutineShadowPredictionRow {
+  readonly occurrence_id: string;
+  readonly task_id: string;
+  readonly bot_thread_id: string;
+  readonly recipe_id: string;
+  readonly recipe_version: number;
+  readonly params_hash: string;
+  readonly routine_definition_hash: string;
+  readonly predicted_decision: string;
+  readonly snapshot_hash: string | null;
+  readonly snapshot_json: string | null;
+  readonly detail: string;
+  readonly settled_at: string | null;
+  readonly created_at: string;
+}
+
+const pendingShadowFromRow = (
+  row: PendingRoutineShadowPredictionRow,
+): PendingRoutineShadowPrediction => ({
+  occurrenceId: row.occurrence_id,
+  taskId: row.task_id,
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  recipeId: row.recipe_id,
+  recipeVersion: row.recipe_version,
+  paramsHash: row.params_hash,
+  routineDefinitionHash: row.routine_definition_hash,
+  predictedDecision: row.predicted_decision as ShadowPredictedDecision,
+  snapshotHash: row.snapshot_hash,
+  snapshotJson: row.snapshot_json,
+  detail: row.detail,
+  settledAt: row.settled_at,
+  createdAt: row.created_at,
+});
+
+export const recordPendingRoutineShadowPrediction = Effect.fn(
+  "NukoRsi.recordPendingRoutineShadowPrediction",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly occurrenceId: string;
+    readonly taskId: string;
+    readonly botThreadId: ThreadId;
+    readonly recipeId: string;
+    readonly recipeVersion: number;
+    readonly paramsHash: string;
+    readonly routineDefinitionHash: string;
+    readonly predictedDecision: ShadowPredictedDecision;
+    readonly snapshotHash: string | null;
+    readonly snapshotJson: string | null;
+    readonly detail: string;
+    readonly createdAt: string;
+  },
+) {
+  yield* ensureRsiTables(sql);
+  yield* sql`
+    INSERT INTO nuko_rsi_routine_precheck_shadow_pending (
+      occurrence_id, task_id, bot_thread_id, recipe_id, recipe_version,
+      params_hash, routine_definition_hash, predicted_decision,
+      snapshot_hash, snapshot_json, detail, settled_at, created_at
+    ) VALUES (
+      ${input.occurrenceId}, ${input.taskId}, ${input.botThreadId}, ${input.recipeId},
+      ${input.recipeVersion}, ${input.paramsHash}, ${input.routineDefinitionHash},
+      ${input.predictedDecision}, ${input.snapshotHash}, ${input.snapshotJson},
+      ${input.detail.slice(0, 320)}, NULL, ${input.createdAt}
+    )
+    ON CONFLICT (occurrence_id, recipe_id) DO NOTHING
+  `;
+});
+
+export const findPendingRoutineShadowPrediction = Effect.fn(
+  "NukoRsi.findPendingRoutineShadowPrediction",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly occurrenceId: string;
+    readonly taskId: string;
+    readonly recipeId: string;
+    readonly botThreadId: ThreadId;
+  },
+) {
+  if (!(yield* hasShadowWatchTables(sql))) return null;
+  const rows = yield* sql<PendingRoutineShadowPredictionRow>`
+    SELECT * FROM nuko_rsi_routine_precheck_shadow_pending
+    WHERE occurrence_id = ${input.occurrenceId}
+      AND task_id = ${input.taskId}
+      AND recipe_id = ${input.recipeId}
+      AND bot_thread_id = ${input.botThreadId}
+    LIMIT 1
+  `;
+  return rows[0] === undefined ? null : pendingShadowFromRow(rows[0]);
+});
+
+export const discardPendingRoutineShadowPredictions = Effect.fn(
+  "NukoRsi.discardPendingRoutineShadowPredictions",
+)(function* (sql: SqlClient.SqlClient, occurrenceId: string) {
+  if (!(yield* hasShadowWatchTables(sql))) return;
+  yield* sql`
+    DELETE FROM nuko_rsi_routine_precheck_shadow_pending
+    WHERE occurrence_id = ${occurrenceId}
+      AND settled_at IS NULL
+  `;
+});
+
+/**
+ * Server-owned shadow settlement hook called inside `settleOccurrence`.
+ * Evaluates pending launch predictions and re-evaluates existing shadow runs on result replacement.
+ */
+export const settleRoutinePreCheckShadowPredictions = Effect.fn(
+  "NukoRsi.settleRoutinePreCheckShadowPredictions",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly taskId: string;
+    readonly occurrenceId: string;
+    readonly resultKind: string | null;
+    readonly settledAt: string;
+    readonly isLatest?: boolean | undefined;
+  },
+) {
+  if (!(yield* hasShadowWatchTables(sql))) return;
+  const actualOutcome = mapRoutineResultKindToShadowOutcome(input.resultKind);
+  if (actualOutcome === null) return;
+
+  const pendingRows = yield* sql<PendingRoutineShadowPredictionRow>`
+    SELECT * FROM nuko_rsi_routine_precheck_shadow_pending
+    WHERE occurrence_id = ${input.occurrenceId}
+      AND task_id = ${input.taskId}
+      AND settled_at IS NULL
+  `;
+  const existingShadowRuns = yield* sql<ShadowRunRow>`
+    SELECT * FROM nuko_rsi_recipe_shadow_runs
+    WHERE occurrence_id = ${input.occurrenceId}
+      AND task_id = ${input.taskId}
+  `;
+  if (pendingRows.length === 0 && existingShadowRuns.length === 0) return;
+
+  const reconcileRecipeFromShadowEvaluation = Effect.fn(
+    "NukoRsi.reconcileRecipeFromShadowEvaluation",
+  )(function* (args: {
+    readonly botThreadId: ThreadId;
+    readonly recipeId: string;
+    readonly taskId: string;
+    readonly recipeVersion: number;
+    readonly paramsHash: string;
+    readonly routineDefinitionHash: string;
+  }) {
+    const recipeRows = yield* sql<{
+      readonly id: string;
+      readonly current_version: number;
+      readonly status: string;
+      readonly last_outcome: string | null;
+      readonly shadow_rejected_version: number | null;
+    }>`
+      SELECT id, current_version, status, last_outcome, shadow_rejected_version
+      FROM nuko_rsi_recipes
+      WHERE id = ${args.recipeId} AND bot_thread_id = ${args.botThreadId}
+      LIMIT 1
+    `;
+    const recipeRow = recipeRows[0];
+    if (recipeRow === undefined || args.recipeVersion !== recipeRow.current_version) return;
+
+    const evaluation = yield* readShadowPromotionEvaluation(sql, {
+      botThreadId: args.botThreadId,
+      recipeId: args.recipeId,
+      taskId: args.taskId,
+      recipeVersion: args.recipeVersion,
+      paramsHash: args.paramsHash,
+      routineDefinitionHash: args.routineDefinitionHash,
+    });
+
+    if (evaluation.state === "rejected") {
+      const nextStatus: RsiRecipeStatus =
+        recipeRow.status === "adopted"
+          ? "invalidated"
+          : recipeRow.status === "tested"
+            ? "draft"
+            : (recipeRow.status as RsiRecipeStatus);
+      yield* sql`
+        UPDATE nuko_rsi_recipes
+        SET status = ${nextStatus},
+            last_outcome = 'shadow_rejected',
+            shadow_rejected_version = ${args.recipeVersion},
+            updated_at = ${input.settledAt}
+        WHERE id = ${recipeRow.id}
+          AND current_version = ${recipeRow.current_version}
+      `;
+      yield* disablePreCheckBindingsForRecipe(sql, {
+        botThreadId: args.botThreadId,
+        recipeId: recipeRow.id,
+        nowIso: input.settledAt,
+      });
+    } else if (evaluation.state === "promotion_ready" && recipeRow.status !== "adopted") {
+      const versionRejected =
+        recipeRow.shadow_rejected_version === args.recipeVersion ||
+        (yield* hasShadowRejectionForVersion(sql, {
+          botThreadId: args.botThreadId,
+          recipeId: recipeRow.id,
+          recipeVersion: args.recipeVersion,
+        }));
+      if (!versionRejected) {
+        yield* sql`
+          UPDATE nuko_rsi_recipes
+          SET last_outcome = 'promotion_ready',
+              updated_at = ${input.settledAt}
+          WHERE id = ${recipeRow.id}
+            AND current_version = ${recipeRow.current_version}
+        `;
+      }
+    } else if (evaluation.state === "pending" && recipeRow.last_outcome === "promotion_ready") {
+      yield* sql`
+        UPDATE nuko_rsi_recipes
+        SET last_outcome = NULL,
+            updated_at = ${input.settledAt}
+        WHERE id = ${recipeRow.id}
+          AND current_version = ${recipeRow.current_version}
+      `;
+    }
+  });
+
+  const processedRecipeVersions = new Set<string>();
+
+  for (const pending of pendingRows) {
+    processedRecipeVersions.add(`${pending.recipe_id}:${pending.recipe_version}`);
+    const recipeRows = yield* sql<{ readonly id: string }>`
+      SELECT id
+      FROM nuko_rsi_recipes
+      WHERE id = ${pending.recipe_id} AND bot_thread_id = ${pending.bot_thread_id}
+      LIMIT 1
+    `;
+    if (recipeRows[0] === undefined) {
+      yield* sql`
+        UPDATE nuko_rsi_routine_precheck_shadow_pending
+        SET settled_at = ${input.settledAt}
+        WHERE occurrence_id = ${pending.occurrence_id} AND recipe_id = ${pending.recipe_id}
+      `;
+      continue;
+    }
+
+    const predictedDecision = pending.predicted_decision as ShadowPredictedDecision;
+    const { exactMatch, falseSuppression } = classifyShadowComparison(
+      predictedDecision,
+      actualOutcome,
+    );
+    const id = `shd-${NodeCrypto.createHash("sha256")
+      .update(
+        `${pending.task_id}:${pending.recipe_id}:${pending.recipe_version}:${pending.occurrence_id}`,
+      )
+      .digest("hex")
+      .slice(0, 12)}`;
+
+    yield* sql`
+      INSERT INTO nuko_rsi_recipe_shadow_runs (
+        id, recipe_id, bot_thread_id, task_id, occurrence_id, recipe_version,
+        params_hash, routine_definition_hash,
+        predicted_decision, actual_outcome, exact_match, false_suppression,
+        snapshot_hash, detail, created_at
+      ) VALUES (
+        ${id},
+        ${pending.recipe_id},
+        ${pending.bot_thread_id},
+        ${pending.task_id},
+        ${pending.occurrence_id},
+        ${pending.recipe_version},
+        ${pending.params_hash},
+        ${pending.routine_definition_hash},
+        ${predictedDecision},
+        ${actualOutcome},
+        ${exactMatch ? 1 : 0},
+        ${falseSuppression ? 1 : 0},
+        ${pending.snapshot_hash},
+        ${pending.detail.slice(0, 320)},
+        ${input.settledAt}
+      )
+      ON CONFLICT (task_id, recipe_id, recipe_version, occurrence_id) DO UPDATE SET
+        actual_outcome = excluded.actual_outcome,
+        exact_match = excluded.exact_match,
+        false_suppression = excluded.false_suppression
+    `;
+
+    // Advance or clear the server-owned shadow watch baseline (matching pre-check settlement rules).
+    if (input.resultKind === "failed") {
+      if (input.isLatest !== false) {
+        yield* sql`
+          UPDATE nuko_rsi_routine_precheck_shadow_watches
+          SET last_snapshot_hash = NULL,
+              last_snapshot_json = NULL,
+              updated_at = ${input.settledAt}
+          WHERE task_id = ${pending.task_id}
+            AND recipe_id = ${pending.recipe_id}
+        `;
+      }
+    } else if (
+      input.isLatest !== false &&
+      pending.snapshot_hash !== null &&
+      pending.snapshot_json !== null
+    ) {
+      yield* sql`
+        UPDATE nuko_rsi_routine_precheck_shadow_watches
+        SET last_snapshot_hash = ${pending.snapshot_hash},
+            last_snapshot_json = ${pending.snapshot_json},
+            updated_at = ${input.settledAt}
+        WHERE task_id = ${pending.task_id}
+          AND recipe_id = ${pending.recipe_id}
+          AND recipe_version = ${pending.recipe_version}
+          AND params_hash = ${pending.params_hash}
+          AND routine_definition_hash = ${pending.routine_definition_hash}
+      `;
+    }
+
+    yield* reconcileRecipeFromShadowEvaluation({
+      botThreadId: ThreadId.make(pending.bot_thread_id),
+      recipeId: pending.recipe_id,
+      taskId: pending.task_id,
+      recipeVersion: pending.recipe_version,
+      paramsHash: pending.params_hash,
+      routineDefinitionHash: pending.routine_definition_hash,
+    });
+
+    yield* sql`
+      UPDATE nuko_rsi_routine_precheck_shadow_pending
+      SET settled_at = ${input.settledAt}
+      WHERE occurrence_id = ${pending.occurrence_id} AND recipe_id = ${pending.recipe_id}
+    `;
+  }
+
+  // On occurrence result replacement (e.g. a delegated follow-up report changes an already-settled
+  // run from `nothing` to `attention` or `failed`), pending rows were already consumed on the
+  // initial settlement. Re-evaluate every existing shadow run recorded for this occurrence against
+  // the new authoritative outcome inside the same settlement transaction.
+  for (const existing of existingShadowRuns) {
+    const key = `${existing.recipe_id}:${existing.recipe_version}`;
+    if (processedRecipeVersions.has(key)) continue;
+
+    const predictedDecision = existing.predicted_decision as ShadowPredictedDecision;
+    const { exactMatch, falseSuppression } = classifyShadowComparison(
+      predictedDecision,
+      actualOutcome,
+    );
+
+    yield* sql`
+      UPDATE nuko_rsi_recipe_shadow_runs
+      SET actual_outcome = ${actualOutcome},
+          exact_match = ${exactMatch ? 1 : 0},
+          false_suppression = ${falseSuppression ? 1 : 0}
+      WHERE id = ${existing.id}
+    `;
+
+    if (input.resultKind === "failed" && input.isLatest !== false) {
+      yield* sql`
+        UPDATE nuko_rsi_routine_precheck_shadow_watches
+        SET last_snapshot_hash = NULL,
+            last_snapshot_json = NULL,
+            updated_at = ${input.settledAt}
+        WHERE task_id = ${input.taskId}
+          AND recipe_id = ${existing.recipe_id}
+      `;
+    }
+
+    yield* reconcileRecipeFromShadowEvaluation({
+      botThreadId: ThreadId.make(existing.bot_thread_id),
+      recipeId: existing.recipe_id,
+      taskId: existing.task_id ?? input.taskId,
+      recipeVersion: existing.recipe_version,
+      paramsHash: existing.params_hash ?? "",
+      routineDefinitionHash: existing.routine_definition_hash ?? "",
+    });
+  }
+});
+
+/**
+ * Reconciles any pending pre-check snapshots whose routine occurrence has already transitioned
+ * to `settled` or `abandoned` in `nuko_routine_runs`.
+ */
+export const reconcilePendingRoutinePreCheckSnapshots = Effect.fn(
+  "NukoRsi.reconcilePendingRoutinePreCheckSnapshots",
+)(function* (sql: SqlClient.SqlClient, taskId: string) {
+  const tableRows = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table' AND name = 'nuko_routine_runs'
+  `;
+  if (tableRows.length === 0) return;
+
+  const terminalPending = yield* sql<{
+    readonly occurrence_id: string;
+    readonly state: string;
+    readonly result_kind: string | null;
+    readonly settled_at: string | null;
+    readonly started_at: string;
+  }>`
+    SELECT p.occurrence_id, rr.state, rr.result_kind, rr.settled_at, rr.started_at
+    FROM nuko_rsi_routine_precheck_pending_snapshots AS p
+    INNER JOIN nuko_routine_runs AS rr ON rr.occurrence_id = p.occurrence_id
+    WHERE p.task_id = ${taskId}
+      AND rr.state IN ('settled', 'abandoned')
+    ORDER BY rr.started_at ASC, p.created_at ASC
+  `;
+  if (terminalPending.length === 0) return;
+
+  const nowIso = DateTime.formatIso(yield* DateTime.now);
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      for (const row of terminalPending) {
+        if (row.state === "abandoned") {
+          yield* sql`
+            DELETE FROM nuko_rsi_routine_precheck_pending_snapshots
+            WHERE occurrence_id = ${row.occurrence_id}
+          `;
+        } else {
+          yield* settleRoutinePreCheckSnapshot(sql, {
+            taskId,
+            occurrenceId: row.occurrence_id,
+            resultKind: row.result_kind,
+            settledAt: row.settled_at ?? nowIso,
+          });
+        }
+      }
+    }),
+  );
+});
+
+export interface RoutineTrailingCostEstimate {
+  readonly sampleCount: number;
+  readonly avgTokens: number;
+  readonly avgUsdCost: number;
+}
+
+export const readRoutineTrailingAverageCost = Effect.fn("NukoRsi.readRoutineTrailingAverageCost")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      readonly botThreadId: ThreadId;
+      readonly taskId: string;
+      readonly windowHours?: number | undefined;
+      readonly maxSamples?: number | undefined;
+    },
+  ) {
+    yield* ensureRsiTables(sql);
+    const windowHours = Math.max(1, Math.round(input.windowHours ?? 336));
+    const maxSamples = Math.min(100, Math.max(1, Math.round(input.maxSamples ?? 20)));
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const sinceIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs - windowHours * 3_600_000));
+
+    const tableRows = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name = 'nuko_routine_runs'
+    `;
+    const hasRoutineRuns = tableRows.length > 0;
+
+    // Sample ONLY comparable settled scheduled occurrences (excluding manual, webhook, and failed runs),
+    // grouped by occurrence_id so multi-turn occurrences are summed into a single comparable run.
+    const perRunRows = hasRoutineRuns
+      ? yield* sql<{ readonly run_tokens: number; readonly run_usd: number }>`
+          SELECT
+            COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS run_tokens,
+            COALESCE(SUM(t.usd_cost), 0) AS run_usd
+          FROM nuko_routine_runs AS rr
+          INNER JOIN nuko_rsi_telemetry AS t
+            ON t.bot_thread_id = ${input.botThreadId}
+            AND t.thread_id = rr.thread_id
+            AND t.created_at >= ${sinceIso}
+            AND t.id NOT LIKE 'rec-%'
+            AND t.id NOT LIKE 'stall-%'
+            AND t.id NOT LIKE 'corr-%'
+            AND (t.routine_task_id IS NULL OR t.routine_task_id = ${input.taskId})
+          WHERE rr.task_id = ${input.taskId}
+            AND rr.state = 'settled'
+            AND rr.thread_id IS NOT NULL
+            AND COALESCE(rr.result_kind, '') <> 'failed'
+            AND rr.occurrence_id NOT LIKE '%:manual'
+            AND rr.occurrence_id NOT LIKE '%:webhook:%'
+            AND rr.started_at >= ${sinceIso}
+          GROUP BY rr.occurrence_id
+          ORDER BY MAX(rr.started_at) DESC
+          LIMIT ${maxSamples}
+        `
+      : yield* sql<{ readonly run_tokens: number; readonly run_usd: number }>`
+          SELECT
+            COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS run_tokens,
+            COALESCE(SUM(t.usd_cost), 0) AS run_usd
+          FROM nuko_rsi_telemetry AS t
+          WHERE t.bot_thread_id = ${input.botThreadId}
+            AND t.created_at >= ${sinceIso}
+            AND t.id NOT LIKE 'rec-%'
+            AND t.id NOT LIKE 'stall-%'
+            AND t.id NOT LIKE 'corr-%'
+            AND t.outcome = 'completed'
+            AND t.routine_task_id = ${input.taskId}
+          GROUP BY COALESCE(NULLIF(t.run_id, ''), t.thread_id)
+          ORDER BY MAX(t.created_at) DESC
+          LIMIT ${maxSamples}
+        `;
+
+    if (perRunRows.length === 0) {
+      return { sampleCount: 0, avgTokens: 0, avgUsdCost: 0 };
+    }
+    let totalTokens = 0;
+    let totalUsd = 0;
+    for (const row of perRunRows) {
+      totalTokens += Math.max(0, row.run_tokens);
+      totalUsd += Math.max(0, row.run_usd);
+    }
+    const sampleCount = perRunRows.length;
+    return {
+      sampleCount,
+      avgTokens: Math.round(totalTokens / sampleCount),
+      avgUsdCost: roundUsd4(totalUsd / sampleCount),
+    };
+  },
+);

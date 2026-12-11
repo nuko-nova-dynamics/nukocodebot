@@ -421,6 +421,33 @@ describe("CapabilityScorecardV1 and Pareto frontier", () => {
       validatedCard.efficiencyVector.usdPerResolvedTask.baseline!,
     );
 
+    // 1b. An unpriced candidate model reads as $0; that must not validate as a cost saving.
+    const unpricedCard = buildCapabilityScorecard({
+      runId: "run-unpriced-candidate",
+      holdoutManifestSha256: "abc123",
+      integrityVerified: true,
+      sideEffectViolations: [],
+      baselineArm: BASELINE_ARM,
+      candidateArm,
+      cases: makeCaseBatch({
+        count: 30,
+        trials: 3,
+        dimension: "C1_task_resolution",
+        basePassCount: 28,
+        candPassCount: 28,
+        baseEfficiency: { usdCost: 0.1, tokensPerModelCall: 8_000, latencyMs: 1_500 },
+        candEfficiency: {
+          usdCost: 0,
+          usdPricingAvailable: false,
+          tokensPerModelCall: 5_000,
+          latencyMs: 1_100,
+        },
+      }),
+      bootstrapResamples: 1_000,
+    });
+    expect(unpricedCard.verdict).not.toBe("validated");
+    expect(unpricedCard.efficiencyVector.usdPerResolvedTask.candidate).toBeNull();
+
     // 2. Rejected: 50% cheaper, but regresses 1 hard-floor security case.
     const rejectedCard = buildCapabilityScorecard({
       runId: "run-rejected-hard-floor",
