@@ -1,5 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
-import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   NUKO_BOT_CHAT_WS_METHODS,
@@ -20,12 +18,8 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
-import { I18nProvider } from "~/i18n/I18nProvider";
 import stylesheet from "~/index.css?inline";
 import { getRouter } from "~/router";
-import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
-import { environmentThreadShells } from "~/state/threads";
-import { NukoNeedsYou } from "./NukoSidebar";
 import {
   ENVIRONMENT_ID,
   answerRpc,
@@ -86,13 +80,7 @@ function waitingOf(
   ];
 }
 
-/** The Needs you list over the app's live Bots; the Desk shows it now, not the sidebar. */
-function NeedsYouProbe() {
-  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
-  return <NukoNeedsYou botGroups={groupBots(shells)} onNavigate={() => {}} />;
-}
-
-describe("Nuko Needs you question dismissal", () => {
+describe("Nuko sidebar Needs you question dismissal", () => {
   it("clears an open question card and a failed-delivery card from Needs you without sending a chat message", async () => {
     const style = document.createElement("style");
     style.textContent = stylesheet;
@@ -200,18 +188,7 @@ describe("Nuko Needs you question dismissal", () => {
       createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${bot.id}`] }),
     );
     await router.load();
-    // The app connects to the fake environment; the probe reads the same atom registry.
-    const screen = await render(
-      <>
-        <AppRoot router={router} />
-        <I18nProvider>
-          <AppAtomRegistryProvider>
-            <NeedsYouProbe />
-          </AppAtomRegistryProvider>
-        </I18nProvider>
-      </>,
-      { router: false },
-    );
+    const screen = await render(<AppRoot router={router} />, { router: false });
     try {
       const needsYou = page.getByRole("region", { name: "Needs you" });
       await expect.element(needsYou).toBeVisible();
@@ -219,7 +196,7 @@ describe("Nuko Needs you question dismissal", () => {
         .element(needsYou.getByText("Accept the viewer invite to the media channel before Jan 5?"))
         .toBeVisible();
 
-      // Dismiss the open card right from its Needs you row.
+      // Dismiss the open card right from the sidebar Needs you row.
       await userEvent.click(
         needsYou.getByRole("button", { name: "Dismiss question from Acme Ops" }),
       );

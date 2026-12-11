@@ -3,8 +3,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
-  NukoBotChatState,
-  NukoQuestionsWaiting,
   OrchestratorMcpFailure,
   type OrchestrationV2Run,
   ProviderInstanceId,
@@ -17,9 +15,6 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeOrchestration, provideBots } from "../../bots/BotTestkit.ts";
@@ -58,8 +53,6 @@ const options = [{ label: "Yes, turn it on" }, { label: "No" }];
 const workerQuestions = [
   { id: "stream", options: [{ label: "Yes, turn it on", value: "yes" }, { label: "No" }] },
 ];
-const encodeChatState = Schema.encodeSync(NukoBotChatState);
-const encodeWaiting = Schema.encodeSync(Schema.Array(NukoQuestionsWaiting));
 
 const chatLayer = () =>
   Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
@@ -240,38 +233,6 @@ it.effect("a second Bot relaying the same worker question gets the first card ba
     );
     assert.isUndefined(late.nukoChat);
     assert.include(late.next, "no longer pending");
-  }).pipe(Effect.provide(chatLayer())),
-);
-
-it.effect("a relaying card names the worker question it relays to the client", () =>
-  Effect.gen(function* () {
-    const chat = yield* NukoBotChat.NukoBotChat;
-    const worker = makeWorker();
-    const relayed = cardOf(
-      yield* asBot(
-        jwc,
-        worker.port,
-      )(nukoBotAskAction({ question, options, source: { ...source } })),
-    );
-    const plain = cardOf(
-      yield* asBot(nico, worker.port)(nukoBotAskAction({ question: "Lunch at noon?", options })),
-    );
-    // Only the worker's thread and request reach the client, never the stored worker questions.
-    const wire = { environmentId: oled, threadId: workerThread, requestId };
-    const jwcState = encodeChatState(
-      (yield* chat.subscribe(jwc).pipe(Stream.runHead)).pipe(Option.getOrThrow),
-    );
-    const relayCard = jwcState.questions?.find((card) => card.questionId === relayed);
-    assert.deepStrictEqual(relayCard?.source, wire);
-    const nicoState = (yield* chat.subscribe(nico).pipe(Stream.runHead)).pipe(Option.getOrThrow);
-    const plainCard = nicoState.questions?.find((card) => card.questionId === plain);
-    assert.isDefined(plainCard);
-    assert.isUndefined(plainCard?.source);
-    const waiting = encodeWaiting(
-      (yield* chat.questionsWaiting.pipe(Stream.runHead)).pipe(Option.getOrThrow),
-    );
-    assert.deepStrictEqual(waiting.find((entry) => entry.threadId === jwc)?.newest?.source, wire);
-    assert.isUndefined(waiting.find((entry) => entry.threadId === nico)?.newest?.source);
   }).pipe(Effect.provide(chatLayer())),
 );
 

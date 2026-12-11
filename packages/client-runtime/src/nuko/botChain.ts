@@ -220,8 +220,6 @@ export interface NukoNeedsYouItem<T> {
   readonly machine?: string;
   /** For a worker's approval: when it became the user's (epoch ms), for notifying once. */
   readonly surfacedAt?: number;
-  /** For a worker's approval: the exact request the row stands for. */
-  readonly requestId?: RuntimeRequestId;
   /** The worker's approval the row stands for, so its Yes and No answer that exact request. */
   readonly approval?: {
     readonly thread: ScopedThreadRef;
@@ -463,7 +461,6 @@ export function nukoLinkedWorkerApprovalItems<T extends EnvironmentThreadShell>(
         bot,
         worker,
         kind: "approval",
-        requestId: request.id,
         since: asked?.askedAt ?? DateTime.formatIso(request.createdAt),
         ...(work.machine === undefined ? {} : { machine: work.machine }),
         ...(asked === undefined ? {} : { question: asked.question }),
@@ -511,7 +508,6 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
       bot,
       worker,
       kind: "approval",
-      requestId: approval.requestId,
       since: asked?.askedAt ?? approval.createdAt,
       surfacedAt: asked !== undefined ? Date.parse(asked.askedAt) : person ? createdAt : due,
       ...(asked === undefined

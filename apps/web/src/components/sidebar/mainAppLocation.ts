@@ -9,10 +9,8 @@ export function isAppModalPage(pathname: string) {
   return pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/usage";
 }
 
-/** Main-pane pages that are not a chat or thread, so the app never returns to them by default. */
 export function isSidebarUtilityPage(pathname: string) {
   return (
-    pathname === "/desk" ||
     pathname.startsWith("/projects/") ||
     pathname === "/pull-requests" ||
     pathname === "/issues" ||

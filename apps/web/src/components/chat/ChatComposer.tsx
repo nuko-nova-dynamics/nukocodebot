@@ -290,13 +290,7 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
-import {
-  ArrowRightIcon,
-  BuildingIcon,
-  PlayIcon,
-  ReplyIcon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { assistantCitationNavigation } from "../../lib/assistantCitationNavigation";
@@ -1316,11 +1310,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isComposerFooterCompact, setIsComposerFooterCompact] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
-  // nuko: a Bot's composer keeps model, permissions and effort behind one Options button.
-  const isBotComposer = activeThread?.botConfig != null;
-  // Kept per thread: the composer stays mounted when the chat switches.
-  const [botOptionsThreadId, setBotOptionsThreadId] = useState<string | null>(null);
-  const botOptionsOpen = botOptionsThreadId !== null && botOptionsThreadId === activeThreadId;
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
   const [isComposerFocused, setIsComposerFocused] = useState(false);
@@ -3176,25 +3165,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
-        // nuko: at rest a Bot's composer shows only which model answers; Options opens the rest.
-        modelOnly={isBotComposer && !botOptionsOpen}
       />
     </RuntimeModeLimitsTargetContext>
   );
-  const botOptionsButton = isBotComposer ? (
-    <Button
-      type="button"
-      size="icon-sm"
-      variant="ghost-muted"
-      aria-label={gt({
-        context: "a Bot chat's composer: shows the model and permission controls",
-      })`Options`}
-      aria-expanded={botOptionsOpen}
-      onClick={() => setBotOptionsThreadId(botOptionsOpen ? null : (activeThreadId ?? null))}
-    >
-      <SlidersHorizontalIcon strokeWidth={1.75} />
-    </Button>
-  ) : null;
   // An open question owns the space above the composer. Only a machine problem,
   // which is why an answer could not go through, stays beside it.
   const replyTo = composerDraft?.replyTo ?? null;
@@ -4151,18 +4124,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           window.cancelAnimationFrame(composerBlurFrameRef.current);
           composerBlurFrameRef.current = null;
         }
-        flushSync(() => {
-          setIsComposerFocused(true);
-          // nuko: a Bot keeps these controls behind Options; the shortcut opens Options first, so
-          // its button is mounted to act on.
-          if (
-            isBotComposer &&
-            !botOptionsOpen &&
-            (command === "composer.effort" || command === "composer.mode")
-          ) {
-            setBotOptionsThreadId(activeThreadId ?? null);
-          }
-        });
+        flushSync(() => setIsComposerFocused(true));
         const shell = composerFormRef.current?.closest('[data-slot="composer-shell"]');
         const trigger = Array.from(
           shell?.querySelectorAll<HTMLButtonElement>(
@@ -4370,9 +4332,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedProvider,
       selectedProviderModels,
       compactThreadContextStable,
-      isBotComposer, // nuko:
-      botOptionsOpen, // nuko:
-      activeThreadId, // nuko:
     ],
   );
 
@@ -4911,7 +4870,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       dictationTakesFooter && "hidden",
                     )}
                   >
-                    {botOptionsButton}
                     {composerControls}
                   </div>
                   <ComposerFooterPrimaryActions
@@ -5003,7 +4961,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       !restingControlsVisible && "invisible",
                     )}
                   >
-                    {botOptionsButton}
                     {composerControls}
                   </div>
                 </div>

@@ -49,9 +49,8 @@ function readWorkspaceTooNarrow(workspace: HTMLElement | null): boolean {
 
 /**
  * Whether the measured workspace is too narrow for the chat column and an inline right panel side
- * by side. The window-width query above misses what the app shell takes beside the workspace (the
- * rail, the list column and the gutters between floating panels), so the workspace itself decides
- * too.
+ * by side. The window-width query above misses what the app shell takes beside the workspace (a
+ * widened sidebar), so the workspace itself decides too.
  */
 export function useWorkspaceTooNarrowForInlinePanel(workspace: HTMLElement | null): boolean {
   return useSyncExternalStore(

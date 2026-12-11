@@ -52,7 +52,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useQuietThreadShell } from "../../state/entities";
 import { BotAvatar } from "../bot/BotAvatar";
-import { BotHeaderAvatar, BotHeaderIdentity, type BotPanelToggle } from "../bot/BotHeaderAvatar";
+import { BotHeaderAvatar } from "../bot/BotHeaderAvatar";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -71,8 +71,6 @@ interface ChatHeaderProps {
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
   /** Optional Bot header accessory (such as the Bot-to-Bot channel button). */
   botHeaderAccessory?: ReactNode | undefined;
-  /** nuko: a Bot chat's avatar and name show or hide the Bot's panel. */
-  botPanel?: BotPanelToggle | undefined;
 }
 
 function resolveRenameCommit(input: {
@@ -99,7 +97,6 @@ export const ChatHeader = memo(function ChatHeader({
   onOpenProjectSettings,
   onFindInThread,
   botHeaderAccessory,
-  botPanel,
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -417,29 +414,8 @@ export const ChatHeader = memo(function ChatHeader({
           </>
         ) : null}
         <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
-          {isBot && renamingTitle !== null ? (
-            <BotHeaderAvatar threadRef={activeThreadRef} size={22} />
-          ) : null}
-          {isBot && renamingTitle === null ? (
-            // nuko: the Bot's avatar, name and status; the thread's menu stays on the chevron.
-            <BotHeaderIdentity
-              threadRef={activeThreadRef}
-              title={activeThreadTitle}
-              panel={botPanel}
-              menu={
-                <button
-                  ref={titleButtonRef}
-                  type="button"
-                  aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
-                  aria-haspopup="menu"
-                  onClick={openMenuFromTitle}
-                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-xs text-(--nk-ink-2) outline-none hover:bg-(--nk-hover) hover:text-(--nk-ink) focus-visible:ring-2 focus-visible:ring-(--nk-accent) focus-visible:ring-inset"
-                >
-                  <ChevronDownIcon aria-hidden data-thread-title-chevron className="size-4" />
-                </button>
-              }
-            />
-          ) : renamingTitle !== null ? (
+          {isBot ? <BotHeaderAvatar threadRef={activeThreadRef} /> : null}
+          {renamingTitle !== null ? (
             <input
               autoFocus
               dir="auto"

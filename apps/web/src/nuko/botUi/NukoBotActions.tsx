@@ -46,7 +46,6 @@ import {
 } from "./botActions.logic";
 import { RoutineApprovalCard } from "../routines/RoutineApprovalCard";
 import { NukoAutoApprovedLine } from "../approvalRules/NukoApprovalRuleActions";
-import { NukoDecisionCard, NukoDecisionEvidence, NukoDecisionResolved } from "./NukoDecisionCard";
 import { NukoQuestionCard } from "./NukoQuestionCard";
 import { nukoShowRoutine } from "./botPanelFocus";
 import { botChatEnvironment } from "./state";
@@ -64,18 +63,18 @@ function ActionLine(props: {
   const Icon = props.icon;
   const body = (
     <>
-      <Icon aria-hidden strokeWidth={1.75} className="size-3.5 shrink-0" />
+      <Icon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
       <span className="min-w-0 truncate">{props.children}</span>
       {props.end}
     </>
   );
   return props.onOpen === undefined ? (
-    <div className="flex min-w-0 items-center gap-2 px-1.5 text-sm text-(--nk-ink-2)">{body}</div>
+    <div className="flex min-w-0 items-center gap-2 px-1 text-xs text-muted-foreground">{body}</div>
   ) : (
     <button
       type="button"
       onClick={props.onOpen}
-      className="flex max-w-full min-w-0 items-center gap-2 rounded-xs px-1.5 py-0.5 text-left text-sm text-(--nk-ink-2) outline-none hover:bg-(--nk-hover) hover:text-(--nk-ink) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--nk-accent)"
+      className="flex max-w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       {body}
     </button>
@@ -90,7 +89,7 @@ function MemoryLine(props: { text: string; children: ReactNode }) {
       type="button"
       aria-expanded={open}
       onClick={() => setOpen((value) => !value)}
-      className="flex max-w-full min-w-0 items-start gap-2 rounded-xs px-1 py-0.5 text-left text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="flex max-w-full min-w-0 items-start gap-2 rounded-md px-1 py-0.5 text-left text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <BookmarkIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-icon-muted" />
       <span className={cn("min-w-0", open ? "whitespace-pre-line" : "truncate")}>
@@ -235,7 +234,7 @@ function MemoryCard(props: {
     <div
       role="group"
       aria-label={gt`Saved to memory`}
-      className="flex max-w-xl min-w-0 flex-col gap-1 rounded-none border border-border/70 px-3 py-2 text-xs"
+      className="flex max-w-xl min-w-0 flex-col gap-1 rounded-lg border border-border/70 px-3 py-2 text-xs"
     >
       <div className="flex min-w-0 items-center gap-2">
         <BookmarkIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
@@ -337,117 +336,103 @@ function ProposalCard(props: {
       },
     }).finally(() => setBusy(false));
   };
-  const label = gt`Suggestion from ${{ name: props.botName }}`;
-  if (proposal !== undefined && proposal.status !== "open") {
-    return (
-      <NukoDecisionResolved
-        aria-label={label}
-        closed={proposal.status !== "applied"}
-        text={<ProposalStatus proposal={proposal} />}
-      />
-    );
-  }
-  const added = proposal?.added.length ?? 0;
-  const removed = proposal?.removed.length ?? 0;
   return (
-    <NukoDecisionCard
-      aria-label={label}
-      icon={LightbulbIcon}
-      kind={<T context="label on a Bot's card that suggests a change">Suggestion</T>}
-      ask={props.event.reason === "" ? <T>Change its instructions</T> : props.event.reason}
-      context={
-        props.event.target === "voice" ? (
+    <div
+      role="group"
+      aria-label={gt`Suggestion from ${{ name: props.botName }}`}
+      className="flex max-w-xl min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <LightbulbIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
+        <span className="min-w-0 flex-1 font-medium text-foreground/90">
+          <T>
+            Suggestion from <Var>{props.botName}</Var>
+          </T>
+        </span>
+      </div>
+      {proposal?.removes === undefined ? null : (
+        <p className="font-medium text-destructive-foreground">
+          <T>
+            Removes <Var>{proposal.removes.lines}</Var> of <Var>{proposal.removes.of}</Var> lines of
+            its instructions.
+          </T>
+        </p>
+      )}
+      {props.event.reason === "" ? null : (
+        <p className="text-foreground/90">{props.event.reason}</p>
+      )}
+      {props.event.corrections === undefined ? null : (
+        <div className="flex flex-col gap-0.5">
+          <p className="text-muted-foreground">
+            <T>What you said each time:</T>
+          </p>
+          <ul className="m-0 list-none border-l-2 border-border/70 p-0 pl-2">
+            {nukoKeyedLines("said", props.event.corrections).map(({ key, line }) => (
+              <li key={key} className="whitespace-pre-wrap break-words text-foreground/90 italic">
+                “{line}”
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {props.event.target === "voice" ? (
+        <p className="text-muted-foreground">
           <T>A change to your voice profile, which every Bot follows when it writes for you.</T>
-        ) : props.event.forAllBots === true ? (
+        </p>
+      ) : null}
+      {props.event.forAllBots === true ? (
+        <p className="text-muted-foreground">
           <T>A rule for every Bot: Update also saves it to shared memory.</T>
-        ) : proposal === undefined ? undefined : (
-          gt({
-            context:
-              "a suggested change to a Bot's instructions: how many lines it adds and removes",
-          })`Lines added: ${{ added }}. Removed: ${{ removed }}.`
-        )
-      }
-      actions={
-        proposal?.status === "open" ? (
-          <>
-            <Button size="sm" disabled={!canOperate || busy} onClick={() => answer("update")}>
-              <T context="apply a suggested change to a Bot's instructions">Update</T>
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={!canOperate || busy}
-              onClick={() => answer("dismiss")}
+        </p>
+      ) : null}
+      {proposal === undefined ? null : (
+        // Every line Update would write, scrolled when long, so nothing applies unread.
+        <ul
+          aria-label={gt`Changes to its instructions`}
+          className="m-0 max-h-72 list-none overflow-y-auto p-0"
+        >
+          {nukoKeyedLines("removed", proposal.removed).map(({ key, line }) => (
+            <li
+              key={key}
+              className="whitespace-pre-wrap break-words text-destructive-foreground line-through"
             >
-              <T>Not now</T>
-            </Button>
-          </>
-        ) : undefined
-      }
-      details={
-        proposal === undefined && props.event.corrections === undefined ? undefined : (
-          <div className="flex flex-col gap-2 text-sm">
-            {props.event.corrections === undefined ? null : (
-              <div className="flex flex-col gap-1">
-                <p className="nk-meta">
-                  <T>What you said each time:</T>
-                </p>
-                <ul className="m-0 flex list-none flex-col gap-1 p-0">
-                  {nukoKeyedLines("said", props.event.corrections).map(({ key, line }) => (
-                    <li key={key} className="whitespace-pre-wrap break-words text-(--nk-ink)">
-                      “{line}”
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {proposal === undefined ? null : (
-              // Every line Update would write, scrolled when long, so nothing applies unread.
-              <NukoDecisionEvidence>
-                <ul
-                  aria-label={gt`Changes to its instructions`}
-                  className="m-0 max-h-72 list-none overflow-y-auto p-0"
-                >
-                  {nukoKeyedLines("removed", proposal.removed).map(({ key, line }) => (
-                    <li
-                      key={key}
-                      className="whitespace-pre-wrap break-words text-destructive-foreground line-through"
-                    >
-                      <span className="sr-only">{gt`Removed:`} </span>
-                      {line}
-                    </li>
-                  ))}
-                  {nukoKeyedLines("added", proposal.added).map(({ key, line }) => (
-                    <li
-                      key={key}
-                      className="whitespace-pre-wrap break-words text-success-foreground"
-                    >
-                      <span className="sr-only">{gt`Added:`} </span>
-                      {line}
-                    </li>
-                  ))}
-                </ul>
-              </NukoDecisionEvidence>
-            )}
-            {proposal?.clipped === true ? (
-              <p className="nk-meta">
-                <T>Shows the start of the change.</T>
-              </p>
-            ) : null}
-          </div>
-        )
-      }
-      notice={
-        proposal?.removes === undefined ? undefined : (
-          <span className="font-medium text-destructive-foreground">
-            <T>
-              Removes <Var>{proposal.removes.lines}</Var> of <Var>{proposal.removes.of}</Var> lines
-              of its instructions.
-            </T>
-          </span>
-        )
-      }
-    />
+              <span className="sr-only">{gt`Removed:`} </span>
+              {line}
+            </li>
+          ))}
+          {nukoKeyedLines("added", proposal.added).map(({ key, line }) => (
+            <li key={key} className="whitespace-pre-wrap break-words text-success-foreground">
+              <span className="sr-only">{gt`Added:`} </span>
+              {line}
+            </li>
+          ))}
+        </ul>
+      )}
+      {proposal?.clipped === true ? (
+        <p className="text-2xs text-muted-foreground">
+          <T>Shows the start of the change.</T>
+        </p>
+      ) : null}
+      {proposal?.status === "open" ? (
+        <div className="flex items-center gap-2 pt-0.5">
+          <Button size="xs" disabled={!canOperate || busy} onClick={() => answer("update")}>
+            <T context="apply a suggested change to a Bot's instructions">Update</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!canOperate || busy}
+            onClick={() => answer("dismiss")}
+          >
+            <T>Not now</T>
+          </Button>
+        </div>
+      ) : proposal === undefined ? null : (
+        <p className="text-2xs text-muted-foreground">
+          <ProposalStatus proposal={proposal} />
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -555,67 +540,53 @@ function ProactiveProposalCard(props: {
       },
     );
   };
-  const label = gt`Suggestion from ${{ name: props.botName }}`;
-  if (state === "accepted" || state === "dismissed" || state === "withdrawn" || resolvedMissing) {
-    return (
-      <NukoDecisionResolved
-        aria-label={label}
-        closed={state !== "accepted"}
-        text={
-          state === "accepted" ? (
-            gt({
-              context: "a Bot's proactive suggestion the user accepted",
-            })`You accepted: ${{ title: props.event.title }}`
-          ) : state === "dismissed" ? (
-            <T>Dismissed. This suggestion will not be proposed again.</T>
-          ) : (
-            <T>Withdrawn.</T>
-          )
-        }
-      />
-    );
-  }
   return (
-    <NukoDecisionCard
-      aria-label={label}
-      icon={LightbulbIcon}
-      kind={<T context="label on a Bot's card that suggests a change">Suggestion</T>}
-      ask={props.event.title}
-      details={
-        props.event.rationale === "" ? undefined : (
-          <p className="text-sm whitespace-pre-line text-(--nk-ink-2)">{props.event.rationale}</p>
-        )
-      }
-      notice={
-        outcomeUnknown ? (
-          <span role="alert">
-            <T>
-              That did not go through, or its result is unknown. It shows here once Nuko answers
-              again.
-            </T>
-          </span>
-        ) : undefined
-      }
-      actions={
-        state === "pending" && !outcomeUnknown ? (
-          <>
-            <Button size="sm" disabled={!canOperate || busy} onClick={() => answer("accept")}>
-              <T context="accept a Bot's proactive proposal">Accept</T>
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={!canOperate || busy}
-              onClick={() => answer("dismiss")}
-            >
-              <T context="permanently dismiss a Bot's proactive proposal">Dismiss</T>
-            </Button>
-          </>
-        ) : undefined
-      }
+    <div
+      role="group"
+      aria-label={gt`Suggestion from ${{ name: props.botName }}`}
+      className="flex max-w-xl min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs"
     >
-      <p className="text-sm whitespace-pre-line text-(--nk-ink)">{props.event.proposedAction}</p>
-    </NukoDecisionCard>
+      <div className="flex min-w-0 items-center gap-2">
+        <LightbulbIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
+        <span className="min-w-0 flex-1 font-medium text-foreground/90">{props.event.title}</span>
+      </div>
+      <p className="text-foreground/90">{props.event.rationale}</p>
+      <p className="text-muted-foreground">{props.event.proposedAction}</p>
+      {state === "accepted" ? (
+        <p className="text-muted-foreground">
+          <T>Accepted.</T>
+        </p>
+      ) : state === "dismissed" ? (
+        <p className="text-muted-foreground">
+          <T>Dismissed. This suggestion will not be proposed again.</T>
+        </p>
+      ) : state === "withdrawn" || resolvedMissing ? (
+        <p className="text-muted-foreground">
+          <T>Withdrawn.</T>
+        </p>
+      ) : outcomeUnknown ? (
+        <p role="alert" className="text-warning-foreground">
+          <T>
+            That did not go through, or its result is unknown. It shows here once Nuko answers
+            again.
+          </T>
+        </p>
+      ) : state === "pending" ? (
+        <div className="flex items-center gap-2 pt-0.5">
+          <Button size="xs" disabled={!canOperate || busy} onClick={() => answer("accept")}>
+            <T context="accept a Bot's proactive proposal">Accept</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!canOperate || busy}
+            onClick={() => answer("dismiss")}
+          >
+            <T context="permanently dismiss a Bot's proactive proposal">Dismiss</T>
+          </Button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

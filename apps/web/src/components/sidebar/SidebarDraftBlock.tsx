@@ -398,8 +398,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
       <li
         aria-hidden
         data-testid="sidebar-draft-divider"
-        // Full width, like the rows above and below it, so its edges meet theirs.
-        className="my-1.5 h-px list-none bg-sidebar-border"
+        className="mx-2.5 my-1.5 h-px list-none bg-sidebar-border/60"
       />
     </>
   );

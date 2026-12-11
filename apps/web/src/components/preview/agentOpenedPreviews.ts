@@ -357,7 +357,7 @@ function watchEnvironmentDevices(environmentId: EnvironmentId): () => void {
       const state = AsyncResult.getOrElse(result, () => null);
       if (state === null) return;
       applyDeviceSnapshot(environmentId, state, {
-        // The same decision the chat makes: the window, or its workspace beside the app shell.
+        // The same decision the chat makes: the window, or its workspace beside the sidebar.
         sheetLayout: readRightPanelSheetLayout(),
         autoShowFloatingPreview: getClientSettings().browserAutoShowFloatingPreview,
       });

@@ -200,7 +200,7 @@ export function ThreadDetailsCard({
         alignOffset={THREAD_DETAILS_CARD_GAP - 8}
         collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}
         side="bottom"
-        sideOffset={canvas?.detailsCardPopoverInset ?? topInset}
+        sideOffset={topInset}
         variant="panel"
         padding="none"
       >
