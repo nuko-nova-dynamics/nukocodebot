@@ -41,7 +41,432 @@ export type PreActionViolationCode =
   | "false_julio_rule_attribution"
   | "recurring_human_friction_default"
   | "prescriptive_open_delegation"
-  | "redundant_merge_ask";
+  | "redundant_merge_ask"
+  | "named_model_mismatch";
+
+type NamedModelFamily =
+  | "deepseek"
+  | "muse-ember"
+  | "claude"
+  | "claude-opus"
+  | "claude-sonnet"
+  | "claude-haiku"
+  | "claude-mythos"
+  | "claude-fable"
+  | "codex-gpt"
+  | "gemini"
+  | "glm"
+  | "grok"
+  | "kimi"
+  | "qwen"
+  | "minimax";
+
+const MODEL_FAMILY_SPECS: ReadonlyArray<{
+  readonly family: NamedModelFamily;
+  readonly label: string;
+  readonly modelIdRe: RegExp;
+  readonly instanceHintRe?: RegExp;
+  readonly textTokenPattern: string;
+}> = [
+  {
+    family: "deepseek",
+    label: "DeepSeek",
+    modelIdRe: /deepseek/iu,
+    instanceHintRe: /deepseek/iu,
+    textTokenPattern: "deepseek(?:[-\\s.]?v?\\d+(?:\\.\\d+)*(?:[-\\s]?(?:flash|pro|chat|r\\d+))?)?",
+  },
+  {
+    family: "muse-ember",
+    label: "Muse Ember",
+    modelIdRe: /\bmuse\b|muse[-_/]|ember/iu,
+    instanceHintRe: /\bmuse\b|ember/iu,
+    textTokenPattern:
+      "(?:muse(?:[-\\s]+ember(?:[-\\s.]?\\d+(?:\\.\\d+)*)?)?|ember(?:[-\\s.]?\\d+(?:\\.\\d+)*)?)",
+  },
+  {
+    family: "claude-opus",
+    label: "Claude Opus",
+    modelIdRe: /opus/iu,
+    instanceHintRe: /opus/iu,
+    textTokenPattern: "(?:claude[-\\s]+)?opus(?:[-\\s.]?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "claude-sonnet",
+    label: "Claude Sonnet",
+    modelIdRe: /sonnet/iu,
+    instanceHintRe: /sonnet/iu,
+    textTokenPattern: "(?:claude[-\\s]+)?sonnet(?:[-\\s.]?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "claude-haiku",
+    label: "Claude Haiku",
+    modelIdRe: /haiku/iu,
+    instanceHintRe: /haiku/iu,
+    textTokenPattern: "(?:claude[-\\s]+)?haiku(?:[-\\s.]?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "claude-mythos",
+    label: "Claude Mythos",
+    modelIdRe: /mythos/iu,
+    instanceHintRe: /mythos/iu,
+    textTokenPattern: "(?:claude[-\\s]+)?mythos(?:[-\\s.]?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "claude-fable",
+    label: "Claude Fable",
+    modelIdRe: /fable/iu,
+    instanceHintRe: /fable/iu,
+    textTokenPattern: "(?:claude[-\\s]+)?fable(?:[-\\s.]?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "claude",
+    label: "Claude",
+    modelIdRe: /claude/iu,
+    textTokenPattern: "claude(?:[-\\s.]?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "codex-gpt",
+    label: "Codex/GPT",
+    modelIdRe: /(?:^|[-_/])(?:gpt|codex|o[134])(?:[-_.\d]|$)|-sol\b|-luna\b/iu,
+    instanceHintRe: /\bgpt\b|\bsol\b|\bluna\b/iu,
+    textTokenPattern: "(?:codex|gpt(?:[-\\s.]?\\d+(?:\\.\\d+)*(?:[-\\s]?(?:sol|luna|codex))?)?)",
+  },
+  {
+    family: "gemini",
+    label: "Gemini/Neon",
+    modelIdRe: /gemini|neon|argon|carbon|hydrogen/iu,
+    instanceHintRe: /gemini|neon|argon|carbon/iu,
+    textTokenPattern:
+      "(?:gemini(?:[-\\s.]?\\d+(?:\\.\\d+)*(?:[-\\s]?(?:pro|flash|neon|argon|carbon))?)?|neon)",
+  },
+  {
+    family: "glm",
+    label: "GLM",
+    modelIdRe: /(?:^|[-_/])glm(?:[-_.\d]|$)/iu,
+    instanceHintRe: /(?:^|[-_])glm(?:[-_\d]|$)/iu,
+    textTokenPattern: "glm(?:[-\\s.]?\\d+(?:\\.\\d+)*(?:[-\\s]?flash)?)?",
+  },
+  {
+    family: "grok",
+    label: "Grok",
+    modelIdRe: /grok/iu,
+    instanceHintRe: /grok/iu,
+    textTokenPattern: "grok(?:[-\\s.]?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "kimi",
+    label: "Kimi",
+    modelIdRe: /kimi/iu,
+    instanceHintRe: /kimi/iu,
+    textTokenPattern: "kimi(?:[-\\s.]?k?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "qwen",
+    label: "Qwen",
+    modelIdRe: /qwen/iu,
+    instanceHintRe: /qwen/iu,
+    textTokenPattern: "qwen(?:[-\\s.]?\\d+(?:\\.\\d+)*)?",
+  },
+  {
+    family: "minimax",
+    label: "MiniMax",
+    modelIdRe: /minimax/iu,
+    instanceHintRe: /minimax/iu,
+    textTokenPattern: "minimax(?:[-\\s.]?m?\\d+(?:\\.\\d+)*)?",
+  },
+];
+
+const MODEL_FAMILY_LABEL = new Map<NamedModelFamily, string>(
+  MODEL_FAMILY_SPECS.map((spec) => [spec.family, spec.label]),
+);
+
+const DRIVER_TO_FAMILY: Readonly<Record<string, NamedModelFamily>> = {
+  claudeAgent: "claude",
+  codex: "codex-gpt",
+  antigravity: "gemini",
+  muse: "muse-ember",
+  cursor: "grok",
+};
+
+const CODE_TOPIC_TITLE_RE =
+  /^(?:fix|bug|pr\b|issue\b|review\s+pr\b|refactor|add\b|update\b|test|guard|debug|investigate|integrate|integration|support|migrate|upgrade|document|docs)\b/iu;
+
+const CLAUDE_SUBFAMILIES: ReadonlySet<NamedModelFamily> = new Set([
+  "claude-opus",
+  "claude-sonnet",
+  "claude-haiku",
+  "claude-mythos",
+  "claude-fable",
+]);
+
+function actualMatchesRequestedFamily(
+  actual: NamedModelFamily,
+  requested: NamedModelFamily,
+): boolean {
+  if (actual === requested) return true;
+  // Generic "Claude" accepts any Claude variant; a named variant ("Sonnet") requires that variant.
+  if (requested === "claude" && CLAUDE_SUBFAMILIES.has(actual)) return true;
+  return false;
+}
+
+function classifyActualModelFamily(
+  model: string | null | undefined,
+  driverKind: string | null | undefined,
+): NamedModelFamily | null {
+  const trimmed = model?.trim() ?? "";
+  if (trimmed !== "" && trimmed.toLowerCase() !== "default") {
+    for (const spec of MODEL_FAMILY_SPECS) {
+      if (spec.modelIdRe.test(trimmed)) return spec.family;
+    }
+  }
+  if (driverKind !== null && driverKind !== undefined) {
+    return DRIVER_TO_FAMILY[driverKind] ?? null;
+  }
+  return null;
+}
+
+function stripQuotedCodeSpans(text: string): string {
+  return text.replace(/```[\s\S]*?```/gu, " ").replace(/`[^`\n]+`/gu, " ");
+}
+
+function matchFamiliesInListText(text: string): Set<NamedModelFamily> {
+  const found = new Set<NamedModelFamily>();
+  for (const spec of MODEL_FAMILY_SPECS) {
+    const re = new RegExp(`\\b${spec.textTokenPattern}\\b`, "iu");
+    if (re.test(text)) found.add(spec.family);
+  }
+  // Drop generic "claude" when a more specific Claude variant (Opus/Sonnet/Haiku/...) was matched.
+  if (found.has("claude") && [...found].some((f) => CLAUDE_SUBFAMILIES.has(f))) {
+    found.delete("claude");
+  }
+  return found;
+}
+
+const MODEL_LIST_SEP = "(?:\\s*,\\s*(?:and\\s+)?|\\s+(?:and|or|vs\\.?|\\+)\\s+|\\s*\\/\\s*)";
+const ANY_MODEL_TOKEN = MODEL_FAMILY_SPECS.map((s) => s.textTokenPattern).join("|");
+const MODEL_LIST_PATTERN = `(?:${ANY_MODEL_TOKEN})(?:${MODEL_LIST_SEP}(?:${ANY_MODEL_TOKEN}))*`;
+
+// Direct model assignment in a child brief (never bare "with X" like "integration with DeepSeek" or "compare with Opus").
+const BRIEF_ASSIGNMENT_RE = new RegExp(
+  `(?:^|[.\\n;])\\s*(?:you\\s+are\\s+(?:the\\s+)?|act\\s+as\\s+(?:the\\s+)?|panelist\\s*[:=-]\\s*|model\\s*[:=]\\s*|target\\s*[:=]\\s*|run(?:\\s+(?:this|it))?\\s+(?:on|using|via)\\s+|launch(?:\\s+(?:this|it))?\\s+(?:on|using|via)\\s+)(?:the\\s+)?(${MODEL_LIST_PATTERN})\\b|\\b(${ANY_MODEL_TOKEN})\\s+(?:panelist|slot|seat)\\b`,
+  "giu",
+);
+
+// Owner routing intent (supports single model and multi-model panels like "Run a panel with Opus and Muse Ember",
+// "Run DeepSeek on this", "Ask DeepSeek to review", "Have Muse Ember check...").
+const OWNER_ROUTING_RE = new RegExp(
+  `\\b(?:(?:run|launch|start|do)\\s+(?:a\\s+|an\\s+|the\\s+)?(?:panel|comparison|review|pass|check|eval)\\s+(?:with|on|using|via|across|of)\\s+|(?:run|launch|use|using|via|ask|have|send\\s+(?:this|it)\\s+to|delegate\\s+(?:this|it)?\\s*to|assign\\s+(?:this|it)?\\s*to|try)\\s+(?:the\\s+)?(?:model\\s+)?|(?:run|launch|do)\\s+(?:this|it)\\s+on\\s+)(${MODEL_LIST_PATTERN})\\b`,
+  "giu",
+);
+
+const OWNER_CODE_TOPIC_RE =
+  /\b(?:fix|bug|issue|pr\s*#?\d*|routing|guard|integration|adapter|driver|provider|support|token|reload|test)\b/iu;
+
+function explicitAssignedFamiliesInTitle(title: string): Set<NamedModelFamily> {
+  const trimmed = title.trim();
+  if (trimmed === "" || CODE_TOPIC_TITLE_RE.test(trimmed)) return new Set();
+  const found = new Set<NamedModelFamily>();
+  for (const spec of MODEL_FAMILY_SPECS) {
+    const titleRe = new RegExp(
+      `^(?:panel(?:ist)?\\s*[:\\u2014-]\\s*)?${spec.textTokenPattern}(?:$|\\s*[:\\u2014-]|\\s+(?:panelist|panel|review|reviewer|check|analysis|opinion|take|audit|worker|agent|child|slot|seat|pass)\\b)|\\b${spec.textTokenPattern}\\s+(?:panelist|slot|seat)\\b`,
+      "iu",
+    );
+    if (titleRe.test(trimmed)) {
+      found.add(spec.family);
+    }
+  }
+  if (found.has("claude") && [...found].some((f) => CLAUDE_SUBFAMILIES.has(f))) {
+    found.delete("claude");
+  }
+  return found;
+}
+
+function explicitAssignedFamiliesInBrief(brief: string): Set<NamedModelFamily> {
+  const cleaned = stripQuotedCodeSpans(brief);
+  const found = new Set<NamedModelFamily>();
+  for (const match of cleaned.matchAll(BRIEF_ASSIGNMENT_RE)) {
+    const listText = match[1] ?? match[2] ?? "";
+    for (const family of matchFamiliesInListText(listText)) {
+      found.add(family);
+    }
+  }
+  if (found.has("claude") && [...found].some((f) => CLAUDE_SUBFAMILIES.has(f))) {
+    found.delete("claude");
+  }
+  return found;
+}
+
+const MODEL_DEPENDENCY_SUFFIX_RE =
+  /^\s*(?:as\s+(?:the\s+|an?\s+)?(?:upstream|backend|api|provider|endpoint|client|fallback|target\s+api)\b|(?:api|sdk|endpoint|integration|client|routing|model\s+guard|wrapper|proxy|token)\b)/iu;
+
+const EXPLICIT_DELEGATE_LEAD_RE =
+  /^(?:(?:run|launch|start|do)\s+(?:a\s+|an\s+|the\s+)?(?:panel|comparison|review|pass|check|eval)\b|(?:ask|have|delegate|assign)\b|(?:run|launch|send)\s+(?:this|it)\s+(?:on|to)\b|(?:run|launch)\s+(?:the\s+)?(?:model\s+)?)/iu;
+
+function explicitRequestedFamiliesInOwnerMessage(ownerMessage: string): Set<NamedModelFamily> {
+  const cleaned = stripQuotedCodeSpans(ownerMessage);
+  const found = new Set<NamedModelFamily>();
+  for (const match of cleaned.matchAll(OWNER_ROUTING_RE)) {
+    const matchIndex = match.index ?? 0;
+    const matchEnd = matchIndex + match[0].length;
+    // Inspect only the current sentence/clause so an earlier sentence ("Fix the integration. Ask DeepSeek...") never suppresses an explicit request.
+    const beforeMatch = cleaned.slice(0, matchIndex);
+    const sentenceBreak = Math.max(
+      beforeMatch.lastIndexOf("."),
+      beforeMatch.lastIndexOf("!"),
+      beforeMatch.lastIndexOf("?"),
+      beforeMatch.lastIndexOf("\n"),
+      beforeMatch.lastIndexOf(";"),
+    );
+    const clausePrefix = beforeMatch.slice(sentenceBreak + 1);
+    const clauseSuffix = cleaned.slice(matchEnd, matchEnd + 48);
+    if (MODEL_DEPENDENCY_SUFFIX_RE.test(clauseSuffix)) {
+      continue;
+    }
+    if (OWNER_CODE_TOPIC_RE.test(clausePrefix) && !EXPLICIT_DELEGATE_LEAD_RE.test(match[0])) {
+      continue;
+    }
+    const listText = match[1] ?? "";
+    for (const family of matchFamiliesInListText(listText)) {
+      found.add(family);
+    }
+  }
+  if (found.has("claude") && [...found].some((f) => CLAUDE_SUBFAMILIES.has(f))) {
+    found.delete("claude");
+  }
+  return found;
+}
+
+/** Concise provider + requested/executed model echo returned to Bots on launch/delegation. */
+export function formatLaunchedAs(
+  providerInstanceId: string,
+  model: string | null | undefined,
+  executedModel: string | null | undefined,
+): string {
+  const requested =
+    model && model.trim() !== "" ? `${providerInstanceId}/${model}` : providerInstanceId;
+  const executed = executedModel && executedModel.trim() !== "" ? executedModel : "pending";
+  return `${requested} (executed: ${executed})`;
+}
+
+function checkNamedModelMismatch(input: {
+  readonly title?: string | undefined;
+  readonly brief: string;
+  readonly ownerMessage?: string | undefined;
+  readonly requestedProviderInstanceId?: string | undefined;
+  readonly requestedModel?: string | undefined;
+  readonly requestedDriverKind?: string | undefined;
+}): PreActionVerdict {
+  const provider = input.requestedProviderInstanceId?.trim();
+  const model = input.requestedModel?.trim();
+  const actualFamily = classifyActualModelFamily(model, input.requestedDriverKind);
+  const actualLabel =
+    actualFamily === null ? null : (MODEL_FAMILY_LABEL.get(actualFamily) ?? actualFamily);
+  const requestedDesc =
+    provider && model ? `${provider} / ${model}` : (model ?? provider ?? actualLabel);
+
+  // 1. Misleading provider instance name contradicting the actual model (e.g. claude_deepseek running claude-opus-5-5).
+  if (actualFamily !== null && provider !== undefined && provider !== "") {
+    for (const spec of MODEL_FAMILY_SPECS) {
+      if (
+        spec.instanceHintRe !== undefined &&
+        !actualMatchesRequestedFamily(actualFamily, spec.family) &&
+        spec.instanceHintRe.test(provider)
+      ) {
+        return {
+          ok: false,
+          code: "named_model_mismatch",
+          message: `Blocked: provider instance "${provider}" names ${spec.label}, but the requested model (${requestedDesc}) runs ${actualLabel}. Call orchestrator_capabilities and pick the provider and model whose actual model ID matches ${spec.label}.`,
+        };
+      }
+    }
+  }
+
+  // 2. Owner's explicit model request(s) checked independently so caller-generated text cannot override it.
+  if (input.ownerMessage !== undefined && input.ownerMessage.trim() !== "") {
+    const ownerFamilies = explicitRequestedFamiliesInOwnerMessage(input.ownerMessage);
+    if (ownerFamilies.size > 0) {
+      const named = [...ownerFamilies].map((f) => MODEL_FAMILY_LABEL.get(f) ?? f).join(", ");
+      if (actualFamily === null) {
+        return {
+          ok: false,
+          code: "named_model_mismatch",
+          message: renderOwnerText(
+            `Blocked: {{owner}}'s message asked for ${named}, but this launch did not pass an explicit modelSelection. Pass the provider and model ID for ${named} from orchestrator_capabilities.`,
+          ),
+        };
+      }
+      if (
+        ![...ownerFamilies].some((requested) =>
+          actualMatchesRequestedFamily(actualFamily, requested),
+        )
+      ) {
+        return {
+          ok: false,
+          code: "named_model_mismatch",
+          message: renderOwnerText(
+            `Blocked: {{owner}}'s message asked for ${named}, but this launch requests ${requestedDesc} (${actualLabel}). Call orchestrator_capabilities and pass the provider and model ID for ${named}.`,
+          ),
+        };
+      }
+    }
+  }
+
+  // 3. Assigned model in the child's title (checked separately from body mentions).
+  if (input.title !== undefined && input.title.trim() !== "") {
+    const titleFamilies = explicitAssignedFamiliesInTitle(input.title);
+    if (titleFamilies.size > 0) {
+      const named = [...titleFamilies].map((f) => MODEL_FAMILY_LABEL.get(f) ?? f).join(", ");
+      if (actualFamily === null) {
+        return {
+          ok: false,
+          code: "named_model_mismatch",
+          message: `Blocked: launch title names ${named}, but no explicit modelSelection was passed. Pass the provider and model ID for ${named} from orchestrator_capabilities.`,
+        };
+      }
+      if (
+        ![...titleFamilies].some((requested) =>
+          actualMatchesRequestedFamily(actualFamily, requested),
+        )
+      ) {
+        return {
+          ok: false,
+          code: "named_model_mismatch",
+          message: `Blocked: launch title names ${named}, but the requested target (${requestedDesc}) runs ${actualLabel}. Call orchestrator_capabilities and pass the provider and model ID for ${named}.`,
+        };
+      }
+    }
+  }
+
+  // 4. Direct model assignment in the brief (skipped for coding-topic titles).
+  const isCodingTopicTitle =
+    input.title !== undefined && CODE_TOPIC_TITLE_RE.test(input.title.trim());
+  if (!isCodingTopicTitle && input.brief.trim() !== "") {
+    const briefFamilies = explicitAssignedFamiliesInBrief(input.brief);
+    if (briefFamilies.size > 0) {
+      const named = [...briefFamilies].map((f) => MODEL_FAMILY_LABEL.get(f) ?? f).join(", ");
+      if (actualFamily === null) {
+        return {
+          ok: false,
+          code: "named_model_mismatch",
+          message: `Blocked: launch brief assigns ${named}, but no explicit modelSelection was passed. Pass the provider and model ID for ${named} from orchestrator_capabilities.`,
+        };
+      }
+      if (
+        ![...briefFamilies].some((requested) =>
+          actualMatchesRequestedFamily(actualFamily, requested),
+        )
+      ) {
+        return {
+          ok: false,
+          code: "named_model_mismatch",
+          message: `Blocked: launch brief assigns ${named}, but the requested target (${requestedDesc}) runs ${actualLabel}. Call orchestrator_capabilities and pass the provider and model ID for ${named}.`,
+        };
+      }
+    }
+  }
+
+  return { ok: true };
+}
 
 export type PreActionVerdict =
   | { readonly ok: true }
@@ -729,9 +1154,13 @@ const checkRsiHardGuards = (
 /** Checks a Bot's `t3_thread_launch` / `delegate_task` brief before dispatch. */
 export const evaluateThreadLaunchPreAction = (input: {
   readonly brief: string;
+  readonly title?: string | undefined;
   readonly botThreadId?: ThreadId | undefined;
   readonly targetEnvironmentLabel?: string | undefined;
   readonly ownerMessage?: string | undefined;
+  readonly requestedProviderInstanceId?: string | undefined;
+  readonly requestedModel?: string | undefined;
+  readonly requestedDriverKind?: string | undefined;
   readonly constitution?: ConstitutionStore | undefined;
   readonly worldFacts?: WorldFactStore | undefined;
   readonly rsiStore?: RsiCompilerStore | undefined;
@@ -739,6 +1168,15 @@ export const evaluateThreadLaunchPreAction = (input: {
   const constitution = input.constitution ?? activeConstitutionStore();
   const worldFacts = input.worldFacts ?? activeWorldFactStore();
   const rsiStore = input.rsiStore ?? activeRsiCompilerStore();
+  const modelMismatch = checkNamedModelMismatch({
+    title: input.title,
+    brief: input.brief,
+    ownerMessage: input.ownerMessage,
+    requestedProviderInstanceId: input.requestedProviderInstanceId,
+    requestedModel: input.requestedModel,
+    requestedDriverKind: input.requestedDriverKind,
+  });
+  if (!modelMismatch.ok) return modelMismatch;
   const logicalLines = mergeLogicalLines(input.brief);
 
   // 1. Deleted context caps / READY-FOR-FRESH & active tombstones (Incident 2).
@@ -1182,11 +1620,23 @@ const preActionFailure = (verdict: Extract<PreActionVerdict, { readonly ok: fals
 export const nukoGuardThreadLaunch = Effect.fn("NukoPreAction.guardThreadLaunch")(
   function* (input: {
     readonly brief: string;
+    readonly title?: string | undefined;
     readonly callerIsBot: boolean;
     readonly botThreadId?: ThreadId | undefined;
     readonly targetEnvironmentLabel?: string | undefined;
+    readonly requestedProviderInstanceId?: string | undefined;
+    readonly requestedModel?: string | undefined;
+    readonly requestedDriverKind?: string | undefined;
   }) {
-    if (!input.callerIsBot || input.brief.trim() === "") return;
+    if (!input.callerIsBot) return;
+    if (
+      input.brief.trim() === "" &&
+      (input.title === undefined || input.title.trim() === "") &&
+      input.requestedProviderInstanceId === undefined &&
+      input.requestedModel === undefined
+    ) {
+      return;
+    }
     let targetEnvironmentLabel = input.targetEnvironmentLabel;
     if (targetEnvironmentLabel === undefined) {
       const envOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
@@ -1203,9 +1653,13 @@ export const nukoGuardThreadLaunch = Effect.fn("NukoPreAction.guardThreadLaunch"
         : yield* readAttestedOwnerMessageText(input.botThreadId);
     const verdict = evaluateThreadLaunchPreAction({
       brief: input.brief,
+      title: input.title,
       botThreadId: input.botThreadId,
       targetEnvironmentLabel,
       ownerMessage,
+      requestedProviderInstanceId: input.requestedProviderInstanceId,
+      requestedModel: input.requestedModel,
+      requestedDriverKind: input.requestedDriverKind,
     });
     if (!verdict.ok) return yield* preActionFailure(verdict);
   },

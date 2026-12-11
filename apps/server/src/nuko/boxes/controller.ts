@@ -37,6 +37,7 @@ import {
   parseBoxThreads,
   threadsUnchanged,
 } from "./boxThreads.ts";
+import { formatLaunchedAs } from "../constitution/preAction.ts";
 import { todaySpendUsd } from "./usage.ts";
 
 const BOX_SNAPSHOT = "nuko-worker";
@@ -635,12 +636,20 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
       ready_at: now,
     });
     const link = launched.link ?? `threadId "${launched.threadId}" with environmentId "${target}"`;
+    const launchedAs =
+      launched.launchedAs ??
+      formatLaunchedAs(
+        launched.modelSelection.instanceId,
+        launched.modelSelection.model,
+        launched.executedModel ?? null,
+      );
     yield* deps.wake({
       threadId: row.caller_thread_id as ThreadId,
       key: `nuko-box:${id}:ready`,
       outcome: "completed",
       text: [
         `Box ${row.box_name} is ready and the thread is running there: ${link}`,
+        `Launched as: ${launchedAs}`,
         `Follow it with t3_thread_read or t3_thread_wait (timeoutMs 15000 or less) using threadId "${launched.threadId}" and environmentId "${target}". Request ${id}.`,
       ].join("\n"),
     });

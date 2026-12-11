@@ -4,7 +4,7 @@ import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nu
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
 import { nukoPropagateRuleBundleAroundLaunch } from "../nuko/constitution/propagate.ts"; // nuko:
-import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
+import { formatLaunchedAs, nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
 import { nukoRegisterLaunchEffectProbe } from "../nuko/constitution/verifyEffect.ts"; // nuko:
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator"; // nuko:
 import {
@@ -2227,6 +2227,11 @@ const make = Effect.gen(function* () {
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
+      launchedAs: formatLaunchedAs(
+        modelSelection.instanceId,
+        modelSelection.model,
+        runExecutedModel(childControls, executionRun),
+      ),
       options: modelSelection.options ?? [],
       summary: derivedResult,
       resultContextTransferId,
@@ -2426,6 +2431,7 @@ const make = Effect.gen(function* () {
       providerInstanceId: task.providerInstanceId,
       model: task.model,
       executedModel: task.executedModel ?? null,
+      launchedAs: formatLaunchedAs(task.providerInstanceId, task.model, task.executedModel ?? null),
       summary: task.result,
       resultContextTransferId: null,
       latestTerminalRunId: null,
@@ -3172,9 +3178,13 @@ const make = Effect.gen(function* () {
               );
           yield* nukoGuardThreadLaunch({
             brief: taskPrompt(input),
+            title,
             callerIsBot: true,
             botThreadId: scope.thread.threadId,
             targetEnvironmentLabel: linkLabel,
+            requestedProviderInstanceId: input.target.providerInstanceId,
+            requestedModel: input.target.model,
+            requestedDriverKind: input.target.driverKind,
           });
         }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
@@ -3309,10 +3319,17 @@ const make = Effect.gen(function* () {
       const nukoChildThreadId = IdAllocator.derive.delegatedTaskThread({ commandId });
       const nukoTaskBrief = taskPrompt(input);
       if (!isRetryOfAcceptedDelegation) {
+        const matchedProvider = providers.find(
+          (provider) => provider.instanceId === target.modelSelection.instanceId,
+        );
         yield* nukoGuardThreadLaunch({
           brief: nukoTaskBrief,
+          title,
           callerIsBot: parent.thread.botConfig != null,
           botThreadId: parent.thread.id,
+          requestedProviderInstanceId: target.modelSelection.instanceId,
+          requestedModel: target.modelSelection.model,
+          requestedDriverKind: matchedProvider?.driver,
         });
       }
       // The command commits the child's preparing run, which only this call

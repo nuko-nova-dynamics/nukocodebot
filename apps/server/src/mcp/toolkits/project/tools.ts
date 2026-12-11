@@ -196,6 +196,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       link: Schema.optional(Schema.String),
       projectId: ProjectId,
       modelSelection: ModelSelection,
+      executedModel: Schema.optional(Schema.NullOr(Schema.String)),
+      launchedAs: Schema.optional(Schema.String),
       runId: Schema.NullOr(RunId),
       status: Schema.NullOr(OrchestrationV2RunStatus),
     }),

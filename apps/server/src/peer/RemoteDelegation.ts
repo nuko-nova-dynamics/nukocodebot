@@ -33,6 +33,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import { nukoGuardThreadLaunch } from "../nuko/constitution/preAction.ts"; // nuko:
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -320,6 +321,22 @@ const make = Effect.gen(function* () {
         return yield* new OrchestratorMcpFailure({
           code: "target_required",
           message: "Pass target.model from orchestrator_capabilities with this environmentId.",
+        });
+      }
+      if (parent.thread.botConfig != null) {
+        const targetLinkLabel = yield* links.get(target.environmentId).pipe(
+          Effect.map((link) => Option.getOrUndefined(link)?.label),
+          Effect.orElseSucceed(() => undefined),
+        );
+        yield* nukoGuardThreadLaunch({
+          brief: taskPrompt(input),
+          title: input.title,
+          callerIsBot: true,
+          botThreadId: parent.thread.id,
+          targetEnvironmentLabel: targetLinkLabel,
+          requestedProviderInstanceId: instanceId,
+          requestedModel: model,
+          requestedDriverKind: target.driverKind,
         });
       }
       const inheritedOptions =

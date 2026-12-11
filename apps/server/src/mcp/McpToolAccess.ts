@@ -523,16 +523,15 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           typeof (params as { readonly clientRequestId?: unknown }).clientRequestId === "string"
             ? `${scope.requestNamespace}:${target}:${(params as { readonly clientRequestId: string }).clientRequestId}`
             : undefined;
-        if (
-          name === "t3_thread_launch" &&
-          scope.thread?.bot === true &&
-          typeof (params as { readonly message?: unknown }).message === "string"
-        ) {
+        if (name === "t3_thread_launch" && scope.thread?.bot === true) {
           const launchParams = params as {
             readonly title?: unknown;
-            readonly message: string;
+            readonly message?: unknown;
             readonly overrideAlreadyHandled?: unknown;
+            readonly modelSelection?: { readonly instanceId?: unknown; readonly model?: unknown };
           };
+          const launchMessage =
+            typeof launchParams.message === "string" ? launchParams.message : "";
           const linkLabel = yield* forwarding.value.links(scope).pipe(
             Effect.map(
               (listed) => listed.links.find((link) => link.environmentId === target)?.label,
@@ -540,16 +539,28 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             Effect.orElseSucceed(() => undefined),
           );
           yield* nukoGuardThreadLaunch({
-            brief: launchParams.message,
+            brief: launchMessage,
+            title: typeof launchParams.title === "string" ? launchParams.title : undefined,
             callerIsBot: true,
             botThreadId: scope.thread.threadId,
             targetEnvironmentLabel: linkLabel,
+            requestedProviderInstanceId:
+              typeof launchParams.modelSelection?.instanceId === "string"
+                ? launchParams.modelSelection.instanceId
+                : undefined,
+            requestedModel:
+              typeof launchParams.modelSelection?.model === "string"
+                ? launchParams.modelSelection.model
+                : undefined,
           });
-          if (launchReplayKey === undefined || !acceptedForwardedLaunches.has(launchReplayKey)) {
+          if (
+            launchMessage.trim() !== "" &&
+            (launchReplayKey === undefined || !acceptedForwardedLaunches.has(launchReplayKey))
+          ) {
             yield* nukoGuardAlreadyHandledLaunch({
               callerIsBot: true,
               title: typeof launchParams.title === "string" ? launchParams.title : "",
-              brief: launchParams.message,
+              brief: launchMessage,
               overrideAlreadyHandled: launchParams.overrideAlreadyHandled === true,
             });
           }

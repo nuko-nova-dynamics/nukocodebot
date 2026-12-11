@@ -188,28 +188,32 @@ export const nukoBoxLaunch = Effect.fn("Nuko.boxLaunchRequest")(function* (
     (yield* readBox(boxes.sql, requestId).pipe(Effect.orElseSucceed(() => undefined))) !==
       undefined;
 
-  // The Bot launch guard runs here too: a box launch never reaches the local launch path.
-  if (input.message?.trim()) {
-    yield* nukoGuardThreadLaunch({
-      brief: input.message,
+  const caller = yield* boxes.callerThread(scope.thread.threadId);
+
+  // The Bot launch guard runs here too (including idle launches with a title/owner request):
+  // a box launch never reaches the local launch path. Pass only explicit input.modelSelection:
+  // when omitted, the box picks its own default, so named-model requests must pass modelSelection explicitly.
+  yield* nukoGuardThreadLaunch({
+    brief: input.message ?? "",
+    title: input.title,
+    callerIsBot: scope.thread.bot === true,
+    botThreadId: scope.thread.threadId,
+    // The brief runs on a new box, not on this machine.
+    targetEnvironmentLabel: "instabox box",
+    requestedProviderInstanceId: input.modelSelection?.instanceId,
+    requestedModel: input.modelSelection?.model,
+  });
+  if (!replayingBox && input.message?.trim()) {
+    yield* nukoGuardAlreadyHandledLaunch({
       callerIsBot: scope.thread.bot === true,
-      botThreadId: scope.thread.threadId,
-      // The brief runs on a new box, not on this machine.
-      targetEnvironmentLabel: "instabox box",
+      title: input.title,
+      brief: input.message,
+      overrideAlreadyHandled: input.overrideAlreadyHandled,
     });
-    if (!replayingBox) {
-      yield* nukoGuardAlreadyHandledLaunch({
-        callerIsBot: scope.thread.bot === true,
-        title: input.title,
-        brief: input.message,
-        overrideAlreadyHandled: input.overrideAlreadyHandled,
-      });
-    }
   }
 
   let repository = null;
   if (input.scratch !== true) {
-    const caller = yield* boxes.callerThread(scope.thread.threadId);
     const projectId = input.projectId ?? caller?.projectId ?? null;
     if (projectId === null)
       return yield* refuse("Pass projectId or scratch: true: this thread has no project to clone.");

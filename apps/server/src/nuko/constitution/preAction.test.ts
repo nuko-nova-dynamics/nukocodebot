@@ -20,6 +20,7 @@ import {
   evaluateBotMessagePreAction,
   evaluateSendToUserPreAction,
   evaluateThreadLaunchPreAction,
+  formatLaunchedAs,
   mergeLogicalLines,
 } from "./preAction.ts";
 import { createConstitutionStore } from "./store.ts";
@@ -742,4 +743,217 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       expect(reloadedAgain.listPending()).toHaveLength(0);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it("blocks named-model mismatches (claude_deepseek/Opus for DeepSeek, Opus for Muse Ember) and allows matching or code-topic briefs", () => {
+    const constitution = createConstitutionStore();
+    const worldFacts = createWorldFactStore();
+
+    // 1. Misleading provider instance (claude_deepseek running claude-opus-5-5).
+    const claudeDeepseek = evaluateThreadLaunchPreAction({
+      title: "DeepSeek analysis",
+      brief: "Analyze the architecture.",
+      ownerMessage: "Ask DeepSeek about the architecture.",
+      requestedProviderInstanceId: "claude_deepseek",
+      requestedModel: "claude-opus-5-5",
+      requestedDriverKind: "claudeAgent",
+      constitution,
+      worldFacts,
+    });
+    expect(claudeDeepseek.ok).toBe(false);
+    if (!claudeDeepseek.ok) {
+      expect(claudeDeepseek.code).toBe("named_model_mismatch");
+      expect(claudeDeepseek.message).toContain("DeepSeek");
+      expect(claudeDeepseek.message).toContain("Claude");
+    }
+
+    // 2. Panelist asked for Muse Ember launched on Claude Opus.
+    const emberOnOpus = evaluateThreadLaunchPreAction({
+      title: "Muse Ember panelist",
+      brief: "Give your independent take on the design.",
+      ownerMessage: "Run a panel with Opus and Muse Ember.",
+      requestedProviderInstanceId: "claude_px",
+      requestedModel: "claude-opus-5-5",
+      requestedDriverKind: "claudeAgent",
+      constitution,
+      worldFacts,
+    });
+    expect(emberOnOpus.ok).toBe(false);
+    if (!emberOnOpus.ok) {
+      expect(emberOnOpus.code).toBe("named_model_mismatch");
+      expect(emberOnOpus.message).toContain("Muse Ember");
+    }
+
+    // 3. Matching Opus panelist in the same multi-model panel is allowed.
+    const opusInPanel = evaluateThreadLaunchPreAction({
+      title: "Opus panelist",
+      brief: "Give your independent take on the design.",
+      ownerMessage: "Run a panel with Opus and Muse Ember.",
+      requestedProviderInstanceId: "claude_px",
+      requestedModel: "claude-opus-5-5",
+      requestedDriverKind: "claudeAgent",
+      constitution,
+      worldFacts,
+    });
+    expect(opusInPanel.ok).toBe(true);
+
+    // 4. Correct opencode DeepSeek / Muse Ember models are allowed.
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "DeepSeek analysis",
+        brief: "Analyze the architecture.",
+        ownerMessage: "Ask DeepSeek about the architecture.",
+        requestedProviderInstanceId: "opencode",
+        requestedModel: "px/go-deepseek-v4.1-flash",
+        requestedDriverKind: "opencode",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(true);
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Muse Ember panelist",
+        brief: "Give your independent take on the design.",
+        ownerMessage: "Run a panel with Opus and Muse Ember.",
+        requestedProviderInstanceId: "opencode",
+        requestedModel: "opencode/muse-ember-1.1-free",
+        requestedDriverKind: "opencode",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(true);
+
+    // 5. Coding/review briefs mentioning another model as the topic or quoting a model ID are NOT blocked.
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Fix DeepSeek model guard",
+        brief: "Fix the integration with DeepSeek and quote `px/go-deepseek-v4.1-flash` in tests.",
+        ownerMessage: "Fix the bug in DeepSeek model routing.",
+        requestedProviderInstanceId: "claude_px",
+        requestedModel: "claude-opus-5-5",
+        requestedDriverKind: "claudeAgent",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(true);
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Backend task",
+        brief: "Fix the integration with DeepSeek and inspect `px/go-deepseek-v4.1-flash`.",
+        requestedProviderInstanceId: "claude_px",
+        requestedModel: "claude-opus-5-5",
+        requestedDriverKind: "claudeAgent",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(true);
+
+    // 6. Caller text cannot override owner's explicit request; panel body mention cannot excuse wrong title.
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Opus panelist",
+        brief: "Review this design.",
+        ownerMessage: "Ask DeepSeek to review this design.",
+        requestedProviderInstanceId: "claude_px",
+        requestedModel: "claude-opus-5-5",
+        requestedDriverKind: "claudeAgent",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Muse Ember panelist",
+        brief: "Compare your answer with Opus.",
+        ownerMessage: "Run a panel with Opus and Muse Ember.",
+        requestedProviderInstanceId: "claude_px",
+        requestedModel: "claude-opus-5-5",
+        requestedDriverKind: "claudeAgent",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(false);
+
+    // 7. Neutral Muse Ember child in "Run a panel with Opus and Muse Ember" is allowed.
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Panelist 2",
+        brief: "Give your independent take on the design.",
+        ownerMessage: "Run a panel with Opus and Muse Ember.",
+        requestedProviderInstanceId: "opencode",
+        requestedModel: "opencode/muse-ember-1.1-free",
+        requestedDriverKind: "opencode",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(true);
+
+    // 8. Explicit sub-model ("Sonnet panelist") is not satisfied by Opus, and "Run DeepSeek on this" blocks Opus.
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Sonnet panelist",
+        brief: "Review the UI.",
+        requestedProviderInstanceId: "claude_px",
+        requestedModel: "claude-opus-5-5",
+        requestedDriverKind: "claudeAgent",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Quick check",
+        brief: "Check the logs.",
+        ownerMessage: "Run DeepSeek on this.",
+        requestedProviderInstanceId: "claude_px",
+        requestedModel: "claude-opus-5-5",
+        requestedDriverKind: "claudeAgent",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(false);
+
+    // 9. Sentence boundaries keep explicit owner requests active, while upstream-API dependency clauses allow Opus,
+    // and omitted modelSelection is rejected when a specific model is requested (e.g. box/linked defaults).
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Review",
+        brief: "Review the change.",
+        ownerMessage: "Fix the integration. Ask DeepSeek to review it.",
+        requestedProviderInstanceId: "claude_px",
+        requestedModel: "claude-opus-5-5",
+        requestedDriverKind: "claudeAgent",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "Backend fix",
+        brief: "Update the HTTP adapter.",
+        ownerMessage: "Fix the integration using DeepSeek as the upstream API.",
+        requestedProviderInstanceId: "claude_px",
+        requestedModel: "claude-opus-5-5",
+        requestedDriverKind: "claudeAgent",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(true);
+    expect(
+      evaluateThreadLaunchPreAction({
+        title: "DeepSeek check",
+        brief: "Check this.",
+        ownerMessage: "Ask DeepSeek to review it.",
+        constitution,
+        worldFacts,
+      }).ok,
+    ).toBe(false);
+
+    // 10. formatLaunchedAs reports provider, requested model, and executed model.
+    expect(formatLaunchedAs("opencode", "px/go-deepseek-v4.1-flash", null)).toBe(
+      "opencode/px/go-deepseek-v4.1-flash (executed: pending)",
+    );
+    expect(
+      formatLaunchedAs("opencode", "px/go-deepseek-v4.1-flash", "px/go-deepseek-v4.1-flash"),
+    ).toBe("opencode/px/go-deepseek-v4.1-flash (executed: px/go-deepseek-v4.1-flash)");
+  });
 });

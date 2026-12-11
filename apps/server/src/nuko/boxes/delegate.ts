@@ -205,16 +205,34 @@ export const nukoBoxDelegate = Effect.fn("Nuko.boxDelegateRequest")(function* (
     return yield* refuse(
       "Linked environments is off on this machine, and a box is a linked environment. Turn it on in Settings → Labs, or pass target.box: false.",
     );
-  if (scope.thread.bot === true)
+  const caller = yield* runtime.callerThread(scope.thread.threadId);
+  if (scope.thread.bot === true) {
+    const threadsOpt = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
+    const callerModelSelection = Option.isNone(threadsOpt)
+      ? undefined
+      : yield* threadsOpt.value.getThreadShell(scope.thread.threadId).pipe(
+          Effect.map((shell) => shell?.modelSelection),
+          Effect.orElseSucceed(() => undefined),
+        );
+    const resolvedProvider = input.target?.providerInstanceId ?? callerModelSelection?.instanceId;
+    const resolvedModel =
+      input.target?.model ??
+      (resolvedProvider === callerModelSelection?.instanceId
+        ? callerModelSelection?.model
+        : undefined);
     yield* nukoGuardThreadLaunch({
       brief: taskPrompt(input),
+      title: input.title,
       callerIsBot: true,
       botThreadId: scope.thread.threadId,
       targetEnvironmentLabel: "instabox box",
+      requestedProviderInstanceId: resolvedProvider,
+      requestedModel: resolvedModel,
+      requestedDriverKind: input.target?.driverKind,
     });
+  }
   const repository = yield* callerRepository(runtime, scope.thread.threadId);
   const requestId = yield* runtime.requestIdFor(scope.requestNamespace, input.clientRequestId);
-  const caller = yield* runtime.callerThread(scope.thread.threadId);
   const switchSize = yield* switchSizeFor(runtime, scope.thread.threadId, caller?.projectId).pipe(
     Effect.orElseSucceed(() => null),
   );

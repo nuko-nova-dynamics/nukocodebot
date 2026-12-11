@@ -2,11 +2,11 @@ import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
 import { nukoLinkedBotLaunch } from "../../../nuko/linkedBotLaunchMode.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../../../nuko/botTools/handTools.ts"; // nuko:
 import { nukoPropagateRuleBundleAroundLaunch } from "../../../nuko/constitution/propagate.ts"; // nuko:
-import { nukoGuardThreadLaunch } from "../../../nuko/constitution/preAction.ts"; // nuko:
+import { formatLaunchedAs, nukoGuardThreadLaunch } from "../../../nuko/constitution/preAction.ts"; // nuko:
 import { nukoGuardAlreadyHandledLaunch } from "../../../nuko/alreadyHandled/hooks.ts"; // nuko:
 import { nukoRegisterLaunchEffectProbe } from "../../../nuko/constitution/verifyEffect.ts"; // nuko:
 import { nukoBoxLaunch, nukoInheritBoxSwitch, nukoLaunchBox } from "../../../nuko/boxes/service.ts"; // nuko:
-import { nukoIsBoxLaunchPending } from "@t3tools/contracts"; // nuko:
+import { latestProviderTurnForAttempt, nukoIsBoxLaunchPending } from "@t3tools/contracts"; // nuko:
 import {
   CommandId,
   linkOriginIsFenced,
@@ -511,27 +511,36 @@ const launchesThread = McpToolAccess.startsThreads(
               Effect.orElseSucceed(() => runtimeMode),
             )
           : runtimeMode;
+      let matchedProviderDriverKind: string | undefined;
       if (!replaying) {
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+        const matchedProvider = providers.find(
+          (provider) => provider.instanceId === modelSelection.instanceId,
+        );
+        matchedProviderDriverKind = matchedProvider?.driver;
         startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
           modelSelection,
-          supportedRuntimeModes: providers.find(
-            (provider) => provider.instanceId === modelSelection.instanceId,
-          )?.supportedRuntimeModes,
+          supportedRuntimeModes: matchedProvider?.supportedRuntimeModes,
         });
       }
-      if (!replaying && input.message?.trim()) {
+      if (!replaying) {
         yield* nukoGuardThreadLaunch({
-          brief: input.message,
-          callerIsBot: botLaunch,
-          botThreadId: caller?.id,
-        });
-        yield* nukoGuardAlreadyHandledLaunch({
-          callerIsBot: botLaunch,
+          brief: input.message ?? "",
           title: input.title,
-          brief: input.message,
-          overrideAlreadyHandled: input.overrideAlreadyHandled,
-        }); // nuko:
+          callerIsBot: botLaunch || nukoLinkedBotLaunch(scope),
+          botThreadId: caller?.id,
+          requestedProviderInstanceId: modelSelection.instanceId,
+          requestedModel: modelSelection.model,
+          requestedDriverKind: matchedProviderDriverKind,
+        });
+        if (input.message?.trim()) {
+          yield* nukoGuardAlreadyHandledLaunch({
+            callerIsBot: botLaunch,
+            title: input.title,
+            brief: input.message,
+            overrideAlreadyHandled: input.overrideAlreadyHandled,
+          }); // nuko:
+        }
       }
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
@@ -637,6 +646,11 @@ const launchesThread = McpToolAccess.startsThreads(
       }
       if (!replaying) yield* nukoInheritBoxSwitch(caller?.id, thread.id); // nuko: the child keeps its launcher's instabox switch
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+      const executedModel =
+        run === undefined || result.projection.providerTurns === undefined
+          ? null
+          : (latestProviderTurnForAttempt(result.projection.providerTurns, run.activeAttemptId)
+              ?.model ?? null);
       // A retry leaves the thread's group to the user. One that raced the first call only
       // shows as resumed.
       if (caller !== undefined && !replaying && !result.resumed)
@@ -648,6 +662,12 @@ const launchesThread = McpToolAccess.startsThreads(
         link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
         projectId: thread.projectId,
         modelSelection: thread.modelSelection,
+        executedModel,
+        launchedAs: formatLaunchedAs(
+          thread.modelSelection.instanceId,
+          thread.modelSelection.model,
+          executedModel,
+        ),
         runId: run?.id ?? null,
         status: run?.status ?? null,
       };
