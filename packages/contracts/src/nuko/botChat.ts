@@ -370,6 +370,13 @@ export const NukoBotQuestion = Schema.Struct({
   mail: Schema.optional(NukoBotDraftMailState),
   /** Every option Julio picked, in card order. Absent from older servers: read `answer.option`. */
   picked: Schema.optional(Schema.Array(OptionIndex)),
+  /** When the chief-of-staff Bot answered the card for the owner. Absent when the owner answered. */
+  answeredBy: Schema.optional(
+    Schema.Struct({
+      botThreadId: ThreadId,
+      name: Line,
+    }),
+  ),
   answeredAt: Schema.NullOr(IsoDateTime),
   /** Null while the card is open. */
   delivery: Schema.NullOr(NukoBotQuestionDelivery),

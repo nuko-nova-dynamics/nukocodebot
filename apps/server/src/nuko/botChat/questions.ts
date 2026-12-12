@@ -235,6 +235,9 @@ function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
     const subject =
       question.subjectKey === null ? "" : ` (${nukoSubjectOfKey(question.subjectKey)})`;
     const owner = ownerWords();
+    if (question.answeredBy !== null) {
+      return `${question.answeredBy.name} (chief of staff) answered this on ${shared.owner}'s card${where}, which asked about the same item you asked about${subject}. ${shared.owner} got this answer too; leave its part to it, and do not ask ${owner.them} again.`;
+    }
     return `${owner.Name} answered this on ${shared.owner}'s card${where}, which asked ${owner.them} about the same item you asked about${subject}. ${shared.owner} got this answer too; leave its part to it, and do not ask ${owner.them} again.`;
   }
   const { source, answer } = question;
@@ -367,6 +370,15 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     extraNote?: string,
   ) => {
     const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
+    const baseNote = extraNote ?? nukoSourceNote(question);
+    const note =
+      question.answeredBy === null
+        ? baseNote
+        : baseNote === undefined
+          ? `${question.answeredBy.name} (chief of staff) answered this decision card for ${ownerWords().name}.`
+          : question.shared !== null
+            ? baseNote
+            : `${question.answeredBy.name} (chief of staff) answered this decision card for ${ownerWords().name}. ${baseNote}`;
     return dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(messageId),
@@ -376,7 +388,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         question.question,
         question.options,
         answer,
-        extraNote ?? nukoSourceNote(question),
+        note,
         question.draft,
         nukoMailOutcome(question),
       ),
@@ -384,9 +396,19 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       // Behind a running turn; an idle Bot starts it at once.
       dispatchMode: { type: "queue_after_active" },
       explicitQueue: true,
-      // His own message from the app he used, so the Bot's rules read it as his words.
-      createdBy: "user",
-      creationSource: question.answerSource,
+      ...(question.answeredBy === null
+        ? {
+            // His own message from the app he used, so the Bot's rules read it as his words.
+            createdBy: "user" as const,
+            creationSource: question.answerSource,
+          }
+        : {
+            // Delivered as a server-attested chief-of-staff Bot turn, never as Julio's own message.
+            createdBy: "agent" as const,
+            creationSource: "server" as const,
+            senderThreadId: question.answeredBy.botThreadId,
+            nukoBotTurn: { bot: question.answeredBy.name, actsForMe: true as const },
+          }),
     });
   };
 
@@ -485,13 +507,20 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       to = "manual";
     } else {
       if (!triedBefore) yield* chat.delivery.sourceMove(question, "tried", ["pending"]);
-      const sent = yield* port.respond(question.botThreadId, question.source, mapped.answers).pipe(
-        Effect.timeoutOrElse({
-          duration: SOURCE_CALL_TIMEOUT,
-          orElse: () => Effect.fail("unreachable" as const),
-        }),
-        Effect.exit,
-      );
+      const sent = yield* port
+        .respond(
+          question.botThreadId,
+          question.source,
+          mapped.answers,
+          question.answeredBy ?? undefined,
+        )
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: SOURCE_CALL_TIMEOUT,
+            orElse: () => Effect.fail("unreachable" as const),
+          }),
+          Effect.exit,
+        );
       if (Exit.isSuccess(sent)) to = "sent";
       else {
         const failed = Cause.findErrorOption(sent.cause);
@@ -586,8 +615,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (asked: NukoStoredQuestion) {
     if (asked.delivery === null || asked.delivery === "delivered") return;
     let question = asked;
-    // Each pass moves the email one step on, or stops this look.
-    while (question.mailState === "pending" || question.mailState === "sending") {
+    // Each pass moves the email one step on, or stops this look. Only owner answers send mail.
+    while (
+      question.answeredBy === null &&
+      (question.mailState === "pending" || question.mailState === "sending")
+    ) {
       const next = yield* sendMail(question);
       if (next === null) return;
       question = next;
@@ -608,7 +640,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (question.answer === null) return yield* fail;
       let rsiNote: string | undefined;
       const rsiCard = parseRsiCardSourceKey(question.sourceKey);
-      if (rsiCard !== null && deps.rsiApproval !== undefined) {
+      if (question.answeredBy === null && rsiCard !== null && deps.rsiApproval !== undefined) {
         rsiNote = yield* deps
           .rsiApproval({
             kind: rsiCard.kind,
@@ -817,6 +849,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             multiSelect: card.multiSelect,
             answer: card.answer,
             answerSource: card.answerSource ?? "web",
+            ...(card.answeredBy === undefined ? {} : { answeredBy: card.answeredBy }),
           });
         },
         (effect, row) => quietly(effect, row.questionId),
@@ -942,6 +975,28 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       source: input.client === "ios" || input.client === "android" ? "mobile" : "web",
     });
     // The row now owns the delivery; this only makes the next look happen now.
+    yield* lookSoon;
+    return recorded;
+  });
+
+  /** Chief-of-staff Bot answers an eligible open card for a reporting Bot. */
+  const answerAsBot = Effect.fn("Nuko.questionDelivery.answerAsBot")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly questionId: string;
+    readonly answer: NukoBotQuestionAnswer;
+    readonly answeredBy: { readonly botThreadId: ThreadId; readonly name: string };
+  }) {
+    const thread = yield* projections
+      .findThread(input.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (gone(thread)) return yield* cannotAnswer();
+    const recorded = yield* chat.recordAnswer({
+      threadId: input.threadId,
+      questionId: input.questionId,
+      answer: input.answer,
+      source: "web",
+      answeredBy: input.answeredBy,
+    });
     yield* lookSoon;
     return recorded;
   });
@@ -1090,6 +1145,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
 
   return {
     answer,
+    answerAsBot,
     retry,
     dismiss,
     reconcile,

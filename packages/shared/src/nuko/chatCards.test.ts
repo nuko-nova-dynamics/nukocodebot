@@ -432,4 +432,41 @@ describe("Nuko chat cards", () => {
       next: { questionId: "o", question: "Question o?" },
     });
   });
+
+  it("exposes answeredBy on chief-answered cards and null on owner-answered cards", () => {
+    const chiefAnswered = card("c", "2026-12-12T08:00:00.000Z", {
+      status: "answered",
+      answer: { option: 0 },
+      picked: [0],
+      answeredBy: {
+        botThreadId: "bot-nico" as NukoBotQuestion["answeredBy"] extends { botThreadId: infer T }
+          ? T
+          : never,
+        name: "Nico",
+      },
+      answeredAt: "2026-12-12T08:00:00.000Z",
+      delivery: "delivered",
+    });
+    const ownerAnswered = card("u", "2026-12-12T08:00:00.000Z", {
+      status: "answered",
+      answer: { option: 1 },
+      picked: [1],
+      answeredAt: "2026-12-12T08:00:00.000Z",
+      delivery: "delivered",
+    });
+    expect(nukoQuestionCardView(chiefAnswered)).toEqual({
+      status: "answered",
+      picked: [0],
+      text: null,
+      delivery: "delivered",
+      answeredBy: { botThreadId: "bot-nico", name: "Nico" },
+    });
+    expect(nukoQuestionCardView(ownerAnswered)).toEqual({
+      status: "answered",
+      picked: [1],
+      text: null,
+      delivery: "delivered",
+      answeredBy: null,
+    });
+  });
 });

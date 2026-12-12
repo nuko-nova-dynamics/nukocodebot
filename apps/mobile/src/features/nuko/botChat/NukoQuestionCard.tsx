@@ -404,22 +404,42 @@ function QuestionCard(props: {
       ) : null}
       {view.status === "answered" && view.delivery === "delivered" ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
-          <T context="a Bot's question card that Julio answered">Answered</T>
+          {view.answeredBy !== null ? (
+            gt({
+              context: "a Bot's question card that the chief-of-staff Bot answered",
+            })`Answered by ${{ name: view.answeredBy.name }}`
+          ) : (
+            <T context="a Bot's question card that Julio answered">Answered</T>
+          )}
         </Text>
       ) : null}
       {view.status === "answered" && view.delivery === "waiting" ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
-          <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
-            Answered. Waiting for the Bot.
-          </T>
+          {view.answeredBy !== null ? (
+            gt({
+              context:
+                "a Bot's question card: the chief-of-staff Bot answered, and the answer waits for the asking Bot",
+            })`Answered by ${{ name: view.answeredBy.name }}. Waiting for the Bot.`
+          ) : (
+            <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
+              Answered. Waiting for the Bot.
+            </T>
+          )}
         </Text>
       ) : null}
       {view.status === "answered" && view.delivery === "failed" ? (
         <View className="flex-row items-center gap-3 px-1 pt-0.5">
           <Text className="min-w-0 flex-1 font-sans text-xs text-warning-foreground">
-            <T context="a Bot's question card: Julio's answer did not reach the Bot">
-              Your answer did not reach the Bot.
-            </T>
+            {view.answeredBy !== null ? (
+              gt({
+                context:
+                  "a Bot's question card: the chief-of-staff Bot's answer did not reach the asking Bot",
+              })`${{ name: view.answeredBy.name }}'s answer did not reach the Bot.`
+            ) : (
+              <T context="a Bot's question card: Julio's answer did not reach the Bot">
+                Your answer did not reach the Bot.
+              </T>
+            )}
           </Text>
           <Pressable
             accessibilityRole="button"

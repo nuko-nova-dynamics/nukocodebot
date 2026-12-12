@@ -56,6 +56,8 @@ export interface NukoSubjectCard {
   readonly multiSelect: boolean;
   readonly answer?: NukoBotQuestionAnswer;
   readonly answerSource?: "web" | "mobile";
+  /** Chief-of-staff Bot that answered the card; absent when the owner answered. */
+  readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string };
   /** Closed in favor of this card, as its own machine names it. */
   readonly movedTo?: NukoSharedCard;
   /** When Julio answered it or it closed. */
@@ -167,6 +169,7 @@ export interface NukoAskSourcePort {
     botThreadId: ThreadId,
     source: NukoAskSource,
     answers: ProviderUserInputAnswers,
+    sender?: { readonly botThreadId: ThreadId; readonly name: string },
   ) => Effect.Effect<void, NukoAskSourceFailure>;
   /**
    * Each linked machine's card about a subject (open, or answered within the hold), and the

@@ -21,6 +21,7 @@ import {
   nukoSameProject,
   nukoSameToolRef,
   NukoBotQuestionId,
+  NukoBotQuestionOption,
   NukoOpenWorkItem,
   type NukoBotTools,
   type OrchestrationV2AppThread,
@@ -855,6 +856,21 @@ export const NukoMemoryReadFields = {
       }),
     ),
   ),
+  /** Chief only: open decision cards of Bots reporting to you, answerable with t3_bot_question_answer (unless ownerOnly). */
+  reportsOpenQuestions: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        questionId: NukoBotQuestionId,
+        botThreadId: ThreadId,
+        botName: Schema.String,
+        question: Schema.String,
+        options: Schema.Array(NukoBotQuestionOption),
+        multiSelect: Schema.optional(Schema.Boolean),
+        ownerOnly: Schema.optional(Schema.Literal(true)),
+        createdAt: IsoDateTime,
+      }),
+    ),
+  ),
   /** Julio's voice: write anything he sends as his own (mail drafts, messages) this way. */
   voice: Schema.optional(Schema.String),
   /** Shared map of service -> account -> machine -> browser/profile (`service-accounts` note). */
@@ -929,7 +945,13 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
       ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
       { concurrency: 8 },
     );
-    roster = [me, ...shells.filter((shell) => nukoIsBot(shell)).map(namedBot)];
+    roster = [
+      me,
+      ...shells
+        .filter((shell) => nukoIsBot(shell))
+        .filter((shell) => shell.archivedAt === null && shell.deletedAt === null)
+        .map(namedBot),
+    ];
   }
   const manager = want("chain") ? nukoReportsTo(me, roster) : undefined;
   const reports = want("chain") ? nukoDirectReports(me, roster) : [];

@@ -300,6 +300,8 @@ const QUESTION_COLUMNS = [
   ["draft_json", "TEXT"],
   ["mail_state", "TEXT"],
   ["mail_json", "TEXT"],
+  ["answered_by_bot_id", "TEXT"],
+  ["answered_by_name", "TEXT"],
 ] as const;
 
 /**
@@ -399,7 +401,18 @@ export interface QuestionRow {
   readonly mail_state: QuestionMailState | null;
   /** `QuestionMailRecord` JSON. */
   readonly mail_json: string | null;
+  /** Chief-of-staff Bot thread id when the chief answered this card; null when the owner answered. */
+  readonly answered_by_bot_id: string | null;
+  /** Chief-of-staff Bot display name when the chief answered this card; null when the owner answered. */
+  readonly answered_by_name: string | null;
 }
+
+/** True for cards marked owner-only (draft sends, RSI safety cards, and held box cards). */
+export const isOwnerOnlyCardRow = (row: Pick<QuestionRow, "draft_json" | "source_key">): boolean =>
+  row.draft_json !== null ||
+  row.source_key?.startsWith("rsi:") === true ||
+  row.source_key?.startsWith("subject:nuko-box-") === true ||
+  row.source_key?.startsWith("nuko-box-") === true;
 
 export const insertQuestion = (
   sql: SqlClient.SqlClient,
@@ -526,6 +539,7 @@ export const shareAnswerRow = (
     readonly multiSelect: boolean;
     readonly answer: NukoBotQuestionAnswer;
     readonly answerSource: "web" | "mobile";
+    readonly answeredBy?: { readonly botThreadId: string; readonly name: string } | undefined;
     readonly at: string;
   },
 ) =>
@@ -534,7 +548,9 @@ export const shareAnswerRow = (
     SET question = ${card.question}, options_json = ${JSON.stringify(card.options)},
       multi_select = ${card.multiSelect ? 1 : 0}, answer_json = ${JSON.stringify(card.answer)},
       answered_at = ${card.at}, answer_source = ${card.answerSource}, delivery = 'pending',
-      delivery_attempt = 0, delivery_since = ${card.at}, source_state = 'settled'
+      delivery_attempt = 0, delivery_since = ${card.at}, source_state = 'settled',
+      answered_by_bot_id = ${card.answeredBy?.botThreadId ?? null},
+      answered_by_name = ${card.answeredBy?.name ?? null}
     WHERE question_id = ${questionId} AND status = 'shared' AND source_state = 'open'
       AND json_extract(shared_json, '$.questionId') = ${following}
     RETURNING question_id
@@ -728,16 +744,38 @@ export const recordAnswerRow = (
   answer: NukoBotQuestionAnswer,
   source: "web" | "mobile",
   at: string,
+  answeredBy?: { readonly botThreadId: string; readonly name: string },
 ) =>
-  sql<{ question_id: string }>`
-    UPDATE nuko_bot_questions
-    SET status = 'answered', answer_json = ${JSON.stringify(answer)}, answered_at = ${at},
-      answer_source = ${source}, delivery = 'pending', delivery_attempt = 0, delivery_since = ${at},
-      source_state = CASE WHEN source_json IS NULL THEN NULL ELSE 'pending' END,
-      mail_state = ${"option" in answer && answer.draft?.mail !== undefined ? "pending" : null}
-    WHERE question_id = ${questionId} AND status = 'open'
-    RETURNING question_id
-  `.pipe(Effect.map((rows) => rows.length > 0));
+  answeredBy !== undefined
+    ? sql<{ question_id: string }>`
+        UPDATE nuko_bot_questions
+        SET status = 'answered', answer_json = ${JSON.stringify(answer)}, answered_at = ${at},
+          answer_source = ${source}, delivery = 'pending', delivery_attempt = 0, delivery_since = ${at},
+          source_state = CASE WHEN source_json IS NULL THEN NULL ELSE 'pending' END,
+          mail_state = NULL,
+          answered_by_bot_id = ${answeredBy.botThreadId},
+          answered_by_name = ${answeredBy.name}
+        WHERE question_id = ${questionId} AND status = 'open'
+          AND announce_pending = 0
+          AND draft_json IS NULL
+          AND (source_key IS NULL OR (
+            source_key NOT LIKE 'rsi:%'
+            AND source_key NOT LIKE 'subject:nuko-box-%'
+            AND source_key NOT LIKE 'nuko-box-%'
+          ))
+        RETURNING question_id
+      `.pipe(Effect.map((rows) => rows.length > 0))
+    : sql<{ question_id: string }>`
+        UPDATE nuko_bot_questions
+        SET status = 'answered', answer_json = ${JSON.stringify(answer)}, answered_at = ${at},
+          answer_source = ${source}, delivery = 'pending', delivery_attempt = 0, delivery_since = ${at},
+          source_state = CASE WHEN source_json IS NULL THEN NULL ELSE 'pending' END,
+          mail_state = ${"option" in answer && answer.draft?.mail !== undefined ? "pending" : null},
+          answered_by_bot_id = NULL,
+          answered_by_name = NULL
+        WHERE question_id = ${questionId} AND status = 'open'
+        RETURNING question_id
+      `.pipe(Effect.map((rows) => rows.length > 0));
 
 /**
  * Moves a Send's email on in Behest, only from one of `from`: a look that finds it moved already
@@ -910,6 +948,27 @@ export const listOpenQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<Pick<QuestionRow, "question_id" | "question" | "created_at">>`
     SELECT question_id, question, created_at FROM nuko_bot_questions
     WHERE bot_thread_id = ${bot} AND status = 'open'
+    ORDER BY created_at ASC
+  `;
+
+/** Open question cards for a non-empty set of reporting Bots, oldest first. */
+export const listOpenQuestionsForBots = (sql: SqlClient.SqlClient, bots: ReadonlyArray<ThreadId>) =>
+  sql<
+    Pick<
+      QuestionRow,
+      | "question_id"
+      | "bot_thread_id"
+      | "question"
+      | "options_json"
+      | "multi_select"
+      | "draft_json"
+      | "source_key"
+      | "created_at"
+    >
+  >`
+    SELECT question_id, bot_thread_id, question, options_json, multi_select, draft_json, source_key, created_at
+    FROM nuko_bot_questions
+    WHERE ${sql.in("bot_thread_id", bots)} AND status = 'open' AND announce_pending = 0
     ORDER BY created_at ASC
   `;
 

@@ -747,6 +747,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
                 if (question === null) return "closed" as const;
                 if (question.closed !== undefined) return "closed" as const;
                 if (question.status === "open") return "pending" as const;
+                if (question.answeredBy !== undefined) return "pending" as const;
                 const picked =
                   question.picked?.[0] ??
                   (question.answer !== null && "option" in question.answer

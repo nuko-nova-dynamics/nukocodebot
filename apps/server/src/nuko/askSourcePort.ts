@@ -22,6 +22,7 @@ import type {
 } from "./botChat/askSource.ts";
 import { NukoPeerSharedAsk, type NukoPeerSharedAskParameters } from "./botChat/sharedAskPeer.ts";
 import { nukoIsPluginUserInput, nukoIsPluginUserInputItemId } from "./pluginUserInput.ts";
+import { AnswerSender, nukoAnswerAllowsText } from "./questionAnswerPrompt.ts";
 
 const PendingRequest = ThreadToolkit.tools.t3_pending_request;
 /** One look at a linked machine's cards about a subject; a sleeping machine is skipped. */
@@ -111,12 +112,17 @@ export const makeNukoAskSourcePort = (deps: {
       item?.type !== "user_input_request" ||
       nukoIsPluginUserInput(request.nativeRequestRef ?? item.nativeItemRef) ||
       nukoIsPluginUserInputItemId(item.id);
+    const liveNonText =
+      item?.type === "user_input_request" &&
+      request.responseCapability?.type === "live" &&
+      !nukoAnswerAllowsText(item.nativeItemRef?.driver);
     return {
       kind: "pending" as const,
       title: shell.title ?? null,
       // A user-only prompt is answered on its own card: nothing here can map an answer to it.
       questions: userOnly ? [] : sourceQuestions(item.questions),
       userOnly,
+      liveNonText,
     };
   });
 
@@ -191,29 +197,44 @@ export const makeNukoAskSourcePort = (deps: {
           );
 
   const respond: NukoAskSourcePort["respond"] = Effect.fn("Nuko.askSource.respond")(
-    function* (botThreadId, source, answers) {
+    function* (botThreadId, source, answers, sender) {
       if (here(source)) {
         const current = yield* readHere(source);
-        if (current.kind === "pending" && current.userOnly) {
+        if (
+          current.kind === "pending" &&
+          (current.userOnly || (sender !== undefined && current.liveNonText))
+        ) {
           return yield* Effect.fail("refused" as const);
         }
         // Sent even when the question reads as settled: a try that answered it before a restart
         // replays under the same command id, and any other answer refuses this one.
-        yield* threads
-          .dispatch({
-            type: "runtime-request.respond",
-            commandId: CommandId.make(`nuko-relay-answer:${source.threadId}:${source.requestId}`),
-            threadId: source.threadId,
-            requestId: source.requestId,
-            answers,
-          })
-          .pipe(
-            Effect.mapError(() =>
-              current.kind === "settled" ? ("settled" as const) : ("refused" as const),
-            ),
-          );
+        const dispatch = threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`nuko-relay-answer:${source.threadId}:${source.requestId}`),
+          threadId: source.threadId,
+          requestId: source.requestId,
+          answers,
+          ...(sender === undefined ? {} : { createdBy: "agent", creationSource: "server" }),
+        });
+        yield* (
+          sender === undefined
+            ? dispatch
+            : dispatch.pipe(
+                Effect.provideService(AnswerSender, {
+                  nukoBotTurn: { bot: sender.name, actsForMe: true },
+                  senderThreadId: sender.botThreadId,
+                }),
+              )
+        ).pipe(
+          Effect.mapError(() =>
+            current.kind === "settled" ? ("settled" as const) : ("refused" as const),
+          ),
+        );
         return;
       }
+      // Never forward a chief-answered card over NUKO_BOT_REPLY_NAMESPACE (which strips Bot
+      // provenance as Julio's own answer); let the asking Bot pass it on instead.
+      if (sender !== undefined) return yield* Effect.fail("refused" as const);
       const bot = yield* deps.scopeFor(botThreadId);
       if (bot === undefined) return yield* Effect.fail("unreachable" as const);
       // Julio's answer, not a turn of the Bot's: sent like an automatic reply, so the worker's

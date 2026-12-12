@@ -113,18 +113,14 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
         want("instructions") || want("notes")
           ? yield* bots.readFiles({ threadId }).pipe(Effect.mapError(botFailure))
           : undefined;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
       return {
         ...(want("instructions") && files !== undefined ? { instructions: files.preferences } : {}),
         ...(want("notes") && files !== undefined ? { notes: files.notes } : {}),
         ...(want("watches") ? { watches: yield* bots.watches(threadId) } : {}),
         ...(want("bots") ? { bots: yield* bots.otherBots(threadId) } : {}),
-        ...(yield* nukoMemoryReadChain(
-          threadId,
-          bots,
-          yield* ThreadManagementService.ThreadManagementService,
-          selected,
-        )), // nuko:
-        ...(want("openQuestions") ? yield* nukoReadOpenQuestions(threadId) : {}), // nuko: open question cards for t3_bot_question_close
+        ...(yield* nukoMemoryReadChain(threadId, bots, threads, selected)), // nuko:
+        ...(want("openQuestions") ? yield* nukoReadOpenQuestions(threadId, bots, threads) : {}), // nuko: open question cards for t3_bot_question_close and chief t3_bot_question_answer
       };
     }),
   ),

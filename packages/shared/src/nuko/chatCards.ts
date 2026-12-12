@@ -298,6 +298,7 @@ export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
       readonly picked: ReadonlyArray<number>;
       readonly text: string | null;
       readonly delivery: "waiting" | "delivered" | "failed";
+      readonly answeredBy: { readonly botThreadId: string; readonly name: string } | null;
     } {
   if (question === undefined) return { status: "unknown" };
   if (question.closed !== undefined) {
@@ -319,6 +320,7 @@ export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
         : question.delivery === "pending" || question.delivery === "sent"
           ? "waiting"
           : "delivered",
+    answeredBy: question.answeredBy ?? null,
   };
 }
 

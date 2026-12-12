@@ -5,7 +5,10 @@ import {
   NUKO_BOT_DRAFT_ATTACHMENTS_MAX,
   NUKO_BOT_DRAFT_RECIPIENTS_MAX,
   NUKO_BOT_DRAFT_SUBJECT_MAX_CHARS,
+  nukoIsBot,
+  nukoReportsUpTo,
   NukoBotDraft,
+  type NukoBotQuestionAnswer as NukoBotQuestionAnswerValue,
   NukoBotQuestionId,
   NukoBotQuestionOption,
   NukoChatOutputFields,
@@ -27,6 +30,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { nukoGuardSendToUser } from "../botCompaction.ts";
 import { nukoGuardAlreadyHandledAsk } from "../alreadyHandled/hooks.ts";
 import { nukoGuardBotAsk } from "../constitution/preAction.ts";
+import { holdsSecret } from "../memory/secrets.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import {
   NukoAskSourceHolder,
@@ -39,6 +43,7 @@ import {
   type NukoSubjectCardThere,
 } from "./askSource.ts";
 import { NukoBotChat, nukoSubjectCardOf } from "./BotChatService.ts";
+import { NukoQuestionDelivery, nukoQuestionAnswerText } from "./questions.ts";
 import { findOpenQuestionLike } from "./store.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 import { NukoDraftMail } from "../behest/draftMail.ts";
@@ -365,6 +370,10 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   const follow = Effect.fnUntraced(function* (
     shared: NukoSharedCard,
     answered: boolean,
+    opts?: {
+      readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string } | undefined;
+      readonly canChiefAnswer?: boolean | undefined;
+    },
   ): Effect.fn.Return<
     {
       readonly next: string;
@@ -380,8 +389,12 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     const owner = ownerWords();
     return {
       next: answered
-        ? `${owner.Name} already answered this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you as ${owner.their} message. Do not ask it again or another way.`
-        : `${owner.Name} is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you too, as ${owner.their} message. Do not ask it again or another way.`,
+        ? opts?.answeredBy !== undefined
+          ? `${opts.answeredBy.name} (chief of staff) already answered this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); that answer comes to you too. Do not ask it again or another way.`
+          : `${owner.Name} already answered this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you as ${owner.their} message. Do not ask it again or another way.`
+        : opts?.canChiefAnswer === true
+          ? `${owner.Name} is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}). As chief of staff, you can answer it directly with t3_bot_question_answer (questionId ${shared.questionId}), or wait for ${owner.their} answer. Do not ask it again or another way.`
+          : `${owner.Name} is already asked about this on ${shared.owner}'s card${where} (questionId ${shared.questionId}); ${owner.their} answer comes to you too, as ${owner.their} message. Do not ask it again or another way.`,
       sharedCard: {
         questionId: shared.questionId,
         bot: shared.owner,
@@ -452,7 +465,9 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
             .mirror(first, subject)
             .pipe(Effect.mapError((error) => failure(error.message)));
         }
-        return yield* follow(sharedThere(first), first.card.status === "answered");
+        return yield* follow(sharedThere(first), first.card.status === "answered", {
+          answeredBy: first.card.answeredBy,
+        });
       }
     }
   }
@@ -543,19 +558,60 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
     const name = yield* titleOf(relayedBy.botThreadId);
     if (subject !== undefined) {
       if (relayedBy.botThreadId !== callerId) {
-        return yield* follow({ questionId, owner: name }, relayedBy.answered);
+        let canChiefAnswer = false;
+        if (
+          !relayedBy.answered &&
+          relayedBy.ownerOnly !== true &&
+          nukoIsBot(shell) &&
+          shell.archivedAt === null &&
+          shell.deletedAt === null &&
+          shell.botConfig.chief === true
+        ) {
+          const botsOpt = yield* Effect.serviceOption(BotService.BotService);
+          if (Option.isSome(botsOpt)) {
+            const others = yield* botsOpt.value
+              .otherBots(callerId)
+              .pipe(Effect.orElseSucceed(() => []));
+            const shells = yield* Effect.forEach(
+              others,
+              ({ threadId: id }) =>
+                threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+              { concurrency: 8 },
+            );
+            const roster = [
+              shell,
+              ...shells
+                .filter((candidate) => nukoIsBot(candidate))
+                .filter(
+                  (candidate) => candidate.archivedAt === null && candidate.deletedAt === null,
+                ),
+            ];
+            canChiefAnswer = nukoReportsUpTo(relayedBy.botThreadId, callerId, roster);
+          }
+        }
+        return yield* follow({ questionId, owner: name }, relayedBy.answered, {
+          answeredBy: relayedBy.answeredBy,
+          canChiefAnswer,
+        });
       }
       const owner = ownerWords();
       return {
-        next: `${owner.Name} already answered this on your card (questionId ${questionId}); ${owner.their} answer reaches you as ${owner.their} message. Do not ask it again.`,
+        next:
+          relayedBy.answeredBy !== undefined
+            ? `${relayedBy.answeredBy.name} (chief of staff) already answered this on your card (questionId ${questionId}); that answer reaches you as a message. Do not ask it again.`
+            : `${owner.Name} already answered this on your card (questionId ${questionId}); ${owner.their} answer reaches you as ${owner.their} message. Do not ask it again.`,
       };
     }
     const owner = ownerWords();
     return {
       next: relayedBy.answered
         ? relayedBy.botThreadId === callerId
-          ? `${owner.Name} already answered this worker question on your card (questionId ${questionId}); ${owner.their} answer reaches you as ${owner.their} message. Do not ask it again.`
-          : `${owner.Name} already answered this worker question on ${name}'s card. Do not ask it again.`
+          ? relayedBy.answeredBy !== undefined
+            ? `${relayedBy.answeredBy.name} (chief of staff) already answered this worker question on your card (questionId ${questionId}); that answer reaches you as a message. Do not ask it again.`
+            : `${owner.Name} already answered this worker question on your card (questionId ${questionId}); ${owner.their} answer reaches you as ${owner.their} message. Do not ask it again.`
+          : relayedBy.answeredBy !== undefined
+            ? `${relayedBy.answeredBy.name} (chief of staff) already answered this worker question on ${name}'s card. Do not ask it again.`
+            : `${owner.Name} already answered this worker question on ${name}'s card. Do not ask it again.`
         : `This worker question is already with ${owner.name} on ${name}'s card (questionId ${questionId}); ${owner.their} answer goes to the worker from there. Do not ask it again or another way.`,
     };
   }
@@ -676,8 +732,195 @@ export const nukoBotQuestionCloseAction = Effect.fn("Nuko.botQuestionClose")(fun
     next:
       question.closed !== undefined
         ? "That question card is already closed."
-        : `${ownerWords().Name} already answered that question card.`,
+        : question.answeredBy !== undefined
+          ? `${question.answeredBy.name} (chief of staff) already answered that question card.`
+          : `${ownerWords().Name} already answered that question card.`,
   };
 });
 
 export const nukoBotQuestionCloseHandler = McpToolAccess.actsAsCaller(nukoBotQuestionCloseAction);
+
+const OptionChoice = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(0),
+  Schema.isLessThan(NUKO_BOT_QUESTION_OPTIONS_MAX),
+);
+
+const AnswerParameters = Schema.Struct({
+  questionId: NukoBotQuestionId.annotate({
+    description:
+      "The open card's questionId, from reportsOpenQuestions in t3_bot_memory_read or t3_bot_ask.",
+  }),
+  option: Schema.optional(OptionChoice).annotate({
+    description: "0-based index of the chosen option on a single-choice card.",
+  }),
+  options: Schema.optional(
+    Schema.Array(OptionChoice).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(NUKO_BOT_QUESTION_OPTIONS_MAX),
+    ),
+  ).annotate({
+    description: "0-based indices of the chosen options on a multiSelect card.",
+  }),
+  text: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(4000))).annotate({
+    description:
+      "Plain-text answer (alone, or alongside options on a multiSelect card). Never include secrets.",
+  }),
+});
+
+/** Chief-of-staff Bot answers an open decision card from a Bot that reports to it. */
+export const NukoBotQuestionAnswer = Tool.make("t3_bot_question_answer", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    BotService.BotService,
+  ],
+  description:
+    "Chief of staff only: answer an open decision card from a Bot that reports to you (reportsOpenQuestions in t3_bot_memory_read), except owner-only cards (draft sends and safety cards). The card closes showing your name, and the answer goes to the asking Bot as your chief-of-staff decision.",
+  parameters: AnswerParameters,
+  success: Schema.Struct({ answered: Schema.Boolean, next: Schema.String }),
+})
+  .annotate(Tool.Title, "Answer a reporting Bot's question card")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+const parseChiefAnswer = (
+  input: typeof AnswerParameters.Type,
+): Effect.Effect<NukoBotQuestionAnswerValue, OrchestratorMcpFailure> => {
+  if (input.option !== undefined && input.options !== undefined) {
+    return Effect.fail(failure("Pass either option or options, not both."));
+  }
+  if (input.option !== undefined && input.text !== undefined) {
+    return Effect.fail(failure("Pass either option or text, not both."));
+  }
+  if (input.text !== undefined && holdsSecret(input.text)) {
+    return Effect.fail(
+      failure("Do not put secrets or credentials in a question card answer.", "capability_denied"),
+    );
+  }
+  if (input.option !== undefined) return Effect.succeed({ option: input.option });
+  if (input.options !== undefined) {
+    return Effect.succeed(
+      input.text === undefined
+        ? { options: input.options }
+        : { options: input.options, text: input.text },
+    );
+  }
+  if (input.text !== undefined) return Effect.succeed({ text: input.text });
+  return Effect.fail(failure("Pass option, options, or text to answer the question card."));
+};
+
+export const nukoBotQuestionAnswerAction = Effect.fn("Nuko.botQuestionAnswer")(function* (
+  input: typeof AnswerParameters.Type,
+) {
+  const { callerId } = yield* requireBotCaller(
+    "Only the chief-of-staff Bot can answer another Bot's question card.",
+  );
+  const answer = yield* parseChiefAnswer(input);
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const bots = yield* BotService.BotService;
+  const caller = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
+  if (
+    !nukoIsBot(caller) ||
+    caller.archivedAt !== null ||
+    caller.deletedAt !== null ||
+    caller.botConfig.chief !== true
+  ) {
+    return yield* failure(
+      "Only the chief-of-staff Bot can answer another Bot's question card.",
+      "capability_denied",
+    );
+  }
+  const chat = yield* Effect.serviceOption(NukoBotChat);
+  const delivery = yield* Effect.serviceOption(NukoQuestionDelivery);
+  if (Option.isNone(chat) || Option.isNone(delivery)) {
+    return yield* failure("This server cannot answer question cards.");
+  }
+  const card = yield* chat.value.delivery
+    .find(input.questionId)
+    .pipe(Effect.mapError((error) => failure(error.message)));
+  if (card === null || card.shared !== null) {
+    return yield* failure("That question card was not found.");
+  }
+  const owner = ownerWords();
+  if (card.botThreadId === callerId) {
+    return yield* failure(
+      `Only ${owner.name} can answer your own question cards.`,
+      "capability_denied",
+    );
+  }
+  const others = yield* bots.otherBots(callerId).pipe(Effect.orElseSucceed(() => []));
+  const shells = yield* Effect.forEach(
+    others,
+    ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+    { concurrency: 8 },
+  );
+  const liveOthers = shells
+    .filter((candidate) => nukoIsBot(candidate))
+    .filter((candidate) => candidate.archivedAt === null && candidate.deletedAt === null);
+  const roster = [caller, ...liveOthers];
+  if (!nukoReportsUpTo(card.botThreadId, callerId, roster)) {
+    return yield* failure(
+      "You can only answer question cards for live Bots that report to you.",
+      "capability_denied",
+    );
+  }
+  if (card.ownerOnly) {
+    return yield* failure(`Only ${owner.name} can answer this card.`, "capability_denied");
+  }
+  if (card.announcePending) {
+    return yield* failure(
+      "That question card is still syncing across linked machines; wait a moment and try again.",
+    );
+  }
+  if (card.closed) {
+    return { answered: false, next: "That question card is already closed." };
+  }
+  if (card.status !== "open") {
+    return {
+      answered: false,
+      next:
+        card.answeredBy !== null
+          ? `${card.answeredBy.name} (chief of staff) already answered that question card.`
+          : `${owner.Name} already answered that question card.`,
+    };
+  }
+  if (holdsSecret(nukoQuestionAnswerText(card.question, card.options, answer))) {
+    return yield* failure(
+      "Do not put secrets or credentials in a question card answer.",
+      "capability_denied",
+    );
+  }
+  const chiefName = caller.title.trim() || "Chief of staff";
+  const askingBot = liveOthers.find((candidate) => candidate.id === card.botThreadId);
+  const askingName = askingBot?.title.trim() || "the Bot";
+  const { accepted, question } = yield* delivery.value
+    .answerAsBot({
+      threadId: card.botThreadId,
+      questionId: input.questionId,
+      answer,
+      answeredBy: { botThreadId: callerId, name: chiefName },
+    })
+    .pipe(Effect.mapError((error) => failure(error.message)));
+  if (!accepted) {
+    return {
+      answered: false,
+      next:
+        question.closed !== undefined
+          ? "That question card is already closed."
+          : question.answeredBy !== undefined
+            ? `${question.answeredBy.name} (chief of staff) already answered that question card.`
+            : `${owner.Name} already answered that question card.`,
+    };
+  }
+  return {
+    answered: true,
+    next: `Answered ${askingName}'s card (questionId ${input.questionId}). The card is closed and the answer will be delivered to ${askingName} as your chief-of-staff decision.`,
+  };
+});
+
+export const nukoBotQuestionAnswerHandler = McpToolAccess.actsAsCaller(nukoBotQuestionAnswerAction);

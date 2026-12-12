@@ -19,6 +19,8 @@ import {
   type NukoQuestionDismissInput,
   type NukoSidebarLayout,
   ThreadId,
+  nukoIsBot,
+  nukoReportsUpTo,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -35,11 +37,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as BotService from "../../bots/BotService.ts";
+import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../../config.ts";
 import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
+import { holdsSecret } from "../memory/secrets.ts";
 import {
   nukoDraftEditOf,
   nukoDraftSameMail,
@@ -103,9 +107,11 @@ import {
   findQuestionForSource,
   insertQuestion,
   insertSharedRow,
+  isOwnerOnlyCardRow,
   listWaitingSharedRows,
   shareAnswerRow,
   listOpenQuestions,
+  listOpenQuestionsForBots,
   listOpenSourcedQuestions,
   listQuestions,
   listNewestFailedQuestions,
@@ -185,6 +191,12 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   /** After Send on an email the server sends through Behest; null otherwise. */
   readonly mailState: QuestionMailState | null;
   readonly mailRecord: QuestionMailRecord;
+  /** Chief-of-staff Bot that answered the card; null when the owner answered or card is open. */
+  readonly answeredBy: { readonly botThreadId: ThreadId; readonly name: string } | null;
+  /** True when the card is marked owner-only (draft send or RSI safety card). */
+  readonly ownerOnly: boolean;
+  /** True while the card is still waiting on linked-machine subject deduplication. */
+  readonly announcePending: boolean;
 }
 
 /** A Bot keeps at most this many question cards open; Julio answers before it asks more. */
@@ -248,7 +260,12 @@ export class NukoBotChat extends Context.Service<
         readonly questionId: string;
         readonly drawn: boolean;
         /** Another Bot's card already relays this worker question; no card was made. */
-        readonly relayedBy?: { readonly botThreadId: ThreadId; readonly answered: boolean };
+        readonly relayedBy?: {
+          readonly botThreadId: ThreadId;
+          readonly answered: boolean;
+          readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string };
+          readonly ownerOnly?: boolean;
+        };
         /** The stored card, when this ask found one: draw it, not what this ask said. */
         readonly card?: {
           readonly question: string;
@@ -277,6 +294,8 @@ export class NukoBotChat extends Context.Service<
       readonly questionId: string;
       readonly answer: NukoBotQuestionAnswer;
       readonly source: "web" | "mobile";
+      /** Set when the chief-of-staff Bot answers for the owner; absent when the owner answers. */
+      readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string };
     }) => Effect.Effect<
       { readonly accepted: boolean; readonly question: NukoBotQuestion },
       NukoBotChatError
@@ -302,6 +321,19 @@ export class NukoBotChat extends Context.Service<
       ReadonlyArray<{
         readonly questionId: string;
         readonly question: string;
+        readonly createdAt: string;
+      }>,
+      NukoBotChatError
+    >;
+    /** Open question cards across reporting Bots, oldest first, for the chief's memory read. */
+    readonly openQuestionsForBots: (botThreadIds: ReadonlyArray<ThreadId>) => Effect.Effect<
+      ReadonlyArray<{
+        readonly questionId: string;
+        readonly botThreadId: ThreadId;
+        readonly question: string;
+        readonly options: ReadonlyArray<NukoBotQuestionOption>;
+        readonly multiSelect: boolean;
+        readonly ownerOnly: boolean;
         readonly createdAt: string;
       }>,
       NukoBotChatError
@@ -401,6 +433,7 @@ export class NukoBotChat extends Context.Service<
           readonly multiSelect: boolean;
           readonly answer: NukoBotQuestionAnswer;
           readonly answerSource: "web" | "mobile";
+          readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string };
         },
       ) => Effect.Effect<boolean, NukoBotChatError>;
       /** Closes an open card whose Bot was archived or removed, so it no longer holds its subject. */
@@ -469,19 +502,83 @@ export const nukoSettleInstructionCards = (botThreadId: ThreadId) =>
   );
 
 /** Open question cards for `t3_bot_memory_read`; omitted when empty or unavailable. */
-export const nukoReadOpenQuestions = (botThreadId: ThreadId) =>
-  Effect.serviceOption(NukoBotChat).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed({}),
-        onSome: (chat) =>
-          chat.openQuestions(botThreadId).pipe(
-            Effect.map((openQuestions) => (openQuestions.length === 0 ? {} : { openQuestions })),
-            Effect.orElseSucceed(() => ({})),
-          ),
-      }),
-    ),
-  );
+export const nukoReadOpenQuestions = Effect.fn("NukoBotChat.readOpenQuestions")(function* (
+  botThreadId: ThreadId,
+  bots?: Pick<BotService.BotService["Service"], "otherBots">,
+  threads?: Pick<ThreadManagementService.ThreadManagementServiceShape, "getThreadShell">,
+): Effect.fn.Return<{
+  readonly openQuestions?: ReadonlyArray<{
+    readonly questionId: string;
+    readonly question: string;
+    readonly createdAt: string;
+  }>;
+  readonly reportsOpenQuestions?: ReadonlyArray<{
+    readonly questionId: string;
+    readonly botThreadId: ThreadId;
+    readonly botName: string;
+    readonly question: string;
+    readonly options: ReadonlyArray<NukoBotQuestionOption>;
+    readonly multiSelect?: boolean;
+    readonly ownerOnly?: true;
+    readonly createdAt: string;
+  }>;
+}> {
+  const chatOpt = yield* Effect.serviceOption(NukoBotChat);
+  if (Option.isNone(chatOpt)) return {};
+  const chat = chatOpt.value;
+  const openQuestions = yield* chat.openQuestions(botThreadId).pipe(Effect.orElseSucceed(() => []));
+  let reportsOpenQuestions: ReadonlyArray<{
+    readonly questionId: string;
+    readonly botThreadId: ThreadId;
+    readonly botName: string;
+    readonly question: string;
+    readonly options: ReadonlyArray<NukoBotQuestionOption>;
+    readonly multiSelect?: boolean;
+    readonly ownerOnly?: true;
+    readonly createdAt: string;
+  }> = [];
+  if (bots !== undefined && threads !== undefined) {
+    const self = yield* threads.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null));
+    if (
+      nukoIsBot(self) &&
+      self.archivedAt === null &&
+      self.deletedAt === null &&
+      self.botConfig.chief === true
+    ) {
+      const others = yield* bots.otherBots(botThreadId).pipe(Effect.orElseSucceed(() => []));
+      const shells = yield* Effect.forEach(
+        others,
+        ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+        { concurrency: 8 },
+      );
+      const liveOthers = shells
+        .filter((shell) => nukoIsBot(shell))
+        .filter((shell) => shell.archivedAt === null && shell.deletedAt === null);
+      const roster = [self, ...liveOthers];
+      const reporting = liveOthers.filter((bot) => nukoReportsUpTo(bot.id, self.id, roster));
+      if (reporting.length > 0) {
+        const nameById = new Map(reporting.map((bot) => [bot.id, bot.title.trim() || "a Bot"]));
+        const cards = yield* chat
+          .openQuestionsForBots(reporting.map((bot) => bot.id))
+          .pipe(Effect.orElseSucceed(() => []));
+        reportsOpenQuestions = cards.map((card) => ({
+          questionId: card.questionId,
+          botThreadId: card.botThreadId,
+          botName: nameById.get(card.botThreadId) ?? "a Bot",
+          question: card.question,
+          options: card.options,
+          ...(card.multiSelect === true ? { multiSelect: true } : {}),
+          ...(card.ownerOnly === true ? { ownerOnly: true as const } : {}),
+          createdAt: card.createdAt,
+        }));
+      }
+    }
+  }
+  return {
+    ...(openQuestions.length === 0 ? {} : { openQuestions }),
+    ...(reportsOpenQuestions.length === 0 ? {} : { reportsOpenQuestions }),
+  };
+});
 
 // What a decided card lists; the proposal itself keeps every line.
 const MAX_CARD_LINES = 10;
@@ -743,6 +840,16 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
     status: row.status === "open" ? "open" : "answered",
     answer: shown,
     ...(answer === null ? {} : { picked }),
+    ...(row.status === "answered" &&
+    row.answered_by_bot_id !== null &&
+    row.answered_by_name !== null
+      ? {
+          answeredBy: {
+            botThreadId: ThreadId.make(row.answered_by_bot_id),
+            name: row.answered_by_name,
+          },
+        }
+      : {}),
     answeredAt: row.status === "open" ? null : row.answered_at,
     // A row an earlier build answered has no delivery: its answer was sent before it was recorded.
     delivery: row.status === "open" ? null : (row.delivery ?? "delivered"),
@@ -799,6 +906,12 @@ const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   startRequested: row.start_requested === 1,
   mailState: row.mail_state,
   mailRecord: parseMailRecord(row.mail_json),
+  answeredBy:
+    row.answered_by_bot_id !== null && row.answered_by_name !== null
+      ? { botThreadId: ThreadId.make(row.answered_by_bot_id), name: row.answered_by_name }
+      : null,
+  ownerOnly: isOwnerOnlyCardRow(row),
+  announcePending: row.announce_pending === 1,
 });
 
 const parseMailRecord = (json: string | null): QuestionMailRecord => {
@@ -837,7 +950,11 @@ export const nukoSubjectCardOf = (
   options: question.options,
   multiSelect: question.multiSelect,
   ...(question.status !== "open" && question.answer !== null
-    ? { answer: question.answer, answerSource: question.answerSource }
+    ? {
+        answer: question.answer,
+        answerSource: question.answerSource,
+        ...(question.answeredBy === null ? {} : { answeredBy: question.answeredBy }),
+      }
     : {}),
   ...(question.status !== "open" && question.answeredAt !== null
     ? { answeredAt: question.answeredAt }
@@ -1148,12 +1265,21 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       );
       if (relayed === null) return undefined;
       if (relayed.bot_thread_id !== input.botThreadId || relayed.status !== "open") {
+        const answeredBy =
+          relayed.answered_by_bot_id !== null && relayed.answered_by_name !== null
+            ? {
+                botThreadId: ThreadId.make(relayed.answered_by_bot_id),
+                name: relayed.answered_by_name,
+              }
+            : undefined;
         return {
           questionId: relayed.question_id,
           drawn: true,
           relayedBy: {
             botThreadId: ThreadId.make(relayed.bot_thread_id),
             answered: relayed.status !== "open",
+            ...(answeredBy === undefined ? {} : { answeredBy }),
+            ...(isOwnerOnlyCardRow(relayed) ? { ownerOnly: true } : {}),
           },
         };
       }
@@ -1453,6 +1579,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if (row === null || row.bot_thread_id !== input.threadId) {
       return yield* failure("That question is not this Bot's.");
     }
+    if (input.answeredBy !== undefined && isOwnerOnlyCardRow(row)) {
+      return yield* failure(`Only ${ownerWords().name} can answer this card.`);
+    }
+    if (input.answeredBy !== undefined && row.announce_pending === 1) {
+      return yield* failure(
+        "That question card is still syncing across linked machines; wait a moment and try again.",
+      );
+    }
     let answer = normalAnswer(input.answer);
     const optionCount = parseList<NukoBotQuestionOption>(row.options_json).length;
     const picked = "option" in answer ? [answer.option] : "options" in answer ? answer.options : [];
@@ -1466,15 +1600,22 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if (typeof drafted === "string") return yield* failure(drafted);
     answer = drafted;
     // The statement itself decides who answered first; no lock, and nothing to undo.
-    const won = yield* recordAnswerRow(sql, row.question_id, answer, input.source, yield* now).pipe(
-      Effect.mapError(() => failure("Your answer could not be saved. Try again.")),
-    );
+    const won = yield* recordAnswerRow(
+      sql,
+      row.question_id,
+      answer,
+      input.source,
+      yield* now,
+      input.answeredBy,
+    ).pipe(Effect.mapError(() => failure("Your answer could not be saved. Try again.")));
     const after = (yield* readQuestion(input.questionId)) ?? row;
     if (won) yield* notify(input.threadId);
     const stored = parseAnswer(after.answer_json);
+    const sameAnswerer =
+      (after.answered_by_bot_id ?? null) === (input.answeredBy?.botThreadId ?? null);
     return {
-      // The same answer again, such as a retry whose first reply was lost, is still his answer.
-      accepted: won || (stored !== null && sameAnswer(stored, answer)),
+      // The same answer again, such as a retry whose first reply was lost, is still accepted.
+      accepted: won || (sameAnswerer && stored !== null && sameAnswer(stored, answer)),
       question: questionOf(after),
     };
   });
@@ -1525,6 +1666,33 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       question: row.question,
       createdAt: row.created_at,
     }));
+  });
+
+  const openQuestionsForBots: NukoBotChat["Service"]["openQuestionsForBots"] = Effect.fn(
+    "NukoBotChat.openQuestionsForBots",
+  )(function* (botThreadIds: ReadonlyArray<ThreadId>) {
+    if (botThreadIds.length === 0) return [];
+    const rows = yield* listOpenQuestionsForBots(sql, botThreadIds).pipe(
+      Effect.mapError(unreadable),
+    );
+    return rows
+      .map((row) => ({
+        questionId: row.question_id,
+        botThreadId: ThreadId.make(row.bot_thread_id),
+        question: row.question,
+        options: parseList<NukoBotQuestionOption>(row.options_json),
+        multiSelect: row.multi_select === 1,
+        ownerOnly: isOwnerOnlyCardRow(row),
+        createdAt: row.created_at,
+      }))
+      .filter(
+        (card) =>
+          !holdsSecret(card.question) &&
+          card.options.every(
+            (opt) =>
+              !holdsSecret(opt.label) && (opt.detail === undefined || !holdsSecret(opt.detail)),
+          ),
+      );
   });
 
   const readWaiting = Effect.all([
@@ -1805,6 +1973,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     dismissQuestion,
     closeQuestion,
     openQuestions,
+    openQuestionsForBots,
     questionsWaiting,
     proposalsWaiting,
     delivery,

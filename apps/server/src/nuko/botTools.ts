@@ -15,8 +15,10 @@ import {
 } from "./botApprovalTool.ts";
 import {
   NukoBotAsk,
+  NukoBotQuestionAnswer,
   NukoBotQuestionClose,
   nukoBotAskHandler,
+  nukoBotQuestionAnswerHandler,
   nukoBotQuestionCloseHandler,
 } from "./botChat/askTool.ts";
 import { NukoPeerSharedAsk, nukoPeerSharedAskHandler } from "./botChat/sharedAskPeer.ts";
@@ -134,6 +136,7 @@ export const NukoBotTools = [
   NukoPeerSharedAsk,
   NukoPeerUserActivity,
   NukoBotAlreadyHandled,
+  NukoBotQuestionAnswer,
   NukoBotQuestionClose,
   NukoBotList,
   NukoBotMessage,
@@ -184,6 +187,7 @@ export const nukoBotHandlers = {
   t3_bot_promises: nukoBotPromisesHandler,
   t3_bot_voice: nukoBotVoiceHandler,
   t3_bot_ask: nukoBotAskHandler,
+  t3_bot_question_answer: nukoBotQuestionAnswerHandler,
   t3_bot_question_close: nukoBotQuestionCloseHandler,
   t3_bot_list: nukoBotListHandler,
   t3_bot_message: nukoBotMessageHandler,

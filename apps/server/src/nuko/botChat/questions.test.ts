@@ -24,6 +24,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as BotService from "../../bots/BotService.ts";
 import { makeOrchestration, provideBots } from "../../bots/BotTestkit.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -31,12 +32,18 @@ import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionSt
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoPreCompactionFlushText } from "../botCompaction.ts";
+import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { DREAM_WAKE_ID_PREFIX } from "../memory/dream.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
-import { nukoBotAskAction, nukoBotQuestionCloseAction } from "./askTool.ts";
+import {
+  nukoBotAskAction,
+  nukoBotQuestionAnswerAction,
+  nukoBotQuestionCloseAction,
+} from "./askTool.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import {
   makeNukoQuestionDelivery,
+  NukoQuestionDelivery,
   NUKO_ANSWER_DELIVERY_WAIT_MS,
   nukoQuestionAnswerText,
 } from "./questions.ts";
@@ -1871,4 +1878,357 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect(
+  "chief of staff sees and answers reporting Bots' forJulio cards with chief provenance while blocking onlyJulio cards",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const chiefId = ThreadId.make("bot-chief-nico");
+      const reporterId = ThreadId.make("bot-miami-web-ai");
+      const peerId = ThreadId.make("bot-unassigned-peer");
+      const followerId = ThreadId.make("bot-follower");
+
+      const dispatched: Array<Record<string, unknown>> = [];
+      const bots: Record<
+        string,
+        {
+          readonly id: ThreadId;
+          readonly title: string;
+          readonly archivedAt: string | null;
+          readonly deletedAt: string | null;
+          readonly botConfig: ThreadBotConfig;
+        }
+      > = {
+        [chiefId]: {
+          id: chiefId,
+          title: "Nico",
+          archivedAt: null,
+          deletedAt: null,
+          botConfig: { enabled: true, muteChildren: false, chief: true, actsForMe: true },
+        },
+        [reporterId]: {
+          id: reporterId,
+          title: "Miami Web AI",
+          archivedAt: null,
+          deletedAt: null,
+          botConfig: { enabled: true, muteChildren: false, reportsTo: chiefId },
+        },
+        [followerId]: {
+          id: followerId,
+          title: "QA Bot",
+          archivedAt: null,
+          deletedAt: null,
+          botConfig: { enabled: true, muteChildren: false, reportsTo: chiefId },
+        },
+        [peerId]: {
+          id: peerId,
+          title: "Independent",
+          archivedAt: null,
+          deletedAt: null,
+          botConfig: { enabled: true, muteChildren: false, chief: true },
+        },
+      };
+
+      const makeShell = (id: ThreadId) => {
+        const entry = bots[id];
+        if (entry === undefined) return null;
+        return {
+          ...entry,
+          lineage: { parentThreadId: null },
+          activeRunId: null,
+        };
+      };
+
+      const projections = {
+        findThread: (id: ThreadId) => Effect.succeed(makeShell(id)),
+        getMessagesById: () => Effect.succeed(new Map()),
+        getRun: () => Effect.undefined,
+        getThreadRecords: () => Effect.succeed({ runs: [], turnItems: [] }),
+        hasRunInterruptRequest: () => Effect.succeed(false),
+        findFirstManualContinuation: () => Effect.undefined,
+      } as unknown as ProjectionStoreV2Shape;
+
+      const delivery = yield* makeNukoQuestionDelivery({
+        chat,
+        projections,
+        dispatch: (command) => {
+          dispatched.push(command as unknown as Record<string, unknown>);
+          return Effect.succeed({ sequence: dispatched.length } as never);
+        },
+        continuationPending: () => Effect.succeed(false),
+        stopRequestedSince: () => Effect.succeed(false),
+      });
+
+      const threadsService = {
+        getThreadShell: (id: ThreadId) => Effect.succeed(makeShell(id)),
+      } as unknown as ThreadManagementService.ThreadManagementService["Service"];
+
+      const botService = {
+        isBot: (id: ThreadId) => Effect.succeed(id in bots),
+        otherBots: (id: ThreadId) =>
+          Effect.succeed(
+            Object.values(bots)
+              .filter((bot) => bot.id !== id)
+              .map((bot) => ({ threadId: bot.id })),
+          ),
+      } as unknown as BotService.BotService["Service"];
+
+      const scopeFor = (id: ThreadId) =>
+        ({
+          environmentId: EnvironmentId.make("env-home"),
+          requestNamespace: "mcp",
+          thread: { threadId: id, bot: true, subagent: false },
+        }) as unknown as McpInvocationContext.McpInvocationScope;
+
+      const runWith = <
+        A,
+        E,
+        R extends
+          | McpInvocationContext.McpInvocationContext
+          | ThreadManagementService.ThreadManagementService
+          | BotService.BotService
+          | NukoBotChat.NukoBotChat
+          | NukoQuestionDelivery,
+      >(
+        callerId: ThreadId,
+        effect: Effect.Effect<A, E, R>,
+      ) =>
+        effect.pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(callerId)),
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threadsService),
+          Effect.provideService(BotService.BotService, botService),
+          Effect.provideService(NukoQuestionDelivery, delivery),
+        );
+
+      // 1. Reporter opens a forJulio card, a draft (onlyJulio) card, and an RSI (onlyJulio) card.
+      const { questionId: mergeCardId } = yield* chat.ask({
+        botThreadId: reporterId,
+        question: "Merge PR #1559?",
+        options: [{ label: "Yes" }, { label: "No" }],
+        runId: null,
+        subject: "subject:github.com/acme/web#1559",
+      });
+      const { questionId: draftCardId } = yield* chat.ask({
+        botThreadId: reporterId,
+        question: "Send this email?",
+        options: [{ label: "Send" }, { label: "Discard" }],
+        draft: { kind: "email", to: "a@example.com", subject: "Hi", body: "Hello" },
+        runId: null,
+      });
+      const { questionId: rsiCardId } = yield* chat.ask({
+        botThreadId: reporterId,
+        question: "Approve RSI policy change?",
+        options: [{ label: "Approve" }, { label: "Reject" }],
+        subject: "rsi:approval:imp-1:1",
+        runId: null,
+      });
+      const { questionId: boxCardId } = yield* chat.ask({
+        botThreadId: reporterId,
+        question: "Delete held box with uncommitted changes?",
+        options: [{ label: "Delete the box" }, { label: "Keep it" }],
+        subject: "subject:nuko-box-kept/box-1",
+        runId: null,
+      });
+      const { questionId: secretOptionCardId } = yield* chat.ask({
+        botThreadId: reporterId,
+        question: "Which token option?",
+        options: [
+          { label: "Use ghp_1234567890abcdefghijklmnopqrstuvwxyz1234" },
+          { label: "Cancel" },
+        ],
+        runId: null,
+      });
+      const { questionId: pendingAnnounceCardId } = yield* chat.ask({
+        botThreadId: reporterId,
+        question: "Syncing across machines?",
+        options: [{ label: "Yes" }, { label: "No" }],
+        subject: "subject:github.com/acme/web#1560",
+        holdAnnounce: true,
+        runId: null,
+      });
+      const { questionId: ownCardId } = yield* chat.ask({
+        botThreadId: chiefId,
+        question: "Approve Nico's own question?",
+        options: [{ label: "Yes" }, { label: "No" }],
+        runId: null,
+      });
+      const { questionId: peerCardId } = yield* chat.ask({
+        botThreadId: peerId,
+        question: "Independent Bot card?",
+        options: [{ label: "Yes" }, { label: "No" }],
+        runId: null,
+      });
+
+      // 2. Chief sees reporting Bot's open cards in reportsOpenQuestions, with ownerOnly flags,
+      //    while credential-bearing cards and announce_pending cards are withheld.
+      const chiefMemory = yield* runWith(
+        chiefId,
+        NukoBotChat.nukoReadOpenQuestions(chiefId, botService, threadsService),
+      );
+      const listed = chiefMemory.reportsOpenQuestions ?? [];
+      assert.deepStrictEqual(
+        listed.map((c) => ({ id: c.questionId, bot: c.botName, ownerOnly: c.ownerOnly ?? false })),
+        [
+          { id: mergeCardId, bot: "Miami Web AI", ownerOnly: false },
+          { id: draftCardId, bot: "Miami Web AI", ownerOnly: true },
+          { id: rsiCardId, bot: "Miami Web AI", ownerOnly: true },
+          { id: boxCardId, bot: "Miami Web AI", ownerOnly: true },
+        ],
+      );
+
+      // 3. Another reporting Bot follows the same subject card before it is answered.
+      const followerAsk = yield* runWith(
+        followerId,
+        nukoBotAskAction({
+          question: "Merge PR #1559?",
+          options: [{ label: "Yes" }, { label: "No" }],
+          subject: "https://github.com/acme/web/pull/1559",
+        }),
+      );
+      assert.include(followerAsk.next, "already asked");
+
+      // 4. Chief asking about the same subject gets told it can answer directly with t3_bot_question_answer.
+      const chiefSubjectAsk = yield* runWith(
+        chiefId,
+        nukoBotAskAction({
+          question: "Merge PR #1559?",
+          options: [{ label: "Yes" }, { label: "No" }],
+          subject: "https://github.com/acme/web/pull/1559",
+        }),
+      );
+      assert.include(chiefSubjectAsk.next, "t3_bot_question_answer");
+      assert.include(chiefSubjectAsk.next, mergeCardId);
+
+      // 5. Non-chief Bot, own card, non-reporting Bot, onlyJulio cards, and secret text are denied.
+      const nonChiefErr = yield* runWith(
+        reporterId,
+        nukoBotQuestionAnswerAction({ questionId: mergeCardId, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(nonChiefErr.code, "capability_denied");
+
+      const ownErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: ownCardId, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(ownErr.code, "capability_denied");
+
+      const peerErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: peerCardId, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(peerErr.code, "capability_denied");
+
+      const draftErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: draftCardId, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(draftErr.code, "capability_denied");
+
+      const rsiErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: rsiCardId, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(rsiErr.code, "capability_denied");
+
+      const boxErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: boxCardId, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(boxErr.code, "capability_denied");
+
+      const secretOptionErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: secretOptionCardId, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(secretOptionErr.code, "capability_denied");
+
+      const pendingAnnounceErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: pendingAnnounceCardId, option: 0 }),
+      ).pipe(Effect.flip);
+      assert.include(pendingAnnounceErr.message, "still syncing");
+
+      const secretErr = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({
+          questionId: mergeCardId,
+          text: "Use token ghp_1234567890abcdefghijklmnopqrstuvwxyz1234",
+        }),
+      ).pipe(Effect.flip);
+      assert.strictEqual(secretErr.code, "capability_denied");
+
+      // Direct service-layer guard also blocks chief answers on onlyJulio cards.
+      const directRsiErr = yield* chat
+        .recordAnswer({
+          threadId: reporterId,
+          questionId: rsiCardId,
+          answer: { option: 0 },
+          source: "web",
+          answeredBy: { botThreadId: chiefId, name: "Nico" },
+        })
+        .pipe(Effect.flip);
+      assert.include(directRsiErr.message, "Only Julio");
+
+      // 6. Chief answers the reporting Bot's forJulio card -> closes with answeredBy and delivers with chief provenance.
+      const answered = yield* runWith(
+        chiefId,
+        nukoBotQuestionAnswerAction({ questionId: mergeCardId, option: 0 }),
+      );
+      assert.isTrue(answered.answered);
+      const state = yield* chat.questionState(mergeCardId);
+      assert.strictEqual(state?.status, "answered");
+      assert.deepStrictEqual(state?.answeredBy, { botThreadId: chiefId, name: "Nico" });
+
+      yield* delivery.reconcile;
+      const reporterMsg = dispatched.find(
+        (cmd) => cmd.type === "message.dispatch" && cmd.threadId === reporterId,
+      );
+      assert.isDefined(reporterMsg);
+      assert.strictEqual(reporterMsg?.createdBy, "agent");
+      assert.strictEqual(reporterMsg?.creationSource, "server");
+      assert.strictEqual(reporterMsg?.senderThreadId, chiefId);
+      assert.deepStrictEqual(reporterMsg?.nukoBotTurn, { bot: "Nico", actsForMe: true });
+      assert.isFalse(
+        nukoIsJulioMessage(reporterMsg as unknown as Parameters<typeof nukoIsJulioMessage>[0]),
+      );
+      assert.include(
+        String(reporterMsg?.text),
+        "Nuko: Nico (chief of staff) answered this decision card for Julio.",
+      );
+
+      // Shared follower also receives the chief's answer with chief provenance, never as Julio's own message.
+      const followerMsg = dispatched.find(
+        (cmd) => cmd.type === "message.dispatch" && cmd.threadId === followerId,
+      );
+      assert.isDefined(followerMsg);
+      assert.strictEqual(followerMsg?.createdBy, "agent");
+      assert.strictEqual(followerMsg?.creationSource, "server");
+      assert.strictEqual(followerMsg?.senderThreadId, chiefId);
+      assert.deepStrictEqual(followerMsg?.nukoBotTurn, { bot: "Nico", actsForMe: true });
+      assert.isFalse(
+        nukoIsJulioMessage(followerMsg as unknown as Parameters<typeof nukoIsJulioMessage>[0]),
+      );
+      assert.include(String(followerMsg?.text), "Nico (chief of staff) answered this");
+
+      // 7. Repeat ask and close attempts credit Nico (chief of staff), never Julio.
+      const repeatAsk = yield* runWith(
+        reporterId,
+        nukoBotAskAction({
+          question: "Merge PR #1559?",
+          options: [{ label: "Yes" }, { label: "No" }],
+          subject: "https://github.com/acme/web/pull/1559",
+        }),
+      );
+      assert.include(repeatAsk.next, "Nico (chief of staff) already answered");
+      assert.notInclude(repeatAsk.next, "Julio already answered");
+
+      const closeAttempt = yield* runWith(
+        reporterId,
+        nukoBotQuestionCloseAction({ questionId: mergeCardId, reason: "Obsolete" }),
+      );
+      assert.isFalse(closeAttempt.closed);
+      assert.include(closeAttempt.next, "Nico (chief of staff) already answered");
+    }).pipe(Effect.provide(chatLayer())),
 );

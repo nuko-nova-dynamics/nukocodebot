@@ -375,17 +375,37 @@ function QuestionCard(props: {
       {view.status === "answered" ? (
         <div className="flex min-h-6 items-center gap-2 px-2 pt-0.5 text-2xs text-muted-foreground">
           {view.delivery === "delivered" ? (
-            <T context="a Bot's question card that Julio answered">Answered</T>
+            view.answeredBy !== null ? (
+              gt({
+                context: "a Bot's question card that the chief-of-staff Bot answered",
+              })`Answered by ${{ name: view.answeredBy.name }}`
+            ) : (
+              <T context="a Bot's question card that Julio answered">Answered</T>
+            )
           ) : view.delivery === "waiting" ? (
-            <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
-              Answered. Waiting for the Bot.
-            </T>
+            view.answeredBy !== null ? (
+              gt({
+                context:
+                  "a Bot's question card: the chief-of-staff Bot answered, and the answer waits for the asking Bot",
+              })`Answered by ${{ name: view.answeredBy.name }}. Waiting for the Bot.`
+            ) : (
+              <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
+                Answered. Waiting for the Bot.
+              </T>
+            )
           ) : (
             <>
               <span className="text-warning-foreground">
-                <T context="a Bot's question card: Julio's answer did not reach the Bot">
-                  Your answer did not reach the Bot.
-                </T>
+                {view.answeredBy !== null ? (
+                  gt({
+                    context:
+                      "a Bot's question card: the chief-of-staff Bot's answer did not reach the asking Bot",
+                  })`${{ name: view.answeredBy.name }}'s answer did not reach the Bot.`
+                ) : (
+                  <T context="a Bot's question card: Julio's answer did not reach the Bot">
+                    Your answer did not reach the Bot.
+                  </T>
+                )}
               </span>
               <Button
                 size="xs"

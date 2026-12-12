@@ -2522,6 +2522,7 @@ it.effect(
           "t3_bot_project_lookup", // nuko: P9 adds a Bot's projects
           "t3_bot_projects_update", // nuko: P9 adds a Bot's projects
           "t3_bot_promises", // nuko: Julio's promises for the morning brief
+          "t3_bot_question_answer", // nuko: chief-of-staff Bot answers reporting Bots' decision cards
           "t3_bot_question_close", // nuko: close an open question card when answered in chat or obsolete
           "t3_bot_run", // nuko: short commands on linked machines
           "t3_bot_skill", // nuko: skills a Bot's provider can't load itself

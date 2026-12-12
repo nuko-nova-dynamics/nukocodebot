@@ -4,6 +4,7 @@ import {
   NukoBotQuestionId,
   NukoBotQuestionOption,
   OrchestratorMcpFailure,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -38,6 +39,12 @@ export const NukoSubjectCardSchema = Schema.Struct({
   multiSelect: Schema.Boolean,
   answer: Schema.optional(NukoBotQuestionAnswer),
   answerSource: Schema.optional(Schema.Literals(["web", "mobile"])),
+  answeredBy: Schema.optional(
+    Schema.Struct({
+      botThreadId: ThreadId,
+      name: Schema.String,
+    }),
+  ),
   movedTo: Schema.optional(SharedCard),
   answeredAt: Schema.optional(Schema.String),
 });
