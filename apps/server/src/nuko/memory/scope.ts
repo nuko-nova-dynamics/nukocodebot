@@ -1,11 +1,24 @@
 import { knownMachineNames } from "../machineNames.ts";
 import { cachedServiceAccountMappings, type ServiceAccountMapping } from "../serviceAccounts.ts";
 
+export type MemorySensitivity = "public" | "internal" | "private_owner" | "restricted";
+
+const VALID_SENSITIVITIES: ReadonlySet<string> = new Set<MemorySensitivity>([
+  "public",
+  "internal",
+  "private_owner",
+  "restricted",
+]);
+
 export interface MemoryScope {
   readonly service?: string | undefined;
   readonly account?: string | undefined;
   readonly machine?: string | undefined;
   readonly purpose?: string | undefined;
+  /** Contextual Integrity sensitivity class (Meta CIMemories / PSIVal). */
+  readonly sensitivity?: MemorySensitivity | undefined;
+  /** Contextual Integrity audience tag (e.g. "owner_only", "project:<id>", "external_ok"). */
+  readonly audience?: string | undefined;
 }
 
 export interface MemoryScopeMetadata {
@@ -49,17 +62,27 @@ const sanitizeHeaderValue = (value: string | undefined): string | undefined => {
   return cleaned === "" ? undefined : cleaned;
 };
 
+const normalizeSensitivity = (value: string | undefined): MemorySensitivity | undefined => {
+  const cleaned = sanitizeHeaderValue(value)?.toLowerCase();
+  if (cleaned === undefined || !VALID_SENSITIVITIES.has(cleaned)) return undefined;
+  return cleaned as MemorySensitivity;
+};
+
 export function normalizeMemoryScope(scope?: MemoryScope | undefined): MemoryScope | undefined {
   if (scope === undefined) return undefined;
   const service = sanitizeHeaderValue(scope.service);
   const account = sanitizeHeaderValue(scope.account);
   const machine = sanitizeHeaderValue(scope.machine);
   const purpose = sanitizeHeaderValue(scope.purpose);
+  const sensitivity = normalizeSensitivity(scope.sensitivity);
+  const audience = sanitizeHeaderValue(scope.audience);
   if (
     service === undefined &&
     account === undefined &&
     machine === undefined &&
-    purpose === undefined
+    purpose === undefined &&
+    sensitivity === undefined &&
+    audience === undefined
   ) {
     return undefined;
   }
@@ -68,6 +91,8 @@ export function normalizeMemoryScope(scope?: MemoryScope | undefined): MemorySco
     ...(account === undefined ? {} : { account }),
     ...(machine === undefined ? {} : { machine }),
     ...(purpose === undefined ? {} : { purpose }),
+    ...(sensitivity === undefined ? {} : { sensitivity }),
+    ...(audience === undefined ? {} : { audience }),
   };
 }
 
@@ -89,6 +114,10 @@ export function formatMemoryWithScope(text: string, meta?: MemoryScopeMetadata):
   if (mergedScope?.account !== undefined) scopeParts.push(`account=${mergedScope.account}`);
   if (mergedScope?.machine !== undefined) scopeParts.push(`machine=${mergedScope.machine}`);
   if (mergedScope?.purpose !== undefined) scopeParts.push(`purpose=${mergedScope.purpose}`);
+  if (mergedScope?.sensitivity !== undefined) {
+    scopeParts.push(`sensitivity=${mergedScope.sensitivity}`);
+  }
+  if (mergedScope?.audience !== undefined) scopeParts.push(`audience=${mergedScope.audience}`);
 
   const headerParts: string[] = [];
   if (scopeParts.length > 0) headerParts.push(`Scope: ${scopeParts.join("; ")}`);
@@ -108,11 +137,13 @@ export function parseScopedMemory(text: string): ParsedScopedMemory {
   const inner = match[1] ?? "";
   const body = trimmed.slice(match[0].length).trim();
   const segments = inner.split("|").map((part) => part.trim());
-  let rawScope: {
+  const rawScope: {
     service?: string | undefined;
     account?: string | undefined;
     machine?: string | undefined;
     purpose?: string | undefined;
+    sensitivity?: MemorySensitivity | undefined;
+    audience?: string | undefined;
   } = {};
   let source: string | undefined;
 
@@ -127,6 +158,11 @@ export function parseScopedMemory(text: string): ParsedScopedMemory {
         if (val === "") continue;
         if (key === "service" || key === "account" || key === "machine" || key === "purpose") {
           rawScope[key] = val;
+        } else if (key === "sensitivity") {
+          const parsedSensitivity = normalizeSensitivity(val);
+          if (parsedSensitivity !== undefined) rawScope.sensitivity = parsedSensitivity;
+        } else if (key === "audience") {
+          rawScope.audience = val;
         }
       }
     } else if (/^Source:/iu.test(segment)) {
@@ -533,6 +569,8 @@ export function scopeToEngineMetadata(
   if (normalized?.account !== undefined) out.nuko_scope_account = normalized.account;
   if (normalized?.machine !== undefined) out.nuko_scope_machine = normalized.machine;
   if (normalized?.purpose !== undefined) out.nuko_scope_purpose = normalized.purpose;
+  if (normalized?.sensitivity !== undefined) out.nuko_scope_sensitivity = normalized.sensitivity;
+  if (normalized?.audience !== undefined) out.nuko_scope_audience = normalized.audience;
   if (cleanSource !== undefined) out.nuko_source = cleanSource;
   return out;
 }
@@ -548,6 +586,8 @@ export function scopeFromEngineMetadata(
     account: str("nuko_scope_account"),
     machine: str("nuko_scope_machine"),
     purpose: str("nuko_scope_purpose"),
+    sensitivity: str("nuko_scope_sensitivity") as MemorySensitivity | undefined,
+    audience: str("nuko_scope_audience"),
   });
   const source = sanitizeHeaderValue(str("nuko_source"));
   return {
@@ -830,6 +870,7 @@ export function sourceScopeCoveredByTarget(
  * Computes a per-field consensus scope across supporting records:
  * - `service`: kept if every record specifies `service` (uniting distinct services so a multi-service summary stays bounded).
  * - `account`, `machine`, `purpose`: kept when every record specifies the same normalized value.
+ * - `sensitivity`, `audience`: the most restrictive any record states.
  */
 export function consensusScope(
   scopes: ReadonlyArray<MemoryScope | undefined>,
@@ -859,11 +900,63 @@ export function consensusScope(
     return present.every((s) => pick(s)?.toLowerCase() === normFirst) ? first : undefined;
   };
 
+  const sensitivity = present
+    .map((s) => s.sensitivity)
+    .filter((value): value is MemorySensitivity => value !== undefined)
+    .reduce<MemorySensitivity | undefined>(
+      (most, value) =>
+        most === undefined || SENSITIVITY_RANK[value] > SENSITIVITY_RANK[most] ? value : most,
+      undefined,
+    );
+  const audiences = [
+    ...new Set(present.flatMap((s) => (s.audience === undefined ? [] : [s.audience]))),
+  ];
+  const audience =
+    audiences.length === 0 ? undefined : audiences.length === 1 ? audiences[0] : "owner_only";
+
   return normalizeMemoryScope({
     service,
     account: agreedField((s) => s.account),
     machine: agreedField((s) => s.machine),
     purpose: agreedField((s) => s.purpose),
+    sensitivity,
+    audience,
+  });
+}
+
+const SENSITIVITY_RANK: Readonly<Record<MemorySensitivity, number>> = {
+  public: 0,
+  internal: 1,
+  private_owner: 2,
+  restricted: 3,
+};
+
+/**
+ * `existing` with the stricter sensitivity and audience of the two claims' headers, so saving a
+ * fact again with tighter privacy never leaves the looser copy in force.
+ */
+export function withStricterPrivacy(existing: string, incoming: string): string {
+  const current = parseScopedMemory(existing).scope;
+  const next = parseScopedMemory(incoming).scope;
+  const sensitivity =
+    next?.sensitivity !== undefined &&
+    (current?.sensitivity === undefined ||
+      SENSITIVITY_RANK[next.sensitivity] > SENSITIVITY_RANK[current.sensitivity])
+      ? next.sensitivity
+      : current?.sensitivity;
+  const audience =
+    next?.audience === undefined || next.audience === current?.audience
+      ? current?.audience
+      : current?.audience === undefined
+        ? next.audience
+        : "owner_only";
+  if (sensitivity === current?.sensitivity && audience === current?.audience) return existing;
+  return formatMemoryWithScope(existing, {
+    scope: {
+      ...current,
+      ...(sensitivity === undefined ? {} : { sensitivity }),
+      ...(audience === undefined ? {} : { audience }),
+    },
   });
 }
 

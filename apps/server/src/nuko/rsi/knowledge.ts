@@ -5,7 +5,7 @@ import {
   type RsiKnowledgeScope,
   type RsiKnowledgeSourceType,
   type RsiKnowledgeStatus,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -14,6 +14,17 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { invalidateTurnRecallCache } from "../memory/engines.ts";
 import { factWords, nearDuplicate } from "../memory/hygiene.ts";
+import {
+  isPromotionEligibleOrigin,
+  type MemoryOriginClass,
+  type MemorySessionKind,
+} from "../memory/provenance.ts";
+import {
+  parseScopedMemory,
+  scopesEqualForRetire,
+  stripMemoryEnvelope,
+  withStricterPrivacy,
+} from "../memory/scope.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import {
   isCompletedStateClaim,
@@ -613,9 +624,50 @@ export function detectClaimRelationship(
 }
 
 /**
- * Lexical BM25-style match score weighted by `entry.effectiveConfidence` and topic relevance.
+ * Computes corpus-discriminative inverse-document-frequency (IDF) weights over a candidate set
+ * (SIRA-style rare-term boosting) so specific entity/domain tokens outrank common boilerplate.
  */
-export function scoreKnowledgeMatch(entry: RsiKnowledgeEntry, query: string): number {
+function computeKnowledgeCorpusIdf(
+  entries: ReadonlyArray<{
+    readonly topic: string;
+    readonly claim: string;
+    readonly aliases?: ReadonlyArray<string> | undefined;
+  }>,
+): ReadonlyMap<string, number> {
+  const n = entries.length;
+  if (n === 0) return new Map();
+  const docFreq = new Map<string, number>();
+  for (const entry of entries) {
+    const unique = new Set<string>([
+      ...tokenizeForMatching(entry.topic),
+      ...tokenizeForMatching(entry.claim),
+      ...(entry.aliases ?? []).flatMap(tokenizeForMatching),
+    ]);
+    for (const token of unique) {
+      docFreq.set(token, (docFreq.get(token) ?? 0) + 1);
+    }
+  }
+  const idf = new Map<string, number>();
+  for (const [token, df] of docFreq) {
+    // Smooth BM25 IDF normalized around 1.0 so single-entry corpora keep backward-compatible scale.
+    const raw = Math.log(1 + (n - df + 0.5) / (df + 0.5));
+    idf.set(token, Math.max(0.5, Math.min(2.2, 0.7 + raw)));
+  }
+  return idf;
+}
+
+/**
+ * Lexical BM25-style match score weighted by `entry.effectiveConfidence`, corpus IDF, aliases,
+ * and topic relevance.
+ */
+export function scoreKnowledgeMatch(
+  entry: RsiKnowledgeEntry,
+  query: string,
+  options?: {
+    readonly aliases?: ReadonlyArray<string> | undefined;
+    readonly idfByToken?: ReadonlyMap<string, number> | undefined;
+  },
+): number {
   if (entry.status === "retracted" || entry.effectiveConfidence <= 0) return 0;
 
   const queryTokens = [...new Set(tokenizeForMatching(query))];
@@ -624,6 +676,8 @@ export function scoreKnowledgeMatch(entry: RsiKnowledgeEntry, query: string): nu
   const topicTokens = tokenizeForMatching(entry.topic);
   const claimTokens = tokenizeForMatching(entry.claim);
   const evidenceTokens = entry.evidence.flatMap(tokenizeForMatching);
+  const aliasTokens = (options?.aliases ?? []).flatMap(tokenizeForMatching);
+  const idfByToken = options?.idfByToken;
 
   const countTermMatches = (tokens: ReadonlyArray<string>, q: string): number => {
     let matches = 0;
@@ -647,29 +701,34 @@ export function scoreKnowledgeMatch(entry: RsiKnowledgeEntry, query: string): nu
   const docLen = Math.max(1, topicTokens.length + claimTokens.length);
 
   let bm25Sum = 0;
+  let idfWeightTotal = 0;
   let topicHits = 0;
   let anyHit = false;
 
   for (const q of queryTokens) {
+    const idf = idfByToken?.get(q) ?? 1.0;
+    idfWeightTotal += idf;
     const topicTf = countTermMatches(topicTokens, q);
+    const aliasTf = aliasTokens.length > 0 ? countTermMatches(aliasTokens, q) : 0;
     const claimTf = countTermMatches(claimTokens, q);
     const evidenceTf = countTermMatches(evidenceTokens, q);
-    if (topicTf > 0) topicHits += 1;
-    const weightedTf = topicTf * 1.8 + claimTf * 1.0 + evidenceTf * 0.4;
+    if (topicTf > 0 || aliasTf > 0) topicHits += 1;
+    const weightedTf = topicTf * 1.8 + aliasTf * 1.4 + claimTf * 1.0 + evidenceTf * 0.4;
     if (weightedTf > 0) {
       anyHit = true;
       const denom = weightedTf + k1 * (1 - b + b * (docLen / avgDocLen));
-      bm25Sum += (weightedTf * (k1 + 1)) / denom;
+      bm25Sum += idf * ((weightedTf * (k1 + 1)) / denom);
     }
   }
 
   if (!anyHit) return 0;
 
-  const normalizedBm25 = bm25Sum / (queryTokens.length * (k1 + 1));
+  const normalizedBm25 = bm25Sum / (Math.max(1e-6, idfWeightTotal) * (k1 + 1));
   const topicBoost = 0.3 * (topicHits / queryTokens.length);
 
   const normalizedQuery = query.trim().toLowerCase().replace(/\s+/gu, " ");
-  const normalizedTarget = `${entry.topic} ${entry.claim}`.toLowerCase();
+  const normalizedTarget =
+    `${entry.topic} ${(options?.aliases ?? []).join(" ")} ${entry.claim}`.toLowerCase();
   const phraseBoost =
     normalizedQuery.length >= 4 && normalizedTarget.includes(normalizedQuery) ? 0.15 : 0;
 
@@ -802,12 +861,21 @@ export interface RecordKnowledgeInput {
   readonly confidence: number;
   readonly freshnessDays?: number | undefined;
   readonly expiresAt?: string | null | undefined;
+  readonly originClass?: MemoryOriginClass | undefined;
+  readonly sessionKind?: MemorySessionKind | undefined;
+  readonly taintedByExternal?: boolean | undefined;
+  readonly aliases?: ReadonlyArray<string> | undefined;
+  readonly sensitivity?: "public" | "internal" | "private_owner" | "restricted" | undefined;
+  readonly audience?: string | undefined;
+  /** When true, always retain lower-confidence conflicts against entrenched facts as minority hypotheses. */
+  readonly retainMinorityOnEntrenchedConflict?: boolean | undefined;
 }
 
 export interface RecordKnowledgeResult {
   readonly entry: RsiKnowledgeEntry;
-  readonly action: "created" | "consolidated" | "contradicted_prior";
+  readonly action: "created" | "consolidated" | "contradicted_prior" | "minority_retained";
   readonly contradictedId: string | null;
+  readonly minorityHypothesisId?: string | undefined;
 }
 
 export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
@@ -891,8 +959,22 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
   let duplicateRow: KnowledgeRow | undefined;
   let contradictedRow: KnowledgeRow | undefined;
 
+  // Scope headers are compared as scopes, not words: shared header tokens must not make two
+  // facts in one scope look like one subject, and facts in different scopes never collide.
+  const newScope = parseScopedMemory(claim).scope;
   for (const row of sameTopicRows) {
-    const relationship = detectClaimRelationship(row.claim, claim);
+    const rowScope = parseScopedMemory(row.claim).scope;
+    if (
+      newScope !== undefined &&
+      rowScope !== undefined &&
+      !scopesEqualForRetire(rowScope, newScope)
+    ) {
+      continue;
+    }
+    const relationship = detectClaimRelationship(
+      stripMemoryEnvelope(row.claim),
+      stripMemoryEnvelope(claim),
+    );
     if (relationship === "duplicate") {
       duplicateRow = row;
       break;
@@ -911,10 +993,13 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
       input.freshnessDays === undefined ? duplicateRow.freshness_days : freshnessDays;
     const nextExpiresAt = input.expiresAt === undefined ? duplicateRow.expires_at : expiresAt;
     const nextSourceRef = sourceRef ?? duplicateRow.source_ref;
+    // A re-save that tightens privacy tightens the kept claim too; recall reads it from the claim.
+    const nextClaim = withStricterPrivacy(duplicateRow.claim, claim);
 
     yield* sql`
       UPDATE nuko_rsi_knowledge
-      SET evidence_json = ${mergedEvidenceJson},
+      SET claim = ${nextClaim},
+          evidence_json = ${mergedEvidenceJson},
           source_ref = ${nextSourceRef},
           confidence = ${boostedConfidence},
           freshness_days = ${nextFreshness},
@@ -928,7 +1013,7 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
     yield* insertKnowledgeVersion(sql, {
       knowledgeId: duplicateRow.id,
       version: nextVersion,
-      claim: duplicateRow.claim,
+      claim: nextClaim,
       evidenceJson: mergedEvidenceJson,
       confidence: boostedConfidence,
       status: "active",
@@ -938,6 +1023,7 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
 
     const updatedRow: KnowledgeRow = {
       ...duplicateRow,
+      claim: nextClaim,
       evidence_json: mergedEvidenceJson,
       source_ref: nextSourceRef,
       confidence: boostedConfidence,
@@ -959,6 +1045,34 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
   const newId = yield* nextId();
   const evidenceJson = encodeRsiJson(evidence);
   const contradictsId = contradictedRow?.id ?? null;
+
+  // Minority-Hypothesis Retention Buffer (Meta Memory as Metabolism):
+  // When a single low-confidence non-owner observation contradicts an entrenched (>=0.85) active
+  // entry, keep the entrenched belief active while preserving the competing evidence until >=2
+  // independent observations trigger a dream revisit.
+  const shouldRetainMinority =
+    contradictedRow !== undefined &&
+    input.sourceType !== "owner" &&
+    contradictedRow.confidence >= 0.85 &&
+    (input.retainMinorityOnEntrenchedConflict === true ||
+      confidence <= contradictedRow.confidence - 0.2);
+  if (shouldRetainMinority && contradictedRow !== undefined) {
+    const hypothesis = yield* recordMinorityHypothesis(sql, {
+      knowledgeId: contradictedRow.id,
+      botThreadId: input.botThreadId,
+      topic,
+      competingClaim: claim,
+      evidence,
+      confidence,
+      nowIso,
+    });
+    return {
+      entry: knowledgeFromRow(contradictedRow, nowMs),
+      action: "minority_retained",
+      contradictedId: contradictedRow.id,
+      minorityHypothesisId: hypothesis.hypothesisId,
+    } satisfies RecordKnowledgeResult;
+  }
 
   if (contradictedRow !== undefined) {
     const oldNextVersion = contradictedRow.version + 1;
@@ -994,6 +1108,31 @@ export const recordKnowledge = Effect.fn("NukoRsi.recordKnowledge")(function* (
       NULL, ${nowIso}, ${nowIso}
     )
   `;
+
+  const resolvedOriginClass: MemoryOriginClass =
+    input.taintedByExternal === true
+      ? "external_untrusted"
+      : (input.originClass ?? (input.sourceType === "owner" ? "owner" : "bot_derived"));
+  const resolvedSessionKind: MemorySessionKind = input.sessionKind ?? "interactive";
+  const resolvedTainted =
+    input.taintedByExternal === true || resolvedOriginClass === "external_untrusted" ? 1 : 0;
+  const resolvedAliases = [
+    ...new Set(
+      (input.aliases ?? []).map((alias) => alias.trim()).filter((alias) => alias.length >= 2),
+    ),
+  ].slice(0, 20);
+  const resolvedSensitivity = input.sensitivity ?? "internal";
+  const resolvedAudience = input.audience?.trim() || "owner_only";
+  yield* sql`
+    UPDATE nuko_rsi_knowledge
+    SET origin_class = ${resolvedOriginClass},
+        session_kind = ${resolvedSessionKind},
+        tainted_by_external = ${resolvedTainted},
+        aliases_json = ${encodeRsiJson(resolvedAliases)},
+        sensitivity = ${resolvedSensitivity},
+        audience = ${resolvedAudience}
+    WHERE id = ${newId}
+  `.pipe(Effect.ignore);
 
   yield* insertKnowledgeVersion(sql, {
     knowledgeId: newId,
@@ -1041,6 +1180,8 @@ export interface SearchKnowledgeInput {
   readonly allowedProjectIds: ReadonlyArray<ProjectId>;
   readonly query: string;
   readonly includeStale?: boolean | undefined;
+  /** Leave out superseded (contradicted) entries before ranking, as live recall needs. */
+  readonly activeOnly?: boolean | undefined;
   readonly limit?: number | undefined;
 }
 
@@ -1102,7 +1243,15 @@ export const getKnowledge = Effect.fn("NukoRsi.getKnowledge")(function* (
   return knowledgeFromRow(row, nowMs);
 });
 
-export const searchKnowledge = Effect.fn("NukoRsi.searchKnowledge")(function* (
+export const searchKnowledge = (sql: SqlClient.SqlClient, input: SearchKnowledgeInput) =>
+  searchKnowledgeScored(sql, input).pipe(Effect.map((hits) => hits.map(({ entry }) => entry)));
+
+/**
+ * `searchKnowledge` with each hit's relevance, scored with the entry's aliases and the corpus
+ * weights. A caller that filters by relevance uses this score: rescoring the bare entry would
+ * miss a match on an alias. With an empty query every score is 0.
+ */
+export const searchKnowledgeScored = Effect.fn("NukoRsi.searchKnowledge")(function* (
   sql: SqlClient.SqlClient,
   input: SearchKnowledgeInput,
 ) {
@@ -1139,29 +1288,57 @@ export const searchKnowledge = Effect.fn("NukoRsi.searchKnowledge")(function* (
           AND status != 'retracted'
         `;
 
+  const parseAliases = (raw: string | null | undefined): ReadonlyArray<string> => {
+    if (raw == null || raw === "") return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
   const candidates = rows
-    .map((row) => knowledgeFromRow(row, nowMs))
-    .filter((entry) => {
+    .map((row) => ({
+      entry: knowledgeFromRow(row, nowMs),
+      aliases: parseAliases(row.aliases_json),
+    }))
+    .filter(({ entry }) => {
       if (entry.status === "retracted") return false;
       if (isExpired(entry, nowMs)) return false;
       if (!includeStale && entry.status === "stale") return false;
+      if (input.activeOnly === true && entry.status !== "active") return false;
       return true;
     });
 
   const trimmedQuery = input.query.trim();
   if (trimmedQuery === "") {
     return candidates
+      .map(({ entry }) => ({ entry, score: 0 }))
       .toSorted((left, right) => {
-        if (right.effectiveConfidence !== left.effectiveConfidence) {
-          return right.effectiveConfidence - left.effectiveConfidence;
+        if (right.entry.effectiveConfidence !== left.entry.effectiveConfidence) {
+          return right.entry.effectiveConfidence - left.entry.effectiveConfidence;
         }
-        return right.updatedAt.localeCompare(left.updatedAt);
+        return right.entry.updatedAt.localeCompare(left.entry.updatedAt);
       })
       .slice(0, limit);
   }
 
+  const idfByToken = computeKnowledgeCorpusIdf(
+    candidates.map(({ entry, aliases }) => ({
+      topic: entry.topic,
+      claim: entry.claim,
+      aliases,
+    })),
+  );
+
   return candidates
-    .map((entry) => ({ entry, score: scoreKnowledgeMatch(entry, trimmedQuery) }))
+    .map(({ entry, aliases }) => ({
+      entry,
+      score: scoreKnowledgeMatch(entry, trimmedQuery, { aliases, idfByToken }),
+    }))
     .filter(({ score }) => score > 0)
     .toSorted((left, right) => {
       if (right.score !== left.score) return right.score - left.score;
@@ -1170,8 +1347,7 @@ export const searchKnowledge = Effect.fn("NukoRsi.searchKnowledge")(function* (
       }
       return right.entry.updatedAt.localeCompare(left.entry.updatedAt);
     })
-    .slice(0, limit)
-    .map(({ entry }) => entry);
+    .slice(0, limit);
 });
 
 export interface VerifyKnowledgeInput {
@@ -1297,6 +1473,20 @@ export const shareKnowledge = Effect.fn("NukoRsi.shareKnowledge")(function* (
   ) {
     return yield* new NukoRsiError({
       message: `Bot is no longer assigned to source project "${sourceEntry.projectId}".`,
+    });
+  }
+  const rowOriginClass = (row.origin_class ?? "bot_derived") as MemoryOriginClass;
+  const rowSessionKind = (row.session_kind ?? "interactive") as MemorySessionKind;
+  const rowTainted = row.tainted_by_external === 1;
+  if (
+    !isPromotionEligibleOrigin({
+      originClass: rowOriginClass,
+      sessionKind: rowSessionKind,
+      taintedByExternal: rowTainted,
+    })
+  ) {
+    return yield* new NukoRsiError({
+      message: `Cannot share knowledge with origin '${rowOriginClass}' (${rowSessionKind}${rowTainted ? ", externally tainted" : ""}); untrusted or routine-origin facts are structurally ineligible for promotion.`,
     });
   }
   if (sourceEntry.effectiveConfidence < SHARE_CONFIDENCE_THRESHOLD) {
@@ -1566,6 +1756,149 @@ export const retractKnowledge = Effect.fn("NukoRsi.retractKnowledge")(function* 
   );
 });
 
+/**
+ * Undo of a memory save: removes its evidence from the row it backs (by id) and from any copy,
+ * whatever their status, retracting a row the save alone backed. A retracted current row restores
+ * the row it superseded only while that row still has evidence, so an undone fact stays gone.
+ */
+export const withdrawKnowledgeEvidence = Effect.fn("NukoRsi.withdrawKnowledgeEvidence")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly evidenceRef: string;
+    readonly knowledgeId?: string | undefined;
+    readonly reason: string;
+  },
+) {
+  const hasTable = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nuko_rsi_knowledge'
+  `;
+  if (hasTable.length === 0) return;
+  // A read error fails the Undo, which stays undoable, rather than reading as nothing to withdraw.
+  const rows = yield* sql<{
+    readonly id: string;
+    readonly bot_thread_id: string;
+    readonly evidence_json: string;
+    readonly contradicts_id: string | null;
+    readonly status: string;
+  }>`
+    SELECT id, bot_thread_id, evidence_json, contradicts_id, status FROM nuko_rsi_knowledge
+    WHERE status != 'retracted'
+      AND (
+        id = ${input.knowledgeId ?? null}
+        OR EXISTS (SELECT 1 FROM json_each(evidence_json) WHERE value = ${input.evidenceRef})
+      )
+  `;
+  for (const row of rows) {
+    const evidence = parseEvidence(row.evidence_json);
+    if (!evidence.includes(input.evidenceRef)) continue;
+    const remaining = evidence.filter((ref) => ref !== input.evidenceRef);
+    if (remaining.length > 0) {
+      yield* sql`
+        UPDATE nuko_rsi_knowledge SET evidence_json = ${encodeRsiJson(remaining)}
+        WHERE id = ${row.id}
+      `;
+      continue;
+    }
+    yield* retractKnowledge(sql, {
+      botThreadId: ThreadId.make(row.bot_thread_id),
+      knowledgeId: row.id,
+      reason: input.reason,
+    });
+    if (row.contradicts_id === null || row.status === "contradicted") continue;
+    // The fact this one superseded comes back, skipping rows withdrawn since (A -> B -> C with B
+    // undone first restores A when C is undone).
+    let displaced: KnowledgeRow | undefined;
+    const visited = new Set<string>([row.id]);
+    for (let nextId: string | null = row.contradicts_id; nextId !== null && !visited.has(nextId);) {
+      visited.add(nextId);
+      const candidate: KnowledgeRow | undefined = (yield* sql<KnowledgeRow>`
+        SELECT * FROM nuko_rsi_knowledge WHERE id = ${nextId} LIMIT 1
+      `)[0];
+      if (candidate?.status !== "retracted") {
+        displaced = candidate?.status === "contradicted" ? candidate : undefined;
+        break;
+      }
+      nextId = candidate.contradicts_id;
+    }
+    if (displaced === undefined || parseEvidence(displaced.evidence_json).length === 0) continue;
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      UPDATE nuko_rsi_knowledge
+      SET status = 'active', version = ${displaced.version + 1}, updated_at = ${nowIso}
+      WHERE id = ${displaced.id}
+    `;
+    yield* insertKnowledgeVersion(sql, {
+      knowledgeId: displaced.id,
+      version: displaced.version + 1,
+      claim: displaced.claim,
+      evidenceJson: displaced.evidence_json,
+      confidence: displaced.confidence,
+      status: "active",
+      reason: `restored: ${input.reason}`.slice(0, 300),
+      createdAt: nowIso,
+    });
+    invalidateKnowledgeRecallCache(ThreadId.make(displaced.bot_thread_id), displaced.scope);
+  }
+  // A minority hypothesis loses the save as an observation; one left without any is resolved.
+  const hasHypotheses = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nuko_rsi_minority_hypotheses'
+  `;
+  if (hasHypotheses.length > 0) {
+    const hypotheses = yield* sql<{
+      readonly hypothesis_id: string;
+      readonly evidence_json: string;
+      readonly status: string;
+    }>`
+      SELECT hypothesis_id, evidence_json, status FROM nuko_rsi_minority_hypotheses
+      WHERE status != 'resolved'
+        AND EXISTS (SELECT 1 FROM json_each(evidence_json) WHERE value = ${input.evidenceRef})
+    `;
+    for (const hypothesis of hypotheses) {
+      const remaining = parseEvidence(hypothesis.evidence_json).filter(
+        (ref) => ref !== input.evidenceRef,
+      );
+      const status =
+        remaining.length === 0
+          ? "resolved"
+          : remaining.length >= MINORITY_REVISIT_THRESHOLD
+            ? hypothesis.status
+            : "retained";
+      yield* sql`
+        UPDATE nuko_rsi_minority_hypotheses
+        SET evidence_json = ${encodeRsiJson(remaining)},
+            observation_count = ${Math.max(1, remaining.length)},
+            status = ${status}
+        WHERE hypothesis_id = ${hypothesis.hypothesis_id}
+      `;
+    }
+  }
+  // A graph edge the save alone supported ends with it, though its knowledge row may stay.
+  const hasEdges = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nuko_kg_edges'
+  `;
+  if (hasEdges.length === 0) return;
+  const edges = yield* sql<{ readonly edge_id: string; readonly evidence_json: string }>`
+    SELECT edge_id, evidence_json FROM nuko_kg_edges
+    WHERE invalidated_at IS NULL
+      AND EXISTS (SELECT 1 FROM json_each(evidence_json) WHERE value = ${input.evidenceRef})
+  `;
+  const nowIso = DateTime.formatIso(yield* DateTime.now);
+  for (const edge of edges) {
+    const remaining = parseEvidence(edge.evidence_json).filter((ref) => ref !== input.evidenceRef);
+    yield* remaining.length > 0
+      ? sql`
+          UPDATE nuko_kg_edges SET evidence_json = ${encodeRsiJson(remaining)}
+          WHERE edge_id = ${edge.edge_id}
+        `
+      : sql`
+          UPDATE nuko_kg_edges
+          SET evidence_json = '[]', invalidated_at = ${nowIso},
+              valid_to = COALESCE(valid_to, ${nowIso})
+          WHERE edge_id = ${edge.edge_id}
+        `;
+  }
+});
+
 export interface RollbackKnowledgeVersionInput {
   readonly botThreadId: ThreadId;
   readonly knowledgeId: string;
@@ -1797,3 +2130,207 @@ export const listKnowledgeVersions = Effect.fn("NukoRsi.listKnowledgeVersions")(
     createdAt: row.created_at,
   }));
 });
+
+export interface MinorityHypothesisRecord {
+  readonly hypothesisId: string;
+  readonly knowledgeId: string;
+  readonly botThreadId: ThreadId;
+  readonly topic: string;
+  readonly competingClaim: string;
+  readonly evidence: ReadonlyArray<string>;
+  readonly observationCount: number;
+  readonly confidence: number;
+  readonly status: "retained" | "revisit_triggered" | "resolved";
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+const MINORITY_REVISIT_THRESHOLD = 2;
+
+const ensureMinorityHypothesesTable = Effect.fn("NukoRsi.ensureMinorityHypothesesTable")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`
+      CREATE TABLE IF NOT EXISTS nuko_rsi_minority_hypotheses (
+        hypothesis_id TEXT PRIMARY KEY,
+        knowledge_id TEXT NOT NULL,
+        bot_thread_id TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        competing_claim TEXT NOT NULL,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        observation_count INTEGER NOT NULL DEFAULT 1,
+        confidence REAL NOT NULL DEFAULT 0.5,
+        status TEXT NOT NULL DEFAULT 'retained',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `;
+  yield* sql`
+      CREATE INDEX IF NOT EXISTS idx_nuko_rsi_minority_bot_status
+      ON nuko_rsi_minority_hypotheses (bot_thread_id, status, updated_at DESC)
+    `;
+});
+
+/**
+ * Records or strengthens a competing minority hypothesis against an entrenched knowledge entry.
+ * Once `observationCount >= 2`, flips status to `revisit_triggered` so nightly dreaming re-evaluates it.
+ */
+const recordMinorityHypothesis = Effect.fn("NukoRsi.recordMinorityHypothesis")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly knowledgeId: string;
+    readonly botThreadId: ThreadId;
+    readonly topic: string;
+    readonly competingClaim: string;
+    readonly evidence: ReadonlyArray<string>;
+    readonly confidence: number;
+    readonly nowIso?: string | undefined;
+  },
+) {
+  yield* ensureMinorityHypothesesTable(sql);
+  const nowIso = input.nowIso ?? DateTime.formatIso(yield* DateTime.now);
+  const existing = yield* sql<{
+    readonly hypothesis_id: string;
+    readonly competing_claim: string;
+    readonly evidence_json: string;
+    readonly observation_count: number;
+    readonly confidence: number;
+    readonly status: string;
+    readonly created_at: string;
+  }>`
+    SELECT hypothesis_id, competing_claim, evidence_json, observation_count, confidence, status, created_at
+    FROM nuko_rsi_minority_hypotheses
+    WHERE knowledge_id = ${input.knowledgeId}
+      AND bot_thread_id = ${input.botThreadId}
+      AND status != 'resolved'
+    ORDER BY updated_at DESC
+    LIMIT 10
+  `;
+
+  const match = existing.find(
+    (row) => detectClaimRelationship(row.competing_claim, input.competingClaim) === "duplicate",
+  );
+  if (match !== undefined) {
+    const priorEvidence = parseEvidence(match.evidence_json);
+    const mergedEvidence = mergeUniqueEvidence(priorEvidence, input.evidence);
+    // Only new evidence counts as another observation; replaying one source is not corroboration.
+    const addsEvidence = mergedEvidence.length > priorEvidence.length;
+    const nextCount = match.observation_count + (addsEvidence ? 1 : 0);
+    const nextConf = addsEvidence
+      ? Math.min(0.89, Math.max(match.confidence, input.confidence) + 0.08)
+      : match.confidence;
+    const nextStatus =
+      match.status === "revisit_triggered" || nextCount >= MINORITY_REVISIT_THRESHOLD
+        ? "revisit_triggered"
+        : "retained";
+    yield* sql`
+      UPDATE nuko_rsi_minority_hypotheses
+      SET evidence_json = ${encodeRsiJson(mergedEvidence)},
+          observation_count = ${nextCount},
+          confidence = ${nextConf},
+          status = ${nextStatus},
+          updated_at = ${nowIso}
+      WHERE hypothesis_id = ${match.hypothesis_id}
+    `;
+    return {
+      hypothesisId: match.hypothesis_id,
+      knowledgeId: input.knowledgeId,
+      botThreadId: input.botThreadId,
+      topic: input.topic,
+      competingClaim: match.competing_claim,
+      evidence: mergedEvidence,
+      observationCount: nextCount,
+      confidence: nextConf,
+      status: nextStatus,
+      createdAt: match.created_at,
+      updatedAt: nowIso,
+    };
+  }
+
+  const hypothesisId = `mh_${yield* nextId()}`;
+  const evidence = mergeUniqueEvidence([], input.evidence);
+  yield* sql`
+    INSERT INTO nuko_rsi_minority_hypotheses (
+      hypothesis_id, knowledge_id, bot_thread_id, topic, competing_claim,
+      evidence_json, observation_count, confidence, status, created_at, updated_at
+    ) VALUES (
+      ${hypothesisId}, ${input.knowledgeId}, ${input.botThreadId}, ${input.topic.slice(0, 320)},
+      ${input.competingClaim.slice(0, 2_000)}, ${encodeRsiJson(evidence)}, 1,
+      ${Math.max(0.1, Math.min(0.95, input.confidence))}, 'retained', ${nowIso}, ${nowIso}
+    )
+  `;
+  return {
+    hypothesisId,
+    knowledgeId: input.knowledgeId,
+    botThreadId: input.botThreadId,
+    topic: input.topic,
+    competingClaim: input.competingClaim,
+    evidence,
+    observationCount: 1,
+    confidence: Math.max(0.1, Math.min(0.95, input.confidence)),
+    status: "retained",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+});
+
+/** Lists minority hypotheses that reached >=2 independent observations (read-only safe). */
+export const listTriggeredMinorityHypotheses = Effect.fn("NukoRsi.listTriggeredMinorityHypotheses")(
+  function* (sql: SqlClient.SqlClient, botThreadId: ThreadId, limit = 6) {
+    const exists = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nuko_rsi_minority_hypotheses'
+    `.pipe(
+      Effect.map((r) => r.length > 0),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!exists) return [] as ReadonlyArray<MinorityHypothesisRecord>;
+    const rows = yield* sql<{
+      readonly hypothesis_id: string;
+      readonly knowledge_id: string;
+      readonly bot_thread_id: string;
+      readonly topic: string;
+      readonly competing_claim: string;
+      readonly evidence_json: string;
+      readonly observation_count: number;
+      readonly confidence: number;
+      readonly status: string;
+      readonly created_at: string;
+      readonly updated_at: string;
+    }>`
+      SELECT * FROM nuko_rsi_minority_hypotheses
+      WHERE bot_thread_id = ${botThreadId} AND status = 'revisit_triggered'
+      ORDER BY observation_count DESC, updated_at DESC
+      LIMIT ${Math.max(1, Math.min(20, Math.round(limit)))}
+    `.pipe(Effect.orElseSucceed(() => []));
+
+    return rows.map((row): MinorityHypothesisRecord => ({
+      hypothesisId: row.hypothesis_id,
+      knowledgeId: row.knowledge_id,
+      botThreadId: row.bot_thread_id as ThreadId,
+      topic: row.topic,
+      competingClaim: row.competing_claim,
+      evidence: parseEvidence(row.evidence_json),
+      observationCount: row.observation_count,
+      confidence: row.confidence,
+      status: row.status as MinorityHypothesisRecord["status"],
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  },
+);
+
+export function formatMinorityHypothesesForDream(
+  hypotheses: ReadonlyArray<MinorityHypothesisRecord>,
+  maxChars = 500,
+): string | null {
+  if (hypotheses.length === 0) return null;
+  const header =
+    "Competing minority hypotheses awaiting dream revisit (>=2 independent observations contradicting entrenched facts):\n";
+  let out = header;
+  for (const h of hypotheses) {
+    const line = `- [${h.topic}, obs=${h.observationCount}] ${h.competingClaim.slice(0, 140)}\n`;
+    if (out.length + line.length > maxChars) break;
+    out += line;
+  }
+  return out === header ? null : out.trimEnd();
+}

@@ -35,6 +35,14 @@ export interface ExperimentLedgerEntry {
   readonly evidenceSummary: string;
   readonly reopenCondition: ExperimentReopenCondition;
   readonly evidenceWatermark: ExperimentEvidenceWatermark;
+  /** Optional SIM problem cluster key grouping related experiments across iterations. */
+  readonly problemClusterKey?: string | undefined;
+  /** Optional SIM rationale explaining why the change was hypothesized. */
+  readonly rationale?: string | undefined;
+  /** Optional SIM predicted metric delta before running the experiment. */
+  readonly predictedDelta?: Readonly<Record<string, number>> | undefined;
+  /** Optional SIM observed metric delta after evaluating the experiment. */
+  readonly observedDelta?: Readonly<Record<string, number>> | undefined;
   readonly createdAt: string;
 }
 
@@ -50,6 +58,10 @@ interface ExperimentLedgerRow {
   readonly evidence_summary: string;
   readonly reopen_condition: string;
   readonly evidence_watermark: string;
+  readonly problem_cluster_key?: string | null;
+  readonly rationale?: string | null;
+  readonly predicted_delta_json?: string | null;
+  readonly observed_delta_json?: string | null;
   readonly created_at: string;
 }
 
@@ -245,20 +257,62 @@ const parseWatermark = (raw: string): ExperimentEvidenceWatermark => {
   }
 };
 
-const entryFromRow = (row: ExperimentLedgerRow): ExperimentLedgerEntry => ({
-  id: row.id,
-  experimentId: row.experiment_id,
-  botThreadId: row.bot_thread_id as ThreadId,
-  domain: row.domain as RsiDomain,
-  targetArtifact: row.target_artifact,
-  hypothesisKey: row.hypothesis_key,
-  changePayloadHash: row.change_payload_hash,
-  verdict: row.verdict as ExperimentLedgerVerdict,
-  evidenceSummary: row.evidence_summary,
-  reopenCondition: row.reopen_condition as ExperimentReopenCondition,
-  evidenceWatermark: parseWatermark(row.evidence_watermark),
-  createdAt: row.created_at,
-});
+const parseNumericDeltaRecord = (
+  raw: string | null | undefined,
+): Readonly<Record<string, number>> | undefined => {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const out: Record<string, number> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        out[k] = v;
+        count += 1;
+      }
+    }
+    return count > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Builds a deterministic SIM problem-cluster key for cross-experiment retrieval. */
+export const buildProblemClusterKey = (input: {
+  readonly domain: RsiDomain;
+  readonly targetArtifact: string;
+  readonly title: string;
+}): string => {
+  const tokens = normalizeStemTokens(input.title).slice(0, 4).join("-");
+  return `${input.domain}:${input.targetArtifact.trim().toLowerCase()}:${tokens || "general"}`.slice(
+    0,
+    180,
+  );
+};
+
+const entryFromRow = (row: ExperimentLedgerRow): ExperimentLedgerEntry => {
+  const predictedDelta = parseNumericDeltaRecord(row.predicted_delta_json);
+  const observedDelta = parseNumericDeltaRecord(row.observed_delta_json);
+  return {
+    id: row.id,
+    experimentId: row.experiment_id,
+    botThreadId: row.bot_thread_id as ThreadId,
+    domain: row.domain as RsiDomain,
+    targetArtifact: row.target_artifact,
+    hypothesisKey: row.hypothesis_key,
+    changePayloadHash: row.change_payload_hash,
+    verdict: row.verdict as ExperimentLedgerVerdict,
+    evidenceSummary: row.evidence_summary,
+    reopenCondition: row.reopen_condition as ExperimentReopenCondition,
+    evidenceWatermark: parseWatermark(row.evidence_watermark),
+    ...(row.problem_cluster_key ? { problemClusterKey: row.problem_cluster_key } : {}),
+    ...(row.rationale ? { rationale: row.rationale } : {}),
+    ...(predictedDelta !== undefined ? { predictedDelta } : {}),
+    ...(observedDelta !== undefined ? { observedDelta } : {}),
+    createdAt: row.created_at,
+  };
+};
 
 const initializedClients = new WeakSet<SqlClient.SqlClient>();
 let ledgerSequence = 0;
@@ -284,12 +338,44 @@ export const ensureExperimentLedgerTable = Effect.fn("NukoRsi.ensureExperimentLe
         evidence_summary TEXT NOT NULL,
         reopen_condition TEXT NOT NULL,
         evidence_watermark TEXT NOT NULL,
+        problem_cluster_key TEXT,
+        rationale TEXT,
+        predicted_delta_json TEXT,
+        observed_delta_json TEXT,
         created_at TEXT NOT NULL
       ) WITHOUT ROWID
     `;
+    const cols = yield* sql<{ readonly name: string }>`
+      SELECT name FROM pragma_table_info('nuko_rsi_experiment_ledger')
+    `.pipe(Effect.orElseSucceed(() => []));
+    const colSet = new Set(cols.map((c) => c.name));
+    if (!colSet.has("problem_cluster_key")) {
+      yield* sql`ALTER TABLE nuko_rsi_experiment_ledger ADD COLUMN problem_cluster_key TEXT`.pipe(
+        Effect.ignore,
+      );
+    }
+    if (!colSet.has("rationale")) {
+      yield* sql`ALTER TABLE nuko_rsi_experiment_ledger ADD COLUMN rationale TEXT`.pipe(
+        Effect.ignore,
+      );
+    }
+    if (!colSet.has("predicted_delta_json")) {
+      yield* sql`ALTER TABLE nuko_rsi_experiment_ledger ADD COLUMN predicted_delta_json TEXT`.pipe(
+        Effect.ignore,
+      );
+    }
+    if (!colSet.has("observed_delta_json")) {
+      yield* sql`ALTER TABLE nuko_rsi_experiment_ledger ADD COLUMN observed_delta_json TEXT`.pipe(
+        Effect.ignore,
+      );
+    }
     yield* sql`
       CREATE INDEX IF NOT EXISTS nuko_rsi_experiment_ledger_bot_key_idx
       ON nuko_rsi_experiment_ledger (bot_thread_id, hypothesis_key, created_at)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS nuko_rsi_experiment_ledger_bot_cluster_idx
+      ON nuko_rsi_experiment_ledger (bot_thread_id, problem_cluster_key, created_at)
     `;
     yield* sql`
       CREATE INDEX IF NOT EXISTS nuko_rsi_experiment_ledger_bot_payload_idx
@@ -543,6 +629,10 @@ export const appendExperimentLedgerEntry = Effect.fn("NukoRsi.appendExperimentLe
       readonly evidenceSummary: string;
       readonly reopenCondition: ExperimentReopenCondition;
       readonly evidenceWatermark: ExperimentEvidenceWatermark;
+      readonly problemClusterKey?: string | undefined;
+      readonly rationale?: string | undefined;
+      readonly predictedDelta?: Readonly<Record<string, number>> | undefined;
+      readonly observedDelta?: Readonly<Record<string, number>> | undefined;
       readonly createdAt?: string | undefined;
     },
   ) {
@@ -556,6 +646,12 @@ export const appendExperimentLedgerEntry = Effect.fn("NukoRsi.appendExperimentLe
     const watermarkJson = canonicalJsonStringify(input.evidenceWatermark);
     const summary = input.evidenceSummary.trim().slice(0, 4_000);
     const normalizedArtifact = input.targetArtifact.trim().slice(0, 320);
+    const problemClusterKey = input.problemClusterKey?.trim().slice(0, 180) || null;
+    const rationale = input.rationale?.trim().slice(0, 2_000) || null;
+    const predictedDeltaJson =
+      input.predictedDelta !== undefined ? canonicalJsonStringify(input.predictedDelta) : null;
+    const observedDeltaJson =
+      input.observedDelta !== undefined ? canonicalJsonStringify(input.observedDelta) : null;
 
     yield* sql`
       INSERT INTO nuko_rsi_experiment_ledger (
@@ -570,6 +666,10 @@ export const appendExperimentLedgerEntry = Effect.fn("NukoRsi.appendExperimentLe
         evidence_summary,
         reopen_condition,
         evidence_watermark,
+        problem_cluster_key,
+        rationale,
+        predicted_delta_json,
+        observed_delta_json,
         created_at
       ) VALUES (
         ${id},
@@ -583,6 +683,10 @@ export const appendExperimentLedgerEntry = Effect.fn("NukoRsi.appendExperimentLe
         ${summary},
         ${input.reopenCondition},
         ${watermarkJson},
+        ${problemClusterKey},
+        ${rationale},
+        ${predictedDeltaJson},
+        ${observedDeltaJson},
         ${createdAt}
       )
     `;
@@ -599,8 +703,34 @@ export const appendExperimentLedgerEntry = Effect.fn("NukoRsi.appendExperimentLe
       evidenceSummary: summary,
       reopenCondition: input.reopenCondition,
       evidenceWatermark: input.evidenceWatermark,
+      ...(problemClusterKey !== null ? { problemClusterKey } : {}),
+      ...(rationale !== null ? { rationale } : {}),
+      ...(input.predictedDelta !== undefined ? { predictedDelta: input.predictedDelta } : {}),
+      ...(input.observedDelta !== undefined ? { observedDelta: input.observedDelta } : {}),
       createdAt,
     } satisfies ExperimentLedgerEntry;
+  },
+);
+
+/** Retrieves historical SIM ledger entries for a problem cluster, newest first. */
+export const listLedgerEntriesByCluster = Effect.fn("NukoRsi.listLedgerEntriesByCluster")(
+  function* (
+    sql: SqlClient.SqlClient,
+    botThreadId: ThreadId,
+    problemClusterKey: string,
+    limit = 10,
+  ) {
+    yield* ensureExperimentLedgerTable(sql);
+    const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+    const rows = yield* sql<ExperimentLedgerRow>`
+      SELECT *
+      FROM nuko_rsi_experiment_ledger
+      WHERE bot_thread_id = ${botThreadId}
+        AND problem_cluster_key = ${problemClusterKey.trim()}
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${safeLimit}
+    `;
+    return rows.map(entryFromRow);
   },
 );
 

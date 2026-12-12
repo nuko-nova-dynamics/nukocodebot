@@ -98,6 +98,7 @@ import {
   getKnowledge,
   listBotKnowledge,
   recordKnowledge,
+  type RecordKnowledgeInput,
   retractKnowledge,
   rollbackKnowledgeVersion,
   searchKnowledge,
@@ -779,11 +780,15 @@ export interface RsiServiceShape {
       readonly confidence: number;
       readonly freshnessDays?: number;
       readonly expiresAt?: string | null;
+      readonly originClass?: RecordKnowledgeInput["originClass"];
+      readonly sessionKind?: RecordKnowledgeInput["sessionKind"];
+      readonly taintedByExternal?: boolean;
     }) => Effect.Effect<
       {
         readonly entry: import("@t3tools/contracts").RsiKnowledgeEntry;
-        readonly action: "created" | "consolidated" | "contradicted_prior";
+        readonly action: "created" | "consolidated" | "contradicted_prior" | "minority_retained";
         readonly contradictedId: string | null;
+        readonly minorityHypothesisId?: string | undefined;
       },
       NukoRsiError
     >;

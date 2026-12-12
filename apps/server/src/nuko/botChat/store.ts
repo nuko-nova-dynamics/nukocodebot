@@ -61,6 +61,36 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     )
   `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_memory_saves_bot ON nuko_memory_saves (bot_thread_id, created_at)`;
+  const saveColumns = new Set(
+    (yield* sql<{ name: string }>`PRAGMA table_info(nuko_memory_saves)`).map(({ name }) => name),
+  );
+  // The knowledge row a save backs, so Undo withdraws it by id. Saves from before the column get
+  // it once, from the Bot's own row that lists the save as evidence.
+  if (!saveColumns.has("knowledge_id")) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`ALTER TABLE nuko_memory_saves ADD COLUMN knowledge_id TEXT`;
+        const hasKnowledge = yield* sql<{ name: string }>`
+          SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nuko_rsi_knowledge'
+        `;
+        if (hasKnowledge.length > 0) {
+          yield* sql`
+            UPDATE nuko_memory_saves
+            SET knowledge_id = (
+              SELECT k.id FROM nuko_rsi_knowledge k
+              WHERE k.bot_thread_id = nuko_memory_saves.bot_thread_id
+                AND k.shared_from_bot_id IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM json_each(k.evidence_json) WHERE value = nuko_memory_saves.save_id
+                )
+              ORDER BY k.created_at
+              LIMIT 1
+            )
+          `;
+        }
+      }),
+    );
+  }
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_bot_questions (
       question_id TEXT PRIMARY KEY,
@@ -118,6 +148,7 @@ export interface SaveRow {
   readonly status: NukoMemorySave["status"];
   readonly removed_json: string | null;
   readonly kept_json: string | null;
+  readonly knowledge_id?: string | null | undefined;
 }
 
 /** The diff is worked out once here; every card update reads it back. */
@@ -215,13 +246,14 @@ export const insertSave = (
   row: Pick<
     SaveRow,
     "save_id" | "bot_thread_id" | "created_at" | "memory" | "text" | "hindsight_bank"
-  > & { readonly destinations: ReadonlyArray<string> },
+  > & { readonly destinations: ReadonlyArray<string>; readonly knowledge_id: string | null },
 ) =>
   sql`
     INSERT INTO nuko_memory_saves
-      (save_id, bot_thread_id, created_at, memory, text, hindsight_bank, destinations_json)
+      (save_id, bot_thread_id, created_at, memory, text, hindsight_bank, destinations_json,
+       knowledge_id)
     VALUES (${row.save_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.memory}, ${row.text},
-      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)})
+      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)}, ${row.knowledge_id})
   `.pipe(Effect.asVoid);
 
 export const findSave = (sql: SqlClient.SqlClient, saveId: string) =>

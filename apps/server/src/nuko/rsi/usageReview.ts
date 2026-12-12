@@ -20,7 +20,12 @@ import {
   type EvaluatedAmortizationCandidate,
   rankRecipeAmortizationCandidates,
 } from "./amortization.ts";
-import { ensureRsiTables, listEnabledRoutinePreCheckBindings } from "./store.ts";
+import {
+  computeWeaknessPriority,
+  ensureRsiTables,
+  listEnabledRoutinePreCheckBindings,
+  upsertWeakness,
+} from "./store.ts";
 
 const VALID_TRIGGER_KINDS: ReadonlySet<RsiTelemetryTriggerKind> = new Set([
   "user",
@@ -701,3 +706,127 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
     suggestions,
   } satisfies RsiFleetUsageReview;
 });
+
+export interface UsageReviewWeaknessIngestionResult {
+  readonly ingested: number;
+  readonly topPriorityScore: number;
+  readonly weaknesses: ReadonlyArray<{
+    readonly botThreadId: ThreadId;
+    readonly title: string;
+    readonly estimatedWeeklyUsdDrain: number;
+    readonly priorityScore: number;
+  }>;
+}
+
+/**
+ * Converts high-impact fleet spend-drain findings from `readFleetUsageReview` into ROI-prioritized
+ * RSI weaknesses (`nuko_rsi_weaknesses`) so autonomous improvement focuses on the biggest token
+ * and dollar drains first.
+ */
+export const ingestUsageReviewWeaknesses = Effect.fn("NukoRsi.ingestUsageReviewWeaknesses")(
+  function* (
+    sql: SqlClient.SqlClient,
+    input: {
+      readonly review: RsiFleetUsageReview;
+      readonly nowIso?: string | undefined;
+      readonly minWeeklyUsdDrain?: number | undefined;
+    },
+  ) {
+    yield* ensureRsiTables(sql);
+    const nowIso = input.nowIso ?? input.review.generatedAt;
+    const minDrain = input.minWeeklyUsdDrain ?? 0.5;
+    const windowDays = Math.max(1, input.review.windowHours / 24);
+    const scaleToWeekly = 7 / windowDays;
+
+    const candidates: Array<{
+      readonly botThreadId: ThreadId;
+      readonly domain: "memory" | "behavior" | "dreaming";
+      readonly fingerprint: string;
+      readonly title: string;
+      readonly evidence: string;
+      readonly severity: number;
+      readonly estimatedWeeklyUsdDrain: number;
+      readonly priorityScore: number;
+    }> = [];
+
+    // 1. Low prompt-cache hit rate bots (volatile prefixes / frequent restarts).
+    for (const bot of input.review.byBot) {
+      if (
+        bot.turns >= 6 &&
+        bot.cacheHitRate !== null &&
+        bot.cacheHitRate < 0.55 &&
+        bot.usdCost * scaleToWeekly >= minDrain
+      ) {
+        const weeklyDrain = roundUsd4(bot.usdCost * scaleToWeekly * (0.75 - bot.cacheHitRate));
+        const severity = bot.cacheHitRate < 0.35 ? 4 : 3;
+        const priorityScore = computeWeaknessPriority({
+          domain: "memory",
+          severity,
+          frequency: Math.min(20, Math.round(bot.turns / 5)),
+          failureCount: 0,
+          estimatedWeeklyUsdDrain: weeklyDrain,
+        });
+        candidates.push({
+          botThreadId: bot.botThreadId,
+          domain: "memory",
+          fingerprint: `usage-low-cache:${bot.botThreadId}`,
+          title: `Low prompt-cache hit rate (${Math.round(bot.cacheHitRate * 100)}%) draining ~$${weeklyDrain.toFixed(2)}/wk`,
+          evidence: `Usage review (${input.review.windowHours}h): ${bot.turns} turns, ${bot.inputTokens} input tokens, cacheHitRate=${bot.cacheHitRate.toFixed(2)}, usd=$${bot.usdCost.toFixed(2)}.`,
+          severity,
+          estimatedWeeklyUsdDrain: weeklyDrain,
+          priorityScore,
+        });
+      }
+    }
+
+    // 2. High-spend recurring routines eligible for recipe compilation or interval tuning.
+    for (const routine of input.review.topRoutines.slice(0, 5)) {
+      const weeklyDrain = roundUsd4(routine.usdCost * scaleToWeekly);
+      if (weeklyDrain < minDrain || routine.runs < 3) continue;
+      const severity = weeklyDrain >= 5 ? 4 : 3;
+      const priorityScore = computeWeaknessPriority({
+        domain: "behavior",
+        severity,
+        frequency: Math.min(30, routine.runs),
+        failureCount: 0,
+        estimatedWeeklyUsdDrain: weeklyDrain,
+      });
+      candidates.push({
+        botThreadId: routine.botThreadId,
+        domain: "behavior",
+        fingerprint: `usage-routine-spend:${routine.taskId}`,
+        title: `Routine "${clipText(routine.title, 70)}" spends ~$${weeklyDrain.toFixed(2)}/wk across ${routine.runs} runs`,
+        evidence: `Usage review (${input.review.windowHours}h): task=${routine.taskId}, runs=${routine.runs}, tokens=${routine.totalTokens}, usd=$${routine.usdCost.toFixed(2)}.`,
+        severity,
+        estimatedWeeklyUsdDrain: weeklyDrain,
+        priorityScore,
+      });
+    }
+
+    const sorted = candidates.toSorted((a, b) => b.priorityScore - a.priorityScore).slice(0, 10);
+    for (const item of sorted) {
+      yield* upsertWeakness(sql, {
+        id: `uwk_${item.fingerprint.replace(/[^a-z0-9_-]/giu, "_").slice(0, 80)}`,
+        botThreadId: item.botThreadId,
+        domain: item.domain,
+        source: "telemetry",
+        title: item.title,
+        evidence: item.evidence,
+        fingerprint: item.fingerprint,
+        severity: item.severity,
+        nowIso,
+      });
+    }
+
+    return {
+      ingested: sorted.length,
+      topPriorityScore: sorted[0]?.priorityScore ?? 0,
+      weaknesses: sorted.map((w) => ({
+        botThreadId: w.botThreadId,
+        title: w.title,
+        estimatedWeeklyUsdDrain: w.estimatedWeeklyUsdDrain,
+        priorityScore: w.priorityScore,
+      })),
+    };
+  },
+);

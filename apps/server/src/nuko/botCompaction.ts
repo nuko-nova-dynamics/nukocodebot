@@ -24,13 +24,20 @@ import type { IdleCompactionRecords } from "../orchestration-v2/IdleCompaction.t
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoRunContinuationChain } from "./notifications/messagedKind.ts";
+import {
+  formatForgetTombstonesForCompaction,
+  listActiveControlRules,
+  loadActiveControlRulesReadOnly,
+} from "./memory/controlRules.ts";
+import { maskSecretsIn } from "./memory/secrets.ts";
 import { renderOwnerText } from "./owner.ts";
 
 // Claude Code reads text after `/compact` as instructions for its summary. The stored message
 // stays `/compact`, so every client and query that matches it exactly keeps seeing a compaction;
 // only the prompt Claude receives carries this text. It names the current owner.
-export const nukoBotCompactionInstructions = (): string =>
-  renderOwnerText(`This chat belongs to a Bot that keeps its lasting knowledge in notes and memory. In the summary, keep, verbatim where short:
+export const nukoBotCompactionInstructions = (botThreadId?: ThreadId): string => {
+  const base =
+    renderOwnerText(`This chat belongs to a Bot that keeps its lasting knowledge in notes and memory. In the summary, keep, verbatim where short:
 - Every question you asked {{owner}} that {{they}} {{verb:has|have}} not answered yet, with its Yes / No wording.
 - Every open item of work: its thread id, machine, state, and who started it ({{owner}} or routine).
 - Approvals waiting on {{owner}}, and what each one is for.
@@ -40,11 +47,18 @@ export const nukoBotCompactionInstructions = (): string =>
 - Active rule changes or retired rules (tombstones); never re-introduce a retired rule.
 - Uncertain claims or working hypotheses under "## Unverified / Working Hypotheses" as "UNVERIFIED: <claim> (basis: <basis>)" (never state them as fact).
 Drop tool output and worker text that is already saved in notes or memory; keep only what you concluded from it.`);
+  if (botThreadId === undefined) return base;
+  const tombstones = formatForgetTombstonesForCompaction(
+    listActiveControlRules(botThreadId, { modes: ["forget"] }),
+  );
+  return tombstones === null ? base : `${base}\n${tombstones}`;
+};
 
 /** Claude Code takes the instructions as one prompt; keep it well under a screen of text. */
 export const NUKO_BOT_COMPACTION_MAX_BYTES = 1024;
 
-export const nukoBotCompactionPrompt = (): string => `/compact ${nukoBotCompactionInstructions()}`;
+export const nukoBotCompactionPrompt = (botThreadId?: ThreadId): string =>
+  `/compact ${nukoBotCompactionInstructions(botThreadId)}`;
 
 /** Idle compaction's floor for a Bot's chat; other threads keep upstream's. */
 const NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS = 100_000;
@@ -55,7 +69,8 @@ const NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS = 100_000;
  * plain `/compact`, so the adapter's own compaction checks still match it.
  */
 export const nukoClaudeCompactionText = (input: {
-  readonly appThread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">;
+  readonly appThread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage"> &
+    Partial<Pick<OrchestrationV2AppThread, "id">>;
   readonly message: {
     readonly text: string;
     readonly attachments: ReadonlyArray<unknown>;
@@ -68,7 +83,7 @@ export const nukoClaudeCompactionText = (input: {
   input.message.attachments.length === 0 &&
   input.message.createdBy === "agent" &&
   input.message.creationSource === "server"
-    ? nukoBotCompactionPrompt()
+    ? nukoBotCompactionPrompt(input.appThread.id)
     : input.message.text;
 
 export const nukoIdleCompactionMinTokens = (
@@ -970,3 +985,196 @@ export const loadNukoCompactionState = Effect.gen(function* () {
   }
   return makeNukoCompactionState(outbox, sql, initial);
 });
+
+export interface ActiveStateAnchorResult {
+  readonly block: string | null;
+  readonly counts: {
+    readonly promises: number;
+    readonly waits: number;
+    readonly intents: number;
+    readonly retiredRules: number;
+    readonly forgetTombstones: number;
+  };
+}
+
+const DEFAULT_ACTIVE_STATE_ANCHOR_MAX_CHARS = 1_600;
+
+const sanitizeAnchorLine = (text: string, maxLen = 140): string =>
+  maskSecretsIn(text).text.replace(/\s+/gu, " ").trim().slice(0, maxLen);
+
+/**
+ * Synthesizes a deterministic `[Active State Anchor]` from SQLite promises, waits, armed intents,
+ * retired rules, and forget tombstones so commitments survive repeated compactions.
+ */
+export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(function* (
+  sql: SqlClient.SqlClient | undefined,
+  botThreadId: ThreadId,
+  options?: {
+    readonly maxChars?: number | undefined;
+    readonly nowIso?: string | undefined;
+    readonly nowMs?: number | undefined;
+  },
+): Effect.fn.Return<ActiveStateAnchorResult> {
+  const nowMs = options?.nowMs ?? (yield* Clock.currentTimeMillis);
+  const nowIso = options?.nowIso ?? DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+  const maxChars = Math.max(
+    320,
+    Math.min(4_000, options?.maxChars ?? DEFAULT_ACTIVE_STATE_ANCHOR_MAX_CHARS),
+  );
+
+  const safeQuery = <T extends object, E>(effect: Effect.Effect<ReadonlyArray<T>, E>) =>
+    effect.pipe(Effect.orElseSucceed((): ReadonlyArray<T> => []));
+
+  const promises =
+    sql === undefined
+      ? []
+      : yield* safeQuery(
+          sql<{ readonly text: string; readonly who: string; readonly due: string | null }>`
+            SELECT text, who, due FROM nuko_julio_promises
+            WHERE state = 'open' AND bot_thread_id = ${botThreadId}
+            ORDER BY COALESCE(due, made_at) ASC
+            LIMIT 8
+          `,
+        );
+
+  const waits =
+    sql === undefined
+      ? []
+      : yield* safeQuery(
+          sql<{ readonly label: string; readonly on_match: string; readonly expires_at: string }>`
+            SELECT label, on_match, expires_at FROM nuko_bot_waits
+            WHERE bot_thread_id = ${botThreadId} AND state = 'armed'
+            ORDER BY created_at DESC
+            LIMIT 8
+          `,
+        );
+
+  const intents =
+    sql === undefined
+      ? []
+      : yield* safeQuery(
+          sql<{ readonly trigger_terms_json: string; readonly action_note: string }>`
+            SELECT trigger_terms_json, action_note FROM nuko_standing_intents
+            WHERE bot_thread_id = ${botThreadId} AND state = 'armed' AND expires_at > ${nowIso}
+            ORDER BY updated_at DESC
+            LIMIT 8
+          `,
+        );
+
+  const retiredRules =
+    sql === undefined
+      ? []
+      : yield* safeQuery(
+          sql<{ readonly text: string; readonly tombstone_reason: string | null }>`
+            SELECT text, tombstone_reason FROM nuko_attested_rules
+            WHERE status = 'tombstoned' AND (scope = 'shared' OR bot_thread_id = ${botThreadId})
+            ORDER BY updated_at_ms DESC
+            LIMIT 8
+          `,
+        );
+
+  const forgetRules = yield* loadActiveControlRulesReadOnly(sql, botThreadId, {
+    modes: ["forget"],
+    nowMs,
+  }).pipe(Effect.orElseSucceed(() => []));
+
+  const counts = {
+    promises: promises.length,
+    waits: waits.length,
+    intents: intents.length,
+    retiredRules: retiredRules.length,
+    forgetTombstones: forgetRules.length,
+  };
+
+  if (
+    counts.promises === 0 &&
+    counts.waits === 0 &&
+    counts.intents === 0 &&
+    counts.retiredRules === 0 &&
+    counts.forgetTombstones === 0
+  ) {
+    return { block: null, counts };
+  }
+
+  const sections: string[] = [];
+  if (promises.length > 0) {
+    sections.push(
+      `Open promises (${promises.length}): ${promises
+        .map(
+          (p) =>
+            `"${sanitizeAnchorLine(p.text, 90)}" (to ${sanitizeAnchorLine(p.who, 30)}${
+              p.due ? `, due ${p.due}` : ""
+            })`,
+        )
+        .join("; ")}`,
+    );
+  }
+  if (waits.length > 0) {
+    sections.push(
+      `Armed waits (${waits.length}): ${waits
+        .map((w) => `"${sanitizeAnchorLine(w.label, 80)}" -> ${sanitizeAnchorLine(w.on_match, 60)}`)
+        .join("; ")}`,
+    );
+  }
+  if (intents.length > 0) {
+    sections.push(
+      `Armed standing intents (${intents.length}): ${intents
+        .map((i) => {
+          let triggers = "";
+          try {
+            const parsed = JSON.parse(i.trigger_terms_json) as unknown;
+            if (Array.isArray(parsed)) {
+              triggers = parsed
+                .filter((v): v is string => typeof v === "string")
+                .slice(0, 3)
+                .join("/");
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+          return `[${sanitizeAnchorLine(triggers || "trigger", 40)}] ${sanitizeAnchorLine(i.action_note, 90)}`;
+        })
+        .join("; ")}`,
+    );
+  }
+  if (retiredRules.length > 0) {
+    sections.push(
+      `Retired rules (never re-introduce): ${retiredRules
+        .map((r) => `"${sanitizeAnchorLine(r.text, 90)}"`)
+        .join("; ")}`,
+    );
+  }
+  if (forgetRules.length > 0) {
+    const forgetCues = forgetRules
+      .slice(0, 8)
+      .map((r) => (r.topicTokens.length > 0 ? r.topicTokens.slice(0, 4).join(" ") : r.id))
+      .join("; ");
+    sections.push(`Forgotten topics (do not re-surface): ${forgetCues}`);
+  }
+
+  const header = "[Active State Anchor (authoritative SQLite state; survives compaction)]\n";
+  const footer = "[End of Active State Anchor]";
+  let body = "";
+  for (const line of sections) {
+    const candidate = `${line}\n`;
+    if (header.length + body.length + candidate.length + footer.length > maxChars) {
+      const rem = maxChars - header.length - body.length - footer.length - 2;
+      if (rem > 24) body += `${line.slice(0, rem)}…\n`;
+      break;
+    }
+    body += candidate;
+  }
+
+  return {
+    block: body === "" ? null : `${header}${body}${footer}`,
+    counts,
+  };
+});
+
+/** Convenience wrapper returning the formatted `[Active State Anchor]` block (or `null` if empty). */
+export const nukoBotPostCompactionAnchorText = (
+  sql: SqlClient.SqlClient | undefined,
+  botThreadId: ThreadId,
+  options?: { readonly maxChars?: number | undefined; readonly nowIso?: string | undefined },
+): Effect.Effect<string | null> =>
+  buildActiveStateAnchor(sql, botThreadId, options).pipe(Effect.map((res) => res.block));

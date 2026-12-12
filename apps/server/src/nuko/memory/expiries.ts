@@ -15,9 +15,56 @@ export interface MemoryExpiryEntry {
 }
 
 const entries: Array<MemoryExpiryEntry> = [];
+const byDocumentId = new Map<string, Array<MemoryExpiryEntry>>();
+const byEpisodeId = new Map<string, Array<MemoryExpiryEntry>>();
+const byScope = new Map<string, Array<MemoryExpiryEntry>>();
+const byScopeText = new Map<string, Array<MemoryExpiryEntry>>();
 let attachedSql: SqlClient.SqlClient | undefined;
 
 const normalizeEpisodeId = (episodeId: string): string => episodeId.replace(/[^\w.:-]/gu, "-");
+
+const scopeBucketKey = (memory: "own" | "shared", bot: ThreadId): string =>
+  memory === "shared" ? "shared" : `own:${bot}`;
+
+const normalizeExpiryTextKey = (text: string): string =>
+  text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
+
+const scopeTextKey = (memory: "own" | "shared", bot: ThreadId, text: string): string =>
+  `${scopeBucketKey(memory, bot)}\0${normalizeExpiryTextKey(text)}`;
+
+const pushBucket = (
+  map: Map<string, Array<MemoryExpiryEntry>>,
+  key: string,
+  entry: MemoryExpiryEntry,
+) => {
+  let bucket = map.get(key);
+  if (bucket === undefined) {
+    bucket = [];
+    map.set(key, bucket);
+  }
+  bucket.push(entry);
+};
+
+const rebuildIndexes = (): void => {
+  byDocumentId.clear();
+  byEpisodeId.clear();
+  byScope.clear();
+  byScopeText.clear();
+  for (const entry of entries) {
+    pushBucket(byScope, scopeBucketKey(entry.memory, entry.bot), entry);
+    pushBucket(byScopeText, scopeTextKey(entry.memory, entry.bot, entry.text), entry);
+    if (entry.documentId !== undefined) pushBucket(byDocumentId, entry.documentId, entry);
+    if (entry.episodeId !== undefined) pushBucket(byEpisodeId, entry.episodeId, entry);
+  }
+};
+
+const addIndexedEntry = (entry: MemoryExpiryEntry): void => {
+  entries.push(entry);
+  pushBucket(byScope, scopeBucketKey(entry.memory, entry.bot), entry);
+  pushBucket(byScopeText, scopeTextKey(entry.memory, entry.bot, entry.text), entry);
+  if (entry.documentId !== undefined) pushBucket(byDocumentId, entry.documentId, entry);
+  if (entry.episodeId !== undefined) pushBucket(byEpisodeId, entry.episodeId, entry);
+};
 
 const sameScope = (
   entry: MemoryExpiryEntry,
@@ -83,6 +130,22 @@ export const attachExpiryStore = Effect.fn("MemoryExpiries.attachStore")(functio
   if (!present.has("episode_id")) {
     yield* sql.unsafe("ALTER TABLE nuko_memory_expiries ADD COLUMN episode_id TEXT");
   }
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_nuko_memory_expiries_scope
+    ON nuko_memory_expiries (memory, bot_thread_id)
+  `.pipe(Effect.ignore);
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_nuko_memory_expiries_doc
+    ON nuko_memory_expiries (document_id)
+  `.pipe(Effect.ignore);
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_nuko_memory_expiries_episode
+    ON nuko_memory_expiries (episode_id)
+  `.pipe(Effect.ignore);
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_nuko_memory_expiries_save
+    ON nuko_memory_expiries (save_id)
+  `.pipe(Effect.ignore);
   attachedSql = sql;
   const rows = yield* sql<{
     bot_thread_id: string;
@@ -106,6 +169,7 @@ export const attachExpiryStore = Effect.fn("MemoryExpiries.attachStore")(functio
       ...(row.save_id === null ? {} : { saveId: row.save_id }),
     });
   }
+  rebuildIndexes();
 });
 
 /**
@@ -132,15 +196,26 @@ export const recordMemoryExpiry = Effect.fn("MemoryExpiries.record")(function* (
     const sql = attachedSql;
     yield* sql.withTransaction(
       Effect.gen(function* () {
-        const scopeRows = yield* sql<{
-          id: number;
-          document_id: string | null;
-          episode_id: string | null;
-          save_id: string | null;
-        }>`
-          SELECT id, document_id, episode_id, save_id FROM nuko_memory_expiries
-          WHERE memory = ${input.memory} AND (${input.memory === "shared" ? 1 : 0} OR bot_thread_id = ${input.bot})
-        `;
+        const scopeRows =
+          input.memory === "shared"
+            ? yield* sql<{
+                id: number;
+                document_id: string | null;
+                episode_id: string | null;
+                save_id: string | null;
+              }>`
+                SELECT id, document_id, episode_id, save_id FROM nuko_memory_expiries
+                WHERE memory = 'shared'
+              `
+            : yield* sql<{
+                id: number;
+                document_id: string | null;
+                episode_id: string | null;
+                save_id: string | null;
+              }>`
+                SELECT id, document_id, episode_id, save_id FROM nuko_memory_expiries
+                WHERE memory = 'own' AND bot_thread_id = ${input.bot}
+              `;
         const deleteIds: Array<number> = [];
         const detachDocIds: Array<number> = [];
         for (const row of scopeRows) {
@@ -173,19 +248,25 @@ export const recordMemoryExpiry = Effect.fn("MemoryExpiries.record")(function* (
       }),
     );
   }
+  let mutatedExisting = false;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const existing = entries[i]!;
     if (!sameScope(existing, input.memory, input.bot)) continue;
     const action = classifyReplacement(existing, matchSpec);
     if (action === "delete") {
       entries.splice(i, 1);
+      mutatedExisting = true;
     } else if (action === "detachDocument") {
       const { documentId: _dropped, ...rest } = existing;
       entries[i] = rest;
+      mutatedExisting = true;
     }
   }
+  if (mutatedExisting) {
+    rebuildIndexes();
+  }
   if (input.expiresAtMs !== undefined) {
-    entries.push({
+    addIndexedEntry({
       bot: input.bot,
       memory: input.memory,
       text: input.text,
@@ -211,12 +292,15 @@ export const rebindMemoryExpiryEpisode = Effect.fn("MemoryExpiries.rebindEpisode
       WHERE episode_id = ${fromNormalized}
     `.pipe(Effect.ignore);
   }
+  let mutated = false;
   for (let i = 0; i < entries.length; i += 1) {
     const existing = entries[i]!;
     if (existing.episodeId === fromNormalized) {
       entries[i] = { ...existing, episodeId: toNormalized };
+      mutated = true;
     }
   }
+  if (mutated) rebuildIndexes();
 });
 
 export const removeMemoryExpiryBySaveId = Effect.fn("MemoryExpiries.removeBySaveId")(function* (
@@ -225,15 +309,20 @@ export const removeMemoryExpiryBySaveId = Effect.fn("MemoryExpiries.removeBySave
   if (attachedSql !== undefined) {
     yield* attachedSql`DELETE FROM nuko_memory_expiries WHERE save_id = ${saveId}`;
   }
+  let mutated = false;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i]!.saveId === saveId) entries.splice(i, 1);
+    if (entries[i]!.saveId === saveId) {
+      entries.splice(i, 1);
+      mutated = true;
+    }
   }
+  if (mutated) rebuildIndexes();
 });
 
 /**
  * Authoritative expiry timestamp for a recalled fact, matched by exact source id (`documentId`
- * or `episodeId`) first. When a source id is known, entries belonging to a different source id
- * never match by wording alone.
+ * or `episodeId`) first via O(1) Map indexes. When a source id is known, entries belonging to a
+ * different source id never match by wording alone.
  */
 export function expiryForRecalledMemory(input: {
   readonly memory: "own" | "shared" | "archive";
@@ -245,19 +334,44 @@ export function expiryForRecalledMemory(input: {
   const memory = input.memory;
   if (memory === "archive") return undefined;
   if (input.documentId != null) {
-    const byDoc = entries.find(
-      (entry) => sameScope(entry, memory, input.bot) && entry.documentId === input.documentId,
-    );
+    const byDoc = byDocumentId
+      .get(input.documentId)
+      ?.find((entry) => sameScope(entry, memory, input.bot));
     if (byDoc !== undefined) return byDoc.expiresAtMs;
   }
   if (input.episodeId != null) {
     const normalized = normalizeEpisodeId(input.episodeId);
-    const byEpisode = entries.find(
-      (entry) => sameScope(entry, memory, input.bot) && entry.episodeId === normalized,
-    );
+    const byEpisode = byEpisodeId
+      .get(normalized)
+      ?.find((entry) => sameScope(entry, memory, input.bot));
     if (byEpisode !== undefined) return byEpisode.expiresAtMs;
   }
-  const byText = entries.find(
+  if (memory === "shared" || input.bot !== undefined) {
+    const exactKey =
+      memory === "shared"
+        ? `shared\0${normalizeExpiryTextKey(input.text)}`
+        : scopeTextKey("own", input.bot!, input.text);
+    const exactMatch = byScopeText
+      .get(exactKey)
+      ?.find(
+        (entry) =>
+          sameScope(entry, memory, input.bot) &&
+          (input.documentId == null
+            ? true
+            : entry.documentId === undefined && entry.episodeId === undefined) &&
+          (input.episodeId == null
+            ? true
+            : entry.episodeId === undefined && entry.documentId === undefined),
+      );
+    if (exactMatch !== undefined) return exactMatch.expiresAtMs;
+  }
+  const candidates =
+    memory === "shared"
+      ? (byScope.get("shared") ?? [])
+      : input.bot !== undefined
+        ? (byScope.get(scopeBucketKey("own", input.bot)) ?? [])
+        : entries;
+  const byText = candidates.find(
     (entry) =>
       sameScope(entry, memory, input.bot) &&
       (input.documentId == null
@@ -281,9 +395,9 @@ export function expiryForDocument(input: {
   readonly documentId: string | null | undefined;
 }): number | undefined {
   if (input.documentId == null) return undefined;
-  return entries.find(
-    (entry) => sameScope(entry, input.memory, input.bot) && entry.documentId === input.documentId,
-  )?.expiresAtMs;
+  return byDocumentId
+    .get(input.documentId)
+    ?.find((entry) => sameScope(entry, input.memory, input.bot))?.expiresAtMs;
 }
 
 export type EpisodeExpiry =
@@ -307,9 +421,9 @@ export function expiryForEpisodes(input: {
   let anyPermanent = false;
   for (const rawId of input.episodeIds) {
     const normalized = normalizeEpisodeId(rawId);
-    const entry = entries.find(
-      (candidate) => sameScope(candidate, memory, input.bot) && candidate.episodeId === normalized,
-    );
+    const entry = byEpisodeId
+      .get(normalized)
+      ?.find((candidate) => sameScope(candidate, memory, input.bot));
     if (entry === undefined) {
       anyPermanent = true;
     } else {
@@ -323,5 +437,9 @@ export function expiryForEpisodes(input: {
 
 export function resetMemoryExpiriesForTest(): void {
   entries.length = 0;
+  byDocumentId.clear();
+  byEpisodeId.clear();
+  byScope.clear();
+  byScopeText.clear();
   attachedSql = undefined;
 }

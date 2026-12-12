@@ -14,6 +14,7 @@ import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { ensureBotChatTables } from "../botChat/store.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { HISTORY_SEARCH_MAX_CHARS, searchBotHistory } from "./HistorySearchService.ts";
 
 import {
@@ -656,4 +657,94 @@ it.effect(
         );
       }
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "withholds a resumed run's reply when the message it resumes was incognito or forgotten",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* seedThread(sql, { threadId: botA, isBot: true });
+      const run = (runId: string, ordinal: number, payload: Record<string, unknown>) => sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+      VALUES (${runId}, ${botA}, ${ordinal}, 'claude', 'completed', '2026-12-02T10:00:00.000Z',
+        '2026-12-02T10:05:00.000Z', ${JSON.stringify(payload)})
+    `;
+      yield* run("run-incognito", 1, {});
+      yield* run("run-resumed", 2, { restartContinuationOfRunId: "run-incognito" });
+      yield* run("run-plain", 3, {});
+      yield* run("run-forgotten", 4, {});
+      yield* run("run-forgotten-resumed", 5, { manualContinuationOfRunId: "run-forgotten" });
+      yield* seedMessage(sql, {
+        messageId: "m-forgotten",
+        threadId: botA,
+        role: "user",
+        text: "The Wombat vault opens with the blue key.",
+        createdAt: "2026-12-02T10:07:00.000Z",
+        runId: "run-forgotten",
+      });
+      yield* seedMessage(sql, {
+        messageId: "m-forgotten-reply",
+        threadId: botA,
+        role: "assistant",
+        text: "Understood about the Wombat vault.",
+        createdAt: "2026-12-02T10:08:00.000Z",
+        runId: "run-forgotten-resumed",
+      });
+      yield* seedMessage(sql, {
+        messageId: "m-incognito",
+        threadId: botA,
+        role: "user",
+        text: "Off the record: the Wombat budget is tight.",
+        createdAt: "2026-12-02T10:00:00.000Z",
+        runId: "run-incognito",
+      });
+      yield* seedMessage(sql, {
+        messageId: "m-resume",
+        threadId: botA,
+        role: "user",
+        text: "Continue.",
+        createdAt: "2026-12-02T10:02:00.000Z",
+        runId: "run-resumed",
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* seedMessage(sql, {
+        messageId: "m-resumed-reply",
+        threadId: botA,
+        role: "assistant",
+        text: "Noted, the Wombat budget stays between us.",
+        createdAt: "2026-12-02T10:04:00.000Z",
+        runId: "run-resumed",
+      });
+      yield* seedMessage(sql, {
+        messageId: "m-plain-reply",
+        threadId: botA,
+        role: "assistant",
+        text: "The Wombat launch is on Friday.",
+        createdAt: "2026-12-02T10:06:00.000Z",
+        runId: "run-plain",
+      });
+      yield* addMemoryControlRule({
+        botThreadId: botA,
+        mode: "incognito",
+        excludedMessageIds: ["m-incognito"],
+      });
+      yield* addMemoryControlRule({
+        botThreadId: botA,
+        mode: "forget",
+        claim: "The Wombat vault opens with the blue key.",
+      });
+
+      const found = yield* searchBotHistory(sql, { botThreadId: botA, query: "Wombat" });
+      assert.deepStrictEqual(
+        found.hits.map((hit) => hit.messageId),
+        ["m-plain-reply"],
+      );
+    }).pipe(
+      Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+      Effect.provide(SqlitePersistence.layerMemory),
+    ),
 );

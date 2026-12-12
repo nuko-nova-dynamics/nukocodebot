@@ -108,11 +108,54 @@ export interface RsiAdoptionTelemetrySnapshot extends RsiTelemetryWindowMetrics 
   readonly windowHours: number;
 }
 
+export type SequentialMsprtDecision = "continue" | "degraded" | "safe";
+
+export interface SequentialMsprtInput {
+  readonly baselineRate: number;
+  readonly baselineN: number;
+  readonly postRate: number;
+  readonly postN: number;
+  /** Always-valid significance level alpha (default 0.05). */
+  readonly alpha?: number | undefined;
+  /** Mixing distribution variance tau^2 for Johari et al. (2017/2022) mSPRT (default 0.04). */
+  readonly tau2?: number | undefined;
+  /** Minimum degradation delta (postRate - baselineRate) required to flag degraded (default 0.02). */
+  readonly minEffectDelta?: number | undefined;
+  /** Optional per-observation variance overrides for non-Bernoulli metrics (e.g. USD/turn). */
+  readonly baselineVariance?: number | undefined;
+  readonly postVariance?: number | undefined;
+  /** Minimum post observations before emitting "safe" when no degradation is observed (default 20). */
+  readonly minSafeN?: number | undefined;
+  /** Whether higher postRate ("higher_is_worse", default) or lower postRate ("lower_is_worse") indicates degradation. */
+  readonly direction?: "higher_is_worse" | "lower_is_worse" | undefined;
+}
+
+export interface SequentialMsprtResult {
+  readonly eValue: number;
+  readonly pAlwaysValid: number;
+  readonly delta: number;
+  readonly samplingVariance: number;
+  readonly significantDegradation: boolean;
+  readonly decision: SequentialMsprtDecision;
+}
+
+export interface RsiPostAdoptionMsprtSummary {
+  readonly alpha: number;
+  readonly perMetricAlpha: number;
+  readonly toolErrorRate: SequentialMsprtResult;
+  readonly compactionRate: SequentialMsprtResult;
+  readonly correctionRate: SequentialMsprtResult;
+  readonly usdPerTurn: SequentialMsprtResult;
+  readonly degradedMetrics: ReadonlyArray<string>;
+  readonly anyDegraded: boolean;
+}
+
 export interface RsiPostAdoptionDegradationResult {
   readonly degraded: boolean;
   readonly reasons: ReadonlyArray<string>;
   readonly baseline: RsiAdoptionTelemetrySnapshot;
   readonly post: RsiTelemetryWindowMetrics;
+  readonly sequential?: RsiPostAdoptionMsprtSummary | undefined;
 }
 
 const POST_ADOPTION_ROLLBACK_THRESHOLDS = {
@@ -560,10 +603,198 @@ export const evaluateLiveBehaviorReplayCase = (
   };
 };
 
+const DEFAULT_MSPRT_ALPHA = 0.05;
+const DEFAULT_MSPRT_TAU2 = 0.04;
+const DEFAULT_MSPRT_MIN_EFFECT_DELTA = 0.02;
+const DEFAULT_MSPRT_MIN_SAFE_N = 20;
+const MSPRT_VARIANCE_FLOOR = 0.0025;
+
+const defaultPerObservationVariance = (rate: number): number => {
+  if (!Number.isFinite(rate)) return 0.25;
+  if (rate >= 0 && rate <= 1) {
+    return Math.max(MSPRT_VARIANCE_FLOOR, rate * (1 - rate));
+  }
+  return Math.max(MSPRT_VARIANCE_FLOOR, (0.5 * Math.abs(rate)) ** 2);
+};
+
+/**
+ * Always-valid Mixture Sequential Probability Ratio Test (Johari et al., 2017/2022).
+ * Controls Type-I false-rollback probability <= alpha uniformly under arbitrary sequential peeking.
+ */
+export const evaluateSequentialMsprt = (input: SequentialMsprtInput): SequentialMsprtResult => {
+  const alpha = Math.min(0.5, Math.max(1e-6, input.alpha ?? DEFAULT_MSPRT_ALPHA));
+  const tau2 = Math.max(1e-6, input.tau2 ?? DEFAULT_MSPRT_TAU2);
+  const minEffectDelta = Math.max(0, input.minEffectDelta ?? DEFAULT_MSPRT_MIN_EFFECT_DELTA);
+  const minSafeN = Math.max(1, Math.floor(input.minSafeN ?? DEFAULT_MSPRT_MIN_SAFE_N));
+
+  if (
+    !Number.isFinite(input.baselineN) ||
+    !Number.isFinite(input.postN) ||
+    input.baselineN <= 0 ||
+    input.postN <= 0 ||
+    !Number.isFinite(input.baselineRate) ||
+    !Number.isFinite(input.postRate)
+  ) {
+    return {
+      eValue: 1,
+      pAlwaysValid: 1,
+      delta: 0,
+      samplingVariance: 1,
+      significantDegradation: false,
+      decision: "continue",
+    };
+  }
+
+  const direction = input.direction ?? "higher_is_worse";
+  const delta =
+    direction === "lower_is_worse"
+      ? input.baselineRate - input.postRate
+      : input.postRate - input.baselineRate;
+
+  const isBernoulliRates =
+    input.baselineVariance === undefined &&
+    input.postVariance === undefined &&
+    input.baselineRate >= 0 &&
+    input.baselineRate <= 1 &&
+    input.postRate >= 0 &&
+    input.postRate <= 1;
+
+  let samplingVariance: number;
+  if (isBernoulliRates) {
+    // Under H0: p_post = p_base, pool baseline + post counts with Laplace smoothing so small
+    // windows hitting 0% or 100% never collapse samplingVariance and inflate Type-I rollbacks.
+    const totalN = input.baselineN + input.postN;
+    const totalSuccess = input.baselineN * input.baselineRate + input.postN * input.postRate;
+    const pPooled = totalSuccess / totalN;
+    const pSmoothed = (totalSuccess + 1) / (totalN + 2);
+    const varNull = Math.max(
+      MSPRT_VARIANCE_FLOOR,
+      pPooled * (1 - pPooled),
+      pSmoothed * (1 - pSmoothed),
+    );
+    samplingVariance = varNull * (1 / input.baselineN + 1 / input.postN);
+  } else {
+    const varBase = Math.max(
+      MSPRT_VARIANCE_FLOOR,
+      input.baselineVariance ?? defaultPerObservationVariance(input.baselineRate),
+    );
+    const varPost = Math.max(
+      MSPRT_VARIANCE_FLOOR,
+      varBase * 0.5,
+      input.postVariance ?? defaultPerObservationVariance(input.postRate),
+    );
+    samplingVariance = varBase / input.baselineN + varPost / input.postN;
+  }
+
+  if (delta <= 0) {
+    return {
+      eValue: 1,
+      pAlwaysValid: 1,
+      delta: round3(delta),
+      samplingVariance: Math.round(samplingVariance * 1_000_000) / 1_000_000,
+      significantDegradation: false,
+      decision: input.postN >= minSafeN ? "safe" : "continue",
+    };
+  }
+
+  const totalVar = samplingVariance + tau2;
+  const exponent = (tau2 * delta * delta) / (2 * samplingVariance * totalVar);
+  const rawLambda = Math.sqrt(samplingVariance / totalVar) * Math.exp(Math.min(700, exponent));
+  const eValue = Number.isFinite(rawLambda) ? Math.min(1e12, Math.max(0, rawLambda)) : 1e12;
+  const pAlwaysValid = Math.min(1, 1 / Math.max(1e-12, eValue));
+  const significantDegradation = delta >= minEffectDelta && pAlwaysValid <= alpha;
+  const decision: SequentialMsprtDecision = significantDegradation
+    ? "degraded"
+    : input.postN >= minSafeN && delta < minEffectDelta
+      ? "safe"
+      : "continue";
+
+  return {
+    eValue: Math.round(eValue * 1000) / 1000,
+    pAlwaysValid: Math.round(pAlwaysValid * 1_000_000) / 1_000_000,
+    delta: round3(delta),
+    samplingVariance: Math.round(samplingVariance * 1_000_000) / 1_000_000,
+    significantDegradation,
+    decision,
+  };
+};
+
+/**
+ * Evaluates all four tracked post-adoption telemetry metrics with Bonferroni-corrected
+ * always-valid mSPRT thresholds so family-wise false-rollback probability stays <= alpha
+ * regardless of how frequently post-adoption checks peek.
+ */
+export const evaluatePostAdoptionMsprt = (
+  baseline: RsiAdoptionTelemetrySnapshot,
+  post: RsiTelemetryWindowMetrics,
+  options?: { readonly alpha?: number | undefined },
+): RsiPostAdoptionMsprtSummary => {
+  const alpha = Math.min(0.5, Math.max(1e-4, options?.alpha ?? DEFAULT_MSPRT_ALPHA));
+  const perMetricAlpha = alpha / 4;
+
+  const toolErrorRate = evaluateSequentialMsprt({
+    baselineRate: baseline.toolErrorRate,
+    baselineN: baseline.totalTurns,
+    postRate: post.toolErrorRate,
+    postN: post.totalTurns,
+    alpha: perMetricAlpha,
+    tau2: 0.04,
+    minEffectDelta: 0.08,
+  });
+  const compactionRate = evaluateSequentialMsprt({
+    baselineRate: baseline.compactionRate,
+    baselineN: baseline.totalTurns,
+    postRate: post.compactionRate,
+    postN: post.totalTurns,
+    alpha: perMetricAlpha,
+    tau2: 0.04,
+    minEffectDelta: 0.08,
+  });
+  const correctionRate = evaluateSequentialMsprt({
+    baselineRate: baseline.correctionRate,
+    baselineN: baseline.totalTurns,
+    postRate: post.correctionRate,
+    postN: post.totalTurns,
+    alpha: perMetricAlpha,
+    tau2: 0.04,
+    minEffectDelta: 0.06,
+  });
+  const usdScale = Math.max(0.05, baseline.usdPerTurn);
+  const usdPerTurn = evaluateSequentialMsprt({
+    baselineRate: baseline.usdPerTurn,
+    baselineN: baseline.totalTurns,
+    postRate: post.usdPerTurn,
+    postN: post.totalTurns,
+    alpha: perMetricAlpha,
+    tau2: Math.max(0.01, (usdScale * 0.5) ** 2),
+    minEffectDelta: Math.max(0.05, usdScale * 0.25),
+    baselineVariance: Math.max(MSPRT_VARIANCE_FLOOR, (usdScale * 0.6) ** 2),
+    postVariance: Math.max(MSPRT_VARIANCE_FLOOR, (Math.max(usdScale, post.usdPerTurn) * 0.6) ** 2),
+  });
+
+  const degradedMetrics: string[] = [];
+  if (compactionRate.significantDegradation) degradedMetrics.push("compactionRate");
+  if (correctionRate.significantDegradation) degradedMetrics.push("correctionRate");
+  // Tool errors and spend are reported but cannot trigger a rollback: their per-turn variance is
+  // assumed, not observed, so one burst of failures or one expensive turn could read as significant.
+
+  return {
+    alpha,
+    perMetricAlpha,
+    toolErrorRate,
+    compactionRate,
+    correctionRate,
+    usdPerTurn,
+    degradedMetrics,
+    anyDegraded: degradedMetrics.length > 0,
+  };
+};
+
 /**
  * Compares post-adoption rolling telemetry against the pre-adoption snapshot captured when the
  * improvement was adopted. Triggers automatic rollback when any tracked metric degrades past
- * its safety threshold.
+ * its safety threshold or achieves always-valid sequential mSPRT significance over sustained
+ * post-adoption monitoring.
  */
 export const evaluatePostAdoptionTelemetryDegradation = (
   baseline: RsiAdoptionTelemetrySnapshot,
@@ -572,6 +803,7 @@ export const evaluatePostAdoptionTelemetryDegradation = (
   const t = POST_ADOPTION_ROLLBACK_THRESHOLDS;
   const reasons: string[] = [];
   const hasBaselineSample = baseline.totalTurns >= t.minBaselineTurns;
+  const sequential = evaluatePostAdoptionMsprt(baseline, post);
 
   if (hasBaselineSample && post.totalTurns >= t.minTurns) {
     if (
@@ -611,6 +843,29 @@ export const evaluatePostAdoptionTelemetryDegradation = (
         `correctionRate degraded ${baseline.correctionRate.toFixed(2)} -> ${post.correctionRate.toFixed(2)} (${post.corrections} correction(s) in ${post.totalTurns} turns)`,
       );
     }
+
+    // Over sustained post-adoption windows, surface statistically significant subtle
+    // degradations caught by always-valid mSPRT even below coarse static floors.
+    if (
+      reasons.length === 0 &&
+      baseline.totalTurns >= 10 &&
+      post.totalTurns >= 15 &&
+      sequential.anyDegraded
+    ) {
+      for (const metric of sequential.degradedMetrics) {
+        const res =
+          metric === "toolErrorRate"
+            ? sequential.toolErrorRate
+            : metric === "compactionRate"
+              ? sequential.compactionRate
+              : metric === "correctionRate"
+                ? sequential.correctionRate
+                : sequential.usdPerTurn;
+        reasons.push(
+          `mSPRT sequential degradation on ${metric} (delta=+${res.delta.toFixed(3)}, p_av=${res.pAlwaysValid.toFixed(4)}, e=${res.eValue.toFixed(1)}) over ${post.totalTurns} turns`,
+        );
+      }
+    }
   } else if (
     post.corrections >= t.correctionImmediateCount &&
     (post.totalTurns === 0 ||
@@ -626,6 +881,7 @@ export const evaluatePostAdoptionTelemetryDegradation = (
     reasons,
     baseline,
     post,
+    sequential,
   };
 };
 

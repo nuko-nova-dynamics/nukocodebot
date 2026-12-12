@@ -28,6 +28,8 @@ import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import { clipMemoryText } from "./hygiene.ts";
+import { detectIncognitoDirective } from "./controlRules.ts";
+import { stripInjectedMemoryBlocks } from "./provenance.ts";
 import { formatMemoryWithScope } from "./scope.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 import { hasDomainSubject } from "./stateTransition.ts";
@@ -271,7 +273,8 @@ export function extractRunStateChange(input: {
   readonly userMessages: ReadonlyArray<string>;
   readonly finalAssistantMessage: string;
 }): string | null {
-  const rawAssistant = input.finalAssistantMessage.trim();
+  if (input.userMessages.some((msg) => detectIncognitoDirective(msg))) return null;
+  const rawAssistant = stripInjectedMemoryBlocks(input.finalAssistantMessage).trim();
   if (rawAssistant === "" || holdsSecret(rawAssistant)) return null;
 
   const cleanAssistant = stripMarkdownFormatting(maskSecretsIn(rawAssistant).text);
@@ -287,7 +290,7 @@ export function extractRunStateChange(input: {
     // "Yes, deployed.") paired with a clean user request or status question.
     if (!needsUserContext) return null;
     const cleanUsers = input.userMessages
-      .map((msg) => msg.trim())
+      .map((msg) => stripInjectedMemoryBlocks(msg).trim())
       .filter((msg) => msg !== "" && !SLASH_COMMAND_RE.test(msg) && !holdsSecret(msg))
       .map((msg) => stripMarkdownFormatting(maskSecretsIn(msg).text))
       .filter((msg) => msg.length > 0);

@@ -28,7 +28,13 @@ import { FileReadParameters } from "../fileRead/params.ts";
 const decodeFileReadParams = Schema.decodeUnknownEffect(FileReadParameters);
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
-import { nukoGuardDreamSharedWrite } from "../memory/dream.ts";
+import {
+  nukoGuardDreamSharedWrite,
+  nukoIsDreamWakeTurn,
+  nukoIsServerWakeTurn,
+} from "../memory/dream.ts";
+import { isIncognitoActiveForTurn } from "../memory/controlRules.ts";
+import { isPromotionEligibleOrigin, resolveWriteProvenance } from "../memory/provenance.ts";
 import { evaluateShadowPromotion, recordShadowComparison } from "./cognitiveCompiler.ts";
 import { tokenizeForMatching } from "./knowledge.ts";
 import {
@@ -689,6 +695,29 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
       if (targetScope === "shared") {
         yield* nukoGuardDreamSharedWrite(callerId);
       }
+      if (isIncognitoActiveForTurn(callerId, "")) {
+        return yield* mcpFailure(
+          "Incognito is on for this Bot, so nothing is recorded until it ends. Tell the owner instead.",
+        );
+      }
+      // The same write-time provenance as a memory save: a routine or externally tainted turn
+      // records only private knowledge, which can never be promoted.
+      const invocation = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      const provenance = resolveWriteProvenance({
+        botThreadId: callerId,
+        runId: Option.isSome(invocation) ? invocation.value.nukoCallerRun?.id : undefined,
+        sessionKind: (yield* nukoIsDreamWakeTurn(callerId))
+          ? "dream"
+          : (yield* nukoIsServerWakeTurn(callerId))
+            ? "routine"
+            : "interactive",
+        text: input.claim,
+      });
+      if (targetScope !== "private" && !isPromotionEligibleOrigin(provenance)) {
+        return yield* mcpFailure(
+          "This turn is a routine or read external untrusted content, so it can record only private knowledge.",
+        );
+      }
       const res = yield* rsi.knowledge
         .record({
           botThreadId: callerId,
@@ -703,6 +732,9 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
           confidence: input.confidence ?? 0.8,
           ...(input.freshnessDays === undefined ? {} : { freshnessDays: input.freshnessDays }),
           expiresAt: input.expiresAt ?? null,
+          originClass: provenance.originClass,
+          sessionKind: provenance.sessionKind,
+          taintedByExternal: provenance.taintedByExternal,
         })
         .pipe(Effect.mapError(mapErr));
       return {

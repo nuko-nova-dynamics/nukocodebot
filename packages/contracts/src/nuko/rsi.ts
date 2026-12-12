@@ -393,6 +393,8 @@ export const RsiDreamReport = Schema.Struct({
   tokenCost: Schema.Int,
   usdCost: Schema.Number,
   summary: MediumText,
+  surpriseTier: Schema.optional(Schema.NullOr(Schema.Literals(["skip", "micro", "full"]))),
+  surpriseSignals: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))),
   createdAt: IsoDateTime,
 });
 export type RsiDreamReport = typeof RsiDreamReport.Type;

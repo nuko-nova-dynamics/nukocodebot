@@ -8,10 +8,16 @@ import * as Schema from "effect/Schema";
 import type { GraphitiConfig } from "./config.ts";
 import {
   type ChatLine,
+  type CurateAnswer,
+  type CurationState,
+  type EngineListing,
+  type EngineLocation,
   type EngineMemoryMatch,
+  type EngineRead,
   type EngineRecall,
   type ForgetResult,
   invalidateTurnRecallCache,
+  type ListedLine,
   type MemoryEngine,
   type MemoryMatch,
   type RecallBudget,
@@ -19,6 +25,7 @@ import {
   type RetireOptions,
   type RetireResult,
   type SavedMemory,
+  type StoredFact,
   withinDeadline,
 } from "./engines.ts";
 import {
@@ -726,5 +733,183 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     return { retired, ...(failure === undefined ? {} : { failure }) } satisfies RetireResult;
   });
 
-  return { name: "graphiti", recall, observe, save, forget, retire };
+  const isListFacts = Schema.is(
+    Schema.Struct({
+      facts: Facts.fields.facts,
+      truncated: Schema.optional(Schema.Boolean),
+    }),
+  );
+  const isRestored = Schema.is(Schema.Struct({ restored: Schema.Boolean }));
+
+  const toListedLine = (
+    fact: (typeof Facts.Type)["facts"][number],
+    memory: "own" | "shared",
+    bot: ThreadId,
+  ): ListedLine | null => {
+    if (fact.uuid === undefined) return null;
+    const authorId = memory === "own" ? bot : authorOf(fact);
+    const { storedExpiry } = factStaleness(fact, memory, authorId);
+    const createdMs = Date.parse(fact.created_at);
+    const episodeScope =
+      fact.scopes !== undefined &&
+      fact.scopes.length > 0 &&
+      (fact.episodes === undefined || fact.scopes.length === fact.episodes.length)
+        ? consensusScope(fact.scopes.map((s) => normalizeMemoryScope(s)))
+        : undefined;
+    const episodeSource =
+      fact.sources !== undefined && fact.sources.length === 1 ? fact.sources[0] : undefined;
+    const merged = mergeRecoveredScope(fact.fact, {
+      scope: episodeScope,
+      source: episodeSource,
+    });
+    return {
+      id: fact.uuid,
+      text: merged.text,
+      ...(merged.source === undefined ? {} : { source: merged.source }),
+      ...(Number.isFinite(createdMs) ? { savedAt: createdMs, ingestedAt: createdMs } : {}),
+      ...(typeof storedExpiry === "number"
+        ? { expiresAtMs: storedExpiry }
+        : storedExpiry === null
+          ? { permanent: true as const }
+          : {}),
+    };
+  };
+
+  const locate = (bot: ThreadId, memory: "own" | "shared"): EngineLocation => ({
+    destination,
+    bank: saveGroup(bot, memory),
+  });
+
+  const list = Effect.fn("Graphiti.list")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    limit: number,
+  ): Effect.fn.Return<EngineListing> {
+    const group = saveGroup(bot, memory);
+    const response = yield* call("v1/facts/list", { group, limit }, 15_000).pipe(
+      Effect.filterOrFail(isListFacts, () => "unexpected response"),
+      Effect.option,
+    );
+    if (response._tag === "None") {
+      return {
+        lines: [],
+        unavailable: "graphiti: server unavailable or lacks /v1/facts/list",
+      };
+    }
+    const lines = response.value.facts
+      .map((fact) => toListedLine(fact, memory, bot))
+      .filter((entry): entry is ListedLine => entry !== null);
+    return {
+      lines,
+      ...(response.value.truncated === true ? { truncated: true } : {}),
+    };
+  });
+
+  const search = Effect.fn("Graphiti.search")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    query: string,
+    limit: number,
+  ): Effect.fn.Return<EngineListing> {
+    const group = saveGroup(bot, memory);
+    const response = yield* call(
+      "v1/search",
+      { group, query: clip(query, 4_000), limit: Math.max(1, Math.min(50, limit)) },
+      10_000,
+    ).pipe(
+      Effect.filterOrFail(isFacts, () => "unexpected response"),
+      Effect.option,
+    );
+    if (response._tag === "None") {
+      return { lines: [], unavailable: "graphiti: search did not answer" };
+    }
+    const now = yield* Clock.currentTimeMillis;
+    const lines = response.value.facts
+      .filter((fact) => !isFactEndedAt(fact, now))
+      .map((fact) => toListedLine(fact, memory, bot))
+      .filter((entry): entry is ListedLine => entry !== null);
+    return { lines };
+  });
+
+  const read = Effect.fn("Graphiti.read")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    ids: ReadonlyArray<string>,
+  ): Effect.fn.Return<EngineRead> {
+    if (ids.length === 0) return { facts: new Map() };
+    const group = saveGroup(bot, memory);
+    const response = yield* call("v1/facts/read", { group, uuids: [...ids] }, 10_000).pipe(
+      Effect.filterOrFail(isFacts, () => "unexpected response"),
+      Effect.option,
+    );
+    if (response._tag === "None") {
+      return { facts: new Map(), unavailable: "graphiti: read did not answer" };
+    }
+    const now = yield* Clock.currentTimeMillis;
+    const byId = new Map<string, StoredFact | "gone">();
+    for (const id of ids) byId.set(id, "gone");
+    for (const fact of response.value.facts) {
+      const listed = toListedLine(fact, memory, bot);
+      if (listed === null) continue;
+      const state: CurationState = isFactEndedAt(fact, now) ? "invalidated" : "valid";
+      byId.set(listed.id, { ...listed, state });
+    }
+    return { facts: byId };
+  });
+
+  const curate = Effect.fn("Graphiti.curate")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    id: string,
+    state: CurationState,
+    reason: string,
+  ): Effect.fn.Return<CurateAnswer> {
+    const group = saveGroup(bot, memory);
+    if (state === "invalidated") {
+      return yield* call(
+        "v1/facts/end",
+        { group, uuid: id, reason: clip(reason, 500) },
+        10_000,
+      ).pipe(
+        Effect.map((body): CurateAnswer => {
+          if (!isEnded(body)) return "unanswered";
+          if (body.ended) {
+            invalidateTurnRecallCache(bot, memory);
+            return "accepted";
+          }
+          return "gone";
+        }),
+        Effect.orElseSucceed((): CurateAnswer => "unanswered"),
+      );
+    }
+    return yield* call(
+      "v1/facts/restore",
+      { group, uuid: id, reason: clip(reason, 500) },
+      10_000,
+    ).pipe(
+      Effect.map((body): CurateAnswer => {
+        if (!isRestored(body)) return "unanswered";
+        if (body.restored) {
+          invalidateTurnRecallCache(bot, memory);
+          return "accepted";
+        }
+        return "gone";
+      }),
+      Effect.orElseSucceed((): CurateAnswer => "unanswered"),
+    );
+  });
+
+  return {
+    name: "graphiti",
+    recall,
+    observe,
+    save,
+    forget,
+    retire,
+    list,
+    search,
+    read,
+    curate,
+    locate,
+  };
 }

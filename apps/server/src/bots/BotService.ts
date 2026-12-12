@@ -76,7 +76,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
-import { isNoteExpired, parseNote, serializeNote } from "./botNotes.ts";
+import { buildBotWikiIndex, isNoteExpired, parseNote, serializeNote } from "./botNotes.ts"; // nuko:
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
   readForkHistoryItems,
@@ -677,6 +677,18 @@ const make = Effect.gen(function* () {
     return note;
   });
 
+  const refreshWikiIndex = (threadId: ThreadId) =>
+    loadNotes(threadId).pipe(
+      Effect.flatMap((active) =>
+        writeText(
+          threadId,
+          path.join(notesDirectory(threadId), "INDEX.md"),
+          buildBotWikiIndex(active),
+        ),
+      ),
+      Effect.ignore,
+    ); // nuko:
+
   const writeNote: BotService["Service"]["writeNote"] = Effect.fn("BotService.writeNote")(
     function* ({ threadId, slug, title, summary, body, until }) {
       yield* requireBot(threadId);
@@ -688,7 +700,24 @@ const make = Effect.gen(function* () {
         return yield* new BotError({ threadId, reason: "too_many_notes" });
       }
       const nextUntil = until === null ? undefined : (until ?? current?.until);
-      yield* store(threadId, target, serializeNote({ title, summary, body, until: nextUntil }));
+      yield* store(
+        threadId,
+        target,
+        serializeNote({
+          title,
+          summary,
+          body,
+          until: nextUntil,
+          // nuko: preserve wiki frontmatter metadata across plain MCP note writes
+          ...(current?.triggers !== undefined ? { triggers: current.triggers } : {}),
+          ...(current?.entities !== undefined ? { entities: current.entities } : {}),
+          ...(current?.links !== undefined ? { links: current.links } : {}),
+          ...(current?.aliases !== undefined ? { aliases: current.aliases } : {}),
+          ...(current?.supersedes !== undefined ? { supersedes: current.supersedes } : {}),
+          ...(current?.verifiedAt !== undefined ? { verifiedAt: current.verifiedAt } : {}),
+        }),
+      );
+      yield* refreshWikiIndex(threadId); // nuko:
     },
     locked,
   );
@@ -711,6 +740,7 @@ const make = Effect.gen(function* () {
               : Effect.fail(ioError(threadId)(error)),
         }),
       );
+      yield* refreshWikiIndex(threadId); // nuko:
     },
     locked,
   );
@@ -720,8 +750,17 @@ const make = Effect.gen(function* () {
       const needle = query.trim().toLowerCase();
       if (needle === "") return [];
       const notes = yield* loadNotes(threadId);
-      return notes.flatMap(({ body, ...summary }) => {
-        const inHeader = `${summary.title}\n${summary.summary}`.toLowerCase().includes(needle);
+      return notes.flatMap(({ body, triggers, aliases, entities, ...summary }) => {
+        const metaText = [
+          summary.title,
+          summary.summary,
+          ...(triggers ?? []),
+          ...(aliases ?? []),
+          ...(entities ?? []),
+        ]
+          .join("\n")
+          .toLowerCase();
+        const inHeader = metaText.includes(needle);
         const line = body.split("\n").find((entry) => entry.toLowerCase().includes(needle));
         if (!inHeader && line === undefined) return [];
         return [{ ...summary, excerpt: (line ?? summary.summary).trim().slice(0, 200) }];

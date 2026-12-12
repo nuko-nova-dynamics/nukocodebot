@@ -55,6 +55,33 @@ import {
   turnRecallGeneration,
 } from "./engines.ts";
 import { clipMemoryText, expiryFromText, staleness } from "./hygiene.ts";
+import {
+  type ActiveRecallSynthesizer,
+  assessRecallUncertainty,
+  isSemanticallyAlreadyInjected,
+  matchPrefEvalDirectives,
+  runActiveRecallLane2,
+} from "./activeRecall.ts";
+import {
+  detectOutboundCommunicationContext,
+  evaluateContextualIntegrity,
+} from "./contextualIntegrity.ts";
+import {
+  addMemoryControlRule,
+  INCOGNITO_SESSION_MS,
+  detectIncognitoDirective,
+  isClaimSuppressedByControlRules,
+  isIncognitoActiveForTurn,
+  isMessageSuppressedByControlRules,
+  listActiveControlRules,
+  loadActiveControlRulesReadOnly,
+} from "./controlRules.ts";
+import {
+  detectExternalUntrustedSources,
+  markTurnTaintedByExternal,
+  stripInjectedMemoryBlocks,
+} from "./provenance.ts";
+import { persistRecallPromotionStats, recordRecallPromotionHitsSync } from "./recallPromotion.ts";
 import { evaluateMemoryScope } from "./scope.ts";
 import { holdsSecret, quotesHoldSecret } from "./secrets.ts";
 import {
@@ -64,10 +91,10 @@ import {
 } from "../rsi/memoryOptimizer.ts";
 import {
   detectClaimRelationship,
-  scoreKnowledgeMatch,
-  searchKnowledge,
+  searchKnowledgeScored,
   tokenizeForMatching,
 } from "../rsi/knowledge.ts";
+import { queryCausalSubgraph } from "../rsi/knowledgeGraph.ts";
 
 type TurnMessage = Pick<
   OrchestrationV2ConversationMessage,
@@ -458,6 +485,7 @@ function recallSections(
   let selectedCount = 0;
   let sessionDuplicatesFiltered = 0;
   let sessionDuplicatesChars = 0;
+  let budgetOverflowed = false;
 
   return {
     accept(match: TurnRecallMatch) {
@@ -477,14 +505,20 @@ function recallSections(
         return true;
       }
       const encoded = canonicalRecallLine(text);
-      if (alreadyInjected?.has(encoded) === true) {
+      if (
+        alreadyInjected?.has(encoded) === true ||
+        isSemanticallyAlreadyInjected(text, alreadyInjected)
+      ) {
         sessionDuplicatesFiltered += 1;
         sessionDuplicatesChars += encoded.length + 1;
         return true;
       }
       const section = engine === "honcho" ? julio : memory;
       const line = encoded + "\n";
-      if (section.data.length + line.length > section.budget) return false;
+      if (section.data.length + line.length > section.budget) {
+        budgetOverflowed = true;
+        return false;
+      }
       section.data += line;
       accepted.push(match);
       selectedCount += 1;
@@ -493,13 +527,22 @@ function recallSections(
     accepted,
     append(prompt: string) {
       if (memory.data === "" && julio.data === "" && missed === "") return prompt;
+      const uncertainty =
+        query === undefined
+          ? { uncertain: true }
+          : assessRecallUncertainty({
+              query,
+              lane1Matches: accepted,
+              unavailableCount: unavailable.length,
+              budgetOverflowed,
+            });
       return (
         prompt +
         HEADING +
         memory.data +
         (julio.data === "" ? "" : aboutOwner + julio.data) +
         missed +
-        SEARCH_HINT +
+        (uncertainty.uncertain ? SEARCH_HINT : "") +
         FOOTER
       );
     },
@@ -666,7 +709,10 @@ export function appendRecall(
       const original = candidateToMatch.get(candidate);
       if (original === undefined) continue;
       const encoded = canonicalRecallLine(original.text);
-      if (sessionDedupSet?.has(encoded) === true) {
+      if (
+        sessionDedupSet?.has(encoded) === true ||
+        isSemanticallyAlreadyInjected(original.text, sessionDedupSet)
+      ) {
         // Count session dedup without consuming the live turn's maxLines/char budget.
         target.accept(original);
         continue;
@@ -684,7 +730,10 @@ export function appendRecall(
       const original = candidateToMatch.get(candidate);
       if (original === undefined) continue;
       const encoded = canonicalRecallLine(original.text);
-      if (sessionDedupSet?.has(encoded) === true) {
+      if (
+        sessionDedupSet?.has(encoded) === true ||
+        isSemanticallyAlreadyInjected(original.text, sessionDedupSet)
+      ) {
         target.accept(original);
         continue;
       }
@@ -778,7 +827,7 @@ const prepareStandingIntents = Effect.fn("Nuko.prepareStandingIntents")(function
 const chatLine = (message: TurnMessage, author: ChatLine["author"]): ChatLine => ({
   id: message.id,
   author,
-  text: message.text,
+  text: stripInjectedMemoryBlocks(message.text),
   ...(message.createdAt === undefined ? {} : { at: DateTime.formatIso(message.createdAt) }),
 });
 
@@ -804,11 +853,21 @@ function previousAssistantReplyFor(
  * what he attached. A reply to a message that held a secret stays out with it; the engines' guard
  * keeps out any other line that holds one.
  */
-function exchange(message: TurnMessage, history: readonly TurnMessage[]): ChatLine[] {
+function exchange(
+  message: TurnMessage,
+  history: readonly TurnMessage[],
+  /** A reply to a message kept out of memory (incognito or forgotten) stays out with it. */
+  isExcluded: (previous: TurnMessage) => boolean = () => false,
+): ChatLine[] {
   if (!typedByJulio(message)) return [];
   const lines: ChatLine[] = [];
   const { previous, reply } = previousAssistantReplyFor(message, history);
-  if (previous !== undefined && !holdsSecret(previous.text) && reply !== undefined) {
+  if (
+    previous !== undefined &&
+    !holdsSecret(previous.text) &&
+    !isExcluded(previous) &&
+    reply !== undefined
+  ) {
     lines.push(chatLine(reply, "bot"));
   }
   lines.push(chatLine(message, "julio"));
@@ -816,6 +875,36 @@ function exchange(message: TurnMessage, history: readonly TurnMessage[]): ChatLi
 }
 
 type History = readonly TurnMessage[] | Effect.Effect<readonly TurnMessage[]>;
+
+/**
+ * Keeps an incognito owner turn out of memory by id, so history search and dreaming skip it, for
+ * good: a claimless withhold rule matches only its message id. The turn with the directive also
+ * starts an incognito session that ends `INCOGNITO_SESSION_MS` later.
+ */
+const excludeIncognitoTurn = (threadId: ThreadId, message: TurnMessage, nowMs: number) =>
+  Effect.all(
+    [
+      addMemoryControlRule({
+        botThreadId: threadId,
+        mode: "withhold",
+        excludedMessageIds: [message.id],
+        createdBy: "owner",
+        reason: "Turn sent while incognito",
+        createdAtMs: nowMs,
+      }),
+      detectIncognitoDirective(message.text)
+        ? addMemoryControlRule({
+            botThreadId: threadId,
+            mode: "incognito",
+            createdBy: "owner",
+            reason: "Inline incognito directive on turn",
+            createdAtMs: nowMs,
+            expiresAtMs: nowMs + INCOGNITO_SESSION_MS,
+          })
+        : Effect.void,
+    ],
+    { discard: true },
+  ).pipe(Effect.ignore);
 
 export function makeTurnMemory(
   settings: MemorySettings,
@@ -832,6 +921,34 @@ export function makeTurnMemory(
     readonly sql?: SqlClient.SqlClient | undefined;
     /** Optional assigned project IDs scoping Tier-0 project knowledge lookup. */
     readonly allowedProjectIds?: ReadonlyArray<ProjectId> | undefined;
+    /** Optional preferences.md text for PrefEval trigger-phrase injection (<=3 directives/turn). */
+    readonly preferencesText?: string | undefined;
+    /** Optional note trigger metadata for PrefEval trigger-phrase injection. */
+    readonly noteTriggers?: ReadonlyArray<{
+      readonly slug: string;
+      readonly title: string;
+      readonly summary: string;
+      readonly triggers?: ReadonlyArray<string> | undefined;
+      readonly aliases?: ReadonlyArray<string> | undefined;
+    }>;
+    /** Optional adopted recipe pointers for PrefEval trigger-phrase injection. */
+    readonly recipePointers?: ReadonlyArray<{
+      readonly id: string;
+      readonly name: string;
+      readonly triggerKeywords: ReadonlyArray<string>;
+      readonly summary?: string | undefined;
+    }>;
+    /** Optional local causal KG query callback for Lane-2 Active Memory Escalation. */
+    readonly queryCausalGraph?: (query: string) => Effect.Effect<
+      ReadonlyArray<{
+        readonly text: string;
+        readonly citation: string;
+        readonly score: number;
+        readonly claim?: string | undefined;
+      }>
+    >;
+    /** Optional fast-model synthesizer for Lane-2 Active Memory Escalation (bounded by timeout). */
+    readonly activeRecallSynthesizer?: ActiveRecallSynthesizer | undefined;
     /** Optional callback reporting per-turn recall telemetry stats. */
     readonly onRecallStats?: ((stats: TurnRecallStats) => void) | undefined;
     /** Alias for `onRecallStats`. */
@@ -845,6 +962,7 @@ export function makeTurnMemory(
     EngineName,
     { failures: number; openUntil: number; probing: boolean; epoch: number }
   >();
+  const INTERACTIVE_CACHE_TTL_MS = 120_000;
   const wakeCache = new Map<
     string,
     {
@@ -1081,13 +1199,19 @@ export function makeTurnMemory(
     skipTrivial: boolean,
   ) {
     if (
-      observers.length === 0 ||
       !typedByJulio(message) ||
       isServerPreCompactionFlushMessage(message) ||
       CONTROL_SLASH_COMMAND.test(message.text.trim())
     ) {
       return;
     }
+    const nowMs = yield* Clock.currentTimeMillis;
+    // Recorded even with no engine observing: history search and dreaming read the turn too.
+    if (isIncognitoActiveForTurn(threadId, message.text, nowMs)) {
+      yield* excludeIncognitoTurn(threadId, message, nowMs);
+      return;
+    }
+    if (observers.length === 0) return;
     const resolvedHistory = Effect.isEffect(history) ? yield* history : history;
     // Skip bare positive acks only when there is no substantive prior assistant reply awaiting
     // observation. If the Bot just gave a substantive answer, still observe the exchange so that
@@ -1098,7 +1222,20 @@ export function makeTurnMemory(
         return;
       }
     }
-    const lines = exchange(message, resolvedHistory);
+    const excludedRules = listActiveControlRules(threadId, { nowMs });
+    const lines = exchange(
+      message,
+      resolvedHistory,
+      (previous) =>
+        excludedRules.length > 0 &&
+        isMessageSuppressedByControlRules(
+          excludedRules,
+          previous.id,
+          previous.text,
+          undefined,
+          nowMs,
+        ),
+    );
     if (lines.length === 0) return;
     const writes = observers.map((observeLines) => observeLines(threadId, lines));
     // Each engine sends at its own pace; a slow one does not hold the others' writes.
@@ -1137,6 +1274,13 @@ export function makeTurnMemory(
       clearSessionRecall(threadId);
     }
     const query = message.text.trim();
+    const externalTaintSources = detectExternalUntrustedSources(query);
+    if (externalTaintSources.length > 0) {
+      const taintNowMs = yield* Clock.currentTimeMillis;
+      for (const sourceLabel of externalTaintSources) {
+        markTurnTaintedByExternal(threadId, sourceLabel, message.runId, taintNowMs);
+      }
+    }
     const rsiOpt = yield* Effect.serviceOption(RsiService);
     const activePolicy =
       options.policy ??
@@ -1152,7 +1296,12 @@ export function makeTurnMemory(
     const allowedProjectIds = session?.allowedProjectIds ?? options.allowedProjectIds ?? [];
 
     if (
-      (engines.length === 0 && knowledgeSql === undefined) ||
+      (engines.length === 0 &&
+        knowledgeSql === undefined &&
+        options.preferencesText === undefined &&
+        options.noteTriggers === undefined &&
+        options.recipePointers === undefined &&
+        options.queryCausalGraph === undefined) ||
       query === "" ||
       prompt.trim() === "" ||
       !recall
@@ -1175,23 +1324,118 @@ export function makeTurnMemory(
       return prompt;
     }
 
+    const prefEval =
+      options.preferencesText !== undefined ||
+      options.noteTriggers !== undefined ||
+      options.recipePointers !== undefined
+        ? matchPrefEvalDirectives({
+            query,
+            preferencesText: options.preferencesText,
+            noteTriggers: options.noteTriggers,
+            recipePointers: options.recipePointers,
+          })
+        : null;
+    const resolvedQueryCausalGraph =
+      options.queryCausalGraph ??
+      (knowledgeSql !== undefined
+        ? (q: string) =>
+            queryCausalSubgraph(knowledgeSql, {
+              botThreadId: threadId,
+              query: q,
+              maxHops: 2,
+              limit: 4,
+              requireActiveKnowledge: true,
+            })
+        : undefined);
+    const maybeRunLane2 = (
+      lane1Accepted: ReadonlyArray<{
+        readonly text: string;
+        readonly confidence?: number | undefined;
+        readonly precomputedRelevance?: number | undefined;
+      }>,
+    ) =>
+      knowledgeSql !== undefined ||
+      resolvedQueryCausalGraph !== undefined ||
+      options.activeRecallSynthesizer !== undefined
+        ? runActiveRecallLane2({
+            botThreadId: threadId,
+            query,
+            sql: knowledgeSql,
+            allowedProjectIds,
+            lane1Matches: lane1Accepted,
+            queryCausalGraph: resolvedQueryCausalGraph,
+            synthesizer: options.activeRecallSynthesizer,
+          }).pipe(Effect.map((r) => r.block))
+        : Effect.succeed<string | null>(null);
+    // The full-prompt fallback is built before Lane-2 runs, so it is held here and delivered with
+    // the same extras as the normal prompt: a recovered session must not lose them.
+    let pendingFullPrompt:
+      | {
+          readonly prompt: string;
+          readonly commitFull: (overrideKey?: string) => Effect.Effect<void>;
+        }
+      | undefined;
+    const holdFullPrompt = (
+      fullPrompt: string,
+      commitFull: (overrideKey?: string) => Effect.Effect<void>,
+    ) => {
+      pendingFullPrompt = { prompt: fullPrompt, commitFull };
+    };
+    const appendTurnExtras = (base: string, lane2Block: string | null): string => {
+      const withExtras = (text: string) => {
+        let out = text;
+        if (prefEval?.block !== null && prefEval?.block !== undefined) out += prefEval.block;
+        if (lane2Block !== null) out += lane2Block;
+        return out;
+      };
+      const held = pendingFullPrompt;
+      pendingFullPrompt = undefined;
+      if (held !== undefined) session?.onFullPrompt?.(withExtras(held.prompt), held.commitFull);
+      return withExtras(base);
+    };
+
+    const controlCheckNowMs = yield* Clock.currentTimeMillis;
+    const activeControlRules = yield* loadActiveControlRulesReadOnly(knowledgeSql, threadId, {
+      modes: ["forget", "withhold"],
+      nowMs: controlCheckNowMs,
+    }).pipe(Effect.orElseSucceed(() => []));
+    const outboundContext = detectOutboundCommunicationContext(query);
+
     // Tier-0 local lookup against `nuko_rsi_knowledge` (read-only BM25, zero HTTP/LLM cost).
     const tier0Matches: Array<TurnRecallMatch> = [];
     if (knowledgeSql !== undefined) {
-      const localEntries = yield* searchKnowledge(knowledgeSql, {
+      const localEntries = yield* searchKnowledgeScored(knowledgeSql, {
         botThreadId: threadId,
         allowedProjectIds,
         query: searched,
         includeStale: false,
+        activeOnly: true,
         limit: TIER0_KNOWLEDGE_LIMIT,
       }).pipe(Effect.orElseSucceed(() => []));
       let tier0Rank = 0;
-      for (const entry of localEntries) {
+      for (const { entry, score: bm25Score } of localEntries) {
         if (entry.status !== "active") continue;
         if (entry.effectiveConfidence < TIER0_KNOWLEDGE_MIN_CONFIDENCE) continue;
-        const bm25Score = scoreKnowledgeMatch(entry, searched);
         if (bm25Score < TIER0_KNOWLEDGE_MIN_BM25_SCORE) continue;
         if (holdsSecret(entry.topic) || holdsSecret(entry.claim)) continue;
+        if (
+          activeControlRules.length > 0 &&
+          isClaimSuppressedByControlRules(
+            activeControlRules,
+            entry.claim,
+            undefined,
+            controlCheckNowMs,
+          )
+        ) {
+          continue;
+        }
+        if (
+          outboundContext.isOutbound &&
+          evaluateContextualIntegrity(entry.claim, undefined, outboundContext.target).decision ===
+            "block"
+        ) {
+          continue;
+        }
         if (evaluateMemoryScope(entry.claim, searched).status === "out_of_scope") continue;
         const observedAtCandidates = [entry.verifiedAt, entry.updatedAt, entry.createdAt]
           .map((ts) => (ts === undefined || ts === null ? Number.NaN : Date.parse(ts)))
@@ -1224,7 +1468,18 @@ export function makeTurnMemory(
     const asked = engines.filter((engine) => julioAsked || engine.julioTurnsOnly !== true);
     const scope = { caller: threadId, own: [threadId], shared: true, archives: false };
     const nowMs = yield* Clock.currentTimeMillis;
-    const cacheKey = isWake ? `${threadId}\0${searched}` : undefined;
+    const isInteractiveCacheable =
+      !isWake &&
+      session?.key !== undefined &&
+      !isExplicitRecallRequest(query) &&
+      parseMemoryCorrection(message.text) === null;
+    const normalizedCacheQuery = searched.toLowerCase().replace(/\s+/gu, " ").trim();
+    const cacheKey = isWake
+      ? `wake\0${threadId}\0${searched}`
+      : isInteractiveCacheable
+        ? `interactive\0${threadId}\0${normalizedCacheQuery}`
+        : undefined;
+    const cacheTtlMs = isWake ? WAKE_CACHE_TTL_MS : INTERACTIVE_CACHE_TTL_MS;
     const generation = turnRecallGeneration(threadId);
     const cachedEntry = cacheKey === undefined ? undefined : wakeCache.get(cacheKey);
     const recalls =
@@ -1243,27 +1498,41 @@ export function makeTurnMemory(
     const freshRecalls = recalls.map((recall) => ({
       ...recall,
       groups: recall.groups.map((group) =>
-        group.map((match) => {
-          if (match.stale === "ended") return match;
-          const witnessStale =
-            match.stalenessWitness === undefined
-              ? undefined
-              : staleness(match.stalenessWitness, settledNowMs);
-          if (witnessStale !== undefined) {
-            return {
-              ...match,
-              stale: witnessStale,
-              ...(witnessStale === "ended" && match.endedAt === undefined
-                ? { endedAt: effectiveExpiry(match) }
-                : {}),
-            };
-          }
-          if (match.stale !== undefined) return match;
-          const matchExpiry = effectiveExpiry(match);
-          return matchExpiry !== undefined && matchExpiry <= settledNowMs
-            ? { ...match, stale: "ended" as const, endedAt: matchExpiry }
-            : match;
-        }),
+        group
+          .filter(
+            (match) =>
+              (activeControlRules.length === 0 ||
+                !isClaimSuppressedByControlRules(
+                  activeControlRules,
+                  match.text,
+                  match.scope,
+                  settledNowMs,
+                )) &&
+              (!outboundContext.isOutbound ||
+                evaluateContextualIntegrity(match.text, match.scope, outboundContext.target)
+                  .decision === "allow"),
+          )
+          .map((match) => {
+            if (match.stale === "ended") return match;
+            const witnessStale =
+              match.stalenessWitness === undefined
+                ? undefined
+                : staleness(match.stalenessWitness, settledNowMs);
+            if (witnessStale !== undefined) {
+              return {
+                ...match,
+                stale: witnessStale,
+                ...(witnessStale === "ended" && match.endedAt === undefined
+                  ? { endedAt: effectiveExpiry(match) }
+                  : {}),
+              };
+            }
+            if (match.stale !== undefined) return match;
+            const matchExpiry = effectiveExpiry(match);
+            return matchExpiry !== undefined && matchExpiry <= settledNowMs
+              ? { ...match, stale: "ended" as const, endedAt: matchExpiry }
+              : match;
+          }),
       ),
     }));
     if (
@@ -1272,7 +1541,7 @@ export function makeTurnMemory(
       freshRecalls.length > 0 &&
       freshRecalls.every((entry) => !entry.down && entry.unavailable.length === 0)
     ) {
-      let expiresAt = settledNowMs + WAKE_CACHE_TTL_MS;
+      let expiresAt = settledNowMs + cacheTtlMs;
       for (const recall of freshRecalls) {
         for (const group of recall.groups) {
           for (const match of group) {
@@ -1335,13 +1604,15 @@ export function makeTurnMemory(
     };
     if (answered.length === 0 && tier0Matches.length === 0) {
       commitEmptyTopicReset();
-      return prompt;
+      const lane2Block = yield* maybeRunLane2([]);
+      return appendTurnExtras(prompt, lane2Block);
     }
     if (answered.length > 0 && answered.every(({ down }) => down) && tier0Matches.length === 0) {
       commitEmptyTopicReset();
-      if (notified.has(threadId)) return prompt;
+      const lane2Block = yield* maybeRunLane2([]);
+      if (notified.has(threadId)) return appendTurnExtras(prompt, lane2Block);
       notified.add(threadId);
-      return prompt + OUTAGE_NOTICE;
+      return appendTurnExtras(prompt + OUTAGE_NOTICE, lane2Block);
     }
 
     if (answered.length > 0 && !answered.every(({ down }) => down)) {
@@ -1350,8 +1621,20 @@ export function makeTurnMemory(
     const currentCorrection = julioAsked ? parseMemoryCorrection(message.text) : null;
     const unavailable = freshRecalls.flatMap(({ unavailable }) => unavailable);
     const callerStatsCallback = options.onRecallStats ?? options.onRecallMetrics;
+    const forkWithServices = Effect.runForkWith(yield* Effect.context<never>());
     const recordAccepted = (accepted: ReadonlyArray<TurnRecallMatch>) => {
       recordRecentRecall(threadId, accepted);
+      const updatedStats = recordRecallPromotionHitsSync({
+        botThreadId: threadId,
+        query: searched,
+        matches: accepted,
+        nowMs: settledNowMs,
+      });
+      if (knowledgeSql !== undefined && updatedStats.length > 0) {
+        forkWithServices(
+          persistRecallPromotionStats(updatedStats, knowledgeSql).pipe(Effect.ignore),
+        );
+      }
       if (session !== undefined) {
         if (session.deferCommit !== undefined) {
           session.deferCommit((overrideKey) =>
@@ -1389,7 +1672,7 @@ export function makeTurnMemory(
       if (session?.onFullPrompt === undefined) return;
       const base = session.fullBasePrompt ?? prompt;
       const built = fullPromptBuilder(base);
-      session.onFullPrompt(built.prompt, (overrideKey) =>
+      holdFullPrompt(built.prompt, (overrideKey) =>
         Effect.sync(() =>
           commitSessionRecallSync(
             threadId,
@@ -1489,6 +1772,7 @@ export function makeTurnMemory(
       let recordedStats: TurnRecallStats | null = null;
       let eligibleMemoryCandidates: ReadonlyArray<MemoryCandidate> = [];
       let regularMemorySelectedCount = 0;
+      let policyAcceptedMatches: ReadonlyArray<TurnRecallMatch> = [];
       const result = appendRecall(prompt, interleaved, unavailable, {
         constitution: options.constitution,
         botThreadId: threadId,
@@ -1497,7 +1781,10 @@ export function makeTurnMemory(
         query: searched,
         correction: currentCorrection,
         alreadyInjected,
-        onAccepted: recordAccepted,
+        onAccepted: (accepted) => {
+          policyAcceptedMatches = accepted;
+          recordAccepted(accepted);
+        },
         onEligibleMemoryCandidates: (candidates, regularSelected) => {
           eligibleMemoryCandidates = candidates;
           regularMemorySelectedCount = regularSelected;
@@ -1512,7 +1799,7 @@ export function makeTurnMemory(
               fullFallback: {
                 basePrompt: session.fullBasePrompt ?? prompt,
                 onBuilt: (fullPrompt, fullAccepted) => {
-                  session.onFullPrompt!(fullPrompt, (overrideKey) =>
+                  holdFullPrompt(fullPrompt, (overrideKey) =>
                     Effect.sync(() =>
                       commitSessionRecallSync(
                         threadId,
@@ -1587,7 +1874,8 @@ export function makeTurnMemory(
           );
         }
       }
-      return result;
+      const policyLane2Block = yield* maybeRunLane2(policyAcceptedMatches);
+      return appendTurnExtras(result, policyLane2Block);
     }
 
     // Two-way reconciliation between Tier-0 local knowledge and engine recalls in non-policy mode:
@@ -1767,7 +2055,8 @@ export function makeTurnMemory(
         }
       }
     }
-    return result;
+    const lane2Block = yield* maybeRunLane2(sections.accepted);
+    return appendTurnExtras(result, lane2Block);
   });
   return Object.assign(run, { clearSessionRecall });
 }
@@ -1793,11 +2082,19 @@ export function makeSteerObserver(
     threadId: ThreadId,
     message: TurnMessage,
   ) {
+    // External content steered into a running turn taints it, as at turn start.
+    const nowMs = yield* Clock.currentTimeMillis;
+    for (const sourceLabel of detectExternalUntrustedSources(message.text)) {
+      markTurnTaintedByExternal(threadId, sourceLabel, message.runId, nowMs);
+    }
     // A command is never steered: CommandPolicy queues it after the running turn.
-    // Skip bare acknowledgements so steered "ok"/"thanks" do not trigger Graphiti LLM writes.
-    if (observers.length === 0 || !typedByJulio(message) || isTrivialObserveMessage(message.text)) {
+    // Skip bare acknowledgements and incognito turns so steered messages do not trigger ingestion.
+    if (!typedByJulio(message)) return;
+    if (isIncognitoActiveForTurn(threadId, message.text, nowMs)) {
+      yield* excludeIncognitoTurn(threadId, message, nowMs);
       return;
     }
+    if (observers.length === 0 || isTrivialObserveMessage(message.text)) return;
     // Off the steer's path: the Bot lookup and the engines' secret check take time.
     yield* background(
       Effect.gen(function* () {
@@ -1924,6 +2221,16 @@ const resolveCorrectionMemory = Effect.fn("NukoMemory.resolveCorrectionMemory")(
   return BotMemory.make(configuredSettings, () => Effect.succeed(botConfig), { engines });
 });
 
+/** An owner correction in an incognito turn is kept out of memory like the rest of the turn. */
+const unlessIncognito = <A, E, R>(
+  threadId: ThreadId,
+  messageText: string,
+  effect: Effect.Effect<A, E, R>,
+) =>
+  Effect.suspend(() =>
+    isIncognitoActiveForTurn(threadId, messageText) ? Effect.void : Effect.asVoid(effect),
+  );
+
 const runOwnerMemoryCorrection = Effect.fn("NukoMemory.runOwnerMemoryCorrection")(
   function* (input: {
     readonly botThreadId: ThreadId;
@@ -2015,27 +2322,38 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
   const hasOwnerCorrection = hasRsiCorrection || hasMemoryCorrection;
   const rsiOpt = yield* Effect.serviceOption(RsiService);
   const botConfig = thread.botConfig as OrchestrationV2AppThread["botConfig"];
-  const steerCorrection = Effect.all(
-    [
-      hasRsiCorrection
-        ? nukoRecordLiveOwnerCorrection(threadId, message.text, message.id, undefined, botConfig, {
-            sql,
-          }).pipe(Effect.asVoid)
-        : Effect.void,
-      Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
-        ? rsiOpt.value
-            .recordOwnerCorrection({
-              botThreadId: threadId,
-              messageId: message.id,
-              evidence: detectedRsiCorrection.ownText.slice(0, 600),
-            })
-            .pipe(Effect.ignore)
-        : Effect.void,
-      hasMemoryCorrection
-        ? runOwnerMemoryCorrection({ botThreadId: threadId, message, botConfig })
-        : Effect.void,
-    ],
-    { discard: true },
+  const steerCorrection = unlessIncognito(
+    threadId,
+    message.text,
+    Effect.all(
+      [
+        hasRsiCorrection
+          ? nukoRecordLiveOwnerCorrection(
+              threadId,
+              message.text,
+              message.id,
+              undefined,
+              botConfig,
+              {
+                sql,
+              },
+            ).pipe(Effect.asVoid)
+          : Effect.void,
+        Option.isSome(rsiOpt) && detectedRsiCorrection !== null && !holdsSecret(message.text)
+          ? rsiOpt.value
+              .recordOwnerCorrection({
+                botThreadId: threadId,
+                messageId: message.id,
+                evidence: detectedRsiCorrection.ownText.slice(0, 600),
+              })
+              .pipe(Effect.ignore)
+          : Effect.void,
+        hasMemoryCorrection
+          ? runOwnerMemoryCorrection({ botThreadId: threadId, message, botConfig })
+          : Effect.void,
+      ],
+      { discard: true },
+    ),
   );
   const baseText = prepared.block === null ? text : text + prepared.block;
   return {
@@ -2226,29 +2544,31 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
           })
           .pipe(Effect.ignore)
       : Effect.void;
+  const ownerCorrections = Effect.all(
+    [
+      nukoRecordLiveOwnerCorrection(
+        thread.id,
+        message.text,
+        message.id,
+        undefined,
+        thread.botConfig,
+        { sql, history },
+      ),
+      runOwnerMemoryCorrection({
+        botThreadId: thread.id,
+        message,
+        history,
+        botConfig: thread.botConfig,
+      }),
+      recordCorrectionToRsi,
+    ],
+    { discard: true },
+  );
   const acceptFor = (acceptedNativeThreadId?: string | null, recovered?: boolean) =>
     commitNote(acceptedNativeThreadId, recovered).pipe(
       Effect.andThen(commitRecall(acceptedNativeThreadId, recovered)),
       Effect.andThen(prepared.commit),
-      Effect.andThen(
-        nukoRecordLiveOwnerCorrection(
-          thread.id,
-          message.text,
-          message.id,
-          undefined,
-          thread.botConfig,
-          { sql, history },
-        ),
-      ),
-      Effect.andThen(
-        runOwnerMemoryCorrection({
-          botThreadId: thread.id,
-          message,
-          history,
-          botConfig: thread.botConfig,
-        }),
-      ),
-      Effect.andThen(recordCorrectionToRsi),
+      Effect.andThen(unlessIncognito(thread.id, message.text, ownerCorrections)),
       Effect.asVoid,
     );
   const deviceBlock = `\n\n${deviceContext}`;

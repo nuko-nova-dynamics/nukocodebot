@@ -19,8 +19,10 @@ import {
   rollbackKnowledgeVersion,
   scoreKnowledgeMatch,
   searchKnowledge,
+  searchKnowledgeScored,
   shareKnowledge,
   verifyKnowledge,
+  withdrawKnowledgeEvidence,
 } from "./knowledge.ts";
 import { ensureRsiTables } from "./store.ts";
 
@@ -739,5 +741,238 @@ describe("RSI Continuous Knowledge Engine", () => {
           expect(peerSearch.map((e) => e.id)).not.toContain(sharedOld.id);
         }),
       ),
+  );
+
+  it.effect(
+    "Undo withdraws one save's evidence and retracts only rows that save alone backed",
+    () =>
+      runWithSql((sql) =>
+        Effect.gen(function* () {
+          const solo = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "billing day",
+            claim: "Invoices go out on the 3rd.",
+            evidence: ["save-undo-1"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+          const shared = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "billing currency",
+            claim: "Invoices are billed in USD.",
+            evidence: ["save-undo-1", "save-older"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+
+          yield* withdrawKnowledgeEvidence(sql, {
+            evidenceRef: "save-undo-1",
+            reason: "Memory save undone",
+          });
+
+          const entries = yield* listBotKnowledge(sql, botA);
+          const byId = new Map(entries.map((entry) => [entry.id, entry]));
+          expect(byId.get(solo.entry.id)?.status).toBe("retracted");
+          expect(byId.get(shared.entry.id)?.status).toBe("active");
+          expect(byId.get(shared.entry.id)?.evidence).toEqual(["save-older"]);
+        }),
+      ),
+  );
+
+  it.effect.each([
+    { order: "older save first", undo: ["save-a", "save-b"] },
+    { order: "newer save first", undo: ["save-b", "save-a"] },
+  ] as const)("undoing both sides of a contradiction leaves neither active ($order)", ({ undo }) =>
+    runWithSql((sql) =>
+      Effect.gen(function* () {
+        const record = (claim: string, ref: string) =>
+          recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "shared",
+            topic: "invoice day",
+            claim,
+            evidence: [ref],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+        const older = yield* record("Invoices go out on the 3rd.", "save-a");
+        const newer = yield* record("Invoices go out on the 5th.", "save-b");
+        expect(newer.action).toBe("contradicted_prior");
+        const ids = { "save-a": older.entry.id, "save-b": newer.entry.id };
+
+        for (const ref of undo) {
+          yield* withdrawKnowledgeEvidence(sql, {
+            evidenceRef: ref,
+            knowledgeId: ids[ref],
+            reason: "Memory save undone",
+          });
+        }
+
+        const statuses = new Map(
+          (yield* listBotKnowledge(sql, botA)).map((entry) => [entry.id, entry.status]),
+        );
+        expect(statuses.get(older.entry.id)).toBe("retracted");
+        expect(statuses.get(newer.entry.id)).toBe("retracted");
+        const peer = yield* searchKnowledge(sql, {
+          botThreadId: botB,
+          allowedProjectIds: [],
+          query: "When do invoices go out?",
+        });
+        expect(peer).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("scores a match on an alias alone, so a caller filtering by score keeps it", () =>
+    runWithSql((sql) =>
+      Effect.gen(function* () {
+        yield* recordKnowledge(sql, {
+          botThreadId: botA,
+          scope: "private",
+          topic: "payments provider",
+          claim: "Card payments go through Stripe.",
+          evidence: ["save-alias"],
+          sourceType: "owner",
+          confidence: 0.9,
+          aliases: ["checkout"],
+        });
+        const [hit] = yield* searchKnowledgeScored(sql, {
+          botThreadId: botA,
+          allowedProjectIds: [],
+          query: "checkout",
+        });
+        expect(hit?.entry.claim).toBe("Card payments go through Stripe.");
+        expect(scoreKnowledgeMatch(hit!.entry, "checkout")).toBe(0);
+        expect(hit?.score).toBeGreaterThan(0);
+      }),
+    ),
+  );
+
+  it.effect("undoing the middle and then the last of three corrections restores the first", () =>
+    runWithSql((sql) =>
+      Effect.gen(function* () {
+        const record = (claim: string, ref: string) =>
+          recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "standup time",
+            claim,
+            evidence: [ref],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+        const first = yield* record("Standup is at 9 AM.", "save-a");
+        const middle = yield* record("Standup is at 10 AM.", "save-b");
+        const last = yield* record("Standup is at 11 AM.", "save-c");
+        expect(last.action).toBe("contradicted_prior");
+        yield* withdrawKnowledgeEvidence(sql, {
+          evidenceRef: "save-b",
+          knowledgeId: middle.entry.id,
+          reason: "Memory save undone",
+        });
+        yield* withdrawKnowledgeEvidence(sql, {
+          evidenceRef: "save-c",
+          knowledgeId: last.entry.id,
+          reason: "Memory save undone",
+        });
+        const statuses = new Map(
+          (yield* listBotKnowledge(sql, botA)).map((entry) => [entry.id, entry.status]),
+        );
+        expect(statuses.get(first.entry.id)).toBe("active");
+        expect(statuses.get(middle.entry.id)).toBe("retracted");
+        expect(statuses.get(last.entry.id)).toBe("retracted");
+      }),
+    ),
+  );
+
+  it.effect("two different facts under one scope header do not contradict each other", () =>
+    runWithSql((sql) =>
+      Effect.gen(function* () {
+        const header =
+          "[Scope: service=Clerk; account=ops@example.com; machine=OLED; purpose=login]";
+        const record = (body: string, ref: string) =>
+          recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "Clerk login",
+            claim: `${header} ${body}`,
+            evidence: [ref],
+            sourceType: "experience",
+            confidence: 0.85,
+          });
+        const timeout = yield* record("Session timeout is 30 minutes.", "save-timeout");
+        const retries = yield* record("API retry budget is 5 attempts.", "save-retries");
+        expect(retries.action).toBe("created");
+        const statuses = new Map(
+          (yield* listBotKnowledge(sql, botA)).map((entry) => [entry.id, entry.status]),
+        );
+        expect(statuses.get(timeout.entry.id)).toBe("active");
+      }),
+    ),
+  );
+
+  it.effect("saving a fact again with tighter privacy tightens the kept claim", () =>
+    runWithSql((sql) =>
+      Effect.gen(function* () {
+        const record = (claim: string, ref: string) =>
+          recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "api host",
+            claim,
+            evidence: [ref],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+        yield* record("[Scope: service=Hosting] Primary API host is Railway.", "save-open");
+        const tightened = yield* record(
+          "[Scope: service=Hosting; sensitivity=restricted; audience=owner_only] Primary API host is Railway.",
+          "save-tight",
+        );
+        expect(tightened.action).toBe("consolidated");
+        expect(tightened.entry.claim).toBe(
+          "[Scope: service=Hosting; sensitivity=restricted; audience=owner_only] Primary API host is Railway.",
+        );
+      }),
+    ),
+  );
+
+  it.effect("Undo removes the save from a minority hypothesis it supported", () =>
+    runWithSql((sql) =>
+      Effect.gen(function* () {
+        yield* recordKnowledge(sql, {
+          botThreadId: botA,
+          scope: "private",
+          topic: "invoice day minority",
+          claim: "Invoices go out on the 3rd.",
+          evidence: ["owner-1"],
+          sourceType: "owner",
+          confidence: 0.95,
+        });
+        for (const ref of ["save-m1", "save-m2"]) {
+          const kept = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "invoice day minority",
+            claim: "Invoices go out on the 5th.",
+            evidence: [ref],
+            sourceType: "experience",
+            confidence: 0.5,
+          });
+          expect(kept.action).toBe("minority_retained");
+        }
+        const status = () =>
+          sql<{ status: string; observation_count: number }>`
+            SELECT status, observation_count FROM nuko_rsi_minority_hypotheses
+          `;
+        expect((yield* status())[0]?.status).toBe("revisit_triggered");
+        yield* withdrawKnowledgeEvidence(sql, { evidenceRef: "save-m1", reason: "undone" });
+        expect(yield* status()).toEqual([{ status: "retained", observation_count: 1 }]);
+        yield* withdrawKnowledgeEvidence(sql, { evidenceRef: "save-m2", reason: "undone" });
+        expect((yield* status())[0]?.status).toBe("resolved");
+      }),
+    ),
   );
 });

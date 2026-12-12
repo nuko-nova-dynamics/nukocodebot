@@ -633,6 +633,69 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([f['uuid'] for f in resp['facts']], ['edge-pricing'])
 
+    async def test_facts_list_read_and_restore_round_trip(self) -> None:
+        group = 'nuko-bot-cleanup-parity'
+        driver = server.NukoFalkorDriver(falkor_db=self.db)
+        await driver.clone(group).ensure_indices(create_if_missing=True)
+
+        gr = self.db.select_graph(group)
+        stored_vec = [1.0] + [0.0] * 1023
+        await gr.query(
+            """
+            CREATE (a:Entity {uuid: 'n1', group_id: $g, name: 'Vercel'})
+            CREATE (b:Entity {uuid: 'n2', group_id: $g, name: 'Freeze'})
+            CREATE (a)-[:RELATES_TO {
+                uuid: 'edge-active',
+                group_id: $g,
+                name: 'HAS',
+                fact: 'The Vercel release freeze is on (until 2026-12-01)',
+                episodes: [],
+                created_at: '2026-12-09T12:00:00+00:00',
+                fact_embedding: vecf32($v)
+            }]->(b)
+            """,
+            {'g': group, 'v': stored_vec},
+        )
+        client = Graphiti(
+            graph_driver=driver,
+            llm_client=StubLLMClient(),
+            embedder=FakeEmbedder(vector=stored_vec),
+            cross_encoder=StubCrossEncoder(),
+        )
+
+        listed = await server.list_facts(server.FactListRequest(group=group, limit=10), client)
+        self.assertEqual([f['uuid'] for f in listed['facts']], ['edge-active'])
+        self.assertFalse(listed['truncated'])
+
+        # End the fact, confirm list excludes it while read still returns it invalidated.
+        ended = await server.end_fact(
+            server.FactRef(group=group, uuid='edge-active', reason='nightly cleanup'), client
+        )
+        self.assertTrue(ended['ended'])
+
+        listed_after_end = await server.list_facts(
+            server.FactListRequest(group=group, limit=10), client
+        )
+        self.assertEqual(listed_after_end['facts'], [])
+
+        read_after_end = await server.read_facts(
+            server.FactReadRequest(group=group, uuids=['edge-active']), client
+        )
+        self.assertEqual(len(read_after_end['facts']), 1)
+        self.assertIsNotNone(read_after_end['facts'][0]['invalid_at'])
+
+        # Restore brings it back cleanly for Undo.
+        restored = await server.restore_fact(
+            server.FactRestoreRequest(group=group, uuid='edge-active', reason='undo'), client
+        )
+        self.assertTrue(restored['restored'])
+
+        read_after_restore = await server.read_facts(
+            server.FactReadRequest(group=group, uuids=['edge-active']), client
+        )
+        self.assertIsNone(read_after_restore['facts'][0]['invalid_at'])
+        self.assertIsNone(read_after_restore['facts'][0]['expired_at'])
+
 
 if __name__ == '__main__':
     unittest.main()
