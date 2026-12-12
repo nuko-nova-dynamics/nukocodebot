@@ -206,6 +206,12 @@ describe("environment theme", () => {
         assert.match(reserved.message, /not a valid theme id/);
         const unknown = yield* themes.apply({ themeId: "missing" }).pipe(Effect.flip);
         assert.match(unknown.message, /not a built-in or published theme/);
+        // Glass is set by name, and no theme file can be published under its id.
+        const glassFile = yield* themes
+          .apply({ themeId: "nuko_glass", theme: NIGHTFALL_THEME })
+          .pipe(Effect.flip);
+        assert.match(glassFile.message, /not a valid theme id/);
+        yield* themes.apply({ themeId: "nuko_glass" });
         yield* themes.apply({ themeId: "grove" });
         yield* themes.apply({ themeId: "grove", appearance: "dark" });
         yield* themes.apply({ appearance: "light" });
@@ -217,6 +223,7 @@ describe("environment theme", () => {
         // Only a theme that was published or already exists becomes the environment theme.
         assert.deepEqual(selected, [
           { theme: "agent-look" },
+          { theme: "nuko_glass" },
           { theme: "grove" },
           { theme: "grove", appearance: "dark" },
           { appearance: "light" },

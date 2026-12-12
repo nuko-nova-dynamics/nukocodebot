@@ -86,6 +86,34 @@ describe("t3 theme", () => {
     }),
   );
 
+  it.effect("sets the Glass theme by its name, and publishes no file under that name", () =>
+    Effect.gen(function* () {
+      const baseDir = makeBaseDir();
+      writeSettings(baseDir, {});
+
+      yield* runCli(["theme", "set", "nuko_glass", "--base-dir", baseDir]);
+      assert.equal(readSettings(baseDir).defaultTheme, "nuko_glass");
+
+      const themeFile = NodePath.join(baseDir, "nightfall.json");
+      NodeFS.writeFileSync(themeFile, NIGHTFALL_THEME_JSON);
+      const failure = yield* runCli([
+        "theme",
+        "set",
+        themeFile,
+        "--id",
+        "nuko_glass",
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.flip);
+      assert.include(String(failure), "nuko_glass");
+      assert.equal(
+        NodeFS.existsSync(NodePath.join(baseDir, "userdata", "themes", "nuko_glass.json")),
+        false,
+      );
+      assert.equal(readSettings(baseDir).defaultTheme, "nuko_glass");
+    }),
+  );
+
   it.effect.each([{ extension: "json", relativePath: null }])(
     "publishes a .$extension theme file under its filename and sets it",
     ({ extension, relativePath }) =>

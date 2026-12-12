@@ -17,6 +17,7 @@ import { themeCssLoadsRemoteFiles } from "@t3tools/shared/themeCss";
 import {
   MOBILE_DEFAULT_THEME_ID,
   MOBILE_THEME_IDS,
+  NUKO_GLASS_THEME_ID,
   UNPUBLISHABLE_THEME_IDS,
 } from "@t3tools/shared/themePalettes";
 import * as Cause from "effect/Cause";
@@ -494,7 +495,9 @@ const make = Effect.gen(function* () {
     const themeId = "themeId" in input ? input.themeId : undefined;
     const theme = "theme" in input ? input.theme : undefined;
     const { appearance } = input;
-    if (themeId !== undefined && !isEnvironmentThemeId(themeId)) {
+    // nuko: Glass is set by name only; a theme file can never be published under its id.
+    const glassByName = themeId === NUKO_GLASS_THEME_ID && theme === undefined;
+    if (themeId !== undefined && !glassByName && !isEnvironmentThemeId(themeId)) {
       return yield* new EnvironmentThemeRefusedError({ themeId, problem: INVALID_ID });
     }
     // Timestamps make clients apply a set again when its value did not change. Theme and
@@ -518,7 +521,11 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if (themeId === undefined) return yield* select;
         if (theme === undefined) {
-          const known = [...MOBILE_THEME_IDS, ...(yield* refresh).themes.map(({ id }) => id)];
+          const known = [
+            ...MOBILE_THEME_IDS,
+            NUKO_GLASS_THEME_ID, // nuko:
+            ...(yield* refresh).themes.map(({ id }) => id),
+          ];
           if (!known.includes(themeId)) {
             return yield* new EnvironmentThemeRefusedError({
               themeId,
