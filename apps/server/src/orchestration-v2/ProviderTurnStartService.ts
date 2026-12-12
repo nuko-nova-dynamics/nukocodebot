@@ -1695,6 +1695,8 @@ export const layer: Layer.Layer<
         handoffs.length > 0 ||
         sideChatHandoff !== undefined ||
         manualResume ||
+        // nuko: a Bot compacts with its own summary instructions, which a prepared copy lacks.
+        nukoIsBot(projection.thread, true) ||
         run.freshContext === true ||
         run.restartContinuationOfRunId !== undefined ||
         attempt.reason === "steering_restart" ||
