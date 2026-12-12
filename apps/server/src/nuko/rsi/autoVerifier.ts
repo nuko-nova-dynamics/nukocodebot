@@ -110,10 +110,8 @@ export const parseRsiAutoVerifierAnswer = (
 };
 
 export interface RsiAutoVerifierDeps {
-  /** The model that verifies for this Bot, or null when it has none here. */
+  /** A model the verifier may use for this Bot, never a Claude one, or null when it has none. */
   readonly modelFor: (item: RsiImprovement) => Effect.Effect<ModelSelection | null>;
-  /** Why a model may not see the candidate here (Claude managed hooks), or null. */
-  readonly blockedReason: (selection: ModelSelection) => Effect.Effect<string | null>;
   /** One tool-free call in an empty folder. */
   readonly generate: RsiAutoVerifierGenerate;
 }
@@ -126,12 +124,9 @@ export const makeRsiAutoVerifier =
       const selection = yield* deps.modelFor(item);
       if (selection === null) {
         return yield* new NukoRsiError({
-          message: "This Bot has no model the verifier can run on here.",
+          message:
+            "No non-Claude model can verify for this Bot here (checked its model, its dream's fallback model and its dream's model).",
         });
-      }
-      const blocked = yield* deps.blockedReason(selection);
-      if (blocked !== null) {
-        return yield* new NukoRsiError({ message: blocked });
       }
       let usage: TextGenerationUsage = {};
       const answer = yield* deps

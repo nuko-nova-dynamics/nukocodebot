@@ -3,7 +3,7 @@ import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
-  type ModelSelection,
+  ModelSelection,
   type NukoBotQuestionAnswer,
   NukoRsiError,
   nukoIsBot,
@@ -38,7 +38,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
@@ -56,7 +55,6 @@ import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { NukoBotChat } from "../botChat/BotChatService.ts";
-import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import { makeRsiAutoVerifier } from "./autoVerifier.ts";
 import {
@@ -423,7 +421,8 @@ export interface RsiVerifyImprovementInput {
 export interface RsiRunVerificationInput {
   readonly botThreadId: ThreadId;
   readonly improvementId: string;
-  readonly run: () => Effect.Effect<RsiVerifierRunResult, RsiVerifierRunError>;
+  /** Runs on the candidate as read when verification starts, not on a caller's older copy. */
+  readonly run: (item: RsiImprovement) => Effect.Effect<RsiVerifierRunResult, RsiVerifierRunError>;
   readonly timeoutMs?: number | undefined;
   readonly verifierThreadId?: string | null | undefined;
   readonly verifierModel?: string | null | undefined;
@@ -865,61 +864,69 @@ const normalizeFingerprint = (domain: RsiDomain, title: string): string =>
     .replace(/^-+|-+$/gu, "")
     .slice(0, 80)}`;
 
+const decodeModelSelectionJson = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
+
 /**
- * The verifier production runs after a holdout passes: the Bot's own model through the tool-free
- * text generation, in an empty folder. Undefined when this server has no such generation.
+ * The verifier production runs after a holdout passes, through the tool-free text generation in an
+ * empty folder. It never uses Claude: managed hooks from MDM or a server cannot be seen and would
+ * receive candidate text the Bot's routines may never have sent to Claude. Undefined when this
+ * server has no such generation.
  */
 const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* (
+  sql: SqlClient.SqlClient,
   projectionsOpt: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>,
 ) {
   const generation = yield* Effect.serviceOption(TextGeneration);
   const providers = yield* Effect.serviceOption(ProviderRegistry);
   const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
-  const path = yield* Effect.serviceOption(Path.Path);
   if (
     Option.isNone(generation) ||
     generation.value.generateDayReview === undefined ||
+    Option.isNone(providers) ||
     Option.isNone(projectionsOpt) ||
-    Option.isNone(fs) ||
-    Option.isNone(path)
+    Option.isNone(fs)
   ) {
     return undefined;
   }
   const generate = generation.value.generateDayReview;
   const projections = projectionsOpt.value;
-  // Claude's managed hooks would see the candidate's text; unknown counts as active.
-  const managedHooks = nukoClaudeManagedHooks().pipe(
-    Effect.provideService(FileSystem.FileSystem, fs.value),
-    Effect.provideService(Path.Path, path.value),
-    Effect.orElseSucceed(() => true),
-  );
-  const isClaude = (selection: ModelSelection) =>
-    Option.isNone(providers)
-      ? Effect.succeed(false)
-      : providers.value.getProviders.pipe(
-          Effect.map(
-            (list) =>
-              list.find((provider) => provider.instanceId === selection.instanceId)?.driver ===
-              "claudeAgent",
-          ),
-        );
+  const botModel = (botThreadId: string) =>
+    projections.findThread(ThreadId.make(botThreadId)).pipe(
+      Effect.map((thread) =>
+        thread === null || thread.deletedAt !== null ? null : thread.modelSelection,
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+  const dreamModels = (botThreadId: string) =>
+    sql<{
+      readonly fallback_model_json: string | null;
+      readonly model_selection_json: string | null;
+    }>`
+      SELECT r.fallback_model_json, s.model_selection_json
+      FROM nuko_routines r LEFT JOIN scheduled_tasks s ON s.task_id = r.task_id
+      WHERE r.bot_thread_id = ${botThreadId} AND r.kind = 'dream'
+      LIMIT 1
+    `.pipe(
+      Effect.map((rows) =>
+        [rows[0]?.fallback_model_json, rows[0]?.model_selection_json].flatMap((json) =>
+          json == null ? [] : Option.toArray(decodeModelSelectionJson(json)),
+        ),
+      ),
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ModelSelection>),
+    );
   return makeRsiAutoVerifier({
     modelFor: (item) =>
-      projections.findThread(item.botThreadId).pipe(
-        Effect.map((thread) =>
-          thread === null || thread.deletedAt !== null ? null : thread.modelSelection,
-        ),
-        Effect.orElseSucceed(() => null),
-      ),
-    blockedReason: (selection) =>
-      isClaude(selection).pipe(
-        Effect.flatMap((claude) => (claude ? managedHooks : Effect.succeed(false))),
-        Effect.map((blocked) =>
-          blocked
-            ? "Claude managed hooks are active on this machine, so the Bot's Claude model cannot verify."
-            : null,
-        ),
-      ),
+      Effect.gen(function* () {
+        const list = yield* providers.value.getProviders;
+        const offered = (selection: ModelSelection) => {
+          const driver = list.find((provider) => provider.instanceId === selection.instanceId)
+            ?.driver;
+          return driver !== undefined && driver !== "claudeAgent";
+        };
+        const own = yield* botModel(item.botThreadId);
+        const candidates = [...(own === null ? [] : [own]), ...(yield* dreamModels(item.botThreadId))];
+        return candidates.find(offered) ?? null;
+      }),
     generate: (input) =>
       fs.value.makeTempDirectoryScoped({ prefix: "nuko-rsi-verifier-" }).pipe(
         Effect.mapError(
@@ -947,14 +954,12 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const pendingVerificationTimeoutMs =
     options.pendingVerificationTimeoutMs ?? DEFAULT_PENDING_VERIFICATION_TIMEOUT_MS;
   const productionRunVerifier =
-    options.runVerifier === undefined ? yield* productionVerifier(projectionsOpt) : undefined;
-  // The Bot's own model may verify only what the owner still approves; anything else needs an
-  // independent reviewer.
+    options.runVerifier === undefined ? yield* productionVerifier(sql, projectionsOpt) : undefined;
+  // The automatic verifier only verifies guarded candidates the owner still approves; auto-safe
+  // and protected changes need an independent reviewer.
   const verifierFor = (item: RsiImprovement) =>
     options.runVerifier ??
-    (item.requiresOwnerApproval && item.riskTier !== "auto_safe"
-      ? productionRunVerifier
-      : undefined);
+    (item.requiresOwnerApproval && item.riskTier === "guarded" ? productionRunVerifier : undefined);
   yield* ensureRsiTables(sql);
   yield* ensureExperimentLedgerTable(sql);
 
@@ -2684,8 +2689,25 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       timeoutMs: input.timeoutMs ?? defaultVerifierTimeoutMs,
       verifierThreadId: input.verifierThreadId,
       verifierModel: input.verifierModel,
-      run: input.run,
+      run: () => input.run(item),
     });
+
+    // Another verifier bound while this one ran: its review decides, not this outcome.
+    const boundElsewhere = yield* getImprovement(sql, input.botThreadId, item.id).pipe(
+      Effect.map(
+        (current) =>
+          current !== null &&
+          current.verifierThreadId !== null &&
+          current.verifierThreadId !== item.verifierThreadId &&
+          current.verifierThreadId !== outcome.verifierThreadId,
+      ),
+      Effect.mapError(sqlErr),
+    );
+    if (boundElsewhere) {
+      return yield* new NukoRsiError({
+        message: `Improvement "${item.id}" was bound to another verifier during verification; its outcome was not recorded.`,
+      });
+    }
 
     if (outcome.status === "timed_out" || outcome.status === "failed") {
       const failedItem = yield* recordVerifierFailure({
@@ -3758,14 +3780,20 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
 
         // Evaluated before a restart or an upgrade: verify it now instead of letting it time out.
         const strandedVerifier =
-          !handledByRunCheck && boundVerifierThreadId === null && item.holdoutPassed === true
+          !handledByRunCheck &&
+          boundVerifierThreadId === null &&
+          item.holdoutPassed === true &&
+          (yield* getRsiBudget(sql, item.botThreadId).pipe(
+            Effect.map((budget) => budget.autonomousEnabled),
+            Effect.orElseSucceed(() => false),
+          ))
             ? verifierFor(item)
             : undefined;
         if (strandedVerifier !== undefined) {
           yield* runImprovementVerification({
             botThreadId: item.botThreadId,
             improvementId: item.id,
-            run: () => strandedVerifier(item),
+            run: strandedVerifier,
           }).pipe(Effect.ignore);
           continue;
         }
@@ -4194,7 +4222,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               yield* runImprovementVerification({
                 botThreadId: botId,
                 improvementId: queued.id,
-                run: () => verifierFn(evaluated.improvement),
+                run: verifierFn,
               }).pipe(Effect.ignore);
             }
           }

@@ -29,7 +29,16 @@ const BOT_MODEL: ModelSelection = {
   model: "px/verifier-model",
 };
 
-const productionLayer = (verdict: "approve" | "reject", calls: Array<DayReviewGenerationInput>) =>
+const CLAUDE_MODEL: ModelSelection = {
+  instanceId: ProviderInstanceId.make("claude_sec"),
+  model: "claude-model",
+};
+
+const productionLayer = (
+  verdict: "approve" | "reject",
+  calls: Array<DayReviewGenerationInput>,
+  botModel: ModelSelection = BOT_MODEL,
+) =>
   RsiService.layer.pipe(
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(
@@ -37,7 +46,7 @@ const productionLayer = (verdict: "approve" | "reject", calls: Array<DayReviewGe
         findThread: (threadId: ThreadId) =>
           Effect.succeed(
             threadId === BOT
-              ? ({ id: BOT, deletedAt: null, modelSelection: BOT_MODEL } as never)
+              ? ({ id: BOT, deletedAt: null, modelSelection: botModel } as never)
               : null,
           ),
         listAppOwnedChildThreadIds: () => Effect.succeed([]),
@@ -70,7 +79,10 @@ const productionLayer = (verdict: "approve" | "reject", calls: Array<DayReviewGe
     ),
     Layer.provide(
       Layer.succeed(ProviderRegistry, {
-        getProviders: Effect.succeed([{ instanceId: "opencode", driver: "opencode" }] as never),
+        getProviders: Effect.succeed([
+          { instanceId: "opencode", driver: "opencode" },
+          { instanceId: "claude_sec", driver: "claudeAgent" },
+        ] as never),
       } as never),
     ),
     Layer.provide(NodeServices.layer),
@@ -199,4 +211,20 @@ it.effect("#683 production reconcile never lets the Bot's model verify an auto-s
     assert.strictEqual(item?.verifierVerdict, "pending");
     assert.lengthOf(calls, 0);
   }).pipe(Effect.provide(productionLayer("approve", calls)));
+});
+
+// Regression for #683: https://github.com/nuko-nova-dynamics/nuko/pull/683
+it.effect("#683 production reconcile never sends a candidate to a Claude model", () => {
+  const calls: Array<DayReviewGenerationInput> = [];
+  return Effect.gen(function* () {
+    const rsi = yield* RsiService.RsiService;
+    const proposal = yield* proposeSafeDreamHypothesis;
+
+    yield* rsi.reconcile();
+
+    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+    assert.lengthOf(calls, 0);
+    assert.strictEqual(item?.stage, "rejected");
+    assert.include(item?.decisionReason ?? "", "No non-Claude model");
+  }).pipe(Effect.provide(productionLayer("approve", calls, CLAUDE_MODEL)));
 });
