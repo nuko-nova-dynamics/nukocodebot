@@ -83,6 +83,8 @@ export function useWorkspaceTooNarrowForInlinePanel(workspace: HTMLElement | nul
 export function readRightPanelSheetLayout(): boolean {
   if (readSheetLayout(window)) return true;
   for (const workspace of measuredWorkspaces) {
+    // A thread pop-out decides for its own window, not for previews the main window opens.
+    if (workspace.ownerDocument !== document) continue;
     // A maximized right panel renders inline whatever the room, as the chat decides.
     if (workspace.querySelector('[data-chat-column-maximized-away="true"]') !== null) continue;
     if (readWorkspaceTooNarrow(workspace)) return true;

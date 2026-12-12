@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -193,6 +194,8 @@ export const make = Effect.gen(function* () {
         run.providerThreadId !== input.providerThreadId
       )
         return;
+      // nuko: a Bot compacts with its own summary instructions, so turn start never uses a copy.
+      if (nukoIsBot(yield* projections.getThreadShell(input.threadId), true)) return;
       const { providerThreads } = yield* projections.getThreadRecords(
         input.threadId,
         ["providerThreads"],
