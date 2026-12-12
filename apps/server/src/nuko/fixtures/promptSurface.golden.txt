@@ -1895,6 +1895,13 @@ Check the login screen.
         },
         "maxItems": 50
       },
+      "botProjectIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 50
+      },
       "attestedTargets": {
         "type": "array",
         "items": {
