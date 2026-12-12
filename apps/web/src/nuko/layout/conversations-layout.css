@@ -1,0 +1,205 @@
+/*
+ * nuko: the Bots-first layout (Settings → Appearance → Layout), in every theme. Every rule is
+ * keyed on [data-nuko-layout] at the root, which NukoLayoutRootMarker sets only while the layout
+ * is on, so Classic matches none of it. Glass's own material for the layout lives in
+ * ../glass/conversations.css.
+ *
+ * Color: restrained. The theme's neutrals carry everything; one attention color marks what needs
+ * the user (a count), a calm green marks a worker at work, and the tab bar's symbols are tinted
+ * per destination, as iOS and macOS tint theirs. No blue: the stock theme's primary and its
+ * "working" color are blue, so nothing here reads them.
+ */
+
+:root[data-nuko-layout] {
+  /* What needs the user: amber, as the Classic "Needs you" badge. */
+  --nuko-count: #f2b23e;
+  --nuko-count-foreground: #3b2405;
+  /* A worker at work. */
+  --nuko-working: #2f8655;
+  /* A Bot told the user something unread: a calm ink dot. */
+  --nuko-unread: color-mix(in srgb, var(--foreground) 62%, transparent);
+  /* The Bots | Threads switch: a sunken track, the chosen segment raised on it. */
+  --nuko-segment-track: color-mix(in srgb, var(--sidebar-foreground) 8%, transparent);
+  --nuko-segment-selected: var(--background);
+  --nuko-segment-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 0 0 0.5px rgb(0 0 0 / 6%);
+  /* An edge that answers hover and focus on the layout's own fields and cards. */
+  --nuko-focus-edge: color-mix(in srgb, var(--foreground) 32%, var(--border));
+  /* The back pill's fill. */
+  --nuko-pill: var(--background);
+  /* The tab bar's symbols. */
+  --nuko-nav-bots: #2f8655;
+  --nuko-nav-threads: #b8476f;
+  --nuko-nav-more: var(--muted-foreground);
+}
+
+:root.dark[data-nuko-layout] {
+  --nuko-count: #f2b445;
+  --nuko-count-foreground: #2a1600;
+  --nuko-working: #62cc8f;
+  --nuko-segment-track: color-mix(in srgb, var(--sidebar-foreground) 10%, transparent);
+  --nuko-segment-selected: color-mix(in srgb, var(--sidebar-foreground) 16%, var(--background));
+  --nuko-segment-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 0 0 0.5px rgb(255 255 255 / 6%);
+  --nuko-nav-bots: #62cc8f;
+  --nuko-nav-threads: #ee93b4;
+}
+
+/* The cards' and Bot home's buttons: square-ish corners, and in the stock theme an ink primary. */
+:root[data-nuko-layout] [data-nuko-controls] {
+  --control-radius: 0.25rem;
+}
+
+:root[data-nuko-layout]:not([data-theme-id]) [data-nuko-controls] {
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+}
+
+/*
+ * Focus: the stock theme's ring is its blue primary, so the layout's own controls take a neutral
+ * ring at full ink contrast. --contrast-ring is the token the ring classes read; it is set at the
+ * root from --ring, so both are set here. A chosen theme keeps its own focus color.
+ */
+:root[data-nuko-layout]:not([data-theme-id])
+  :is(
+    [data-nuko-mode-switch],
+    [data-nuko-home-row],
+    [data-nuko-sidebar-needs-you],
+    [data-nuko-sidebar-running]
+  ) {
+  --ring: var(--sidebar-foreground);
+  --contrast-ring: var(--sidebar-foreground);
+}
+
+:root[data-nuko-layout]:not([data-theme-id])
+  :is(
+    [data-nuko-tabbar],
+    [data-nuko-more-sheet],
+    [data-workspace-area="bots"],
+    [data-nuko-worker-cards],
+    [data-nuko-worker-strip],
+    [data-nuko-back-pill],
+    [data-nuko-bot-profile-button],
+    [data-nuko-decision-card],
+    [data-nuko-question-card],
+    [data-nuko-bot-turn-fold],
+    [data-nuko-bot-receipt]
+  ) {
+  --ring: var(--foreground);
+  --contrast-ring: var(--foreground);
+}
+
+/* On a phone, a page under the floating tab bar ends above it. */
+@media (max-width: 767px) {
+  :root[data-nuko-layout][data-nuko-tabbar-shown] main[data-slot="sidebar-inset"] {
+    padding-bottom: var(--nuko-tabbar-height, 0px);
+  }
+}
+
+/*
+ * Bot chats read like a messages app. The Bot's replies sit in solid raised bubbles on the left,
+ * the user's in the theme's quiet message surface on the right, and neither takes the Bot's
+ * color: the avatar says who it is. Bubbles and decision cards share the layout's square-ish
+ * corner. Only the chat column whose own header carries a Bot's mark matches; a side chat open
+ * inside it keeps its own look.
+ */
+:root[data-nuko-layout]
+  [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+  [data-timeline-row-kind="message"]:has(> [data-nuko-bot-reply]):not([data-side-chat-pane] *)
+  [data-thread-find-text] {
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--card);
+  color: var(--card-foreground);
+}
+
+:root[data-nuko-layout]
+  [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+  [data-timeline-row-kind="message"][data-message-role="user"]:not([data-side-chat-pane] *)
+  .bg-message {
+  border-radius: 0.375rem;
+}
+
+/* A phone keeps room on each bubble's far side, so the two senders stay apart. */
+@media (max-width: 480px) {
+  :root[data-nuko-layout]
+    [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+    [data-timeline-row-kind="message"]:has(> [data-nuko-bot-reply])
+    [data-thread-find-text],
+  :root[data-nuko-layout]
+    [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+    [data-timeline-row-kind="message"][data-message-role="user"]
+    .bg-message {
+    max-width: 85%;
+  }
+}
+
+/*
+ * Decision cards in a Bot chat sit on the Needs you cards' surface (decisionCard.ts): solid card color,
+ * one hairline, no shadow, square-ish. That covers the Bot's question and draft cards and the
+ * question panel above its composer, which loses its frost and keeps its place.
+ */
+:root[data-nuko-layout] [data-chat-column] [data-nuko-question-card] {
+  border-radius: var(--radius-sm);
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+:root[data-nuko-layout]
+  [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+  [data-chat-composer-top-drawer]:not([data-side-chat-pane] *)::before {
+  border-color: var(--border);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--card);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-nuko-layout]
+  [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+  [data-chat-composer-top-drawer]:not([data-side-chat-pane] *) {
+  color: var(--card-foreground);
+}
+
+/*
+ * Their buttons, and a Bot chat's send button, take an ink primary in the stock theme, not blue,
+ * and every control in a Bot chat a neutral focus ring.
+ */
+:root[data-nuko-layout] [data-chat-column] [data-nuko-question-card] {
+  --control-radius: 0.25rem;
+}
+
+:root[data-nuko-layout]:not([data-theme-id])
+  [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat]) {
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --ring: var(--foreground);
+  --contrast-ring: var(--foreground);
+  --message-action: var(--foreground);
+  --message-action-foreground: var(--background);
+  --message-action-hover: color-mix(in srgb, var(--foreground) 84%, var(--background));
+}
+
+/* A Bot chat reads as a conversation; the minimap's turn ticks would float as stray marks. */
+:root[data-nuko-layout]
+  [data-chat-column]:has(> [data-chat-header] [data-nuko-bot-chat])
+  [data-testid="timeline-minimap"]:not([data-side-chat-pane] *) {
+  display: none;
+}
+
+/* An opened fold's lines come in under it; with motion off they rest in place. */
+:root[data-nuko-layout] [data-nuko-bot-turn-fold="open"] > ul {
+  animation: nuko-fold-open 180ms ease-out;
+}
+
+@keyframes nuko-fold-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-nuko-layout] [data-nuko-bot-turn-fold="open"] > ul {
+    animation: none;
+  }
+}

@@ -22101,6 +22101,8 @@
   "72710f5a2462e0da": "colors borders interface",
   "b6ed2aab885b4c44": "transparent transparency solid menus dialogs composer",
   "621bd3cfb98d4ac9": "red green blue orange additions deletions changes counts palette colorblind",
+  "df4296e2c092757b": "Layout",
+  "69373c6d4c4147e3": "bots first conversations classic home threads switch contacts messages workers navigation tab bar",
   "a85e5014889a9732": "wide full width column layout messages composer monitor",
   "43641551d79f7e37": "wide full width inline page render chart dashboard artifact centered",
   "817c75fd131771b6": "customize show hide panel card environment editor scripts branch pull request git changes servers automations lineage usage limits 5 hour weekly quota tokens context window",
@@ -24001,9 +24003,12 @@
   "25946c2b7420a1c8": "Library",
   "e461eed665d6af85": "Growth",
   "4851490ac198d264": "Settings",
+  "604b0f7efaf88e08": ["Open ", ["name"], "'s profile"],
+  "27dcfdcb0d52edec": "Profile",
   "f1ea75771a949e19": "Bot panel",
   "bc6d7c6f8a892c2c": "Computer",
   "ee0436bc4d711620": "Instructions & notes",
+  "db2fec7c6c08a6b4": "Workers",
   "f3053df2ecad8b42": "Thinking it through",
   "0cf014590d69a488": "Typing…",
   "1c1683f3c66cfd96": "Waiting for you",
@@ -24209,6 +24214,16 @@
     ]
   ],
   "4fe54789faf18cbe": ["waiting on ", ["count"]],
+  "eb61a3b5f74c6a29": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " needs you"],
+        "other": [["count"], " need you"]
+      }
+    ]
+  ],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Stopped. Open its chat to see what failed.",
   "f4d4483a48cbef00": [
@@ -24298,6 +24313,91 @@
   "f9649beeafec6e58": "Keep using instaboxes for its new work",
   "6a77dacb8b08077b": "Keep using instaboxes in this project",
   "80f48b43a49cbd81": "Stop using instaboxes",
+  "a59b666a4750fc28": "Nothing needs you right now.",
+  "c2c09d04e04c26bc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "One thing needs you.",
+        "other": [["count"], " things need you."]
+      }
+    ]
+  ],
+  "7f4e1a520bf41973": "No workers are running.",
+  "ce6aea161c6944c1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "One worker is running.",
+        "other": [["count"], " workers are running."]
+      }
+    ]
+  ],
+  "b69b776e2ea82a64": ["Could not send to ", ["name"]],
+  "92403d398e73b3ef": ["Message ", ["name"]],
+  "3c1b66a2c683daa3": "Send",
+  "176f6bfdfddaaa0c": ["A different Bot named ", ["name"], " now gets this."],
+  "5b1b77c1ccb409d8": ["This now goes to ", ["name"], ", not ", ["previous"], "."],
+  "9052ba265117e4c0": ["Send to ", ["name"]],
+  "d9a65df12368f472": [["name"], ", ", ["count"], " need you"],
+  "7b095dc4fe960a03": ["Finished ", ["title"]],
+  "b390d301bd6f98f3": ["Started ", ["title"]],
+  "c217dc5d1a28d92c": "Home",
+  "420495e182c8f41c": ["Message ", ["name"]],
+  "137bdeba9d9fb504": "No Bots yet",
+  "79883c3019d76eec": "A Bot keeps a chat with you and runs threads for you. Make one to start.",
+  "c7db85f39cf0644e": "Bots will bring the next decision here.",
+  "b6363a52eb8619d8": "Bots",
+  "41557df2d71f4807": "What's been happening",
+  "ce97bf46c897b503": [["title"], " waits for your input"],
+  "eb535a7c68d647a0": "Proposes a change to its instructions",
+  "0aee096b9bc92a22": "Has a suggestion for you",
+  "cb1114b72cd05d06": "Run this command?",
+  "c0242ad8f4c5315a": "Change this file?",
+  "148b9f849222bc2d": "Read this file?",
+  "0ea5cc280f4f6412": "Grant this permission?",
+  "317a1a3054e1cac5": "Give this app access?",
+  "d231433409420ba2": "Approved",
+  "1d14756c198f2f4b": "Declined",
+  "8e4dcfa37c997fac": "Dismissed",
+  "8a1ae8e114974461": "Dismiss",
+  "1cfa1348897a7559": ["Answered ", ["name"]],
+  "1559d08dd752146e": "Sent again",
+  "d9802316d50bf810": "Out of date: the instructions changed",
+  "8296c1767ef32016": "Updated",
+  "c842ad1c82fba522": "Not now",
+  "aef83e73f199a71a": "Accepted",
+  "ef82e97e915dc485": "Open chat",
+  "a79ed0a130d1c8ec": "Open thread",
+  "56f4501a0300dfba": [
+    "It will: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6b67d75d1ab8e512": [
+    "To ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "74a70575448e22cd": "Answer",
+  "12c9d56a3f3ef255": "Review draft",
+  "a13639131a8975e6": "Send again",
+  "247cb109014de4c2": "Removes",
+  "6b1da89bf7daab6e": "Update",
+  "b8cad82e699d0e05": "Answered",
+  "7e439b06c49b5a9e": ["Answered: ", ["answer"]],
+  "5d24409e74501e89": ["and ", ["count"], " more"],
+  "b69dbf16629e0357": "Answer in chat",
+  "29b143ea976f5e09": "Next",
+  "6830f355054728df": "Back",
+  "dca9524a6b823630": "This answer has an attachment in its chat. Send it from there.",
+  "d18cf680ff3692ff": "It can no longer take an answer. Open its chat to see why.",
   "ec71cad63a8c1070": "Glass",
   "429439bf4bb0264b": "Pick a preset, then make it your own. Saved on this device.",
   "d764368f0faeeb7f": "Preset",
@@ -24324,6 +24424,75 @@
   "1e8441d730a3aadf": [["color"], " hex value"],
   "95109fa805df43dc": "Reset to preset",
   "a43810c30daffbf9": "Aa",
+  "728f7e43435562f6": [["label"], ", ", ["count"], " need you"],
+  "fbe03f1483cba4b3": ["See all ", ["count"]],
+  "5a06944b3cd8eb05": "Stalled",
+  "622a159ad0eabdcb": "Running",
+  "07666d7c51844529": "Main",
+  "191733cdbbea0571": "More",
+  "d654e0bcbe068dc1": "Show",
+  "0ed8f70f9943d977": "Run this command?",
+  "c44f387c2b351c67": "Change this file?",
+  "df8dd070af5f0dad": "Read this file?",
+  "f080ad587feca762": "Grant this permission?",
+  "7cd8ec01c4402f4c": "Give this app access?",
+  "e33903826a4fe292": ["Back to ", ["name"]],
+  "7414087d2cdf7d41": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " working"],
+        "other": [["count"], " working"]
+      }
+    ]
+  ],
+  "81ee74c391234be9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " needs you"],
+        "other": [["count"], " need you"]
+      }
+    ]
+  ],
+  "620619f0624c69cc": "Approved",
+  "ae0873fbed218eb3": "Allowed for this session",
+  "7ccb515f53b87857": "Allowed from now on",
+  "6609558b353bd8a8": "Declined",
+  "0fdcab32c1802cdb": "Cancelled",
+  "70c77fb80308ee8f": "Closed without an answer",
+  "c421c356e7161d9b": "Approval",
+  "c4eb50863d502b0b": "Answered",
+  "5503d797f049f0c2": "Working",
+  "3a4cca53179983d1": "Needs you",
+  "049bc5e25f8f8fec": "Done",
+  "d72747f0fb846185": "Failed",
+  "e5788d623dfc2a9a": "Stopped",
+  "0d21598ffa2f8223": "Worker",
+  "770e8ef309df284b": "Classic",
+  "c07896bed6d3f9a2": "Bots first",
+  "9c3a225eb921b04c": "Bots first opens on your Bots and what needs you, with a Bots | Threads switch at the top of the sidebar. Bot chats read like messages and show their workers.",
+  "ace106ddac0c2838": "Reset layout to default",
+  "c68cec0232ee1b47": "Layout",
+  "e50b22eaface7bf6": "Classic (default)",
+  "b124cc433f991635": "Needs you",
+  "d3a9b42748b79f97": "Working",
+  "2df96870c7fd7fe0": "Done",
+  "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Open in Threads"],
+  "7d9b15e50fc24d43": "Open in Threads",
+  "e553843281c38de5": "No workers are running for this Bot.",
+  "7330cc484fedcba6": [["seconds"], " sec"],
+  "4631b8f5367da3b9": [["minutes"], " min"],
+  "4c158c94674a5272": [["hours"], " h"],
+  "0c811a4a1fa1b937": [["hours"], " h ", ["minutes"], " min"],
+  "c234a5e300be787a": ["Worked ", ["duration"], ", ", ["workers"]],
+  "0af35d9fe4033428": ["Worked ", ["duration"]],
+  "6e9f5a52e0829733": ["Worked, ", ["workers"]],
+  "baff73597b98d521": "Bots",
+  "2b2364cbc39d2084": "Threads",
+  "62109eb39d14ac6e": "More",
   "6df44c1bce52342a": "Notify",
   "68c8eac3210c3f0b": "List only",
   "aea4fd5b37d76d8d": "Off",
@@ -25010,7 +25179,6 @@
   "ec289f371cbc21da": "Where the chat stood when home was last copied",
   "99e7972964805ccd": "Sending",
   "8719b49e6412b851": "Not confirmed. The standby may or may not have it.",
-  "a13639131a8975e6": "Send again",
   "f183460f520b543c": "Move back to draft",
   "ba55cff4dd9c6cbd": [
     "Home is not reachable. ",

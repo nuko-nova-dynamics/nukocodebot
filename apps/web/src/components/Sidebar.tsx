@@ -314,6 +314,9 @@ import { SidebarBotBlock } from "./sidebar/SidebarBotBlock";
 import * as NukoBotMenu from "~/nuko/botUi/botMenu"; // nuko: the Bot right-click menu
 import * as NukoBoxMenu from "~/nuko/boxes/boxMenu"; // nuko: the instabox switch in project menus
 import { NukoNeedsYou } from "~/nuko/NukoSidebar"; // nuko:
+import { useNukoSidebarSections } from "~/nuko/layout/ConversationsSidebar"; // nuko: Bots first shows one mode
+import { BotsSidebarRunning, BotsSidebarTop } from "~/nuko/layout/BotsSidebarSections"; // nuko:
+import { NavModeSwitch } from "~/nuko/layout/NavModeSwitch"; // nuko:
 import { SidebarWorkersBlock } from "./sidebar/SidebarWorkersBlock";
 import {
   SidebarProjectFolderHeader,
@@ -1030,6 +1033,7 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const gt = useGT();
+  const nukoSections = useNukoSidebarSections(); // nuko:
   const messages = useMessages();
   const {
     projects,
@@ -1618,6 +1622,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     for (const [index, rowKey] of orderedRowKeys.entries()) {
       const jumpCommand = threadJumpCommandForIndex(index);
       if (!jumpCommand) break;
+      if (nukoSections.reservedJumps.has(jumpCommand)) continue; // nuko: ⌘1 and ⌘2 switch modes
       const label = shortcutLabelForCommand(keybindings, jumpCommand);
       if (label) mapping.set(rowKey, label);
     }
@@ -3469,6 +3474,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
       if (traversalDirection === null && jumpIndex === null) return;
+      // nuko: ⌘1 and ⌘2 belong to the mode switch, which also leaves them alone behind a dialog.
+      if (jumpIndex !== null && command && nukoSections.reservedJumps.has(command)) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
         navigateToRowKey(
@@ -3496,6 +3503,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     keybindings,
     navigateToDraft,
     navigateToThread,
+    nukoSections.reservedJumps,
     orderedRowKeys,
     routeRowKey,
     routeThreadRef,
@@ -3556,6 +3564,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
+      <NavModeSwitch /* nuko: Bots | Threads */ />
       <SidebarContent
         ref={sidebarContentRef}
         className="min-h-full"
@@ -3612,11 +3621,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         >
           {
             // nuko:
-            isSearchingThreads ? null : (
+            isSearchingThreads || !nukoSections.needsYou ? null : (
               <NukoNeedsYou botGroups={botGroups} onNavigate={navigateToThread} />
             )
           }
-          {isSearchingThreads ? null : (
+          {isSearchingThreads || !nukoSections.botsTop ? null : <BotsSidebarTop /> /* nuko: */}
+          {isSearchingThreads || !nukoSections.bots /* nuko: */ ? null : (
             <SidebarBotBlock
               botGroups={botGroups}
               routeThreadKey={routeThreadKey}
@@ -3631,6 +3641,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               onContextMenu={handleThreadContextMenu}
             />
           )}
+          {isSearchingThreads || !nukoSections.running ? null : <BotsSidebarRunning /> /* nuko: */}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
@@ -3716,7 +3727,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState ? (
+          {showEmptyState && nukoSections.threads /* nuko: */ ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -3756,7 +3767,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {!isSearchingThreads ? (
+          {!isSearchingThreads && nukoSections.threads /* nuko: */ ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}

@@ -1,7 +1,7 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute, Navigate, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -18,9 +18,13 @@ import {
   readProject,
   useAllEnvironmentShellsBootstrapped,
   useProjects,
+  useQuietThreadShells, // nuko:
   useVisibleThreadShells,
 } from "../state/entities";
 import { useEnvironments } from "../state/environments";
+import { indexOpensDesk } from "~/nuko/desk/desk.logic"; // nuko:
+import { useNukoConversations } from "~/nuko/layout/nukoLayout"; // nuko:
+import { useNavMode } from "~/nuko/layout/useNavMode"; // nuko:
 
 /** How long `/` waits for every machine's threads before it shows the Add project screen. */
 const INDEX_MACHINE_WAIT_MS = 4_000;
@@ -64,6 +68,12 @@ function IndexDraftLanding() {
       "updated_at",
     )[0] ?? null;
   const attempt = startState.retryRequest;
+  // nuko: in the Bots-first layout anyone with a Bot lands on Bot home, unless Threads is showing.
+  const nukoNavMode = useNavMode().mode;
+  // The visible list can leave Bots out; every shell says whether one exists.
+  const nukoShells = useQuietThreadShells();
+  const nukoConversations = useNukoConversations() && nukoNavMode === "bots";
+  const opensDesk = nukoConversations && indexOpensDesk(nukoShells);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index
   useEffect(() => {
@@ -71,6 +81,9 @@ function IndexDraftLanding() {
     if (mostRecentProject === null || startedAttemptRef.current === attempt || !isStillOnIndex()) {
       return;
     }
+    // nuko: a Bot on a machine that loads later sends a Bots-first user to Bot home, so the
+    // draft waits for every machine there.
+    if (opensDesk || (nukoConversations && !bootstrapped)) return;
     const projectRef = scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id);
     if (readProject(projectRef) === null) {
       return;
@@ -85,7 +98,9 @@ function IndexDraftLanding() {
       .catch(() => {
         setStartState((state) => ({ ...state, failed: true }));
       });
-  }, [attempt, handleNewThread, mostRecentProject]);
+  }, [attempt, bootstrapped, handleNewThread, mostRecentProject, nukoConversations, opensDesk]);
+
+  if (opensDesk) return <Navigate to="/bots" replace />; // nuko:
 
   if (mostRecentProject !== null) {
     return startState.failed ? (

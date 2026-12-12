@@ -29,6 +29,7 @@ import {
   insertProposalIfAllowed,
   listBotProposals,
   listBotProposalsPage,
+  listPendingProposalsWaiting,
   listProposalsPendingWake,
   MAX_PENDING_PROPOSALS_PER_BOT,
   withdrawPendingBotProposal,
@@ -77,6 +78,15 @@ export class ProposalService extends Context.Service<
         readonly proposals: ReadonlyArray<BotProposalRecord>;
         readonly truncated: boolean;
       },
+      ProposalError
+    >;
+    /** Every Bot's pending proposals, oldest first, now and after every change. */
+    readonly pendingWaiting: Stream.Stream<
+      ReadonlyArray<{
+        readonly botThreadId: string;
+        readonly proposalId: string;
+        readonly createdAt: string;
+      }>,
       ProposalError
     >;
     readonly deliverPendingWakes: () => Effect.Effect<void>;
@@ -218,6 +228,28 @@ const make = Effect.gen(function* () {
         );
       }),
     );
+
+  const pendingWaiting: ProposalService["Service"]["pendingWaiting"] = Stream.unwrap(
+    Effect.gen(function* () {
+      // Subscribe before the first read so a change in between is never missed.
+      const subscription = yield* PubSub.subscribe(changed);
+      return Stream.concat(Stream.make(null), Stream.fromSubscription(subscription)).pipe(
+        Stream.mapEffect(() =>
+          listPendingProposalsWaiting(sql).pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                botThreadId: row.bot_thread_id,
+                proposalId: row.proposal_id,
+                createdAt: row.created_at,
+              })),
+            ),
+            Effect.mapError(storageFail),
+          ),
+        ),
+        Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)),
+      );
+    }),
+  );
 
   const propose: ProposalService["Service"]["propose"] = Effect.fn("ProposalService.propose")(
     function* (input) {
@@ -369,6 +401,7 @@ const make = Effect.gen(function* () {
     list,
     get,
     subscribe,
+    pendingWaiting,
     deliverPendingWakes,
     accept,
     dismiss,

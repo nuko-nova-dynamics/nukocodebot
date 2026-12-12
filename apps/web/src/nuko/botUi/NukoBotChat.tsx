@@ -7,6 +7,7 @@ import { nukoBotTint, parseCssColor } from "@t3tools/client-runtime/nuko/bot-cha
 import { nukoChatDayKey, nukoOpensTimeGroup } from "./botChatTimes.logic";
 import { nukoMotion } from "../motion/motion";
 import "./botChat.css";
+import { useNukoConversations } from "../layout/nukoLayout";
 
 function TimeAbove(props: { createdAt: string }) {
   const gt = useGT();
@@ -105,7 +106,9 @@ export function NukoBotChatStyles(props: {
   const gt = useGT();
   const colors = useSyncExternalStore(subscribeToTheme, readBubbleColors, () => "");
   const [surface, text] = colors.split("|").map(parseCssColor);
-  const tint = surface && text ? nukoBotTint(props.color, surface, text) : null;
+  // The Conversations layout keeps the user's messages a quiet neutral; the avatar says who it is.
+  const conversations = useNukoConversations();
+  const tint = surface && text && !conversations ? nukoBotTint(props.color, surface, text) : null;
   const placeholder = nukoBotComposerPlaceholder(gt, props.bot);
   // This chat's column (the one whose own header holds the mark), minus any side chat inside it,
   // so a worker or side thread open beside the Bot keeps its own look.

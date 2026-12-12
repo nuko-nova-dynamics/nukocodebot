@@ -40,6 +40,7 @@ import { TypographySection } from "./TypographySettings";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
 import { NukoGlassCustomizerSection } from "../../nuko/glass/glassCustomizer"; // nuko: Glass customizer
+import { NukoLayoutSettingRow } from "~/nuko/layout/NukoLayoutSettingRow"; // nuko:
 
 const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, string> = {
   artwork: msg("Artwork"),
@@ -180,6 +181,7 @@ export function AppearanceSettingsPanel() {
       <NukoGlassCustomizerSection />
 
       <SettingsSection id="appearance-interface" title={gt`Interface`}>
+        <NukoLayoutSettingRow /* nuko: Classic or Conversations */ />
         <SettingsRow
           {...searchableSetting("setting-appearance-contrast")}
           description={gt`Adjust the contrast of colors and borders across the interface.`}

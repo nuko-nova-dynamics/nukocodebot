@@ -124,6 +124,11 @@ export function createBotChatEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:bot-chat:questions-waiting",
       tag: NUKO_BOT_CHAT_WS_METHODS.questionsWaiting,
     }),
+    /** Per Bot, its open proposals and pending suggestions, for Needs you. */
+    proposalsWaiting: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:proposals-waiting",
+      tag: NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting,
+    }),
     undoMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:undo-memory",
       tag: NUKO_BOT_CHAT_WS_METHODS.undoMemory,

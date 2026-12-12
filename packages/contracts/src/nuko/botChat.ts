@@ -428,6 +428,19 @@ export const NukoQuestionsWaiting = Schema.Struct({
 });
 export type NukoQuestionsWaiting = typeof NukoQuestionsWaiting.Type;
 
+/**
+ * A Bot whose proposals wait on Julio, oldest first: open changes to its instructions or voice,
+ * and pending suggestions. Ids only, so a client can count them without opening the Bot's chat.
+ */
+export const NukoProposalsWaiting = Schema.Struct({
+  threadId: ThreadId,
+  proposals: Schema.Array(
+    Schema.Struct({ proposalId: NukoInstructionsProposalId, createdAt: IsoDateTime }),
+  ),
+  suggestions: Schema.Array(Schema.Struct({ proposalId: Schema.String, createdAt: Schema.String })),
+});
+export type NukoProposalsWaiting = typeof NukoProposalsWaiting.Type;
+
 export const NukoBotChatStateInput = Schema.Struct({ threadId: ThreadId });
 export type NukoBotChatStateInput = typeof NukoBotChatStateInput.Type;
 
@@ -676,6 +689,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   retryAnswer: "nuko.botChat.retryAnswer",
   dismissQuestion: "nuko.botChat.dismissQuestion",
   questionsWaiting: "nuko.botChat.questionsWaiting",
+  proposalsWaiting: "nuko.botChat.proposalsWaiting",
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
   dismissListedOpenWork: "nuko.botChat.dismissListedOpenWork",
@@ -751,6 +765,12 @@ export const NUKO_BOT_CHAT_RPCS = [
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.questionsWaiting, {
     payload: Schema.Struct({}),
     success: Schema.Array(NukoQuestionsWaiting),
+    error,
+    stream: true,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting, {
+    payload: Schema.Struct({}),
+    success: Schema.Array(NukoProposalsWaiting),
     error,
     stream: true,
   }),
@@ -864,6 +884,7 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: AuthOrchestrationReadScope,
@@ -892,6 +913,7 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: "nukoBotChat",

@@ -65,6 +65,7 @@ import {
   ensureUserDeliveryOutboxTable,
   stageQuestionUserDelivery,
 } from "../notifications/userDeliveryOutbox.ts";
+import type { NukoWaitingProposalRow } from "./proposalsWaiting.ts";
 import { recordMessageSeen } from "./seen.ts";
 import {
   ensureSidebarLayoutTable,
@@ -107,6 +108,7 @@ import {
   listQuestions,
   listNewestFailedQuestions,
   listNewestOpenQuestions,
+  listOpenProposalsWaiting,
   listQuestionsWaiting,
   listUnanchoredQuestions,
   listUndeliveredQuestions,
@@ -304,6 +306,11 @@ export class NukoBotChat extends Context.Service<
     >;
     /** Per Bot, the cards that wait on Julio, now and after every change. */
     readonly questionsWaiting: Stream.Stream<ReadonlyArray<NukoQuestionsWaiting>, NukoBotChatError>;
+    /** Every Bot's open proposals, oldest first, now and after every change. */
+    readonly proposalsWaiting: Stream.Stream<
+      ReadonlyArray<NukoWaitingProposalRow>,
+      NukoBotChatError
+    >;
     /** The stored state `questions.ts` delivers answers from; nothing else writes delivery. */
     readonly delivery: {
       /** Answers not delivered yet, failed ones included, and cards whose place may change. */
@@ -1560,6 +1567,28 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }),
   );
 
+  const proposalsWaiting: NukoBotChat["Service"]["proposalsWaiting"] = Stream.unwrap(
+    Effect.gen(function* () {
+      // Subscribe before the first read so a change in between is not lost.
+      const subscription = yield* PubSub.subscribe(changed);
+      return Stream.concat(Stream.make(null), Stream.fromSubscription(subscription)).pipe(
+        Stream.mapEffect(() =>
+          listOpenProposalsWaiting(sql).pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                botThreadId: row.bot_thread_id,
+                proposalId: row.proposal_id,
+                createdAt: row.created_at,
+              })),
+            ),
+            Effect.mapError(unreadable),
+          ),
+        ),
+        Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)),
+      );
+    }),
+  );
+
   const delivery: NukoBotChat["Service"]["delivery"] = {
     work: Effect.all([listUndeliveredQuestions(sql), listUnanchoredQuestions(sql)]).pipe(
       Effect.map(([answers, unplaced]) => ({
@@ -1764,6 +1793,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     closeQuestion,
     openQuestions,
     questionsWaiting,
+    proposalsWaiting,
     delivery,
     subjects,
     questionState: Effect.fn("NukoBotChat.questionState")(function* (questionId: string) {

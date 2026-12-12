@@ -194,10 +194,20 @@ export const listOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
     WHERE bot_thread_id = ${bot} AND status = 'open'
   `;
 
+/**
+ * The chat's proposal cards: the newest `CARD_LIMIT`, plus every open one however old, so a
+ * card Needs you counts is always one the chat can show and decide.
+ */
 export const listProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<ProposalRow>`
-    SELECT * FROM nuko_instruction_proposals WHERE bot_thread_id = ${bot}
-    ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
+    SELECT * FROM nuko_instruction_proposals
+    WHERE bot_thread_id = ${bot} AND (
+      status = 'open' OR proposal_id IN (
+        SELECT proposal_id FROM nuko_instruction_proposals WHERE bot_thread_id = ${bot}
+        ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
+      )
+    )
+    ORDER BY created_at DESC
   `;
 
 export const insertSave = (
@@ -832,6 +842,13 @@ export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
     WHERE (status = 'open' AND announce_pending = 0)
       OR (status IN ('answered', 'shared') AND delivery = 'failed')
     GROUP BY bot_thread_id ORDER BY bot_thread_id
+  `;
+
+/** Every Bot's open proposals, oldest first, for Needs you. */
+export const listOpenProposalsWaiting = (sql: SqlClient.SqlClient) =>
+  sql<{ bot_thread_id: string; proposal_id: string; created_at: string }>`
+    SELECT bot_thread_id, proposal_id, created_at FROM nuko_instruction_proposals
+    WHERE status = 'open' ORDER BY created_at ASC, proposal_id ASC
   `;
 
 /** Per Bot, its newest open card. SQLite takes the bare columns from the row with MAX(). */

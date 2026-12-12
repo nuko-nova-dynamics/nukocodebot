@@ -407,6 +407,17 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    // nuko: the Bots-first layout (apps/web/src/nuko/layout).
+    id: "nuko-layout",
+    title: msg({ context: "setting: how the app is arranged" })`Layout`,
+    to: "/settings/appearance",
+    searchTerms: [
+      msg(
+        "bots first conversations classic home threads switch contacts messages workers navigation tab bar",
+      ),
+    ],
+  },
+  {
     id: "chat-width",
     title: msg("Chat width"),
     to: "/settings/appearance",
