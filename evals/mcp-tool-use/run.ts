@@ -483,6 +483,8 @@ export const McpToolUseCase = Schema.Struct({
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
+  /** nuko: the thread is a run of a Bot's own routine. `prompt` is the job; Nuko's run text follows it. */
+  nukoRoutine: Schema.optional(Schema.Struct({ botName: Schema.String, title: Schema.String })),
   /**
    * nuko: the thread is a Bot's heartbeat run. `prompt` is its checklist; Nuko's heartbeat and
    * routine run text, built from this snapshot, follow it, and T3 lists the Bot's read-only tools.
@@ -1518,9 +1520,14 @@ export const buildMessages = (sample: Sample) => {
             prompt: testCase.prompt,
             builtIn: heartbeatRunText(testCase.nukoHeartbeat.snapshot),
           }) // nuko:
-        : testCase.promptContext === undefined
-          ? testCase.prompt
-          : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+        : testCase.nukoRoutine
+          ? routineRunText({ ...testCase.nukoRoutine, prompt: testCase.prompt }) // nuko:
+          : testCase.promptContext === undefined
+            ? testCase.prompt
+            : projectComposerContextForProvider({
+                text: testCase.prompt,
+                ...testCase.promptContext,
+              });
   const carriedNote = [
     testCase.nukoMissingTools === undefined
       ? undefined
