@@ -115,7 +115,10 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
     }),
     message: SendFields.message,
     machine: Schema.optional(TrimmedNonEmptyString),
-    mode: Schema.optional(Schema.Literals(["auto", "queue"])),
+    mode: Schema.optional(Schema.Literals(["auto", "queue", "steer"])).annotate({
+      description:
+        "`steer` puts the message into the Bot's running turn, read at its next tool call, ahead of messages queued there; an idle Bot starts a turn with it. Use it for an urgent correction, to make the Bot stop or change course, or for a reply it is blocked on. A steer never answers the Bot's pending approval or question: while the Bot waits on the user's answer to a question, nothing is sent and the call fails with `thread_not_sendable`. `queue` waits until the Bot's current turn ends; use it for anything that can wait. `auto` (default) joins a running turn when it can and otherwise queues, for example behind your own earlier queued message to that Bot.",
+    }),
     ifLatestMessageId: Schema.optional(TrimmedNonEmptyString).annotate({
       description:
         "Compare-and-swap precondition: send only if this messageId is still the latest message in the target Bot's thread. On a race, nothing is sent and the call fails with code 'newer_message' containing the newer message(s).",
@@ -360,6 +363,30 @@ export const findBot = Effect.fn("Nuko.findBot")(function* (
 });
 
 type SendInput = typeof NukoBotMessage.parametersSchema.Type;
+type SendMode = NonNullable<SendInput["mode"]>;
+
+/** t3_thread_send's refusal of a steer to a thread with no running turn, on any machine's version. */
+const NO_RUNNING_TURN = /has no running turn that can be steered/u;
+
+const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+
+const foundNoRunningTurn = (error: unknown) =>
+  isMcpFailure(error) &&
+  error.code === "thread_not_sendable" &&
+  NO_RUNNING_TURN.test(error.message);
+
+/**
+ * Sends in the mode asked. A steer to an idle Bot is sent again as `queue`, which starts its turn
+ * and, unlike `auto`, never stops one that started meanwhile; nothing was dispatched by the refused
+ * steer, so the retry reuses the same request id.
+ */
+const steerOrStart = <A, E, R>(
+  mode: SendMode | undefined,
+  send: (mode: SendMode) => Effect.Effect<A, E, R>,
+) =>
+  mode === "steer"
+    ? send("steer").pipe(Effect.catchIf(foundNoRunningTurn, () => send("queue")))
+    : send(mode ?? "auto");
 
 /** As t3_thread_send checks a send here: modes, the link fence, and modes again under the lock. */
 export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
@@ -381,35 +408,36 @@ export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
   const send = { threadId, message: input.message, mode: input.mode ?? "auto" } as const;
-  const sent = yield* service
-    .sendToThread(
+  const sent = yield* steerOrStart(input.mode, (mode) =>
+    service.sendToThread(
       scope,
       {
         ...send,
+        mode,
         ...(input.ifLatestMessageId === undefined
           ? {}
           : { ifLatestMessageId: input.ifLatestMessageId }),
         ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
       },
       options?.nukoBotGroup === undefined ? undefined : { nukoBotGroup: options.nukoBotGroup },
-    )
-    .pipe(
-      Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
-      Effect.catch((error) =>
-        Effect.flatMap(Ref.get(refused), (refusal) =>
-          Effect.fail(
-            refusal === undefined
-              ? error
-              : failure(
-                  refusal.mode === "runtime"
-                    ? "runtime_mode_escalation_denied"
-                    : "interaction_mode_escalation_denied",
-                  `${target.title} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this thread's. Its user changed it while this call ran.`,
-                ),
-          ),
+    ),
+  ).pipe(
+    Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
+    Effect.catch((error) =>
+      Effect.flatMap(Ref.get(refused), (refusal) =>
+        Effect.fail(
+          refusal === undefined
+            ? error
+            : failure(
+                refusal.mode === "runtime"
+                  ? "runtime_mode_escalation_denied"
+                  : "interaction_mode_escalation_denied",
+                `${target.title} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this thread's. Its user changed it while this call ran.`,
+              ),
         ),
       ),
-    );
+    ),
+  );
   const broader =
     runtimeModeRank(caller.limits.runtimeMode) > runtimeModeRank(target.runtimeMode) ||
     interactionModeRank(caller.limits.interactionMode) >
@@ -485,7 +513,8 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
       senderInteractionMode: caller.limits.interactionMode,
       ...(botMeta.nukoBot === undefined ? {} : { senderBot: botMeta.nukoBot }),
       message,
-      mode: input.mode ?? "auto",
+      // The other machine pulls a relayed steer later, so it waits for any turn running then.
+      mode: input.mode === "steer" ? "queue" : (input.mode ?? "auto"),
       requestNamespace: scope.requestNamespace,
       ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
     });
@@ -508,7 +537,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
       ...marked,
       bot: bot.name,
       environmentId: bot.environmentId,
-      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link.`,
+      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link.${input.mode === "steer" ? ` It cannot steer from here: ${bot.name} reads it after its current turn, or at once if idle.` : ""}`,
     };
   }
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
@@ -516,15 +545,17 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
     return yield* failure("orchestration_error", "This machine cannot reach linked machines.");
   // The other machine checks the send (including any ifLatestMessageId CAS precondition) as any
   // t3_thread_send from here: under the target thread's own dispatch lock.
-  const sent = yield* forwarding.value.call(scope, ForwardedThreadSend, target, {
-    threadId: bot.threadId,
-    message,
-    mode: input.mode ?? "auto",
-    ...(input.ifLatestMessageId === undefined
-      ? {}
-      : { ifLatestMessageId: input.ifLatestMessageId }),
-    ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
-  });
+  const sent = yield* steerOrStart(input.mode, (mode) =>
+    forwarding.value.call(scope, ForwardedThreadSend, target, {
+      threadId: bot.threadId,
+      message,
+      mode,
+      ...(input.ifLatestMessageId === undefined
+        ? {}
+        : { ifLatestMessageId: input.ifLatestMessageId }),
+      ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
+    }),
+  );
   const marked = yield* nukoMarkLinkedHandoff(
     { message, name: bot.name, environmentId: bot.environmentId },
     sent,

@@ -9037,6 +9037,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         if (
           isLiveRun(target) &&
+          // nuko: an agent's explicit steer never stops a turn; its goal waits behind the turn.
+          !(
+            command.createdBy === "agent" &&
+            command.creationSource === "mcp" &&
+            command.deliveryIntent === undefined
+          ) &&
           goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
           (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
           !(yield* stopReachedRun(command, command.threadId, target.id))
@@ -9154,6 +9160,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           reason: "Stopped to send a new message",
           skipsHeldQueue: true,
         };
+        dispatchMode = { type: "queue_after_active" };
+      }
+    }
+    // nuko: an agent's steer never interrupts a turn to deliver itself: the interrupt would cancel
+    // an approval or question the turn waits on, even one the projection has not seen yet. As with
+    // native steering, a live question refuses it; otherwise a provider that steers only by
+    // restarting gets it after the turn. A steer Stop reached still fails below.
+    if (
+      dispatchMode.type === "steer_active" &&
+      command.deliveryIntent === undefined &&
+      command.createdBy === "agent" &&
+      command.creationSource === "mcp"
+    ) {
+      const targetRunId = dispatchMode.targetRunId;
+      const target = projection.runs.find((run) => run.id === targetRunId);
+      if (
+        target !== undefined &&
+        providerTurnCapabilities(projection, target)?.supportsActiveSteering === false &&
+        !(yield* stopReachedRun(command, command.threadId, target.id))
+      ) {
+        const requestIds = liveQuestionRequestIds({
+          runtimeRequests: projection.runtimeRequests,
+          providerTurns: projection.providerTurns.filter(
+            (turn) => turn.runAttemptId === target.activeAttemptId,
+          ),
+        });
+        if (requestIds.length > 0) {
+          return yield* new OrchestratorSteerBlockedByQuestionError({
+            commandId: command.commandId,
+            threadId: command.threadId,
+            requestIds,
+          });
+        }
         dispatchMode = { type: "queue_after_active" };
       }
     }
@@ -9285,8 +9324,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ))) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
-        // Such a caller's message waits for its own turn instead.
-        if (yield* limitForbidsParkedSteer) {
+        // Such a caller's message waits for its own turn instead. nuko: so does an agent's steer,
+        // which a later promotion could otherwise deliver by restarting a turn that switched provider.
+        if (
+          (command.createdBy === "agent" &&
+            command.creationSource === "mcp" &&
+            command.deliveryIntent === undefined) ||
+          (yield* limitForbidsParkedSteer)
+        ) {
           dispatchMode = { type: "queue_after_active" };
         } else {
           const adapter = yield* providerAdapters

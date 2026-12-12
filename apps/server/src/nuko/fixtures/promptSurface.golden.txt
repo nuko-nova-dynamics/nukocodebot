@@ -6154,8 +6154,10 @@ Check the login screen.
         "type": "string",
         "enum": [
           "auto",
-          "queue"
-        ]
+          "queue",
+          "steer"
+        ],
+        "description": "`steer` puts the message into the Bot's running turn, read at its next tool call, ahead of messages queued there; an idle Bot starts a turn with it. Use it for an urgent correction, to make the Bot stop or change course, or for a reply it is blocked on. A steer never answers the Bot's pending approval or question: while the Bot waits on the user's answer to a question, nothing is sent and the call fails with `thread_not_sendable`. `queue` waits until the Bot's current turn ends; use it for anything that can wait. `auto` (default) joins a running turn when it can and otherwise queues, for example behind your own earlier queued message to that Bot."
       },
       "ifLatestMessageId": {
         "type": "string",

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  OrchestratorMcpFailure,
   type OrchestratorMcpThreadSendInput,
   ProviderInstanceId,
   RunId,
@@ -44,6 +45,10 @@ const run = (
   input: {
     readonly here: ReadonlyArray<{ readonly threadId: ThreadId; readonly name: string }>;
     readonly there?: ReadonlyArray<{ readonly threadId: ThreadId; readonly name: string }>;
+    /** How this machine's t3_thread_send answers; by default it starts a turn. */
+    readonly answer?: (
+      send: OrchestratorMcpThreadSendInput,
+    ) => Effect.Effect<{ readonly delivery: string }, OrchestratorMcpFailure>;
   },
 ) => {
   const localSends: Array<OrchestratorMcpThreadSendInput> = [];
@@ -61,15 +66,17 @@ const run = (
     } as never),
     Effect.provideService(OrchestratorMcpService.OrchestratorMcpService, {
       sendToThread: (_scope: unknown, send: OrchestratorMcpThreadSendInput) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
           localSends.push(send);
-          return {
-            threadId: send.threadId,
-            messageId: "message-sent",
-            runId: RunId.make("run-sent"),
-            status: "running",
-            delivery: "started",
-          };
+          return (input.answer?.(send) ?? Effect.succeed({ delivery: "started" })).pipe(
+            Effect.map((answer) => ({
+              threadId: send.threadId,
+              messageId: "message-sent",
+              runId: RunId.make("run-sent"),
+              status: "running",
+              ...answer,
+            })),
+          );
         }),
     } as never),
     Effect.provideService(PeerForwarding.PeerForwarding, {
@@ -206,4 +213,76 @@ describe("t3_bot_message", () => {
         });
       }),
   );
+
+  it.effect("steers a running Bot's turn when asked to", () => {
+    const { provided, localSends } = run(
+      { bot: "Nico", message: "Stop: the render target changed.", mode: "steer" },
+      {
+        here: [{ threadId: nico, name: "Nico" }],
+        answer: (send) =>
+          Effect.succeed({ delivery: send.mode === "steer" ? "steered" : "queued" }),
+      },
+    );
+    return Effect.gen(function* () {
+      const sent = yield* provided;
+      assert.deepStrictEqual(
+        localSends.map((send) => send.mode),
+        ["steer"],
+      );
+      assert.strictEqual(sent.delivery, "steered");
+    });
+  });
+
+  it.effect("starts a turn for an idle Bot asked to steer", () => {
+    const { provided, localSends } = run(
+      { bot: "Nico", message, mode: "steer", clientRequestId: "steer-1" },
+      {
+        here: [{ threadId: nico, name: "Nico" }],
+        answer: (send) =>
+          send.mode === "steer"
+            ? Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "thread_not_sendable",
+                  message: `Thread ${send.threadId} has no running turn that can be steered. Send with mode: "auto" or "queue" to start a new turn there.`,
+                }),
+              )
+            : Effect.succeed({ delivery: "started" }),
+      },
+    );
+    return Effect.gen(function* () {
+      const sent = yield* provided;
+      assert.deepStrictEqual(
+        localSends.map((send) => [send.mode, send.clientRequestId]),
+        [
+          ["steer", "steer-1"],
+          ["queue", "steer-1"],
+        ],
+      );
+      assert.strictEqual(sent.delivery, "started");
+    });
+  });
+
+  it.effect("sends nothing when a steer's ifLatestMessageId is no longer the latest", () => {
+    const { provided, localSends } = run(
+      { bot: "Nico", message, mode: "steer", ifLatestMessageId: "message-seen" },
+      {
+        here: [{ threadId: nico, name: "Nico" }],
+        answer: () =>
+          Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "newer_message",
+              message: "A newer message arrived: message-newer.",
+            }),
+          ),
+      },
+    );
+    return Effect.gen(function* () {
+      const error = yield* Effect.flip(provided);
+      assert.strictEqual(error.code, "newer_message");
+      assert.deepStrictEqual(
+        localSends.map((send) => [send.mode, send.ifLatestMessageId]),
+        [["steer", "message-seen"]],
+      );
+    });
+  });
 });
