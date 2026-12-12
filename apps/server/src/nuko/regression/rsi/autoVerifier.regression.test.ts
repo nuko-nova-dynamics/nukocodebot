@@ -87,8 +87,8 @@ const proposeSafeDreamHypothesis = Effect.gen(function* () {
   });
 });
 
-// Regression for #0: https://github.com/nuko-nova-dynamics/nuko/pull/0
-it.effect("#0 production reconcile verifies a holdout-passing candidate on the Bot's model", () => {
+// Regression for #683: https://github.com/nuko-nova-dynamics/nuko/pull/683
+it.effect("#683 production reconcile verifies a holdout-passing candidate on the Bot's model", () => {
   const calls: Array<DayReviewGenerationInput> = [];
   return Effect.gen(function* () {
     const rsi = yield* RsiService.RsiService;
@@ -110,8 +110,8 @@ it.effect("#0 production reconcile verifies a holdout-passing candidate on the B
   }).pipe(Effect.provide(productionLayer("approve", calls)));
 });
 
-// Regression for #0: https://github.com/nuko-nova-dynamics/nuko/pull/0
-it.effect("#0 production reconcile records the verifier's rejection and its reason", () => {
+// Regression for #683: https://github.com/nuko-nova-dynamics/nuko/pull/683
+it.effect("#683 production reconcile records the verifier's rejection and its reason", () => {
   const calls: Array<DayReviewGenerationInput> = [];
   return Effect.gen(function* () {
     const rsi = yield* RsiService.RsiService;
