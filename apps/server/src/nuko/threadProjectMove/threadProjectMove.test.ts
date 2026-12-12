@@ -123,12 +123,12 @@ const layerTest = Layer.mergeAll(
   layerThreadServices,
   layerProjectService,
   ProjectionReplay.layer,
-  NodeCrypto.layer,
 ).pipe(
   Layer.provideMerge(layerHarness),
   Layer.provideMerge(layerStores),
   Layer.provideMerge(layerServerSettings),
   Layer.provideMerge(layerDatabase),
+  Layer.provideMerge(NodeCrypto.layer),
   Layer.provideMerge(NodeServices.layer),
 );
 

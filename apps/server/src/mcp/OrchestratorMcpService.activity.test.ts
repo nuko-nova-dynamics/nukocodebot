@@ -811,7 +811,7 @@ it("readThread includes completed user input answers in activity text", async ()
       itemId: pendingItemId,
       maxCharsPerItem: 5_000,
     });
-    expect(pending.items[0]?.text).toBe(JSON.stringify(questions, null, 2));
+    expect(pending.items[0]?.text).toBe(JSON.stringify(questions));
 
     const completed = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
