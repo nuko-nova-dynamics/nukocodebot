@@ -667,17 +667,49 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
   ) {
     return `Thread ${command.threadId} is not this Bot's worker, so its approvals are not the Bot's to answer.`;
   }
+  const isUserInputAccept =
+    command.decision === undefined &&
+    command.answers !== undefined &&
+    !Object.values(command.answers).every(
+      (answer) =>
+        answer === "Don't allow" ||
+        (Array.isArray(answer) && answer.length === 1 && answer[0] === "Don't allow"),
+    );
+  const isAccept = command.decision === "accept" || isUserInputAccept;
+  if (isUserInputAccept) {
+    let launchedByBot = worker.lineage.parentThreadId === botId;
+    if (!launchedByBot && worker.createdBy === "agent" && worker.creationSource === "mcp") {
+      const records = yield* projectionStore
+        .getThreadRecords(command.threadId, ["messages"], { messageRoles: ["user"] })
+        .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+      const first = records.messages.reduce<(typeof records.messages)[number] | undefined>(
+        (earliest, message) =>
+          earliest === undefined || message.createdAt < earliest.createdAt ? message : earliest,
+        undefined,
+      );
+      launchedByBot = first?.senderThreadId === botId;
+    }
+    if (!launchedByBot) {
+      return `Thread ${command.threadId} was not launched by this Bot, so its secrets approvals are not the Bot's to accept.`;
+    }
+    const ownsProject =
+      (bot.botConfig.projects ?? []).some((entry) => entry.projectId === worker.projectId) ||
+      bot.botConfig.homeProject?.projectId === worker.projectId;
+    if (!ownsProject) {
+      return `This worker's project is no longer on this Bot's project list, so its secrets approvals cannot be accepted.`;
+    }
+  }
   const asked = (bot.botConfig.approvalQuestions ?? []).some(
     (open) => open.threadId === command.threadId && open.requestId === command.requestId,
   );
   if (
-    command.decision === "accept" &&
+    isAccept &&
     command.commandId.startsWith(`${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:authority:`) &&
     bot.botConfig.actsForMe !== true
   ) {
     return renderOwnerText("{{Owner}} turned off Acts for me before this approval was accepted.");
   }
-  if (command.decision !== "decline" && asked) {
+  if (isAccept && asked) {
     return renderOwnerText(
       "The Bot asked {{owner}} about this approval, so only {{they}} can accept it.",
     );
@@ -687,7 +719,7 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
   const rules = bot.botConfig.approvalRules ?? [];
   const stamp = approvalRulesStampOf(command.commandId, botId);
   if (
-    command.decision === "accept" &&
+    isAccept &&
     (stamp === undefined ? rules.length > 0 : stamp !== nukoApprovalRulesStamp(rules))
   ) {
     return renderOwnerText(

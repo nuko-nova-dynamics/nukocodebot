@@ -77,7 +77,11 @@ export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
     readonly dispatch: (command: OrchestrationV2ServerCommand) => Effect.Effect<unknown, E, R>;
   },
 ) {
-  if (event.type !== "thread.input_resolved" || event.kind !== "approval") return false;
+  if (
+    event.type !== "thread.input_resolved" ||
+    (event.kind !== "approval" && event.kind !== "user_input")
+  )
+    return false;
   if (event.threadId === null) return false;
   const worker = yield* projectionStore
     .findThread(event.threadId)
@@ -105,7 +109,7 @@ export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
     },
   ).pipe(Effect.ignoreCause({ log: true }));
   // Nobody answered before it lapsed: the Bot's chat says so plainly until Julio clears it.
-  if (event.resolution === "expired" && worker !== null)
+  if (event.resolution === "expired" && worker !== null && (event.kind === "approval" || asked))
     yield* recordLapse(threads, botId, {
       threadId: event.threadId,
       requestId: event.requestId,

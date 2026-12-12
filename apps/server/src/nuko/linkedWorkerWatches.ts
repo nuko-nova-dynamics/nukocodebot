@@ -257,7 +257,9 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
         "updated",
         renderOwnerText(
           pluginPrompt
-            ? "This prompt is for {{owner}} to answer directly on that worker thread's card. You cannot answer it with t3_pending_request (action respond); tell {{owner}} to answer it directly on the worker thread."
+            ? owner === undefined
+              ? "Check t3_bot_approval with the same threadId and environmentId: if it is a secrets approval for your project, answer what you can there. Otherwise this prompt is for {{owner}} to answer directly on that worker thread's card; you cannot answer it with t3_pending_request (action respond), so tell {{owner}} to answer it directly on the worker thread."
+              : "This prompt is for {{owner}} to answer directly on that worker thread's card. You cannot answer it with t3_pending_request (action respond); tell {{owner}} to answer it directly on the worker thread."
             : item.type === "user_input_request"
               ? "Use t3_pending_request with the same threadId and environmentId to check for an open question. Answer what you can and ask {{owner}} for input when needed."
               : "Use t3_bot_approval with the same threadId and environmentId to list open approvals. Answer what you can and hand {{owner}} the ones that are {{theirs}}.",

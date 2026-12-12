@@ -20,6 +20,7 @@ import * as Stream from "effect/Stream";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { nukoIsPluginUserInput } from "../nuko/pluginUserInput.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as MilestoneHub from "./MilestoneHub.ts";
 
@@ -67,6 +68,8 @@ const make = Effect.gen(function* () {
     DateTime.isGreaterThanOrEqualTo(typeof at === "string" ? DateTime.makeUnsafe(at) : at, since);
   /** Each thread's waiting guest messages, so a resolution is told once and a closed link is seen. */
   const guestPending = new Map<ThreadId, Map<GuestMessageId, GuestShareId>>();
+  /** Claude plugin user_input requests waiting for their user_input_request card before waking Bots. */
+  const deferredPluginRequests = new Set<string>();
 
   const envelope = (
     id: string,
@@ -173,6 +176,24 @@ const make = Effect.gen(function* () {
           if (kind === null) return;
           if (request.status === "pending") {
             if (!isNew(request.createdAt)) return;
+            if (
+              kind === "user_input" &&
+              nukoIsPluginUserInput(request.nativeRequestRef) &&
+              typeof projections.getRuntimeResponseContext === "function"
+            ) {
+              const ctx = yield* projections
+                .getRuntimeResponseContext(event.threadId, request.id)
+                .pipe(Effect.orElseSucceed(() => undefined));
+              if (ctx !== undefined && ctx.item === undefined) {
+                deferredPluginRequests.add(request.id);
+                if (deferredPluginRequests.size > 500) {
+                  const oldest = deferredPluginRequests.values().next().value;
+                  if (oldest !== undefined) deferredPluginRequests.delete(oldest);
+                }
+                return;
+              }
+            }
+            deferredPluginRequests.delete(request.id);
             const thread = yield* projections.getThread(event.threadId);
             out.push({
               ...envelope(`thread.needs_input:${request.id}`, thread, request.createdAt, {
@@ -183,6 +204,7 @@ const make = Effect.gen(function* () {
               kind,
             });
           } else {
+            deferredPluginRequests.delete(request.id);
             const at = request.resolvedAt ?? event.occurredAt;
             if (!isNew(at)) return;
             const thread = yield* projections.getThread(event.threadId);
@@ -196,6 +218,31 @@ const make = Effect.gen(function* () {
               resolution: request.status,
             });
           }
+          break;
+        }
+        case "turn-item.updated": {
+          const item = event.payload;
+          if (
+            item.type !== "user_input_request" ||
+            item.status !== "waiting" ||
+            !deferredPluginRequests.has(item.requestId)
+          ) {
+            return;
+          }
+          deferredPluginRequests.delete(item.requestId);
+          const request = yield* projections.getRuntimeRequest(event.threadId, item.requestId);
+          if (request === undefined || request.status !== "pending" || !isNew(request.createdAt)) {
+            return;
+          }
+          const thread = yield* projections.getThread(event.threadId);
+          out.push({
+            ...envelope(`thread.needs_input:${request.id}`, thread, request.createdAt, {
+              type: "agent",
+            }),
+            type: "thread.needs_input",
+            requestId: request.id,
+            kind: "user_input",
+          });
           break;
         }
         case "thread.guest-share-updated":
