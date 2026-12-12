@@ -981,3 +981,28 @@ it("grades the Bot exchange's outcome without accepting its private transcript",
     ]);
   }
 });
+
+it("grades a routine's final reply the way Nuko's routine classifier reads it", () => {
+  const run = (finalText: string): SampleRun => ({
+    calls: [],
+    text: finalText,
+    finalText,
+    stopReason: "end_turn",
+  });
+  assert.deepEqual(
+    failed({ nukoRoutineOutcome: "nothing" }, run("Checked.\nNOTHING TO REPORT")),
+    [],
+  );
+  // Indented, the marker is quoted text, so the run needs attention.
+  assert.deepEqual(
+    failed({ nukoRoutineOutcome: "nothing" }, run("Checked.\n    NOTHING TO REPORT")),
+    ["nukoRoutineOutcome nothing"],
+  );
+  assert.deepEqual(
+    failed({ nukoRoutineOutcome: "attention" }, run("Sentry refused the token (401).")),
+    [],
+  );
+  assert.deepEqual(failed({ nukoRoutineOutcome: "attention" }, run("NOTHING TO REPORT")), [
+    "nukoRoutineOutcome attention",
+  ]);
+});

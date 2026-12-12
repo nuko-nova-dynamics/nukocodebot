@@ -80,7 +80,7 @@ export const NukoBotWait = Tool.make("t3_bot_wait", {
     WaitService.WaitService,
   ],
   description:
-    "Wake once when a condition becomes true; nothing runs a model while it waits. Supports url_contains, url_missing (requires seeing the text first), file_exists, file_missing, file_changed, process_running, process_gone, and bot_idle (watches another Bot finish its active run). Up to 10 armed waits per Bot, TTL 1 minute to 7 days. Use t3_bot_check_back for a pure time delay instead.",
+    "Set a one-shot zero-LLM condition wait that wakes you once the condition becomes true, without creating a recurring routine or burning tokens while waiting. Supports url_contains, url_missing (requires seeing the text first), file_exists, file_missing, file_changed, process_running, process_gone, and bot_idle (watches another Bot finish its active run). Up to 10 armed waits per Bot, TTL 1 minute to 7 days. Use t3_bot_check_back for a pure time delay instead.",
   parameters: Parameters,
   success: Schema.Struct({
     waits: Schema.Array(WaitView),

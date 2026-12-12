@@ -46,7 +46,7 @@ export const NukoBotAlreadyHandled = Tool.make("t3_bot_already_handled", {
   failureMode: "return",
   dependencies: [McpInvocationContext.McpInvocationContext, BotService.BotService],
   description:
-    "Check whether {{owner}} already handled or is handling a topic in {{their}} own threads or CLI sessions on linked machines.",
+    "Check cheaply whether {{owner}} already handled or is currently handling a topic in {{their}} own threads or CLI sessions across linked machines. Runs code-first BM25 scoring (<1 ms) and escalates only gray-zone matches to a cheap tool-free model. Never blocks silently.",
   parameters: AlreadyHandledParameters,
   success: AlreadyHandledCheckResult,
 })

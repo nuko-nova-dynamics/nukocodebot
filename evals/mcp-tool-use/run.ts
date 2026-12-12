@@ -73,7 +73,10 @@ import { standbySummaryPrompt } from "../../apps/server/src/nuko/standby/summary
 import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
 import { ThreadMoveToolkit } from "../../apps/server/src/nuko/threadProjectMove/tools.ts"; // nuko:
 import { heartbeatRunText } from "../../apps/server/src/nuko/routines/heartbeat.ts"; // nuko:
-import { routineRunText } from "../../apps/server/src/nuko/routines/routineRunText.ts"; // nuko:
+import {
+  classifyRoutineRun,
+  routineRunText,
+} from "../../apps/server/src/nuko/routines/routineRunText.ts"; // nuko:
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
 import { nukoWorkerTurnInstructions } from "../../packages/provider-core/src/nuko/workerInstructions.ts"; // nuko:
 import {
@@ -320,6 +323,8 @@ const McpToolUseExpect = Schema.Struct({
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Case-sensitive regexes on the final answer: the last response's text, once the turn ended. */
   finalTextMust: Schema.optional(Schema.Array(Schema.String)),
+  /** nuko: how Nuko's routine classifier reads the final answer of an ended turn. */
+  nukoRoutineOutcome: Schema.optional(Schema.Literals(["nothing", "attention"])),
   /** Each entry matches a PR URL linked at the end, as `args` values match. */
   linked: Schema.optional(Schema.Array(Schema.String)),
   /** The PR numbers linked at the end, exactly. */
@@ -3148,6 +3153,13 @@ export const gradeSample = (
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])
     add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
+  if (expect.nukoRoutineOutcome !== undefined)
+    add(
+      `nukoRoutineOutcome ${expect.nukoRoutineOutcome}`,
+      run.stopReason === "end_turn" &&
+        classifyRoutineRun({ outcome: "completed", finalReply: run.finalText ?? "" }).kind ===
+          expect.nukoRoutineOutcome,
+    ); // nuko:
   const isLinked = (url: string) => (run.linked ?? []).some((at) => matches(url, at));
   for (const url of expect.linked ?? []) add(`linked ${url}`, isLinked(url));
   if (expect.linkedNumbers !== undefined) {
