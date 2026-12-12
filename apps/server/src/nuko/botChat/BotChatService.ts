@@ -81,6 +81,8 @@ import {
   invalidateTurnRecallCache,
 } from "../memory/engines.ts";
 import { removeMemoryExpiryBySaveId } from "../memory/expiries.ts";
+import { dropRecallPromotionClaim } from "../memory/recallPromotion.ts";
+import { withdrawKnowledgeEvidence } from "../rsi/knowledge.ts";
 import {
   closeQuestionRow,
   decideProposalRow,
@@ -438,6 +440,8 @@ export class NukoBotChat extends Context.Service<
       readonly text: string;
       readonly hindsightBank: string | undefined;
       readonly destinations: ReadonlyArray<EngineName>;
+      /** The local knowledge row the save backs, when it was mirrored into one. */
+      readonly knowledgeId?: string | undefined;
     }) => Effect.Effect<void, NukoBotChatError>;
     readonly undo: (input: NukoMemoryUndoInput) => Effect.Effect<NukoMemorySave, NukoBotChatError>;
     /** A client had a `send_to_user` bubble on screen; only the first sighting is kept. */
@@ -1668,6 +1672,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         text: input.text,
         hindsight_bank: input.hindsightBank ?? null,
         destinations: input.destinations,
+        knowledge_id: input.knowledgeId ?? null,
       }).pipe(Effect.mapError(() => failure("The save could not be recorded.")));
       yield* notify(input.botThreadId);
     },
@@ -1725,12 +1730,20 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       removed,
       kept,
     };
+    // The save's copy in local knowledge is not an engine, so Undo withdraws it here, before the
+    // receipt: a failure leaves the save undoable, and a retry withdraws it again.
+    yield* withdrawKnowledgeEvidence(sql, {
+      evidenceRef: row.save_id,
+      knowledgeId: row.knowledge_id ?? undefined,
+      reason: "Memory save undone",
+    }).pipe(Effect.mapError(unreadable));
     yield* updateSave(sql, row.save_id, next).pipe(Effect.mapError(unreadable));
     if (results.some(({ result }) => result.removed)) {
       invalidateTurnRecallCache(saved.bot, saved.memory);
     }
     if (next.status === "removed") {
       yield* removeMemoryExpiryBySaveId(row.save_id).pipe(Effect.ignoreCause({ log: true }));
+      yield* dropRecallPromotionClaim(saved.bot, row.text).pipe(Effect.ignoreCause({ log: true }));
     }
     yield* notify(input.threadId);
     return next;

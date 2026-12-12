@@ -10,7 +10,12 @@ import type { DayReviewResolved } from "../../dayReview/types.ts";
 import * as BotMemory from "../BotMemory.ts";
 import type { EngineName, MemoryEngine, StoredFact } from "../engines.ts";
 import { isoDayEndMs, nearDuplicate, untilDayFromText } from "../hygiene.ts";
-import { type CleanupLine, detectCleanup } from "./detect.ts";
+import {
+  type CleanupLine,
+  detectCleanup,
+  endDay,
+  findSemanticNearDuplicateClusters,
+} from "./detect.ts";
 import { botCleanupSkipReason } from "./exclusions.ts";
 import {
   allowUnclassifiedProjects,
@@ -658,17 +663,42 @@ describe("nightly memory cleanup", () => {
     }).pipe(Effect.provide(SqlitePersistence.layerMemory));
   });
 
-  it.effect("never reads or removes a Graphiti line, and says Graphiti was not cleaned", () => {
-    const text = "The Vercel release freeze is on (until 2026-12-01)";
-    const world = makeWorld([], [own("g1", text, NOW - 20 * DAY)]);
-    return Effect.gen(function* () {
-      yield* TestClock.setTime(NOW);
-      const report = yield* run(world.memory);
-      assert.deepStrictEqual(world.g.retires, []);
-      assert.strictEqual(report.memories[0]!.eligible, 0);
-      assert.include(report.notChecked, GRAPHITI_NOT_CLEANED);
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
-  });
+  it.effect(
+    "cleans and restores Graphiti lines with full Undo parity, and reports GRAPHITI_NOT_CLEANED when Graphiti lacks list support",
+    () => {
+      const text = "The Vercel release freeze is on (until 2026-12-01)";
+      const world = makeWorld([], [own("g1", text, NOW - 20 * DAY)]);
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(NOW);
+        const sql = yield* SqlClient.SqlClient;
+        const report = yield* run(world.memory);
+        assert.deepStrictEqual(world.g.retires, ["g1"]);
+        assert.strictEqual(report.memories[0]!.eligible, 1);
+        assert.strictEqual(report.removed, 1);
+        assert.notInclude(report.notChecked, GRAPHITI_NOT_CLEANED);
+
+        // Undo restores the Graphiti fact under the same write-ahead contract.
+        const entry = (yield* listCleanupEntries(sql, NICO_KEY))[0]!;
+        assert.strictEqual(entry.engine, "graphiti");
+        const undone = yield* undoCleanupRemoval({ sql, memory: world.memory, entryId: entry.id });
+        assert.strictEqual(undone.kind, "restored");
+
+        // Legacy Graphiti engine without list/locate still surfaces GRAPHITI_NOT_CLEANED cleanly.
+        const hOnly = fakeEngine("hindsight", []);
+        const legacyGraphiti: MemoryEngine = {
+          name: "graphiti",
+          recall: () => Effect.succeed({ groups: [], unavailable: [], down: false }),
+        };
+        const legacyMemory = BotMemory.make(
+          {},
+          (threadId) => Effect.succeed(threadId === nico.id ? ({} as ThreadBotConfig) : undefined),
+          { engines: [hOnly.engine, legacyGraphiti] },
+        );
+        const legacyReport = yield* run(legacyMemory, { night: "2026-12-10-legacy-g" });
+        assert.include(legacyReport.notChecked, GRAPHITI_NOT_CLEANED);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+    },
+  );
 
   it.effect("says the day-review check did not run when there is no day review table", () => {
     const world = makeWorld([]);
@@ -1030,4 +1060,39 @@ describe("nightly memory cleanup", () => {
       ],
     });
   });
+
+  it("clusters semantic near-duplicate paraphrases without merging contradicting facts", () => {
+    const baseLine = (id: string, text: string, engine: EngineName = "graphiti"): CleanupLine => ({
+      engine,
+      memory: "own",
+      id,
+      text,
+      permanent: true,
+      savedAt: NOW - 3_600_000,
+    });
+    const clusters = findSemanticNearDuplicateClusters([
+      baseLine(
+        "g-1",
+        "[Scope: service=GitHub] Staging worker containers currently deploy to Fly.io ord region with canary readiness probes.",
+      ),
+      baseLine(
+        "g-2",
+        "[Scope: service=GitHub] Staging worker containers deploy to Fly.io ord region with canary readiness probes.",
+      ),
+      baseLine(
+        "g-3",
+        "[Scope: service=GitHub] Staging worker containers do not deploy to Fly.io ord region with canary readiness probes.",
+      ),
+    ]);
+    assert.strictEqual(clusters.length, 1);
+    assert.strictEqual(clusters[0]?.nearDuplicates.length, 1);
+    assert.strictEqual(clusters[0]?.nearDuplicates[0]?.line.id, "g-2");
+  });
+});
+
+it("reads a deadline's day from its day-end, and a timed expiry from its own date", () => {
+  const line = (expiresAtMs: number) => ({ expiresAtMs }) as CleanupLine;
+  assert.strictEqual(endDay(line(isoDayEndMs("2026-12-10")!)), "2026-12-10");
+  // A transient status saved Dec 10 at 16:00 UTC expires 24 hours later, not on Dec 10.
+  assert.strictEqual(endDay(line(Date.parse("2026-12-11T16:00:00.000Z"))), "2026-12-11");
 });

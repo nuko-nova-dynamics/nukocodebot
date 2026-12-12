@@ -18,6 +18,7 @@ import {
   nukoGuardDreamNoteDelete,
   nukoGuardDreamNoteWrite,
   nukoGuardDreamSharedWrite,
+  nukoGuardForgottenWrite,
   nukoRecordDreamWakeApplication,
 } from "../../../nuko/memory/dream.ts"; // nuko:
 import {
@@ -137,6 +138,7 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
   t3_bot_note_write: McpToolAccess.actsAsCaller((note) =>
     Effect.gen(function* () {
       const { bots, threadId } = yield* callerBot;
+      yield* nukoGuardForgottenWrite(threadId, [note.title, note.summary, note.body]); // nuko:
       if (note.slug === SERVICE_ACCOUNTS_NOTE_SLUG) {
         yield* nukoGuardDreamSharedWrite(threadId); // nuko:
         yield* nukoWriteServiceAccountsNote(note).pipe(

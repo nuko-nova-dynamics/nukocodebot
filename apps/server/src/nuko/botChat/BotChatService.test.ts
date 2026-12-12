@@ -26,6 +26,8 @@ import * as NukoBotChat from "./BotChatService.ts";
 import { nukoMemorySaved } from "./chatEvents.ts";
 import { decideProposalRow, insertProposal } from "./store.ts";
 import { nukoClip } from "./clip.ts";
+import { recordKnowledge } from "../rsi/knowledge.ts";
+import { ensureRsiTables } from "../rsi/store.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { NUKO_DEFAULT_VOICE, NUKO_LEGACY_VOICE } from "../voice/store.ts";
@@ -372,6 +374,47 @@ it.effect("Undo with no engine configured removes nothing and says so", () =>
       undone.kept.map(({ engine }) => engine),
       ["hindsight", "graphiti"],
     );
+  }).pipe(withChat()),
+);
+
+it.effect("Undo of both sides of a contradiction leaves neither fact in knowledge", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureRsiTables(sql);
+    const save = (saveId: string, text: string) =>
+      Effect.gen(function* () {
+        const recorded = yield* recordKnowledge(sql, {
+          botThreadId: botId,
+          scope: "shared",
+          topic: "release day",
+          claim: text,
+          evidence: [saveId],
+          sourceType: "owner",
+          confidence: 0.9,
+        });
+        yield* chat.recordSave({
+          saveId,
+          botThreadId: botId,
+          memory: "shared",
+          text,
+          hindsightBank: undefined,
+          destinations: [],
+          knowledgeId: recorded.entry.id,
+        });
+        return recorded.entry.id;
+      });
+    const older = yield* save("save-older", "Releases ship on the 3rd.");
+    const newer = yield* save("save-newer", "Releases ship on the 5th.");
+    yield* chat.undo({ threadId: botId, saveId: "save-older" });
+    yield* chat.undo({ threadId: botId, saveId: "save-newer" });
+    const statuses = yield* sql<{ readonly id: string; readonly status: string }>`
+      SELECT id, status FROM nuko_rsi_knowledge ORDER BY claim
+    `;
+    assert.deepStrictEqual(statuses, [
+      { id: older, status: "retracted" },
+      { id: newer, status: "retracted" },
+    ]);
   }).pipe(withChat()),
 );
 

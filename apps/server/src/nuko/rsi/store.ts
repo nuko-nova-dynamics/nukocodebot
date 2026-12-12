@@ -896,6 +896,37 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
     CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_scope_project_idx
     ON nuko_rsi_knowledge (scope, project_id, status)
   `;
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_knowledge",
+    "origin_class",
+    "TEXT NOT NULL DEFAULT 'bot_derived'",
+  );
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_knowledge",
+    "session_kind",
+    "TEXT NOT NULL DEFAULT 'interactive'",
+  );
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_knowledge",
+    "tainted_by_external",
+    "INTEGER NOT NULL DEFAULT 0",
+  );
+  yield* ensureTableColumn(sql, "nuko_rsi_knowledge", "aliases_json", "TEXT NOT NULL DEFAULT '[]'");
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_knowledge",
+    "sensitivity",
+    "TEXT NOT NULL DEFAULT 'internal'",
+  );
+  yield* ensureTableColumn(
+    sql,
+    "nuko_rsi_knowledge",
+    "audience",
+    "TEXT NOT NULL DEFAULT 'owner_only'",
+  );
 
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_rsi_knowledge_versions (
@@ -961,6 +992,8 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
     CREATE INDEX IF NOT EXISTS nuko_rsi_dream_reports_bot_time_idx
     ON nuko_rsi_dream_reports (bot_thread_id, created_at DESC)
   `;
+  yield* ensureTableColumn(sql, "nuko_rsi_dream_reports", "surprise_tier", "TEXT");
+  yield* ensureTableColumn(sql, "nuko_rsi_dream_reports", "surprise_signals_json", "TEXT");
 
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_rsi_budgets (
@@ -1149,17 +1182,23 @@ const DOMAIN_WEIGHTS: Record<RsiDomain, number> = {
   meta_rsi: 1.2,
 };
 
-const computeWeaknessPriority = (input: {
+export const computeWeaknessPriority = (input: {
   readonly domain: RsiDomain;
   readonly severity: number;
   readonly frequency: number;
   readonly failureCount: number;
+  /** Optional estimated weekly USD spend drain for ROI-weighted prioritization. */
+  readonly estimatedWeeklyUsdDrain?: number | undefined;
 }): number => {
   const base = input.severity * Math.log2(2 + Math.max(0, input.frequency));
   const weighted = base * (DOMAIN_WEIGHTS[input.domain] ?? 1);
+  const roiBoost =
+    input.estimatedWeeklyUsdDrain !== undefined && input.estimatedWeeklyUsdDrain > 0
+      ? 1 + Math.min(2, Math.log1p(input.estimatedWeeklyUsdDrain) * 0.5)
+      : 1;
   // Decay priority on repeated failed attempts so bots stop unproductive approaches.
   const penalty = Math.pow(0.6, Math.max(0, input.failureCount));
-  return Math.round(weighted * penalty * 100) / 100;
+  return Math.round(weighted * roiBoost * penalty * 100) / 100;
 };
 
 export const upsertWeakness = Effect.fn("NukoRsi.upsertWeakness")(function* (
@@ -2097,6 +2136,12 @@ export interface KnowledgeRow {
   readonly status: string;
   readonly contradicts_id: string | null;
   readonly shared_from_bot_id: string | null;
+  readonly origin_class?: string | null | undefined;
+  readonly session_kind?: string | null | undefined;
+  readonly tainted_by_external?: number | null | undefined;
+  readonly aliases_json?: string | null | undefined;
+  readonly sensitivity?: string | null | undefined;
+  readonly audience?: string | null | undefined;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -2179,30 +2224,44 @@ interface DreamReportRow {
   readonly usd_cost: number;
   readonly summary: string;
   readonly fingerprints_json: string;
+  readonly surprise_tier?: string | null;
+  readonly surprise_signals_json?: string | null;
   readonly created_at: string;
 }
 
-const dreamReportFromRow = (row: DreamReportRow): RsiDreamReport => ({
-  occurrenceId: row.occurrence_id,
-  botThreadId: ThreadId.make(row.bot_thread_id),
-  status: row.status as RsiDreamReport["status"],
-  skipReason: row.skip_reason,
-  exchangesReviewed: row.exchanges_reviewed,
-  workerThreadsReviewed: row.worker_threads_reviewed,
-  learnedCount: row.learned_count,
-  outdatedCount: row.outdated_count,
-  ideasCount: row.ideas_count,
-  hypothesesCount: row.hypotheses_count,
-  weaknessesCount: row.weaknesses_count,
-  rejectedCount: row.rejected_count,
-  rejectedReasons: parseJson<ReadonlyArray<string>>(row.rejected_reasons_json, []),
-  appliedCount: row.applied_count,
-  usefulnessScore: row.usefulness_score,
-  tokenCost: row.token_cost,
-  usdCost: row.usd_cost,
-  summary: row.summary,
-  createdAt: row.created_at,
-});
+const dreamReportFromRow = (row: DreamReportRow): RsiDreamReport => {
+  const surpriseTier =
+    row.surprise_tier === "skip" || row.surprise_tier === "micro" || row.surprise_tier === "full"
+      ? row.surprise_tier
+      : undefined;
+  const surpriseSignals =
+    row.surprise_signals_json != null && row.surprise_signals_json !== ""
+      ? parseJson<Record<string, unknown> | null>(row.surprise_signals_json, null)
+      : null;
+  return {
+    occurrenceId: row.occurrence_id,
+    botThreadId: ThreadId.make(row.bot_thread_id),
+    status: row.status as RsiDreamReport["status"],
+    skipReason: row.skip_reason,
+    exchangesReviewed: row.exchanges_reviewed,
+    workerThreadsReviewed: row.worker_threads_reviewed,
+    learnedCount: row.learned_count,
+    outdatedCount: row.outdated_count,
+    ideasCount: row.ideas_count,
+    hypothesesCount: row.hypotheses_count,
+    weaknessesCount: row.weaknesses_count,
+    rejectedCount: row.rejected_count,
+    rejectedReasons: parseJson<ReadonlyArray<string>>(row.rejected_reasons_json, []),
+    appliedCount: row.applied_count,
+    usefulnessScore: row.usefulness_score,
+    tokenCost: row.token_cost,
+    usdCost: row.usd_cost,
+    summary: row.summary,
+    ...(surpriseTier !== undefined ? { surpriseTier } : {}),
+    ...(surpriseSignals !== null ? { surpriseSignals } : {}),
+    createdAt: row.created_at,
+  };
+};
 
 export const listDreamReports = Effect.fn("NukoRsi.listDreamReports")(function* (
   sql: SqlClient.SqlClient,

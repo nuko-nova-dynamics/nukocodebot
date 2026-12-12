@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -6,15 +6,19 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { nukoMemorySaved } from "../botChat/chatEvents.ts";
+import { ensureKnowledgeGraphTables } from "../rsi/knowledgeGraph.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import type { BankDenied } from "./banks.ts";
 import { configuredSettings, sharedMemoryOff, type MemorySettings } from "./config.ts";
 import type { MemoryUnavailable } from "./hindsight.ts";
 import { attachContentHashStore } from "./contentHashes.ts";
+import { attachMemoryControlStore, isIncognitoActiveForTurn } from "./controlRules.ts";
 import { attachExpiryStore } from "./expiries.ts";
+import { attachMemoryProvenanceStore } from "./provenance.ts";
+import { attachRecallPromotionStore } from "./recallPromotion.ts";
 import { attachRetiredObservationStore } from "./retiredObservations.ts";
-import { nukoGuardDreamSharedWrite, nukoIsDreamWakeTurn } from "./dream.ts";
+import { nukoGuardDreamSharedWrite, nukoIsDreamWakeTurn, nukoIsServerWakeTurn } from "./dream.ts";
 import { formatWithUntil } from "./hygiene.ts";
 import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
 import { formatMemoryWithScope } from "./scope.ts";
@@ -30,6 +34,36 @@ const caller = Effect.gen(function* () {
   }
   return thread.threadId;
 });
+
+// The attested run behind this call, so a save sees the external-content taint recorded for it.
+// A save in a dream or other server wake is automated: it must not resurrect or un-forget a
+// forgotten claim; only a save in an owner's turn can.
+const callerSaveOptions = Effect.fn("NukoMemory.callerSaveOptions")(function* (threadId: ThreadId) {
+  const { nukoCallerRun } = yield* McpInvocationContext.McpInvocationContext;
+  const sessionKind = (yield* nukoIsDreamWakeTurn(threadId))
+    ? ("dream" as const)
+    : (yield* nukoIsServerWakeTurn(threadId))
+      ? ("routine" as const)
+      : undefined;
+  return {
+    provenance: {
+      sourceRunId: nukoCallerRun?.id ?? null,
+      ...(sessionKind === undefined ? {} : { sessionKind }),
+    },
+  };
+});
+
+// While the owner has the Bot incognito, nothing it hears may be saved, by the Bot either.
+const refuseWhileIncognito = (threadId: ThreadId) =>
+  isIncognitoActiveForTurn(threadId, "")
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Incognito is on for this Bot, so nothing is saved to memory until it ends. Tell the owner instead.",
+        }),
+      )
+    : Effect.void;
 
 const toolError = (error: BankDenied | MemoryUnavailable) =>
   new OrchestratorMcpFailure({
@@ -51,6 +85,7 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
   t3_bot_remember: McpToolAccess.actsAsCaller(({ text, scope, source, until }) =>
     Effect.gen(function* () {
       const threadId = yield* caller;
+      yield* refuseWhileIncognito(threadId);
       const scoped = formatMemoryWithScope(text, { scope, source });
       const body = formatWithUntil(scoped, until);
       if (body === undefined) {
@@ -60,8 +95,11 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
         });
       }
       const memory = yield* BotMemory.BotMemory;
+      const saveOptions = yield* callerSaveOptions(threadId);
       const nukoChat = yield* nukoMemorySaved(threadId, "own", body, (saveId) =>
-        memory.remember(threadId, body, saveId, until).pipe(Effect.mapError(toolError)),
+        memory
+          .remember(threadId, body, saveId, until, saveOptions)
+          .pipe(Effect.mapError(toolError)),
       );
       return { saved: true as const, nukoChat };
     }),
@@ -70,6 +108,7 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
     Effect.gen(function* () {
       const threadId = yield* caller;
       yield* nukoGuardDreamSharedWrite(threadId);
+      yield* refuseWhileIncognito(threadId);
       const scoped = formatMemoryWithScope(text, { scope, source });
       const body = formatWithUntil(scoped, until);
       if (body === undefined) {
@@ -79,8 +118,9 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
         });
       }
       const memory = yield* BotMemory.BotMemory;
+      const saveOptions = yield* callerSaveOptions(threadId);
       const nukoChat = yield* nukoMemorySaved(threadId, "shared", body, (saveId) =>
-        memory.share(threadId, body, saveId, until).pipe(Effect.mapError(toolError)),
+        memory.share(threadId, body, saveId, until, saveOptions).pipe(Effect.mapError(toolError)),
       );
       return { saved: true as const, nukoChat };
     }),
@@ -117,5 +157,9 @@ export const memoryOutboxLayer = Layer.effectDiscard(
     yield* attachExpiryStore(sql);
     yield* attachRetiredObservationStore(sql);
     yield* attachContentHashStore(sql);
+    yield* attachMemoryControlStore(sql);
+    yield* attachMemoryProvenanceStore(sql);
+    yield* attachRecallPromotionStore(sql);
+    yield* ensureKnowledgeGraphTables(sql).pipe(Effect.ignoreCause({ log: true }));
   }),
 );

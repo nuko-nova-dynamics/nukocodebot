@@ -134,11 +134,13 @@ const namesWorkSubject = (text: string): boolean => {
 };
 
 /**
- * Whether the cleanup may weigh this line at all: a Hindsight line (the only engine it cleans) that
- * passed the exclusions and names a work subject. Every other line is skipped and never named.
+ * Whether the cleanup may weigh this line at all: a Hindsight or Graphiti line that passed the
+ * exclusions and names a work subject. Every other line is skipped and never named.
  */
 export const eligibleForCleanup = (line: CleanupLine) =>
-  line.engine === "hindsight" && !excludedFromCleanup(line.text) && namesWorkSubject(line.text);
+  (line.engine === "hindsight" || line.engine === "graphiti") &&
+  !excludedFromCleanup(line.text) &&
+  namesWorkSubject(line.text);
 
 /** The line's own `(until YYYY-MM-DD)` day in its stored text, for the log. */
 const untilDay = (line: Pick<CleanupLine, "text">) => untilDayFromText(line.text);
@@ -154,11 +156,16 @@ const duplicateForm = (text: string) => normalizeWhitespace(parseScopedMemory(te
 export const normalizeWhitespace = (text: string) => text.replace(/\s+/gu, " ").trim();
 
 /**
- * The day a Nuko expiry ends on. Every Nuko expiry is `isoDayEndMs(day)`, noon UTC of the next
- * day, so the day is the UTC date 36 hours earlier.
+ * The day a Nuko expiry ends on. A deadline is `isoDayEndMs(day)`, noon UTC of the next day, so
+ * its day is the UTC date 36 hours earlier. A timed expiry (a transient status's 24 hours) ends
+ * on its own UTC date, so cleanup never removes it before it expires.
  */
 const endDayOf = (expiresAtMs: number) =>
-  DateTime.formatIso(DateTime.makeUnsafe(expiresAtMs - 36 * 3_600_000)).slice(0, 10);
+  DateTime.formatIso(
+    DateTime.makeUnsafe(
+      expiresAtMs % 86_400_000 === 12 * 3_600_000 ? expiresAtMs - 36 * 3_600_000 : expiresAtMs,
+    ),
+  ).slice(0, 10);
 
 /**
  * The day a line ends, only as proved: the fact's own `nuko_until` metadata or the expiry store's
@@ -443,3 +450,94 @@ export const detectCleanup = (
   }
   return { eligible, candidates: [...chosen.values()] };
 };
+
+export interface SemanticNearDuplicateCluster {
+  readonly keeper: CleanupLine;
+  readonly nearDuplicates: ReadonlyArray<{
+    readonly line: CleanupLine;
+    readonly similarity: number;
+  }>;
+}
+
+const semanticTokens = (text: string): Set<string> => {
+  const words = claimText(text)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}_/-]+/gu, " ")
+    .split(/\s+/u)
+    .filter((t) => t.length >= 3);
+  return new Set(words);
+};
+
+const tokenJaccard = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => {
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersection = 0;
+  for (const token of a) {
+    if (b.has(token)) intersection += 1;
+  }
+  const union = a.size + b.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+};
+
+/**
+ * Groups non-exact paraphrase near-duplicates within the same engine, memory, scope, and expiry
+ * (Jaccard >= 0.85, non-contradicting) for safe compaction/dream consolidation.
+ */
+export function findSemanticNearDuplicateClusters(
+  lines: ReadonlyArray<CleanupLine>,
+  options?: { readonly minJaccard?: number | undefined },
+): ReadonlyArray<SemanticNearDuplicateCluster> {
+  const minJaccard = options?.minJaccard ?? 0.85;
+  const eligible = lines.filter((l) => eligibleForCleanup(l) && duplicable(l));
+  const tokenMap = new Map<CleanupLine, Set<string>>();
+  for (const line of eligible) {
+    tokenMap.set(line, semanticTokens(line.text));
+  }
+
+  const visited = new Set<CleanupLine>();
+  const clusters: SemanticNearDuplicateCluster[] = [];
+
+  for (let i = 0; i < eligible.length; i += 1) {
+    const seed = eligible[i]!;
+    if (visited.has(seed)) continue;
+    const seedTokens = tokenMap.get(seed)!;
+    if (seedTokens.size < 4) continue;
+
+    const members: Array<{ readonly line: CleanupLine; readonly similarity: number }> = [];
+    for (let j = i + 1; j < eligible.length; j += 1) {
+      const other = eligible[j]!;
+      if (visited.has(other)) continue;
+      if (other.engine !== seed.engine || other.memory !== seed.memory) continue;
+      if (!sameScopeHeader(seed, other)) continue;
+      if (effectiveExpiry(seed) !== effectiveExpiry(other)) continue;
+      if (isExactDuplicate(seed, other)) continue;
+      if (
+        detectClaimRelationship(claimText(seed.text), claimText(other.text)) === "contradiction"
+      ) {
+        continue;
+      }
+      const sim = tokenJaccard(seedTokens, tokenMap.get(other)!);
+      if (sim >= minJaccard) {
+        members.push({ line: other, similarity: Number(sim.toFixed(3)) });
+      }
+    }
+
+    if (members.length > 0) {
+      visited.add(seed);
+      for (const m of members) visited.add(m.line);
+      const allLines = [seed, ...members.map((m) => m.line)];
+      const keeper = allLines.reduce(keeperOf);
+      const nearDuplicates = allLines
+        .filter((l) => l !== keeper)
+        .map((l) => ({
+          line: l,
+          similarity:
+            l === seed
+              ? (members[0]?.similarity ?? minJaccard)
+              : (members.find((m) => m.line === l)?.similarity ?? minJaccard),
+        }));
+      clusters.push({ keeper, nearDuplicates });
+    }
+  }
+
+  return clusters;
+}

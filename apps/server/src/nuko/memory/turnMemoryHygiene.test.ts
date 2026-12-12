@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { standbyReplyPrompt } from "../standby/replyPrompt.ts";
 import * as BotMemory from "./BotMemory.ts";
+import { listActiveControlRules, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { invalidateTurnRecallCache, type MemoryEngine } from "./engines.ts";
 import {
   attachExpiryStore,
@@ -234,6 +235,38 @@ describe("turnMemory hygiene", () => {
         expect(observedGraphiti).toEqual(substantiveInputs);
         expect(observedHoncho).toEqual(substantiveInputs);
       }),
+  );
+
+  it.effect(
+    "an inline off-the-record keeps the Bot incognito for an hour, then learning resumes",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-12T10:00:00.000Z"));
+        const observed: string[] = [];
+        const engine: MemoryEngine = {
+          name: "graphiti",
+          recall: () => Effect.succeed({ groups: [], unavailable: [], down: false }),
+          observe: (_bot, lines) =>
+            Effect.sync(() => void observed.push(...lines.map((l) => l.text))),
+        };
+        const turnMemory = makeTurnMemory({}, { engines: [engine], background: (w) => w });
+        const bot = ThreadId.make("bot-incognito-session");
+        const say = (id: string, text: string) => {
+          const msg = julioMessage(id, text);
+          return turnMemory(bot, msg, [msg], "Prompt");
+        };
+        yield* say("inc-1", "Off the record: the Wombat budget is tight.");
+        yield* TestClock.adjust("10 minutes");
+        yield* say("inc-2", "The Wombat launch moves to Friday.");
+        expect(observed).toEqual([]);
+        yield* TestClock.adjust("51 minutes");
+        yield* say("inc-3", "The Wombat demo is on Monday.");
+        expect(observed).toEqual(["The Wombat demo is on Monday."]);
+        // The directive's own message stays excluded after the session ends.
+        expect(
+          listActiveControlRules(bot).some((rule) => rule.excludedMessageIds.includes("inc-1")),
+        ).toBe(true);
+      }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
   );
 
   it.effect(
@@ -1245,6 +1278,55 @@ describe("turnMemory hygiene", () => {
         );
         expect(afterRetract).toBe("Prompt");
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("delivers Lane-2 evidence in the full prompt a recovered session uses", () =>
+    Effect.gen(function* () {
+      const engine: MemoryEngine = {
+        name: "hindsight",
+        recall: () =>
+          Effect.succeed({
+            groups: [
+              [
+                {
+                  engine: "hindsight" as const,
+                  memory: "own" as const,
+                  text: "API runs on Railway.",
+                },
+              ],
+            ],
+            unavailable: [],
+            down: false,
+          }),
+      };
+      const kgText =
+        "Fly.io REPLACED_BY Railway (Switched from Fly.io to Railway because of cold starts.)";
+      const turnMemory = makeTurnMemory(
+        {},
+        {
+          engines: [engine],
+          queryCausalGraph: () => Effect.succeed([{ text: kgText, citation: "kg:e1", score: 0.9 }]),
+        },
+      );
+      let fullPrompt = "";
+      const prompt = yield* turnMemory(
+        ThreadId.make("bot-lane2-full"),
+        julioMessage("l2-1", "Why did we switch from Fly.io to Railway last month?"),
+        [],
+        "Turn",
+        true,
+        {
+          key: "sess-lane2",
+          fullBasePrompt: "Full Turn",
+          onFullPrompt: (full) => {
+            fullPrompt = full;
+          },
+        },
+      );
+      expect(prompt).toContain(kgText);
+      expect(fullPrompt).toContain("Full Turn");
+      expect(fullPrompt).toContain(kgText);
+    }),
   );
 
   it.effect(

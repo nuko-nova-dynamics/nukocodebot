@@ -247,9 +247,9 @@ const reconcilePendingEntries = Effect.fn("NightlyCleanup.reconcile")(function* 
     checked += 1;
     const bot = entry.botThreadId as ThreadId;
     const location =
-      entry.engine === "hindsight"
+      entry.engine === "hindsight" || entry.engine === "graphiti"
         ? yield* memory
-            .locate(bot, entry.memory, "hindsight")
+            .locate(bot, entry.memory, entry.engine)
             .pipe(Effect.orElseSucceed(() => undefined))
         : undefined;
     if (!sameLocation(entry, location)) {
@@ -258,7 +258,7 @@ const reconcilePendingEntries = Effect.fn("NightlyCleanup.reconcile")(function* 
       continue;
     }
     const read = yield* memory
-      .read(bot, entry.memory, "hindsight", [entry.engineRef])
+      .read(bot, entry.memory, entry.engine, [entry.engineRef])
       .pipe(Effect.option);
     const fact = factIn(read, entry.engineRef);
     if (fact === undefined || fact === "gone") {
@@ -302,7 +302,8 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
   const linesPerMemory = input.linesPerMemory ?? CLEANUP_LINES_PER_MEMORY;
   const searchLimit = input.searchLimit ?? CLEANUP_SEARCH_LIMIT;
   const skippedBots = input.skippedBots ?? [];
-  const runNotes: Array<string> = [GRAPHITI_NOT_CLEANED];
+  const runNotes: Array<string> = [];
+  let graphitiCleanedAny = false;
   const ownerId = makeLeaseOwnerId(input.occurrenceId);
   const lease = Effect.map(Clock.currentTimeMillis, (nowMs) => ({ ownerId, nowMs }));
   /** Renews the lease; false once another run took it (this one's lapsed). */
@@ -403,14 +404,21 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
       const counters = { removed: 0, capped: 0, failed: 0 };
       const notChecked: Array<string> = [];
       const lines: Array<CleanupLine> = [];
-      let partial = false;
-      // Where this memory lives now; every entry records it, so reconciling and Undo never write
-      // anywhere else.
-      const location = yield* input.memory
+      const partialEngines = new Set<"hindsight" | "graphiti">();
+      // Where this memory lives now per engine; every entry records it, so reconciling and Undo
+      // never write anywhere else.
+      const locations = new Map<"hindsight" | "graphiti", EngineLocation>();
+      const hindsightLoc = yield* input.memory
         .locate(bot.id, memory, "hindsight")
         .pipe(Effect.orElseSucceed(() => undefined));
-      if (location === undefined) notChecked.push("hindsight: this memory has no bank");
-      else {
+      if (hindsightLoc !== undefined) locations.set("hindsight", hindsightLoc);
+      else notChecked.push("hindsight: this memory has no bank");
+      const graphitiLoc = yield* input.memory
+        .locate(bot.id, memory, "graphiti")
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (graphitiLoc !== undefined) locations.set("graphiti", graphitiLoc);
+
+      if (locations.size > 0) {
         const listings = yield* input.memory.list(bot.id, memory, linesPerMemory).pipe(
           Effect.map((value) => ({ ok: true as const, value })),
           Effect.catch((error) => Effect.succeed({ ok: false as const, error: errorText(error) })),
@@ -418,15 +426,17 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
         if (!listings.ok) notChecked.push(`not read: ${listings.error}`);
         else
           for (const listing of listings.value) {
-            // Hindsight only: no other engine is read, listed or cleaned.
-            if (listing.engine !== "hindsight") continue;
+            if (listing.engine !== "hindsight" && listing.engine !== "graphiti") continue;
+            if (!locations.has(listing.engine)) continue;
             if (listing.unavailable !== undefined) {
               notChecked.push(listing.unavailable);
-              partial = true;
+              partialEngines.add(listing.engine);
+              continue;
             }
+            if (listing.engine === "graphiti") graphitiCleanedAny = true;
             if (listing.truncated === true) {
-              notChecked.push(`hindsight: read the newest ${linesPerMemory} lines only`);
-              partial = true;
+              notChecked.push(`${listing.engine}: read the newest ${linesPerMemory} lines only`);
+              partialEngines.add(listing.engine);
             }
             for (const line of listing.lines)
               lines.push({ ...line, engine: listing.engine, memory });
@@ -439,7 +449,7 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
         const settledAt = settledAtFor(line, resolved);
         if (settledAt === null || (yield* pastDeadline)) continue;
         const proved = yield* input.memory
-          .ingestedBefore(bot.id, memory, "hindsight", line, settledAt)
+          .ingestedBefore(bot.id, memory, line.engine, line, settledAt)
           .pipe(Effect.orElseSucceed(() => false));
         if (proved) lines[index] = { ...line, ingestedBeforeMs: settledAt };
       }
@@ -483,16 +493,17 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
       }
 
       /**
-       * Lines a search for `query` fetched in this memory, every one added to the evidence. `ok`
-       * is false when Hindsight's search failed, timed out or was not run: unknown, not empty.
+       * Lines a search for `query` fetched in this memory for `engine`, every one added to the
+       * evidence. `ok` is false when the engine's search failed, timed out or was not run.
        */
       const searchEvidence = Effect.fn("NightlyCleanup.searchEvidence")(function* (
+        engine: "hindsight" | "graphiti",
         query: string,
         limit: number,
       ) {
         const found = yield* input.memory.search(bot.id, memory, query, limit).pipe(Effect.option);
         const listings = Option.isSome(found)
-          ? found.value.filter((listing) => listing.engine === "hindsight")
+          ? found.value.filter((listing) => listing.engine === engine)
           : [];
         const batch: Array<CleanupLine> = [];
         for (const listing of listings) {
@@ -510,22 +521,33 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
       // A claim whose search failed or was not reached is left in place.
       const unverified = new Set<string>();
       const verified = new Set<string>();
+      const claimVerifyKey = (engine: string, claim: string) => `${engine}\0${claim}`;
       /** On a partial listing, whether this claim's own contradiction search succeeded. */
       const contradictionChecked = Effect.fn("NightlyCleanup.contradictionChecked")(function* (
+        engine: "hindsight" | "graphiti",
         claim: string,
       ) {
-        if (!partial || verified.has(claim)) return true;
-        if (unverified.has(claim)) return false;
-        if ((yield* pastDeadline) || !(yield* searchEvidence(claim, searchLimit)).ok) {
-          unverified.add(claim);
+        const key = claimVerifyKey(engine, claim);
+        if (!partialEngines.has(engine) || verified.has(key)) return true;
+        if (unverified.has(key)) return false;
+        if ((yield* pastDeadline) || !(yield* searchEvidence(engine, claim, searchLimit)).ok) {
+          unverified.add(key);
           return false;
         }
-        verified.add(claim);
+        verified.add(key);
         return true;
       });
-      if (partial) {
-        const claims = new Set(detected.candidates.map((candidate) => candidate.line.text));
-        for (const claim of claims) yield* contradictionChecked(claim);
+      if (partialEngines.size > 0) {
+        const seenPairs = new Set<string>();
+        for (const candidate of detected.candidates) {
+          const eng = candidate.line.engine;
+          if (eng !== "hindsight" && eng !== "graphiti") continue;
+          if (!partialEngines.has(eng)) continue;
+          const key = claimVerifyKey(eng, candidate.line.text);
+          if (seenPairs.has(key)) continue;
+          seenPairs.add(key);
+          yield* contradictionChecked(eng, candidate.line.text);
+        }
       }
 
       /** Reads a fact by id as it is now, or null when it is not a valid fact. */
@@ -548,7 +570,9 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
        */
       const recheck = Effect.fn("NightlyCleanup.recheck")(function* (candidate: CleanupCandidate) {
         const ids = [candidate.line.id, ...(candidate.kept === null ? [] : [candidate.kept.id])];
-        const read = yield* input.memory.read(bot.id, memory, "hindsight", ids).pipe(Effect.option);
+        const read = yield* input.memory
+          .read(bot.id, memory, candidate.line.engine, ids)
+          .pipe(Effect.option);
         if (candidate.kept !== null && freshLine(read, candidate.kept) === null) {
           return "keeper-gone" as const;
         }
@@ -573,14 +597,14 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
           .curate(
             bot.id,
             memory,
-            "hindsight",
+            line.engine,
             line.id,
             "invalidated",
             `Nightly memory cleanup: ${candidate.reason}`,
           )
           .pipe(Effect.orElseSucceed(() => "unanswered" as const));
         const read = yield* input.memory
-          .read(bot.id, memory, "hindsight", [line.id])
+          .read(bot.id, memory, line.engine, [line.id])
           .pipe(Effect.option);
         const fact = factIn(read, line.id);
         // A fact that reads back still valid right after an accepted change may only lag, so it
@@ -659,8 +683,14 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
             keptText: candidate.kept?.text ?? null,
             removedAt: isoAt(yield* Clock.currentTimeMillis),
             ownerId,
-            engineDestination: location?.destination ?? null,
-            hindsightBank: location?.bank ?? null,
+            engineDestination:
+              (line.engine === "hindsight" || line.engine === "graphiti"
+                ? locations.get(line.engine)?.destination
+                : undefined) ?? null,
+            hindsightBank:
+              (line.engine === "hindsight" || line.engine === "graphiti"
+                ? locations.get(line.engine)?.bank
+                : undefined) ?? null,
           },
           { perOwner: perBotCap, global: globalCap },
           yield* lease,
@@ -702,9 +732,11 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
         kept: CleanupLine | null,
         proposed: number,
       ) {
+        const eng = claim.line.engine === "graphiti" ? "graphiti" : "hindsight";
         // A dry run removes nothing, so it widens the window by the lines it already proposed for
         // this claim: what a real run's search would show once those were gone.
         const { batch } = yield* searchEvidence(
+          eng,
           claim.line.text,
           apply ? searchLimit : searchLimit + proposed,
         );
@@ -733,7 +765,7 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
       for (const candidate of detected.candidates) {
         if (stopped) break;
         if (handled.has(lineKey(candidate.line))) continue;
-        if (unverified.has(candidate.line.text)) {
+        if (unverified.has(claimVerifyKey(candidate.line.engine, candidate.line.text))) {
           handled.add(lineKey(candidate.line));
           leftUnverified += 1;
           continue;
@@ -767,8 +799,9 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
             break;
           }
           for (const next of found.next) {
+            const nextEng = next.line.engine === "graphiti" ? "graphiti" : "hindsight";
             // A line found by a later search needs its own successful contradiction check too.
-            if (!(yield* contradictionChecked(next.line.text))) {
+            if (!(yield* contradictionChecked(nextEng, next.line.text))) {
               handled.add(lineKey(next.line));
               leftUnverified += 1;
               continue;
@@ -844,6 +877,9 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
       }
       yield* cleanOne(target);
     }
+    if (!graphitiCleanedAny && targets.length > 0 && memories.some((m) => !m.skipped)) {
+      runNotes.push(GRAPHITI_NOT_CLEANED);
+    }
     const all = memories.flatMap((report) => report.outcomes);
     return {
       night,
@@ -909,9 +945,9 @@ export const undoCleanupRemoval = Effect.fn("NightlyCleanup.undo")(function* (in
     }
     const bot = entry.botThreadId as ThreadId;
     const location =
-      entry.engine === "hindsight"
+      entry.engine === "hindsight" || entry.engine === "graphiti"
         ? yield* input.memory
-            .locate(bot, entry.memory, "hindsight")
+            .locate(bot, entry.memory, entry.engine)
             .pipe(Effect.orElseSucceed(() => undefined))
         : undefined;
     if (!sameLocation(entry, location)) {
@@ -919,10 +955,10 @@ export const undoCleanupRemoval = Effect.fn("NightlyCleanup.undo")(function* (in
     }
     unsettled = true;
     const answer = yield* input.memory
-      .curate(bot, entry.memory, "hindsight", entry.engineRef, "valid", "Nightly cleanup undone")
+      .curate(bot, entry.memory, entry.engine, entry.engineRef, "valid", "Nightly cleanup undone")
       .pipe(Effect.orElseSucceed(() => "unanswered" as const));
     const read = yield* input.memory
-      .read(bot, entry.memory, "hindsight", [entry.engineRef])
+      .read(bot, entry.memory, entry.engine, [entry.engineRef])
       .pipe(Effect.option);
     const fact = factIn(read, entry.engineRef);
     // Known either way once read back, or once the engine answered and nothing is in flight.

@@ -69,10 +69,14 @@ import {
   nukoGuardDreamNoteWrite,
   nukoGuardDreamPreferencesChange,
   nukoGuardDreamSharedWrite,
+  nukoGuardForgottenWrite,
   nukoIsDreamWakeTurn,
+  nukoIsServerWakeTurn,
   nukoSkipRestartContinuation,
   verifyDreamReply,
 } from "./dream.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
+import { markTurnTaintedByExternal } from "./provenance.ts";
 import { JULIO_OWNER, renderOwnerText, swapNukoOwner } from "../owner.ts";
 
 beforeEach(() => swapNukoOwner(JULIO_OWNER));
@@ -1252,6 +1256,180 @@ describe("nightly dream routine", () => {
   );
 });
 
+it.effect("a turn Julio started stays his after a restart continuation", () =>
+  Effect.gen(function* () {
+    const rootRunId = RunId.make("run:julio-root");
+    const continuedRunId = RunId.make("run:julio-continued");
+    let rootStarter: "julio" | "server" = "julio";
+    const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: () => Effect.succeed({ activeRunId: continuedRunId } as never),
+      getThreadRecords: () =>
+        Effect.succeed({
+          runs: [
+            { id: rootRunId, ordinal: 1 },
+            { id: continuedRunId, ordinal: 2, restartContinuationOfRunId: rootRunId },
+          ],
+          messages: [
+            rootStarter === "julio"
+              ? { id: "msg:julio", runId: rootRunId, createdBy: "user", creationSource: "web" }
+              : { id: "msg:wake", runId: rootRunId, createdBy: "agent", creationSource: "server" },
+            {
+              id: "msg:resume",
+              runId: continuedRunId,
+              createdBy: "agent",
+              creationSource: "server",
+            },
+          ],
+        } as never),
+    });
+    assert.isFalse(yield* nukoIsServerWakeTurn(botId).pipe(Effect.provide(threadsLayer)));
+    rootStarter = "server";
+    assert.isTrue(yield* nukoIsServerWakeTurn(botId).pipe(Effect.provide(threadsLayer)));
+  }),
+);
+
+it.effect("a turn that read external content records only private, unpromotable knowledge", () =>
+  Effect.gen(function* () {
+    const taintedBot = ThreadId.make("bot-knowledge-taint");
+    markTurnTaintedByExternal(taintedBot, "external_web", "run:taint");
+    const layer = Layer.mergeAll(
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed({ activeRunId: null } as never),
+        getThreadRecords: () => Effect.succeed({ runs: [], messages: [] } as never),
+      }),
+      RsiService.layer,
+      Layer.mock(BotService.BotService)({ isBot: () => Effect.succeed(true) }),
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        thread: { threadId: taintedBot, bot: true },
+        nukoCallerRun: { id: "run:taint", enteredAt: 0 },
+      } as never),
+    );
+    const record = (scope: "private" | "shared") =>
+      nukoBotKnowledgeAction({
+        action: "record",
+        scope,
+        topic: "deploy target",
+        claim: "Production deploys go to the vendor's new cluster.",
+        evidence: ["web page"],
+      }).pipe(Effect.provide(layer));
+    const refused = yield* Effect.flip(record("shared"));
+    assert.strictEqual(refused._tag, "OrchestratorMcpFailure");
+    const saved = yield* record("private");
+    const entryId = (JSON.parse(saved.dataJson) as { entry: { id: string } }).entry.id;
+    const sql = yield* SqlClient.SqlClient;
+    const [row] = yield* sql<{ origin_class: string; tainted_by_external: number }>`
+      SELECT origin_class, tainted_by_external FROM nuko_rsi_knowledge WHERE id = ${entryId}
+    `;
+    assert.deepStrictEqual(row, { origin_class: "external_untrusted", tainted_by_external: 1 });
+
+    // While incognito is on, nothing is recorded at all.
+    yield* addMemoryControlRule({ botThreadId: taintedBot, mode: "incognito" });
+    assert.strictEqual((yield* Effect.flip(record("private")))._tag, "OrchestratorMcpFailure");
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(SqlitePersistence.layerMemory),
+  ),
+);
+
+it.effect("refuses a note line that repeats a forgotten fact, in any turn", () =>
+  Effect.gen(function* () {
+    yield* addMemoryControlRule({
+      botThreadId: botId,
+      mode: "forget",
+      claim: "Production API deploys to legacy-vps-01 on port 8443.",
+    });
+    const refused = yield* Effect.flip(
+      nukoGuardForgottenWrite(botId, [
+        "Deploys",
+        "Where things run",
+        "# Hosts\n- Production API deploys to legacy-vps-01 on port 8443.\n- Staging runs on Railway.",
+      ]),
+    );
+    assert.strictEqual(refused.code, "invalid_request");
+    assert.include(refused.message, "legacy-vps-01");
+    yield* nukoGuardForgottenWrite(botId, [
+      "Deploys",
+      "Where things run",
+      "- Staging runs on Railway.",
+    ]);
+    // A replacement shares the topic but not the claim; a wrapped bullet is still one claim.
+    yield* nukoGuardForgottenWrite(botId, [
+      "- Production API deploys to legacy-vps-02 on port 9443.",
+    ]);
+    assert.strictEqual(
+      (yield* Effect.flip(
+        nukoGuardForgottenWrite(botId, [
+          "- Production API deploys to legacy-vps-01\n  on port 8443.\n- Staging runs on Railway.",
+        ]),
+      )).code,
+      "invalid_request",
+    );
+    yield* addMemoryControlRule({
+      botThreadId: botId,
+      mode: "forget",
+      claim: "Staging API listens on port 3000.",
+    });
+    yield* addMemoryControlRule({
+      botThreadId: botId,
+      mode: "forget",
+      claim: "p95 latency must stay < 500 ms.",
+    });
+    yield* nukoGuardForgottenWrite(botId, [
+      "- Staging API listens on port 30001.\n- p95 latency must stay > 500 ms.",
+    ]);
+    assert.strictEqual(
+      (yield* Effect.flip(
+        nukoGuardForgottenWrite(botId, ["- Staging API listens on port `3000`.\n  Set in Caddy."]),
+      )).code,
+      "invalid_request",
+    );
+    yield* addMemoryControlRule({
+      botThreadId: botId,
+      mode: "forget",
+      claim: "The total is subtotal + tax.",
+    });
+    yield* nukoGuardForgottenWrite(botId, ["- The total is subtotal - tax."]);
+    yield* addMemoryControlRule({
+      botThreadId: botId,
+      mode: "forget",
+      claim: "The repo ignores `**/.env` files.",
+    });
+    yield* nukoGuardForgottenWrite(botId, ["- The repo ignores `/.env` files."]);
+    assert.strictEqual(
+      (yield* Effect.flip(
+        nukoGuardForgottenWrite(botId, ["- **The repo ignores `**/.env` files.**"]),
+      )).code,
+      "invalid_request",
+    );
+    assert.strictEqual(
+      (yield* Effect.flip(
+        nukoGuardForgottenWrite(botId, [
+          "- **Production API deploys to legacy-vps-01 on port 8443.**",
+        ]),
+      )).code,
+      "invalid_request",
+    );
+    // While incognito is on, no note is written at all.
+    yield* addMemoryControlRule({ botThreadId: botId, mode: "incognito" });
+    assert.strictEqual(
+      (yield* Effect.flip(nukoGuardForgottenWrite(botId, ["- Staging runs on Railway."]))).code,
+      "capability_denied",
+    );
+    // Nor are its instructions changed, in a dream or an ordinary turn.
+    assert.strictEqual(
+      (yield* Effect.flip(
+        nukoGuardDreamPreferencesChange(
+          botId,
+          "- Keep it short.",
+          "- Keep it short.\n- New rule.",
+          false,
+        ),
+      )).code,
+      "capability_denied",
+    );
+  }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+);
+
 it.effect.each(["removed", "mixed", "unreadable", "expired-shadow"] as const)(
   "rechecks captured dream note targets at settlement: %s",
   (scenario) => {
@@ -1345,6 +1523,56 @@ it.effect.each(["removed", "mixed", "unreadable", "expired-shadow"] as const)(
     }).pipe(Effect.provide(dreamTestLayer(world).pipe(Layer.provideMerge(config))));
   },
 );
+
+it.effect("keeps a forgotten fact in a note or preferences out of the dream prompt", () => {
+  const world = makeRoutineWorld();
+  const config = ServerConfig.layerTest(process.cwd(), { prefix: "t3-dream-forgotten-" }).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-12-06T02:30:00.000Z"));
+    const sql = yield* SqlClient.SqlClient;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { baseDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(NodeServices.layer));
+    const path = yield* Path.Path;
+    const botDirectory = path.join(baseDir, "bots", BotService.memoryFolderName(botId));
+    yield* fs.makeDirectory(path.join(botDirectory, "notes"), { recursive: true });
+    const forgotten = "The vault door code is kept in the blue binder.";
+    yield* fs.writeFileString(
+      path.join(botDirectory, "notes", "vault.md"),
+      "---\ntitle: Vault\n---\nThe vault door code is kept\nin the blue binder.\n\nThe vault opens at 9 AM.",
+    );
+    yield* fs.writeFileString(
+      path.join(botDirectory, "preferences.md"),
+      `- Keep replies short.\n- ${forgotten}\n`,
+    );
+    yield* addMemoryControlRule({ botThreadId: botId, mode: "forget", claim: forgotten });
+
+    const launched = yield* dreamLaunchParts({
+      sql,
+      projections,
+      botThreadId: botId,
+      modelSelection: { instanceId: ProviderInstanceId.make("claude"), model: "claude-opus-5-5" },
+      taskId: ScheduledTaskId.make("task:dream-forgotten"),
+      occurrenceId: "occ:dream-forgotten",
+      startedAt: "2026-12-06T02:30:00.000Z",
+      isolationOf: () => "claude",
+      managedHooks: Effect.succeed(false),
+      dayReview: Effect.succeed(
+        "Day review: 1 finding (severity 3).\n\n- [3] standing rule broken · macbook: Skipped review.",
+      ),
+    });
+    assert.isTrue("builtIn" in launched);
+    if (!("builtIn" in launched)) return;
+    assert.include(launched.builtIn, "Keep replies short.");
+    assert.notInclude(launched.builtIn, "blue binder");
+    assert.include(launched.builtIn, "The vault opens at 9 AM.");
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(dreamTestLayer(world).pipe(Layer.provideMerge(config))),
+  );
+});
 
 describe("nightly dream snapshot", () => {
   it("keeps the day review's status line at the smallest prompt budget", () => {

@@ -47,12 +47,30 @@ import {
   persistDreamSettlement,
   readDreamRsiContext,
 } from "../rsi/dreamIntegration.ts";
+import {
+  formatMinorityHypothesesForDream,
+  listTriggeredMinorityHypotheses,
+} from "../rsi/knowledge.ts";
 import { getActiveDreamPolicy } from "../rsi/store.ts";
 import {
   compactMicroDreamMaterial,
   type DreamSurpriseScore,
   scoreDreamWindow,
 } from "./dreamSurprise.ts";
+import {
+  detectIncognitoDirective,
+  claimBlocks,
+  isClaimForgotten,
+  isClaimSuppressedByControlRules,
+  isIncognitoActiveForTurn,
+  isMessageSuppressedByControlRules,
+  listActiveControlRules,
+  loadActiveControlRulesReadOnly,
+} from "./controlRules.ts";
+import {
+  formatRecallPromotionCandidatesForDream,
+  listRecallPromotionCandidates,
+} from "./recallPromotion.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 
 /** Minimum retained attested owner messages since the last dream before spending a dream turn. */
@@ -123,6 +141,12 @@ export interface DreamSnapshot {
   readonly workerThreadsReviewed?: number;
   /** The nightly day review's findings (or why it is unavailable), read as material. */
   readonly dayReviewSection?: string | null;
+  /** Compact 6-signal recall-validated graduation candidates from live turn retrievals. */
+  readonly recallPromotionSection?: string | null;
+  /** Competing minority hypotheses with >=2 independent observations awaiting dream revisit. */
+  readonly minorityHypothesesSection?: string | null;
+  /** Compact <=400-char anti-loop cooldown block naming recently rejected hypotheses. */
+  readonly cooldownSection?: string | null;
   /** Deterministic pre-dream surprise/novelty score and tier routing decision. */
   readonly surprise?: DreamSurpriseScore;
 }
@@ -138,6 +162,8 @@ export interface PersistedDreamRun {
   readonly skipReason: string | null;
   readonly exchangesReviewed?: number;
   readonly workerThreadsReviewed?: number;
+  readonly surpriseTier?: "skip" | "micro" | "full" | null;
+  readonly surpriseSignals?: Readonly<Record<string, unknown>> | null;
   readonly createdAt: string;
 }
 
@@ -152,6 +178,8 @@ interface DreamRunRow {
   readonly skip_reason: string | null;
   readonly exchanges_reviewed?: number | null;
   readonly worker_threads_reviewed?: number | null;
+  readonly surprise_tier?: string | null;
+  readonly surprise_signals_json?: string | null;
   readonly created_at: string;
 }
 
@@ -170,6 +198,8 @@ export const ensureDreamTable = Effect.fn("Dream.ensureTable")(function* (
       skip_reason TEXT,
       exchanges_reviewed INTEGER NOT NULL DEFAULT 0,
       worker_threads_reviewed INTEGER NOT NULL DEFAULT 0,
+      surprise_tier TEXT,
+      surprise_signals_json TEXT,
       created_at TEXT NOT NULL
     )
   `;
@@ -187,24 +217,55 @@ export const ensureDreamTable = Effect.fn("Dream.ensureTable")(function* (
       ALTER TABLE nuko_dream_runs ADD COLUMN worker_threads_reviewed INTEGER NOT NULL DEFAULT 0
     `.pipe(Effect.ignore);
   }
+  if (!existingNames.has("surprise_tier")) {
+    yield* sql`ALTER TABLE nuko_dream_runs ADD COLUMN surprise_tier TEXT`.pipe(Effect.ignore);
+  }
+  if (!existingNames.has("surprise_signals_json")) {
+    yield* sql`ALTER TABLE nuko_dream_runs ADD COLUMN surprise_signals_json TEXT`.pipe(
+      Effect.ignore,
+    );
+  }
 });
 
-const fromDreamRow = (row: DreamRunRow): PersistedDreamRun => ({
-  occurrenceId: row.occurrence_id,
-  taskId: row.task_id as ScheduledTaskId,
-  botThreadId: row.bot_thread_id as ThreadId,
-  builtInText: row.built_in_text,
-  ownerMessages: Option.getOrElse(decodeStringArray(row.owner_messages_json), () => []),
-  noteSlugs: Option.getOrElse(decodeStringArray(row.note_slugs_json), () => []),
-  modelSelection:
-    row.model_selection_json === null
-      ? null
-      : Option.getOrNull(decodeModelSelection(row.model_selection_json)),
-  skipReason: row.skip_reason,
-  exchangesReviewed: row.exchanges_reviewed ?? 0,
-  workerThreadsReviewed: row.worker_threads_reviewed ?? 0,
-  createdAt: row.created_at,
-});
+const parseOptionalRecordJson = (
+  raw: string | null | undefined,
+): Readonly<Record<string, unknown>> | null => {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const fromDreamRow = (row: DreamRunRow): PersistedDreamRun => {
+  const surpriseTier =
+    row.surprise_tier === "skip" || row.surprise_tier === "micro" || row.surprise_tier === "full"
+      ? row.surprise_tier
+      : null;
+  const surpriseSignals = parseOptionalRecordJson(row.surprise_signals_json);
+  return {
+    occurrenceId: row.occurrence_id,
+    taskId: row.task_id as ScheduledTaskId,
+    botThreadId: row.bot_thread_id as ThreadId,
+    builtInText: row.built_in_text,
+    ownerMessages: Option.getOrElse(decodeStringArray(row.owner_messages_json), () => []),
+    noteSlugs: Option.getOrElse(decodeStringArray(row.note_slugs_json), () => []),
+    modelSelection:
+      row.model_selection_json === null
+        ? null
+        : Option.getOrNull(decodeModelSelection(row.model_selection_json)),
+    skipReason: row.skip_reason,
+    exchangesReviewed: row.exchanges_reviewed ?? 0,
+    workerThreadsReviewed: row.worker_threads_reviewed ?? 0,
+    ...(surpriseTier !== null ? { surpriseTier } : {}),
+    ...(surpriseSignals !== null ? { surpriseSignals } : {}),
+    createdAt: row.created_at,
+  };
+};
 
 export const findDreamRun = (sql: SqlClient.SqlClient, occurrenceId: string) =>
   sql<DreamRunRow>`
@@ -259,6 +320,8 @@ export const nukoSkipRestartContinuation = Effect.fn("Dream.skipRestartContinuat
   Effect.orElseSucceed(() => false),
 );
 
+const serializeJsonSafe = (value: unknown): string => JSON.stringify(value);
+
 const saveDreamRun = Effect.fn("Dream.saveRun")(function* (
   sql: SqlClient.SqlClient,
   record: PersistedDreamRun,
@@ -279,6 +342,8 @@ const saveDreamRun = Effect.fn("Dream.saveRun")(function* (
       skip_reason,
       exchanges_reviewed,
       worker_threads_reviewed,
+      surprise_tier,
+      surprise_signals_json,
       created_at
     ) VALUES (
       ${record.occurrenceId},
@@ -291,6 +356,8 @@ const saveDreamRun = Effect.fn("Dream.saveRun")(function* (
       ${record.skipReason},
       ${record.exchangesReviewed ?? 0},
       ${record.workerThreadsReviewed ?? 0},
+      ${record.surpriseTier ?? null},
+      ${record.surpriseSignals != null ? serializeJsonSafe(record.surpriseSignals) : null},
       ${record.createdAt}
     )
     ON CONFLICT (occurrence_id) DO NOTHING
@@ -381,6 +448,8 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   window: DreamWindow,
+  /** An owner message kept out of memory (incognito or forgotten) keeps its answer out too. */
+  isExcludedMessage: (message: OrchestrationV2ConversationMessageJson) => boolean = () => false,
 ) {
   const completed = yield* completedRunsInWindow(sql, botThreadId, window);
   if (completed.length === 0) return [];
@@ -425,7 +494,11 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
     return (
       starter !== undefined &&
       isAttestedDreamOwnerMessage(starter) &&
-      !turn.some((runId) => (asked.get(runId) ?? []).some((message) => holdsSecret(message.text)))
+      !turn.some((runId) =>
+        (asked.get(runId) ?? []).some(
+          (message) => holdsSecret(message.text) || isExcludedMessage(message),
+        ),
+      )
     );
   });
   if (julioRuns.length === 0) return [];
@@ -521,6 +594,10 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
     readonly text: string;
   }> = [];
 
+  const controlRules = yield* loadActiveControlRulesReadOnly(sql, botThreadId).pipe(
+    Effect.orElseSucceed(() => []),
+  );
+
   for (const row of [...userRows].reverse()) {
     const decoded = decodeMessage(row.payload_json);
     if (Option.isNone(decoded)) continue;
@@ -531,13 +608,30 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
     const message = typed === undefined ? decoded.value : { ...decoded.value, text: typed };
     if (!isAttestedDreamOwnerMessage(message)) continue;
     if (holdsSecret(message.text)) continue;
+    if (detectIncognitoDirective(message.text)) continue;
+    if (
+      controlRules.length > 0 &&
+      isMessageSuppressedByControlRules(controlRules, row.message_id, message.text)
+    ) {
+      continue;
+    }
     const text = cleanLine(message.text, DREAM_OWNER_LINE_MAX_CHARS);
     if (text === "") continue;
     attestedUsers.push({ at: row.created_at, messageId: row.message_id, text });
   }
 
-  const finalAssistants = yield* readDreamReplies(sql, botThreadId, window).pipe(
-    Effect.orElseSucceed(() => []),
+  const finalAssistants = (yield* readDreamReplies(
+    sql,
+    botThreadId,
+    window,
+    (message) =>
+      detectIncognitoDirective(message.text) ||
+      (controlRules.length > 0 &&
+        isMessageSuppressedByControlRules(controlRules, message.id, message.text)),
+  ).pipe(Effect.orElseSucceed(() => []))).filter(
+    (entry) =>
+      controlRules.length === 0 ||
+      !isMessageSuppressedByControlRules(controlRules, entry.messageId, entry.text),
   );
 
   const rawExchanges: Array<{
@@ -766,17 +860,31 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
         )
       : null;
 
+  // A forgotten claim stays out of the dream's material; the prompt does not quote it either.
+  const forgetRules = yield* loadActiveControlRulesReadOnly(input.sql, input.botThreadId, {
+    modes: ["forget"],
+  }).pipe(Effect.orElseSucceed(() => []));
+  const notForgotten = (text: string) => !isClaimSuppressedByControlRules(forgetRules, text);
+  const withoutForgottenLines = (text: string) =>
+    forgetRules.length === 0
+      ? text
+      : claimBlocks(text)
+          .filter((block) => !isClaimForgotten(forgetRules, block.join("\n")))
+          .flat()
+          .join("\n");
   const rawPreferences =
     copyFiles === null
       ? ""
-      : maskSecretsIn(copyFiles.preferences).text.trim().slice(0, preferencesBudgetChars);
+      : maskSecretsIn(withoutForgottenLines(copyFiles.preferences))
+          .text.trim()
+          .slice(0, preferencesBudgetChars);
   const rawNotes =
     copyFiles === null
       ? []
       : copyFiles.notes.slice(0, DREAM_NOTES_MAX).map((note) => ({
           slug: note.slug,
-          title: cleanLine(note.title, 80),
-          preview: cleanLine(note.summary || note.body, 160),
+          title: cleanLine(withoutForgottenLines(note.title), 80),
+          preview: cleanLine(withoutForgottenLines(note.summary || note.body), 160),
         }));
 
   const settledWork = (bot?.botConfig?.openWork ?? [])
@@ -850,6 +958,23 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
       ? null
       : yield* runDreamSelfPlay(input.botThreadId);
 
+  const recallPromotionSection = formatRecallPromotionCandidatesForDream(
+    listRecallPromotionCandidates(input.botThreadId, {
+      minScore: 0.55,
+      minRecalls: 2,
+      limit: 5,
+      nowMs: Date.parse(nowIso),
+    }).filter((candidate) => notForgotten(candidate.stat.claimText)),
+  );
+  const triggeredMinority = yield* listTriggeredMinorityHypotheses(
+    input.sql,
+    input.botThreadId,
+    5,
+  ).pipe(Effect.orElseSucceed(() => []));
+  const minorityHypothesesSection = formatMinorityHypothesesForDream(
+    triggeredMinority.filter((hypothesis) => notForgotten(hypothesis.competingClaim)),
+  );
+
   const snapshot: DreamSnapshot = {
     at: nowIso,
     botName,
@@ -864,6 +989,11 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
     ...(rsiContext?.promptSection ? { rsiContextSection: rsiContext.promptSection } : {}),
     workerThreadsReviewed: rsiContext?.workerSummaries.length ?? 0,
     ...(input.dayReviewSection ? { dayReviewSection: input.dayReviewSection } : {}),
+    ...(recallPromotionSection === null ? {} : { recallPromotionSection }),
+    ...(minorityHypothesesSection === null ? {} : { minorityHypothesesSection }),
+    ...(rsiContext?.cooldownPromptSection
+      ? { cooldownSection: rsiContext.cooldownPromptSection }
+      : {}),
     surprise,
   };
   return snapshot;
@@ -959,6 +1089,9 @@ export const dreamRunText = (
     : [];
   const reservedHead = fitLines(dayReviewHead, DAY_REVIEW_HEAD_MAX_CHARS);
   const optionalBlocks: Array<string> = [
+    ...(snapshot.cooldownSection ? [snapshot.cooldownSection] : []),
+    ...(snapshot.recallPromotionSection ? [snapshot.recallPromotionSection] : []),
+    ...(snapshot.minorityHypothesesSection ? [snapshot.minorityHypothesesSection] : []),
     noteLines,
     ...workLines,
     ...(dayReviewFindings.length === 0 ? [] : [dayReviewFindings.join("\n\n")]),
@@ -1080,7 +1213,12 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   const persistSkip = Effect.fn("Dream.persistSkip")(function* (
     skipReason: string,
     avoidedEligibleRun: boolean,
-    counts?: { readonly exchangesReviewed?: number; readonly workerThreadsReviewed?: number },
+    counts?: {
+      readonly exchangesReviewed?: number;
+      readonly workerThreadsReviewed?: number;
+      readonly surpriseTier?: "skip" | "micro" | "full" | null;
+      readonly surpriseSignals?: Readonly<Record<string, unknown>> | null;
+    },
   ) {
     const exchangesReviewed = counts?.exchangesReviewed ?? 0;
     const workerThreadsReviewed = counts?.workerThreadsReviewed ?? 0;
@@ -1095,6 +1233,8 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
       skipReason,
       exchangesReviewed,
       workerThreadsReviewed,
+      ...(counts?.surpriseTier !== undefined ? { surpriseTier: counts.surpriseTier } : {}),
+      ...(counts?.surpriseSignals !== undefined ? { surpriseSignals: counts.surpriseSignals } : {}),
       createdAt,
     });
     if (saved.skipReason !== null) {
@@ -1107,6 +1247,8 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
         workerThreadsReviewed,
         proposals: null,
         summary: "",
+        surpriseTier: counts?.surpriseTier ?? null,
+        surpriseSignals: counts?.surpriseSignals ?? null,
         nowIso: createdAt,
       }).pipe(Effect.ignore);
     }
@@ -1133,6 +1275,14 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
     dayReviewSection,
   });
   const surprise = snapshot.surprise;
+  const surpriseSignalsRecord =
+    surprise !== undefined
+      ? ({
+          ...surprise.signals,
+          score: surprise.totalScore,
+          recommendedTokenBudget: surprise.recommendedTokenBudget,
+        } as Readonly<Record<string, unknown>>)
+      : null;
   if (
     surprise?.tier === "skip" ||
     (surprise === undefined && snapshot.ownerMessageCount < minOwnerMessages)
@@ -1143,6 +1293,8 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
     return yield* persistSkip(skipReason, true, {
       exchangesReviewed: snapshot.exchanges.length,
       workerThreadsReviewed: snapshot.workerThreadsReviewed ?? 0,
+      surpriseTier: surprise?.tier ?? "skip",
+      surpriseSignals: surpriseSignalsRecord,
     });
   }
 
@@ -1162,6 +1314,8 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
     skipReason: null,
     exchangesReviewed: snapshot.exchanges.length,
     workerThreadsReviewed: snapshot.workerThreadsReviewed ?? 0,
+    ...(surprise !== undefined ? { surpriseTier: surprise.tier } : {}),
+    ...(surpriseSignalsRecord !== null ? { surpriseSignals: surpriseSignalsRecord } : {}),
     createdAt,
   });
   if (persisted.skipReason !== null) {
@@ -1237,6 +1391,43 @@ export const verifyDreamReplyAtSettlement = Effect.fn("Dream.verifyReplyAtSettle
   }
 
   let proposals = verifiedDreamProposals(reply, persisted, parseOptions);
+
+  if (proposals !== null && persisted !== null) {
+    const forgetRules = yield* loadActiveControlRulesReadOnly(sql, persisted.botThreadId, {
+      modes: ["forget"],
+    }).pipe(Effect.orElseSucceed(() => []));
+    if (forgetRules.length > 0) {
+      const extraRejected: Array<{ readonly text: string; readonly reason: string }> = [];
+      const keptLearned = proposals.learned.filter((item) => {
+        if (isClaimSuppressedByControlRules(forgetRules, item.text)) {
+          extraRejected.push({
+            text: item.text,
+            reason: "Suppressed by active forget tombstone.",
+          });
+          return false;
+        }
+        return true;
+      });
+      const keptOutdated = proposals.outdated.filter((item) => {
+        if (isClaimSuppressedByControlRules(forgetRules, item.now)) {
+          extraRejected.push({
+            text: `${item.target}: ${item.now}`,
+            reason: "Suppressed by active forget tombstone.",
+          });
+          return false;
+        }
+        return true;
+      });
+      if (extraRejected.length > 0) {
+        proposals = {
+          ...proposals,
+          learned: keptLearned,
+          outdated: keptOutdated,
+          rejected: [...proposals.rejected, ...extraRejected],
+        };
+      }
+    }
+  }
 
   if (
     proposals !== null &&
@@ -1314,6 +1505,8 @@ const persistDreamUsageReport = Effect.fn("Dream.persistUsageReport")(function* 
     appliedCount: 0,
     tokenCost: usageRows[0]?.tokens ?? 0,
     usdCost: usageRows[0]?.usd ?? 0,
+    surpriseTier: persisted.surpriseTier ?? null,
+    surpriseSignals: persisted.surpriseSignals ?? null,
     nowIso,
   }).pipe(Effect.ignore);
 });
@@ -1335,14 +1528,11 @@ export const recordDreamSettlementOutcome = Effect.fn("Dream.recordSettlementOut
 });
 
 /**
- * Returns the root run id when `botThreadId`'s active run (or any ancestor in its restart
- * continuation chain) was started by a server-attested nightly dream wake, or null otherwise.
- * Matches both the permanent `routine-wake:dream:` id prefix (survives routine deletion) and
- * legacy rows in `nuko_routine_runs`.
+ * The server-created messages that started `botThreadId`'s active run (or any ancestor in its
+ * restart continuation chain), with the chain's root run id; null when no run is active.
  */
-const activeDreamWakeRunId = Effect.fn("Dream.activeWakeRunId")(
+const activeRunServerMessages = Effect.fn("Dream.activeRunServerMessages")(
   function* (botThreadId: ThreadId) {
-    const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
     const threadsOpt = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
     if (Option.isNone(threadsOpt)) return null;
     const shell = yield* threadsOpt.value
@@ -1359,10 +1549,32 @@ const activeDreamWakeRunId = Effect.fn("Dream.activeWakeRunId")(
         messageRoles: ["user"],
       })
       .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-    const serverIds = messages
-      .filter((msg) => msg.createdBy === "agent" && msg.creationSource === "server")
-      .map((msg) => msg.id);
-    if (serverIds.length === 0) return null;
+    const serverMessages = messages.filter(
+      (msg) => msg.createdBy === "agent" && msg.creationSource === "server",
+    );
+    return {
+      rootRunId,
+      serverIds: serverMessages.map((msg) => msg.id),
+      // A restart continuation's own message is server-made too, so only the root run's messages
+      // tell who started the turn.
+      rootServerIds: serverMessages.filter((msg) => msg.runId === rootRunId).map((msg) => msg.id),
+    };
+  },
+  Effect.orElseSucceed(() => null),
+);
+
+/**
+ * Returns the root run id when `botThreadId`'s active run (or any ancestor in its restart
+ * continuation chain) was started by a server-attested nightly dream wake, or null otherwise.
+ * Matches both the permanent `routine-wake:dream:` id prefix (survives routine deletion) and
+ * legacy rows in `nuko_routine_runs`.
+ */
+const activeDreamWakeRunId = Effect.fn("Dream.activeWakeRunId")(
+  function* (botThreadId: ThreadId) {
+    const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+    const active = yield* activeRunServerMessages(botThreadId);
+    if (active === null || active.serverIds.length === 0) return null;
+    const { rootRunId, serverIds } = active;
     if (serverIds.some((id) => id.startsWith(DREAM_WAKE_ID_PREFIX))) {
       return rootRunId;
     }
@@ -1380,6 +1592,15 @@ const activeDreamWakeRunId = Effect.fn("Dream.activeWakeRunId")(
   },
   Effect.orElseSucceed(() => null),
 );
+
+/**
+ * Whether a server wake (routine, check-back, dream), not an owner message, started the active
+ * run, judged by the first run of its restart continuation chain.
+ */
+export const nukoIsServerWakeTurn = (botThreadId: ThreadId) =>
+  activeRunServerMessages(botThreadId).pipe(
+    Effect.map((active) => active !== null && active.rootServerIds.length > 0),
+  );
 
 /** Whether `botThreadId`'s active run (including restart continuations) is a nightly dream wake. */
 export const nukoIsDreamWakeTurn = (botThreadId: ThreadId) =>
@@ -1484,6 +1705,36 @@ export const nukoRecordDreamWakeApplication = Effect.fn("Dream.recordWakeApplica
   }
 });
 
+/**
+ * Refuses a note or instructions write that repeats a claim the Bot was told to forget, in any
+ * turn, dream or not, and any write while incognito. Each paragraph or list item is checked on its own. An owner who wants the fact back saves it
+ * again with `t3_bot_remember` in their own turn, which lifts the forget.
+ */
+export const nukoGuardForgottenWrite = Effect.fn("Dream.guardForgottenWrite")(function* (
+  botThreadId: ThreadId,
+  texts: ReadonlyArray<string>,
+) {
+  // While the owner has the Bot incognito, nothing it hears is written to its notes either.
+  if (isIncognitoActiveForTurn(botThreadId, "")) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "Incognito is on for this Bot, so nothing is written to its notes until it ends. Tell the owner instead.",
+    });
+  }
+  const rules = listActiveControlRules(botThreadId, { modes: ["forget"] });
+  if (rules.length === 0) return;
+  const forgotten = texts
+    .flatMap(claimBlocks)
+    .map((block) => block.join("\n").trim())
+    .find((block) => block !== "" && isClaimForgotten(rules, block));
+  if (forgotten === undefined) return;
+  return yield* new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `This write repeats a fact you were told to forget: "${forgotten.slice(0, 160)}". Remove it and write again. If the owner wants it remembered again, they ask you to save it with t3_bot_remember in their own turn first.`,
+  });
+});
+
 /** Refuses shared memory writes (`t3_bot_share`) during a nightly dream wake turn. */
 export const nukoGuardDreamSharedWrite = Effect.fn("Dream.guardSharedWrite")(function* (
   botThreadId: ThreadId,
@@ -1503,8 +1754,23 @@ export const nukoGuardDreamPreferencesChange = Effect.fn("Dream.guardPreferences
   after: string,
   forAllBots: boolean,
 ) {
+  if (before !== after && isIncognitoActiveForTurn(botThreadId, "")) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "Incognito is on for this Bot, so its instructions are not changed until it ends. Tell the owner instead.",
+    });
+  }
   const runId = yield* activeDreamWakeRunId(botThreadId);
   if (runId === null) return;
+  const blockText = (block: ReadonlyArray<string>) => block.join("\n").trim();
+  const beforeBlocks = new Set(claimBlocks(before).map(blockText));
+  yield* nukoGuardForgottenWrite(
+    botThreadId,
+    claimBlocks(after)
+      .map(blockText)
+      .filter((block) => !beforeBlocks.has(block)),
+  );
   if (forAllBots) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
@@ -1615,4 +1881,111 @@ export const nukoGuardDreamNoteDelete = Effect.fn("Dream.guardNoteDelete")(funct
       message: `Nightly dream wake shrink guard: cannot delete note "${slug}" (${check.reason}).`,
     });
   }
+});
+
+const IMPERATIVE_TRIGGER_RULE_RE =
+  /^(?:use\s+when|when|whenever|before|after|if\s+(?:working\s+on|handling|touching|deploying|reviewing|debugging))\s+[^:.\n]{3,80}[:,-]\s*(?:always|never|must|check|run|verify|use|skip|avoid|ensure|require|send|confirm|ask|stop|block|log|prefer)\b/iu;
+
+/**
+ * Checks whether a procedural rule follows the FrontierMemory imperative-trigger contract
+ * (`"Use when <condition>: <imperative action>"`) rather than a passive narrative summary.
+ */
+export function isImperativeTriggerRule(text: string): boolean {
+  return IMPERATIVE_TRIGGER_RULE_RE.test(text.trim());
+}
+
+/** Formats a condition + action into the FrontierMemory imperative-trigger form. */
+export function formatAsImperativeTriggerRule(condition: string, action: string): string {
+  const cleanCond = condition
+    .replace(/^when\s+/iu, "")
+    .replace(/[:.,;]+$/u, "")
+    .trim();
+  const cleanAction = action.trim();
+  return `Use when ${cleanCond}: ${cleanAction}`;
+}
+
+export interface StagedDreamNoteChange {
+  readonly slug: string;
+  readonly previousContent: string;
+  readonly nextContent: string;
+}
+
+export interface DreamStagingPlan {
+  readonly ok: boolean;
+  readonly stagingDir: string;
+  readonly stagedFiles: ReadonlyArray<{ readonly slug: string; readonly stagedPath: string }>;
+  readonly rejected: ReadonlyArray<{ readonly slug: string; readonly reason: string }>;
+}
+
+/**
+ * Copy-on-Write Dream Staging: validates every proposed note rewrite against the shrink guard
+ * and secret scanner in an isolated `.staging/<occurrenceId>/` directory before touching live
+ * Bot notes. Rejects the entire batch atomically if any file violates invariants.
+ */
+export const stageDreamNoteUpdates = Effect.fn("Dream.stageNoteUpdates")(function* (input: {
+  readonly botDir: string;
+  readonly occurrenceId: string;
+  readonly changes: ReadonlyArray<StagedDreamNoteChange>;
+}): Effect.fn.Return<DreamStagingPlan> {
+  const fs = yield* Effect.promise(() => import("node:fs/promises"));
+  const nodePath = yield* Effect.promise(() => import("node:path"));
+  const safeOcc = input.occurrenceId.replace(/[^A-Za-z0-9_-]/gu, "_").slice(0, 64);
+  const stagingDir = nodePath.join(input.botDir, ".staging", safeOcc);
+  const rejected: Array<{ readonly slug: string; readonly reason: string }> = [];
+
+  for (const change of input.changes) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/u.test(change.slug)) {
+      rejected.push({ slug: change.slug, reason: "invalid note slug" });
+      continue;
+    }
+    if (holdsSecret(change.nextContent)) {
+      rejected.push({ slug: change.slug, reason: "staged note contains a secret" });
+      continue;
+    }
+    const shrink = checkDreamShrinkGuard(change.previousContent, change.nextContent);
+    if (!shrink.ok) {
+      rejected.push({ slug: change.slug, reason: shrink.reason ?? "shrink guard failed" });
+    }
+  }
+
+  if (rejected.length > 0) {
+    return { ok: false, stagingDir, stagedFiles: [], rejected };
+  }
+
+  yield* Effect.promise(() => fs.mkdir(stagingDir, { recursive: true }));
+  const stagedFiles: Array<{ readonly slug: string; readonly stagedPath: string }> = [];
+  for (const change of input.changes) {
+    const stagedPath = nodePath.join(stagingDir, `${change.slug}.md`);
+    yield* Effect.promise(() => fs.writeFile(stagedPath, change.nextContent, "utf8"));
+    stagedFiles.push({ slug: change.slug, stagedPath });
+  }
+  return { ok: true, stagingDir, stagedFiles, rejected: [] };
+});
+
+/** Atomically promotes a validated staging plan into `botDir/notes/` and cleans up `.staging/`. */
+export const commitStagedDreamUpdates = Effect.fn("Dream.commitStagedUpdates")(function* (input: {
+  readonly botDir: string;
+  readonly plan: DreamStagingPlan;
+}): Effect.fn.Return<{ readonly committed: number }> {
+  if (!input.plan.ok || input.plan.stagedFiles.length === 0) return { committed: 0 };
+  const fs = yield* Effect.promise(() => import("node:fs/promises"));
+  const nodePath = yield* Effect.promise(() => import("node:path"));
+  const notesDir = nodePath.join(input.botDir, "notes");
+  yield* Effect.promise(() => fs.mkdir(notesDir, { recursive: true }));
+  let committed = 0;
+  for (const file of input.plan.stagedFiles) {
+    const dest = nodePath.join(notesDir, `${file.slug}.md`);
+    yield* Effect.promise(() => fs.rename(file.stagedPath, dest));
+    committed += 1;
+  }
+  yield* Effect.promise(() => fs.rm(input.plan.stagingDir, { recursive: true, force: true }));
+  return { committed };
+});
+
+/** Discards an uncommitted staging directory without touching live Bot notes. */
+export const rollbackStagedDreamUpdates = Effect.fn("Dream.rollbackStagedUpdates")(function* (
+  plan: DreamStagingPlan,
+) {
+  const fs = yield* Effect.promise(() => import("node:fs/promises"));
+  yield* Effect.promise(() => fs.rm(plan.stagingDir, { recursive: true, force: true }));
 });

@@ -4,8 +4,11 @@ import * as Effect from "effect/Effect";
 
 import { ownerWords } from "../owner.ts";
 import { cachedServiceAccountMappings, type ServiceAccountMapping } from "../serviceAccounts.ts";
+import { getAttachedMemoryControlSql, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { type MemoryMatch, invalidateTurnRecallCache } from "./engines.ts";
 import { nearDuplicate, stripRecallMetaSuffix } from "./hygiene.ts";
+import { mirrorStructuredFactToKnowledge } from "./modalityRouter.ts";
+import { resetMemoryProvenanceForTest } from "./provenance.ts";
 import {
   accountsMatch,
   canonicalAccountName,
@@ -170,6 +173,8 @@ export function clearRecentRecallsForTest(): void {
   recentAutoRetirements.clear();
   seenCorrectionMessages.clear();
   pendingNarrowedWrites.clear();
+  resetMemoryControlStoreForTest();
+  resetMemoryProvenanceForTest();
 }
 
 export interface ParsedMemoryCorrection {
@@ -756,6 +761,8 @@ export interface MemoryCorrectionTarget {
   readonly recall: (
     caller: ThreadId,
     query: string,
+    otherBot?: ThreadId,
+    options?: { readonly includeControlSuppressed?: boolean | undefined },
   ) => Effect.Effect<
     {
       readonly matches: ReadonlyArray<MemoryMatch>;
@@ -886,12 +893,14 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
       });
     }
     for (const query of correction.searchQueries.slice(0, 2)) {
-      const recalled = yield* input.memory.recall(input.botThreadId, query).pipe(
-        Effect.orElseSucceed(() => {
-          hadFailure = true;
-          return { matches: [] as ReadonlyArray<MemoryMatch>, unavailable: ["recall"] };
-        }),
-      );
+      const recalled = yield* input.memory
+        .recall(input.botThreadId, query, undefined, { includeControlSuppressed: true })
+        .pipe(
+          Effect.orElseSucceed(() => {
+            hadFailure = true;
+            return { matches: [] as ReadonlyArray<MemoryMatch>, unavailable: ["recall"] };
+          }),
+        );
       if ((recalled.unavailable?.length ?? 0) > 0) hadFailure = true;
       for (const match of recalled.matches) {
         if (match.stale !== undefined || match.memory === "archive") continue;
@@ -1044,7 +1053,24 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
             return false;
           }),
         );
-        if (ok) saved.push(scopedFact);
+        if (ok) {
+          saved.push(scopedFact);
+          const attachedSql = getAttachedMemoryControlSql();
+          if (attachedSql !== undefined) {
+            yield* mirrorStructuredFactToKnowledge(attachedSql, {
+              botThreadId: input.botThreadId,
+              memory: "own",
+              text: scopedFact,
+              evidenceRef:
+                input.messageId !== undefined
+                  ? `owner-correction:${input.messageId}`
+                  : "owner-correction",
+              isOwnerCorrection: true,
+              originClass: "owner",
+              sessionKind: "interactive",
+            }).pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
       }
     }
 

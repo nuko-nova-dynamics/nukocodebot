@@ -3,6 +3,7 @@ import { nukoIsBot } from "@t3tools/contracts";
 import { type ThreadBotConfig, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -26,6 +27,13 @@ import {
   type CurationState,
   type CurateAnswer,
 } from "./engines.ts";
+import {
+  clearForgetTombstonesForClaim,
+  getAttachedMemoryControlSql,
+  isClaimSuppressedByControlRules,
+  listActiveControlRules,
+  recordForgetTombstone,
+} from "./controlRules.ts";
 import { recordMemoryExpiry } from "./expiries.ts";
 import { recordRecentRecall } from "./corrections.ts";
 import { graphitiEngine, graphitiSaveEpisodeId } from "./graphiti.ts";
@@ -38,6 +46,12 @@ import {
   retain,
   retireInBank,
 } from "./hindsight.ts";
+import { classifyMemoryModality, mirrorStructuredFactToKnowledge } from "./modalityRouter.ts";
+import {
+  type MemoryOriginClass,
+  type MemorySessionKind,
+  recordMemoryProvenance,
+} from "./provenance.ts";
 import {
   evaluateMemoryScope,
   type MemoryScope,
@@ -54,6 +68,8 @@ export interface SaveReceipt {
   readonly hindsightBank: string | undefined;
   /** Every engine the save went to, so Undo can account for each even if settings change. */
   readonly destinations: ReadonlyArray<EngineName>;
+  /** The local knowledge row this save backs, so Undo withdraws the save from it by id. */
+  readonly knowledgeId?: string | undefined;
 }
 
 export interface ForgetReceipt {
@@ -150,6 +166,8 @@ export interface BotMemoryRecallOptions {
   readonly limit?: number | undefined;
   readonly maxChars?: number | undefined;
   readonly includeStale?: boolean | undefined;
+  /** Internal: bypass forget/withhold suppression when reconciling/retiring surviving engine copies. */
+  readonly includeControlSuppressed?: boolean | undefined;
 }
 
 const DEFAULT_RECALL_LIMIT = 25;
@@ -162,6 +180,14 @@ export interface BotMemorySaveOptions {
   readonly occurredAt?: string | undefined;
   /** When true, await durable staging/enqueue into every saver before returning. */
   readonly durable?: boolean | undefined;
+  /** Structural write-time provenance (auto-tainted when turn touched external untrusted content). */
+  readonly provenance?:
+    | {
+        readonly originClass?: MemoryOriginClass | undefined;
+        readonly sessionKind?: MemorySessionKind | undefined;
+        readonly sourceRunId?: string | null | undefined;
+      }
+    | undefined;
 }
 
 /** nuko: What one engine holds in one memory, for the nightly cleanup. */
@@ -458,11 +484,32 @@ export function make(
         };
       },
     );
+    const activeControlRules =
+      options?.includeControlSuppressed === true
+        ? []
+        : listActiveControlRules(caller, {
+            modes: ["forget", "withhold"],
+            nowMs: settledAt,
+          });
+    const visibleAnnotated =
+      activeControlRules.length === 0
+        ? annotated
+        : annotated.filter(
+            (match) =>
+              !isClaimSuppressedByControlRules(
+                activeControlRules,
+                match.text,
+                match.scope,
+                settledAt,
+              ),
+          );
     // Keep applicable current lines ahead of out-of-scope current lines, and stale lines last.
     const orderedAll = [
-      ...annotated.filter((m) => m.stale === undefined && m.applicable !== false),
-      ...annotated.filter((m) => m.stale === undefined && m.applicable === false),
-      ...(options?.includeStale === false ? [] : annotated.filter((m) => m.stale !== undefined)),
+      ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable !== false),
+      ...visibleAnnotated.filter((m) => m.stale === undefined && m.applicable === false),
+      ...(options?.includeStale === false
+        ? []
+        : visibleAnnotated.filter((m) => m.stale !== undefined)),
     ];
     const limit = Math.max(1, Math.min(MAX_RECALL_LIMIT, options?.limit ?? DEFAULT_RECALL_LIMIT));
     const maxChars = Math.max(
@@ -529,7 +576,17 @@ export function make(
         message: "Memory does not keep text that looks like a credential.",
       });
     }
-    const expiresAtMs = until === undefined ? undefined : isoDayEndMs(until);
+    const modality = classifyMemoryModality(text, {
+      until,
+      originClass: options?.provenance?.originClass,
+    });
+    const nowForExpiry = yield* Clock.currentTimeMillis;
+    const expiresAtMs =
+      until !== undefined
+        ? isoDayEndMs(until)
+        : modality.autoExpiryMs !== undefined && !saveId?.startsWith("tsync-")
+          ? nowForExpiry + modality.autoExpiryMs
+          : undefined;
     if (until !== undefined && expiresAtMs === undefined) {
       return yield* new BankDenied({
         message: "`until` must be a valid YYYY-MM-DD date.",
@@ -570,6 +627,26 @@ export function make(
         Effect.mapError((cause) => new MemoryUnavailable({ cause })),
       );
     }
+    const parsedSaveScope = parseScopedMemory(text).scope;
+    const automatedSave =
+      saveId?.startsWith("tsync-") === true ||
+      options?.provenance?.sessionKind === "dream" ||
+      options?.provenance?.sessionKind === "routine";
+    // Automated saves (threadStateSync, dream and other server wakes) must never resurrect an
+    // actively forgotten claim.
+    if (
+      automatedSave &&
+      isClaimSuppressedByControlRules(
+        listActiveControlRules(caller, { modes: ["forget"] }),
+        text,
+        parsedSaveScope,
+      )
+    ) {
+      return {
+        hindsightBank: hindsightBank?.bank,
+        destinations: [],
+      } satisfies SaveReceipt;
+    }
     if (hindsightBank !== undefined) {
       yield* retain(
         hindsightBank.config,
@@ -584,11 +661,56 @@ export function make(
         ),
       );
       // Saved again, so a summary of it that a Bot forgot comes back.
-      yield* restoreRetiredObservations(
-        hindsightBank.bank,
+      yield* restoreRetiredObservations(hindsightBank.bank, text, parsedSaveScope).pipe(
+        Effect.ignoreCause({ log: true }),
+      );
+    }
+    // Explicit re-save clears matching forget tombstones so intentional re-remembering works.
+    if (!automatedSave) {
+      yield* clearForgetTombstonesForClaim(caller, text, parsedSaveScope).pipe(
+        Effect.ignoreCause({ log: true }),
+      );
+    }
+    yield* recordMemoryProvenance({
+      botThreadId: caller,
+      memory,
+      text,
+      saveId: saverSaveId ?? saveId,
+      documentId: hindsightDocument,
+      episodeId,
+      originClass: options?.provenance?.originClass,
+      sessionKind:
+        options?.provenance?.sessionKind ??
+        (saveId?.startsWith("tsync-") ? "routine" : "interactive"),
+      sourceRunId: options?.provenance?.sourceRunId,
+    }).pipe(Effect.ignoreCause({ log: true }));
+    // Zero-LLM write-time modality router: auto-mirror durable facts into Tier-0 nuko_rsi_knowledge.
+    const attachedSql = getAttachedMemoryControlSql();
+    let knowledgeId: string | undefined;
+    if (attachedSql !== undefined && modality.mirrorToKnowledge) {
+      const untilIso =
+        expiresAtMs === undefined ? null : DateTime.formatIso(DateTime.makeUnsafe(expiresAtMs));
+      const mirrored = yield* mirrorStructuredFactToKnowledge(attachedSql, {
+        botThreadId: caller,
+        memory,
         text,
-        parseScopedMemory(text).scope,
-      ).pipe(Effect.ignoreCause({ log: true }));
+        evidenceRef: saverSaveId ?? saveId ?? hindsightDocument ?? `bot-memory:${memory}`,
+        untilIso,
+        originClass: options?.provenance?.originClass,
+        sessionKind:
+          options?.provenance?.sessionKind ??
+          (saveId?.startsWith("tsync-") ? "routine" : "interactive"),
+        sourceRunId: options?.provenance?.sourceRunId,
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Mirroring a memory save into knowledge failed.", { cause }).pipe(
+            Effect.as(null),
+          ),
+        ),
+      );
+      if (mirrored !== null && mirrored.action !== "minority_retained") {
+        knowledgeId = mirrored.entry.id;
+      }
     }
     if (
       expiresAtMs === undefined &&
@@ -622,7 +744,11 @@ export function make(
     }
     invalidateTurnRecallCache(caller, memory);
     if (hindsightBank === undefined) {
-      return { hindsightBank: undefined, destinations: saverNames } satisfies SaveReceipt;
+      return {
+        hindsightBank: undefined,
+        destinations: saverNames,
+        ...(knowledgeId === undefined ? {} : { knowledgeId }),
+      } satisfies SaveReceipt;
     }
     // Hindsight merges facts only within a save, so an older save in the same words is retired.
     // Not when Julio can Undo this save: Undo must leave the earlier one standing.
@@ -643,6 +769,7 @@ export function make(
     return {
       hindsightBank: hindsightBank.bank,
       destinations: ["hindsight", ...saverNames],
+      ...(knowledgeId === undefined ? {} : { knowledgeId }),
     } satisfies SaveReceipt;
   });
 
@@ -701,18 +828,50 @@ export function make(
       (run) => run,
       { concurrency: "unbounded" },
     );
-    if (results.some(({ result }) => result.retired.length > 0)) {
+    const forgotten = results.flatMap(({ name, memory, result }) =>
+      result.retired.map((line) => ({ engine: name, memory, text: line })),
+    );
+    const unavailable = [
+      ...new Set(
+        results.flatMap(({ result }) => (result.failure === undefined ? [] : [result.failure])),
+      ),
+    ];
+    const blockedByScopeAmbiguity =
+      unavailable.includes(SCOPES_DIFFER) || unavailable.includes(SCOPE_UNCHECKED);
+    if (!blockedByScopeAmbiguity) {
+      const explicitScope = parseScopedMemory(text).scope;
+      const forgottenScopes = forgotten
+        .map((item) => parseScopedMemory(item.text).scope)
+        .filter((scope): scope is MemoryScope => scope !== undefined);
+      const resolvedScope =
+        explicitScope ?? (forgottenScopes.length === 1 ? forgottenScopes[0] : undefined);
+      // Persist unified forget tombstone (and cascade retraction into nuko_rsi_knowledge) so
+      // history search, dreaming, compaction, and Tier-0 recall never resurrect forgotten facts.
+      yield* recordForgetTombstone({
+        botThreadId: caller,
+        claim: text,
+        scope: resolvedScope,
+        reason,
+        ownOnly: options?.ownOnly,
+      }).pipe(Effect.ignoreCause({ log: true }));
+      for (const item of forgotten) {
+        if (item.text !== text) {
+          yield* recordForgetTombstone({
+            botThreadId: caller,
+            claim: item.text,
+            scope: parseScopedMemory(item.text).scope ?? resolvedScope,
+            reason,
+            ownOnly: options?.ownOnly,
+          }).pipe(Effect.ignoreCause({ log: true }));
+        }
+      }
+    }
+    if (forgotten.length > 0 || !blockedByScopeAmbiguity) {
       invalidateTurnRecallCache(caller, options?.ownOnly === true ? "own" : "both");
     }
     return {
-      forgotten: results.flatMap(({ name, memory, result }) =>
-        result.retired.map((line) => ({ engine: name, memory, text: line })),
-      ),
-      unavailable: [
-        ...new Set(
-          results.flatMap(({ result }) => (result.failure === undefined ? [] : [result.failure])),
-        ),
-      ],
+      forgotten,
+      unavailable,
     } satisfies ForgetReceipt;
   });
 

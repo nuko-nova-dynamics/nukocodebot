@@ -11,6 +11,11 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOwnerMessage, nukoCallerRunFor } from "../botTurnNote.ts";
 import { holdsSecret } from "../memory/secrets.ts";
+import {
+  checkOutboundContextualIntegrity,
+  type ContextualIntegrityTarget,
+} from "../memory/contextualIntegrity.ts";
+import type { MemoryScope } from "../memory/scope.ts";
 import { ownerRegExp, ownerWords, renderOwnerText } from "../owner.ts";
 import { ownerMessageWithholdsMerge } from "./lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "./propagate.ts";
@@ -42,7 +47,8 @@ export type PreActionViolationCode =
   | "recurring_human_friction_default"
   | "prescriptive_open_delegation"
   | "redundant_merge_ask"
-  | "named_model_mismatch";
+  | "named_model_mismatch"
+  | "contextual_integrity_leak";
 
 type NamedModelFamily =
   | "deepseek"
@@ -2036,3 +2042,25 @@ export const nukoPrepareBotMessage = Effect.fn("NukoPreAction.prepareBotMessage"
   }
   return attachOwnerVerbatimMessage(message, ownerMessage);
 });
+
+/**
+ * Deterministic Contextual Integrity (CI) pre-action guard for outbound messages/comments:
+ * blocks drafts that disclose `restricted` or `private_owner` memories to external/public channels.
+ */
+export function evaluateOutboundContextualIntegrityPreAction(input: {
+  readonly draftText: string;
+  readonly memories: ReadonlyArray<{
+    readonly text: string;
+    readonly scope?: MemoryScope | undefined;
+  }>;
+  readonly target: ContextualIntegrityTarget;
+}): PreActionVerdict {
+  const result = checkOutboundContextualIntegrity(input);
+  if (result.allowed) return { ok: true };
+  const first = result.violations[0]!;
+  return {
+    ok: false,
+    code: "contextual_integrity_leak",
+    message: `Blocked outbound message: ${first.reason} (matched: ${first.matchedTerms.slice(0, 4).join(", ")}). Remove private/restricted details or obtain explicit owner disclosure authorization.`,
+  };
+}

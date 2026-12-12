@@ -40,6 +40,8 @@ export interface DreamRsiContext {
   readonly recentFingerprints: ReadonlySet<string>;
   readonly recentUsefulnessAvg: number | null;
   readonly promptSection: string | null;
+  /** Compact <=400-char anti-loop cooldown block telling the dream model what not to re-propose. */
+  readonly cooldownPromptSection: string | null;
 }
 
 export interface PersistDreamSettlementInput {
@@ -54,6 +56,8 @@ export interface PersistDreamSettlementInput {
   readonly appliedCount?: number;
   readonly tokenCost?: number;
   readonly usdCost?: number;
+  readonly surpriseTier?: "skip" | "micro" | "full" | null | undefined;
+  readonly surpriseSignals?: Readonly<Record<string, unknown>> | null | undefined;
   readonly nowIso: string;
 }
 
@@ -312,8 +316,11 @@ export const readDreamRsiContext = Effect.fn("NukoRsi.readDreamRsiContext")(func
     return `[${row.domain}, sev ${sev}/5, seen ${row.frequency}x] ${title}`;
   });
 
-  const fingerprintRows = yield* sql<{ readonly fingerprints_json: string }>`
-    SELECT fingerprints_json
+  const fingerprintRows = yield* sql<{
+    readonly fingerprints_json: string;
+    readonly rejected_reasons_json: string;
+  }>`
+    SELECT fingerprints_json, rejected_reasons_json
     FROM nuko_rsi_dream_reports
     WHERE bot_thread_id = ${botThreadId}
       AND status = 'completed'
@@ -321,13 +328,62 @@ export const readDreamRsiContext = Effect.fn("NukoRsi.readDreamRsiContext")(func
       AND (${excludeOccurrenceId ?? null} IS NULL OR occurrence_id <> ${excludeOccurrenceId ?? ""})
     ORDER BY created_at DESC
     LIMIT 40
-  `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly fingerprints_json: string }>));
+  `.pipe(
+    Effect.orElseSucceed(
+      () =>
+        [] as ReadonlyArray<{
+          readonly fingerprints_json: string;
+          readonly rejected_reasons_json: string;
+        }>,
+    ),
+  );
 
   const recentFingerprints = new Set<string>();
+  const rejectedCues: string[] = [];
   for (const row of fingerprintRows) {
     for (const fp of parseStringArrayJson(row.fingerprints_json)) {
       recentFingerprints.add(fp);
     }
+    for (const reason of parseStringArrayJson(row.rejected_reasons_json)) {
+      const cleaned = cleanMasked(reason, 90);
+      if (cleaned !== "" && !rejectedCues.includes(cleaned)) rejectedCues.push(cleaned);
+    }
+  }
+
+  const ledgerRejectedRows = yield* sql<{
+    readonly target_artifact: string;
+    readonly evidence_summary: string;
+  }>`
+    SELECT target_artifact, evidence_summary
+    FROM nuko_rsi_experiment_ledger
+    WHERE bot_thread_id = ${botThreadId}
+      AND verdict IN ('rejected', 'rolled_back')
+      AND created_at >= ${cooldownSinceIso}
+    ORDER BY created_at DESC
+    LIMIT 5
+  `.pipe(
+    Effect.orElseSucceed(
+      () =>
+        [] as ReadonlyArray<{
+          readonly target_artifact: string;
+          readonly evidence_summary: string;
+        }>,
+    ),
+  );
+  for (const row of ledgerRejectedRows) {
+    const cue = cleanMasked(`${row.target_artifact}: ${row.evidence_summary}`, 90);
+    if (cue !== "" && !rejectedCues.includes(cue)) rejectedCues.push(cue);
+  }
+
+  let cooldownPromptSection: string | null = null;
+  if (rejectedCues.length > 0 || recentFingerprints.size > 0) {
+    const prefix = "Active cooldowns & recently rejected hypotheses (do not re-propose): ";
+    const body =
+      rejectedCues.length > 0
+        ? rejectedCues.slice(0, 4).join("; ")
+        : `${recentFingerprints.size} recent proposal(s) already processed in the last ${policy.repeatCooldownHours}h.`;
+    const combined = `${prefix}${body}`;
+    cooldownPromptSection = combined.length <= 400 ? combined : `${combined.slice(0, 399)}…`;
   }
 
   const usefulnessRows = yield* sql<{ readonly usefulness_score: number }>`
@@ -362,6 +418,7 @@ export const readDreamRsiContext = Effect.fn("NukoRsi.readDreamRsiContext")(func
     recentFingerprints,
     recentUsefulnessAvg,
     promptSection,
+    cooldownPromptSection,
   } satisfies DreamRsiContext;
 });
 
@@ -421,6 +478,9 @@ export const persistDreamSettlement = Effect.fn("NukoRsi.persistDreamSettlement"
   const usdCost = Math.max(0, round4(input.usdCost ?? 0));
   const exchangesReviewed = Math.max(0, Math.round(input.exchangesReviewed));
   const workerThreadsReviewed = Math.max(0, Math.round(input.workerThreadsReviewed));
+  const surpriseTier = input.surpriseTier ?? null;
+  const surpriseSignalsJson =
+    input.surpriseSignals != null ? encodeRsiJson(input.surpriseSignals) : null;
 
   yield* sql`
     INSERT INTO nuko_rsi_dream_reports (
@@ -428,14 +488,14 @@ export const persistDreamSettlement = Effect.fn("NukoRsi.persistDreamSettlement"
       worker_threads_reviewed, learned_count, outdated_count, ideas_count,
       hypotheses_count, weaknesses_count, rejected_count, rejected_reasons_json,
       applied_count, usefulness_score, token_cost, usd_cost, summary,
-      fingerprints_json, created_at
+      fingerprints_json, surprise_tier, surprise_signals_json, created_at
     ) VALUES (
       ${input.occurrenceId}, ${input.botThreadId}, ${input.status}, ${safeSkipReason},
       ${exchangesReviewed}, ${workerThreadsReviewed}, ${learnedCount}, ${outdatedCount},
       ${ideasCount}, ${hypothesesCount}, ${weaknessesCount}, ${rejectedCount},
       ${encodeRsiJson(rejectedReasons)}, ${appliedCount}, ${usefulnessScore},
       ${tokenCost}, ${usdCost}, ${safeSummary}, ${encodeRsiJson(fingerprints)},
-      ${input.nowIso}
+      ${surpriseTier}, ${surpriseSignalsJson}, ${input.nowIso}
     )
     ON CONFLICT (occurrence_id) DO UPDATE SET
       status = excluded.status,
@@ -454,7 +514,9 @@ export const persistDreamSettlement = Effect.fn("NukoRsi.persistDreamSettlement"
       token_cost = excluded.token_cost,
       usd_cost = excluded.usd_cost,
       summary = excluded.summary,
-      fingerprints_json = excluded.fingerprints_json
+      fingerprints_json = excluded.fingerprints_json,
+      surprise_tier = COALESCE(excluded.surprise_tier, nuko_rsi_dream_reports.surprise_tier),
+      surprise_signals_json = COALESCE(excluded.surprise_signals_json, nuko_rsi_dream_reports.surprise_signals_json)
   `;
 
   let weaknessesUpserted = 0;
@@ -564,6 +626,8 @@ export const persistDreamSettlement = Effect.fn("NukoRsi.persistDreamSettlement"
     tokenCost,
     usdCost,
     summary: safeSummary,
+    ...(surpriseTier !== null ? { surpriseTier } : {}),
+    ...(input.surpriseSignals != null ? { surpriseSignals: { ...input.surpriseSignals } } : {}),
     createdAt: input.nowIso,
   };
 

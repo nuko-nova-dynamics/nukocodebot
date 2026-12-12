@@ -25,7 +25,7 @@ export const nukoMemorySaved = Effect.fn("Nuko.memorySaved")(function* <E, R>(
     Option.isSome(chat) && byJulio
       ? yield* chat.value.newSaveId.pipe(Effect.orElseSucceed(() => undefined))
       : undefined;
-  const { hindsightBank, destinations } = yield* save(saveId);
+  const { hindsightBank, destinations, knowledgeId } = yield* save(saveId);
   const recorded =
     saveId !== undefined && Option.isSome(chat)
       ? yield* chat.value
@@ -36,6 +36,7 @@ export const nukoMemorySaved = Effect.fn("Nuko.memorySaved")(function* <E, R>(
             text,
             hindsightBank,
             destinations,
+            knowledgeId,
           })
           .pipe(
             Effect.as(true),

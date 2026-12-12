@@ -537,6 +537,215 @@ def iso(value: datetime | None) -> str | None:
     return None if value is None else value.astimezone(UTC).isoformat()
 
 
+async def _load_episode_metadata(
+    driver: Any, episodes: list[str]
+) -> tuple[dict[str, str], dict[str, str], dict[str, dict[str, str]], dict[str, str]]:
+    authors: dict[str, str] = {}
+    episode_ids: dict[str, str] = {}
+    episode_scopes: dict[str, dict[str, str]] = {}
+    episode_sources: dict[str, str] = {}
+    if not episodes:
+        return authors, episode_ids, episode_scopes, episode_sources
+    records, _, _ = await driver.execute_query(
+        'MATCH (e:Episodic) WHERE e.uuid IN $uuids '
+        'RETURN e.uuid AS uuid, e.nuko_author AS author, e.name AS name, '
+        'e.nuko_scope AS scope_json, e.nuko_source AS source_label',
+        uuids=episodes,
+        routing_='r',
+    )
+    for record in records or []:
+        if record.get('author') is not None:
+            authors[record['uuid']] = record['author']
+        name = record.get('name')
+        if isinstance(name, str) and name:
+            episode_ids[record['uuid']] = name[5:] if name.startswith('nuko:') else name
+        raw_scope = record.get('scope_json')
+        if isinstance(raw_scope, str) and raw_scope:
+            try:
+                parsed_scope = json.loads(raw_scope)
+                if isinstance(parsed_scope, dict) and parsed_scope:
+                    episode_scopes[record['uuid']] = parsed_scope
+            except json.JSONDecodeError:
+                pass
+        source_label = record.get('source_label')
+        if isinstance(source_label, str) and source_label:
+            episode_sources[record['uuid']] = source_label
+    return authors, episode_ids, episode_scopes, episode_sources
+
+
+def _iso_any(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return iso(value)
+    if isinstance(value, str) and value.strip():
+        return value
+    return None
+
+
+def _format_fact_record(
+    uuid: str,
+    fact: str,
+    valid_at: Any,
+    invalid_at: Any,
+    created_at: Any,
+    expired_at: Any,
+    edge_episodes: list[str] | None,
+    authors: dict[str, str],
+    episode_ids: dict[str, str],
+    episode_scopes: dict[str, dict[str, str]],
+    episode_sources: dict[str, str],
+) -> dict[str, Any]:
+    ep_list = [e for e in (edge_episodes or []) if isinstance(e, str)]
+    return {
+        'uuid': uuid,
+        'fact': fact,
+        'valid_at': _iso_any(valid_at),
+        'invalid_at': _iso_any(invalid_at),
+        'created_at': _iso_any(created_at) or datetime.now(UTC).isoformat(),
+        'expired_at': _iso_any(expired_at),
+        'authors': sorted({authors[u] for u in ep_list if u in authors}),
+        'episodes': sorted({episode_ids[u] for u in ep_list if u in episode_ids}),
+        'scopes': [episode_scopes[u] for u in ep_list if u in episode_scopes],
+        'sources': sorted({episode_sources[u] for u in ep_list if u in episode_sources}),
+    }
+
+
+class FactListRequest(BaseModel):
+    group: str = Field(pattern=GROUP)
+    limit: int = Field(default=500, ge=1, le=1000)
+    include_ended: bool = False
+
+
+class FactReadRequest(BaseModel):
+    group: str = Field(pattern=GROUP)
+    uuids: list[str] = Field(min_length=1, max_length=200)
+
+
+class FactRestoreRequest(BaseModel):
+    group: str = Field(pattern=GROUP)
+    uuid: str = Field(min_length=1, max_length=100)
+    reason: str = Field(default='', max_length=500)
+
+
+@app.post('/v1/facts/list')
+async def list_facts(req: FactListRequest, client: Client):
+    """Lists stored facts for one group newest-first (bounded, read-only) for nightly cleanup."""
+    driver = client.driver.clone(database=req.group)
+    if isinstance(driver, NukoFalkorDriver):
+        await driver.ensure_indices(create_if_missing=False)
+    where_active = '' if req.include_ended else ' AND e.invalid_at IS NULL AND e.expired_at IS NULL'
+    records, _, _ = await driver.execute_query(
+        f'MATCH (:Entity)-[e:RELATES_TO]->(:Entity) '
+        f'WHERE e.group_id = $group_id{where_active} '
+        'RETURN e.uuid AS uuid, e.fact AS fact, e.valid_at AS valid_at, '
+        'e.invalid_at AS invalid_at, e.created_at AS created_at, '
+        'e.expired_at AS expired_at, e.episodes AS episodes '
+        'ORDER BY e.created_at DESC LIMIT $limit',
+        group_id=req.group,
+        limit=req.limit + 1,
+        routing_='r',
+    )
+    rows = records or []
+    truncated = len(rows) > req.limit
+    kept = rows[: req.limit]
+    episodes = sorted(
+        {
+            u
+            for row in kept
+            for u in (row.get('episodes') or [])
+            if isinstance(u, str)
+        }
+    )
+    authors, episode_ids, episode_scopes, episode_sources = await _load_episode_metadata(
+        driver, episodes
+    )
+    return {
+        'facts': [
+            _format_fact_record(
+                row['uuid'],
+                row.get('fact') or '',
+                row.get('valid_at'),
+                row.get('invalid_at'),
+                row.get('created_at'),
+                row.get('expired_at'),
+                row.get('episodes'),
+                authors,
+                episode_ids,
+                episode_scopes,
+                episode_sources,
+            )
+            for row in kept
+            if isinstance(row.get('uuid'), str)
+        ],
+        'truncated': truncated,
+    }
+
+
+@app.post('/v1/facts/read')
+async def read_facts(req: FactReadRequest, client: Client):
+    """Reads specific facts by uuid (valid or invalidated) for cleanup verification and Undo."""
+    driver = client.driver.clone(database=req.group)
+    if isinstance(driver, NukoFalkorDriver):
+        await driver.ensure_indices(create_if_missing=False)
+    records, _, _ = await driver.execute_query(
+        'MATCH (:Entity)-[e:RELATES_TO]->(:Entity) '
+        'WHERE e.group_id = $group_id AND e.uuid IN $uuids '
+        'RETURN e.uuid AS uuid, e.fact AS fact, e.valid_at AS valid_at, '
+        'e.invalid_at AS invalid_at, e.created_at AS created_at, '
+        'e.expired_at AS expired_at, e.episodes AS episodes',
+        group_id=req.group,
+        uuids=req.uuids,
+        routing_='r',
+    )
+    rows = records or []
+    episodes = sorted(
+        {
+            u
+            for row in rows
+            for u in (row.get('episodes') or [])
+            if isinstance(u, str)
+        }
+    )
+    authors, episode_ids, episode_scopes, episode_sources = await _load_episode_metadata(
+        driver, episodes
+    )
+    return {
+        'facts': [
+            _format_fact_record(
+                row['uuid'],
+                row.get('fact') or '',
+                row.get('valid_at'),
+                row.get('invalid_at'),
+                row.get('created_at'),
+                row.get('expired_at'),
+                row.get('episodes'),
+                authors,
+                episode_ids,
+                episode_scopes,
+                episode_sources,
+            )
+            for row in rows
+            if isinstance(row.get('uuid'), str)
+        ]
+    }
+
+
+@app.post('/v1/facts/restore')
+async def restore_fact(req: FactRestoreRequest, client: Client):
+    """Restores a previously ended fact to active state for lossless nightly-cleanup Undo."""
+    driver = client.driver.clone(database=req.group)
+    pending_ends.get(req.group, {}).pop(req.uuid, None)
+    records, _, _ = await driver.execute_query(
+        'MATCH (:Entity)-[e:RELATES_TO {uuid: $uuid}]->(:Entity) WHERE e.group_id = $group_id '
+        'SET e.invalid_at = NULL, e.expired_at = NULL, e.nuko_end_reason = NULL '
+        'RETURN e.uuid AS uuid',
+        uuid=req.uuid,
+        group_id=req.group,
+    )
+    return {'restored': bool(records)}
+
+
 @app.post('/v1/search')
 async def search(query: Query, client: Client):
     if not query.query.strip():
@@ -553,59 +762,24 @@ async def search(query: Query, client: Client):
         query_vector=query_vector,
     )
     episodes = sorted({uuid for edge in results.edges for uuid in edge.episodes or []})
-    authors: dict[str, str] = {}
-    episode_ids: dict[str, str] = {}
-    episode_scopes: dict[str, dict[str, str]] = {}
-    episode_sources: dict[str, str] = {}
-    if episodes:
-        records, _, _ = await driver.execute_query(
-            'MATCH (e:Episodic) WHERE e.uuid IN $uuids '
-            'RETURN e.uuid AS uuid, e.nuko_author AS author, e.name AS name, '
-            'e.nuko_scope AS scope_json, e.nuko_source AS source_label',
-            uuids=episodes,
-            routing_='r',
-        )
-        for record in records or []:
-            if record.get('author') is not None:
-                authors[record['uuid']] = record['author']
-            name = record.get('name')
-            if isinstance(name, str) and name:
-                episode_ids[record['uuid']] = name[5:] if name.startswith('nuko:') else name
-            raw_scope = record.get('scope_json')
-            if isinstance(raw_scope, str) and raw_scope:
-                try:
-                    parsed_scope = json.loads(raw_scope)
-                    if isinstance(parsed_scope, dict) and parsed_scope:
-                        episode_scopes[record['uuid']] = parsed_scope
-                except json.JSONDecodeError:
-                    pass
-            source_label = record.get('source_label')
-            if isinstance(source_label, str) and source_label:
-                episode_sources[record['uuid']] = source_label
+    authors, episode_ids, episode_scopes, episode_sources = await _load_episode_metadata(
+        driver, episodes
+    )
     return {
         'facts': [
-            {
-                'uuid': edge.uuid,
-                'fact': edge.fact,
-                'valid_at': iso(edge.valid_at),
-                'invalid_at': iso(edge.invalid_at),
-                'created_at': iso(edge.created_at),
-                'expired_at': iso(edge.expired_at),
-                'authors': sorted(
-                    {authors[uuid] for uuid in edge.episodes or [] if uuid in authors}
-                ),
-                'episodes': sorted(
-                    {episode_ids[uuid] for uuid in edge.episodes or [] if uuid in episode_ids}
-                ),
-                'scopes': [
-                    episode_scopes[uuid]
-                    for uuid in edge.episodes or []
-                    if uuid in episode_scopes
-                ],
-                'sources': sorted(
-                    {episode_sources[uuid] for uuid in edge.episodes or [] if uuid in episode_sources}
-                ),
-            }
+            _format_fact_record(
+                edge.uuid,
+                edge.fact,
+                edge.valid_at,
+                edge.invalid_at,
+                edge.created_at,
+                edge.expired_at,
+                edge.episodes,
+                authors,
+                episode_ids,
+                episode_scopes,
+                episode_sources,
+            )
             for edge in results.edges
         ]
     }

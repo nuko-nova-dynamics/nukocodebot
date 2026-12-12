@@ -14,6 +14,10 @@ import {
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { readLegacyTypedAnswers } from "../botChat/legacyAnswerEvidence.ts";
 import { deliveredAnswerMessageIds } from "../botChat/store.ts";
+import {
+  isMessageSuppressedByControlRules,
+  loadActiveControlRulesReadOnly,
+} from "./controlRules.ts";
 import { maskSecretsIn } from "./secrets.ts";
 
 export const HISTORY_SEARCH_MAX_CHARS = 2_000;
@@ -200,6 +204,29 @@ const buildHistorySnippet = (
   return copyFlatString(`${prefix}${slice}${suffix}`);
 };
 
+const parseTriggerMessages = (
+  raw: string | null,
+): ReadonlyArray<{ readonly id: string; readonly text: string }> => {
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.flatMap((item: unknown) =>
+          typeof item === "object" && item !== null && "id" in item && typeof item.id === "string"
+            ? [
+                {
+                  id: item.id,
+                  text: "text" in item && typeof item.text === "string" ? item.text : "",
+                },
+              ]
+            : [],
+        )
+      : [];
+  } catch {
+    return [];
+  }
+};
+
 interface CandidateRow {
   readonly rowid: number;
   readonly messageId: string;
@@ -208,6 +235,8 @@ interface CandidateRow {
   readonly text: string;
   readonly createdAt: string;
   readonly automated: number;
+  /** For an assistant reply, a JSON array of the user messages (id and text) in its turn. */
+  readonly triggerMessageIdsJson: string | null;
 }
 
 const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* (
@@ -240,6 +269,9 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
   // again. Unknown: leave every card answer out.
   const deliveredAnswers = yield* deliveredAnswerMessageIds(sql, input.botThreadId).pipe(
     Effect.orElseSucceed(() => new Set<string>()),
+  );
+  const activeControlRules = yield* loadActiveControlRulesReadOnly(sql, input.botThreadId).pipe(
+    Effect.orElseSucceed(() => []),
   );
 
   const ftsMatchExpr = hasFts ? toPureFtsMatch(terms) : null;
@@ -327,6 +359,38 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     END
   `;
 
+  // A reply is withheld with the owner message it answers (an incognito or forgotten turn).
+  // Every user message in the run counts, so a steer sent while incognito also withholds the reply,
+  // and so do those of the runs it continues, so a reply after a restart or Resume is withheld too.
+  const continuedRunExpr = sql`
+    COALESCE(
+      json_extract(continued.payload_json, '$.restartContinuationOfRunId'),
+      json_extract(continued.payload_json, '$.usageLimitContinuationOfRunId'),
+      json_extract(continued.payload_json, '$.manualContinuationOfRunId')
+    )
+  `;
+  const triggerMessageIdsExpr = sql`
+    CASE WHEN messages.role = 'assistant' AND messages.run_id IS NOT NULL THEN (
+      WITH RECURSIVE turn_runs(run_id) AS (
+        SELECT messages.run_id
+        UNION
+        SELECT ${continuedRunExpr}
+        FROM orchestration_v2_projection_runs AS continued
+        INNER JOIN turn_runs ON continued.run_id = turn_runs.run_id
+        WHERE ${continuedRunExpr} IS NOT NULL
+      )
+      SELECT json_group_array(json_object(
+        'id', trigger_msg.message_id,
+        'text', CASE WHEN json_valid(trigger_msg.payload_json)
+          THEN json_extract(trigger_msg.payload_json, '$.text') END
+      ))
+      FROM orchestration_v2_projection_messages AS trigger_msg
+      WHERE trigger_msg.thread_id = messages.thread_id
+        AND trigger_msg.run_id IN (SELECT run_id FROM turn_runs)
+        AND trigger_msg.role = 'user'
+    ) END
+  `;
+
   const baseFilters = sql`
     messages.streaming = 0
     AND json_valid(messages.payload_json)
@@ -380,6 +444,19 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
           : plainSearchText(row.text);
       if (text === undefined) continue;
       const redacted = maskSecretsIn(text).text;
+      if (
+        activeControlRules.length > 0 &&
+        (isMessageSuppressedByControlRules(activeControlRules, row.messageId, redacted) ||
+          parseTriggerMessages(row.triggerMessageIdsJson).some((trigger) =>
+            isMessageSuppressedByControlRules(
+              activeControlRules,
+              trigger.id,
+              maskSecretsIn(trigger.text).text,
+            ),
+          ))
+      ) {
+        continue;
+      }
       const normalized = normalizeExact(redacted);
       let allPresent = true;
       let occurrences = 0;
@@ -556,7 +633,8 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
           messages.role AS role,
           ${textExpr} AS text,
           messages.created_at AS "createdAt",
-          ${automatedExpr} AS automated
+          ${automatedExpr} AS automated,
+          ${triggerMessageIdsExpr} AS "triggerMessageIdsJson"
         FROM orchestration_v2_projection_messages AS messages
         WHERE messages.thread_id = ${cursor.threadId}
           AND ${baseFilters}
@@ -724,7 +802,8 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
           messages.role AS role,
           ${textExpr} AS text,
           messages.created_at AS "createdAt",
-          ${automatedExpr} AS automated
+          ${automatedExpr} AS automated,
+          ${triggerMessageIdsExpr} AS "triggerMessageIdsJson"
         FROM orchestration_v2_message_search
         INNER JOIN orchestration_v2_projection_messages AS messages
           ON messages.rowid = orchestration_v2_message_search.rowid
