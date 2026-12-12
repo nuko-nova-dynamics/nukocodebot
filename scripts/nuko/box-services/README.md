@@ -2,7 +2,7 @@
 
 A small service on hermes-home that gives Nuko's instabox worker boxes three things without giving them any of hermes-home's keys:
 
-- **Neon (Antigravity) tokens.** It holds one Google grant made for boxes, refreshes it, and hands each box a fresh access token (reusing a cached token for at most 5 minutes so boxes receive close to the full hour). It never returns the refresh token or the client secret.
+- **Neon (Antigravity) tokens.** It holds one Google grant made for boxes, refreshes it, and hands each box a fresh access token (reusing a cached token for at most 5 minutes so boxes receive close to the full hour). It never returns the refresh token or the client secret. A box's split proxy also calls `/neon/token` when agy refreshes in the middle of a turn (the box answers agy's refresh itself; fleet `scripts/nuko-worker/neon-split-proxy.py`), so a box asks about once an hour more, well under the 6-a-minute limit.
 - **Egress for Antigravity.** An HTTP CONNECT proxy on the same port that lets a box reach only Antigravity's Google hosts, from hermes-home's address. Google sees hermes-home, never a box.
 - **Shared memory.** A relay that speaks the part of Hindsight's and Graphiti's APIs a box's Nuko uses, limited to the shared bank (`nuko-shared`), append-only and rate-limited. hermes-home's memory keys stay on hermes-home.
 

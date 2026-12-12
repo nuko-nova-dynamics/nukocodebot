@@ -131,6 +131,10 @@ const STREAM_IDLE_TIMEOUT_ERROR = Buffer.from(
   "API error (attempt 1): request failed: stream idle timeout (5m0s): context deadline exceeded2(5a73b415-4a99-488e-8134-6f9bbc556d6f-213",
 );
 const UNKNOWN_INTERNAL_ERROR = errorPayload("unexpected planner state transition");
+// Antigravity 1.5.25's error step when its access token expires with no refresh token.
+const EXPIRED_ACCESS_TOKEN_ERROR = Buffer.from(
+  'Agent execution terminated due to error.\u0012agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": oauth2: token expired and refresh token is not set',
+);
 // The model's reply quoting the agent's quota notice is an ordinary planner response.
 const QUOTED_NOTICE = Buffer.from(
   "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 1 hour.",
@@ -405,6 +409,23 @@ describe("watchAntigravityPromptOutcome", () => {
           message: "Antigravity stopped this turn because of an error.",
           code: null,
           retryable: null,
+        }),
+      );
+      // An expired access token without a refresh token is not a network drop: no resume in this
+      // process, which keeps the expired token.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [TOOL, reply],
+          [ERROR_MESSAGE, EXPIRED_ACCESS_TOKEN_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message:
+            "Antigravity's sign-in expired during this turn. Antigravity restarts with a fresh sign-in on the next message; send one to continue.",
+          code: "TOKEN_EXPIRED",
+          retryable: true,
         }),
       );
       // A prompt-steer reads its own final step, but the model answering earlier in the turn counts.
