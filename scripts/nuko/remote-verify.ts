@@ -413,7 +413,8 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
   step("Verify on instabox boxes");
   const started = Date.now();
   const runId = `nra-${new Date().toISOString().replace(/\D/g, "").slice(2, 12)}-${NodeCrypto.randomBytes(3).toString("hex")}`;
-  const boxes = new Boxes(runId, log);
+  // Two seed tries, then each box the run needs and one replacement for each.
+  const boxes = new Boxes(runId, log, 2 + 2 * (testShards + botShards + 3));
   const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-remote-"));
   const timeoutSeconds = Number(env.CHECK_CHANGED_TIMEOUT ?? 7200);
   // The checks box may run four hours, as check:changed may on the host.
@@ -492,7 +493,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     // Quota or capacity ran out after the seed started: the checks run on this host.
     if (forkedBoxes.length === 0) return await onThisHost("no box could be forked from the seed");
     log(
-      `forked ${forkedBoxes.length} of ${needed} boxes in ${secondsSince(forkStarted)}; ${forkedBoxes.length + 1} box starts`,
+      `forked ${forkedBoxes.length} of ${needed} boxes in ${secondsSince(forkStarted)}; ${boxes.starts} box starts`,
     );
     const forked = Promise.resolve(forkedBoxes);
     // The seed's disks become the new snapshot when the lockfile or toolchain changed.

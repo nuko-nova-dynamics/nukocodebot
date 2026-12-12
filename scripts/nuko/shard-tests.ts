@@ -478,13 +478,32 @@ async function unavailable(root: string, shards: number) {
   return undefined;
 }
 
+/** The snapshot of the seed a run creates boxes from once the seed's host refuses a fork. */
+const forkSnapshotName = (runId: string) => `${runId}-fork`;
+
 class Boxes {
   readonly all = new Map<string, Box>();
   readonly runId: string;
   readonly log: Log;
-  constructor(runId: string, log: Log) {
+  /** Boxes this run started (or may have started), counted against `maxStarts`. */
+  starts = 0;
+  readonly maxStarts: number;
+  /** Set once the seed's host refused a fork: later boxes come from the run's snapshot. */
+  forkRefused = false;
+  /** The run's snapshot of the seed, saved at most once; undefined when the save failed. */
+  forkSnapshot: Promise<string | undefined> | undefined;
+  constructor(runId: string, log: Log, maxStarts = Number.POSITIVE_INFINITY) {
     this.runId = runId;
     this.log = log;
+    this.maxStarts = maxStarts;
+  }
+  /** Counts up to `wanted` new boxes against the cap; returns how many may start. */
+  reserve(wanted: number) {
+    const allowed = Math.max(0, Math.min(wanted, this.maxStarts - this.starts));
+    this.starts += allowed;
+    if (allowed < wanted)
+      this.log(`box start cap ${this.maxStarts} reached: ${wanted - allowed} boxes not started`);
+    return allowed;
   }
   meta() {
     return [
@@ -516,9 +535,17 @@ class Boxes {
     await Promise.all([...this.all.values()].map((box) => this.remove(box)));
     // Boxes whose create was cut short appear only in the server's list.
     const refused = await sweepRun(this.runId, this.log);
+    const snapshotLeft = this.forkSnapshot !== undefined && !(await removeForkSnapshot(this.runId));
+    if (snapshotLeft) this.log(`could not delete snapshot ${forkSnapshotName(this.runId)}`);
     // A delete instabox refused is tried again for four minutes after this process ends.
-    if (this.all.size > 0 || refused > 0) cleanupLater(this.runId);
+    if (this.all.size > 0 || refused > 0 || snapshotLeft) cleanupLater(this.runId);
   }
+}
+
+/** Deletes the run's snapshot of the seed; true once it is gone or never existed. */
+async function removeForkSnapshot(runId: string) {
+  const removed = await instabox(["snapshot", "rm", "--yes", forkSnapshotName(runId)], 120_000);
+  return removed.code === 0 || removed.code === 4;
 }
 
 /** Starts a process of its own that keeps deleting a run's boxes after this one has ended. */
@@ -575,7 +602,10 @@ async function createBox(
   source: { snapshot: string } | { template: true },
   env: NodeJS.ProcessEnv,
   deleteAfter: string,
+  failFast = false,
 ) {
+  // A create that failed may still have made a box, so it stays counted.
+  if (boxes.reserve(1) === 0) throw new Error(`create ${name}: the run's box start cap is reached`);
   const org = env.NUKO_TEST_SHARDS_ORG ? ["--org", env.NUKO_TEST_SHARDS_ORG] : [];
   const size =
     "snapshot" in source
@@ -602,6 +632,8 @@ async function createBox(
       "0",
       "--delete-after",
       deleteAfter,
+      // No host with room: create nothing, rather than a stopped box.
+      ...(failFast ? ["--fail-fast"] : []),
       ...boxes.meta(),
       "--json",
     ]);
@@ -750,11 +782,12 @@ const inForkGroup = (box: Box, name: string) =>
   (box.name.startsWith(`${name}-`) && /^\d+$/.test(box.name.slice(name.length + 1)));
 
 /**
- * Deletes the boxes a refused fork of the group `name` left running (instabox can make part of a
- * group before it refuses): only this run's boxes of that exact group. True once each is confirmed
- * gone; false when the list or a delete failed, so no replacement group runs beside them.
+ * Settles what a refused fork of the group `name` left (instabox keeps the boxes it made before a
+ * failure): only this run's boxes of that exact group. After `fork_unavailable` the boxes come from
+ * the CLI's own snapshot fallback, so up to `keep` running ones are kept and used; the rest are
+ * deleted. `cleared` is false when the list or a delete failed, so no more boxes start beside them.
  */
-async function removePartialGroup(boxes: Boxes, name: string) {
+async function settleRefusedGroup(boxes: Boxes, name: string, keep: number, reserved: number) {
   const listed = await instabox([
     "ls",
     "--json",
@@ -763,20 +796,50 @@ async function removePartialGroup(boxes: Boxes, name: string) {
     "--meta",
     `nuko-test-run=${boxes.runId}`,
   ]);
-  let left: Box[];
+  let left: Array<Box & { state?: string }>;
   try {
     if (listed.code !== 0) throw new Error(lastLine(listed));
-    left = (JSON.parse(listed.stdout) as Box[]).filter((box) => inForkGroup(box, name));
+    left = (JSON.parse(listed.stdout) as typeof left).filter((box) => inForkGroup(box, name));
   } catch (error) {
     boxes.log(`could not list the boxes the refused fork ${name} left: ${String(error)}`);
-    return false;
+    return { kept: [] as Box[], cleared: false };
   }
-  const removed = await Promise.all(left.map((box) => boxes.remove(box)));
+  // The fork's reservation stays counted until the list shows how many boxes it started.
+  boxes.starts += left.length - reserved;
+  const running = left.filter((box) => box.state === "running").slice(0, keep);
+  const kept = running.map((box) => boxes.add({ id: box.id, name: box.name }));
+  const removed = await Promise.all(
+    left.filter((box) => !running.includes(box)).map((box) => boxes.remove(box)),
+  );
+  if (kept.length > 0) boxes.log(`kept ${kept.length} boxes the refused fork ${name} made`);
   const confirmed = removed.filter(Boolean).length;
   if (confirmed > 0) boxes.log(`deleted ${confirmed} boxes the refused fork ${name} left`);
-  return removed.every(Boolean);
+  return { kept, cleared: removed.every(Boolean) };
 }
 
+/** The run's snapshot of the seed, saved once; creates from it start on any host with room. */
+function seedSnapshot(boxes: Boxes, seed: Box) {
+  boxes.forkSnapshot ??= (async () => {
+    const name = forkSnapshotName(boxes.runId);
+    const saved = await instabox(
+      ["snapshot", "save", seed.id, "--name", name, "--json"],
+      30 * 60_000,
+    );
+    if (saved.code !== 0) {
+      boxes.log(`snapshot ${name} of the seed was not saved: ${lastLine(saved)}`);
+      return undefined;
+    }
+    boxes.log(`saved snapshot ${name} of the seed; the boxes still needed start from it`);
+    return name;
+  })();
+  return boxes.forkSnapshot;
+}
+
+/**
+ * Copies the seed into `count` boxes: a native fork per batch of five, tried once. A fork the
+ * seed's host refuses is not tried again there: the batch's missing boxes are created from the
+ * run's snapshot of the seed, and so are all boxes asked for later in the run.
+ */
 async function forkBoxes(
   boxes: Boxes,
   seed: Box,
@@ -784,16 +847,18 @@ async function forkBoxes(
   deleteAfter: string,
   log: Log,
   prefix = boxes.runId,
-  retryPauseMs = 20_000,
 ) {
   const batches = Array.from({ length: Math.ceil(count / forkBatch) }, (_, index) =>
     Math.min(forkBatch, count - index * forkBatch),
   );
   const made: Box[] = [];
   await Promise.all(
-    batches.map(async (size, index) => {
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        const name = `${prefix}-${String.fromCharCode(97 + index)}${attempt > 1 ? attempt : ""}`;
+    batches.map(async (wanted, index) => {
+      const name = `${prefix}-${String.fromCharCode(97 + index)}`;
+      let missing = wanted;
+      if (!boxes.forkRefused) {
+        const size = boxes.reserve(wanted);
+        if (size === 0) return;
         const result = await instabox([
           "fork",
           seed.id,
@@ -805,21 +870,45 @@ async function forkBoxes(
           "--json",
         ]);
         if (result.code === 0) {
-          const { machines } = JSON.parse(result.stdout) as { machines: Box[] };
+          const { machines, native } = JSON.parse(result.stdout) as {
+            machines: Box[];
+            native?: boolean;
+          };
+          // The CLI made these through its own snapshot: the seed's host has no room.
+          if (native === false) boxes.forkRefused = true;
+          boxes.starts += machines.length - size;
           for (const box of machines) made.push(boxes.add({ id: box.id, name: box.name }));
           return;
         }
-        log(`fork ${name} (${size} boxes), try ${attempt}: ${lastLine(result)}`);
-        const cleared = await removePartialGroup(boxes, name);
-        // instabox asks for a new fork when its copy stopped midway, once the broken group's boxes
-        // are confirmed gone; the run's sweep deletes any left.
-        if (result.code !== 75 && result.code !== 5 && !/fork_unavailable/.test(lastLine(result)))
-          return;
-        if (!cleared) {
-          log(`fork ${name}: not tried again while boxes of the refused fork may remain`);
+        log(`fork ${name} (${size} boxes): ${lastLine(result)}`);
+        // The host refused (the CLI then says it cannot fork natively and tries a snapshot,
+        // whose boxes are good copies even when a later create failed).
+        const hostRefused = /fork_unavailable|cannot fork .* natively/.test(
+          `${result.stderr}\n${result.stdout}`,
+        );
+        if (hostRefused) boxes.forkRefused = true;
+        const settled = await settleRefusedGroup(boxes, name, hostRefused ? size : 0, size);
+        made.push(...settled.kept);
+        missing = size - settled.kept.length;
+        // A full or busy host (fork_unavailable), a copy that stopped midway (75) or a plan
+        // limit (5) gets its boxes from the snapshot; other errors would fail there too.
+        if (!hostRefused && result.code !== 75 && result.code !== 5) return;
+        if (!settled.cleared) {
+          log(`fork ${name}: no more boxes while boxes of the refused fork may remain`);
           return;
         }
-        await sleep(retryPauseMs * attempt);
+      }
+      if (missing <= 0) return;
+      const snapshot = await seedSnapshot(boxes, seed);
+      if (!snapshot) return;
+      const created = await Promise.allSettled(
+        Array.from({ length: missing }, (_, offset) =>
+          createBox(boxes, `${name}-s${offset + 1}`, { snapshot }, {}, deleteAfter, true),
+        ),
+      );
+      for (const item of created) {
+        if (item.status === "fulfilled") made.push(item.value);
+        else log(`a box from snapshot ${snapshot} failed: ${String(item.reason)}`);
       }
     }),
   );
@@ -1177,7 +1266,8 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
   }
 
   const runId = `nts-${new Date().toISOString().replace(/\D/g, "").slice(2, 12)}-${NodeCrypto.randomBytes(3).toString("hex")}`;
-  const boxes = new Boxes(runId, log);
+  // The seed and each shard's box, with room for the boxes a refused fork leaves.
+  const boxes = new Boxes(runId, log, 1 + 2 * shards);
   const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-shards-"));
   const timeoutSeconds = Number(env.CHECK_CHANGED_TIMEOUT ?? 7200);
   // A backstop for a run killed before it could delete its boxes.
@@ -1237,11 +1327,9 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
     const failure = (error: unknown) => (error instanceof Error ? error.message : String(error));
     let shardBoxes: Box[] = [];
     let saveFrom: Box | undefined;
-    let starts = 0;
     if (provision === "fork") {
       let seed: Awaited<ReturnType<typeof prepare>>;
       try {
-        starts += 1;
         seed = await prepare(`${runId}-seed`);
       } catch (error) {
         log(`running on this host: the seed box failed: ${failure(error)}`);
@@ -1252,13 +1340,11 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
       saveFrom = seed.box;
       const forkStarted = Date.now();
       shardBoxes = await forkBoxes(boxes, seed.box, planned.length, deleteAfter, log);
-      starts += shardBoxes.length;
       log(`forked ${shardBoxes.length} shard boxes (${secondsSince(forkStarted)})`);
     } else {
       const made = await Promise.allSettled(
         planned.map((_, index) => prepare(`${runId}-${index + 1}`)),
       );
-      starts += made.length;
       const ready = made.flatMap((item) => (item.status === "fulfilled" ? [item.value] : []));
       for (const item of made)
         if (item.status === "rejected") log(`a shard box failed: ${failure(item.reason)}`);
@@ -1266,7 +1352,7 @@ export async function runShardedTests(options: ShardRunOptions): Promise<number>
       shardBoxes = ready.map((item) => item.box);
       saveFrom = shardBoxes[0];
     }
-    log(`${starts} box starts this run`);
+    log(`${boxes.starts} box starts this run`);
 
     // A new lockfile or toolchain gets a new snapshot, saved live before its box runs tests.
     let saving: Promise<boolean> | undefined;
@@ -1396,6 +1482,8 @@ if (import.meta.main) {
     // A create or fork still in flight when the run was stopped registers its box later.
     for (let round = 0; round < 8; round++) {
       await sweepRun(argv[1], () => {});
+      // A snapshot save still in flight registers later, so each round deletes it again.
+      await removeForkSnapshot(argv[1]);
       await sleep(30_000);
     }
   } else {

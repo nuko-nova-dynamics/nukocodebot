@@ -383,12 +383,14 @@ describe("shard-tests", () => {
   });
 
   /**
-   * A fake instabox: the first fork of a group makes two of its boxes, then refuses. Each `rm`
-   * records its own file, so parallel deletes never overwrite each other, and the replacement fork
-   * refuses unless the refused group's boxes are already gone.
+   * A fake instabox on a full seed host: like the real CLI it cannot fork natively, and its
+   * snapshot fallback makes two boxes (`states.json`) before `no_capacity`, or all of them with
+   * `fallback-works`. Boxes and deletes are files of their own; forks, creates and saves are logged.
    */
   const fakeForkInstabox = (dir: string, boxes: unknown[]) => {
-    NodeFS.writeFileSync(NodePath.join(dir, "boxes.json"), JSON.stringify(boxes));
+    NodeFS.mkdirSync(NodePath.join(dir, "boxes"));
+    for (const box of boxes as Array<{ id: string }>)
+      NodeFS.writeFileSync(NodePath.join(dir, "boxes", box.id), JSON.stringify(box));
     NodeFS.mkdirSync(NodePath.join(dir, "removed"));
     const fake = NodePath.join(dir, "instabox");
     NodeFS.writeFileSync(
@@ -397,30 +399,42 @@ describe("shard-tests", () => {
 const fs = require("node:fs");
 const path = require("node:path");
 const dir = ${JSON.stringify(dir)};
-const boxesFile = path.join(dir, "boxes.json");
+const boxesDir = path.join(dir, "boxes");
 const removed = () => new Set(fs.readdirSync(path.join(dir, "removed")));
-const live = () => JSON.parse(fs.readFileSync(boxesFile, "utf8")).filter((box) => !removed().has(box.id));
+const live = () => fs.readdirSync(boxesDir).map((id) => JSON.parse(fs.readFileSync(path.join(boxesDir, id), "utf8"))).filter((box) => !removed().has(box.id));
+const record = (file, line) => fs.appendFileSync(path.join(dir, file), line + "\\n");
 const args = process.argv.slice(2);
 const meta = { "nuko-test-shards": "1", "nuko-test-run": "run" };
+const flag = (name) => args[args.indexOf(name) + 1];
 if (args[0] === "fork") {
-  const name = args[args.indexOf("--name") + 1];
-  fs.appendFileSync(path.join(dir, "forks.log"), name + "\\n");
-  const count = Number(args.includes("--count") ? args[args.indexOf("--count") + 1] : 1);
-  const made = Array.from({ length: count }, (_, i) => ({ id: name + "-id-" + (i + 1), name: name + "-" + (i + 1), metadata: meta }));
-  const all = JSON.parse(fs.readFileSync(boxesFile, "utf8"));
-  if (!/\\d$/.test(name)) {
-    fs.writeFileSync(boxesFile, JSON.stringify([...all, ...made.slice(0, 2)]));
-    process.stderr.write("instabox: error fork_unavailable: the source's host has no room\\n");
-    process.exit(1);
+  const name = flag("--name");
+  record("forks.log", name);
+  const count = Number(args.includes("--count") ? flag("--count") : 1);
+  const statesFile = path.join(dir, "states.json");
+  const states = fs.existsSync(statesFile) ? JSON.parse(fs.readFileSync(statesFile, "utf8")) : ["running", "running"];
+  const left = states.slice(0, count).map((state, i) => ({ id: name + "-id-" + (i + 1), name: name + "-" + (i + 1), state, metadata: meta }));
+  process.stderr.write("The server cannot fork seed natively (source_host_full); using a snapshot\\n");
+  if (fs.existsSync(path.join(dir, "fallback-works"))) {
+    const machines = Array.from({ length: count }, (_, i) => ({ id: name + "-id-" + (i + 1), name: name + "-" + (i + 1) }));
+    for (const box of machines) record("starts.log", box.name);
+    process.stdout.write(JSON.stringify({ machines, native: false }));
+    process.exit(0);
   }
-  const refused = name.replace(/\\d+$/, "");
-  const partial = live().filter((box) => box.metadata["nuko-test-run"] === "run" && /^\\d+$/.test(box.name.slice(refused.length + 1)) && box.name.startsWith(refused + "-"));
-  if (partial.length > 0) {
-    process.stderr.write("instabox: error the refused group's boxes still run\\n");
-    process.exit(1);
+  for (const box of left) {
+    record("starts.log", box.name);
+    fs.writeFileSync(path.join(boxesDir, box.id), JSON.stringify(box));
   }
-  fs.writeFileSync(boxesFile, JSON.stringify([...all, ...made]));
-  process.stdout.write(JSON.stringify({ machines: made }));
+  process.stderr.write("instabox: error no_capacity: no host has room right now\\n");
+  process.exit(75);
+} else if (args[0] === "snapshot" && args[1] === "save") {
+  record("snapshots.log", flag("--name"));
+  process.stdout.write("{}");
+} else if (args[0] === "create") {
+  if (!args.includes("--fail-fast")) process.exit(2);
+  const name = flag("--name");
+  record("creates.log", flag("--snapshot") + " " + name);
+  record("starts.log", name);
+  process.stdout.write(JSON.stringify({ id: name + "-id", name }));
 } else if (args[0] === "ls") {
   if (fs.existsSync(path.join(dir, "ls-fails"))) {
     process.stderr.write("instabox: error the server is busy\\n");
@@ -457,18 +471,68 @@ if (args[0] === "fork") {
     }
   };
 
-  const forkThree = (lines: string[]) =>
-    forkBoxes(
-      new Boxes("run", (line) => lines.push(line)),
-      { id: "seed", name: "seed" },
-      3,
-      "1h",
-      (line) => lines.push(line),
-      "run",
-      0,
-    );
+  const logged = (dir: string, file: string) =>
+    NodeFS.existsSync(NodePath.join(dir, file))
+      ? NodeFS.readFileSync(NodePath.join(dir, file), "utf8").trim().split("\n").sort()
+      : [];
+  const removedIds = (dir: string) => NodeFS.readdirSync(NodePath.join(dir, "removed")).sort();
+  const fork = (boxes: InstanceType<typeof Boxes>, count: number, prefix = "run") =>
+    forkBoxes(boxes, { id: "seed", name: "seed" }, count, "1h", boxes.log, prefix);
+  const runBoxes = (lines: string[], maxStarts?: number) =>
+    new Boxes("run", (line) => lines.push(line), maxStarts);
 
-  it("deletes only this run's boxes of the refused group before forking the replacement", async () => {
+  it("uses the boxes a refused fork made and creates the rest from one snapshot of the seed", async () => {
+    await withFakeInstabox([], async (dir, lines) => {
+      const boxes = runBoxes(lines);
+      // Two batches (5 and 2): each fork is refused once and never tried again.
+      const made = await fork(boxes, 7);
+      expect(made).toHaveLength(7);
+      expect(logged(dir, "forks.log")).toEqual(["run-a", "run-b"]);
+      expect(logged(dir, "snapshots.log")).toEqual(["run-fork"]);
+      expect(logged(dir, "creates.log")).toEqual([
+        "run-fork run-a-s1",
+        "run-fork run-a-s2",
+        "run-fork run-a-s3",
+      ]);
+      // Every box started is one the run uses; none is deleted unrun.
+      expect(removedIds(dir)).toEqual([]);
+      expect(logged(dir, "starts.log")).toHaveLength(7);
+      expect(boxes.starts).toBe(7);
+      // A replacement later in the run skips the refused host and the saved snapshot.
+      const [extra] = await fork(boxes, 1, "run-r1");
+      expect(extra?.name).toBe("run-r1-a-s1");
+      expect(logged(dir, "forks.log")).toEqual(["run-a", "run-b"]);
+      expect(logged(dir, "snapshots.log")).toEqual(["run-fork"]);
+      expect(boxes.starts).toBe(8);
+    });
+  });
+
+  it("creates later boxes from the run's snapshot once the CLI's own fallback made a batch", async () => {
+    await withFakeInstabox([], async (dir, lines) => {
+      NodeFS.writeFileSync(NodePath.join(dir, "fallback-works"), "");
+      const boxes = runBoxes(lines);
+      expect(await fork(boxes, 2)).toHaveLength(2);
+      const [extra] = await fork(boxes, 1, "run-r1");
+      expect(extra?.name).toBe("run-r1-a-s1");
+      expect(logged(dir, "forks.log")).toEqual(["run-a"]);
+      expect(boxes.starts).toBe(3);
+    });
+  });
+
+  it("starts no more boxes than the run's cap", async () => {
+    await withFakeInstabox([], async (dir, lines) => {
+      const boxes = runBoxes(lines, 4);
+      const made = await fork(boxes, 5);
+      // The fork asks for 4 (the cap); its 2 boxes and 2 from the snapshot fill it.
+      expect(made).toHaveLength(4);
+      expect(logged(dir, "starts.log")).toHaveLength(4);
+      expect(await fork(boxes, 1, "run-r1")).toEqual([]);
+      expect(logged(dir, "starts.log")).toHaveLength(4);
+      expect(lines.join("\n")).toContain("box start cap 4 reached");
+    });
+  });
+
+  it("deletes only this run's boxes of the refused group that do not run", async () => {
     // Another run's box with a group name, and this run's box that is not of the group.
     const decoys = [
       {
@@ -483,34 +547,37 @@ if (args[0] === "fork") {
       },
     ];
     await withFakeInstabox(decoys, async (dir, lines) => {
-      const made = await forkThree(lines);
-      // The replacement fork refuses while a box of the refused group still runs.
-      expect(made.map((box) => box.name)).toEqual(["run-a2-1", "run-a2-2", "run-a2-3"]);
-      expect(NodeFS.readdirSync(NodePath.join(dir, "removed")).sort()).toEqual([
-        "run-a-id-1",
-        "run-a-id-2",
-      ]);
+      NodeFS.writeFileSync(NodePath.join(dir, "states.json"), '["running", "failed"]');
+      const made = await fork(runBoxes(lines), 3);
+      expect(made.map((box) => box.name).sort()).toEqual(["run-a-1", "run-a-s1", "run-a-s2"]);
+      expect(removedIds(dir)).toEqual(["run-a-id-2"]);
     });
   });
 
-  it("counts only the refused group's boxes whose delete went through", async () => {
+  it("starts no more boxes while a box the refused fork left may still run", async () => {
     await withFakeInstabox([], async (dir, lines) => {
+      NodeFS.writeFileSync(NodePath.join(dir, "states.json"), '["running", "failed"]');
       NodeFS.writeFileSync(NodePath.join(dir, "rm-fails-run-a-id-2"), "");
-      const made = await forkThree(lines);
-      expect(made).toEqual([]);
-      expect(lines.join("\n")).toContain("deleted 1 boxes the refused fork run-a left");
+      const made = await fork(runBoxes(lines), 3);
+      expect(made.map((box) => box.name)).toEqual(["run-a-1"]);
+      expect(logged(dir, "creates.log")).toEqual([]);
+      expect(lines.join("\n")).toContain(
+        "no more boxes while boxes of the refused fork may remain",
+      );
     });
   });
 
-  it("does not fork a replacement when the refused group's boxes cannot be listed", async () => {
+  it("starts no more boxes when the refused group's boxes cannot be listed", async () => {
     await withFakeInstabox([], async (dir, lines) => {
       NodeFS.writeFileSync(NodePath.join(dir, "ls-fails"), "");
-      const made = await forkThree(lines);
+      const boxes = runBoxes(lines);
+      const made = await fork(boxes, 3);
       expect(made).toEqual([]);
-      expect(
-        NodeFS.readFileSync(NodePath.join(dir, "forks.log"), "utf8").trim().split("\n"),
-      ).toEqual(["run-a"]);
-      expect(lines.join("\n")).toContain("not tried again");
+      // The fork may have started all 3, so they stay counted against the cap.
+      expect(boxes.starts).toBe(3);
+      expect(logged(dir, "forks.log")).toEqual(["run-a"]);
+      expect(logged(dir, "snapshots.log")).toEqual([]);
+      expect(logged(dir, "creates.log")).toEqual([]);
     });
   });
 });
