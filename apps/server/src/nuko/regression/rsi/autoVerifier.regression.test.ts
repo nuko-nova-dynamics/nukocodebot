@@ -3,7 +3,7 @@
  * itself, instead of waiting for a verifier nobody starts and being rejected as timed out.
  */
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { type ModelSelection, ThreadId } from "@t3tools/contracts";
+import { type ModelSelection, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import type { DayReviewGenerationInput } from "@t3tools/provider-core/server/textGeneration";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -17,7 +17,10 @@ import { TextGeneration } from "../../../textGeneration/TextGeneration.ts";
 import * as RsiService from "../../rsi/RsiService.ts";
 
 const BOT = ThreadId.make("bot-rsi-auto-verifier");
-const BOT_MODEL: ModelSelection = { instanceId: "opencode", model: "px/verifier-model" };
+const BOT_MODEL: ModelSelection = {
+  instanceId: ProviderInstanceId.make("opencode"),
+  model: "px/verifier-model",
+};
 
 const productionLayer = (verdict: "approve" | "reject", calls: Array<DayReviewGenerationInput>) =>
   RsiService.layer.pipe(

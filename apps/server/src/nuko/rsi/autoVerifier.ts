@@ -5,6 +5,7 @@ import {
   TextGenerationError,
 } from "@t3tools/contracts";
 import type {
+  DayReviewGenerationInput,
   DayReviewModelFinding,
   TextGenerationUsage,
 } from "@t3tools/provider-core/server/textGeneration";
@@ -15,27 +16,26 @@ import * as Effect from "effect/Effect";
 import type { RsiVerifierRunResult } from "./verifier.ts";
 
 /**
- * The verifier the autonomous RSI step runs on a candidate whose holdout passed. Without it the
- * candidate waits for a Bot to delegate a verifier by hand, which nothing asks it to do outside a
- * read-only heartbeat, and is rejected as timed out two hours later.
- *
- * The call goes through the tool-free text generation the day review uses: no tools, an empty
- * folder, one JSON answer. A verdict is never adoption: guarded candidates still need the
- * owner's approval card.
+ * Verifies a holdout-passing candidate through tool-free text generation. Without it the candidate
+ * waits for a verifier nobody starts and is rejected as timed out. Guarded candidates still need
+ * the owner's approval card.
  */
 
 /** The verdict travels in the one finding's `kind`, its reason in `evidence`. */
 const APPROVE_KIND = "approve";
 const REJECT_KIND = "reject";
 const FIELD_MAX_CHARS = 2_000;
-const RESPONSE_TIMEOUT = "4 minutes";
+const RESPONSE_TIMEOUT: DayReviewGenerationInput["responseTimeout"] = "4 minutes";
 
 export type RsiAutoVerifierGenerate = (input: {
   readonly modelSelection: ModelSelection;
   readonly prompt: string;
-  readonly responseTimeout: `${number} ${string}`;
+  readonly responseTimeout: DayReviewGenerationInput["responseTimeout"];
   readonly onUsage: (usage: TextGenerationUsage) => void;
-}) => Effect.Effect<{ readonly findings: ReadonlyArray<DayReviewModelFinding> }, TextGenerationError>;
+}) => Effect.Effect<
+  { readonly findings: ReadonlyArray<DayReviewModelFinding> },
+  TextGenerationError
+>;
 
 /** Which id a stored verdict names as its verifier: one per improvement and evaluation time. */
 export const rsiAutoVerifierId = (improvementId: string, requestedAtMs: number) =>
