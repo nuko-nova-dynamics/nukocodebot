@@ -93,7 +93,8 @@ for (const mode of [
         build: noop,
         upgradeProbe: noop,
         waitForIdle: noop,
-        requestWatch: noop,
+        requestWatch: () => ({ requested: () => false, poll: noop }),
+        assertCatchUpAgentIdle: noop,
         loadWindowsServiceEnv: noop,
         resumeLaunches: () => {
           resumeAttempts++;

@@ -20,6 +20,7 @@ import {
   RESTART_PAUSE_MS,
   Skip,
   agentStep,
+  assertCatchUpAgentIdle,
   assertIdle,
   busyThreads,
   catchUpCycle,
@@ -487,6 +488,76 @@ NodeTest.test(
     });
   },
 );
+
+NodeTest.test("fallback continues a cycle the server recorded as skipped after a restart", (t) => {
+  withTempDir("nuko-catch-up-restart-", (dir) => {
+    const { sandbox, fallback, cycle } = catchUpSandbox(dir, { conflict: true });
+    const started = cycle();
+    const folder = NodePath.join(sandbox, "catch-up");
+    NodeFS.mkdirSync(folder, { recursive: true });
+    // What the server writes when a restart cuts the agent's run while its verify skipped.
+    NodeFS.writeFileSync(
+      NodePath.join(folder, "last.json"),
+      JSON.stringify({
+        id: "2a5c1f0e-7b1d-4f3a-9c2e-5d4b3a2f1e0d",
+        night: started.slice(0, 10),
+        cycle: started,
+        at: new Date().toISOString(),
+        threadId: "catch-up-worker",
+        status: "skipped",
+        step: null,
+        reason: "The server restarted or stopped the catch-up agent while it waited.",
+        logPath: NodePath.join(folder, "verify.log"),
+        commit: null,
+        upstream: { main: null },
+      }),
+    );
+    const res = fallback();
+    if (cycle() !== started) return t.skip("The run crossed into the next catch-up cycle.");
+    NodeAssert.doesNotMatch(res.stdout, /already finished/);
+    NodeAssert.match(res.stderr, /Could not start the catch-up agent/);
+    NodeAssert.strict.equal(json(NodePath.join(folder, "agents.json")).launches.length, 1);
+  });
+});
+
+NodeTest.test("a scheduled update gives way to a busy catch-up agent until noon", () => {
+  withTempDir("nuko-update-catch-up-", (root) => {
+    const db = busyDatabase(root);
+    try {
+      const at = (hour, minute) => new Date(2026, 11, 12, hour, minute);
+      const cycle = catchUpCycle(at(2, 40));
+      const folder = NodePath.join(root, "catch-up");
+      NodeFS.mkdirSync(folder, { recursive: true });
+      const launch = (threadId) =>
+        NodeFS.writeFileSync(
+          NodePath.join(folder, "agents.json"),
+          JSON.stringify({ launches: [{ cycle, at: at(1, 0).toISOString(), threadId }] }),
+        );
+      // No agent this cycle, or one with nothing running: the update goes ahead.
+      assertCatchUpAgentIdle(root, at(2, 40));
+      launch("three");
+      assertCatchUpAgentIdle(root, at(2, 40));
+      launch("one");
+      NodeAssert.throws(
+        () => assertCatchUpAgentIdle(root, at(2, 40)),
+        (error) =>
+          error instanceof Skip &&
+          /catch-up agent is working \(waiting until 12:00 at the latest\)/.test(error.message),
+      );
+      // The thread that last recorded an attempt this cycle counts as the agent too.
+      launch("three");
+      NodeFS.writeFileSync(
+        NodePath.join(folder, "attempt.json"),
+        JSON.stringify({ cycle, threadId: "one", status: "skipped" }),
+      );
+      NodeAssert.throws(() => assertCatchUpAgentIdle(root, at(11, 59)), Skip);
+      // From noon the update restarts by its usual rules.
+      assertCatchUpAgentIdle(root, at(12, 0));
+    } finally {
+      db.close();
+    }
+  });
+});
 
 NodeTest.test(
   "fallback hands a merge whose checks fail to the agent instead of ending the night",

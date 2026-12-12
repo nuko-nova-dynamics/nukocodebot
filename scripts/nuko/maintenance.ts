@@ -844,6 +844,40 @@ export function assertIdle(
   return busy;
 }
 
+/** Until this hour of the cycle's day, a busy catch-up agent holds scheduled updates back. */
+const catchUpHoldUntilHour = 12;
+
+/**
+ * Holds a scheduled update back while this cycle's catch-up agent has work a restart would cut
+ * short, until noon: the timer starts agents until 7 AM, and an agent that is still busy at noon
+ * no longer holds Nuko's updates. The update skips instead of waiting, because a waiting update
+ * holds the maintenance lock the agent's `verify` and `publish` need.
+ */
+export function assertCatchUpAgentIdle(root: string, now = new Date()) {
+  if (!NodeFS.existsSync(databasePath(root))) return;
+  if (now.getHours() >= catchUpHoldUntilHour) return;
+  const folder = NodePath.join(root, "catch-up");
+  const read = <T>(name: string) => {
+    try {
+      return json<T>(NodePath.join(folder, name));
+    } catch {
+      return undefined;
+    }
+  };
+  const cycle = catchUpCycle(now);
+  const attempt = read<Result>("attempt.json");
+  const agents = [
+    read<{ launches: AgentLaunch[] }>("agents.json")
+      ?.launches.filter((launch) => launch.cycle === cycle)
+      .at(-1)?.threadId,
+    attempt?.cycle === cycle ? attempt.threadId : undefined,
+  ];
+  if (agents.some((agent) => agent !== undefined && threadBusy(root, agent)))
+    throw new Skip(
+      `The catch-up agent is working (waiting until ${String(catchUpHoldUntilHour)}:00 at the latest).`,
+    );
+}
+
 /** Whether the server continues these projects' runs after a restart (on unless turned off). */
 export function continuesAfterRestart(root: string, projects: readonly string[]) {
   type Settings = {

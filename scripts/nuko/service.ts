@@ -14,6 +14,7 @@ import { installCatchUpRoutine } from "./install-routine.ts";
 import {
   args,
   Skip,
+  assertCatchUpAgentIdle,
   assertRemote,
   build,
   checked,
@@ -269,6 +270,8 @@ if (action === "install" && !dryRun) {
 
 if (platform === "win32" && !sandbox && !dryRun) loadWindowsServiceEnv(root);
 let batched = false;
+/** Set when a scheduled run gives way to the catch-up agent; like a batched run, not recorded. */
+let deferred = false;
 
 await job(
   root,
@@ -337,6 +340,18 @@ await job(
       }
       quietRun = gate.release === "quiet time";
     }
+    // A scheduled run gives way to the catch-up agent before it builds; a tap on Update does not.
+    const scheduled = action === "update" && !dryRun && request === undefined && !pinned;
+    const holdForCatchUp = () => {
+      if (!scheduled) return;
+      try {
+        assertCatchUpAgentIdle(root);
+      } catch (error) {
+        if (error instanceof Skip) deferred = true;
+        throw error;
+      }
+    };
+    holdForCatchUp();
     step("Check accepted upstream history");
     const hasRemote = run(repo, "git", ["remote", "get-url", "upstream"]).status === 0;
     if (hasRemote) assertRemote(repo, "upstream", sandbox);
@@ -365,16 +380,23 @@ await job(
       if (action === "update") {
         // The tested build restarts once the server continues every running thread. A thread it
         // would not continue holds the restart until the quiet time.
+        // A tap on Update asks for main's tip; a --commit run neither takes it over nor yields.
+        // Someone is waiting on it all the same, so it gives up after the same two hours.
+        const watch = pinned
+          ? { requested: () => true, poll: () => {} }
+          : requestWatch(root, commit, process.ppid, {
+              adopted: request !== undefined,
+              adopt,
+              note,
+            });
         const moment = await waitForIdle(root, step, {
-          // A tap on Update asks for main's tip; a --commit run neither takes it over nor yields.
-          // Someone is waiting on it all the same, so it gives up after the same two hours.
-          ...(pinned
-            ? { requested: () => true }
-            : requestWatch(root, commit, process.ppid, {
-                adopted: request !== undefined,
-                adopt,
-                note,
-              })),
+          requested: watch.requested,
+          // An agent the catch-up started during the build holds the restart too, unless this
+          // run took over a tap on Update.
+          poll: () => {
+            watch.poll();
+            if (!watch.requested()) holdForCatchUp();
+          },
           // The quiet-time run built after the quiet time; it must not wait for the next one.
           ...(quietRun ? { quietAt: new Date(0) } : {}),
         });
@@ -485,7 +507,7 @@ await job(
     request,
     alertOnFailure: action === "update",
     // last.json keeps the last real outcome instead of a batched run every 10 minutes.
-    record: () => !dryRun && !batched,
+    record: (result) => !dryRun && !batched && !(deferred && result.status === "skipped"),
     ...(request && !sandbox
       ? {
           requeue: () => {

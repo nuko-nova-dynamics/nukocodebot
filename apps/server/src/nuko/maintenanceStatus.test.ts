@@ -284,6 +284,148 @@ it.effect(
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect(
+  "keeps a catch-up cycle open when a restart cuts its agent's run after a skip, not after a failure",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-restart-" });
+      const directory = path.join(home, "catch-up");
+      yield* fs.makeDirectory(directory);
+      const last = path.join(directory, "last.json");
+      const queue = path.join(home, "maintenance-failures");
+      const attempt = (status: "skipped" | "failed", reason: string) =>
+        fs.writeFileString(
+          path.join(directory, "attempt.json"),
+          JSON.stringify({
+            id: "1d0f6ab4-2a43-4c8e-9a51-1e0f6b3c2d11",
+            night: "2026-12-02",
+            cycle: "2026-12-02T01",
+            at: localTime(2),
+            threadId: "catch-up-worker",
+            status,
+            step: status === "failed" ? "Run Bot and Nuko tests" : null,
+            reason,
+            logPath: path.join(directory, "verify.log"),
+            commit: null,
+            upstream: { main: null },
+          }),
+        );
+      const end = (restarted: boolean) =>
+        recordCatchUpRoutineFailure(
+          ThreadId.make("catch-up-worker"),
+          localTime(1),
+          "The run's turn cancelled.",
+          restarted,
+        ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+
+      yield* attempt("skipped", "Another maintenance job is running.");
+      yield* end(true);
+      // catch-up.ts treats only a non-skipped record of the cycle as finished.
+      expect(JSON.parse(yield* fs.readFileString(last))).toMatchObject({
+        status: "skipped",
+        cycle: "2026-12-02T01",
+      });
+      expect(yield* fs.exists(queue)).toBe(true);
+      expect(yield* fs.readDirectory(queue)).toEqual([]);
+
+      // The agent giving up after the skip still ends the cycle, with its own reason, not the
+      // skip's.
+      yield* end(false);
+      expect(JSON.parse(yield* fs.readFileString(last))).toMatchObject({
+        status: "failed",
+        reason: "The run's turn cancelled.",
+      });
+      expect(yield* fs.readDirectory(queue)).toHaveLength(1);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("reads the worker's own attempt, which another routine run cannot replace", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-restart-" });
+    const directory = path.join(home, "catch-up");
+    yield* fs.makeDirectory(path.join(directory, "attempts"), { recursive: true });
+    const record = (threadId: string, status: "skipped" | "failed") =>
+      JSON.stringify({
+        id: "1d0f6ab4-2a43-4c8e-9a51-1e0f6b3c2d11",
+        night: "2026-12-02",
+        cycle: "2026-12-02T01",
+        at: localTime(2),
+        threadId,
+        status,
+        step: null,
+        reason: status === "failed" ? "Merge failed." : "Another maintenance job is running.",
+        logPath: path.join(directory, "verify.log"),
+        commit: null,
+        upstream: { main: null },
+      });
+    // A second worker failed later; this worker's own record says it skipped.
+    yield* fs.writeFileString(
+      path.join(directory, "attempt.json"),
+      record("second-worker", "failed"),
+    );
+    yield* fs.writeFileString(
+      path.join(
+        directory,
+        "attempts",
+        // sha256("catch-up-worker"), first 32 hex digits, as catch-up.ts names the file.
+        "442eda2e2d37b248cdcd8217f50b9a96.json",
+      ),
+      record("catch-up-worker", "skipped"),
+    );
+    yield* recordCatchUpRoutineFailure(
+      ThreadId.make("catch-up-worker"),
+      localTime(1),
+      "The run's turn cancelled.",
+      true,
+    ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+    expect(JSON.parse(yield* fs.readFileString(path.join(directory, "last.json"))).status).toBe(
+      "skipped",
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("records a failed check as the cycle's failure even when a restart ends the run", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-restart-" });
+    const directory = path.join(home, "catch-up");
+    yield* fs.makeDirectory(directory);
+    yield* fs.writeFileString(
+      path.join(directory, "attempt.json"),
+      JSON.stringify({
+        id: "1d0f6ab4-2a43-4c8e-9a51-1e0f6b3c2d11",
+        night: "2026-12-02",
+        cycle: "2026-12-02T01",
+        at: localTime(2),
+        threadId: "catch-up-worker",
+        status: "failed",
+        step: "Run Bot and Nuko tests",
+        reason: "3 tests failed.",
+        logPath: path.join(directory, "verify.log"),
+        commit: null,
+        upstream: { main: null },
+      }),
+    );
+    yield* recordCatchUpRoutineFailure(
+      ThreadId.make("catch-up-worker"),
+      localTime(1),
+      "The run's turn cancelled.",
+      true,
+    ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+    expect(JSON.parse(yield* fs.readFileString(path.join(directory, "last.json")))).toMatchObject({
+      status: "failed",
+      step: "Run Bot and Nuko tests",
+      reason: "3 tests failed.",
+    });
+    expect(yield* fs.readDirectory(path.join(home, "maintenance-failures"))).toHaveLength(1);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 const instanceId = ProviderInstanceId.make("codex");
 const adapter = {
   instanceId,

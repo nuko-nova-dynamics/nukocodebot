@@ -8,6 +8,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
   type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderInstanceId,
@@ -69,6 +70,7 @@ interface FakeRun {
   readonly startedAt: DateTime.Utc | null;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
   restartContinuationOfRunId?: RunId;
+  restartCancelledBackgroundWork?: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
   modelSelection?: ModelSelection;
   rootNodeId?: string;
 }

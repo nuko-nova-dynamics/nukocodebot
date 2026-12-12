@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Names a worker's attempt file as scripts/nuko/catch-up.ts does.
+import * as NodeCrypto from "node:crypto";
 import { nukoBotRoster } from "./botRoster.ts";
 import {
   CommandId,
@@ -181,8 +183,14 @@ export const heartbeatMaintenanceView = Effect.gen(function* () {
   };
 });
 
+/**
+ * Records the catch-up routine run's end as the cycle's failure. `restarted` says a server restart
+ * or a cancel ended the run: when its agent's latest attempt only skipped (a held lock, a busy
+ * thread), the cycle is recorded as skipped instead, so the agent, or the timer's next run, goes on
+ * with the prepared worktree.
+ */
 export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRoutineFailure")(
-  function* (threadId: ThreadId, startedAt: string, reason: string) {
+  function* (threadId: ThreadId, startedAt: string, reason: string, restarted = false) {
     const config = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -202,12 +210,22 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
     )
       return;
 
-    const attempt = yield* readStatus(decodeResult, path.join(directory, "attempt.json"));
+    // The worker's own attempt record, which another routine run cannot overwrite; attempt.json
+    // is the latest of any run's.
+    const workerAttempt = path.join(
+      directory,
+      "attempts",
+      `${NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 32)}.json`,
+    );
+    const attempt =
+      (yield* readStatus(decodeResult, workerAttempt)) ??
+      (yield* readStatus(decodeResult, path.join(directory, "attempt.json")));
     const id = yield* random.uuidV4();
     const queue = path.join(config.baseDir, "maintenance-failures");
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
     yield* fs.makeDirectory(queue, { recursive: true, mode: 0o700 });
     const detail = attempt?.threadId === threadId && cycleOf(attempt) === cycle ? attempt : null;
+    const skipped = restarted && detail?.status === "skipped";
     const logPath = detail?.logPath ?? path.join(directory, `routine-${id}.log`);
     if (!detail) yield* fs.writeFileString(logPath, reason, { mode: 0o600 });
     const result = {
@@ -216,9 +234,14 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
       cycle,
       at,
       threadId,
-      status: "failed",
+      status: skipped ? "skipped" : "failed",
       step: detail?.step ?? "Run the catch-up routine",
-      reason: detail?.reason ?? reason,
+      reason: skipped
+        ? `The server restarted or stopped the catch-up agent while it waited: ${detail.reason ?? "its last step skipped"}`
+        : // A skip is never why a run failed, so its reason does not stand in for the run's.
+          detail?.status === "skipped"
+          ? reason
+          : (detail?.reason ?? reason),
       logPath,
       commit: detail?.commit ?? null,
       upstream: detail?.upstream ?? { main: null },
@@ -227,7 +250,8 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
       fs
         .writeFileString(path.join(folder, id), JSON.stringify(value) + "\n", { mode: 0o600 })
         .pipe(Effect.andThen(fs.rename(path.join(folder, id), file)));
-    yield* write(queue, path.join(queue, `${id}.json`), { ...result, kind: "catch-up" });
+    if (!skipped)
+      yield* write(queue, path.join(queue, `${id}.json`), { ...result, kind: "catch-up" });
     yield* write(directory, last, result);
   },
 );

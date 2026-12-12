@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
@@ -11,7 +12,9 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -19,7 +22,9 @@ import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
+import * as ServerConfig from "../../config.ts";
 import { ServerActivation } from "../../serverActivation.ts";
+import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { nukoIsJulioMessage } from "../botCreateTool.ts";
 import { nukoDreamFallbackMessageId } from "./dreamFallback.ts";
 import { routineChatEvent } from "./handlers.ts";
@@ -973,6 +978,105 @@ it.effect("waits for a restart continuation and settles whether resumed or decli
     }),
   );
 });
+
+/**
+ * Ends a catch-up routine run whose agent's verify last skipped on the maintenance lock, the way
+ * `how` says, and returns the status the server recorded for the cycle.
+ */
+const catchUpCycleAfterSkip = (how: "continuation" | "cancelled work" | "continuation failed") =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-routine-restart-" });
+    const directory = path.join(home, "catch-up");
+    yield* fs.makeDirectory(directory);
+    const world = makeRoutineWorld();
+    return yield* run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "Nuko nightly catch-up", prompt: catchUpRoutinePrompt },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: routine.task.id });
+        const worker = world.launched.at(-1)!.threadId!;
+        const startedAt = (yield* findOccurrenceByThread(sql, worker))!.startedAt;
+        const cycle = `${DateTime.formatIsoDate(
+          DateTime.makeZonedUnsafe(startedAt, { timeZone: DateTime.zoneMakeLocal() }),
+        )}T01`;
+        // The agent's verify loop met the updater's lock, then the update restarted the server.
+        yield* fs.writeFileString(
+          path.join(directory, "attempt.json"),
+          JSON.stringify({
+            id: "1d0f6ab4-2a43-4c8e-9a51-1e0f6b3c2d11",
+            night: cycle.slice(0, 10),
+            cycle,
+            at: startedAt,
+            threadId: worker,
+            status: "skipped",
+            step: null,
+            reason: "Another maintenance job is running.",
+            logPath: path.join(directory, "verify.log"),
+            commit: null,
+            upstream: { main: null },
+          }),
+        );
+        const cut = world.finishRun(worker, "completed", "Retrying verify in the background.");
+        if (how === "cancelled work") {
+          // The server did not continue the run, and its restart cancelled the loop it awaited.
+          cut.restartCancelledBackgroundWork = [
+            { kind: "shell", label: "Retry verify", awaited: true },
+          ];
+          yield* routines.handleRunSettled({
+            threadId: worker,
+            runId: cut.id,
+            outcome: "completed",
+          });
+        } else {
+          const release = world.holdRestart(cut.id);
+          yield* routines.handleRunSettled({
+            threadId: worker,
+            runId: cut.id,
+            outcome: "completed",
+          });
+          const resumed = world.startReportRun(worker, { kind: "system" });
+          resumed.restartContinuationOfRunId = cut.id;
+          release();
+          yield* routines.reconcile();
+          const outcome = how === "continuation" ? "completed" : "failed";
+          // Its new verify loop is not listed on the thread yet when the continuation ends.
+          world.finishRun(worker, outcome, "The verify retry loop is running again.");
+          yield* routines.handleRunSettled({ threadId: worker, runId: resumed.id, outcome });
+        }
+        const last = JSON.parse(yield* fs.readFileString(path.join(directory, "last.json")));
+        assert.strictEqual(last.cycle, cycle);
+        const notices = (yield* fs.exists(path.join(home, "maintenance-failures")))
+          ? yield* fs.readDirectory(path.join(home, "maintenance-failures"))
+          : [];
+        return { status: last.status as string, notices: notices.length };
+      }),
+    ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+it.effect("keeps the catch-up cycle open when a restart cuts its agent after a skip", () =>
+  Effect.gen(function* () {
+    assert.deepStrictEqual(yield* catchUpCycleAfterSkip("continuation"), {
+      status: "skipped",
+      notices: 0,
+    });
+    assert.deepStrictEqual(yield* catchUpCycleAfterSkip("cancelled work"), {
+      status: "skipped",
+      notices: 0,
+    });
+    // A provider error in the resumed turn still ends the cycle.
+    assert.deepStrictEqual(yield* catchUpCycleAfterSkip("continuation failed"), {
+      status: "failed",
+      notices: 1,
+    });
+  }),
+);
 
 it.effect(
   "follows its Bot's model unless overridden, enforces Bot permissions, and preserves rate",

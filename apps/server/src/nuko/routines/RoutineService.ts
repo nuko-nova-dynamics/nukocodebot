@@ -1180,6 +1180,8 @@ const make = Effect.gen(function* () {
     outcome: "completed" | "failed" | "interrupted" | "cancelled",
     /** False once someone else continued the run: no later turn of the run is coming. */
     awaitLaterTurns = true,
+    /** True when a restart cut the run and the server did not continue it. */
+    cutByRestart = false,
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
@@ -1378,6 +1380,15 @@ const make = Effect.gen(function* () {
         threadId,
         occurrence.startedAt,
         result.text || "The routine ended without a catch-up result.",
+        // A restart or stop cut the agent short. A turn that completed counts too when it is a
+        // restart's continuation, which can end before the work it restarted is listed on the
+        // thread, or when a restart cancelled the background work it waited on.
+        cutByRestart ||
+          outcome === "interrupted" ||
+          outcome === "cancelled" ||
+          (outcome === "completed" &&
+            (run.restartContinuationOfRunId !== undefined ||
+              (run.restartCancelledBackgroundWork?.length ?? 0) > 0)),
       ).pipe(
         Effect.provideService(ServerConfig.ServerConfig, maintenance.value.config),
         Effect.provideService(FileSystem.FileSystem, maintenance.value.fs),
@@ -1629,7 +1640,7 @@ const make = Effect.gen(function* () {
       if (fresh === null || fresh.state !== "running") return;
       const { own } = yield* ownRuns(fresh);
       if (own.at(-1)?.id !== run.id) return;
-      yield* finish(fresh, run, outcome);
+      yield* finish(fresh, run, outcome, true, true);
     },
     Effect.ignoreCause({ log: true }),
   );
