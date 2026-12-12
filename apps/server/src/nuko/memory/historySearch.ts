@@ -39,7 +39,7 @@ export const NukoBotHistorySearch = Tool.make("t3_bot_history_search", {
     HistorySearchService.BotHistorySearchService,
   ],
   description:
-    'Zero-LLM local full-text search over your own stored chat history in SQLite (works even when external memory engines are offline or missed an exact quote, identifier, or decision). Supports words and "quoted phrases", ranks {{owner}}\'s and your interactive turns above automated routine/wake turns, masks secrets before matching, and caps returned snippets at 2,000 characters total.',
+    'Search your own past chat text for words or "quoted phrases", for an exact quote, id or decision that recall missed (it works when the memory engines are offline). {{Owner\'s}} and your interactive turns rank above routine and wake turns; secrets are masked; snippets total at most 2,000 characters.',
   parameters: Parameters,
   success: Schema.Struct({
     hits: Schema.Array(HistorySearchService.HistoryHit),

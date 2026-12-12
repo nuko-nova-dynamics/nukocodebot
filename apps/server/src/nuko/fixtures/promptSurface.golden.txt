@@ -5923,7 +5923,7 @@ Check the login screen.
 {
   "name": "t3_bot_already_handled",
   "title": "Check if topic was already handled",
-  "description": "Check cheaply whether Julio already handled or is currently handling a topic in his own threads or CLI sessions across linked machines. Runs code-first BM25 scoring (<1 ms) and escalates only gray-zone matches to a cheap tool-free model. Never blocks silently.",
+  "description": "Check whether Julio already handled or is handling a topic in his own threads or CLI sessions on linked machines.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -8023,7 +8023,7 @@ Check the login screen.
 {
   "name": "t3_bot_wait",
   "title": "Wait for a condition",
-  "description": "Set a one-shot zero-LLM condition wait that wakes you once the condition becomes true, without creating a recurring routine or burning tokens while waiting. Supports url_contains, url_missing (requires seeing the text first), file_exists, file_missing, file_changed, process_running, process_gone, and bot_idle (watches another Bot finish its active run). Up to 10 armed waits per Bot, TTL 1 minute to 7 days. Use t3_bot_check_back for a pure time delay instead.",
+  "description": "Wake once when a condition becomes true; nothing runs a model while it waits. Supports url_contains, url_missing (requires seeing the text first), file_exists, file_missing, file_changed, process_running, process_gone, and bot_idle (watches another Bot finish its active run). Up to 10 armed waits per Bot, TTL 1 minute to 7 days. Use t3_bot_check_back for a pure time delay instead.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -8223,7 +8223,7 @@ Check the login screen.
 {
   "name": "t3_bot_history_search",
   "title": "Search local chat history",
-  "description": "Zero-LLM local full-text search over your own stored chat history in SQLite (works even when external memory engines are offline or missed an exact quote, identifier, or decision). Supports words and \"quoted phrases\", ranks Julio's and your interactive turns above automated routine/wake turns, masks secrets before matching, and caps returned snippets at 2,000 characters total.",
+  "description": "Search your own past chat text for words or \"quoted phrases\", for an exact quote, id or decision that recall missed (it works when the memory engines are offline). Julio's and your interactive turns rank above routine and wake turns; secrets are masked; snippets total at most 2,000 characters.",
   "inputSchema": {
     "type": "object",
     "properties": {
