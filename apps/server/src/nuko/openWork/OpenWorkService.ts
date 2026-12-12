@@ -207,9 +207,13 @@ export class OpenWork extends Context.Service<
       readonly workerThreadId?: ThreadId | undefined;
       readonly environmentId?: EnvironmentId | undefined;
       readonly pullRequestUrl?: string | undefined;
+      /** Chief-of-staff checks inspect PR bindings and holds across all Bots. */
+      readonly includeAllBots?: boolean | undefined;
     }) => Effect.Effect<{
-      readonly source: "pr_binding" | "worker" | "mismatch" | "not_found";
+      readonly source: "pr_binding" | "stale_binding" | "worker" | "mismatch" | "not_found";
       readonly grant: MergeTaskGrant | null;
+      /** Local worker threads bound to this PR so callers can inspect live signed holds. */
+      readonly localThreadIds?: ReadonlyArray<ThreadId> | undefined;
     }>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
@@ -1560,13 +1564,40 @@ const make = Effect.gen(function* () {
 
       // 1. Canonical PR binding takes precedence over any caller-supplied workerThreadId.
       if (input.pullRequestUrl !== undefined) {
-        const url = input.pullRequestUrl.trim().replace(/\/+$/u, "");
-        const boundRows = yield* store.byBotAndPullRequestUrl(input.botThreadId, url);
+        const trimmed = input.pullRequestUrl.trim().replace(/\/+$/u, "");
+        const githubPr =
+          /^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/iu.exec(
+            trimmed,
+          );
+        const url =
+          githubPr !== null
+            ? `https://github.com/${githubPr[1]!.toLowerCase()}/pull/${githubPr[2]}`
+            : trimmed.toLowerCase();
+        const boundRows =
+          input.includeAllBots === true
+            ? yield* store.byPullRequestUrl(url)
+            : yield* store.byBotAndPullRequestUrl(input.botThreadId, url);
         if (boundRows.length > 0) {
-          // If the caller supplied a workerThreadId or environmentId, it MUST agree with the
-          // recorded PR binding so an unrelated worker cannot lend its grant to this PR.
+          // Only bindings whose assignment_generation still matches the open-work row may supply
+          // an approval or satisfy the caller-supplied worker identity; stale rows fail closed.
+          const currentRows = boundRows.filter((row) => row.pr_generation_matches === 1);
+          if (currentRows.length === 0) {
+            if (input.workerThreadId !== undefined) {
+              const matchedAny = boundRows.some(
+                (row) =>
+                  row.thread_id === input.workerThreadId &&
+                  (normalizedEnv === undefined || row.environment_id === normalizedEnv),
+              );
+              if (!matchedAny) {
+                const mismatch: MergeTaskGrant = { kind: "unrequested" };
+                return { source: "mismatch" as const, grant: mismatch };
+              }
+            }
+            const stale: MergeTaskGrant = { kind: "unrequested" };
+            return { source: "stale_binding" as const, grant: stale };
+          }
           if (input.workerThreadId !== undefined) {
-            const agreed = boundRows.some(
+            const agreed = currentRows.some(
               (row) =>
                 row.thread_id === input.workerThreadId &&
                 (normalizedEnv === undefined || row.environment_id === normalizedEnv),
@@ -1576,13 +1607,13 @@ const make = Effect.gen(function* () {
               return { source: "mismatch" as const, grant: mismatch };
             }
           }
-          // Only bindings whose assignment_generation still matches the open-work row may supply
-          // an approval; stale rows reused for a later assignment fail closed.
-          const currentRows = boundRows.filter((row) => row.pr_generation_matches === 1);
-          if (currentRows.length === 0) {
-            const stale: MergeTaskGrant = { kind: "unrequested" };
-            return { source: "pr_binding" as const, grant: stale };
-          }
+          const localThreadIds = [
+            ...new Set(
+              currentRows
+                .filter((row) => row.environment_id === HOME)
+                .map((row) => ThreadId.make(row.thread_id)),
+            ),
+          ];
           const grants = currentRows
             .map(grantFromRow)
             .filter((grant): grant is MergeTaskGrant => grant !== null);
@@ -1596,34 +1627,82 @@ const make = Effect.gen(function* () {
               latestHoldMs > 0
                 ? { kind: "withheld", grantedAtMs: latestHoldMs }
                 : { kind: "withheld" };
-            return { source: "pr_binding" as const, grant: withheld };
+            return { source: "pr_binding" as const, grant: withheld, localThreadIds };
           }
-          const julio = grants.filter(
-            (grant): grant is Extract<MergeTaskGrant, { readonly kind: "julio" }> =>
-              grant.kind === "julio",
-          );
-          if (julio.length > 0) {
-            const latestJulioMs = Math.max(...julio.map((grant) => grant.grantedAtMs ?? 0));
+          // Only the caller's own PR bindings can supply Julio-only merge exemptions; another
+          // Bot's Julio grant is downgraded to unrequested so the chief never inherits them.
+          const ownJulio = currentRows
+            .filter((row) => row.bot_thread_id === input.botThreadId)
+            .map(grantFromRow)
+            .filter(
+              (grant): grant is Extract<MergeTaskGrant, { readonly kind: "julio" }> =>
+                grant !== null && grant.kind === "julio",
+            );
+          if (ownJulio.length > 0) {
+            const latestJulioMs = Math.max(...ownJulio.map((grant) => grant.grantedAtMs ?? 0));
             const allowed: MergeTaskGrant = {
               kind: "julio",
               allowedBaseBranches: [
-                ...new Set(julio.flatMap((grant) => grant.allowedBaseBranches ?? [])),
+                ...new Set(ownJulio.flatMap((grant) => grant.allowedBaseBranches ?? [])),
               ].toSorted(),
               ...(latestJulioMs > 0 ? { grantedAtMs: latestJulioMs } : {}),
             };
-            return { source: "pr_binding" as const, grant: allowed };
+            return { source: "pr_binding" as const, grant: allowed, localThreadIds };
           }
-          if (grants.some((grant) => grant.kind === "unrequested")) {
+          if (grants.some((grant) => grant.kind === "unrequested" || grant.kind === "julio")) {
             const unrequested: MergeTaskGrant = { kind: "unrequested" };
-            return { source: "pr_binding" as const, grant: unrequested };
+            return { source: "pr_binding" as const, grant: unrequested, localThreadIds };
           }
-          return { source: "pr_binding" as const, grant: null };
+          return { source: "pr_binding" as const, grant: null, localThreadIds };
         }
       }
 
       // 2. Fallback to explicit workerThreadId lookup when no local PR binding exists (e.g. linked
       //    worker on another machine or box that opened the PR via gh CLI).
       if (input.workerThreadId !== undefined) {
+        if (input.includeAllBots === true) {
+          const rows =
+            normalizedEnv !== undefined
+              ? yield* store.byEnvAndThread(normalizedEnv, input.workerThreadId)
+              : yield* store.byThread(input.workerThreadId);
+          if (rows.length === 0) return { source: "not_found" as const, grant: null };
+          const grants = rows
+            .map(grantFromRow)
+            .filter((grant): grant is MergeTaskGrant => grant !== null);
+          const withheld = grants.filter(
+            (grant): grant is Extract<MergeTaskGrant, { readonly kind: "withheld" }> =>
+              grant.kind === "withheld",
+          );
+          if (withheld.length > 0) {
+            const latestHoldMs = Math.max(...withheld.map((grant) => grant.grantedAtMs ?? 0));
+            return {
+              source: "worker" as const,
+              grant:
+                latestHoldMs > 0
+                  ? { kind: "withheld" as const, grantedAtMs: latestHoldMs }
+                  : { kind: "withheld" as const },
+            };
+          }
+          const ownRows = rows.filter((row) => row.bot_thread_id === input.botThreadId);
+          const localRows = rows.filter((row) => row.environment_id === HOME);
+          const matching =
+            rows.length === 1
+              ? rows[0]
+              : ownRows.length === 1
+                ? ownRows[0]
+                : (ownRows.find((row) => row.environment_id === HOME) ??
+                  (localRows.length === 1 ? localRows[0] : undefined));
+          if (matching === undefined) return { source: "not_found" as const, grant: null };
+          const grant = grantFromRow(matching);
+          if (matching.bot_thread_id !== input.botThreadId) {
+            if (grant === null) return { source: "not_found" as const, grant: null };
+            if (grant.kind === "julio") {
+              const crossBot: MergeTaskGrant = { kind: "unrequested" };
+              return { source: "worker" as const, grant: crossBot };
+            }
+          }
+          return { source: "worker" as const, grant };
+        }
         if (normalizedEnv !== undefined) {
           const row = yield* store.byKey(input.botThreadId, normalizedEnv, input.workerThreadId);
           return row === undefined

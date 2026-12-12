@@ -680,6 +680,20 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         WHERE bot_thread_id = ${botThreadId} AND thread_id = ${threadId}
         ORDER BY changed_at DESC
       `,
+    byThread: (threadId: string) =>
+      sql<OpenWorkRow>`
+        SELECT * FROM nuko_open_work
+        WHERE thread_id = ${threadId}
+        ORDER BY changed_at DESC
+        LIMIT 20
+      `,
+    byEnvAndThread: (environmentId: string, threadId: string) =>
+      sql<OpenWorkRow>`
+        SELECT * FROM nuko_open_work
+        WHERE environment_id = ${environmentId} AND thread_id = ${threadId}
+        ORDER BY changed_at DESC
+        LIMIT 20
+      `,
     byBotAndPullRequestUrl: (botThreadId: string, pullRequestUrl: string) =>
       sql<OpenWorkRow & { readonly pr_generation_matches: number }>`
         SELECT w.*,
@@ -688,9 +702,20 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         FROM nuko_open_work w
         JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id
         WHERE w.bot_thread_id = ${botThreadId}
-          AND json_extract(pr.link_identity, '$[3]') = ${pullRequestUrl}
+          AND lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) = ${pullRequestUrl}
         ORDER BY pr.linked_at DESC
         LIMIT 5
+      `,
+    byPullRequestUrl: (pullRequestUrl: string) =>
+      sql<OpenWorkRow & { readonly pr_generation_matches: number }>`
+        SELECT w.*,
+          CASE WHEN pr.assignment_generation IS NOT NULL
+                AND pr.assignment_generation = w.assignment_generation THEN 1 ELSE 0 END AS pr_generation_matches
+        FROM nuko_open_work w
+        JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id
+        WHERE lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) = ${pullRequestUrl}
+        ORDER BY pr.linked_at DESC
+        LIMIT 20
       `,
     transition,
     forThread: (environmentId: string, threadId: string) =>

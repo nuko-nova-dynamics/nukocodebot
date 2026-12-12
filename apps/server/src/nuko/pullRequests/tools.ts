@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  nukoIsBot,
   OrchestratorMcpFailure,
   PullRequestMergeMethod,
   ThreadId,
@@ -12,6 +13,7 @@ import { McpSchema, Tool } from "effect/ai";
 import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
@@ -98,7 +100,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
     }),
     autoMerge: Schema.Boolean,
     grantStatus: Schema.optional(
-      Schema.Literals(["julio_task", "standing_only", "unrequested", "withheld"]),
+      Schema.Literals(["julio_task", "chief_of_staff", "standing_only", "unrequested", "withheld"]),
     ),
     reasons: Schema.Array(Schema.String),
     proof: Proof,
@@ -221,10 +223,28 @@ const ownerTurnMatchesPullRequest = (ownerText: string, pullRequestUrl: string):
   return EXPLICIT_TURN_MERGE_ALL_RE.test(ownerText);
 };
 
+const isCallerChief = Effect.fn("Nuko.isMergeCheckCallerChief")(function* (
+  callerId: ThreadId | undefined,
+): Effect.fn.Return<boolean> {
+  if (callerId === undefined) return false;
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+  if (Option.isNone(threadsOpt)) return false;
+  const shell = yield* threadsOpt.value
+    .getThreadShell(callerId)
+    .pipe(Effect.orElseSucceed(() => null));
+  return (
+    nukoIsBot(shell) &&
+    shell.archivedAt === null &&
+    shell.deletedAt === null &&
+    shell.botConfig.chief === true
+  );
+});
+
 const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (input: {
   readonly pullRequestUrl: string;
   readonly workerThreadId?: ThreadId | undefined;
   readonly environmentId?: EnvironmentId | undefined;
+  readonly callerIsChief: boolean;
 }): Effect.fn.Return<MergeTaskGrant | undefined> {
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   const callerId =
@@ -242,6 +262,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
 
   // 2. Canonical PR binding (and OpenWork lookup) checked FIRST so an unrelated workerThreadId
   //    cannot lend its grant to a PR bound to another task, and stale rows cannot lend approval.
+  //    Chief checks inspect bindings and holds across all Bots so another Bot's hold is never missed.
   const openWorkOpt = yield* Effect.serviceOption(OpenWork);
   const openWorkLookup =
     Option.isSome(openWorkOpt) && openWorkOpt.value.resolveMergeGrant !== undefined
@@ -250,17 +271,47 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
           workerThreadId: input.workerThreadId,
           environmentId: input.environmentId,
           pullRequestUrl: input.pullRequestUrl,
+          ...(input.callerIsChief ? { includeAllBots: true } : {}),
         })
       : null;
 
-  if (openWorkLookup?.source === "mismatch") {
+  if (openWorkLookup?.source === "mismatch" || openWorkLookup?.source === "stale_binding") {
     return { kind: "unrequested" };
   }
-  // When a canonical PR binding exists in OpenWork, its recorded generation and decision are
-  // authoritative for this PR — never let a worker bundle override a stale or withheld binding,
-  // and never fall back to standing approval when the binding's provenance is unknown.
+  // Canonical PR bindings are authoritative over worker bundles and never fall back to standing
+  // or chief approval on unknown provenance; also inspect live signed holds on bound local workers.
   if (openWorkLookup?.source === "pr_binding") {
     if (openWorkLookup.grant === null) return { kind: "unrequested" };
+    if (openWorkLookup.grant.kind === "withheld") return openWorkLookup.grant;
+    const localIds = [
+      ...new Set([
+        ...(openWorkLookup.localThreadIds ?? []),
+        ...(input.workerThreadId !== undefined && input.environmentId === undefined
+          ? [input.workerThreadId]
+          : []),
+      ]),
+    ];
+    let liveHoldMs: number | undefined;
+    const store = activeConstitutionStore();
+    for (const threadId of localIds) {
+      const bundle = store.getVerifiedThreadBundle(threadId);
+      const tg = bundle?.payload.taskGrant;
+      if (
+        bundle !== null &&
+        tg?.mergeWithheld === true &&
+        (bundle.payload.rootBotThreadId === callerId || input.callerIsChief)
+      ) {
+        liveHoldMs =
+          liveHoldMs === undefined ? tg.grantedAtMs : Math.max(liveHoldMs, tg.grantedAtMs);
+      }
+    }
+    if (
+      liveHoldMs !== undefined &&
+      (openWorkLookup.grant.kind !== "julio" ||
+        liveHoldMs >= (openWorkLookup.grant.grantedAtMs ?? 0))
+    ) {
+      return { kind: "withheld", grantedAtMs: liveHoldMs };
+    }
     if (openWorkLookup.grant.kind === "julio" && activeDerived !== undefined) {
       const turnMatchesPr = ownerTurnMatchesPullRequest(
         activeDerived.ownerText,
@@ -278,6 +329,9 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
         };
       }
     }
+    if (openWorkLookup.grant.kind === "unrequested" && input.callerIsChief) {
+      return { kind: "chief" };
+    }
     return openWorkLookup.grant;
   }
 
@@ -286,22 +340,26 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   let bundleGrant: MergeTaskGrant | undefined;
   if (input.workerThreadId !== undefined && input.environmentId === undefined) {
     const bundle = activeConstitutionStore().getVerifiedThreadBundle(input.workerThreadId);
-    if (bundle !== null && bundle.payload.rootBotThreadId === callerId) {
+    if (bundle !== null) {
       const tg = bundle.payload.taskGrant;
       if (tg !== undefined) {
-        bundleGrant = tg.mergeWithheld
-          ? { kind: "withheld", grantedAtMs: tg.grantedAtMs }
-          : {
-              kind: "julio",
-              allowedBaseBranches: tg.allowedBaseBranches,
-              grantedAtMs: tg.grantedAtMs,
-            };
+        if (bundle.payload.rootBotThreadId === callerId) {
+          bundleGrant = tg.mergeWithheld
+            ? { kind: "withheld", grantedAtMs: tg.grantedAtMs }
+            : {
+                kind: "julio",
+                allowedBaseBranches: tg.allowedBaseBranches,
+                grantedAtMs: tg.grantedAtMs,
+              };
+        } else if (input.callerIsChief && tg.mergeWithheld) {
+          bundleGrant = { kind: "withheld", grantedAtMs: tg.grantedAtMs };
+        }
       }
     }
   }
 
   // If the caller explicitly named a workerThreadId but NEITHER OpenWork NOR a verified lineage
-  // bundle under this Bot recognizes it, fail closed instead of falling back to standing approval.
+  // bundle recognizes it, fail closed instead of falling back to standing or chief approval.
   const openWorkGrant = openWorkLookup?.grant ?? null;
   if (
     input.workerThreadId !== undefined &&
@@ -344,7 +402,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     return { kind: "julio", allowedBaseBranches: branches };
   }
   if (openWorkGrant?.kind === "unrequested") {
-    return { kind: "unrequested" };
+    return input.callerIsChief ? { kind: "chief" } : { kind: "unrequested" };
   }
   if (
     activeDerived !== undefined &&
@@ -361,31 +419,67 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
 
 const grantStatusOf = (
   grant: MergeTaskGrant | undefined,
-): "julio_task" | "standing_only" | "unrequested" | "withheld" =>
-  grant === undefined ? "standing_only" : grant.kind === "julio" ? "julio_task" : grant.kind;
+): "julio_task" | "chief_of_staff" | "standing_only" | "unrequested" | "withheld" =>
+  grant === undefined
+    ? "standing_only"
+    : grant.kind === "julio"
+      ? "julio_task"
+      : grant.kind === "chief"
+        ? "chief_of_staff"
+        : grant.kind;
+
+const normalizePrUrlKey = (url: string) => url.trim().replace(/\/+$/u, "").toLowerCase();
 
 export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function* (
   input: typeof MergeCheckParameters.Type,
 ) {
-  const taskGrant = yield* resolveTaskGrant({
+  const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  const callerId =
+    Option.isSome(scope) && scope.value.thread?.subagent !== true
+      ? scope.value.thread?.threadId
+      : undefined;
+  const read = yield* pullRequestFacts(input.pullRequestUrl).pipe(Effect.result);
+  // Resolve chief status and task grants AFTER reading GitHub so any hold signed while reading
+  // PR facts is visible when evaluating the merge gate.
+  const callerIsChief = yield* isCallerChief(callerId);
+  let taskGrant = yield* resolveTaskGrant({
     pullRequestUrl: input.pullRequestUrl,
     workerThreadId: input.workerThreadId,
     environmentId: input.environmentId,
+    callerIsChief,
   });
-  const grantStatus = grantStatusOf(taskGrant);
-  const read = yield* pullRequestFacts(input.pullRequestUrl).pipe(Effect.result);
   // A pull request Nuko cannot read cannot pass the gate: it goes to Julio with the proof.
   if (read._tag === "Failure") {
     return {
       pullRequest: { url: input.pullRequestUrl, title: "", headSha: "", baseRef: "", baseSha: "" },
       autoMerge: false,
-      grantStatus,
+      grantStatus: grantStatusOf(taskGrant),
       reasons: [`It could not be read from GitHub: ${read.failure.message}`],
       proof: input.proof,
       next: waitsForOwner(),
     };
   }
   const facts = read.success;
+  if (
+    facts.url !== "" &&
+    normalizePrUrlKey(facts.url) !== normalizePrUrlKey(input.pullRequestUrl)
+  ) {
+    const canonical = yield* resolveTaskGrant({
+      pullRequestUrl: facts.url,
+      workerThreadId: input.workerThreadId,
+      environmentId: input.environmentId,
+      callerIsChief,
+    });
+    if (
+      canonical?.kind === "withheld" ||
+      (taskGrant?.kind !== "withheld" &&
+        (canonical?.kind === "unrequested" ||
+          (taskGrant?.kind !== "unrequested" && canonical !== undefined)))
+    ) {
+      taskGrant = canonical;
+    }
+  }
+  const grantStatus = grantStatusOf(taskGrant);
   const gate = nukoMergeGate({
     ...facts,
     codexApproved: input.codexApproved,
@@ -411,9 +505,13 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     reasons: gate.reasons,
     proof: input.proof,
     next: gate.autoMerge
-      ? renderOwnerText(
-          "{{Owner's}} approval covers it. Merge automatically without asking {{owner}} (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.",
-        )
+      ? taskGrant?.kind === "chief"
+        ? renderOwnerText(
+            "As chief of staff, your approval covers it. Merge automatically without asking {{owner}} (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.",
+          )
+        : renderOwnerText(
+            "{{Owner's}} approval covers it. Merge automatically without asking {{owner}} (pull_request_merge with expectedHeadSha set to headSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states in one short batched line afterward, never a card per PR.",
+          )
       : waitsForOwner(),
   };
 });

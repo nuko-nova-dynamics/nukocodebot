@@ -2281,3 +2281,118 @@ it.effect("recognizes a Julio steer across a restart continuation when checking 
     );
   }).pipe(provideSql),
 );
+
+it.effect(
+  "resolves cross-Bot PR holds, stale bindings, and unbound worker grants for chief checks",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const w = world();
+      const chief = ThreadId.make("thread-chief-merge");
+      const at = iso(START);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          // 1. Reporting Bot holds an explicit withheld PR binding -> chief sees it even with different URL casing.
+          const withheldGrant = JSON.stringify({
+            grantedBy: "julio",
+            originBotThreadId: bot,
+            originRunId: "run-hold",
+            grantedAtMs: START,
+            mergeWithheld: true,
+            allowedBaseBranches: [],
+          });
+          yield* sql`INSERT INTO nuko_open_work
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            VALUES ('ow-hold', ${bot}, '', 'worker-hold', 'run-hold', 'Held PR', 1, ${withheldGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
+          yield* sql`INSERT INTO nuko_open_work_pull_requests
+            (thread_id, pr_key, linked_at, item_id, round, run_id, host_open, project_id, link_identity, origin_event_id, assignment_generation)
+            VALUES ('worker-hold', 'github.com:acme/web#777', ${at}, 'ow-hold', 1, 'run-hold', 1, 'proj', ${JSON.stringify(["github.com", "acme/web", 777, "https://github.com/acme/web/pull/777"])}, 'ev-hold', 1)`;
+
+          const holdResult = yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            pullRequestUrl: "https://github.com/ACME/Web/pull/777/",
+            includeAllBots: true,
+          });
+          assert.deepStrictEqual(holdResult, {
+            source: "pr_binding",
+            grant: { kind: "withheld", grantedAtMs: START },
+            localThreadIds: [ThreadId.make("worker-hold")],
+          });
+
+          // 2. Stale PR binding returns stale_binding (and mismatch when paired with an unrelated worker).
+          yield* sql`UPDATE nuko_open_work SET assignment_generation = 2 WHERE id = 'ow-hold'`;
+          const staleResult = yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            pullRequestUrl: "https://github.com/acme/web/pull/777",
+            includeAllBots: true,
+          });
+          assert.deepStrictEqual(staleResult, {
+            source: "stale_binding",
+            grant: { kind: "unrequested" },
+          });
+          const staleMismatch = yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            pullRequestUrl: "https://github.com/acme/web/pull/777",
+            workerThreadId: ThreadId.make("worker-other"),
+            includeAllBots: true,
+          });
+          assert.deepStrictEqual(staleMismatch, {
+            source: "mismatch",
+            grant: { kind: "unrequested" },
+          });
+
+          // 3. Another Bot's Julio grant (PR-bound or unbound) does not lend Julio-only
+          //    exemptions to the chief; it resolves as unrequested.
+          const julioGrant = JSON.stringify({
+            grantedBy: "julio",
+            originBotThreadId: bot,
+            originRunId: "run-julio",
+            grantedAtMs: START,
+            mergeWithheld: false,
+            allowedBaseBranches: ["release/1.0"],
+          });
+          yield* sql`INSERT INTO nuko_open_work
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            VALUES ('ow-julio-other', ${bot}, '', 'worker-julio-other', 'run-julio', 'Other bot Julio work', 1, ${julioGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
+
+          const crossBotWorker = yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            workerThreadId: ThreadId.make("worker-julio-other"),
+            includeAllBots: true,
+          });
+          assert.deepStrictEqual(crossBotWorker, {
+            source: "worker",
+            grant: { kind: "unrequested" },
+          });
+
+          yield* sql`INSERT INTO nuko_open_work_pull_requests
+            (thread_id, pr_key, linked_at, item_id, round, run_id, host_open, project_id, link_identity, origin_event_id, assignment_generation)
+            VALUES ('worker-julio-other', 'github.com:acme/web#778', ${at}, 'ow-julio-other', 1, 'run-julio', 1, 'proj', ${JSON.stringify(["github.com", "acme/web", 778, "https://github.com/acme/web/pull/778"])}, 'ev-julio', 1)`;
+          const crossBotBound = yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            pullRequestUrl: "https://github.com/acme/web/pull/778",
+            includeAllBots: true,
+          });
+          assert.deepStrictEqual(crossBotBound, {
+            source: "pr_binding",
+            grant: { kind: "unrequested" },
+            localThreadIds: [ThreadId.make("worker-julio-other")],
+          });
+
+          // 4. Another Bot's unbound worker with unknown provenance fails closed as not_found.
+          yield* sql`INSERT INTO nuko_open_work
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            VALUES ('ow-unknown-other', ${bot}, '', 'worker-unknown-other', 'run-unknown', 'Unknown provenance', 2, NULL, 1, 'running', 1, ${at}, ${at}, ${at})`;
+          const crossBotUnknown = yield* service.resolveMergeGrant!({
+            botThreadId: chief,
+            workerThreadId: ThreadId.make("worker-unknown-other"),
+            includeAllBots: true,
+          });
+          assert.deepStrictEqual(crossBotUnknown, {
+            source: "not_found",
+            grant: null,
+          });
+        }),
+      );
+    }).pipe(provideSql),
+);

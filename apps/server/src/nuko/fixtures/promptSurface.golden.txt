@@ -4775,6 +4775,7 @@ Check the login screen.
             "type": "string",
             "enum": [
               "julio_task",
+              "chief_of_staff",
               "standing_only",
               "unrequested",
               "withheld"

@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { deriveTaskGrantFromOwnerTurn } from "../constitution/lineage.ts";
 import {
   createConstitutionStore,
@@ -656,6 +657,245 @@ it.effect(
         assert.isFalse(withheldRefused.autoMerge);
         assert.strictEqual(withheldRefused.grantStatus, "withheld");
         assert.match(withheldRefused.reasons.join(" "), /asked not to merge/);
+      } finally {
+        resetConstitutionStoreForTest();
+      }
+    }),
+);
+
+it.effect(
+  "allows the chief of staff to decide when only unrequested blocks, while keeping every other gate intact",
+  () =>
+    Effect.gen(function* () {
+      const chiefId = ThreadId.make("bot-chief-1");
+      const regularBotId = ThreadId.make("bot-regular-1");
+      const chiefScope = {
+        environmentId: EnvironmentId.make("env-home"),
+        requestNamespace: "mcp",
+        thread: { threadId: chiefId, bot: true, subagent: false },
+      } as unknown as McpInvocationContext.McpInvocationScope;
+      const regularScope = {
+        environmentId: EnvironmentId.make("env-home"),
+        requestNamespace: "mcp",
+        thread: { threadId: regularBotId, bot: true, subagent: false },
+      } as unknown as McpInvocationContext.McpInvocationScope;
+
+      const threadsService = {
+        getThreadShell: (id: ThreadId) =>
+          Effect.succeed(
+            id === chiefId
+              ? {
+                  id: chiefId,
+                  lineage: { parentThreadId: null },
+                  archivedAt: null,
+                  deletedAt: null,
+                  botConfig: { chief: true },
+                }
+              : {
+                  id: regularBotId,
+                  lineage: { parentThreadId: null },
+                  archivedAt: null,
+                  deletedAt: null,
+                  botConfig: { chief: false },
+                },
+          ),
+      } as unknown as ThreadManagementService.ThreadManagementService["Service"];
+
+      const unrequestedOpenWork = {
+        resolveMergeGrant: (args: { readonly includeAllBots?: boolean | undefined }) => {
+          seenIncludeAllBots.push(args.includeAllBots === true);
+          return Effect.succeed({
+            source: "pr_binding" as const,
+            grant: { kind: "unrequested" as const },
+          });
+        },
+      } as unknown as OpenWork["Service"];
+
+      const seenIncludeAllBots: boolean[] = [];
+      const runCheck = (options: {
+        readonly scope: McpInvocationContext.McpInvocationScope;
+        readonly path?: string;
+        readonly overrides?: Partial<Parameters<typeof nukoBotMergeCheckAction>[0]>;
+        readonly openWork?: OpenWork["Service"];
+        readonly gh?: (args: ReadonlyArray<string>) => string;
+      }) =>
+        nukoBotMergeCheckAction({
+          ...input,
+          ...options.overrides,
+        }).pipe(
+          withGh(options.gh ?? answers(options.path ?? "apps/web/src/components/Footer.tsx"))
+            .provide,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, options.scope),
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threadsService),
+          Effect.provideService(OpenWork, options.openWork ?? unrequestedOpenWork),
+        );
+
+      // 1. Chief passes when "Julio did not ask for this work" is the only reason left.
+      const chiefAllowed = yield* runCheck({ scope: chiefScope });
+      assert.isTrue(chiefAllowed.autoMerge);
+      assert.strictEqual(chiefAllowed.grantStatus, "chief_of_staff");
+      assert.deepStrictEqual(chiefAllowed.reasons, []);
+      assert.include(chiefAllowed.next, "chief of staff");
+      assert.isTrue(seenIncludeAllBots[0]);
+
+      // 2. Non-chief Bot still gets Julio's Yes / No for the same unrequested PR.
+      const regularBlocked = yield* runCheck({ scope: regularScope });
+      assert.isFalse(regularBlocked.autoMerge);
+      assert.strictEqual(regularBlocked.grantStatus, "unrequested");
+      assert.match(regularBlocked.reasons.join(" "), /Julio did not ask/);
+      assert.isFalse(seenIncludeAllBots[1]);
+
+      // 3. Every sensitive area still blocks the chief, including Julio-only exemptions.
+      const sensitivePaths = [
+        "apps/server/src/auth/login.ts",
+        "apps/server/src/billing/savedCards.ts",
+        "dns/records.zone",
+        "prisma/schema.prisma",
+        ".github/workflows/ci.yml",
+        "apps/server/src/nuko/pullRequests/mergeGate.ts",
+        "apps/server/src/mcp/McpToolAccess.test.ts",
+      ];
+      for (const path of sensitivePaths) {
+        const res = yield* runCheck({ scope: chiefScope, path });
+        assert.isFalse(res.autoMerge, `expected ${path} to block chief`);
+        assert.strictEqual(res.grantStatus, "chief_of_staff");
+        assert.match(res.reasons.join(" "), /It touches /);
+      }
+
+      // 4. Failed CI check, missing review, and missing proof still block the chief.
+      const failingFacts = facts.replace('"conclusion":"SUCCESS"', '"conclusion":"FAILURE"');
+      const failedCi = yield* runCheck({
+        scope: chiefScope,
+        gh: (args) =>
+          args[1] === "graphql" && !args.some((arg) => arg.startsWith("expression="))
+            ? failingFacts
+            : answers("apps/web/src/components/Footer.tsx")(args),
+      });
+      assert.isFalse(failedCi.autoMerge);
+      assert.match(failedCi.reasons.join(" "), /Checks not passed/);
+
+      const noReview = yield* runCheck({
+        scope: chiefScope,
+        overrides: { codexApproved: false },
+      });
+      assert.isFalse(noReview.autoMerge);
+      assert.match(noReview.reasons.join(" "), /Codex review has not approved/);
+
+      const noProof = yield* runCheck({
+        scope: chiefScope,
+        overrides: { proof: { checks: [], screenshots: input.proof.screenshots } },
+      });
+      assert.isFalse(noProof.autoMerge);
+      assert.match(noProof.reasons.join(" "), /proof lists no tests or checks/);
+
+      // 5. Explicit holds and fail-closed binding states still block the chief.
+      const withheldRes = yield* runCheck({
+        scope: chiefScope,
+        openWork: {
+          resolveMergeGrant: () =>
+            Effect.succeed({
+              source: "pr_binding" as const,
+              grant: { kind: "withheld" as const, grantedAtMs: 5_000 },
+            }),
+        } as unknown as OpenWork["Service"],
+      });
+      assert.isFalse(withheldRes.autoMerge);
+      assert.strictEqual(withheldRes.grantStatus, "withheld");
+
+      for (const failClosed of [
+        { source: "mismatch" as const, grant: { kind: "unrequested" as const } },
+        { source: "stale_binding" as const, grant: { kind: "unrequested" as const } },
+        { source: "pr_binding" as const, grant: null },
+      ]) {
+        const res = yield* runCheck({
+          scope: chiefScope,
+          openWork: {
+            resolveMergeGrant: () => Effect.succeed(failClosed),
+          } as unknown as OpenWork["Service"],
+        });
+        assert.isFalse(res.autoMerge, `expected ${failClosed.source} to block chief`);
+        assert.strictEqual(res.grantStatus, "unrequested");
+      }
+
+      const unknownWorker = yield* runCheck({
+        scope: chiefScope,
+        overrides: { workerThreadId: ThreadId.make("worker-unknown") },
+        openWork: {
+          resolveMergeGrant: () => Effect.succeed({ source: "not_found" as const, grant: null }),
+        } as unknown as OpenWork["Service"],
+      });
+      assert.isFalse(unknownWorker.autoMerge);
+      assert.strictEqual(unknownWorker.grantStatus, "unrequested");
+
+      // 6. A newly signed local hold on a bound worker overrides an unrequested PR binding
+      //    even before OpenWork processes the hold event asynchronously.
+      const store = createConstitutionStore();
+      setConstitutionStoreForTest(store);
+      try {
+        const heldWorkerId = ThreadId.make("worker-live-hold");
+        const holdGrant = deriveTaskGrantFromOwnerTurn({
+          byJulio: true,
+          originBotThreadId: regularBotId,
+          originRunId: "run-live-hold",
+          grantedAtMs: 9_000,
+          ownerMessage: "Hold off and don't merge this PR.",
+        })!;
+        yield* store.issueChildBundle({
+          childThreadId: heldWorkerId,
+          parentThreadId: regularBotId,
+          parentIsBot: true,
+          parentName: "Miami Web AI",
+          taskGrant: holdGrant,
+        });
+        const liveHoldBlocked = yield* runCheck({
+          scope: chiefScope,
+          openWork: {
+            resolveMergeGrant: () =>
+              Effect.succeed({
+                source: "pr_binding" as const,
+                grant: { kind: "unrequested" as const },
+                localThreadIds: [heldWorkerId],
+              }),
+          } as unknown as OpenWork["Service"],
+        });
+        assert.isFalse(liveHoldBlocked.autoMerge);
+        assert.strictEqual(liveHoldBlocked.grantStatus, "withheld");
+
+        // A hold signed DURING the GitHub read is still honored before the gate decides.
+        const midReadWorkerId = ThreadId.make("worker-mid-read-hold");
+        let signedMidRead = false;
+        const midReadBlocked = yield* nukoBotMergeCheckAction(input).pipe(
+          Effect.provideService(NukoGh, {
+            run: (args) =>
+              Effect.gen(function* () {
+                if (!signedMidRead) {
+                  signedMidRead = true;
+                  yield* store
+                    .issueChildBundle({
+                      childThreadId: midReadWorkerId,
+                      parentThreadId: regularBotId,
+                      parentIsBot: true,
+                      parentName: "Miami Web AI",
+                      taskGrant: holdGrant,
+                    })
+                    .pipe(Effect.orDie);
+                }
+                return answers("apps/web/src/components/Footer.tsx")(args);
+              }),
+          }),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, chiefScope),
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threadsService),
+          Effect.provideService(OpenWork, {
+            resolveMergeGrant: () =>
+              Effect.succeed({
+                source: "pr_binding" as const,
+                grant: { kind: "unrequested" as const },
+                localThreadIds: [midReadWorkerId],
+              }),
+          } as unknown as OpenWork["Service"]),
+        );
+        assert.isFalse(midReadBlocked.autoMerge);
+        assert.strictEqual(midReadBlocked.grantStatus, "withheld");
       } finally {
         resetConstitutionStoreForTest();
       }

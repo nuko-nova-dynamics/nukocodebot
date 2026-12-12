@@ -34,6 +34,7 @@ export type MergeTaskGrant =
       readonly allowedBaseBranches?: ReadonlyArray<string> | undefined;
       readonly grantedAtMs?: number | undefined;
     }
+  | { readonly kind: "chief" }
   | { readonly kind: "unrequested" }
   | { readonly kind: "withheld"; readonly grantedAtMs?: number | undefined };
 
