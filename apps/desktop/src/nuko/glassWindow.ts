@@ -10,9 +10,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 
 /*
- * nuko: macOS vibrancy for the app windows while Glass is active, switched at runtime with
- * setVibrancy/setBackgroundColor. Electron 44 reads `visualEffectState` from constructor options
- * even without `vibrancy` (native_window_mac.mm, v44.10.1), so app windows always pass it.
+ * nuko: Mac app windows start with vibrancy so they can switch to Glass at runtime.
+ * Solid themes remove the material before first paint and keep an opaque background.
  */
 
 const VIBRANCY_TYPE = "under-window";
@@ -40,17 +39,17 @@ export function getWindowMaterialOptions(
   if (platform !== "darwin") {
     return { backgroundColor: getOpaqueWindowBackgroundColor(shouldUseDarkColors) };
   }
-  // The window keeps its native frame and shadow: no `transparent: true`.
-  return material === "vibrancy"
-    ? {
-        backgroundColor: TRANSPARENT_WINDOW_BACKGROUND_COLOR,
-        vibrancy: VIBRANCY_TYPE,
-        visualEffectState: "active",
-      }
-    : {
-        backgroundColor: getOpaqueWindowBackgroundColor(shouldUseDarkColors),
-        visualEffectState: "active",
-      };
+  // Electron chooses the Mac compositor's opacity in the constructor. setVibrancy later
+  // changes the material but leaves an opaque compositor blending Glass over old frames.
+  // Start translucent even for a solid theme, then remove its material before first paint.
+  return {
+    backgroundColor:
+      material === "vibrancy"
+        ? TRANSPARENT_WINDOW_BACKGROUND_COLOR
+        : getOpaqueWindowBackgroundColor(shouldUseDarkColors),
+    vibrancy: VIBRANCY_TYPE,
+    visualEffectState: "active",
+  };
 }
 
 /** A thread pop-out draws the main page's root, so it takes the main window's material. */
@@ -62,13 +61,10 @@ export function getPopoutMaterialOptions(
   Electron.BrowserWindowConstructorOptions,
   "backgroundColor" | "vibrancy" | "visualEffectState"
 > {
-  if (platform === "darwin" && material === "vibrancy") {
-    return getWindowMaterialOptions(platform, material, false);
-  }
-  return {
-    backgroundColor: mainBackgroundColor,
-    ...(platform === "darwin" ? { visualEffectState: "active" as const } : {}),
-  };
+  const options = getWindowMaterialOptions(platform, material, false);
+  return platform === "darwin" && material === "vibrancy"
+    ? options
+    : { ...options, backgroundColor: mainBackgroundColor };
 }
 
 type MaterialWindow = Pick<Electron.BrowserWindow, "setBackgroundColor" | "setVibrancy">;

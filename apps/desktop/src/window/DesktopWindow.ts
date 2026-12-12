@@ -562,6 +562,9 @@ export const make = Effect.gen(function* () {
 
     pendingMainReveals.set(window, Effect.void);
     appWindows.add(window); // nuko: Glass window material
+    if (environment.platform === "darwin" && (yield* glassWindow.material) === "opaque") {
+      window.setVibrancy(null);
+    }
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
@@ -928,6 +931,7 @@ export const make = Effect.gen(function* () {
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
       popout.webContents.setZoomLevel(window.webContents.getZoomLevel());
       if (environment.platform === "darwin") {
+        if (runSync(glassWindow.material) === "opaque") popout.setVibrancy(null); // nuko:
         syncMacosWindowButtons(popout);
         // The page that draws the pop-out runs in this window, so it hears the pop-out's state here.
         // A pop-out opened from a full screen window starts full screen without an enter event.

@@ -276,6 +276,7 @@ describe("Glass window material", () => {
     });
     assert.deepStrictEqual(getPopoutMaterialOptions("darwin", "opaque", "#f3ecf3"), {
       backgroundColor: "#f3ecf3",
+      vibrancy: "under-window",
       visualEffectState: "active",
     });
     assert.deepStrictEqual(getPopoutMaterialOptions("linux", "opaque", "#000000"), {

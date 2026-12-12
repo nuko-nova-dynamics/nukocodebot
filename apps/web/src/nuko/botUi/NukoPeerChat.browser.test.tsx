@@ -1,3 +1,4 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   MessageId,
@@ -21,14 +22,20 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
+import { GLASS_THEME_ID } from "~/nuko/glass/glassTheme";
+import { resetNavModeForTests } from "~/nuko/layout/useNavMode";
 import { getRouter } from "~/router";
+import { applyThemePalette } from "~/themePalette";
 import {
   ENVIRONMENT_ID,
+  PROJECT_ID,
   answerRpc,
   installFakeEnvironment,
   threadWithHistory,
+  threadWithQuestion,
   type FakeDriver,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
@@ -224,6 +231,70 @@ function buildNicoFixture(): ReadonlyArray<FakeThread> {
 }
 
 describe("NukoPeerChat browser flow", () => {
+  it("replaces the Glass sidebar and chat on a round trip through a draft and Home", async () => {
+    const style = document.createElement("style");
+    style.textContent = stylesheet;
+    document.head.append(style);
+    using _env = installFakeEnvironment([
+      ...buildNicoFixture(),
+      {
+        ...threadWithQuestion("scout", "Publish the update?"),
+        title: "Scout",
+        botConfig: { enabled: true, muteChildren: false },
+        pendingInShell: true,
+      },
+    ]);
+    const draftId = DraftId.make("glass-draft");
+    const drafts = useComposerDraftStore.getState();
+    drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("glass-draft-thread"),
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      nukoLayout: "conversations",
+    });
+    resetNavModeForTests();
+    applyThemePalette(GLASS_THEME_ID, "dark");
+    try {
+      await page.viewport(1280, 800);
+      const router = getRouter(
+        createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/bot-nico`] }),
+      );
+      await router.load();
+      await using screen = await render(<AppRoot router={router} />, { router: false });
+      const marker = page.getByRole("button", { name: /Bot chat with Miami Web AI/ });
+      const cards = () => screen.container.querySelectorAll("[data-nuko-sidebar-needs-you]");
+      await expect.element(marker).toBeVisible();
+      await vi.waitFor(() => expect(cards()).toHaveLength(1));
+
+      await router.navigate({ to: "/draft/$draftId", params: { draftId } });
+      await expect
+        .element(page.getByRole("radio", { name: "Threads" }))
+        .toHaveAttribute("aria-checked", "true");
+      await expect.element(marker).not.toBeInTheDocument();
+      expect(cards()).toHaveLength(0);
+      expect(screen.container.querySelectorAll("[data-chat-composer-stack]")).toHaveLength(1);
+
+      await userEvent.click(page.getByRole("radio", { name: /^Bots/ }));
+      await expect.element(marker).toBeVisible();
+      expect(cards()).toHaveLength(1);
+      await userEvent.click(marker);
+      await expect.element(page.getByText("Bot-to-Bot channel")).toBeVisible();
+      await userEvent.click(page.getByRole("button", { name: /^Home,/ }));
+      await expect.element(page.getByRole("heading", { name: "Home" })).toBeVisible();
+      expect(screen.container.querySelector("[data-nuko-peer-chat-overlay]")).toBeNull();
+      expect(screen.container.querySelector("[data-chat-column]")).toBeNull();
+      expect(cards()).toHaveLength(0);
+    } finally {
+      drafts.clearDraftThread(draftId);
+      resetNavModeForTests();
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      applyThemePalette("system");
+      style.remove();
+    }
+  });
+
   it("separates Bot-to-Bot exchanges into compact pills and an interactive Bot-to-Bot overlay", async () => {
     const style = document.createElement("style");
     style.textContent = stylesheet;

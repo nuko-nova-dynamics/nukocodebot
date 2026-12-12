@@ -1076,7 +1076,7 @@ describe("DesktopWindow", () => {
       glassWindow: false,
       expectedOptions: {
         backgroundColor: "#ffffff",
-        vibrancy: undefined,
+        vibrancy: "under-window",
         visualEffectState: "active",
       },
       expectedSync: { vibrancy: [[null]], background: [["#ffffff"]] },
@@ -1119,6 +1119,18 @@ describe("DesktopWindow", () => {
         yield* Effect.gen(function* () {
           const desktopWindow = yield* DesktopWindow.DesktopWindow;
           yield* desktopWindow.createMain;
+          // A solid launch needs a translucent compositor for a later switch to Glass,
+          // but neither the main window nor a new pop-out should keep the material.
+          if (platform === "darwin") {
+            const initialCalls = glassWindow ? [] : [[null]];
+            assert.deepStrictEqual(fakeWindow.setVibrancy.mock.calls, initialCalls);
+            fakeWindow.setVibrancy.mockClear();
+            const popout = makeFakeBrowserWindow();
+            fakeWindow.webContentsListeners.get("did-create-window")!(popout.window, {
+              frameName: "thread",
+            });
+            assert.deepStrictEqual(popout.setVibrancy.mock.calls, initialCalls);
+          }
           yield* desktopWindow.syncAppearance;
         }).pipe(Effect.provide(layer));
 
