@@ -3,6 +3,7 @@ import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
+  type ModelSelection,
   type NukoBotQuestionAnswer,
   NukoRsiError,
   nukoIsBot,
@@ -28,13 +29,16 @@ import {
   type RsiPolicyKind,
   type RsiRecipeSummary,
   type RsiWeaknessSource,
+  TextGenerationError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
@@ -47,10 +51,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../config.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { NukoBotChat } from "../botChat/BotChatService.ts";
+import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import { makeRsiAutoVerifier } from "./autoVerifier.ts";
 import {
   buildRsiApprovalCard,
   buildRsiRollbackCard,
@@ -857,6 +865,76 @@ const normalizeFingerprint = (domain: RsiDomain, title: string): string =>
     .replace(/^-+|-+$/gu, "")
     .slice(0, 80)}`;
 
+/**
+ * The verifier production runs after a holdout passes: the Bot's own model through the tool-free
+ * text generation, in an empty folder. Undefined when this server has no such generation.
+ */
+const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* (
+  projectionsOpt: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>,
+) {
+  const generation = yield* Effect.serviceOption(TextGeneration);
+  const providers = yield* Effect.serviceOption(ProviderRegistry);
+  const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const path = yield* Effect.serviceOption(Path.Path);
+  if (
+    Option.isNone(generation) ||
+    generation.value.generateDayReview === undefined ||
+    Option.isNone(projectionsOpt) ||
+    Option.isNone(fs) ||
+    Option.isNone(path)
+  ) {
+    return undefined;
+  }
+  const generate = generation.value.generateDayReview;
+  const projections = projectionsOpt.value;
+  // Claude's managed hooks would see the candidate's text; unknown counts as active.
+  const managedHooks = nukoClaudeManagedHooks().pipe(
+    Effect.provideService(FileSystem.FileSystem, fs.value),
+    Effect.provideService(Path.Path, path.value),
+    Effect.orElseSucceed(() => true),
+  );
+  const isClaude = (selection: ModelSelection) =>
+    Option.isNone(providers)
+      ? Effect.succeed(false)
+      : providers.value.getProviders.pipe(
+          Effect.map(
+            (list) =>
+              list.find((provider) => provider.instanceId === selection.instanceId)?.driver ===
+              "claudeAgent",
+          ),
+        );
+  return makeRsiAutoVerifier({
+    modelFor: (item) =>
+      projections.findThread(item.botThreadId).pipe(
+        Effect.map((thread) =>
+          thread === null || thread.deletedAt !== null ? null : thread.modelSelection,
+        ),
+        Effect.orElseSucceed(() => null),
+      ),
+    blockedReason: (selection) =>
+      isClaude(selection).pipe(
+        Effect.flatMap((claude) => (claude ? managedHooks : Effect.succeed(false))),
+        Effect.map((blocked) =>
+          blocked
+            ? "Claude managed hooks are active on this machine, so the Bot's Claude model cannot verify."
+            : null,
+        ),
+      ),
+    generate: (input) =>
+      fs.value.makeTempDirectoryScoped({ prefix: "nuko-rsi-verifier-" }).pipe(
+        Effect.mapError(
+          (error) =>
+            new TextGenerationError({
+              operation: "generateDayReview",
+              detail: `Could not make the verifier's empty folder: ${error.message}`,
+            }),
+        ),
+        Effect.flatMap((cwd) => generate({ cwd, ...input })),
+        Effect.scoped,
+      ),
+  });
+});
+
 const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions = {}) {
   const sql = yield* SqlClient.SqlClient;
   const projectionsOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
@@ -868,6 +946,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const defaultVerifierTimeoutMs = options.verifierTimeoutMs ?? DEFAULT_RSI_VERIFIER_TIMEOUT_MS;
   const pendingVerificationTimeoutMs =
     options.pendingVerificationTimeoutMs ?? DEFAULT_PENDING_VERIFICATION_TIMEOUT_MS;
+  const runVerifier = options.runVerifier ?? (yield* productionVerifier(projectionsOpt));
   yield* ensureRsiTables(sql);
   yield* ensureExperimentLedgerTable(sql);
 
@@ -4080,9 +4159,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             } else if (
               evaluated !== null &&
               evaluated.improvement.holdoutPassed === true &&
-              options.runVerifier !== undefined
+              runVerifier !== undefined
             ) {
-              const verifierFn = options.runVerifier;
+              const verifierFn = runVerifier;
               yield* runImprovementVerification({
                 botThreadId: botId,
                 improvementId: queued.id,
