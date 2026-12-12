@@ -32,12 +32,20 @@ import {
 } from "./lib/contextChipAccents";
 
 import { m } from "./i18n/messages";
+// nuko: Glass is a web-only built-in theme (opt-in in Settings, Appearance).
+import {
+  GLASS_THEME,
+  GLASS_THEME_ID,
+  hideGlassForDraftPreview,
+  syncGlassThemeMarker,
+} from "./nuko/glass/glassTheme";
 import { appAtomRegistry, subscribeAtomChanges } from "./rpc/atomRegistry";
 import { applyThemeBackground } from "./themeBackground";
 import { applyThemeCss } from "./themeCss";
 import { themeServerEnvironmentThemesAtom } from "./state/server";
 
 export { EMBER_THEME, GROVE_THEME, IRIS_THEME, OCEAN_THEME, T3_CHAT_THEME, THEME_COLOR_ROLES };
+export { GLASS_THEME }; // nuko: Glass theme
 export type { ThemeAppearance, ThemeColorRole, ThemeColors, ThemeDefinition, ThemeVariants };
 
 const T3_CHAT_THEME_ID = "t3-chat" as const;
@@ -420,7 +428,7 @@ function getEnvironmentThemes(): ReadonlyArray<ThemeDefinition> {
 }
 
 export function isReservedThemeId(themeId: string): boolean {
-  return RESERVED_THEME_IDS.has(themeId);
+  return RESERVED_THEME_IDS.has(themeId) || themeId === GLASS_THEME_ID; // nuko: Glass theme
 }
 
 export function getStoredCustomThemeCollection(
@@ -1274,7 +1282,11 @@ export function updateThemeColorFamily(
   }
 }
 
-const BUILT_IN_THEME_DEFINITIONS: ReadonlyArray<ThemeDefinition> = BUILT_IN_THEMES;
+// nuko: Glass joins the built-ins on web only, so mobile and the server CLI keep their theme list.
+const BUILT_IN_THEME_DEFINITIONS: ReadonlyArray<ThemeDefinition> = [
+  ...BUILT_IN_THEMES,
+  GLASS_THEME,
+];
 
 export function getThemeDefinition(theme: ThemePreference): ThemeDefinition | null {
   const themeId = themeIdFromPreference(theme);
@@ -1766,6 +1778,7 @@ export function applyThemeColorPreview(
   if (!root?.style) return;
 
   root.dataset.themeId = THEME_PREVIEW_ID;
+  hideGlassForDraftPreview(root); // nuko: a draft preview is never the built-in Glass theme
   root.classList.toggle("dark", appearance === "dark");
   for (const [role, value] of Object.entries(colors) as Array<[ThemeColorRole, string]>) {
     if (isThemeColor(value)) root.style.setProperty(APP_THEME_VARIABLES[role], value);
@@ -1786,6 +1799,7 @@ export function applyThemePalette(theme: ThemePreference, appearance?: ThemeAppe
 
   setThemePreviewAppearance(null);
   const palette = getThemeDefinition(theme);
+  syncGlassThemeMarker(root, palette === GLASS_THEME); // nuko: Glass theme
   setAppliedThemeSyntax(palette?.syntax);
   applyThemeCss(palette?.css);
   applyThemeBackground(palette?.id);

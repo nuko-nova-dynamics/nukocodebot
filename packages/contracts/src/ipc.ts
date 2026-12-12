@@ -1124,7 +1124,18 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+/** nuko: what the desktop window paints behind the page: native macOS vibrancy, or a solid color. */
+export const DesktopWindowMaterialSchema = Schema.Literals(["vibrancy", "opaque"]);
+export type DesktopWindowMaterial = typeof DesktopWindowMaterialSchema.Type;
+
 export interface DesktopBridge {
+  /** nuko: the window's material now. Missing in older desktop builds. */
+  getWindowMaterial?: () => DesktopWindowMaterial;
+  /**
+   * nuko: asks for native vibrancy while the Glass theme is active (macOS only) and saves the
+   * choice for the next launch; resolves with the material the window now has.
+   */
+  setGlassWindow?: (glass: boolean) => Promise<DesktopWindowMaterial>;
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
   chooseCustomFrontend?: () => Promise<void>;

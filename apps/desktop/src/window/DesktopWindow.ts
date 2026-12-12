@@ -15,6 +15,7 @@ import { msg } from "gt-i18n";
 import {
   type DatabaseMigrationProgress,
   type DesktopSnapShotEvent,
+  type DesktopWindowMaterial, // nuko: Glass window material
   DEFAULT_CLIENT_SETTINGS,
 } from "@t3tools/contracts";
 
@@ -54,6 +55,13 @@ import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
+// nuko: native vibrancy while the Glass theme is active (macOS).
+import {
+  applyWindowMaterial,
+  getPopoutMaterialOptions,
+  getWindowMaterialOptions,
+  NukoGlassWindow,
+} from "../nuko/glassWindow.ts";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -122,6 +130,7 @@ type DesktopWindowRuntimeServices =
   | ElectronTheme.ElectronTheme
   | ElectronWindow.ElectronWindow
   | DesktopRendererHistory.DesktopRendererHistory
+  | NukoGlassWindow // nuko: Glass window material
   | PreviewManager.PreviewManager;
 
 export type DesktopWindowError =
@@ -367,13 +376,17 @@ function syncWindowAppearance(
   hasTitleBarOverlay: boolean,
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
+  // nuko: an app window's Glass material; null for other windows (the splash).
+  material: DesktopWindowMaterial | null,
 ): Effect.Effect<void> {
   return Effect.sync(() => {
     if (window.isDestroyed()) {
       return;
     }
 
-    window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
+    // nuko: app windows keep native vibrancy while Glass is active.
+    if (material !== null) applyWindowMaterial(window, platform, material, shouldUseDarkColors);
+    else window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
     const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
     if (hasTitleBarOverlay && typeof titleBarOverlay === "object") {
       window.setTitleBarOverlay(titleBarOverlay);
@@ -432,6 +445,10 @@ export const make = Effect.gen(function* () {
   // process and state. One IPC call from the app's top frame buys one window with that name.
   const allowedThreadPopoutNames = new Set<string>();
   const threadPopouts = new Map<string, Electron.BrowserWindow>();
+  // nuko: the main and pop-out windows, which take the Glass window material.
+  const glassWindow = yield* NukoGlassWindow;
+  const runSync = Effect.runSyncWith(context);
+  const appWindows = new WeakSet<Electron.BrowserWindow>();
 
   const dismissConnectingSplash = Effect.gen(function* () {
     const splash = yield* Ref.getAndSet(splashWindowRef, Option.none());
@@ -509,7 +526,12 @@ export const make = Effect.gen(function* () {
       show: false,
       autoHideMenuBar: true,
       ...(environment.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
-      backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+      // nuko: the saved Glass material, so a Glass window opens see-through with no flash.
+      ...getWindowMaterialOptions(
+        environment.platform,
+        yield* glassWindow.material,
+        shouldUseDarkColors,
+      ),
       ...iconOption,
       title: environment.displayName,
       ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
@@ -532,6 +554,7 @@ export const make = Effect.gen(function* () {
     }
 
     pendingMainReveals.set(window, Effect.void);
+    appWindows.add(window); // nuko: Glass window material
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
@@ -823,7 +846,12 @@ export const make = Effect.gen(function* () {
           minWidth: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.width,
           minHeight: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
           autoHideMenuBar: true,
-          backgroundColor: window.getBackgroundColor(),
+          // nuko: a pop-out draws the main page's root, so it takes the main window's material.
+          ...getPopoutMaterialOptions(
+            environment.platform,
+            runSync(glassWindow.material),
+            window.getBackgroundColor(),
+          ),
           ...iconOption,
         },
       };
@@ -884,6 +912,7 @@ export const make = Effect.gen(function* () {
     });
     window.webContents.on("did-create-window", (popout, { frameName }) => {
       threadPopouts.set(frameName, popout);
+      appWindows.add(popout); // nuko: Glass window material
       // The app runs in this window's page. A covered or minimized page stops its frames,
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
@@ -1422,8 +1451,15 @@ export const make = Effect.gen(function* () {
     }),
     syncAppearance: Effect.gen(function* () {
       const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
+      const material = yield* glassWindow.material; // nuko: Glass window material
       yield* electronWindow.syncAllAppearance((window, { titleBarOverlay }) =>
-        syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
+        syncWindowAppearance(
+          window,
+          titleBarOverlay,
+          shouldUseDarkColors,
+          environment.platform,
+          appWindows.has(window) ? material : null, // nuko: Glass window material
+        ),
       );
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });

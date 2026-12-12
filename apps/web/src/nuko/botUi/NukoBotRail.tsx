@@ -196,6 +196,7 @@ export function NukoBotRail() {
       <button
         type="button"
         aria-label={gt`Open sidebar`}
+        data-sidebar-open-handle
         onClick={() => setOpen(true)}
         className="absolute top-1/2 -right-2 z-20 flex h-8 w-4 -translate-y-1/2 items-center justify-center rounded-full border border-sidebar-border bg-sidebar text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
@@ -212,6 +213,7 @@ function CollapseHandle(props: { onCollapse: () => void }) {
     <button
       type="button"
       aria-label={gt`Collapse sidebar`}
+      data-sidebar-collapse-handle
       onClick={props.onCollapse}
       // Sits on the sidebar's edge, which moves as Julio resizes it.
       style={{ left: "calc(var(--sidebar-width) - 0.5rem)" }}

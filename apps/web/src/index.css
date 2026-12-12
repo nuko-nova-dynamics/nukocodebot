@@ -3,6 +3,8 @@
 @import "tailwindcss";
 /* nuko: shared spring and ease tokens (--nuko-spring-*, --nuko-ease-*). */
 @import "./nuko/motion/motion.generated.css";
+/* nuko: the opt-in Glass theme's skin, scoped to html[data-theme-id="glass"]. */
+@import "./nuko/glass/glass.css";
 
 /* Resizing changes this value every frame. Only width consumers opt into inheriting it. */
 @property --resizable-width {
