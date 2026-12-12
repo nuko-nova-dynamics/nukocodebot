@@ -25,7 +25,7 @@ import type { RsiVerifierRunResult } from "./verifier.ts";
 const APPROVE_KIND = "approve";
 const REJECT_KIND = "reject";
 const FIELD_MAX_CHARS = 2_000;
-const RESPONSE_TIMEOUT: DayReviewGenerationInput["responseTimeout"] = "4 minutes";
+const RESPONSE_TIMEOUT: DayReviewGenerationInput["responseTimeout"] = "2 minutes";
 
 export type RsiAutoVerifierGenerate = (input: {
   readonly modelSelection: ModelSelection;
@@ -166,6 +166,7 @@ export const makeRsiAutoVerifier =
         inputTokens: usage.inputTokens ?? 0,
         outputTokens: usage.outputTokens ?? 0,
         cachedTokens: 0,
-        usdCost: usage.costUsd ?? null,
+        // Omitted, not null, when the runner reports no cost: telemetry then prices the tokens.
+        ...(usage.costUsd === undefined ? {} : { usdCost: usage.costUsd }),
       } satisfies RsiVerifierRunResult;
     });

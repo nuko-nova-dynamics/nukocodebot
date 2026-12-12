@@ -946,7 +946,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   const defaultVerifierTimeoutMs = options.verifierTimeoutMs ?? DEFAULT_RSI_VERIFIER_TIMEOUT_MS;
   const pendingVerificationTimeoutMs =
     options.pendingVerificationTimeoutMs ?? DEFAULT_PENDING_VERIFICATION_TIMEOUT_MS;
-  const runVerifier = options.runVerifier ?? (yield* productionVerifier(projectionsOpt));
+  const productionRunVerifier =
+    options.runVerifier === undefined ? yield* productionVerifier(projectionsOpt) : undefined;
+  // The Bot's own model may verify only what the owner still approves; anything else needs an
+  // independent reviewer.
+  const verifierFor = (item: RsiImprovement) =>
+    options.runVerifier ??
+    (item.requiresOwnerApproval && item.riskTier !== "auto_safe" ? productionRunVerifier : undefined);
   yield* ensureRsiTables(sql);
   yield* ensureExperimentLedgerTable(sql);
 
@@ -2664,6 +2670,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       });
     }
 
+    // A failure that lands after a re-evaluation must not reject the newer evaluation.
+    const evaluatedRevision = (yield* getImprovementApprovalMeta(
+      sql,
+      input.botThreadId,
+      item.id,
+    ).pipe(Effect.orElseSucceed(() => null)))?.approvalRevision;
+
     const outcome = yield* runRsiVerifierStep({
       improvement: item,
       timeoutMs: input.timeoutMs ?? defaultVerifierTimeoutMs,
@@ -2681,6 +2694,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         durationMs: outcome.durationMs,
         verifierThreadId: outcome.verifierThreadId,
         verifierModel: outcome.verifierModel,
+        ...(evaluatedRevision === undefined ? {} : { expectedApprovalRevision: evaluatedRevision }),
       });
       return { improvement: failedItem, outcome };
     }
@@ -3740,6 +3754,19 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           }
         }
 
+        // Evaluated before a restart or an upgrade: verify it now instead of letting it time out.
+        const strandedVerifier =
+          !handledByRunCheck && boundVerifierThreadId === null && item.holdoutPassed === true
+            ? verifierFor(item)
+            : undefined;
+        if (strandedVerifier !== undefined) {
+          yield* runImprovementVerification({
+            botThreadId: item.botThreadId,
+            improvementId: item.id,
+            run: () => strandedVerifier(item),
+          }).pipe(Effect.ignore);
+          continue;
+        }
         if (!handledByRunCheck) {
           const elapsedMs = Number.isFinite(updatedMs) ? nowMs - updatedMs : 0;
           if (Number.isFinite(updatedMs) && elapsedMs >= pendingVerificationTimeoutMs) {
@@ -4159,9 +4186,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             } else if (
               evaluated !== null &&
               evaluated.improvement.holdoutPassed === true &&
-              runVerifier !== undefined
+              verifierFor(evaluated.improvement) !== undefined
             ) {
-              const verifierFn = runVerifier;
+              const verifierFn = verifierFor(evaluated.improvement)!;
               yield* runImprovementVerification({
                 botThreadId: botId,
                 improvementId: queued.id,

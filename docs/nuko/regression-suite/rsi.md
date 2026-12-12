@@ -12,4 +12,4 @@ None.
 
 | Fix  | Bug it fixed | Tests (`regression/rsi/…`) |
 | ---- | ------------ | --------------------------- |
-| #683 | Production RSI never ran a verifier, so every candidate that passed its holdout sat until the 2-hour pending timeout rejected it as "Verifier timed out", with no verifier thread or model recorded. | `autoVerifier`: "#683 production reconcile verifies a holdout-passing candidate on the Bot's model"; "#683 production reconcile records the verifier's rejection and its reason" |
+| #683 | Production RSI never ran a verifier, so every candidate that passed its holdout sat until the 2-hour pending timeout rejected it as "Verifier timed out", with no verifier thread or model recorded. | `autoVerifier`: 4 tests prefixed "#683" (approve, reject, a candidate evaluated before a restart, and no self-verification of an auto-safe policy) |
