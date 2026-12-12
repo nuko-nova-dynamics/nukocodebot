@@ -53,6 +53,8 @@ interface BotTimelineRowsOptions {
   readonly chatRunIds: ReadonlySet<string>;
   readonly foldedQuestionIds?: ReadonlySet<string>;
   readonly developerView?: boolean;
+  /** nuko: the Conversations layout folds settled turns' work. */
+  readonly foldTurns?: boolean;
 }
 
 interface TimelineRowsEntry {
@@ -62,6 +64,7 @@ interface TimelineRowsEntry {
   readonly chatRunIds: ReadonlySet<string> | null; // nuko:
   readonly foldedQuestionIds: ReadonlySet<string> | null; // nuko:
   readonly developerView: boolean; // nuko:
+  readonly foldTurns: boolean; // nuko:
 }
 
 function createRowsProjector() {
@@ -87,6 +90,7 @@ function createRowsProjector() {
     const chatRunIds = bot?.chatRunIds ?? null; // nuko:
     const foldedQuestionIds = bot?.foldedQuestionIds ?? null; // nuko:
     const developerView = bot?.developerView === true; // nuko:
+    const foldTurns = bot?.foldTurns === true; // nuko:
     const reusable = current?.identity === identity && current.locale === locale ? current : null;
     const previous = reusable?.projection ?? null;
     if (
@@ -94,7 +98,8 @@ function createRowsProjector() {
       sameRowsInput(reusable.projection.input, input) &&
       sameRunIds(reusable.chatRunIds, chatRunIds) && // nuko:
       sameRunIds(reusable.foldedQuestionIds, foldedQuestionIds) && // nuko:
-      reusable.developerView === developerView // nuko:
+      reusable.developerView === developerView && // nuko:
+      reusable.foldTurns === foldTurns // nuko:
     ) {
       return reusable.projection.rows;
     }
@@ -112,10 +117,19 @@ function createRowsProjector() {
               bot.suppressGreetingRow,
               bot.environmentId,
               developerView,
+              foldTurns,
             ),
           }
         : deriveMessagesTimelineRowsWithState(input, previous, resolve);
-    current = { identity, locale, projection, chatRunIds, foldedQuestionIds, developerView };
+    current = {
+      identity,
+      locale,
+      projection,
+      chatRunIds,
+      foldedQuestionIds,
+      developerView,
+      foldTurns,
+    };
     return projection.rows;
   };
 }

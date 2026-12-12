@@ -11,6 +11,7 @@ import { BotAvatar } from "./BotAvatar";
 import { resolveBotStatus } from "./botStatus";
 import { useBotAvatarReaction } from "./useBotAvatarReaction";
 import { useBotBoard } from "./useBotBoard";
+import { useNukoConversations } from "~/nuko/layout/nukoLayout"; // nuko:
 
 export function BotHeaderAvatar(props: { threadRef: ScopedThreadRef }) {
   const bot = useQuietThreadShell(props.threadRef);
@@ -18,6 +19,7 @@ export function BotHeaderAvatar(props: { threadRef: ScopedThreadRef }) {
   const status = bot === null ? null : resolveBotStatus(bot, board);
   const { pose } = useBotAvatarReaction(scopedThreadKey(props.threadRef), status?.state ?? "idle");
   const [hovered, setHovered] = useState(false);
+  const conversations = useNukoConversations(); // nuko: a bigger face, as a messages app shows
   if (bot === null || status === null) return null;
   return (
     <span
@@ -36,7 +38,7 @@ export function BotHeaderAvatar(props: { threadRef: ScopedThreadRef }) {
           choice={bot.botConfig?.avatar}
           state={pose}
           mood={status.mood}
-          size={22}
+          size={conversations ? 26 : 22}
           live
           followPointer
           act={hovered ? "greet" : null}

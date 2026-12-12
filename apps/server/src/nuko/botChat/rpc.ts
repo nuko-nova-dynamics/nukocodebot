@@ -37,6 +37,7 @@ import { NukoBotToolsService } from "../botTools/tag.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { ProposalService } from "../proposals/ProposalService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
+import { nukoProposalsWaiting } from "./proposalsWaiting.ts";
 import { NukoQuestionDelivery } from "./questions.ts";
 import { NukoDraftMail } from "../behest/draftMail.ts";
 import { ownerWords } from "../owner.ts";
@@ -215,6 +216,18 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
       ),
     [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: () =>
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.questionsWaiting,
+    [NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]: () =>
+      Stream.zipLatest(
+        Option.isNone(service) ? Stream.succeed([]) : service.value.proposalsWaiting,
+        Option.isNone(proposals)
+          ? Stream.succeed([])
+          : proposals.value.pendingWaiting.pipe(
+              Stream.mapError((error) => new NukoBotChatError({ message: error.message })),
+            ),
+      ).pipe(
+        Stream.map(([open, pending]) => nukoProposalsWaiting(open, pending)),
+        Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)),
+      ),
     [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: (input: NukoMemoryUndoInput) =>
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.undo(input),
     [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: (input: NukoOpenWorkDismissInput) =>

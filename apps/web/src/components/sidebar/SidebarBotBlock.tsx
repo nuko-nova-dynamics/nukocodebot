@@ -33,6 +33,10 @@ import { NukoBotRoster } from "~/nuko/botUi/NukoBotRoster"; // nuko: pinned tile
 import { useNukoSidebarLayout } from "~/nuko/botUi/sidebarLayout"; // nuko:
 import { nukoArrangeRoster, type NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; // nuko:
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort"; // nuko:
+// nuko: the Conversations layout's Chats: the chief first, flat rows, counts of what needs Julio.
+import { useNukoConversations } from "~/nuko/layout/nukoLayout";
+import { chatsLeadBot, isPinnedBot, sortChatsPinned } from "~/nuko/layout/navModel.logic";
+import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
 
 type ThreadContextMenuHandler = (
   threadRef: ScopedThreadRef,
@@ -58,6 +62,7 @@ function BotRow(props: {
   depth?: number; // nuko:
   guide?: NukoTreeGuide | undefined; // nuko: lines to its manager and reports
   tile?: boolean; // nuko: a pinned Bot shows as a tile
+  needsYouCount?: number | undefined; // nuko: Conversations counts what needs Julio
   isActive: boolean;
   rename: SidebarRename;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -69,7 +74,8 @@ function BotRow(props: {
   const reaction = useBotAvatarReaction(scopedThreadKey(threadRef), status.state); // nuko: a finished Bot celebrates once
   // nuko: now and then the avatar plays one of its acts, and greets the pointer.
   const fidgeting = useBotFidget(status.state !== "thinking" && status.state !== "blocked");
-  const avatarPx = NukoBotRow.nukoBotAvatarSize(props.tile); // nuko:
+  const contact = props.needsYouCount !== undefined; // nuko:
+  const avatarPx = NukoBotRow.nukoBotAvatarSize(props.tile, contact); // nuko:
   const guides = <NukoTreeGuides guide={props.guide} avatarPx={avatarPx} />; // nuko:
   const avatar = nukoTreeIndent(
     props.depth, // nuko:
@@ -115,7 +121,7 @@ function BotRow(props: {
         );
       }}
       className={cn(
-        NukoBotRow.nukoBotRowClass(props.tile), // nuko:
+        NukoBotRow.nukoBotRowClass(props.tile, contact), // nuko:
         "relative", // nuko: for the tree lines
         props.isActive
           ? "bg-sidebar-row-active text-sidebar-foreground"
@@ -125,7 +131,13 @@ function BotRow(props: {
       {guides}
       {
         // nuko: avatar and name with the time and the start of the last message, or a tile.
-        <Body bot={props.bot} threadRef={threadRef} avatar={avatar} status={status} />
+        <Body
+          bot={props.bot}
+          threadRef={threadRef}
+          avatar={avatar}
+          status={status}
+          {...(props.needsYouCount === undefined ? {} : { needsYouCount: props.needsYouCount })}
+        />
       }
     </button>
   );
@@ -167,12 +179,20 @@ export function SidebarBotBlock(props: {
   const bots = props.botGroups.bots;
   // nuko: the arrangement Julio made, kept on every machine with a Bot.
   const { layout, canEdit } = useNukoSidebarLayout();
+  // nuko: in Conversations an unpinned chief still heads Chats, as a still tile; only real pins
+  // reorder, and the list no longer steps reports in.
+  const conversations = useNukoConversations();
+  const needsYou = useSharedNeedsYou(); // null in Classic: it counts nothing here
+  const hiddenKeys = new Set(layout?.hidden ?? []);
+  const lead = conversations ? chatsLeadBot(bots, (bot) => hiddenKeys.has(botKeyOf(bot))) : null;
   const roster = nukoArrangeRoster({
-    tree: nukoSidebarBotTree(bots),
+    tree: nukoSidebarBotTree(bots).filter((entry) => entry.bot !== lead),
     layout,
     keyOf: (bot) => scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id)),
-    isPinned: (bot) => bot.pinnedAt !== null,
-    sortPinned: sortPinnedThreadsByOrderKey,
+    isPinned: isPinnedBot,
+    sortPinned: conversations
+      ? (pinned) => sortChatsPinned(pinned, sortPinnedThreadsByOrderKey)
+      : sortPinnedThreadsByOrderKey,
   });
   // nuko: only the list in reporting order steps Bots in.
   const guides = nukoTreeGuides(roster.unassigned.map((entry) => entry.depth));
@@ -191,9 +211,10 @@ export function SidebarBotBlock(props: {
       <BotRow
         bot={entry.bot}
         board={board}
-        depth={entry.depth}
-        guide={tile ? undefined : guideOf.get(entry.key)}
+        depth={conversations ? 0 : entry.depth}
+        guide={tile || conversations ? undefined : guideOf.get(entry.key)}
         tile={tile}
+        needsYouCount={conversations ? (needsYou?.countByBot.get(entry.key) ?? 0) : undefined}
         isActive={isActive}
         rename={props.rename}
         onNavigate={props.onNavigate}
@@ -205,6 +226,9 @@ export function SidebarBotBlock(props: {
     <NukoBotRoster
       roster={roster}
       canEdit={canEdit}
+      {...(lead === null
+        ? {}
+        : { pinnedLead: <li>{renderBot({ bot: lead, key: botKeyOf(lead), depth: 0 }, true)}</li> })}
       render={{
         bot: renderBot,
         dragged: (bot) => (

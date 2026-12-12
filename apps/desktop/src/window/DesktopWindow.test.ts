@@ -48,6 +48,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
+import * as NukoGlassWindow from "../nuko/glassWindow.ts"; // nuko: Glass vibrancy
 import {
   PASSKEY_BRIDGE_ARGUMENT,
   PRIMARY_PASTE_DISABLED_ARGUMENT,
@@ -134,6 +135,7 @@ function makeFakeBrowserWindow() {
     }),
     restore: vi.fn(),
     setBackgroundColor: vi.fn(),
+    setVibrancy: vi.fn(), // nuko: Glass vibrancy
     setAutoHideCursor: vi.fn(),
     setFullScreen: vi.fn(),
     setOpacity: vi.fn(),
@@ -167,6 +169,8 @@ function makeFakeBrowserWindow() {
     setAutoHideCursor: window.setAutoHideCursor,
     setFullScreen: window.setFullScreen,
     setOpacity: window.setOpacity,
+    setBackgroundColor: window.setBackgroundColor, // nuko: Glass vibrancy
+    setVibrancy: window.setVibrancy, // nuko: Glass vibrancy
     webContentsListeners,
     webContentsOnce: webContents.once,
     windowListeners,
@@ -259,6 +263,8 @@ function layerTest(input: {
   }>;
   readonly primaryPasteEnabled?: boolean;
   readonly previewPasskeyBridgeEnabled?: boolean;
+  /** nuko: whether Glass was active when the app last saved its window material. */
+  readonly glassWindow?: boolean;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -364,6 +370,11 @@ function layerTest(input: {
         } satisfies ElectronShell.ElectronShell["Service"]),
         layerElectronTheme,
         layerElectronWindow,
+        // nuko: Glass vibrancy
+        NukoGlassWindow.layerTest({
+          platform: input.platform ?? environmentInput.platform,
+          glass: input.glassWindow ?? false,
+        }),
         Layer.succeed(DesktopPrimaryPaste.DesktopPrimaryPaste, {
           enabled: input.primaryPasteEnabled ?? true,
         }),
@@ -1047,5 +1058,112 @@ describe("DesktopWindow", () => {
           assert.equal(overlay.height, expectedHeight);
         }
       }),
+  );
+  // nuko: native vibrancy only while Glass is active, and only on macOS.
+  it.effect.each([
+    {
+      platform: "darwin" as const,
+      glassWindow: true,
+      expectedOptions: {
+        backgroundColor: "#00000000",
+        vibrancy: "under-window",
+        visualEffectState: "active",
+      },
+      expectedSync: { vibrancy: [["under-window"]], background: [["#00000000"]] },
+    },
+    {
+      platform: "darwin" as const,
+      glassWindow: false,
+      expectedOptions: {
+        backgroundColor: "#ffffff",
+        vibrancy: undefined,
+        visualEffectState: "active",
+      },
+      expectedSync: { vibrancy: [[null]], background: [["#ffffff"]] },
+    },
+    {
+      platform: "linux" as const,
+      glassWindow: true,
+      expectedOptions: {
+        backgroundColor: "#ffffff",
+        vibrancy: undefined,
+        visualEffectState: undefined,
+      },
+      expectedSync: { vibrancy: [], background: [["#ffffff"]] },
+    },
+    {
+      platform: "win32" as const,
+      glassWindow: true,
+      expectedOptions: {
+        backgroundColor: "#ffffff",
+        vibrancy: undefined,
+        visualEffectState: undefined,
+      },
+      expectedSync: { vibrancy: [], background: [["#ffffff"]] },
+    },
+  ])(
+    "gives the $platform main window its material (Glass saved: $glassWindow)",
+    ({ platform, glassWindow, expectedOptions, expectedSync }) =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createdWindowOptions: Array<Electron.BrowserWindowConstructorOptions> = [];
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform,
+          createdWindowOptions,
+          glassWindow,
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.createMain;
+          yield* desktopWindow.syncAppearance;
+        }).pipe(Effect.provide(layer));
+
+        assert.equal(createdWindowOptions.length, 1);
+        const options = createdWindowOptions[0];
+        assert.deepStrictEqual<unknown>(
+          {
+            backgroundColor: options?.backgroundColor,
+            vibrancy: options?.vibrancy,
+            visualEffectState: options?.visualEffectState,
+          },
+          expectedOptions,
+        );
+        // The window keeps its native frame and shadow; vibrancy alone makes it translucent.
+        assert.isUndefined(options?.transparent);
+        assert.deepStrictEqual(fakeWindow.setVibrancy.mock.calls, expectedSync.vibrancy);
+        assert.deepStrictEqual(fakeWindow.setBackgroundColor.mock.calls, expectedSync.background);
+      }),
+  );
+
+  it.effect("keeps windows other than the app's opaque when Glass is active", () =>
+    Effect.gen(function* () {
+      const appWindow = makeFakeBrowserWindow();
+      const otherWindow = makeFakeBrowserWindow();
+      const layer = layerTest({
+        window: appWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        platform: "darwin",
+        glassWindow: true,
+        appearanceWindows: [
+          { window: appWindow.window, titleBarOverlay: false },
+          { window: otherWindow.window, titleBarOverlay: false },
+        ],
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.createMain;
+        yield* desktopWindow.syncAppearance;
+      }).pipe(Effect.provide(layer));
+
+      assert.deepStrictEqual(appWindow.setVibrancy.mock.calls, [["under-window"]]);
+      assert.deepStrictEqual(otherWindow.setVibrancy.mock.calls, []);
+      assert.deepStrictEqual(otherWindow.setBackgroundColor.mock.calls, [["#ffffff"]]);
+    }),
   );
 });

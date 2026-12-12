@@ -3,9 +3,12 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { NukoBotChatEvent, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -21,6 +24,7 @@ import { graphitiFixture } from "../memory/graphiti.testkit.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import { nukoMemorySaved } from "./chatEvents.ts";
+import { decideProposalRow, insertProposal } from "./store.ts";
 import { nukoClip } from "./clip.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
 import { swapNukoOwner } from "../owner.ts";
@@ -99,6 +103,73 @@ it.effect("changes the instructions only when Julio picks Update, and Not now ke
     const again = yield* chat.decide({ threadId: botId, proposalId: declined, decision: "update" });
     assert.strictEqual(again.status, "dismissed");
     assert.strictEqual(yield* file.read, after);
+  }).pipe(withChat()),
+);
+
+it.effect("lists every Bot's open proposal for Needs you, until Julio decides it", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const file = yield* preferences;
+    yield* file.write(before);
+    const listed = (rows: ReadonlyArray<{ readonly botThreadId: string }>) =>
+      rows.map((row) => row.botThreadId);
+    // Two updates: the first read, then the one the proposal sends.
+    const updates = yield* Stream.take(chat.proposalsWaiting, 2).pipe(
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    yield* Effect.yieldNow;
+    const proposalId = yield* chat.propose({
+      botThreadId: botId,
+      base: before,
+      proposed: after,
+      reason: "",
+    });
+    const [first, second] = yield* Fiber.join(updates);
+    assert.deepStrictEqual(listed(first!), []);
+    assert.deepStrictEqual(second, [
+      { botThreadId: botId, proposalId, createdAt: second![0]!.createdAt },
+    ]);
+
+    yield* chat.decide({ threadId: botId, proposalId, decision: "dismiss" });
+    assert.deepStrictEqual(
+      listed(Option.getOrThrow(yield* Stream.runHead(chat.proposalsWaiting))),
+      [],
+    );
+  }).pipe(withChat()),
+);
+
+it.effect("shows an open proposal that is older than the chat's newest cards", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const sql = yield* SqlClient.SqlClient;
+    // The instructions every card was proposed against, so none is out of date.
+    yield* (yield* preferences).write(before);
+    const proposal = (proposalId: string, minute: number) =>
+      insertProposal(sql, {
+        proposal_id: proposalId,
+        bot_thread_id: botId,
+        created_at: DateTime.formatIso(DateTime.makeUnsafe(Date.UTC(2026, 0, 1, 0, minute))),
+        reason: "",
+        base_text: before,
+        proposed_text: after,
+        forAllBots: false,
+        removed: [],
+        added: [],
+      });
+    yield* proposal("still-open", 0);
+    // Sixty later cards, all decided: more than the chat lists.
+    for (let minute = 1; minute <= 60; minute++) {
+      yield* proposal(`decided-${minute}`, minute);
+      yield* decideProposalRow(sql, `decided-${minute}`, "dismissed", "2026-01-02T00:00:00.000Z");
+    }
+    const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+    const cards = state._tag === "Some" ? state.value.proposals : [];
+    assert.deepStrictEqual(
+      cards.filter((card) => card.status === "open").map((card) => card.proposalId),
+      ["still-open"],
+    );
+    assert.strictEqual(cards.length, 51);
   }).pipe(withChat()),
 );
 

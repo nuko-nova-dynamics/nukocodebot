@@ -38,6 +38,12 @@ import { nukoBotActionEventRow } from "~/nuko/botUi/botActions.logic"; // nuko:
 import { nukoMarkSentMessageRow } from "~/nuko/botUi/sentMessageRows.logic"; // nuko:
 import { nukoBotRunSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
 import { nukoAddRoutineRun } from "~/nuko/botUi/routineRunRows.logic"; // nuko:
+import { groupBotReplies, nukoFoldBotTurns } from "~/nuko/layout/botTurnFold.logic"; // nuko: Conversations
+import {
+  nukoAnswerHasOwnMessage,
+  nukoAnswerMessageIds,
+  nukoBotReceiptRow,
+} from "~/nuko/layout/botReceipts.logic"; // nuko: Conversations
 import {
   nukoBotPresence,
   nukoMessageTurnItemId,
@@ -46,7 +52,12 @@ import {
 
 export type BotTimelineRowsInput = Pick<
   MessagesTimelineRowsInput,
-  "timelineEntries" | "latestRun" | "runningRunId" | "isWorking" | "pendingApprovalRequestIds"
+  | "timelineEntries"
+  | "latestRun"
+  | "runningRunId"
+  | "isWorking"
+  | "pendingApprovalRequestIds"
+  | "expandedRunIds"
 >;
 
 /**
@@ -428,6 +439,8 @@ export function deriveBotTimelineRows(
   homeEnvironmentId?: EnvironmentId,
   /** When true, surfaces background Nuko/system activity and its replies clearly marked for debugging. */
   developerView = false,
+  /** The Conversations layout: settled turns fold their work into one line, and replies group. */
+  foldTurns = false,
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -504,6 +517,9 @@ export function deriveBotTimelineRows(
     greeting === null || suppressGreetingRow ? [] : [greetingRow(greeting, threadId)];
   const humanJoinedRuns = new Set<string>(knownChatRunIds);
   const humanSeenInWindow = new Set<string>();
+  const answerMessageIds = foldTurns
+    ? nukoAnswerMessageIds(input.timelineEntries)
+    : new Set<string>(); // nuko:
   const peerGap = createPeerGapBuffer();
   const flushPeerMarkers = () => {
     for (const marker of peerGap.flush()) {
@@ -651,18 +667,23 @@ export function deriveBotTimelineRows(
         }
       }
     }
+    // nuko: Conversations lets an answer sent as its own message stand alone.
+    if (foldTurns && nukoAnswerHasOwnMessage(entry, answerMessageIds)) continue;
     // Keep non-interactive memory noise from non-human background turns out of Julio's main chat,
     // even when history paging cuts off the run's starter prompt or wake notification.
     const quietBackground = isQuietBackgroundAction(entry, chatRunIds);
     if (quietBackground && !developerView) continue;
-    const row = botRow(
-      entry,
-      effectiveRules,
-      activeRunId,
-      input.pendingApprovalRequestIds,
-      developerView,
-      humanJoinedRuns,
-    );
+    const row =
+      // nuko: Conversations leaves an answered approval or question as one line saying how.
+      (foldTurns ? nukoBotReceiptRow(entry, input.pendingApprovalRequestIds) : null) ??
+      botRow(
+        entry,
+        effectiveRules,
+        activeRunId,
+        input.pendingApprovalRequestIds,
+        developerView,
+        humanJoinedRuns,
+      );
     if (row !== null) {
       flushPeerMarkers();
       rows.push(
@@ -673,6 +694,7 @@ export function deriveBotTimelineRows(
     }
   }
   flushPeerMarkers();
+  const chatLines = foldTurns ? nukoFoldBotTurns(rows, input, activeRunId, chatRunIds) : rows;
   // nuko: the Bot's presence row sits under its latest message whether it runs or not. A private
   // turn tells the user nothing, so its row stays idle; the header avatar still shows it busy.
   const chatRunId =
@@ -682,7 +704,7 @@ export function deriveBotTimelineRows(
     chatRunId === null
       ? null
       : findTurnStart(input.timelineEntries, chatRunId, input.latestRun?.userMessageId);
-  rows.push({
+  chatLines.push({
     kind: "bot-presence",
     id: threadId === undefined ? "bot-presence" : `bot-presence:${threadId}`,
     createdAt: null,
@@ -708,7 +730,8 @@ export function deriveBotTimelineRows(
           : { turnStartOrdinal: turnStart.ordinal }
         : { turnStartUnloaded: true as const }),
   });
-  return nukoMarkTimeGaps(groupOwnUserMessages(rows)); // nuko: times between groups
+  const grouped = groupOwnUserMessages(chatLines);
+  return nukoMarkTimeGaps(foldTurns ? groupBotReplies(grouped) : grouped); // nuko: times between groups
 }
 
 function greetingRow(greeting: BotGreeting, threadId?: string): MessagesTimelineRow {

@@ -14,6 +14,8 @@ import { ApprovalText } from "./ApprovalText";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 import { TimelineRowCtx } from "./timelineRowContext";
+import { NukoBotApprovalCard } from "~/nuko/layout/NukoBotApprovalCard"; // nuko:
+import { useNukoConversations } from "~/nuko/layout/nukoLayout"; // nuko:
 
 const APPROVAL_PRESENTATION = {
   command: {
@@ -32,13 +34,16 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
 }: {
   approval: PendingApproval;
 }) {
-  const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
+  const { respondingRequestIds, canOperateThread, onRespondToApproval, bot } = use(TimelineRowCtx);
   const m = useMessages();
+  const nukoConversations = useNukoConversations(); // nuko:
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = approval;
   const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;
   const canRespond = approval.responseCapability === "live";
+  // nuko: a Bot's own approval in the Conversations layout is the Desk's decision card.
+  if (bot !== null && nukoConversations) return <NukoBotApprovalCard approval={approval} />;
   return (
     <div
       role="group"

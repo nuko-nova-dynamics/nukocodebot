@@ -17,15 +17,25 @@ import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import { nukoChatDayKey } from "./botChatTimes.logic";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { NavCountBadge } from "../layout/navEntries";
 
 const ROW_AVATAR_PX = 32;
 const TILE_AVATAR_PX = 40;
+// The Conversations layout's Chats list reads like a messages app: bigger faces, roomier rows.
+const CONTACT_ROW_AVATAR_PX = 40;
+const CONTACT_TILE_AVATAR_PX = 48;
 
-export function nukoBotAvatarSize(tile = false): number {
+export function nukoBotAvatarSize(tile = false, contact = false): number {
+  if (contact) return tile ? CONTACT_TILE_AVATAR_PX : CONTACT_ROW_AVATAR_PX;
   return tile ? TILE_AVATAR_PX : ROW_AVATAR_PX;
 }
 
-export function nukoBotRowClass(tile = false): string {
+export function nukoBotRowClass(tile = false, contact = false): string {
+  if (contact) {
+    return tile
+      ? "flex w-[4.75rem] min-w-0 flex-col items-center rounded-lg px-1 pt-2 pb-1.5 text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
+      : "flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-2 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none";
+  }
   return tile
     ? "flex w-[4.5rem] min-w-0 flex-col items-center rounded-xl px-1 pt-2 pb-1.5 text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
     : "flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none";
@@ -192,6 +202,8 @@ function AvatarWithDot(props: {
   /** A stopped Bot's "!" says more; its amber dot leaves at once rather than shrink beside it. */
   stopped?: boolean;
   className?: string;
+  /** Conversations: the unread dot takes the layout's calm color; what needs Julio is a count. */
+  contact?: boolean;
 }) {
   const needsYou = props.needsYou === true && props.stopped !== true;
   const dot = useBotMarkPresence(props.unread || needsYou);
@@ -205,7 +217,7 @@ function AvatarWithDot(props: {
         <span
           className={cn(
             "absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar transition-colors duration-200 motion-reduce:transition-none",
-            amber ? "bg-warning" : "bg-primary",
+            amber ? "bg-warning" : props.contact ? "bg-(--nuko-unread)" : "bg-primary",
             botMarkClass(dot),
           )}
         >
@@ -230,7 +242,29 @@ type RowBodyProps = {
   threadRef: ScopedThreadRef;
   avatar: ReactNode;
   status: BotStatus;
+  /**
+   * Conversations: what needs Julio from this Bot, counted as the Desk counts it, shown as a
+   * count. Classic leaves it out and shows the "Needs you" badge.
+   */
+  needsYouCount?: number;
 };
+
+/** How many things need Julio, as a screen reader hears it with the count. */
+function useNeedsYouLabel(count: number): string | undefined {
+  const gt = useGT();
+  if (count <= 0) return undefined;
+  return gt`${plural({ count }, { one: part`${{ count }} needs you`, other: part`${{ count }} need you` })}`;
+}
+
+/** That the Bot stopped; in Conversations what needs Julio is the count at the line's end. */
+function StoppedMark(props: { status: BotStatus }) {
+  if (props.status.state !== "blocked") return null;
+  return (
+    <span className="shrink-0 text-2xs text-destructive-foreground">
+      <T>Stopped</T>
+    </span>
+  );
+}
 
 /**
  * A Bot's roster row: its avatar and name with the time of its chat's newest line, then the start
@@ -253,10 +287,15 @@ export function NukoSidebarBotRowBody(props: RowBodyProps) {
 
 function RowBody(props: RowBodyProps) {
   const line = nukoBotLatestLine(props.bot.botConfig);
-  const unread = nukoBotRowUnread(props.bot, props.status);
+  const contact = props.needsYouCount !== undefined;
+  const count = props.needsYouCount ?? 0;
+  const countLabel = useNeedsYouLabel(count);
+  const unread = contact
+    ? count === 0 && botHasUnseenMessage(props.bot)
+    : nukoBotRowUnread(props.bot, props.status);
   return (
     <>
-      <AvatarWithDot avatar={props.avatar} unread={unread} />
+      <AvatarWithDot avatar={props.avatar} unread={unread} contact={contact} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         {/* A name longer than the row wraps instead of being cut; the time stays on its first line. */}
         <span className="flex min-w-0 items-baseline gap-2">
@@ -271,7 +310,7 @@ function RowBody(props: RowBodyProps) {
           {line === undefined ? null : <LastMessageTime at={line.at} />}
         </span>
         <span className="flex min-w-0 items-center gap-1.5">
-          <StatusMark status={props.status} />
+          {contact ? <StoppedMark status={props.status} /> : <StatusMark status={props.status} />}
           {/* A long or translated label gives way before the preview, which keeps some room. */}
           <span className="min-w-0 shrink truncate empty:hidden">
             <NukoStandbyRowLabel threadRef={props.threadRef} />
@@ -284,6 +323,9 @@ function RowBody(props: RowBodyProps) {
           >
             {line?.text === undefined ? " " : <LatestLineText line={line} />}
           </span>
+          {contact ? (
+            <NavCountBadge count={count} {...(countLabel ? { label: countLabel } : {})} />
+          ) : null}
         </span>
       </span>
     </>
@@ -314,19 +356,40 @@ function NukoBotTileHover(props: RowBodyProps) {
 
 /** A pinned Bot: its avatar with the name under it. A hover shows its latest line. */
 export function NukoSidebarBotTileBody(props: RowBodyProps) {
-  const unread = nukoBotRowUnread(props.bot, props.status);
+  const contact = props.needsYouCount !== undefined;
+  const count = props.needsYouCount ?? 0;
+  const countLabel = useNeedsYouLabel(count);
+  const unread = contact
+    ? count === 0 && botHasUnseenMessage(props.bot)
+    : nukoBotRowUnread(props.bot, props.status);
   return (
     <SharedTooltipTrigger
       render={<span className="flex w-full min-w-0 flex-col items-center gap-1" />}
       label={<NukoBotTileHover {...props} />}
       side="right"
     >
-      <AvatarWithDot
-        avatar={props.avatar}
-        unread={unread}
-        needsYou={props.status.needsYou > 0}
-        stopped={props.status.state === "blocked"}
-      />
+      {contact ? (
+        <span className="relative flex shrink-0">
+          <AvatarWithDot
+            avatar={props.avatar}
+            unread={unread}
+            stopped={props.status.state === "blocked"}
+            contact
+          />
+          <NavCountBadge
+            count={count}
+            className="absolute -top-1 -right-1.5"
+            {...(countLabel ? { label: countLabel } : {})}
+          />
+        </span>
+      ) : (
+        <AvatarWithDot
+          avatar={props.avatar}
+          unread={unread}
+          needsYou={props.status.needsYou > 0}
+          stopped={props.status.state === "blocked"}
+        />
+      )}
       <span
         className={cn(
           "line-clamp-2 w-full text-center text-2xs break-words",
@@ -335,7 +398,7 @@ export function NukoSidebarBotTileBody(props: RowBodyProps) {
       >
         {props.bot.title}
       </span>
-      {props.status.needsYou > 0 ? (
+      {!contact && props.status.needsYou > 0 ? (
         <span className="sr-only">
           <StatusMark status={props.status} />
         </span>

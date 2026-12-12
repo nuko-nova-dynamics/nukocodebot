@@ -127,6 +127,9 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { BotPresenceTimelineRow, BotReplyHeader } from "../bot/BotTimelineRows";
+import { useNukoConversations } from "~/nuko/layout/nukoLayout"; // nuko:
+import { NukoBotReceiptTimelineRow } from "~/nuko/layout/NukoBotReceipt"; // nuko:
+import { NukoBotTurnFoldTimelineRow } from "~/nuko/layout/NukoBotTurnFold"; // nuko: Conversations folds a settled turn's work
 import {
   BOT_TIMELINE_WINDOW_SIZE,
   BOT_TIMELINE_WINDOW_STEP,
@@ -782,6 +785,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Do not synthesize phantom [bot-greeting, bot-presence] rows before the Bot's initial projection
   // arrives; otherwise restore settles on the placeholder rows and MVCP fights the real rows.
   const botDeveloperView = useClientSettings((settings) => settings.botDeveloperView);
+  const nukoConversations = useNukoConversations(); // nuko:
   const botDetailLoading = bot !== null && detailLoading && timelineEntries.length === 0;
   const botHasServerHistory = historyControls?.hasMoreHistory === true;
   const rawRows = useIncrementalTimelineRows(
@@ -816,6 +820,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           chatRunIds: botChatRunIds,
           foldedQuestionIds: botFoldedQuestionIds,
           developerView: botDeveloperView,
+          foldTurns: nukoConversations, // nuko:
         },
   );
   const allRows = botDetailLoading ? [] : rawRows;
@@ -2261,6 +2266,8 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
       {row.kind === "bot-presence" ? <BotPresenceTimelineRow row={row} /> : null}
+      {row.kind === "nuko-bot-turn-fold" ? <NukoBotTurnFoldTimelineRow row={row} /> : null}
+      {row.kind === "nuko-bot-receipt" ? <NukoBotReceiptTimelineRow row={row} /> : null}
       {row.kind === "nuko-routine-run" ? <NukoRoutineRunTimelineRow row={row} /> : null}
       {row.kind === "nuko-peer-chat" ? <NukoPeerChatTimelineRow row={row} /> : null}
     </>
@@ -2271,7 +2278,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       className={cn(
         isWorkLogRow || isWorkLogEvent
           ? undefined
-          : row.kind === "turn-fold" || row.kind === "working"
+          : row.kind === "turn-fold" || row.kind === "working" || row.kind === "nuko-bot-turn-fold" // nuko:
             ? "pb-1.5"
             : row.kind === "message" && row.groupedWithNext
               ? "pb-1"
@@ -2281,6 +2288,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                   row.kind === "worktree-setup" ||
                   row.kind === "event" ||
                   row.kind === "nuko-routine-run" || // nuko:
+                  row.kind === "nuko-bot-receipt" || // nuko:
                   row.kind === "nuko-peer-chat" || // nuko:
                   row.kind === "attempt-fold" ||
                   row.kind === "html-render" ||

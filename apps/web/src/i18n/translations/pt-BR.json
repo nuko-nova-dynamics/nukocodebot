@@ -20585,6 +20585,8 @@
   "72710f5a2462e0da": "cores bordas interface",
   "b6ed2aab885b4c44": "transparente transparência sólido menus caixas de diálogo editor de mensagens",
   "621bd3cfb98d4ac9": "vermelho verde azul laranja adições exclusões alterações contagens paleta daltonismo",
+  "df4296e2c092757b": "Layout",
+  "69373c6d4c4147e3": "bots primeiro conversas clássico início threads alternar contatos mensagens trabalhadores navegação barra de abas",
   "a85e5014889a9732": "largo largura total coluna layout mensagens editor de mensagens monitor",
   "43641551d79f7e37": "largo largura total em linha página renderizar gráfico painel artefato centralizado",
   "817c75fd131771b6": "personalizar mostrar ocultar painel cartão ambiente editor scripts branch pull request git alterações servidores automações linhagem uso limites 5 horas semanal cota tokens janela de contexto",
@@ -24519,9 +24521,12 @@
   "25946c2b7420a1c8": "Biblioteca",
   "e461eed665d6af85": "Growth",
   "4851490ac198d264": "Configurações",
+  "604b0f7efaf88e08": ["Abrir o perfil de ", ["name"]],
+  "27dcfdcb0d52edec": "Perfil",
   "f1ea75771a949e19": "Painel do Bot",
   "bc6d7c6f8a892c2c": "Computador",
   "ee0436bc4d711620": "Instruções e notas",
+  "db2fec7c6c08a6b4": "Trabalhadores",
   "f3053df2ecad8b42": "Pensando no assunto",
   "0cf014590d69a488": "Digitando…",
   "1c1683f3c66cfd96": "Waiting for you",
@@ -24727,6 +24732,16 @@
     ]
   ],
   "4fe54789faf18cbe": ["aguardando ", ["count"]],
+  "eb61a3b5f74c6a29": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " precisa de você"],
+        "other": [["count"], " precisam de você"]
+      }
+    ]
+  ],
   "7cda14a9e8aaefb0": "Stopped",
   "55a6c05d1e9b90fb": "Parou. Abra o chat dele para ver o que falhou.",
   "f4d4483a48cbef00": [
@@ -24816,6 +24831,186 @@
   "f9649beeafec6e58": "Continuar usando instaboxes no trabalho novo",
   "6a77dacb8b08077b": "Continuar usando instaboxes neste projeto",
   "80f48b43a49cbd81": "Parar de usar instaboxes",
+  "a59b666a4750fc28": "Nada precisa de você agora.",
+  "c2c09d04e04c26bc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Uma coisa precisa de você.",
+        "other": [["count"], " coisas precisam de você."]
+      }
+    ]
+  ],
+  "7f4e1a520bf41973": "Nenhum trabalhador em execução.",
+  "ce6aea161c6944c1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Um trabalhador está em execução.",
+        "other": [["count"], " trabalhadores estão em execução."]
+      }
+    ]
+  ],
+  "b69b776e2ea82a64": ["Não foi possível enviar para ", ["name"]],
+  "92403d398e73b3ef": ["Mensagem para ", ["name"]],
+  "3c1b66a2c683daa3": "Enviar",
+  "176f6bfdfddaaa0c": ["Agora outro Bot chamado ", ["name"], " recebe isto."],
+  "5b1b77c1ccb409d8": ["Agora isto vai para ", ["name"], ", não para ", ["previous"], "."],
+  "9052ba265117e4c0": ["Enviar para ", ["name"]],
+  "d9a65df12368f472": [["name"], ", precisam de você: ", ["count"]],
+  "7b095dc4fe960a03": ["Concluiu ", ["title"]],
+  "b390d301bd6f98f3": ["Começou ", ["title"]],
+  "c217dc5d1a28d92c": "Início",
+  "420495e182c8f41c": ["Mensagem para ", ["name"]],
+  "137bdeba9d9fb504": "Ainda não há Bots",
+  "79883c3019d76eec": "Um Bot conversa com você e executa threads por você. Crie um para começar.",
+  "c7db85f39cf0644e": "Os Bots vão trazer a próxima decisão para cá.",
+  "b6363a52eb8619d8": "Bots",
+  "41557df2d71f4807": "O que tem acontecido",
+  "ce97bf46c897b503": [["title"], " aguarda sua resposta"],
+  "eb535a7c68d647a0": "Propõe uma mudança nas instruções",
+  "0aee096b9bc92a22": "Tem uma sugestão para você",
+  "cb1114b72cd05d06": "Executar este comando?",
+  "c0242ad8f4c5315a": "Alterar este arquivo?",
+  "148b9f849222bc2d": "Ler este arquivo?",
+  "0ea5cc280f4f6412": "Conceder esta permissão?",
+  "317a1a3054e1cac5": "Dar acesso a este app?",
+  "d231433409420ba2": "Aprovado",
+  "1d14756c198f2f4b": "Recusado",
+  "8e4dcfa37c997fac": "Dispensado",
+  "8a1ae8e114974461": "Dispensar",
+  "1cfa1348897a7559": ["Você respondeu a ", ["name"]],
+  "1559d08dd752146e": "Enviado de novo",
+  "d9802316d50bf810": "Desatualizado: as instruções mudaram",
+  "8296c1767ef32016": "Atualizado",
+  "c842ad1c82fba522": "Agora não",
+  "aef83e73f199a71a": "Aceito",
+  "ef82e97e915dc485": "Abrir chat",
+  "a79ed0a130d1c8ec": "Abrir thread",
+  "56f4501a0300dfba": [
+    "Vai fazer: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6b67d75d1ab8e512": [
+    "Para ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "74a70575448e22cd": "Responder",
+  "12c9d56a3f3ef255": "Revisar rascunho",
+  "a13639131a8975e6": "Enviar de novo",
+  "247cb109014de4c2": "Remove",
+  "6b1da89bf7daab6e": "Atualizar",
+  "b8cad82e699d0e05": "Respondido",
+  "7e439b06c49b5a9e": ["Respondido: ", ["answer"]],
+  "5d24409e74501e89": ["e mais ", ["count"]],
+  "b69dbf16629e0357": "Responder no chat",
+  "29b143ea976f5e09": "Próxima",
+  "6830f355054728df": "Voltar",
+  "dca9524a6b823630": "Esta resposta tem um anexo no chat. Envie de lá.",
+  "d18cf680ff3692ff": "Não pode mais receber uma resposta. Abra o chat para ver por quê.",
+  "ec71cad63a8c1070": "Vidro",
+  "429439bf4bb0264b": "Escolha uma predefinição e personalize. Salvo neste dispositivo.",
+  "d764368f0faeeb7f": "Predefinição",
+  "362a9a664979f52a": [["preset"], ", com suas cores"],
+  "dee8a32ec929d93a": "Predefinição de vidro",
+  "4d86edd4ce20df89": "Céu",
+  "0a5ba54e6e464a3b": "Duas ou três cores, de cima para baixo. Elas aparecem através do vidro.",
+  "0d024ab724a2bac1": "Redefinir o céu para a predefinição",
+  "695ec681b1d63aa1": "Cor superior do céu",
+  "b93670f3cda643b0": "Cor do meio do céu",
+  "09b36dc6cb0e15fe": "Usar duas cores",
+  "f853854ee57bffbb": "Adicionar uma cor no meio do céu",
+  "918e4e77ebb5335e": "Cor inferior do céu",
+  "b398957d5740d61c": "Preenche botões e chaves. O texto de destaque usa um tom dela que continua legível.",
+  "2939928ab109b325": "Redefinir o destaque para a predefinição",
+  "fbbd52e733fb7d8f": "Transparência",
+  "cd21ce07c75a9db2": "Vidro mais claro mostra mais céu. O texto continua legível em qualquer ajuste.",
+  "918bdd1924e9eed3": "Redefinir a transparência para o padrão",
+  "2ab5f8b81a1fa373": "Desfoque",
+  "4ca5c73f60a89238": "No app para Mac, o macOS define o desfoque.",
+  "8fc4577d75431a6e": "O quanto o céu parece suave através do vidro.",
+  "cebb67d211cf8f42": "Redefinir o desfoque para o padrão",
+  "4b3b9879beb3d3c6": ["Matiz: ", ["color"]],
+  "1e8441d730a3aadf": ["Valor hex: ", ["color"]],
+  "95109fa805df43dc": "Redefinir para a predefinição",
+  "a43810c30daffbf9": "Aa",
+  "728f7e43435562f6": [["label"], ", precisam de você: ", ["count"]],
+  "fbe03f1483cba4b3": ["Ver todos (", ["count"], ")"],
+  "5a06944b3cd8eb05": "Travado",
+  "622a159ad0eabdcb": "Em execução",
+  "07666d7c51844529": "Principal",
+  "191733cdbbea0571": "Mais",
+  "d654e0bcbe068dc1": "Mostrar",
+  "0ed8f70f9943d977": "Executar este comando?",
+  "c44f387c2b351c67": "Alterar este arquivo?",
+  "df8dd070af5f0dad": "Ler este arquivo?",
+  "f080ad587feca762": "Conceder esta permissão?",
+  "7cd8ec01c4402f4c": "Dar acesso a este app?",
+  "e33903826a4fe292": ["Voltar para ", ["name"]],
+  "7414087d2cdf7d41": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " trabalhando"],
+        "other": [["count"], " trabalhando"]
+      }
+    ]
+  ],
+  "81ee74c391234be9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " precisa de você"],
+        "other": [["count"], " precisam de você"]
+      }
+    ]
+  ],
+  "620619f0624c69cc": "Aprovado",
+  "ae0873fbed218eb3": "Permitido nesta sessão",
+  "7ccb515f53b87857": "Permitido daqui em diante",
+  "6609558b353bd8a8": "Recusado",
+  "0fdcab32c1802cdb": "Cancelado",
+  "70c77fb80308ee8f": "Fechado sem resposta",
+  "c421c356e7161d9b": "Aprovação",
+  "c4eb50863d502b0b": "Respondido",
+  "5503d797f049f0c2": "Trabalhando",
+  "3a4cca53179983d1": "Precisam de você",
+  "049bc5e25f8f8fec": "Concluído",
+  "d72747f0fb846185": "Falhou",
+  "e5788d623dfc2a9a": "Parado",
+  "0d21598ffa2f8223": "Worker",
+  "770e8ef309df284b": "Clássico",
+  "c07896bed6d3f9a2": "Bots primeiro",
+  "9c3a225eb921b04c": "Bots primeiro abre nos seus Bots e no que precisa de você, com uma chave Bots | Threads no topo da barra lateral. Os chats dos Bots parecem mensagens e mostram seus trabalhadores.",
+  "ace106ddac0c2838": "Redefinir o layout para o padrão",
+  "c68cec0232ee1b47": "Layout",
+  "e50b22eaface7bf6": "Clássico (padrão)",
+  "b124cc433f991635": "Precisa de você",
+  "d3a9b42748b79f97": "Trabalhando",
+  "2df96870c7fd7fe0": "Concluído",
+  "5f208a8252ef5eca": [["title"], ", ", ["status"], ". Abrir em Threads"],
+  "7d9b15e50fc24d43": "Abrir em Threads",
+  "e553843281c38de5": "Nenhum trabalhador em execução para este Bot.",
+  "7330cc484fedcba6": [["seconds"], " s"],
+  "4631b8f5367da3b9": [["minutes"], " min"],
+  "4c158c94674a5272": [["hours"], " h"],
+  "0c811a4a1fa1b937": [["hours"], " h ", ["minutes"], " min"],
+  "c234a5e300be787a": ["Trabalhou ", ["duration"], ", ", ["workers"]],
+  "0af35d9fe4033428": ["Trabalhou ", ["duration"]],
+  "6e9f5a52e0829733": ["Trabalhou, ", ["workers"]],
+  "baff73597b98d521": "Bots",
+  "2b2364cbc39d2084": "Threads",
+  "62109eb39d14ac6e": "Mais",
   "6df44c1bce52342a": "Notify",
   "68c8eac3210c3f0b": "List only",
   "aea4fd5b37d76d8d": "Off",
@@ -25502,7 +25697,6 @@
   "ec289f371cbc21da": "Como estava o chat quando o principal foi copiado pela última vez",
   "99e7972964805ccd": "Enviando",
   "8719b49e6412b851": "Não confirmado. A reserva pode ter a mensagem ou não.",
-  "a13639131a8975e6": "Enviar de novo",
   "f183460f520b543c": "Voltar para o rascunho",
   "ba55cff4dd9c6cbd": [
     "O principal está inacessível. ",

@@ -55,6 +55,8 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useQuietThreadShell } from "../../state/entities";
 import { BotAvatar } from "../bot/BotAvatar";
 import { BotHeaderAvatar } from "../bot/BotHeaderAvatar";
+import { NukoBotHeaderStatus } from "~/nuko/layout/NukoBotHeaderStatus"; // nuko: Conversations
+import { NukoBackPill, useNukoBackPillBotId } from "~/nuko/layout/NukoBackPill"; // nuko: back to the Bot the user came from
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -124,6 +126,7 @@ export const ChatHeader = memo(function ChatHeader({
       : scopeThreadRef(activeThreadEnvironmentId, activeShell.groupedUnderThreadId),
   );
   const workerOfBot = leaderShell?.botConfig != null ? leaderShell : null;
+  const nukoBackBotId = useNukoBackPillBotId(); // nuko:
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -318,11 +321,13 @@ export const ChatHeader = memo(function ChatHeader({
       )}
       onContextMenu={handleHeaderContextMenu}
     >
+      {isBot ? null : <NukoBackPill /> /* nuko: */}
       <WorkspaceBreadcrumb
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
-        {workerOfBot !== null ? (
+        {workerOfBot !== null &&
+        workerOfBot.id !== nukoBackBotId /* nuko: the pill leads there */ ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
               <SharedTooltipTrigger
@@ -495,6 +500,9 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {isBot && renamingTitle === null ? (
+            <NukoBotHeaderStatus threadRef={activeThreadRef} /> // nuko:
+          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}

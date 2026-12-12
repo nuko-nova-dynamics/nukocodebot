@@ -194,8 +194,6 @@ export const make = Effect.gen(function* () {
         run.providerThreadId !== input.providerThreadId
       )
         return;
-      // nuko: a Bot compacts with its own summary instructions, so turn start never uses a copy.
-      if (nukoIsBot(yield* projections.getThreadShell(input.threadId), true)) return;
       const { providerThreads } = yield* projections.getThreadRecords(
         input.threadId,
         ["providerThreads"],
@@ -219,6 +217,13 @@ export const make = Effect.gen(function* () {
         input.unsupported.add(input.providerThreadId);
         return;
       }
+      // nuko: turn start never applies a copy to a Bot, which compacts with its own summary
+      // instructions. A provider that uses the copy itself (Pi) still prepares one.
+      if (
+        session.value.applyPreparedCompaction !== undefined &&
+        nukoIsBot(yield* projections.getThreadShell(input.threadId), true)
+      )
+        return;
       const source: BackgroundCompactionSource = {
         appThreadId: input.threadId,
         providerThreadId: providerThread.id,

@@ -4,6 +4,7 @@ import {
   type AuthEnvironmentScope,
   AuthProvidersManageScope,
   NUKO_BOT_CHAT_WS_METHODS,
+  type NukoProposalsWaiting,
   ThreadId,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -12,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Stream from "effect/Stream";
@@ -31,6 +33,7 @@ const tested = [
   NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
   NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal,
   NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
+  NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting,
 ] as const;
 const group = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
@@ -69,6 +72,10 @@ const makeRpcClient = (
         group.toLayerHandler(
           NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
           handlers[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal],
+        ),
+        group.toLayerHandler(
+          NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting,
+          handlers[NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting],
         ),
         RpcAuthorization.layer(scopes),
       ),
@@ -210,6 +217,61 @@ it.effect("lists and decides proactive proposals with read and operate scopes", 
       Layer.mergeAll(
         ProposalService.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
         Layer.mock(BotService.BotService)({ isBot: (id) => Effect.succeed(id === threadId) }),
+      ),
+    ),
+  ),
+);
+
+it.effect("lists every Bot's waiting proposals and suggestions to a reader, until decided", () =>
+  Effect.gen(function* () {
+    const proposals = yield* ProposalService.ProposalService;
+    const idle = ThreadId.make("bot:idle");
+    const queued = yield* proposals.propose({
+      botThreadId: idle,
+      dedupKey: "nightly-pr-digest",
+      title: "Nightly PR digest",
+      rationale: "You asked about PRs three evenings in a row.",
+      proposedAction: "Create a 19:00 routine.",
+    });
+    // The other Bot has only a change to its instructions waiting.
+    const chat = {
+      proposalsWaiting: Stream.make([
+        { botThreadId: threadId, proposalId: "p1", createdAt: "2026-11-01T08:00:00.000Z" },
+      ]),
+    } as unknown as NukoBotChat["Service"];
+    const handlers = yield* nukoBotChatRpcHandlers({} as AuthenticatedSession).pipe(
+      Effect.provideService(NukoBotChat, chat),
+    );
+    const reader = yield* makeRpcClient([AuthOrchestrationReadScope], handlers);
+    const updates = yield* Queue.unbounded<ReadonlyArray<NukoProposalsWaiting>>();
+    yield* reader[NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]({}).pipe(
+      Stream.runForEach((update) => Queue.offer(updates, update)),
+      Effect.forkScoped,
+    );
+    const first = yield* Queue.take(updates);
+    yield* proposals.dismiss(idle, queued.proposalId);
+    const second = yield* Queue.take(updates);
+
+    expect(first).toEqual([
+      {
+        threadId: idle,
+        proposals: [],
+        suggestions: [{ proposalId: queued.proposalId, createdAt: expect.any(String) }],
+      },
+      {
+        threadId,
+        proposals: [{ proposalId: "p1", createdAt: "2026-11-01T08:00:00.000Z" }],
+        suggestions: [],
+      },
+    ]);
+    // Dismissed, the suggestion leaves, and its Bot with it.
+    expect(second).toEqual([first[1]]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        ProposalService.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        Layer.mock(BotService.BotService)({ isBot: () => Effect.succeed(true) }),
       ),
     ),
   ),

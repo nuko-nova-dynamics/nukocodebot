@@ -400,6 +400,7 @@ import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko
 import { useNukoAwayPauseBanner } from "../nuko/routines/useNukoAwayPauseBanner"; // nuko:
 import { NukoPeerChatHeaderButton, NukoPeerChatOverlay } from "../nuko/botUi/NukoPeerChat"; // nuko:
 import { ThreadBoxBadge } from "../nuko/boxes/BoxBadge"; // nuko:
+import { NukoPhoneWorkerStrip } from "../nuko/layout/NukoWorkerCards"; // nuko:
 import { deriveBotPeerConversationsFromItems } from "./bot/botTimelineRows.logic"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
@@ -4246,6 +4247,9 @@ export default function ChatView(props: ChatViewProps) {
             />
           </header>
         )}
+        {isBotThread && activeThreadRef && !embedded ? (
+          <NukoPhoneWorkerStrip threadRef={activeThreadRef} /> // nuko: a phone's worker cards
+        ) : null}
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas

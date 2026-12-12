@@ -265,6 +265,8 @@ export function NukoBotRoster(props: {
   render: NukoRosterRender;
   /** Rows after the list (standby copies, New Bot). */
   footer: ReactNode;
+  /** A still tile ahead of the pinned Bots that never takes part in pin reordering. */
+  pinnedLead?: ReactNode;
 }) {
   const gt = useGT();
   const { roster, canEdit } = props;
@@ -566,15 +568,18 @@ export function NukoBotRoster(props: {
         onDragOver={onDragOver}
         onDragEnd={onDragEnd}
       >
-        {roster.pinned.length > 0 || (activeKey !== null && !contextDrag) ? (
+        {roster.pinned.length > 0 ||
+        props.pinnedLead !== undefined ||
+        (activeKey !== null && !contextDrag) ? (
           <DropList container={PINNED} tile label={gt`Pinned Bots`} highlight={crossDrop(PINNED)}>
-            {roster.pinned.length === 0 ? (
+            {props.pinnedLead}
+            {roster.pinned.length > 0 ? (
+              list(PINNED, roster.pinned, true)
+            ) : activeKey !== null && !contextDrag ? (
               <li className="w-full rounded-lg border border-dashed border-sidebar-border px-2 py-3 text-center text-2xs text-sidebar-muted-foreground">
                 <T>Drop here to pin</T>
               </li>
-            ) : (
-              list(PINNED, roster.pinned, true)
-            )}
+            ) : null}
           </DropList>
         ) : null}
         {roster.sections.map((section) => {

@@ -260,6 +260,13 @@ export const decideBotProposal = (
     RETURNING *
   `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))));
 
+/** Every Bot's pending proposals, oldest first, for Needs you. */
+export const listPendingProposalsWaiting = (sql: SqlClient.SqlClient) =>
+  sql<{ bot_thread_id: string; proposal_id: string; created_at: string }>`
+    SELECT bot_thread_id, proposal_id, created_at FROM nuko_bot_proposals
+    WHERE state = 'pending' ORDER BY created_at ASC, proposal_id ASC
+  `;
+
 export const listProposalsPendingWake = (sql: SqlClient.SqlClient) =>
   sql<ProposalRow>`
     SELECT * FROM nuko_bot_proposals

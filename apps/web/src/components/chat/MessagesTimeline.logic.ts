@@ -93,6 +93,7 @@ import {
 } from "@t3tools/shared/toolActivityCopy";
 import { isHostPath } from "@t3tools/shared/path";
 import { type NukoBotStep, nukoSameBotSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
+import { type NukoBotReceipt, nukoSameBotReceipt } from "~/nuko/layout/botReceipts.logic"; // nuko:
 import {
   type NukoBotPresence,
   nukoSameBotPresence,
@@ -629,6 +630,37 @@ type MessagesTimelineRowContent =
       turnStartUnloaded?: true;
       /** Where the running turn's start sits in history, so a gap after it can be filled. */
       turnStartOrdinal?: number;
+    }
+  | {
+      /**
+       * nuko: in the Conversations layout, a settled Bot turn's worker and tool lines folded into
+       * one line that opens them. The workers it lists stay folded when it opens; its other lines
+       * show again below it.
+       */
+      kind: "nuko-bot-turn-fold";
+      id: string;
+      createdAt: string;
+      runId: RunId;
+      durationMs: number | null;
+      /** The workers the turn started, in order, each listed on its own line when the fold opens. */
+      workers: ReadonlyArray<{
+        readonly id: string;
+        readonly threadId: ThreadId;
+        readonly title: string | null;
+      }>;
+      /** The tools the turn ran itself, each one quiet line when the fold opens. */
+      steps: ReadonlyArray<NukoBotStep>;
+      expanded: boolean;
+    }
+  | {
+      /**
+       * nuko: in the Conversations layout, one of the Bot's own approvals or questions the user
+       * answered, as one line saying how: "Approved: `git push`", "Answered: Strict schemas".
+       */
+      kind: "nuko-bot-receipt";
+      id: string;
+      createdAt: string;
+      receipt: NukoBotReceipt;
     }
   | {
       /** nuko: a Bot's routine ran, once or several times in a row; the line opens the routine. */
@@ -3188,6 +3220,28 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bp = b as typeof a;
       return a.createdAt === bp.createdAt && nukoSamePeerChatMarker(a.marker, bp.marker);
     }
+
+    case "nuko-bot-turn-fold": {
+      // nuko:
+      const bf = b as typeof a;
+      return (
+        a.createdAt === bf.createdAt &&
+        a.durationMs === bf.durationMs &&
+        a.expanded === bf.expanded &&
+        a.workers.length === bf.workers.length &&
+        a.workers.every(
+          (worker, index) =>
+            worker.id === bf.workers[index]!.id && worker.title === bf.workers[index]!.title,
+        ) &&
+        nukoSameBotSteps(a.steps, bf.steps)
+      );
+    }
+
+    case "nuko-bot-receipt": // nuko:
+      return (
+        a.createdAt === (b as typeof a).createdAt &&
+        nukoSameBotReceipt(a.receipt, (b as typeof a).receipt)
+      );
 
     case "bot-presence": // nuko:
       return (

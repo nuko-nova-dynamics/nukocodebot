@@ -44,6 +44,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useNukoConversations } from "~/nuko/layout/nukoLayout"; // nuko: a phone reaches these from More
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -234,6 +235,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
+  const nukoConversations = useNukoConversations(); // nuko:
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
@@ -281,7 +283,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             </span>
           </SidebarMenuButton>
         </SidebarMenuItem>
-      ) : (
+      ) : nukoConversations && isMobile ? null /* nuko: the tab bar's More holds these */ : (
         <>
           <SidebarUtilityItem
             icon={<SettingsIcon />}

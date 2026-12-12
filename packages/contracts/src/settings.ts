@@ -430,6 +430,11 @@ export const VoiceTranscriptionDestination = Schema.Union([
 ]);
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
+// nuko: the app's layout, a device preference like the theme. Classic is stock T3 Code.
+export const NukoLayout = Schema.Literals(["classic", "conversations"]);
+export type NukoLayout = typeof NukoLayout.Type;
+export const DEFAULT_NUKO_LAYOUT: NukoLayout = "classic";
+
 export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -565,6 +570,9 @@ export const ClientSettingsSchema = Schema.Struct({
   proactivePanelsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showSkillsInSlashMenu: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   boringSidebarEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // nuko: the app's layout. Classic is stock T3 Code; "conversations" (shown as Bots first) opens
+  // on the Bots, with a Bots | Threads switch, and Bot chats that read like Messages.
+  nukoLayout: NukoLayout.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_LAYOUT))),
   boringSidebarMultilineRows: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -2578,6 +2586,7 @@ export const ClientSettingsPatch = Schema.Struct({
   proactivePanelsEnabled: Schema.optionalKey(Schema.Boolean),
   showSkillsInSlashMenu: Schema.optionalKey(Schema.Boolean),
   boringSidebarEnabled: Schema.optionalKey(Schema.Boolean),
+  nukoLayout: Schema.optionalKey(NukoLayout), // nuko:
   boringSidebarMultilineRows: Schema.optionalKey(Schema.Boolean),
   threadPopoutWindowsEnabled: Schema.optionalKey(Schema.Boolean),
   toolCallVisibility: Schema.optionalKey(ToolCallVisibility),
