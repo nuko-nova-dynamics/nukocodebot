@@ -24,6 +24,7 @@ import {
   hostScriptFiles,
   keepLogs,
   probeHostDatabase,
+  regressionScript,
   type RemoteVerifyOptions,
 } from "./remote-verify.ts";
 import { extractVitePlusPin, makeBundle, snapshotKey } from "./shard-tests.ts";
@@ -160,9 +161,11 @@ export const macSteps = [
   "install",
   "i18n:check",
   "rebrand test",
+  "regression suite",
   "upstream baseline",
   "check:changed",
   "Bot and Nuko tests",
+  "t3 tests",
   "build and database upgrade",
 ] as const;
 
@@ -175,13 +178,28 @@ export function checkSteps(input: {
   rollback: string | null;
   upstreamMain: string;
   botsAndNuko: readonly string[];
+  t3Tests: readonly string[];
+  nukoMain: string;
   umask: number;
   timeoutSeconds: number;
 }): CheckStep[] {
-  const { base, rollback, upstreamMain, botsAndNuko, umask, timeoutSeconds } = input;
+  const { base, rollback, upstreamMain, botsAndNuko, t3Tests, nukoMain, umask, timeoutSeconds } =
+    input;
   const plain = header(umask);
   const tests = header(0o022);
   const allowed = `node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("/tmp/nuko-allowance.json", "utf8")).join("\\n"))'`;
+  // As on the host: the files the upstream baseline excused do not run, and no regression test is
+  // ever excused. A list that cannot be read fails the step; it never runs zero tests.
+  const excusedTests = (
+    list: string,
+    files: readonly string[],
+  ) => `${tests}cat > /tmp/${list}.json <<'JSON'
+${JSON.stringify(files)}
+JSON
+node -e 'const fs = require("fs"); const excused = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-allowance.json", "utf8")).filter((file) => !/\\.regression\\.test\\.[cm]?[jt]sx?$/.test(file))); for (const file of JSON.parse(fs.readFileSync("/tmp/${list}.json", "utf8"))) if (!excused.has(file)) console.log(file)' > /tmp/${list}.txt || exit 1
+mapfile -t files < /tmp/${list}.txt
+if [ \${#files[@]} -gt 0 ]; then vp test run "\${files[@]}"; fi
+`;
   const steps: CheckStep[] = [
     {
       name: "install",
@@ -199,6 +217,11 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
       timeoutSeconds: 1800,
     },
     {
+      name: "regression suite",
+      script: regressionScript(nukoMain, containerScripts),
+      timeoutSeconds: 2 * 3600,
+    },
+    {
       name: "upstream baseline",
       script: baselineScript(umask, upstreamMain, containerScripts),
       timeoutSeconds,
@@ -211,18 +234,11 @@ CHECK_CHANGED_TIMEOUT=${timeoutSeconds} CI=nuko-nightly-${upstreamMain} vp run c
       timeoutSeconds: 4 * 3600,
     },
     {
-      // As on the host: the files the upstream baseline excused do not run.
       name: "Bot and Nuko tests",
-      script: `${tests}cat > /tmp/nuko-bots.json <<'JSON'
-${JSON.stringify(botsAndNuko)}
-JSON
-# A list that cannot be read fails the step; it never runs zero tests.
-node -e 'const fs = require("fs"); const excused = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-allowance.json", "utf8"))); for (const file of JSON.parse(fs.readFileSync("/tmp/nuko-bots.json", "utf8"))) if (!excused.has(file)) console.log(file)' > /tmp/nuko-bots.txt || exit 1
-mapfile -t files < /tmp/nuko-bots.txt
-if [ \${#files[@]} -gt 0 ]; then vp test run "\${files[@]}"; fi
-`,
+      script: excusedTests("nuko-bots", botsAndNuko),
       timeoutSeconds: 2 * 3600,
     },
+    { name: "t3 tests", script: excusedTests("nuko-t3", t3Tests), timeoutSeconds: 2 * 3600 },
     {
       name: "build and database upgrade",
       script: buildScript(umask, base, rollback, containerScripts),
@@ -259,6 +275,7 @@ export type MacResult = {
 export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult> {
   const { repo, cwd, base, rollback, upstreamMain, selected, botsAndNuko, home, env, step, note } =
     options;
+  const { t3Tests, nukoMain } = options;
   const log = (line: string) => {
     console.log(`[mac-verify ${new Date().toISOString().slice(11, 19)}] ${line}`);
     note(line);
@@ -421,6 +438,8 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
         rollback,
         upstreamMain,
         botsAndNuko,
+        t3Tests,
+        nukoMain,
         umask: process.umask(),
         timeoutSeconds: Number(env.CHECK_CHANGED_TIMEOUT ?? 7200),
       }),

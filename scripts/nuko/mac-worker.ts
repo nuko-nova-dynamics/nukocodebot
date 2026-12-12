@@ -31,6 +31,7 @@ const hostScripts = "/opt/nuko-host/scripts/nuko";
 const hostScriptFiles = [
   "maintenance.ts",
   "test-baseline.ts",
+  "regression-check.ts",
   "upstream-test-failures.json",
   "runtime.sh",
 ];

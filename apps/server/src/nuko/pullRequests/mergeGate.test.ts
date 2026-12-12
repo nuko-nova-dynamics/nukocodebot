@@ -13,37 +13,9 @@ import {
   parsePullRequestFiles,
   parsePullRequestQuery,
 } from "./github.ts";
-import { type MergeGateInput, nukoMergeGate, nukoSensitiveArea } from "./mergeGate.ts";
+import { nukoMergeGate, nukoSensitiveArea } from "./mergeGate.ts";
+import { large, lowRisk } from "./mergeGate.testkit.ts";
 import { setNukoOwner } from "../owner.ts";
-
-const lowRisk: MergeGateInput = {
-  state: "OPEN",
-  isDraft: false,
-  mergeable: "MERGEABLE",
-  headSha: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
-  baseRef: "main",
-  baseSha: "a".repeat(40),
-  changedFiles: 2,
-  files: [
-    { path: "apps/web/src/components/Footer.tsx", additions: 12, deletions: 4 },
-    { path: "apps/web/src/components/Footer.test.tsx", additions: 20, deletions: 0 },
-  ],
-  checks: [{ name: "PR checks", outcome: "SUCCESS" }],
-  repositoryHasCi: true,
-  defaultBranch: "main",
-  mergeQueue: false,
-  localChecksPolicy: ReadOutcome.absent,
-  codexApproved: true,
-  reviewedSha: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
-  reviewedBase: "main",
-  reviewRound: 1,
-  openBlockers: 0,
-  openShould: 0,
-  proof: {
-    checks: [{ name: "vp run check:changed", result: "passed" }],
-    screenshots: ["https://github.com/user-attachments/assets/footer-before-after.png"],
-  },
-};
 
 describe("nukoMergeGate", () => {
   it("names another owner when merging waits for them", () => {
@@ -97,21 +69,6 @@ describe("nukoMergeGate", () => {
     expect(nukoMergeGate({ ...lowRisk, isDraft: true }).autoMerge).toBe(false);
   });
 
-  // 140 files and 7,000 lines: size alone no longer holds a merge (Julio, Dec 6 2026).
-  const large: MergeGateInput = {
-    ...lowRisk,
-    files: Array.from({ length: 140 }, (_, index) => ({
-      path: `apps/server/src/reports/report${index}.ts`,
-      additions: 40,
-      deletions: 10,
-    })),
-    changedFiles: 140,
-  };
-
-  it("lets a large, approved, fully checked pull request merge", () => {
-    expect(nukoMergeGate(large)).toEqual({ autoMerge: true, reasons: [], sensitive: [] });
-  });
-
   it("still holds a large pull request on a sensitive area, an open blocker, a failed check or unlisted files", () => {
     const withSchema = nukoMergeGate({
       ...large,
@@ -140,7 +97,10 @@ describe("nukoMergeGate", () => {
     const noChecks = {
       ...lowRisk,
       checks: [],
-      localChecksPolicy: ReadOutcome.present(["vp run check:changed"]),
+      localChecksPolicy: ReadOutcome.present({
+        localChecks: ["vp run check:changed"],
+        requiredStatuses: [],
+      }),
     };
     expect(nukoMergeGate({ ...noChecks, repositoryHasCi: false }).autoMerge).toBe(true);
     expect(
@@ -159,7 +119,10 @@ describe("nukoMergeGate", () => {
         ...noChecks,
         repositoryHasCi: false,
         checks: [{ name: "Vercel preview", outcome: "SUCCESS" }],
-        localChecksPolicy: ReadOutcome.present(["vp run check:changed", "vp run build"]),
+        localChecksPolicy: ReadOutcome.present({
+          localChecks: ["vp run check:changed", "vp run build"],
+          requiredStatuses: [],
+        }),
       }),
     ).toMatchObject({
       autoMerge: false,
@@ -177,6 +140,47 @@ describe("nukoMergeGate", () => {
     const unreadable = nukoMergeGate({ ...lowRisk, localChecksPolicy: ReadOutcome.unreadable() });
     expect(unreadable.autoMerge).toBe(false);
     expect(unreadable.reasons.join(" ")).toContain("could not verify");
+  });
+
+  it("requires each policy status to have succeeded on the head, with or without CI, whatever the proof says", () => {
+    const status = "nuko/regression-suite";
+    const gated = {
+      ...lowRisk,
+      localChecksPolicy: ReadOutcome.present({
+        localChecks: ["vp run check:changed"],
+        requiredStatuses: [status],
+      }),
+      // The worker's own report of the suite never stands in for GitHub's record.
+      proof: {
+        ...lowRisk.proof,
+        checks: [...lowRisk.proof.checks, { name: status, result: "passed" as const }],
+      },
+    };
+    const reason = (state: string) =>
+      `The regression suite has not passed on 3f2a9c1d0e4b: ${status} is ${state}. Run \`vp run nuko:regression -- --post-status <full head SHA>\` on a clean checkout of the head, then check again.`;
+    for (const repositoryHasCi of [true, false]) {
+      expect(nukoMergeGate({ ...gated, repositoryHasCi }).reasons).toContain(reason("missing"));
+      for (const [outcome, state] of [
+        ["PENDING", "pending"],
+        ["IN_PROGRESS", "pending"],
+        ["FAILURE", "failure"],
+        ["NEUTRAL", "neutral"],
+      ] as const)
+        expect(
+          nukoMergeGate({
+            ...gated,
+            repositoryHasCi,
+            checks: [...gated.checks, { name: status, outcome }],
+          }).reasons,
+        ).toContain(reason(state));
+      expect(
+        nukoMergeGate({
+          ...gated,
+          repositoryHasCi,
+          checks: [...gated.checks, { name: status, outcome: "SUCCESS" }],
+        }).autoMerge,
+      ).toBe(true);
+    }
   });
 
   it("checks both ends of a rename, so a migration moved out of its folder still counts", () => {
@@ -262,20 +266,6 @@ describe("nukoMergeGate", () => {
     ]);
   });
 
-  it("leaves ordinary code, UI, and docs paths alone", () => {
-    for (const path of [
-      "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
-      "packages/contracts/src/OrchestrationV2DomainEvent.ts",
-      "apps/web/src/env.ts",
-      "apps/mobile/src/lib/designTokens.ts",
-      "apps/web/src/components/settings/SubscriptionList.tsx",
-      "apps/web/src/components/chat/Composer.tsx",
-      "docs/user/bots.md",
-    ]) {
-      expect(nukoSensitiveArea(path), path).toBeNull();
-    }
-  });
-
   it.each([
     "apps/server/src/nuko/constitution/preAction.ts",
     "apps/server/src/nuko/constitution/dec6RsiMergeGateReplay.test.ts",
@@ -330,9 +320,23 @@ describe("nukoMergeGate", () => {
 
 describe("GitHub reads", () => {
   it("parses merge policies, renamed files, PR queries, and unreadable policy states", () => {
-    expect(parseMergePolicy('{"localChecks":["vp run check:changed"]}')).toEqual([
-      "vp run check:changed",
-    ]);
+    expect(parseMergePolicy('{"localChecks":["vp run check:changed"]}')).toEqual({
+      localChecks: ["vp run check:changed"],
+      requiredStatuses: [],
+    });
+    expect(
+      parseMergePolicy(
+        '{"localChecks":["vp run check:changed"],"requiredStatuses":["nuko/regression-suite"]}',
+      ),
+    ).toEqual({
+      localChecks: ["vp run check:changed"],
+      requiredStatuses: ["nuko/regression-suite"],
+    });
+    // A malformed requiredStatuses voids the whole policy, which then refuses every merge.
+    for (const statuses of ['"nuko/regression-suite"', '[""]', '[" nuko/regression-suite"]', "[7]"])
+      expect(
+        parseMergePolicy(`{"localChecks":["vp run check:changed"],"requiredStatuses":${statuses}}`),
+      ).toBeNull();
     expect(parseMergePolicy('{"localChecks":[]}')).toBeNull();
     expect(parseMergePolicy('{"localChecks":["vp run check:changed", 7]}')).toBeNull();
     expect(parseMergePolicy("not json")).toBeNull();
@@ -450,7 +454,7 @@ describe("GitHub reads", () => {
     const entry = (mode: number, text: unknown) =>
       payload({ entries: [{ name: "nuko-merge.json", type: "blob", mode, object: { text } }] });
     expect(parseMergePolicyTree(entry(33188, '{"localChecks":["vp run check:changed"]}'))).toEqual(
-      ReadOutcome.present(["vp run check:changed"]),
+      ReadOutcome.present({ localChecks: ["vp run check:changed"], requiredStatuses: [] }),
     );
     expect(
       parseMergePolicyTree(entry(40960, '{"localChecks":["vp run check:changed"]}'))._tag,

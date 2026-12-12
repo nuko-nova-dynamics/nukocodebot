@@ -700,6 +700,11 @@ export default defineConfig({
         rules: { "t3code/no-raw-box-commands": "error" },
       },
       {
+        // nuko: regression tests always run and name their fix; see docs/nuko/regression-suite.md.
+        files: ["**/*.regression.test.{ts,tsx}"],
+        rules: { "t3code/regression-test-conventions": "error" },
+      },
+      {
         // The client RPC, the layer that builds it, and the tests that stand in for a person.
         files: [
           "apps/server/src/ws.ts",

@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- runs the generated git check on real repositories.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, it } from "@effect/vitest";
@@ -13,34 +12,14 @@ import {
   deleteReason,
   pullRequestUrl,
 } from "./lifetimeRules.ts";
-
-const idle = { watching: 0, turn_ended_at: "2026-12-09T18:00:00.000Z", settled_at: null };
-const now = Date.parse("2026-12-09T18:30:00.000Z");
-const top = { parent_thread_id: null };
-
-it("keeps a top-level box until it settles or every pull request merged", () => {
-  const rule = (
-    life: { watching: number; turn_ended_at: string | null; settled_at: string | null },
-    states: Array<string | null>,
-  ) =>
-    deleteReason({
-      row: top,
-      life,
-      pullRequests: states.map((state) => ({ state })),
-      parentSettled: false,
-      nowMs: now,
-    });
-  assert.equal(rule(idle, []), null, "finished with nothing linked: kept until settled");
-  assert.equal(rule(idle, ["open"]), null, "an open pull request keeps it");
-  assert.equal(rule(idle, ["merged", "closed"]), null, "a closed one is not merged");
-  assert.equal(rule(idle, ["merged", "merged"]), "merged");
-  assert.equal(rule({ ...idle, settled_at: "2026-12-09T18:01:00.000Z" }, ["open"]), "settled");
-  assert.equal(
-    rule({ watching: 1, turn_ended_at: null, settled_at: null }, ["merged"]),
-    null,
-    "a running turn keeps it",
-  );
-});
+import {
+  git,
+  idle,
+  inWorkFolder,
+  runCheck,
+  unsavedRepo,
+  untrackedIn,
+} from "./lifetimeRules.testkit.ts";
 
 it("ties a child box to its parent and gives it two hours after its run", () => {
   const child = { parent_thread_id: "parent" };
@@ -77,53 +56,6 @@ it("parses the box's git check and says what a delete would lose", () => {
   assert.include(gitCheckCommand("row-1", "/x/it's"), `'/x/it'\\''s'`);
   assert.include(gitCheckCommand("../evil;rm", null), "'/data/home/work/evilrm'/*");
 });
-
-/** Runs `body` with a fresh work folder, removed after. */
-const inWorkFolder = (body: (work: string) => void) => {
-  const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-box-work-"));
-  try {
-    body(work);
-  } finally {
-    NodeFS.rmSync(work, { recursive: true, force: true });
-  }
-};
-
-const git = (...args: Array<string>) =>
-  NodeChildProcess.execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
-    stdio: "pipe",
-  });
-
-/** A repository at `repo` with an untracked `notes.md`. */
-const unsavedRepo = (repo: string) => {
-  NodeFS.mkdirSync(repo, { recursive: true });
-  git("init", "-q", repo);
-  NodeFS.writeFileSync(NodePath.join(repo, "notes.md"), "unsaved\n");
-};
-
-/** The generated check, run by bash over `work`, as parsed; its exit code is not used. */
-const runCheck = (work: string, env: NodeJS.ProcessEnv = process.env) =>
-  parseGitCheck(
-    NodeChildProcess.spawnSync("bash", ["-c", gitCheckCommand("req-1", null, work)], {
-      encoding: "utf8",
-      env,
-    }).stdout,
-  );
-
-const untrackedIn = (state: ReturnType<typeof parseGitCheck>, repo: string) =>
-  state?.changes.some((line) => line.startsWith(`${repo}: ?? notes.md`)) === true;
-
-it("the git check finds unsaved work in retry and dot-named clone folders", () =>
-  inWorkFolder((work) => {
-    const repos = ["req-1/.github", "req-1/..app", "req-1-try-2/app"].map((folder) =>
-      NodePath.join(work, folder),
-    );
-    for (const repo of repos) unsavedRepo(repo);
-    const state = runCheck(work);
-    assert.isNotNull(state);
-    assert.sameMembers([...state!.repositories], repos);
-    for (const repo of repos) assert.isTrue(untrackedIn(state, repo), repo);
-    assert.include(lostWork(state!) ?? "", "3 uncommitted or untracked file(s)");
-  }));
 
 it("the git check finds a clone made in the request's folder itself", () =>
   inWorkFolder((work) => {

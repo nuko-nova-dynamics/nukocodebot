@@ -1,38 +1,21 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as DateTime from "effect/DateTime";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { McpSchema, McpServer } from "effect/ai";
-
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
-import * as CodexAdapter from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { ensureRoutine, runRoutineNow } from "./catchUpRoutine.ts";
 import { catchUpRoutinePrompt } from "./catchUpRoutinePrompt.ts";
@@ -44,6 +27,13 @@ import {
   registerNukoMaintenance,
 } from "./maintenanceStatus.ts";
 import * as RoutineService from "./routines/RoutineService.ts";
+import {
+  chief,
+  night,
+  localTime,
+  writeFailure,
+  emptyProjection,
+} from "./maintenanceStatus.testkit.ts";
 
 it.live("returns both maintenance results only to a bot caller or its heartbeat run", () =>
   Effect.gen(function* () {
@@ -141,54 +131,6 @@ it.live("returns both maintenance results only to a bot caller or its heartbeat 
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
-
-const chief = { id: ThreadId.make("chief"), projectId: ProjectId.make("project") };
-const night = "2026-11-28";
-const localTime = (hour: number) =>
-  DateTime.formatIso(
-    DateTime.makeZonedUnsafe(
-      { year: 2026, month: 12, day: 2, hour },
-      { timeZone: DateTime.zoneMakeLocal(), adjustForTimeZone: true },
-    ),
-  );
-
-const writeFailure = Effect.fn("test.writeMaintenanceFailure")(function* (
-  queue: string,
-  index: number,
-  overrides: {
-    readonly night?: string;
-    readonly cycle?: string;
-    readonly kind?: "update" | "catch-up";
-    readonly status?: "ok";
-    readonly reason?: string;
-  } = {},
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const id = `67c019ba-59cb-4d62-9f61-d077cabcbac${index}`;
-  const file = `${id}.json`;
-  yield* fs.writeFileString(
-    path.join(queue, file),
-    JSON.stringify({
-      id,
-      night,
-      at: `${overrides.night ?? night}T0${index}:00:00.000Z`,
-      kind: "catch-up",
-      status: "failed",
-      step: "Run changed-file checks",
-      reason: null,
-      logPath: path.join(queue, "nightly.log"),
-      commit: null,
-      upstream: { main: "c".repeat(40) },
-      ...overrides,
-    }),
-  );
-  return file;
-});
-
-const emptyProjection = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-  getMessagesById: () => Effect.succeed(new Map()),
-});
 
 it.effect("delivers failed jobs per cycle/kind and still honors legacy markers", () =>
   Effect.gen(function* () {
@@ -424,75 +366,6 @@ it.effect("records a failed check as the cycle's failure even when a restart end
     });
     expect(yield* fs.readDirectory(path.join(home, "maintenance-failures"))).toHaveLength(1);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-const instanceId = ProviderInstanceId.make("codex");
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexAdapter.CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("Maintenance tests do not open a provider session."),
-} satisfies ProviderAdapter.ProviderAdapterV2["Service"];
-const database = SqlitePersistence.layerMemory;
-const replay = ProviderReplayHarness.layerWithRegistry(
-  { name: "nuko-maintenance-replay" },
-  ProviderAdapterRegistry.layerFromAdapters([adapter]),
-  { databaseLayer: database, runEffectWorker: false },
-);
-const layerReplay = Layer.mergeAll(
-  ThreadManagementService.layer.pipe(
-    Layer.provide(replay),
-    Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(database))),
-    Layer.provide(ServerSettings.layerTest()),
-  ),
-  replay,
-  ProjectionStore.layer.pipe(Layer.provide(database), Layer.provide(NodeCrypto.layerDigest)),
-  NodeServices.layer,
-);
-
-it.effect("marks a newly accepted notice when its send reports a projection error", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-wakes-" });
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-chief"),
-      threadId: chief.id,
-      projectId: chief.projectId,
-      title: "Chief",
-      modelSelection: { instanceId, model: "test" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      botConfig: { enabled: true, muteChildren: false, chief: true },
-      createdBy: "user",
-      creationSource: "server",
-    });
-    const threads = yield* ThreadManagementService.ThreadManagementService;
-    const retryAfter = new Map<string, number>();
-    const file = yield* writeFailure(queue, 1);
-    const marker = `sent-${night}-catch-up`;
-    yield* deliverMaintenanceFailures(queue, [file], chief, threads.sendToThread, retryAfter);
-    expect(yield* fs.readDirectory(queue)).toEqual([marker]);
-    expect(retryAfter.size).toBe(0);
-
-    yield* fs.remove(path.join(queue, marker));
-    const replayFile = yield* writeFailure(queue, 2);
-    yield* deliverMaintenanceFailures(
-      queue,
-      [replayFile],
-      chief,
-      () => Effect.die("A stored notice must not be sent again."),
-      retryAfter,
-    );
-    expect(yield* fs.readDirectory(queue)).toEqual([marker]);
-    const { messages } = yield* orchestrator.getThreadRecords(chief.id, ["messages"]);
-    expect(messages.map(({ id }) => id)).toEqual([`nuko-maintenance:${night}-catch-up`]);
-  }).pipe(Effect.provide(layerReplay)),
 );
 
 it.effect("sends maintenance failures to the root chief even when the child is listed first", () =>

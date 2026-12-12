@@ -1,16 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  MessageId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestratorMcpThreadRun,
-} from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql/SqlClient";
-
-import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import {
   isReplyEchoOfStarter,
@@ -19,43 +10,7 @@ import {
   stripEchoedStarterText,
 } from "./workerReplies.ts";
 import { setNukoOwner } from "./owner.ts";
-
-const TS = "2026-12-09T22:14:02.096Z";
-
-const makeRun = (ordinal: number): OrchestratorMcpThreadRun => ({
-  runId: RunId.make(`run-${ordinal}`),
-  ordinal,
-  status: "completed",
-  providerInstanceId: ProviderInstanceId.make("claude_px"),
-  model: "claude-opus-5-5",
-  requestedAt: TS,
-  startedAt: TS,
-  completedAt: TS,
-});
-
-const makeLinkedScope = (input: {
-  readonly environmentId: string;
-  readonly threadId: string;
-  readonly title: string;
-}): McpInvocationScope => ({
-  environmentId: EnvironmentId.make("env:peer"),
-  requestNamespace: "peer-read",
-  thread: undefined,
-  client: {
-    sessionId: "session-1",
-    label: "hermes-home",
-    access: "full-access",
-    linked: true,
-    peerEnvironmentId: EnvironmentId.make(input.environmentId),
-    senderThread: {
-      environmentId: EnvironmentId.make(input.environmentId),
-      threadId: ThreadId.make(input.threadId),
-      title: input.title,
-    },
-  },
-  capabilities: new Set(["orchestration"]),
-  issuedAt: 0,
-});
+import { TS, makeRun, makeLinkedScope } from "./workerReplies.testkit.ts";
 
 describe("replyNeedsBot replay on Dec 9 lead thread", () => {
   // Real replies from lead thread "Lead (Opus): launch worker threads on instabox" on hopper,
@@ -693,58 +648,4 @@ describe("echo wake suppression", () => {
     expect(isReplyEchoOfStarter(reviewStarter, reviewStarter)).toBe(true);
     expect(replyNeedsBot(reviewStarter, "Nico", reviewStarter)).toBe(false);
   });
-
-  it.effect(
-    "drops pure echo runs in nukoWorkerReplyFields so they never wake the watching Bot",
-    () =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient;
-        const threadId = ThreadId.make("thread:echo-worker");
-        const botId = ThreadId.make("bot:nico");
-        const botEnv = EnvironmentId.make("env:hermes");
-        const scope = makeLinkedScope({
-          environmentId: botEnv,
-          threadId: botId,
-          title: "Nico",
-        });
-        yield* sql`
-        INSERT INTO orchestration_v2_projection_threads (
-          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
-          created_at, updated_at, payload_json
-        ) VALUES (
-          ${threadId}, 'project-1', 'Echo worker', 'claudeAgent', 'full-access', 'default',
-          ${TS}, ${TS}, ${JSON.stringify({ linkOrigin: { nukoBotThreadId: botId, nukoOriginEnvironmentId: botEnv } })}
-        )
-      `;
-        const runId = RunId.make("run-1");
-        const starterId = MessageId.make("msg-start-1");
-        yield* sql`
-        INSERT INTO orchestration_v2_projection_runs (
-          run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, payload_json
-        ) VALUES (
-          ${runId}, ${threadId}, 1, 'claudeAgent', NULL, 'completed', ${TS},
-          ${JSON.stringify({ userMessageId: starterId })}
-        )
-      `;
-        yield* sql`
-        INSERT INTO orchestration_v2_projection_messages (
-          message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
-        ) VALUES
-          (${starterId}, ${threadId}, ${runId}, 'user', 0, ${TS}, ${TS}, ${JSON.stringify({
-            linkedSender: { environmentId: botEnv, threadId: botId },
-            text: starter,
-          })}),
-          (${MessageId.make("msg-ans-1")}, ${threadId}, ${runId}, 'assistant', 0, ${TS}, ${TS}, ${JSON.stringify(
-            {
-              text: `Received:\n> ${starter.split("\n").join("\n> ")}`,
-            },
-          )})
-      `;
-
-        const result = yield* nukoWorkerReplyFields(scope, { threadId, nukoWatchAfter: 0 }, [
-          makeRun(1),
-        ]);
-        expect(result).toEqual({});
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
-  );
 });

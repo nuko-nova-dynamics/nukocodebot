@@ -108,6 +108,8 @@ describe("checkSteps", () => {
     rollback: "r".repeat(40),
     upstreamMain: "u".repeat(40),
     botsAndNuko: ["apps/server/src/nuko/a.test.ts"],
+    t3Tests: ["apps/server/src/b.test.ts"],
+    nukoMain: "m".repeat(40),
     umask: 0o077,
     timeoutSeconds: 7200,
   });
@@ -129,6 +131,18 @@ describe("checkSteps", () => {
     expect(script("check:changed")).toContain(`vp run check:changed ${"b".repeat(40)}`);
     expect(script("build and database upgrade")).toContain(`rollback: "${"r".repeat(40)}"`);
     expect(script("upstream baseline")).toContain("/opt/nuko-host/scripts/nuko/test-baseline.ts");
+  });
+
+  it("runs the regression suite from this host's copy before the long checks, and never excuses a regression test", () => {
+    const script = (name: string) => steps.find((step) => step.name === name)!.script;
+    expect(macSteps.indexOf("regression suite")).toBeLessThan(
+      macSteps.indexOf("upstream baseline"),
+    );
+    expect(script("regression suite")).toContain("/opt/nuko-host/scripts/nuko/regression-check.ts");
+    expect(script("regression suite")).toContain(`nukoMain: "${"m".repeat(40)}"`);
+    expect(script("t3 tests")).toContain("apps/server/src/b.test.ts");
+    for (const name of ["Bot and Nuko tests", "t3 tests"])
+      expect(script(name)).toContain("!/\\.regression\\.test\\.[cm]?[jt]sx?$/.test(file)");
   });
 
   it("fails the Bot and Nuko step when its file list cannot be built", () => {

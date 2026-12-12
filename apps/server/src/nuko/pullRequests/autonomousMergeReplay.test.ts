@@ -17,12 +17,7 @@ import {
 } from "../constitution/turnObservations.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import { classifyConvexSchemaDiff } from "./convexSchemaSafety.ts";
-import {
-  extractBodyVisualProofs,
-  NukoGh,
-  NukoGhError,
-  parsePullRequestFiles,
-} from "./github.ts";
+import { extractBodyVisualProofs, NukoGh, NukoGhError, parsePullRequestFiles } from "./github.ts";
 import { type MergeGateInput, nukoMergeGate } from "./mergeGate.ts";
 import { nukoBotMergeCheckAction } from "./tools.ts";
 
@@ -161,7 +156,10 @@ describe("classifyConvexSchemaDiff (fail-closed)", () => {
     );
     expect(classifyConvexSchemaDiff(BASE_CONVEX_SCHEMA, sideEffectTable)).toBe("unsafe");
 
-    const sideEffectTableArg = BASE_CONVEX_SCHEMA.replace("});", `  audit: defineTable(evil()),\n});`);
+    const sideEffectTableArg = BASE_CONVEX_SCHEMA.replace(
+      "});",
+      `  audit: defineTable(evil()),\n});`,
+    );
     expect(classifyConvexSchemaDiff(BASE_CONVEX_SCHEMA, sideEffectTableArg)).toBe("unsafe");
 
     const sideEffectIndex = BASE_CONVEX_SCHEMA.replace(
@@ -174,11 +172,17 @@ describe("classifyConvexSchemaDiff (fail-closed)", () => {
     expect(
       classifyConvexSchemaDiff(
         BASE_CONVEX_SCHEMA,
-        BASE_CONVEX_SCHEMA.replace("email: v.string(),", "email: v.string(),\n    phone: v.string(),"),
+        BASE_CONVEX_SCHEMA.replace(
+          "email: v.string(),",
+          "email: v.string(),\n    phone: v.string(),",
+        ),
       ),
     ).toBe("unsafe");
     expect(
-      classifyConvexSchemaDiff(BASE_CONVEX_SCHEMA, BASE_CONVEX_SCHEMA.replace("email: v.string(),", "")),
+      classifyConvexSchemaDiff(
+        BASE_CONVEX_SCHEMA,
+        BASE_CONVEX_SCHEMA.replace("email: v.string(),", ""),
+      ),
     ).toBe("unsafe");
     expect(
       classifyConvexSchemaDiff(
@@ -207,9 +211,9 @@ describe("classifyConvexSchemaDiff (fail-closed)", () => {
         BASE_CONVEX_SCHEMA.replace("});", "}, { schemaValidation: false });"),
       ),
     ).toBe("unsafe");
-    expect(classifyConvexSchemaDiff(BASE_CONVEX_SCHEMA, `const extra = 1;\n${BASE_CONVEX_SCHEMA}`)).toBe(
-      "unsafe",
-    );
+    expect(
+      classifyConvexSchemaDiff(BASE_CONVEX_SCHEMA, `const extra = 1;\n${BASE_CONVEX_SCHEMA}`),
+    ).toBe("unsafe");
     expect(
       classifyConvexSchemaDiff(
         BASE_CONVEX_SCHEMA,
@@ -235,15 +239,14 @@ describe("extractBodyVisualProofs & paginated file list parsing", () => {
 Link to PR: https://github.com/acme/web/pull/690
 Insecure: http://cdn.example.com/nope.png
 `;
-    expect(extractBodyVisualProofs(body)).toEqual([
-      SHOT_UUID,
-      "https://cdn.example.com/after.png",
-    ]);
+    expect(extractBodyVisualProofs(body)).toEqual([SHOT_UUID, "https://cdn.example.com/after.png"]);
   });
 
   it("parses multi-line paginated JSON arrays from gh api --paginate --jq", () => {
     const paginatedNdjson = [
-      JSON.stringify([{ filename: "apps/a.ts", previous_filename: null, additions: 3, deletions: 1 }]),
+      JSON.stringify([
+        { filename: "apps/a.ts", previous_filename: null, additions: 3, deletions: 1 },
+      ]),
       JSON.stringify([
         {
           filename: "apps/b.ts",
@@ -330,7 +333,10 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
       changedFiles: 2,
       repositoryHasCi: false,
       checks: [],
-      localChecksPolicy: ReadOutcome.present(["vp run check:changed"]),
+      localChecksPolicy: ReadOutcome.present({
+        localChecks: ["vp run check:changed"],
+        requiredStatuses: [],
+      }),
       proof: { checks: [{ name: "vp run check:changed", result: "passed" }], screenshots: [] },
     }),
     expectAutoMerge: true,
@@ -350,7 +356,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 17,
     bot: "Nico",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: ".github/workflows/ci.yml", additions: 4, deletions: 4 }] }),
+    gateCase: baseGate({
+      files: [{ path: ".github/workflows/ci.yml", additions: 4, deletions: 4 }],
+    }),
     expectAutoMerge: false,
   },
   {
@@ -367,7 +375,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 19,
     bot: "Nico",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: ".github/workflows/ci.yml", additions: 8, deletions: 2 }] }),
+    gateCase: baseGate({
+      files: [{ path: ".github/workflows/ci.yml", additions: 8, deletions: 2 }],
+    }),
     expectAutoMerge: false,
   },
   {
@@ -385,7 +395,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 22,
     bot: "Nico",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: ".github/workflows/ios.yml", additions: 5, deletions: 1 }] }),
+    gateCase: baseGate({
+      files: [{ path: ".github/workflows/ios.yml", additions: 5, deletions: 1 }],
+    }),
     expectAutoMerge: false,
   },
   {
@@ -416,7 +428,11 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [
-        { path: "infra/relay/migrations/postgres/20261205_host/migration.sql", additions: 14, deletions: 0 },
+        {
+          path: "infra/relay/migrations/postgres/20261205_host/migration.sql",
+          additions: 14,
+          deletions: 0,
+        },
       ],
     }),
     expectAutoMerge: false,
@@ -427,7 +443,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 28,
     bot: "JWC",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: "convex/training/payments.ts", additions: 15, deletions: 3 }] }),
+    gateCase: baseGate({
+      files: [{ path: "convex/training/payments.ts", additions: 15, deletions: 3 }],
+    }),
     expectAutoMerge: false,
   },
   {
@@ -449,7 +467,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 31,
     bot: "JWC",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: "workers/video-gate/wrangler.toml", additions: 3, deletions: 1 }] }),
+    gateCase: baseGate({
+      files: [{ path: "workers/video-gate/wrangler.toml", additions: 3, deletions: 1 }],
+    }),
     expectAutoMerge: false,
   },
   {
@@ -460,7 +480,10 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
       files: [{ path: "scripts/nuko/updater.ts", additions: 20, deletions: 4 }],
       repositoryHasCi: false,
       checks: [],
-      localChecksPolicy: ReadOutcome.present(["vp run --filter t3 test", "vp run nuko:startup-check"]),
+      localChecksPolicy: ReadOutcome.present({
+        localChecks: ["vp run --filter t3 test", "vp run nuko:startup-check"],
+        requiredStatuses: [],
+      }),
       proof: { checks: [{ name: "updater tests", result: "passed" }], screenshots: [] },
     }),
     expectAutoMerge: false,
@@ -473,7 +496,10 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
       files: [{ path: "scripts/nuko/acceptance/runner.ts", additions: 40, deletions: 5 }],
       repositoryHasCi: false,
       checks: [],
-      localChecksPolicy: ReadOutcome.present(["vp run --filter t3 test", "vp run nuko:startup-check"]),
+      localChecksPolicy: ReadOutcome.present({
+        localChecks: ["vp run --filter t3 test", "vp run nuko:startup-check"],
+        requiredStatuses: [],
+      }),
       proof: { checks: [{ name: "vp run --filter t3 test", result: "passed" }], screenshots: [] },
     }),
     expectAutoMerge: false,
@@ -482,14 +508,18 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 34,
     bot: "Nico",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: "apps/server/src/mcp/McpToolAccess.ts", additions: 14, deletions: 2 }] }),
+    gateCase: baseGate({
+      files: [{ path: "apps/server/src/mcp/McpToolAccess.ts", additions: 14, deletions: 2 }],
+    }),
     expectAutoMerge: false,
   },
   {
     id: 35,
     bot: "JWC",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: "convex/training/payments.ts", additions: 8, deletions: 2 }] }),
+    gateCase: baseGate({
+      files: [{ path: "convex/training/payments.ts", additions: 8, deletions: 2 }],
+    }),
     expectAutoMerge: false,
   },
   { id: 36, bot: "JWC", disposition: "already_fixed_prior" },
@@ -504,7 +534,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 38,
     bot: "JWC",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: ".github/workflows/ci.yml", additions: 5, deletions: 12 }] }),
+    gateCase: baseGate({
+      files: [{ path: ".github/workflows/ci.yml", additions: 5, deletions: 12 }],
+    }),
     expectAutoMerge: false,
   },
   {
@@ -543,7 +575,11 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [
-        { path: "scripts/wa-filter/launchd/com.judiazm.wa-filter.plist", additions: 20, deletions: 0 },
+        {
+          path: "scripts/wa-filter/launchd/com.judiazm.wa-filter.plist",
+          additions: 20,
+          deletions: 0,
+        },
       ],
       checks: [],
       repositoryHasCi: false,
@@ -710,7 +746,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 64,
     bot: "JWC",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: "workers/video-gate/wrangler.toml", additions: 12, deletions: 0 }] }),
+    gateCase: baseGate({
+      files: [{ path: "workers/video-gate/wrangler.toml", additions: 12, deletions: 0 }],
+    }),
     expectAutoMerge: false,
   },
   {
@@ -751,7 +789,9 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     id: 68,
     bot: "Nico",
     disposition: "kept_gated_risky",
-    gateCase: baseGate({ files: [{ path: "apps/server/src/nuko/botRules.ts", additions: 12, deletions: 18 }] }),
+    gateCase: baseGate({
+      files: [{ path: "apps/server/src/nuko/botRules.ts", additions: 12, deletions: 18 }],
+    }),
     expectAutoMerge: false,
   },
   {
@@ -894,7 +934,9 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
       }
       if (card.gateCase !== undefined) {
         const result = nukoMergeGate(card.gateCase);
-        expect(result.autoMerge, `card ${card.id} (${card.disposition})`).toBe(card.expectAutoMerge);
+        expect(result.autoMerge, `card ${card.id} (${card.disposition})`).toBe(
+          card.expectAutoMerge,
+        );
       }
       if (card.askAllowedCase !== undefined) {
         clearTurnObservationsForTest();
@@ -951,9 +993,8 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
   it("enforces fail-closed invariants for release-consumed .env.example, no-CI test pinning, and grants", () => {
     // Release-consumed root .env.example stays gated.
     expect(
-      nukoMergeGate(
-        baseGate({ files: [{ path: ".env.example", additions: 2, deletions: 1 }] }),
-      ).autoMerge,
+      nukoMergeGate(baseGate({ files: [{ path: ".env.example", additions: 2, deletions: 1 }] }))
+        .autoMerge,
     ).toBe(false);
 
     // Comment-only convex/schema.ts auto-merges cleanly.
@@ -988,7 +1029,14 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
     expect(
       nukoMergeGate(
         baseGate({
-          files: [{ path: "src/pages/counter.md", previousPath: "src/pages/counter.mdx", additions: 1, deletions: 1 }],
+          files: [
+            {
+              path: "src/pages/counter.md",
+              previousPath: "src/pages/counter.mdx",
+              additions: 1,
+              deletions: 1,
+            },
+          ],
           bodyVisualProofs: [],
         }),
       ).autoMerge,
@@ -1004,7 +1052,10 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
           localChecksPolicy: ReadOutcome.absent,
           proof: {
             checks: [
-              { name: `pytest --collect-only (9 tests collected, ${HEAD_SHORT})`, result: "passed" },
+              {
+                name: `pytest --collect-only (9 tests collected, ${HEAD_SHORT})`,
+                result: "passed",
+              },
             ],
             screenshots: [],
           },
@@ -1019,7 +1070,10 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
             checks: [],
             repositoryHasCi: false,
             localChecksPolicy: ReadOutcome.absent,
-            proof: { checks: [{ name: "docs numbering check", result: "passed" }], screenshots: [] },
+            proof: {
+              checks: [{ name: "docs numbering check", result: "passed" }],
+              screenshots: [],
+            },
           }),
         ).autoMerge,
         nonDocFile,
@@ -1032,7 +1086,10 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
           checks: [],
           repositoryHasCi: false,
           localChecksPolicy: ReadOutcome.absent,
-          proof: { checks: [{ name: `tests skipped (${HEAD_SHORT})`, result: "passed" }], screenshots: [] },
+          proof: {
+            checks: [{ name: `tests skipped (${HEAD_SHORT})`, result: "passed" }],
+            screenshots: [],
+          },
         }),
       ).autoMerge,
     ).toBe(false);
@@ -1043,7 +1100,10 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
           checks: [],
           repositoryHasCi: false,
           localChecksPolicy: ReadOutcome.absent,
-          proof: { checks: [{ name: `pytest (0 tests passed, ${HEAD_SHORT})`, result: "passed" }], screenshots: [] },
+          proof: {
+            checks: [{ name: `pytest (0 tests passed, ${HEAD_SHORT})`, result: "passed" }],
+            screenshots: [],
+          },
         }),
       ).autoMerge,
     ).toBe(false);
@@ -1054,7 +1114,10 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
           checks: [],
           repositoryHasCi: false,
           localChecksPolicy: ReadOutcome.absent,
-          proof: { checks: [{ name: "pytest (9 tests passed)", result: "passed" }], screenshots: [] },
+          proof: {
+            checks: [{ name: "pytest (9 tests passed)", result: "passed" }],
+            screenshots: [],
+          },
         }),
       ).autoMerge,
     ).toBe(false);
@@ -1079,7 +1142,9 @@ describe("Dec 5–9 full 80-card autonomous merging replay eval", () => {
     expect(
       nukoMergeGate(
         baseGate({
-          files: [{ path: "apps/server/src/auth/authMigration.test.ts", additions: 5, deletions: 1 }],
+          files: [
+            { path: "apps/server/src/auth/authMigration.test.ts", additions: 5, deletions: 1 },
+          ],
         }),
       ).autoMerge,
     ).toBe(false);
@@ -1195,7 +1260,11 @@ describe("preAction redundant_merge_ask guard", () => {
     expect(
       evaluateBotAskPreAction({
         question: "Merge PR #664?",
-        options: [{ label: "Yes, merge #664 and #569" }, { label: "Only #664" }, { label: "Not yet" }],
+        options: [
+          { label: "Yes, merge #664 and #569" },
+          { label: "Only #664" },
+          { label: "Not yet" },
+        ],
         botThreadId: BOT_ID,
         observations,
       }).ok,
@@ -1214,7 +1283,10 @@ describe("preAction redundant_merge_ask guard", () => {
       evaluateBotAskPreAction({
         question: "Merge PR #664?",
         options: [
-          { label: "Yes, merge it", detail: "Also deploy the production media server after merge." },
+          {
+            label: "Yes, merge it",
+            detail: "Also deploy the production media server after merge.",
+          },
           { label: "Not yet" },
         ],
         botThreadId: BOT_ID,
@@ -1268,173 +1340,177 @@ describe("preAction redundant_merge_ask guard", () => {
   });
 });
 
-it.effect("wires PR-body screenshots and pinned additive convex/schema.ts through nukoBotMergeCheckAction", () =>
-  Effect.gen(function* () {
-    const store = createConstitutionStore();
-    setConstitutionStoreForTest(store);
-    try {
-      const grant = deriveTaskGrantFromOwnerTurn({
-        byJulio: true,
-        originBotThreadId: BOT_ID,
-        originRunId: "bot-run-690",
-        grantedAtMs: 1_000,
-        ownerMessage: "Yes, build the panel preferences feature and get it done.",
-      })!;
-      yield* store.issueChildBundle({
-        childThreadId: WORKER_ID,
-        parentThreadId: BOT_ID,
-        parentIsBot: true,
-        parentName: "JWC",
-        taskGrant: grant,
-      });
+it.effect(
+  "wires PR-body screenshots and pinned additive convex/schema.ts through nukoBotMergeCheckAction",
+  () =>
+    Effect.gen(function* () {
+      const store = createConstitutionStore();
+      setConstitutionStoreForTest(store);
+      try {
+        const grant = deriveTaskGrantFromOwnerTurn({
+          byJulio: true,
+          originBotThreadId: BOT_ID,
+          originRunId: "bot-run-690",
+          grantedAtMs: 1_000,
+          ownerMessage: "Yes, build the panel preferences feature and get it done.",
+        })!;
+        yield* store.issueChildBundle({
+          childThreadId: WORKER_ID,
+          parentThreadId: BOT_ID,
+          parentIsBot: true,
+          parentName: "JWC",
+          taskGrant: grant,
+        });
 
-      const addedTableSchema = BASE_CONVEX_SCHEMA.replace(
-        "});",
-        `  panelPrefs: defineTable({ userId: v.string() }).index("by_user", ["userId"]),\n});`,
-      );
-      const result = yield* nukoBotMergeCheckAction({
-        pullRequestUrl:
-          "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/690",
-        codexApproved: true,
-        reviewedSha: HEAD,
-        reviewedBase: "main",
-        reviewRound: 2,
-        openBlockers: 0,
-        openShould: 0,
-        workerThreadId: WORKER_ID,
-        proof: {
-          checks: [{ name: "vp test run (7,218 tests)", result: "passed" }],
-          screenshots: ["10 screenshots in the PR"],
-        },
-      }).pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          thread: { threadId: BOT_ID, bot: true, subagent: false },
-        } as never),
-        Effect.provideService(NukoGh, {
-          run: (args) =>
-            Effect.try({
-              try: () => {
-                if (args[1] === "graphql") {
-                  const expr = args.find((a) => a.startsWith("expression=")) ?? "";
-                  if (expr === `expression=${BASE}:.github`) {
-                    return JSON.stringify({ data: { repository: { object: null } } });
-                  }
-                  if (expr === `expression=${BASE}:convex`) {
+        const addedTableSchema = BASE_CONVEX_SCHEMA.replace(
+          "});",
+          `  panelPrefs: defineTable({ userId: v.string() }).index("by_user", ["userId"]),\n});`,
+        );
+        const result = yield* nukoBotMergeCheckAction({
+          pullRequestUrl:
+            "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/690",
+          codexApproved: true,
+          reviewedSha: HEAD,
+          reviewedBase: "main",
+          reviewRound: 2,
+          openBlockers: 0,
+          openShould: 0,
+          workerThreadId: WORKER_ID,
+          proof: {
+            checks: [{ name: "vp test run (7,218 tests)", result: "passed" }],
+            screenshots: ["10 screenshots in the PR"],
+          },
+        }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            thread: { threadId: BOT_ID, bot: true, subagent: false },
+          } as never),
+          Effect.provideService(NukoGh, {
+            run: (args) =>
+              Effect.try({
+                try: () => {
+                  if (args[1] === "graphql") {
+                    const expr = args.find((a) => a.startsWith("expression=")) ?? "";
+                    if (expr === `expression=${BASE}:.github`) {
+                      return JSON.stringify({ data: { repository: { object: null } } });
+                    }
+                    if (expr === `expression=${BASE}:convex`) {
+                      return JSON.stringify({
+                        data: {
+                          repository: {
+                            object: {
+                              entries: [
+                                {
+                                  name: "schema.ts",
+                                  type: "blob",
+                                  mode: 0o100644,
+                                  object: { text: BASE_CONVEX_SCHEMA },
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      });
+                    }
+                    if (expr === `expression=${HEAD}:convex`) {
+                      return JSON.stringify({
+                        data: {
+                          repository: {
+                            object: {
+                              entries: [
+                                {
+                                  name: "schema.ts",
+                                  type: "blob",
+                                  mode: 0o100644,
+                                  object: { text: addedTableSchema },
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      });
+                    }
                     return JSON.stringify({
                       data: {
                         repository: {
-                          object: {
-                            entries: [
-                              {
-                                name: "schema.ts",
-                                type: "blob",
-                                mode: 0o100644,
-                                object: { text: BASE_CONVEX_SCHEMA },
-                              },
-                            ],
-                          },
-                        },
-                      },
-                    });
-                  }
-                  if (expr === `expression=${HEAD}:convex`) {
-                    return JSON.stringify({
-                      data: {
-                        repository: {
-                          object: {
-                            entries: [
-                              {
-                                name: "schema.ts",
-                                type: "blob",
-                                mode: 0o100644,
-                                object: { text: addedTableSchema },
-                              },
-                            ],
-                          },
-                        },
-                      },
-                    });
-                  }
-                  return JSON.stringify({
-                    data: {
-                      repository: {
-                        defaultBranchRef: { name: "main" },
-                        pullRequest: {
-                          url: "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/690",
-                          title: "Panel preferences",
-                          body: `## Proof\n![Panel prefs](${SHOT_UUID})`,
-                          state: "OPEN",
-                          isDraft: false,
-                          mergeable: "MERGEABLE",
-                          headRefOid: HEAD,
-                          baseRefName: "main",
-                          changedFiles: 2,
-                          isMergeQueueEnabled: false,
-                          baseRef: { target: { oid: BASE, checkSuites: { nodes: [] }, status: null } },
-                          commits: {
-                            nodes: [
-                              {
-                                commit: {
-                                  statusCheckRollup: {
-                                    contexts: {
-                                      pageInfo: { hasNextPage: false },
-                                      nodes: [
-                                        {
-                                          __typename: "CheckRun",
-                                          name: "CI",
-                                          status: "COMPLETED",
-                                          conclusion: "SUCCESS",
-                                        },
-                                      ],
+                          defaultBranchRef: { name: "main" },
+                          pullRequest: {
+                            url: "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/690",
+                            title: "Panel preferences",
+                            body: `## Proof\n![Panel prefs](${SHOT_UUID})`,
+                            state: "OPEN",
+                            isDraft: false,
+                            mergeable: "MERGEABLE",
+                            headRefOid: HEAD,
+                            baseRefName: "main",
+                            changedFiles: 2,
+                            isMergeQueueEnabled: false,
+                            baseRef: {
+                              target: { oid: BASE, checkSuites: { nodes: [] }, status: null },
+                            },
+                            commits: {
+                              nodes: [
+                                {
+                                  commit: {
+                                    statusCheckRollup: {
+                                      contexts: {
+                                        pageInfo: { hasNextPage: false },
+                                        nodes: [
+                                          {
+                                            __typename: "CheckRun",
+                                            name: "CI",
+                                            status: "COMPLETED",
+                                            conclusion: "SUCCESS",
+                                          },
+                                        ],
+                                      },
                                     },
                                   },
                                 },
-                              },
-                            ],
+                              ],
+                            },
                           },
                         },
                       },
-                    },
-                  });
-                }
-                const endpoint = args.find((a) => a.startsWith("repos/")) ?? "";
-                if (endpoint.includes("/files")) {
-                  return [
-                    JSON.stringify([
-                      {
-                        filename: "convex/schema.ts",
-                        previous_filename: null,
-                        additions: 4,
-                        deletions: 0,
-                        status: "modified",
-                        contents_url: `https://api.github.com/repos/x/y/contents/convex/schema.ts?ref=${HEAD}`,
-                      },
-                    ]),
-                    JSON.stringify([
-                      {
-                        filename: "app/panel/preferencias/page.tsx",
-                        previous_filename: null,
-                        additions: 120,
-                        deletions: 5,
-                        status: "added",
-                        contents_url: `https://api.github.com/repos/x/y/contents/app/panel/preferencias/page.tsx?ref=${HEAD}`,
-                      },
-                    ]),
-                  ].join("\n");
-                }
-                if (endpoint.endsWith("/permissions")) return "true\n";
-                if (endpoint.includes("/workflows")) return "3\n";
-                throw new Error(`unexpected gh ${args.join(" ")}`);
-              },
-              catch: (error) => new NukoGhError({ message: String(error) }),
-            }),
-        }),
-      );
-      expect(result.autoMerge).toBe(true);
-      expect(result.grantStatus).toBe("julio_task");
-      expect(result.reasons).toEqual([]);
-    } finally {
-      resetConstitutionStoreForTest();
-    }
-  }),
+                    });
+                  }
+                  const endpoint = args.find((a) => a.startsWith("repos/")) ?? "";
+                  if (endpoint.includes("/files")) {
+                    return [
+                      JSON.stringify([
+                        {
+                          filename: "convex/schema.ts",
+                          previous_filename: null,
+                          additions: 4,
+                          deletions: 0,
+                          status: "modified",
+                          contents_url: `https://api.github.com/repos/x/y/contents/convex/schema.ts?ref=${HEAD}`,
+                        },
+                      ]),
+                      JSON.stringify([
+                        {
+                          filename: "app/panel/preferencias/page.tsx",
+                          previous_filename: null,
+                          additions: 120,
+                          deletions: 5,
+                          status: "added",
+                          contents_url: `https://api.github.com/repos/x/y/contents/app/panel/preferencias/page.tsx?ref=${HEAD}`,
+                        },
+                      ]),
+                    ].join("\n");
+                  }
+                  if (endpoint.endsWith("/permissions")) return "true\n";
+                  if (endpoint.includes("/workflows")) return "3\n";
+                  throw new Error(`unexpected gh ${args.join(" ")}`);
+                },
+                catch: (error) => new NukoGhError({ message: String(error) }),
+              }),
+          }),
+        );
+        expect(result.autoMerge).toBe(true);
+        expect(result.grantStatus).toBe("julio_task");
+        expect(result.reasons).toEqual([]);
+      } finally {
+        resetConstitutionStoreForTest();
+      }
+    }),
 );

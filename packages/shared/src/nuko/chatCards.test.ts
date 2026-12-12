@@ -4,7 +4,6 @@ import type { NukoBotQuestion } from "@t3tools/contracts";
 
 import {
   nukoAnswerOnDraftStart,
-  nukoAnswerTarget,
   nukoComposerAnswerState,
   nukoComposerQuestions,
   nukoDraftAnswerMeta,
@@ -54,14 +53,6 @@ describe("Nuko chat cards", () => {
       freshContext: opts?.freshContext ?? false,
       maxChars: opts?.maxChars ?? 4000,
     });
-
-  it("targets only an explicitly picked open card and never auto-targets or falls back to another card", () => {
-    const pickedB = { kind: "card", questionId: "b" } as const;
-    const answeredB = { ...b, status: "answered" as const, answer: { option: 0 } };
-    expect(nukoAnswerTarget([b, a], undefined)).toBeNull();
-    expect(nukoAnswerTarget([b, a], pickedB)?.questionId).toBe("b");
-    expect(nukoAnswerTarget([answeredB, a], pickedB)).toBeNull();
-  });
 
   it.each([
     [

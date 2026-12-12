@@ -1,0 +1,310 @@
+# Nuko's own CI. Upstream's ci.yml stays untouched so the nightly upstream merge never conflicts;
+# docs/nuko/regression-suite.md ("Switch on CI") lists the upstream workflows to disable.
+#
+# Tiers:
+# - PR (every non-draft push): `lint` (deletion guard, then check:changed: format, knip, lint and
+#   type check of the affected packages, and the tests beside the changed files) and
+#   `nuko/regression-suite`. These two are the required checks.
+# - main (every push, one run per push however many upstream commits a catch-up merge carries):
+#   the deletion guard and `nuko/regression-suite` only; the PR already ran the rest.
+# - full: `t3 test` and `t3 build` on main's tip before the batched releases (schedule) or on
+#   demand (workflow_dispatch), then the commit status `nuko/full-suite`. A scheduled run skips a
+#   commit that already passed. The 5 AM ET release follows the nightly catch-up, which runs the
+#   full tier itself, so it has no schedule here.
+#
+# Runners: only the self-hosted runners on buypower and hopper, one registration per machine,
+# both labeled nuko-ci. A job takes whichever is free; when both are busy it waits. They are the
+# fleet's isolated runners, which take container jobs only, hence `container:` on every job.
+name: Nuko CI
+
+on:
+  pull_request:
+    # `edited` reruns lint and the suite on the same head, so a waiver added to or removed from the
+    # body counts, and no edit leaves a skipped nuko/regression-suite behind.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches:
+      - main
+  schedule:
+    # Before buypower's batched releases (about 11:20 AM, 5:30 PM and 11:00 PM ET). `t3 test` took
+    # 73 minutes on buypower, so these start about 90 minutes ahead, in Miami time all year.
+    - cron: "50 9 * * *"
+      timezone: "America/New_York"
+    - cron: "0 16 * * *"
+      timezone: "America/New_York"
+    - cron: "30 21 * * *"
+      timezone: "America/New_York"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit for the full tier
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+# A newer push to a PR cancels that PR's older run. A newer push to main cancels the older main
+# run too: the main tier checks the tip, and the next run covers every commit the canceled one
+# had. The full tier has its own group and never cancels, so no push stops it midway. A body edit
+# has its own group, so it never cancels a run testing the code.
+concurrency:
+  group: nuko-ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.action == 'edited' && 'body' || 'code') || (github.event_name == 'push' && 'main' || 'full') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+# Every job runs in the fleet runners' image, node:24-bookworm pinned by digest (`container:`
+# cannot read `env`, so each job repeats it). Vite+ installs package.json's Node on top of it.
+env:
+  # The fleet runners' cleanup hook keeps _work/.pnpm-store between jobs, so installs reuse it.
+  # pnpm 12 reads pnpm_config_*; setup-ci-deps' `vp pm cache dir` then reports this path too.
+  pnpm_config_store_dir: /__w/.pnpm-store
+
+jobs:
+  lint:
+    name: lint
+    # A draft cannot merge; ready_for_review starts its run.
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    runs-on: [self-hosted, nuko-ci]
+    container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
+    timeout-minutes: 20
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Install Chromium for browser tests
+        run: |
+          node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      # The PR body comes from the event through env, never interpolated into the script.
+      - name: Regression deletion guard
+        env:
+          NUKO_PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: origin/${{ github.base_ref }}
+        run: node scripts/nuko/regression-guard.ts --base "$BASE_REF"
+
+      - name: Format, lint, type check and tests of the changed packages
+        env:
+          NUKO_PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: origin/${{ github.base_ref }}
+        run: vp run check:changed "$BASE_REF" --compact
+
+  regression-suite:
+    name: nuko/regression-suite
+    if: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.event_name == 'push' }}
+    runs-on: [self-hosted, nuko-ci]
+    container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+
+      # The PR head itself, not GitHub's merge commit: the merge gate asks for this check on the head.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Install Chromium for browser tests
+        run: |
+          node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      # On a PR the lint job runs the guard. On main it compares with the commit before the push
+      # and takes the waiver from the merged PR, if the push came from one.
+      - name: Regression deletion guard
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}/commits/${{ github.sha }}/pulls
+          BEFORE: ${{ github.event.before }}
+        run: |
+          printf 'Authorization: Bearer %s' "$GH_TOKEN" |
+            curl -fsS -H @- -H 'Accept: application/vnd.github+json' "$API" |
+            jq -r '.[0].body // ""' > "$RUNNER_TEMP/pr-body.md" || : > "$RUNNER_TEMP/pr-body.md"
+          node scripts/nuko/regression-guard.ts --base "$BEFORE" --pr-body-file "$RUNNER_TEMP/pr-body.md"
+
+      - name: Regression suite
+        run: vp run nuko:regression -- --report "$RUNNER_TEMP/regression-report.json"
+
+      - name: Upload regression report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: regression-report
+          path: ${{ runner.temp }}/regression-report.json
+          if-no-files-found: ignore
+
+  full-gate:
+    name: full tier commit
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: [self-hosted, nuko-ci]
+    container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      run: ${{ steps.pick.outputs.run }}
+    steps:
+      - name: Pick the commit
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}
+          REF: ${{ inputs.ref || 'main' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { appendFileSync } from "node:fs";
+          const headers = { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" };
+          const get = async (path) => {
+            const response = await fetch(`${process.env.API}/${path}`, { headers });
+            if (!response.ok) throw new Error(`GET ${path}: ${response.status}`);
+            return response.json();
+          };
+          const { sha } = await get(`commits/${encodeURIComponent(process.env.REF)}`);
+          const { statuses } = await get(`commits/${sha}/status`);
+          const passed = statuses.some((s) => s.context === "nuko/full-suite" && s.state === "success");
+          const run = process.env.EVENT !== "schedule" || !passed;
+          console.log(run ? `Running the full tier on ${sha}.` : `${sha} already passed nuko/full-suite.`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\nrun=${run}\n`);
+          EOF
+
+  t3-test:
+    name: t3 test
+    needs: full-gate
+    if: ${{ needs.full-gate.outputs.run == 'true' }}
+    runs-on: [self-hosted, nuko-ci]
+    container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
+    timeout-minutes: 90
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.full-gate.outputs.sha }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Install Chromium for server browser integration tests
+        run: node apps/server/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
+
+      - name: Test
+        run: vp run --filter t3 test
+
+  t3-build:
+    name: t3 build
+    needs: full-gate
+    if: ${{ needs.full-gate.outputs.run == 'true' }}
+    runs-on: [self-hosted, nuko-ci]
+    container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
+    timeout-minutes: 30
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends jq libsecret-1-dev pkg-config >/dev/null
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.full-gate.outputs.sha }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Build
+        run: vp run --filter t3 build
+
+  # Records the full tier on the commit, so a later scheduled run skips it and a release can check
+  # it before installing.
+  full-suite-status:
+    name: nuko/full-suite status
+    needs: [full-gate, t3-test, t3-build]
+    if: ${{ !cancelled() && needs.full-gate.outputs.run == 'true' }}
+    runs-on: [self-hosted, nuko-ci]
+    container: node:24-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
+    timeout-minutes: 3
+    permissions:
+      statuses: write
+    steps:
+      - name: Post nuko/full-suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}/repos/${{ github.repository }}/statuses/${{ needs.full-gate.outputs.sha }}
+          TEST: ${{ needs.t3-test.result }}
+          BUILD: ${{ needs.t3-build.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node --input-type=module <<'EOF'
+          const { TEST, BUILD } = process.env;
+          const response = await fetch(process.env.API, {
+            method: "POST",
+            headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" },
+            body: JSON.stringify({
+              state: TEST === "success" && BUILD === "success" ? "success" : "failure",
+              context: "nuko/full-suite",
+              target_url: process.env.RUN_URL,
+              description: `t3 test: ${TEST}, t3 build: ${BUILD}`,
+            }),
+          });
+          if (!response.ok) throw new Error(`POST status: ${response.status} ${await response.text()}`);
+          EOF

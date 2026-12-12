@@ -1,4 +1,3 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
@@ -12,19 +11,14 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
-import * as ServerConfig from "../../config.ts";
 import { ServerActivation } from "../../serverActivation.ts";
-import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { nukoIsJulioMessage } from "../botCreateTool.ts";
 import { nukoDreamFallbackMessageId } from "./dreamFallback.ts";
 import { routineChatEvent } from "./handlers.ts";
@@ -50,35 +44,15 @@ import {
   readRoutineDefinitionHash,
   upsertRoutinePreCheckBinding,
 } from "../rsi/store.ts";
-
-const fifteenMinutes = { type: "interval", everyMs: 15 * 60_000 } as const;
-const fiveMinutes = 5 * 60_000;
-const cheaper = { ...model, model: "gpt-5-mini" };
-
-const run = <A, E>(
-  world: ReturnType<typeof makeRoutineWorld>,
-  body: Effect.Effect<
-    A,
-    E,
-    RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService | SqlClient.SqlClient
-  >,
-) =>
-  body.pipe(
-    Effect.provide(world.layer),
-    Effect.provideService(ServerActivation, Effect.never),
-    Effect.provide(SqlitePersistence.layerMemory),
-  );
-
-const services = Effect.all({
-  routines: RoutineService.RoutineService,
-  scheduled: ScheduledTaskService.ScheduledTaskService,
-});
-
-const routineOf = (id: ScheduledTaskId) =>
-  RoutineService.RoutineService.pipe(
-    Effect.flatMap((routines) => routines.list()),
-    Effect.map(({ routines }) => routines.find((routine) => routine.task.id === id)!),
-  );
+import {
+  fifteenMinutes,
+  fiveMinutes,
+  cheaper,
+  run,
+  services,
+  routineOf,
+  catchUpCycleAfterSkip,
+} from "./RoutineService.testkit.ts";
 
 it.effect("runs each time in a fresh worker under its Bot, told how to report", () => {
   const world = makeRoutineWorld();
@@ -979,87 +953,6 @@ it.effect("waits for a restart continuation and settles whether resumed or decli
   );
 });
 
-/**
- * Ends a catch-up routine run whose agent's verify last skipped on the maintenance lock, the way
- * `how` says, and returns the status the server recorded for the cycle.
- */
-const catchUpCycleAfterSkip = (how: "continuation" | "cancelled work" | "continuation failed") =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-routine-restart-" });
-    const directory = path.join(home, "catch-up");
-    yield* fs.makeDirectory(directory);
-    const world = makeRoutineWorld();
-    return yield* run(
-      world,
-      Effect.gen(function* () {
-        const { routines, scheduled } = yield* services;
-        const sql = yield* SqlClient.SqlClient;
-        const routine = yield* routines.save(
-          { botThreadId: botId, title: "Nuko nightly catch-up", prompt: catchUpRoutinePrompt },
-          { kind: "user" },
-        );
-        yield* scheduled.runNow({ id: routine.task.id });
-        const worker = world.launched.at(-1)!.threadId!;
-        const startedAt = (yield* findOccurrenceByThread(sql, worker))!.startedAt;
-        const cycle = `${DateTime.formatIsoDate(
-          DateTime.makeZonedUnsafe(startedAt, { timeZone: DateTime.zoneMakeLocal() }),
-        )}T01`;
-        // The agent's verify loop met the updater's lock, then the update restarted the server.
-        yield* fs.writeFileString(
-          path.join(directory, "attempt.json"),
-          JSON.stringify({
-            id: "1d0f6ab4-2a43-4c8e-9a51-1e0f6b3c2d11",
-            night: cycle.slice(0, 10),
-            cycle,
-            at: startedAt,
-            threadId: worker,
-            status: "skipped",
-            step: null,
-            reason: "Another maintenance job is running.",
-            logPath: path.join(directory, "verify.log"),
-            commit: null,
-            upstream: { main: null },
-          }),
-        );
-        const cut = world.finishRun(worker, "completed", "Retrying verify in the background.");
-        if (how === "cancelled work") {
-          // The server did not continue the run, and its restart cancelled the loop it awaited.
-          cut.restartCancelledBackgroundWork = [
-            { kind: "shell", label: "Retry verify", awaited: true },
-          ];
-          yield* routines.handleRunSettled({
-            threadId: worker,
-            runId: cut.id,
-            outcome: "completed",
-          });
-        } else {
-          const release = world.holdRestart(cut.id);
-          yield* routines.handleRunSettled({
-            threadId: worker,
-            runId: cut.id,
-            outcome: "completed",
-          });
-          const resumed = world.startReportRun(worker, { kind: "system" });
-          resumed.restartContinuationOfRunId = cut.id;
-          release();
-          yield* routines.reconcile();
-          const outcome = how === "continuation" ? "completed" : "failed";
-          // Its new verify loop is not listed on the thread yet when the continuation ends.
-          world.finishRun(worker, outcome, "The verify retry loop is running again.");
-          yield* routines.handleRunSettled({ threadId: worker, runId: resumed.id, outcome });
-        }
-        const last = JSON.parse(yield* fs.readFileString(path.join(directory, "last.json")));
-        assert.strictEqual(last.cycle, cycle);
-        const notices = (yield* fs.exists(path.join(home, "maintenance-failures")))
-          ? yield* fs.readDirectory(path.join(home, "maintenance-failures"))
-          : [];
-        return { status: last.status as string, notices: notices.length };
-      }),
-    ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
-
 it.effect("keeps the catch-up cycle open when a restart cuts its agent after a skip", () =>
   Effect.gen(function* () {
     assert.deepStrictEqual(yield* catchUpCycleAfterSkip("continuation"), {
@@ -1494,82 +1387,3 @@ it.effect(
     );
   },
 );
-
-it.effect("a routine that keeps failing to start wakes its Bot from the second failure", () => {
-  const world = makeRoutineWorld();
-  // Each delivery carries its own id; only the error's shape decides "the same error".
-  const deliveryIds = new Map([
-    ["160,519", "0f8e2a64-1b3c-4d5e-8f90-a1b2c3d4e5f6"],
-    ["160,602", "7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d"],
-    ["160,700", "11223344-5566-4778-8899-aabbccddeeff"],
-  ]);
-  const oversized = (size: string) =>
-    `Message exceeds 120,000 characters after expanding quotes (it has ${size}). Shorten it and try again. Delivery ${deliveryIds.get(size) ?? "none"}.`;
-  const nextLaunchFailureWake: Effect.Effect<string> = world.nextSent.pipe(
-    Effect.filterOrElse(
-      (text) => text.includes("failed to start"),
-      () => nextLaunchFailureWake,
-    ),
-  );
-  return Effect.gen(function* () {
-    const { routines, scheduled } = yield* services;
-    const sql = yield* SqlClient.SqlClient;
-    const wakeStates = sql<{ wake_state: string }>`
-      SELECT wake_state FROM nuko_routine_runs ORDER BY started_at ASC, rowid ASC
-    `.pipe(Effect.map((rows) => rows.map((row) => row.wake_state)));
-    const heartbeat = yield* routines.save(
-      { botThreadId: botId, kind: "heartbeat" },
-      { kind: "bot" },
-    );
-    const fail = (cause: string) =>
-      Effect.gen(function* () {
-        yield* TestClock.adjust("1 second");
-        world.failLaunches({ cause });
-        yield* Effect.exit(scheduled.runNow({ id: heartbeat.task.id }));
-      });
-
-    yield* fail(oversized("160,519"));
-    assert.deepStrictEqual(yield* wakeStates, ["none"]);
-    const first = (yield* routineOf(heartbeat.task.id)).recentRuns?.[0];
-    assert.strictEqual(first?.state, "abandoned");
-    assert.include(first?.text, "it has 160,519");
-
-    yield* fail(oversized("160,602"));
-    const wake = yield* nextLaunchFailureWake;
-    assert.include(wake, `(scheduledTaskId ${heartbeat.task.id}) failed to start 2 times`);
-    assert.include(wake, "it has 160,602");
-
-    // The same error a third time stays quiet: the Bot already knows.
-    yield* fail(oversized("160,700"));
-    assert.strictEqual((yield* wakeStates).at(-1), "none");
-
-    // A different error wakes it again at once.
-    yield* fail("Project no longer exists.");
-    assert.include(yield* nextLaunchFailureWake, "failed to start 4 times");
-    assert.deepStrictEqual(yield* wakeStates, ["none", "sent", "none", "sent"]);
-
-    // A run dropped at a restart ends the row, so the same error twice more wakes the Bot again.
-    yield* TestClock.adjust("1 second");
-    yield* insertOccurrence(sql, {
-      occurrenceId: "occurrence:restart",
-      taskId: heartbeat.task.id,
-      threadId: null,
-      messageId: null,
-      state: "launching",
-      startedAt: DateTime.formatIso(yield* DateTime.now),
-    });
-    yield* markOccurrence(
-      sql,
-      "occurrence:restart",
-      "abandoned",
-      "The server restarted before this run started.",
-    );
-    yield* fail("Project no longer exists.");
-    yield* fail("Project no longer exists.");
-    assert.include(yield* nextLaunchFailureWake, "failed to start 2 times");
-  }).pipe(
-    Effect.provide(world.layer),
-    Effect.provideService(ServerActivation, Effect.void),
-    Effect.provide(SqlitePersistence.layerMemory),
-  );
-});

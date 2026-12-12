@@ -9,7 +9,12 @@ import { nukoLoginPath } from "../loginPath.ts";
 import { recordKnownRepoVisibility } from "../constitution/preAction.ts";
 import * as ReadOutcome from "../readOutcome.ts";
 import { classifyConvexSchemaDiff, type ConvexSchemaSafety } from "./convexSchemaSafety.ts";
-import { type LocalChecksPolicy, type MergeGateFile, nukoIsVisualProof } from "./mergeGate.ts";
+import {
+  type LocalChecksPolicy,
+  type MergeGateFile,
+  type MergePolicy,
+  nukoIsVisualProof,
+} from "./mergeGate.ts";
 
 export class NukoGhError extends Schema.TaggedError<NukoGhError>()("NukoGhError", {
   message: Schema.String,
@@ -197,15 +202,29 @@ const CHECK_FIELDS = `pageInfo { hasNextPage endCursor }
           ... on StatusContext { context state }
         }`;
 
-/** `{ "localChecks": ["vp run check:changed"] }`; anything else is invalid. */
-export const parseMergePolicy = (content: string): ReadonlyArray<string> | null => {
+/**
+ * `{ "localChecks": ["vp run check:changed"], "requiredStatuses": ["nuko/regression-suite"] }`,
+ * where `requiredStatuses` is optional; anything else is invalid.
+ */
+export const parseMergePolicy = (content: string): MergePolicy | null => {
   try {
-    const checks = record(JSON.parse(content) as unknown).localChecks;
+    const policy = record(JSON.parse(content) as unknown);
+    const checks = policy.localChecks;
     if (!Array.isArray(checks)) return null;
     // One malformed entry voids the policy, so a half-read file never authorizes a merge.
     if (checks.length === 0) return null;
     if (!checks.every((name) => typeof name === "string" && name.trim() !== "")) return null;
-    return checks as ReadonlyArray<string>;
+    const statuses = policy.requiredStatuses ?? [];
+    // A status is matched by its exact name, so a padded or empty one can never match.
+    if (
+      !Array.isArray(statuses) ||
+      !statuses.every((name) => typeof name === "string" && name !== "" && name.trim() === name)
+    )
+      return null;
+    return {
+      localChecks: checks as ReadonlyArray<string>,
+      requiredStatuses: statuses as ReadonlyArray<string>,
+    };
   } catch {
     return null;
   }

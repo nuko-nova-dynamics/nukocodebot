@@ -3,5 +3,6 @@
     "vp run --filter t3 test",
     "vp run --filter t3 build",
     "vp run nuko:startup-check"
-  ]
+  ],
+  "requiredStatuses": ["nuko/regression-suite"]
 }

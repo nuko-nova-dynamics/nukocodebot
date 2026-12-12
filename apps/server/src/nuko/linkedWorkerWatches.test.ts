@@ -8,9 +8,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";
-
 import { BotService, type BotWake } from "../bots/BotService.ts";
-import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import { nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
@@ -20,7 +18,6 @@ import {
   makeLinkedRepairState,
   makeLinkedWatchCursors,
   nukoLinkedWorkerOwner,
-  repairLinkedItems,
 } from "./linkedWorkerWatches.ts";
 import { managedBoxes } from "./boxes/registry.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -31,29 +28,21 @@ import {
 } from "./workerStallWatch.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "./owner.ts";
+import {
+  botThreadId,
+  target,
+  scope,
+  snapshot,
+  followed,
+  run,
+  worker,
+  following,
+  endedItem,
+  repairing,
+} from "./linkedWorkerWatches.testkit.ts";
 
 // These tests assert the text Julio's installs get.
 beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
-
-const botThreadId = ThreadId.make("bot");
-const target = { environmentId: EnvironmentId.make("remote"), threadId: ThreadId.make("worker") };
-const scope: McpInvocationScope = {
-  environmentId: EnvironmentId.make("home"),
-  requestNamespace: "linked-worker-test",
-  client: undefined,
-  thread: undefined,
-  capabilities: new Set(["orchestration"]),
-  issuedAt: 0,
-};
-
-const snapshot = (status: string, items: ReadonlyArray<object> = [], pendingRequestCount = 0) =>
-  ({
-    thread: { latestRunId: "run", pendingRequestCount },
-    recentRuns: [{ runId: "run", status, ordinal: 2 }],
-    items,
-    hasMore: false,
-    nextPosition: null,
-  }) as unknown as OrchestratorMcpThreadReadResult;
 
 it.effect.each(["completed", "failed", "interrupted"])(
   "reports a %s run after an outage or a fresh follower start",
@@ -361,83 +350,6 @@ it.effect("tells open work what a linked thread showed: a waiting approval, then
   }),
 );
 
-const firstRun = RunId.make("run-1");
-const followed = { ...target, runId: firstRun };
-const run = (
-  runId: string,
-  ordinal: number,
-  status: string,
-  completedAt: string | null = null,
-  startedAt?: string | null,
-) => ({
-  runId,
-  ordinal,
-  status,
-  completedAt,
-  ...(startedAt === undefined ? {} : { startedAt }),
-});
-const worker = (
-  runs: ReadonlyArray<ReturnType<typeof run>>,
-  thread: Record<string, unknown>,
-): OrchestratorMcpThreadReadResult =>
-  ({
-    thread: { title: "Audit", pendingRequestCount: 0, ...thread },
-    recentRuns: runs,
-    items: [],
-    hasMore: false,
-    nextPosition: null,
-  }) as unknown as OrchestratorMcpThreadReadResult;
-
-const following = (watched: typeof followed = followed) => {
-  const wakes: BotWake[] = [];
-  const ended: string[] = [];
-  const follow = (reply: OrchestratorMcpThreadReadResult) =>
-    followLinkedWorker(
-      { readThread: () => Effect.succeed(reply) },
-      {
-        wakeLinkedWorker: (wake) =>
-          Effect.sync(() => {
-            wakes.push(wake);
-          }),
-      },
-      scope,
-      botThreadId,
-      watched,
-      0,
-      {
-        linkedRead: () => Effect.void,
-        linkedEnded: (input) =>
-          Effect.sync(() => {
-            ended.push(input.outcome);
-          }),
-      },
-    );
-  return { wakes, ended, follow };
-};
-
-it.effect("keeps following a worker whose turn ended with background work open", () =>
-  Effect.gen(function* () {
-    const { wakes, ended, follow } = following();
-    yield* follow(
-      worker([run("run-1", 1, "completed")], {
-        latestRunId: "run-1",
-        activeRunId: null,
-        pendingBackgroundTasks: [{ taskId: "agent-1", kind: "subagent" }],
-      }),
-    );
-    // A finished background task starts a run by itself.
-    yield* follow(
-      worker([run("run-2", 2, "running"), run("run-1", 1, "completed")], {
-        latestRunId: "run-2",
-        activeRunId: "run-2",
-        pendingBackgroundTasks: [],
-      }),
-    );
-    expect(wakes).toEqual([]);
-    expect(ended).toEqual([]);
-  }),
-);
-
 it.effect("reports a worker's end once, for its last run, when nothing is left open", () =>
   Effect.gen(function* () {
     const { wakes, ended, follow } = following();
@@ -531,65 +443,6 @@ it.effect("keeps following a worker whose queued follow-up joined its running tu
     expect(wakes.map((wake) => wake.key.includes("run:run-1"))).toEqual([true]);
   }),
 );
-
-const endedItem = (environmentId: EnvironmentId, id = `item-${environmentId}`) => ({
-  id,
-  round: 1,
-  botThreadId,
-  environmentId,
-  threadId: target.threadId,
-  runId: firstRun,
-  endedRunId: firstRun,
-  endedAtMs: 0,
-});
-
-const repairing = (
-  items: ReadonlyArray<ReturnType<typeof endedItem>>,
-  reply: (
-    environmentId: EnvironmentId,
-  ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>,
-) => {
-  const reads: string[] = [];
-  const resumed: string[] = [];
-  const watched: unknown[] = [];
-  const watches = new Map<ThreadId, ReadonlyArray<never>>();
-  const watch = { result: Effect.succeed([]) as Effect.Effect<ReadonlyArray<never>> };
-  const pass = (state = makeLinkedRepairState()) =>
-    repairLinkedItems(
-      {
-        readThread: (_scope, environmentId) =>
-          Effect.suspend(() => {
-            reads.push(environmentId);
-            return reply(environmentId);
-          }),
-      },
-      {
-        isBot: () => Effect.succeed(true),
-        linkedWatches: Effect.succeed(watches),
-        addWatch: (_bot, added) =>
-          watch.result.pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                watched.push(added);
-                watches.set(botThreadId, [{ ...added, addedAt: "" }] as never);
-              }),
-            ),
-          ),
-      },
-      {
-        linkedEndedItems: Effect.sync(() => items.filter((item) => !resumed.includes(item.id))),
-        linkedLiveItems: Effect.sync(() => items.filter((item) => resumed.includes(item.id))),
-        linkedResumed: (input) =>
-          Effect.sync(() => {
-            resumed.push(input.id);
-            return true;
-          }),
-      },
-      () => Effect.succeed(scope),
-      state,
-    );
-  return { reads, resumed, watched, watch, pass };
-};
 
 it.effect("puts an ended item back to running only when its worker works after its end", () =>
   Effect.gen(function* () {

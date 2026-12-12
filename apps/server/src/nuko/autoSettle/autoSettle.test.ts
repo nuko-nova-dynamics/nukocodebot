@@ -23,63 +23,9 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { makeBotAutoSettleService } from "./service.ts";
-import { BOT_AUTO_SETTLE_QUIET_MS, evaluateTier0, extractLastSubstantiveReport } from "./tier0.ts";
+import { evaluateTier0, extractLastSubstantiveReport } from "./tier0.ts";
 import { classifyGrayCase, resolveAutoSettleModels } from "./tier1.ts";
-import type { BotWorkerSettlementCandidate } from "./types.ts";
-
-const BOT_A = "bot-nico";
-const BOT_B = "bot-jwc";
-const NOW_MS = Date.parse("2026-12-11T01:30:00.000Z");
-
-const baseCandidate = (
-  overrides: Partial<BotWorkerSettlementCandidate> = {},
-): BotWorkerSettlementCandidate => ({
-  machine: "hermes-home",
-  environmentId: "env-home",
-  threadId: "mcp:launch:worker-1",
-  title: "Fix feature",
-  isBot: false,
-  createdBy: "agent",
-  creationSource: "mcp",
-  relationshipToParent: null,
-  ownerBotThreadId: BOT_A,
-  settled: false,
-  archived: false,
-  deleted: false,
-  pinned: false,
-  snoozedUntil: null,
-  autoSettleDisabled: false,
-  activeRunId: null,
-  latestRunId: "run-1",
-  latestRunStatus: "completed",
-  latestRunCompletedAt: "2026-12-11T01:00:00.000Z",
-  substantiveCompletedAt: "2026-12-11T01:00:00.000Z",
-  pendingRequestCount: 0,
-  pendingGuestMessageCount: 0,
-  hasOpenBotQuestion: false,
-  hasPendingBackgroundTasks: false,
-  blockedOnThreadWait: false,
-  hasHeldEnd: false,
-  hasPendingBotWait: false,
-  hasPendingReminder: false,
-  hasHumanFollowUp: false,
-  pullRequests: [
-    {
-      url: "https://github.com/nuko-nova-dynamics/nuko/pull/701",
-      state: "merged",
-      mergedAt: "2026-12-11T00:55:00.000Z",
-      closedAt: "2026-12-11T00:55:00.000Z",
-      watched: false,
-    },
-  ],
-  deliveryKind: "open_work",
-  reportDeliveredToBot: true,
-  deliveredAt: "2026-12-11T01:01:00.000Z",
-  routineResultKind: null,
-  routineHandedOff: false,
-  finalReportText: "PR #701 is merged and all checks passed.",
-  ...overrides,
-});
+import { BOT_A, baseCandidate, NOW_MS } from "./autoSettle.testkit.ts";
 
 describe("BotAutoSettle Tier 0", () => {
   it("settles a completed, delivered, quiet Bot worker with merged/no open PRs at Tier 0", () => {
@@ -104,92 +50,6 @@ describe("BotAutoSettle Tier 0", () => {
     assert.strictEqual(decision.action, "settle");
     assert.strictEqual(decision.tier, 0);
     assert.strictEqual(decision.reason, "routine_nothing_to_report_settled");
-  });
-
-  it("never settles threads violating any hard safety guard", () => {
-    const cases: ReadonlyArray<readonly [string, Partial<BotWorkerSettlementCandidate>, string]> = [
-      ["already settled", { settled: true }, "already_settled_or_archived"],
-      ["bot itself", { isBot: true }, "is_bot_thread"],
-      ["user-started thread", { createdBy: "user" }, "user_started"],
-      ["other Bot's thread", { ownerBotThreadId: BOT_B }, "not_owned_by_sweeping_bot"],
-      [
-        "delegated subagent",
-        { relationshipToParent: "subagent", deliveryKind: "none" },
-        "delegated_subagent_not_bot_owned",
-      ],
-      ["pinned thread", { pinned: true }, "pinned"],
-      ["auto-settle disabled", { autoSettleDisabled: true }, "auto_settle_disabled"],
-      ["snoozed thread", { snoozedUntil: "2026-12-12T00:00:00.000Z" }, "snoozed"],
-      [
-        "still running",
-        { activeRunId: "run-2", latestRunStatus: "running" },
-        "last_run_not_completed:running",
-      ],
-      ["failed run", { latestRunStatus: "failed" }, "last_run_not_completed:failed"],
-      ["interrupted run", { latestRunStatus: "interrupted" }, "last_run_not_completed:interrupted"],
-      ["pending approval/question", { pendingRequestCount: 1 }, "pending_approval_or_question"],
-      ["open Bot question", { hasOpenBotQuestion: true }, "pending_approval_or_question"],
-      [
-        "pending background task",
-        { hasPendingBackgroundTasks: true },
-        "pending_background_or_wait",
-      ],
-      ["held end", { hasHeldEnd: true }, "pending_background_or_wait"],
-      ["thread wait", { blockedOnThreadWait: true }, "pending_background_or_wait"],
-      ["bot wait", { hasPendingBotWait: true }, "pending_background_or_wait"],
-      ["pending reminder", { hasPendingReminder: true }, "pending_background_or_wait"],
-      ["human follow-up", { hasHumanFollowUp: true }, "human_posted_followup"],
-      [
-        "open PR",
-        {
-          pullRequests: [
-            {
-              url: "https://github.com/nuko-nova-dynamics/nuko/pull/604",
-              state: "open",
-              mergedAt: null,
-              closedAt: null,
-              watched: false,
-            },
-          ],
-        },
-        "open_or_unknown_pr",
-      ],
-      [
-        "watched PR",
-        {
-          pullRequests: [
-            {
-              url: "https://github.com/nuko-nova-dynamics/nuko/pull/604",
-              state: "merged",
-              mergedAt: "2026-12-11T00:55:00.000Z",
-              closedAt: "2026-12-11T00:55:00.000Z",
-              watched: true,
-            },
-          ],
-        },
-        "watched_pr",
-      ],
-      ["undelivered report", { reportDeliveredToBot: false }, "report_not_delivered_to_bot"],
-      ["no delivery record", { deliveryKind: "none" }, "no_delivery_record"],
-      [
-        "quiet period not elapsed",
-        {
-          substantiveCompletedAt: DateTime.formatIso(
-            DateTime.makeUnsafe(NOW_MS - BOT_AUTO_SETTLE_QUIET_MS + 60_000),
-          ),
-          deliveredAt: DateTime.formatIso(
-            DateTime.makeUnsafe(NOW_MS - BOT_AUTO_SETTLE_QUIET_MS + 60_000),
-          ),
-        },
-        "quiet_period_not_elapsed",
-      ],
-    ];
-
-    for (const [label, patch, expectedReason] of cases) {
-      const decision = evaluateTier0(baseCandidate(patch), NOW_MS, { sweepBotThreadId: BOT_A });
-      assert.strictEqual(decision.action, "leave", `Expected leave for ${label}`);
-      assert.strictEqual(decision.reason, expectedReason, `Reason mismatch for ${label}`);
-    }
   });
 
   it("escalates gray-case reports to Tier 1 only when all hard Tier 0 guards pass", () => {

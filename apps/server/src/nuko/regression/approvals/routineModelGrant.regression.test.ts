@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Moved as-is from a Nuko test that predates the mock ban.
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -19,24 +20,24 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
-import * as BotService from "../../bots/BotService.ts";
-import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
-import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
-import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
-import { ServerActivation } from "../../serverActivation.ts";
-import * as CheckBackService from "../checkBacks/CheckBackService.ts";
-import * as IntentService from "../intents/IntentService.ts";
-import * as HistorySearchService from "../memory/HistorySearchService.ts";
-import * as ProposalService from "../proposals/ProposalService.ts";
-import { nukoAttestedTurn, nukoBotTurn, nukoCaptureWithThreads } from "../botTurnNote.ts";
-import { nukoRunLive } from "../botCallsInFlight.ts";
-import * as WaitService from "../waits/WaitService.ts";
-import * as WatcherService from "../watchers/WatcherService.ts";
-import { RoutineToolkit, routineToolHandlers } from "./mcp.ts";
-import * as RoutineService from "./RoutineService.ts";
-import { makeRoutineWorld, model } from "./RoutineTestkit.ts";
+import * as BotService from "../../../bots/BotService.ts";
+import * as McpHttpServer from "../../../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
+import { ServerActivation } from "../../../serverActivation.ts";
+import * as CheckBackService from "../../checkBacks/CheckBackService.ts";
+import * as IntentService from "../../intents/IntentService.ts";
+import * as HistorySearchService from "../../memory/HistorySearchService.ts";
+import * as ProposalService from "../../proposals/ProposalService.ts";
+import { nukoAttestedTurn, nukoBotTurn, nukoCaptureWithThreads } from "../../botTurnNote.ts";
+import { nukoRunLive } from "../../botCallsInFlight.ts";
+import * as WaitService from "../../waits/WaitService.ts";
+import * as WatcherService from "../../watchers/WatcherService.ts";
+import { RoutineToolkit, routineToolHandlers } from "../../routines/mcp.ts";
+import * as RoutineService from "../../routines/RoutineService.ts";
+import { makeRoutineWorld, model } from "../../routines/RoutineTestkit.ts";
 
 const deepseek: ModelSelection = {
   instanceId: ProviderInstanceId.make("openrouter"),
@@ -73,8 +74,9 @@ const botConfig = (extra: Partial<ThreadBotConfig> = {}): ThreadBotConfig => ({
   ...extra,
 });
 
+// Regression for #556: https://github.com/nuko-nova-dynamics/nuko/pull/556
 it.effect(
-  "allows routine and heartbeat model changes in any turn for own routines and reporting Bots, while refusing unrelated Bots and preserving other gates",
+  "#556 a routine's model changes in any turn for its own Bot and reporting Bots, and stays refused for unrelated Bots",
   () => {
     const world = makeRoutineWorld();
     const nicoId = ThreadId.make("thread:nico");

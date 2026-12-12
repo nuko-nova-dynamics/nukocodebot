@@ -45,6 +45,7 @@ import noWallClockInTests from "./rules/no-wall-clock-in-tests.ts";
 import preferCatchTags from "./rules/prefer-catch-tags.ts";
 import preferEffectFn from "./rules/prefer-effect-fn.ts";
 import preferRedactedConfig from "./rules/prefer-redacted-config.ts";
+import regressionTestConventions from "./rules/regression-test-conventions.ts"; // nuko: Nuko regression suite
 import requireCenteredScrollGutter from "./rules/require-centered-scroll-gutter.ts";
 import requireDisposableRender from "./rules/require-disposable-render.ts";
 import requireErrorCause from "./rules/require-error-cause.ts";
@@ -100,6 +101,7 @@ export default definePlugin({
     "prefer-catch-tags": preferCatchTags,
     "prefer-effect-fn": preferEffectFn,
     "prefer-redacted-config": preferRedactedConfig,
+    "regression-test-conventions": regressionTestConventions, // nuko: Nuko regression suite
     "require-centered-scroll-gutter": requireCenteredScrollGutter,
     "require-disposable-render": requireDisposableRender,
     "require-error-cause": requireErrorCause,

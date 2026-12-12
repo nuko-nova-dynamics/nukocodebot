@@ -17,7 +17,15 @@ export interface MergeGateFile {
   readonly deletions: number;
 }
 
-export type LocalChecksPolicy = ReadOutcome<ReadonlyArray<string>>;
+/** `.github/nuko-merge.json` at the base commit. */
+export interface MergePolicy {
+  /** Commands the worker's proof must list as passed. */
+  readonly localChecks: ReadonlyArray<string>;
+  /** Check or commit status names that must have succeeded on the head; proof cannot stand in. */
+  readonly requiredStatuses: ReadonlyArray<string>;
+}
+
+export type LocalChecksPolicy = ReadOutcome<MergePolicy>;
 
 export interface VerifiedFlakeEvidence {
   readonly checkName: string;
@@ -63,7 +71,7 @@ export interface MergeGateInput {
   /** The base branch merges through a queue, which merges later on its own; null when unknown. */
   readonly mergeQueue: boolean | null;
   /**
-   * Local checks required by the base policy, regardless of CI. An unreadable policy
+   * The base policy's local checks and required statuses, regardless of CI. An unreadable policy
    * cannot authorize a merge; without a policy, local checks alone do not suffice.
    */
   readonly localChecksPolicy: LocalChecksPolicy;
@@ -378,6 +386,26 @@ const UI_FILE = /\.(tsx|jsx|mdx|css|scss|sass|less|html|vue|svelte|swift|kt|stor
 const TEST_UI_FILE = /(?:\.(?:test|spec)|(?:Test|Tests))\.(?:[cm]?[jt]sx?|swift|kt)$/u;
 const isUiFile = (path: string): boolean => UI_FILE.test(path) && !TEST_UI_FILE.test(path);
 
+const WAITING = new Set(["pending", "expected", "queued", "in_progress", "waiting", "requested"]);
+
+/** A required status on the head: success only when every check or status by that name succeeded. */
+const requiredStatusState = (checks: MergeGateInput["checks"], name: string): string => {
+  const outcomes = checks
+    .filter((check) => check.name === name)
+    .map((check) => check.outcome.toLowerCase());
+  if (outcomes.length === 0) return "missing";
+  if (outcomes.every((outcome) => outcome === "success")) return "success";
+  return outcomes.find((outcome) => outcome !== "success" && !WAITING.has(outcome)) ?? "pending";
+};
+
+const requiredStatusLabel = (name: string) =>
+  name === "nuko/regression-suite" ? "The regression suite" : "A required status";
+
+const requiredStatusFix = (name: string) =>
+  name === "nuko/regression-suite"
+    ? " Run `vp run nuko:regression -- --post-status <full head SHA>` on a clean checkout of the head, then check again."
+    : "";
+
 export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   const reasons: string[] = [];
   if (input.state.toLowerCase() !== "open") {
@@ -460,9 +488,20 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
         .filter((check) => check.result === "passed")
         .map((check) => check.name.trim()),
     );
-    const missing = input.localChecksPolicy.value.filter((name) => !passed.has(name.trim()));
+    const missing = input.localChecksPolicy.value.localChecks.filter(
+      (name) => !passed.has(name.trim()),
+    );
     if (missing.length > 0) {
       reasons.push(`These required local checks did not pass: ${missing.join(", ")}.`);
+    }
+    // Only GitHub's own record of the head counts, with or without CI; the proof cannot stand in.
+    const head = input.headSha.slice(0, 12) || "an unknown commit";
+    for (const name of input.localChecksPolicy.value.requiredStatuses) {
+      const state = requiredStatusState(input.checks, name);
+      if (state !== "success")
+        reasons.push(
+          `${requiredStatusLabel(name)} has not passed on ${head}: ${name} is ${state}.${requiredStatusFix(name)}`,
+        );
     }
   }
   const fullHead = input.headSha.trim().toLowerCase();

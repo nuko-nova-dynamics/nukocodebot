@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- Standalone maintenance tooling that runs with Node built-ins only.
 // Runs the heavy catch-up checks on instabox boxes at once: check:changed, i18n and rebrand on one,
-// the upstream baseline on one, build and database upgrades on one, and the tests on 18 more.
+// the upstream baseline on one, build and database upgrades on one, the regression suite on one,
+// and the tests (the changed-file tests with the whole t3 suite, and the Bot and Nuko tests) on 18
+// more.
 // See "Sharded test runs" in scripts/nuko/README.md.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -10,6 +12,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { databasePath, maskSecrets } from "./maintenance.ts";
+import { isRegressionTest } from "./regression-check.ts";
 
 import {
   assertNodeVersion,
@@ -176,6 +179,7 @@ export const hostScripts = "/data/tmp/nuko-host/scripts/nuko";
 export const hostScriptFiles = [
   "maintenance.ts",
   "test-baseline.ts",
+  "regression-check.ts",
   "upstream-test-failures.json",
   "runtime.sh",
 ] as const;
@@ -245,6 +249,25 @@ const selected = new Set(JSON.parse(fs.readFileSync("/tmp/nuko-selected.json", "
 const allowance = verifyBaseline("${boxRepo}", "/data/tmp/nuko-baseline", "${boxRepo}", "${upstreamMain}", selected, (text) => console.log("note: " + text));
 fs.writeFileSync("/tmp/nuko-allowance.json", JSON.stringify(allowance));
 console.log("allowance: " + JSON.stringify(allowance));
+'
+`;
+
+/**
+ * Runs the candidate's regression suite through this host's regression-check.ts, with CI's umask
+ * as the other test steps. Exits non-zero with the reason when the suite did not pass.
+ */
+export const regressionScript = (nukoMain: string, scripts: string = hostScripts) =>
+  `${header(0o022)}
+node --input-type=module -e '
+import { runRegressionSuite } from "${scripts}/regression-check.ts";
+try {
+  const result = runRegressionSuite({ cwd: "${boxRepo}", nukoMain: "${nukoMain}", report: "/tmp/nuko-regression.json", node: process.execPath });
+  console.log(result.ran ? "the regression suite passed" : "skipped the regression suite: " + result.reason);
+} catch (error) {
+  console.error(error.message);
+  if (error.cause?.commandLog) console.error(error.cause.commandLog);
+  process.exit(1);
+}
 '
 `;
 
@@ -378,6 +401,10 @@ export type RemoteVerifyOptions = {
   /** Files the upstream baseline compares, as catch-up.ts selects them. */
   readonly selected: ReadonlySet<string>;
   readonly botsAndNuko: readonly string[];
+  /** The t3 package's test files, which all run. */
+  readonly t3Tests: readonly string[];
+  /** The Nuko main the candidate merges, whose regression tests it must keep. */
+  readonly nukoMain: string;
   /** This host's Nuko home, whose database the candidate must upgrade as a copy. */
   readonly home: string;
   /** A folder on the checkout's disk for that copy and the checkouts that reopen it. */
@@ -396,7 +423,7 @@ export type RemoteVerifyOptions = {
 export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boolean> {
   const { repo, cwd, base, rollback, upstreamMain, selected, botsAndNuko, home, env, step, note } =
     options;
-  const { hostScratch } = options;
+  const { hostScratch, t3Tests, nukoMain } = options;
   const log: Log = (line) => {
     console.log(`[remote-verify ${new Date().toISOString().slice(11, 19)}] ${line}`);
     note(line);
@@ -414,7 +441,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
   const started = Date.now();
   const runId = `nra-${new Date().toISOString().replace(/\D/g, "").slice(2, 12)}-${NodeCrypto.randomBytes(3).toString("hex")}`;
   // Two seed tries, then each box the run needs and one replacement for each.
-  const boxes = new Boxes(runId, log, 2 + 2 * (testShards + botShards + 3));
+  const boxes = new Boxes(runId, log, 2 + 2 * (testShards + botShards + 4));
   const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-remote-"));
   const timeoutSeconds = Number(env.CHECK_CHANGED_TIMEOUT ?? 7200);
   // The checks box may run four hours, as check:changed may on the host.
@@ -428,12 +455,13 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
   try {
     // Boxes an earlier run left can take a minute to delete; do not wait for them.
     void sweepDead(log);
-    const tests = changedTests(cwd, base);
+    // The t3 suite shares the changed-file shards: most changed files are its own.
+    const tests = [...new Set([...changedTests(cwd, base), ...t3Tests])].sort();
     const durations = readDurations(env);
     const testPlan = planShards(tests, testShards, durations);
     const botPlan = planShards([...botsAndNuko], botShards, durations);
     log(
-      `run ${runId}: ${tests.length} changed-file test files on ${testPlan.length} boxes, ${botsAndNuko.length} Bot and Nuko test files on ${botPlan.length}, and 3 boxes for checks, baseline and build, from ${snapshots.usable?.name ?? "the template (building a snapshot)"}`,
+      `run ${runId}: ${tests.length} changed-file and t3 test files on ${testPlan.length} boxes, ${botsAndNuko.length} Bot and Nuko test files on ${botPlan.length}, and 4 boxes for checks, baseline, build and the regression suite, from ${snapshots.usable?.name ?? "the template (building a snapshot)"}`,
     );
 
     // This host's database never leaves it: the candidate migrates a copy here, and the builds a
@@ -487,7 +515,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       );
     }
     const seedReady = Promise.resolve(seedBox);
-    const needed = testPlan.length + botPlan.length + 3;
+    const needed = testPlan.length + botPlan.length + 4;
     const forkStarted = Date.now();
     const forkedBoxes = await forkBoxes(boxes, seedBox, needed, deleteAfter, log);
     // Quota or capacity ran out after the seed started: the checks run on this host.
@@ -632,6 +660,26 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         );
       log(`build, database upgrade and rollback passed (${secondsSince(started)})`);
     })();
+    const regressionRun = (async () => {
+      const { box } = await prepare(`${runId}-regression`);
+      await sendHostScripts(box);
+      const job = await boxJob(
+        box,
+        "regression",
+        regressionScript(nukoMain),
+        scratch,
+        timeoutSeconds,
+        node,
+      );
+      void boxes.remove(box);
+      if (job.code !== 0)
+        throw new Error(
+          `The regression suite failed:\n${job.log.trimEnd().split("\n").slice(-60).join("\n")}`,
+        );
+      log(
+        `${job.log.trim().split("\n").at(-1) ?? "the regression suite passed"} (${secondsSince(started)})`,
+      );
+    })();
     const checks = (async () => {
       const { box } = await prepare(`${runId}-checks`);
       const job = boxJob(
@@ -665,7 +713,9 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
                     "utf8",
                   ),
                 ) as Record<string, unknown>);
-          const excused = new Set(allowed.filter((file) => Object.hasOwn(listed, file)));
+          const excused = new Set(
+            allowed.filter((file) => Object.hasOwn(listed, file) && !isRegressionTest(file)),
+          );
           const { files: failed, unattributed } = failures(results, cwd);
           const missing = asked.filter((file) => !tests.includes(file));
           const blocking = [...failed].filter((file) => asked.includes(file) && !excused.has(file));
@@ -697,9 +747,21 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
         );
       log(`check:changed, i18n:check and the rebrand test passed (${secondsSince(started)})`);
     })();
+    const t3 = (async () => {
+      const results = await testRun;
+      const excused = new Set((await baseline).filter((file) => !isRegressionTest(file)));
+      const suite = new Set(t3Tests);
+      const { files: failed, unattributed } = failures(results, cwd);
+      const blocking = [...failed].filter((file) => suite.has(file) && !excused.has(file));
+      if (blocking.length > 0 || unattributed)
+        throw new Error(
+          `The t3 tests failed: ${blocking.join(", ") || "a shard failed outside any test file"}`,
+        );
+      log(`the t3 tests passed (${secondsSince(started)})`);
+    })();
     const bots = (async () => {
       const results = await botRun;
-      const excused = new Set(await baseline);
+      const excused = new Set((await baseline).filter((file) => !isRegressionTest(file)));
       const { files: failed, unattributed } = failures(results, cwd);
       const blocking = [...failed].filter((file) => !excused.has(file));
       describeResults(results, mergeShardReports(results, boxRepo, cwd), cwd, log);
@@ -714,6 +776,8 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       checks,
       baseline,
       buildRun,
+      regressionRun,
+      t3,
       bots,
       testRun,
       liveProbe,

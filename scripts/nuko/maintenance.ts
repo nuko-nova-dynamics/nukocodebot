@@ -64,6 +64,7 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
     "acceptance.ts",
     "install-routine.ts",
     "test-baseline.ts",
+    "regression-check.ts",
     "shard-tests.ts",
     "remote-verify.ts",
     "mac-verify.ts",

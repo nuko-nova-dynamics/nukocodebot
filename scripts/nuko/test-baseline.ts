@@ -10,6 +10,7 @@ import {
   toolchain,
   worktree,
 } from "./maintenance.ts";
+import { isRegressionTest } from "./regression-check.ts";
 
 const list = "upstream-test-failures.json";
 type Suite = {
@@ -129,6 +130,13 @@ export function comparisonError(
   );
 }
 
+/**
+ * The files the upstream-failure allowance may excuse: those the list names, and never a
+ * regression test. A red regression test means the merge broke a fixed bug, whatever upstream does.
+ */
+export const excusableFiles = (files: Iterable<string>, listed: Readonly<Record<string, string>>) =>
+  [...files].filter((file) => Object.hasOwn(listed, file) && !isRegressionTest(file));
+
 export function verifyBaseline(
   repo: string,
   scratch: string,
@@ -138,7 +146,7 @@ export function verifyBaseline(
   note: (text: string) => void,
 ) {
   const observed = json<Record<string, string>>(NodePath.join(import.meta.dirname, list));
-  const files = Object.keys(observed).filter(
+  const files = excusableFiles(Object.keys(observed), observed).filter(
     (file) => selected.has(file) && NodeFS.existsSync(NodePath.join(candidate, file)),
   );
   if (files.length === 0) return [];
@@ -189,6 +197,6 @@ export function withoutVerifiedUpstreamFailures(tests: {
   const allowlist = process.env.NUKO_VERIFIED_UPSTREAM_FAILURES;
   if (!allowlist || !process.env.CI?.startsWith("nuko-nightly-")) return tests;
   const known = json<Record<string, string>>(NodePath.join(import.meta.dirname, list));
-  const verified = new Set(allowlist.split("\n").filter((file) => Object.hasOwn(known, file)));
+  const verified = new Set(excusableFiles(allowlist.split("\n"), known));
   return { ...tests, vitestTests: tests.vitestTests.filter((file) => !verified.has(file)) };
 }

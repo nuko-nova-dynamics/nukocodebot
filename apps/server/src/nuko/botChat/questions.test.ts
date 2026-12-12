@@ -24,7 +24,6 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as BotService from "../../bots/BotService.ts";
 import { makeOrchestration, provideBots } from "../../bots/BotTestkit.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -32,25 +31,27 @@ import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionSt
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoPreCompactionFlushText } from "../botCompaction.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { DREAM_WAKE_ID_PREFIX } from "../memory/dream.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
-import {
-  nukoBotAskAction,
-  nukoBotQuestionAnswerAction,
-  nukoBotQuestionCloseAction,
-} from "./askTool.ts";
+import { nukoBotAskAction, nukoBotQuestionCloseAction } from "./askTool.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import {
   makeNukoQuestionDelivery,
-  NukoQuestionDelivery,
   NUKO_ANSWER_DELIVERY_WAIT_MS,
   nukoQuestionAnswerText,
 } from "./questions.ts";
+import {
+  ask,
+  chatLayer,
+  decodeLegacyQuestion,
+  draft,
+  options,
+  question,
+  refusedWorld,
+} from "./questionCards.testkit.ts";
 import { nukoAnswersHeldByStop } from "./stopHeld.ts";
 import { NukoDraftMail, type NukoDraftMailPort, type NukoMailStep } from "../behest/draftMail.ts";
 import { nukoDraftEditOf, nukoDraftSendAnswer } from "@t3tools/shared/nuko/draftCard";
-import { NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE } from "../backgroundWorkRefusal.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
 import * as RsiService from "../rsi/RsiService.ts";
@@ -60,20 +61,6 @@ beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
 
 const botId = ThreadId.make("bot-nico");
 const isChatEvent = Schema.is(NukoBotChatEvent);
-const options = [{ label: "Yes, test it" }, { label: "No, hold off", detail: "Wait a week." }];
-const question = "Try it once layer 1 lands?";
-
-const chatLayer = () =>
-  Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
-    Layer.provideMerge(SqlitePersistence.layerMemory),
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-ask-test-" })),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-
-const ask = (chat: NukoBotChat.NukoBotChat["Service"], text = question) =>
-  chat
-    .ask({ botThreadId: botId, question: text, options, runId: null })
-    .pipe(Effect.map(({ questionId }) => questionId));
 
 it.effect("an answer is recorded once, and a second device's different answer is refused", () =>
   Effect.gen(function* () {
@@ -280,137 +267,6 @@ it.effect("an answer held behind a failed turn waits for Julio, then says it did
       world.dispatched.map((command) => command.type),
       ["message.dispatch", "queued-run.start"],
     );
-  }).pipe(Effect.provide(chatLayer())),
-);
-
-// nuko: a Bot thread whose answers Claude refuses because its background command still runs.
-const refusedWorld = (chat: NukoBotChat.NukoBotChat["Service"]) => {
-  const world = { working: true, subagent: false, child: false, stopped: false, answers: 0 };
-  const dispatched: Array<{ readonly type: string; readonly messageId?: string }> = [];
-  const runs = new Map<string, OrchestrationV2Run>();
-  const messages = new Map<string, { readonly runId: RunId }>();
-  const refused = (id: string) =>
-    ({
-      id: RunId.make(id),
-      status: "failed",
-      rootNodeId: `node-${id}`,
-      providerThreadId: "pt-bot",
-      activeAttemptId: null,
-    }) as never;
-  const delivery = makeNukoQuestionDelivery({
-    chat,
-    projections: {
-      findThread: () => Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
-      getMessagesById: (_threadId, ids) =>
-        Effect.succeed(
-          new Map(ids.flatMap((id) => (messages.has(id) ? [[id, messages.get(id)]] : []))) as never,
-        ),
-      getRun: (_threadId, runId) => Effect.succeed(runs.get(runId)),
-      findFirstManualContinuation: () => Effect.undefined,
-      getThreadRecords: (_threadId, _keys, filter) =>
-        Effect.succeed({
-          runs: [...runs.values()],
-          turnItems:
-            filter?.turnItemRunIds === undefined
-              ? world.subagent
-                ? [{ id: "agent-1", type: "subagent", status: "running", origin: "native" }]
-                : []
-              : [...runs.values()]
-                  .filter((run) => filter.turnItemRunIds?.includes(run.id) === true)
-                  .map((run) => ({
-                    id: `error-${run.id}`,
-                    type: "error",
-                    status: "failed",
-                    runId: run.id,
-                    nodeId: run.rootNodeId,
-                    ordinal: 1,
-                    updatedAt: DateTime.makeUnsafe("2026-12-09T18:12:51.536Z"),
-                    failure: {
-                      class: "provider_error",
-                      message: NUKO_BACKGROUND_WORK_REFUSAL_MESSAGE,
-                    },
-                  })),
-          providerThreads: [
-            {
-              id: "pt-bot",
-              pendingBackgroundTasks: world.working
-                ? [{ taskId: "b2d1mcpw1", kind: "background_task" }]
-                : [{ taskId: "pull-request-watch:acme/app#1", kind: "monitor" }],
-            },
-            // A delegated child's provider thread, which records list beside the Bot's own.
-            {
-              id: "pt-child",
-              pendingBackgroundTasks: world.child
-                ? [{ taskId: "child-cmd", kind: "background_task" }]
-                : [],
-            },
-          ].filter(
-            (providerThread) =>
-              filter?.providerThreadIds === undefined ||
-              filter.providerThreadIds.includes(providerThread.id as never),
-          ),
-          providerTurns: [],
-          attempts: [],
-        } as never),
-      hasRunInterruptRequest: () => Effect.succeed(false),
-    },
-    dispatch: (command) =>
-      Effect.sync(() => {
-        dispatched.push(command as never);
-        if (command.type === "message.dispatch") {
-          world.answers += 1;
-          const id = `run-answer-${world.answers}`;
-          messages.set(command.messageId, { runId: RunId.make(id) });
-          runs.set(id, refused(id));
-        }
-        return { sequence: 1 } as never;
-      }),
-    continuationPending: () => Effect.succeed(false),
-    stopRequestedSince: () => Effect.sync(() => world.stopped),
-  });
-  const sent = () =>
-    dispatched
-      .filter((command) => command.type === "message.dispatch")
-      .map((command) => command.messageId);
-  return { world, delivery, sent };
-};
-
-// nuko: regression: Julio's card answer "A" reached a Claude Bot while its background command ran,
-// was refused as a setting change, and the card never sent it again.
-it.effect("an answer Claude refused for background work waits for the work, then goes again", () =>
-  Effect.gen(function* () {
-    const chat = yield* NukoBotChat.NukoBotChat;
-    const { world, delivery: make, sent } = refusedWorld(chat);
-    const delivery = yield* make;
-    const questionId = yield* ask(chat);
-    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
-    yield* delivery.reconcile;
-    yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS);
-    yield* delivery.reconcile;
-    // Held while the background command runs: no Send again, and nothing sent twice.
-    assert.notStrictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
-    // A native subagent still running holds it too.
-    world.working = false;
-    world.subagent = true;
-    yield* delivery.reconcile;
-    assert.lengthOf(sent(), 1);
-
-    const held = yield* chat.delivery.find(questionId);
-    world.subagent = false;
-    yield* delivery.reconcile;
-    // The retry keeps its wait's start, so a Stop pressed during the wait still holds it.
-    const rearmed = yield* chat.delivery.find(questionId);
-    assert.strictEqual(rearmed?.attempt, 1);
-    assert.strictEqual(rearmed?.deliverySince, held?.deliverySince);
-    yield* delivery.reconcile;
-    assert.deepStrictEqual(sent(), [
-      nukoQuestionAnswerMessageId(questionId, 0),
-      nukoQuestionAnswerMessageId(questionId, 1),
-    ]);
-    // Refused again with no work left: one automatic try, then Send again is Julio's.
-    yield* delivery.reconcile;
-    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
-    assert.lengthOf(sent(), 2);
   }).pipe(Effect.provide(chatLayer())),
 );
 
@@ -875,12 +731,6 @@ it.effect("t3_bot_ask posts a multiple-choice card with six options, answered as
 );
 
 // Grok Bot parity (U5): a Bot's email draft is a card Julio edits, then sends or discards.
-const draft = {
-  kind: "email" as const,
-  to: "dana@acme.example",
-  subject: "Sunday livestream",
-  body: "Hi Dana,\n\nYes, the new booth works.\n\nJulio",
-};
 
 it.effect("t3_bot_ask draws a draft as a Send or Discard card", () =>
   Effect.gen(function* () {
@@ -1379,23 +1229,6 @@ it("quotes every option Julio ticked; only the letters and his words are his", (
 });
 
 const decodeAnswerInput = Schema.decodeUnknownSync(NukoQuestionAnswerInput);
-const LegacyOption = Schema.Struct({
-  label: Schema.String,
-  detail: Schema.optional(Schema.String),
-});
-const LegacyQuestion = Schema.Struct({
-  options: Schema.Array(LegacyOption),
-  answer: Schema.NullOr(
-    Schema.Union([
-      Schema.Struct({
-        option: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
-      }),
-      Schema.Struct({ text: Schema.String.check(Schema.isMinLength(1)) }),
-    ]),
-  ),
-  unanchored: Schema.Boolean,
-});
-const decodeLegacyQuestion = Schema.decodeUnknownSync(LegacyQuestion);
 
 it("keeps the ticked options when Julio adds his own words", () => {
   const wire = decodeAnswerInput({
@@ -1453,94 +1286,6 @@ it.effect(
         runId: null,
       });
       assert.isFalse((yield* chat.questionState(short))?.unanchored);
-    }).pipe(Effect.provide(chatLayer())),
-);
-
-it.effect(
-  "Julio can dismiss an open or failed question card without messaging the Bot, while preserving answered cards and wire compatibility",
-  () =>
-    Effect.gen(function* () {
-      const chat = yield* NukoBotChat.NukoBotChat;
-      const openId = yield* ask(chat, "Accept the channel invite?");
-      const failedId = yield* ask(chat, "Deploy staging?");
-      const answeredId = yield* ask(chat, "Keep the branch?");
-
-      // Answer two cards; mark one failed and leave the other pending.
-      yield* chat.recordAnswer({
-        threadId: botId,
-        questionId: failedId,
-        answer: { option: 0 },
-        source: "web",
-      });
-      yield* chat.recordAnswer({
-        threadId: botId,
-        questionId: answeredId,
-        answer: { option: 1 },
-        source: "web",
-      });
-      const failedStored = yield* chat.delivery.find(failedId);
-      yield* chat.delivery.move(failedStored!, ["pending"], "failed");
-
-      // Dismissing an open card closes it without queuing any delivery message.
-      const dismissed = yield* chat.dismissQuestion({ threadId: botId, questionId: openId });
-      assert.strictEqual(dismissed.status, "answered");
-      assert.strictEqual(dismissed.delivery, "delivered");
-      assert.isNull(dismissed.answer);
-      assert.deepStrictEqual(dismissed.closed, { by: "julio" });
-      // Older apps still decode the closed card cleanly.
-      const legacy = decodeLegacyQuestion(dismissed);
-      assert.isNull(legacy.answer);
-
-      // Idempotent if dismissed a second time; refuses another Bot's thread id.
-      const again = yield* chat.dismissQuestion({ threadId: botId, questionId: openId });
-      assert.deepStrictEqual(again.closed, { by: "julio" });
-      const wrongBot = yield* chat
-        .dismissQuestion({ threadId: ThreadId.make("bot-other"), questionId: openId })
-        .pipe(Effect.flip);
-      assert.include(wrongBot.message, "not this Bot's");
-
-      // Needs you now lists only the failed card, carrying failedCard so the sidebar names and can dismiss it.
-      const waitingFailed = yield* chat.questionsWaiting.pipe(Stream.runHead);
-      if (waitingFailed._tag !== "Some") throw new Error("Expected waiting snapshot");
-      assert.deepStrictEqual(
-        waitingFailed.value.map((w) => ({
-          threadId: w.threadId,
-          count: w.count,
-          failed: w.failed,
-          newest: w.newest,
-          failedCard: w.failedCard,
-        })),
-        [
-          {
-            threadId: botId,
-            count: 1,
-            failed: 1,
-            newest: null,
-            failedCard: { questionId: failedId, question: "Deploy staging?" },
-          },
-        ],
-      );
-
-      // Dismissing the failed card clears it from Needs you and stops delivery retries.
-      const dismissedFailed = yield* chat.dismissQuestion({
-        threadId: botId,
-        questionId: failedId,
-      });
-      assert.deepStrictEqual(dismissedFailed.closed, { by: "julio" });
-      const waitingAfter = yield* chat.questionsWaiting.pipe(Stream.runHead);
-      if (waitingAfter._tag !== "Some") throw new Error("Expected waiting snapshot");
-      assert.deepStrictEqual(waitingAfter.value, []);
-      const work = yield* chat.delivery.work;
-      assert.deepStrictEqual(
-        work.answers.map((q) => q.questionId),
-        [answeredId],
-      );
-
-      // Dismissing an already-answered (pending) card leaves Julio's answer intact.
-      const untouched = yield* chat.dismissQuestion({ threadId: botId, questionId: answeredId });
-      assert.isUndefined(untouched.closed);
-      assert.deepStrictEqual(untouched.answer, { option: 1 });
-      assert.strictEqual(untouched.delivery, "pending");
     }).pipe(Effect.provide(chatLayer())),
 );
 
@@ -1878,357 +1623,4 @@ it.effect(
         ),
       ),
     ),
-);
-
-it.effect(
-  "chief of staff sees and answers reporting Bots' forJulio cards with chief provenance while blocking onlyJulio cards",
-  () =>
-    Effect.gen(function* () {
-      const chat = yield* NukoBotChat.NukoBotChat;
-      const chiefId = ThreadId.make("bot-chief-nico");
-      const reporterId = ThreadId.make("bot-miami-web-ai");
-      const peerId = ThreadId.make("bot-unassigned-peer");
-      const followerId = ThreadId.make("bot-follower");
-
-      const dispatched: Array<Record<string, unknown>> = [];
-      const bots: Record<
-        string,
-        {
-          readonly id: ThreadId;
-          readonly title: string;
-          readonly archivedAt: string | null;
-          readonly deletedAt: string | null;
-          readonly botConfig: ThreadBotConfig;
-        }
-      > = {
-        [chiefId]: {
-          id: chiefId,
-          title: "Nico",
-          archivedAt: null,
-          deletedAt: null,
-          botConfig: { enabled: true, muteChildren: false, chief: true, actsForMe: true },
-        },
-        [reporterId]: {
-          id: reporterId,
-          title: "Miami Web AI",
-          archivedAt: null,
-          deletedAt: null,
-          botConfig: { enabled: true, muteChildren: false, reportsTo: chiefId },
-        },
-        [followerId]: {
-          id: followerId,
-          title: "QA Bot",
-          archivedAt: null,
-          deletedAt: null,
-          botConfig: { enabled: true, muteChildren: false, reportsTo: chiefId },
-        },
-        [peerId]: {
-          id: peerId,
-          title: "Independent",
-          archivedAt: null,
-          deletedAt: null,
-          botConfig: { enabled: true, muteChildren: false, chief: true },
-        },
-      };
-
-      const makeShell = (id: ThreadId) => {
-        const entry = bots[id];
-        if (entry === undefined) return null;
-        return {
-          ...entry,
-          lineage: { parentThreadId: null },
-          activeRunId: null,
-        };
-      };
-
-      const projections = {
-        findThread: (id: ThreadId) => Effect.succeed(makeShell(id)),
-        getMessagesById: () => Effect.succeed(new Map()),
-        getRun: () => Effect.undefined,
-        getThreadRecords: () => Effect.succeed({ runs: [], turnItems: [] }),
-        hasRunInterruptRequest: () => Effect.succeed(false),
-        findFirstManualContinuation: () => Effect.undefined,
-      } as unknown as ProjectionStoreV2Shape;
-
-      const delivery = yield* makeNukoQuestionDelivery({
-        chat,
-        projections,
-        dispatch: (command) => {
-          dispatched.push(command as unknown as Record<string, unknown>);
-          return Effect.succeed({ sequence: dispatched.length } as never);
-        },
-        continuationPending: () => Effect.succeed(false),
-        stopRequestedSince: () => Effect.succeed(false),
-      });
-
-      const threadsService = {
-        getThreadShell: (id: ThreadId) => Effect.succeed(makeShell(id)),
-      } as unknown as ThreadManagementService.ThreadManagementService["Service"];
-
-      const botService = {
-        isBot: (id: ThreadId) => Effect.succeed(id in bots),
-        otherBots: (id: ThreadId) =>
-          Effect.succeed(
-            Object.values(bots)
-              .filter((bot) => bot.id !== id)
-              .map((bot) => ({ threadId: bot.id })),
-          ),
-      } as unknown as BotService.BotService["Service"];
-
-      const scopeFor = (id: ThreadId) =>
-        ({
-          environmentId: EnvironmentId.make("env-home"),
-          requestNamespace: "mcp",
-          thread: { threadId: id, bot: true, subagent: false },
-        }) as unknown as McpInvocationContext.McpInvocationScope;
-
-      const runWith = <
-        A,
-        E,
-        R extends
-          | McpInvocationContext.McpInvocationContext
-          | ThreadManagementService.ThreadManagementService
-          | BotService.BotService
-          | NukoBotChat.NukoBotChat
-          | NukoQuestionDelivery,
-      >(
-        callerId: ThreadId,
-        effect: Effect.Effect<A, E, R>,
-      ) =>
-        effect.pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(callerId)),
-          Effect.provideService(ThreadManagementService.ThreadManagementService, threadsService),
-          Effect.provideService(BotService.BotService, botService),
-          Effect.provideService(NukoQuestionDelivery, delivery),
-        );
-
-      // 1. Reporter opens a forJulio card, a draft (onlyJulio) card, and an RSI (onlyJulio) card.
-      const { questionId: mergeCardId } = yield* chat.ask({
-        botThreadId: reporterId,
-        question: "Merge PR #1559?",
-        options: [{ label: "Yes" }, { label: "No" }],
-        runId: null,
-        subject: "subject:github.com/acme/web#1559",
-      });
-      const { questionId: draftCardId } = yield* chat.ask({
-        botThreadId: reporterId,
-        question: "Send this email?",
-        options: [{ label: "Send" }, { label: "Discard" }],
-        draft: { kind: "email", to: "a@example.com", subject: "Hi", body: "Hello" },
-        runId: null,
-      });
-      const { questionId: rsiCardId } = yield* chat.ask({
-        botThreadId: reporterId,
-        question: "Approve RSI policy change?",
-        options: [{ label: "Approve" }, { label: "Reject" }],
-        subject: "rsi:approval:imp-1:1",
-        runId: null,
-      });
-      const { questionId: boxCardId } = yield* chat.ask({
-        botThreadId: reporterId,
-        question: "Delete held box with uncommitted changes?",
-        options: [{ label: "Delete the box" }, { label: "Keep it" }],
-        subject: "subject:nuko-box-kept/box-1",
-        runId: null,
-      });
-      const { questionId: secretOptionCardId } = yield* chat.ask({
-        botThreadId: reporterId,
-        question: "Which token option?",
-        options: [
-          { label: "Use ghp_1234567890abcdefghijklmnopqrstuvwxyz1234" },
-          { label: "Cancel" },
-        ],
-        runId: null,
-      });
-      const { questionId: pendingAnnounceCardId } = yield* chat.ask({
-        botThreadId: reporterId,
-        question: "Syncing across machines?",
-        options: [{ label: "Yes" }, { label: "No" }],
-        subject: "subject:github.com/acme/web#1560",
-        holdAnnounce: true,
-        runId: null,
-      });
-      const { questionId: ownCardId } = yield* chat.ask({
-        botThreadId: chiefId,
-        question: "Approve Nico's own question?",
-        options: [{ label: "Yes" }, { label: "No" }],
-        runId: null,
-      });
-      const { questionId: peerCardId } = yield* chat.ask({
-        botThreadId: peerId,
-        question: "Independent Bot card?",
-        options: [{ label: "Yes" }, { label: "No" }],
-        runId: null,
-      });
-
-      // 2. Chief sees reporting Bot's open cards in reportsOpenQuestions, with ownerOnly flags,
-      //    while credential-bearing cards and announce_pending cards are withheld.
-      const chiefMemory = yield* runWith(
-        chiefId,
-        NukoBotChat.nukoReadOpenQuestions(chiefId, botService, threadsService),
-      );
-      const listed = chiefMemory.reportsOpenQuestions ?? [];
-      assert.deepStrictEqual(
-        listed.map((c) => ({ id: c.questionId, bot: c.botName, ownerOnly: c.ownerOnly ?? false })),
-        [
-          { id: mergeCardId, bot: "Miami Web AI", ownerOnly: false },
-          { id: draftCardId, bot: "Miami Web AI", ownerOnly: true },
-          { id: rsiCardId, bot: "Miami Web AI", ownerOnly: true },
-          { id: boxCardId, bot: "Miami Web AI", ownerOnly: true },
-        ],
-      );
-
-      // 3. Another reporting Bot follows the same subject card before it is answered.
-      const followerAsk = yield* runWith(
-        followerId,
-        nukoBotAskAction({
-          question: "Merge PR #1559?",
-          options: [{ label: "Yes" }, { label: "No" }],
-          subject: "https://github.com/acme/web/pull/1559",
-        }),
-      );
-      assert.include(followerAsk.next, "already asked");
-
-      // 4. Chief asking about the same subject gets told it can answer directly with t3_bot_question_answer.
-      const chiefSubjectAsk = yield* runWith(
-        chiefId,
-        nukoBotAskAction({
-          question: "Merge PR #1559?",
-          options: [{ label: "Yes" }, { label: "No" }],
-          subject: "https://github.com/acme/web/pull/1559",
-        }),
-      );
-      assert.include(chiefSubjectAsk.next, "t3_bot_question_answer");
-      assert.include(chiefSubjectAsk.next, mergeCardId);
-
-      // 5. Non-chief Bot, own card, non-reporting Bot, onlyJulio cards, and secret text are denied.
-      const nonChiefErr = yield* runWith(
-        reporterId,
-        nukoBotQuestionAnswerAction({ questionId: mergeCardId, option: 0 }),
-      ).pipe(Effect.flip);
-      assert.strictEqual(nonChiefErr.code, "capability_denied");
-
-      const ownErr = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({ questionId: ownCardId, option: 0 }),
-      ).pipe(Effect.flip);
-      assert.strictEqual(ownErr.code, "capability_denied");
-
-      const peerErr = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({ questionId: peerCardId, option: 0 }),
-      ).pipe(Effect.flip);
-      assert.strictEqual(peerErr.code, "capability_denied");
-
-      const draftErr = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({ questionId: draftCardId, option: 0 }),
-      ).pipe(Effect.flip);
-      assert.strictEqual(draftErr.code, "capability_denied");
-
-      const rsiErr = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({ questionId: rsiCardId, option: 0 }),
-      ).pipe(Effect.flip);
-      assert.strictEqual(rsiErr.code, "capability_denied");
-
-      const boxErr = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({ questionId: boxCardId, option: 0 }),
-      ).pipe(Effect.flip);
-      assert.strictEqual(boxErr.code, "capability_denied");
-
-      const secretOptionErr = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({ questionId: secretOptionCardId, option: 0 }),
-      ).pipe(Effect.flip);
-      assert.strictEqual(secretOptionErr.code, "capability_denied");
-
-      const pendingAnnounceErr = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({ questionId: pendingAnnounceCardId, option: 0 }),
-      ).pipe(Effect.flip);
-      assert.include(pendingAnnounceErr.message, "still syncing");
-
-      const secretErr = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({
-          questionId: mergeCardId,
-          text: "Use token ghp_1234567890abcdefghijklmnopqrstuvwxyz1234",
-        }),
-      ).pipe(Effect.flip);
-      assert.strictEqual(secretErr.code, "capability_denied");
-
-      // Direct service-layer guard also blocks chief answers on onlyJulio cards.
-      const directRsiErr = yield* chat
-        .recordAnswer({
-          threadId: reporterId,
-          questionId: rsiCardId,
-          answer: { option: 0 },
-          source: "web",
-          answeredBy: { botThreadId: chiefId, name: "Nico" },
-        })
-        .pipe(Effect.flip);
-      assert.include(directRsiErr.message, "Only Julio");
-
-      // 6. Chief answers the reporting Bot's forJulio card -> closes with answeredBy and delivers with chief provenance.
-      const answered = yield* runWith(
-        chiefId,
-        nukoBotQuestionAnswerAction({ questionId: mergeCardId, option: 0 }),
-      );
-      assert.isTrue(answered.answered);
-      const state = yield* chat.questionState(mergeCardId);
-      assert.strictEqual(state?.status, "answered");
-      assert.deepStrictEqual(state?.answeredBy, { botThreadId: chiefId, name: "Nico" });
-
-      yield* delivery.reconcile;
-      const reporterMsg = dispatched.find(
-        (cmd) => cmd.type === "message.dispatch" && cmd.threadId === reporterId,
-      );
-      assert.isDefined(reporterMsg);
-      assert.strictEqual(reporterMsg?.createdBy, "agent");
-      assert.strictEqual(reporterMsg?.creationSource, "server");
-      assert.strictEqual(reporterMsg?.senderThreadId, chiefId);
-      assert.deepStrictEqual(reporterMsg?.nukoBotTurn, { bot: "Nico", actsForMe: true });
-      assert.isFalse(
-        nukoIsJulioMessage(reporterMsg as unknown as Parameters<typeof nukoIsJulioMessage>[0]),
-      );
-      assert.include(
-        String(reporterMsg?.text),
-        "Nuko: Nico (chief of staff) answered this decision card for Julio.",
-      );
-
-      // Shared follower also receives the chief's answer with chief provenance, never as Julio's own message.
-      const followerMsg = dispatched.find(
-        (cmd) => cmd.type === "message.dispatch" && cmd.threadId === followerId,
-      );
-      assert.isDefined(followerMsg);
-      assert.strictEqual(followerMsg?.createdBy, "agent");
-      assert.strictEqual(followerMsg?.creationSource, "server");
-      assert.strictEqual(followerMsg?.senderThreadId, chiefId);
-      assert.deepStrictEqual(followerMsg?.nukoBotTurn, { bot: "Nico", actsForMe: true });
-      assert.isFalse(
-        nukoIsJulioMessage(followerMsg as unknown as Parameters<typeof nukoIsJulioMessage>[0]),
-      );
-      assert.include(String(followerMsg?.text), "Nico (chief of staff) answered this");
-
-      // 7. Repeat ask and close attempts credit Nico (chief of staff), never Julio.
-      const repeatAsk = yield* runWith(
-        reporterId,
-        nukoBotAskAction({
-          question: "Merge PR #1559?",
-          options: [{ label: "Yes" }, { label: "No" }],
-          subject: "https://github.com/acme/web/pull/1559",
-        }),
-      );
-      assert.include(repeatAsk.next, "Nico (chief of staff) already answered");
-      assert.notInclude(repeatAsk.next, "Julio already answered");
-
-      const closeAttempt = yield* runWith(
-        reporterId,
-        nukoBotQuestionCloseAction({ questionId: mergeCardId, reason: "Obsolete" }),
-      );
-      assert.isFalse(closeAttempt.closed);
-      assert.include(closeAttempt.next, "Nico (chief of staff) already answered");
-    }).pipe(Effect.provide(chatLayer())),
 );

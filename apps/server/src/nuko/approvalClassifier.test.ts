@@ -297,25 +297,12 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     ).toBe("julio");
   });
 
-  it.each([
-    "pnpm test",
-    "git commit -m 'Fix typo'",
-    "git commit --message='Document .env, then review [fixtures]; see <notes>'",
-    "git tag -m 'Release notes' v1",
-    "git stash push -m 'Work in progress'",
-    "git revert --message='Revert notes' HEAD",
-    "echo 'a b; c > d' > ./notes",
-    "echo 'a [b]' | wc -c",
-    "printf '%s\\\\n' 'a b' > ./notes",
-    "cat src/auth.ts",
-    "env CI=1 FORCE_COLOR=1 pnpm test",
-    "CI=1 pnpm test",
-    "git push origin feature/auth",
-    "rm -rf ./build",
-    "cp -t./build x",
-  ])("still accepts %s in the workspace", (input) => {
-    expect(verdict({ ...commandFacts(input), ...scope })).toBe("bot");
-  });
+  it.each(["pnpm test", "git push origin feature/auth", "rm -rf ./build", "cp -t./build x"])(
+    "still accepts %s in the workspace",
+    (input) => {
+      expect(verdict({ ...commandFacts(input), ...scope })).toBe("bot");
+    },
+  );
 });
 
 describe.each([false, true])("protected approvals with Acts for me %s", (actsForMe) => {

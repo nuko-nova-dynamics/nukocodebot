@@ -54,7 +54,8 @@ import {
   recordResolution,
   reviewRefusal,
 } from "./resolution-review.ts";
-import { comparisonError } from "./test-baseline.ts";
+import { regressionRunner, runRegressionSuite } from "./regression-check.ts";
+import { comparisonError, excusableFiles } from "./test-baseline.ts";
 import { runExit } from "./acceptance/runExit.ts";
 
 const catchUpScript = NodePath.join(import.meta.dirname, "catch-up.ts");
@@ -1617,6 +1618,117 @@ NodeTest.test(
     });
   },
 );
+
+/** A stub regression runner: fails when FAIL_REGRESSION is set, and logs each run. */
+const stubRegressionRunner = `import * as FS from "node:fs";
+const report = process.argv[process.argv.indexOf("--report") + 1];
+const files = ["scripts/nuko/approvals.regression.test.ts"];
+const failed = process.env.FAIL_REGRESSION === "1" ? 1 : 0;
+if (process.env.REGRESSION_LOG) FS.appendFileSync(process.env.REGRESSION_LOG, "ran\\n");
+FS.writeFileSync(report, JSON.stringify({ ok: !failed, files: files.length, ranFiles: files, passed: files.length - failed, failed, knownFailures: 0 }));
+if (failed) { console.error("FAIL scripts/nuko/approvals.regression.test.ts: the approval card answered twice"); process.exit(1); }
+`;
+
+NodeTest.test(
+  "verify runs the regression suite and the t3 tests, and a red suite goes to the agent unpublished",
+  { skip: NodePath.sep === "\\" },
+  (t) => {
+    withTempDir("nuko-regression-gate-", (dir) => {
+      const { sandbox, work, baseUpstream, binDir, vpLog } = verifiableCatchUpSandbox(dir);
+      const upstreamTip = commitFile(work, "up.txt", "upstream\n");
+      git(work, "reset", "--hard", baseUpstream);
+      commitFile(work, regressionRunner, stubRegressionRunner);
+      commitFile(work, "scripts/nuko/approvals.regression.test.ts", "export {};\n");
+      const mainTip = commitFile(work, "apps/server/src/stub.test.ts", "export {};\n");
+      const origin = initGitRepo(NodePath.join(sandbox, "origin.git"), true);
+      const upstream = initGitRepo(NodePath.join(sandbox, "upstream.git"), true);
+      git(work, "push", origin, `${mainTip}:refs/heads/main`);
+      git(work, "push", upstream, `${upstreamTip}:refs/heads/main`);
+      const repo = cloneOrigin(sandbox, origin, upstream, {
+        commit: baseUpstream,
+        upstream: { main: baseUpstream },
+      });
+      const regressionLog = NodePath.join(sandbox, "regression.log");
+      const runTool = (phaseName, extraEnv = {}) =>
+        spawnCatchUp(sandbox, repo, phaseName, [], {
+          VITE_PLUS_BIN_DIR: binDir,
+          NUKO_NODE: process.execPath,
+          REGRESSION_LOG: regressionLog,
+          ...extraEnv,
+        });
+      const folder = NodePath.join(sandbox, "catch-up");
+      const started = catchUpCycle(new Date());
+
+      const red = runTool("fallback", { FAIL_REGRESSION: "1" });
+      if (catchUpCycle(new Date()) !== started)
+        return t.skip("The run crossed into the next catch-up cycle.");
+      NodeAssert.strict.equal(red.status, 1, red.stderr);
+      NodeAssert.match(red.stderr, /Could not start the catch-up agent/);
+      const log = NodeFS.readFileSync(red.stdout.trim().split("\n").at(-1), "utf8");
+      NodeAssert.match(
+        log,
+        /Starting the catch-up routine's agent for the failed check "Run the regression suite"/,
+      );
+      NodeAssert.match(log, /approval card answered twice/);
+      NodeAssert.strict.equal(json(NodePath.join(folder, "prepared.json")).verdict.passed, false);
+      NodeAssert.strict.match(runTool("publish").stderr, /Verify must pass before publishing/);
+      NodeAssert.strict.equal(git(origin, "rev-parse", "refs/heads/main"), mainTip);
+
+      NodeFS.rmSync(vpLog, { force: true });
+      const verified = runTool("verify");
+      NodeAssert.strict.equal(verified.status, 0, verified.stderr);
+      NodeAssert.strict.equal(NodeFS.readFileSync(regressionLog, "utf8"), "ran\nran\n");
+      NodeAssert.match(
+        NodeFS.readFileSync(vpLog, "utf8"),
+        /^test run apps\/server\/src\/stub\.test\.ts$/m,
+      );
+
+      // A verdict from a script that did not run the suite is not enough to publish.
+      const stateFile = NodePath.join(folder, "prepared.json");
+      const state = json(stateFile);
+      NodeFS.writeFileSync(
+        stateFile,
+        JSON.stringify({ ...state, verdict: { ...state.verdict, regressionChecked: undefined } }),
+      );
+      NodeAssert.match(runTool("publish").stderr, /Verify must pass before publishing/);
+      NodeAssert.strict.equal(git(origin, "rev-parse", "refs/heads/main"), mainTip);
+      NodeFS.writeFileSync(stateFile, JSON.stringify(state));
+      const published = runTool("publish");
+      NodeAssert.strict.equal(published.status, 0, published.stderr);
+      NodeAssert.notStrictEqual(git(origin, "rev-parse", "refs/heads/main"), mainTip);
+    });
+  },
+);
+
+NodeTest.test("the regression suite fails a merge that drops a regression test", () => {
+  withTempDir("nuko-regression-dropped-", (dir) => {
+    const repo = initGitRepo(dir);
+    commitFile(repo, regressionRunner, stubRegressionRunner);
+    const main = commitFile(repo, "scripts/nuko/approvals.regression.test.ts", "export {};\n");
+    git(repo, "rm", "-q", "scripts/nuko/approvals.regression.test.ts");
+    git(repo, "commit", "-q", "-m", "merge drops it");
+    const suite = () =>
+      runRegressionSuite({
+        cwd: repo,
+        nukoMain: main,
+        report: NodePath.join(dir, "report.json"),
+        node: process.execPath,
+      });
+    NodeAssert.throws(suite, /removed regression tests .*approvals\.regression\.test\.ts/);
+    git(repo, "checkout", "-q", main);
+    NodeAssert.deepStrictEqual(suite(), { ran: true });
+  });
+});
+
+NodeTest.test("the upstream-failure allowance never excuses a regression test", () => {
+  const listed = {
+    "apps/server/src/flaky.test.ts": "abc",
+    "apps/server/src/nuko/approvals.regression.test.ts": "abc",
+  };
+  NodeAssert.deepStrictEqual(excusableFiles(Object.keys(listed), listed), [
+    "apps/server/src/flaky.test.ts",
+  ]);
+});
 
 const passingReview = {
   commit: "HEAD",

@@ -1,7 +1,6 @@
 import { makeBotWakeBatch } from "../nuko/botWakeBatch.ts";
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts";
 import { SqlClient } from "effect/sql/SqlClient";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Queue from "effect/Queue";
 import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
@@ -16,8 +15,6 @@ import {
 import * as BotWake from "./BotWakeReactor.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import { assert, it } from "@effect/vitest";
 import {
@@ -27,7 +24,6 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  MilestoneId,
   ProjectId,
   RunId,
   ThreadId,
@@ -39,123 +35,21 @@ import { nukoBotThreadReadParams } from "../nuko/botThreadRead.ts";
 import { restartContinuations } from "../nuko/restartContinuation.testkit.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-
 import * as ServerConfig from "../config.ts";
 import * as BotService from "./BotService.ts";
 import { botLayer, makeOrchestration, model, provideBots } from "./BotTestkit.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../nuko/owner.ts";
+import {
+  bot,
+  milestone,
+  completeFixtureMilestone,
+  setupWorker,
+  restartTestServices,
+} from "./BotService.testkit.ts";
 
 // These tests assert the text Julio's installs get.
 beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
-
-const bot = { enabled: true, muteChildren: false } as const;
-
-const milestone = (
-  id: string,
-  fields:
-    | {
-        readonly threadId: string;
-        readonly type?: "thread.run_settled" | "thread.needs_input";
-        readonly requestId?: RuntimeRequestId;
-        readonly kind?: "approval" | "user_input";
-        /** The run whose agent step the thread is. */
-        readonly stepOf?: string;
-      }
-    | { readonly workflowRunId: string },
-): MilestoneEvent => {
-  const envelope = {
-    id: MilestoneId.make(id),
-    occurredAt: "2026-11-20T00:00:00.000Z",
-    projectId: ProjectId.make("project:a"),
-    parentThreadId: null,
-    actor: { type: "agent" as const },
-    isSubagentChild: false,
-  };
-  if ("workflowRunId" in fields) {
-    return {
-      ...envelope,
-      type: "workflow.run_ended",
-      projectId: null,
-      threadId: null,
-      workflowRunId: fields.workflowRunId,
-      workflow: "release",
-      runTitle: "Release",
-      parentWorkflowRunId: null,
-      outcome: "completed",
-      detail: null,
-    };
-  }
-  const thread = {
-    ...envelope,
-    ...(fields.stepOf === undefined ? {} : { workflowRunId: fields.stepOf }),
-  };
-  return fields.type === "thread.needs_input"
-    ? {
-        ...thread,
-        type: "thread.needs_input",
-        threadId: ThreadId.make(fields.threadId),
-        requestId: fields.requestId ?? (`request:${id}` as never),
-        kind: fields.kind ?? "approval",
-      }
-    : {
-        ...thread,
-        type: "thread.run_settled",
-        threadId: ThreadId.make(fields.threadId),
-        runId: RunId.make(`run:${id}`),
-        outcome: "completed",
-      };
-};
-
-const stageCompletion = Effect.fnUntraced(function* (
-  event: Extract<MilestoneEvent, { type: "thread.run_settled" }>,
-  run: OrchestrationV2Run,
-) {
-  yield* nukoStageWorkerEnds(yield* SqlClient, [
-    {
-      sequence: run.ordinal,
-      commandId: null,
-      event: {
-        id: EventId.make(`completion:${run.id}`),
-        type: "run.updated",
-        threadId: run.threadId,
-        runId: event.runId,
-        occurredAt: run.completedAt!,
-        payload: run,
-      },
-    },
-  ]);
-});
-
-/** A turn that ended, staged as the event transaction stages it. */
-const completeFixtureMilestone = Effect.fnUntraced(function* (
-  id: string,
-  thread: ThreadId,
-  outcome: "completed" | "failed" | "cancelled" = "completed",
-) {
-  const ended = milestone(id, { threadId: thread });
-  if (ended.type !== "thread.run_settled") return yield* Effect.die("expected a run settlement");
-  const event = { ...ended, outcome };
-  const at = DateTime.makeUnsafe(event.occurredAt);
-  yield* stageCompletion(event, {
-    id: event.runId,
-    threadId: thread,
-    ordinal: 1,
-    status: outcome,
-    providerInstanceId: model.instanceId,
-    modelSelection: model,
-    providerThreadId: null,
-    rootNodeId: null,
-    activeAttemptId: null,
-    userMessageId: MessageId.make(`input:${id}`),
-    requestedAt: at,
-    startedAt: at,
-    completedAt: at,
-    checkpointId: null,
-    contextHandoffId: null,
-  });
-  return event;
-});
 
 it.effect("keeps a Bot's memory in its own folder and refuses writes from other threads", () => {
   const orchestration = makeOrchestration();
@@ -498,144 +392,6 @@ it.effect("creates a Bot with a home project on its own machine, and refuses one
   }).pipe(provideBots(orchestration));
 });
 
-let fixtureId = 0;
-const setupWorker = (leaderTitle?: string) => {
-  const key = fixtureId++;
-  const orchestration = makeOrchestration();
-  const leader = orchestration.addThread(`bot-local-progress-${key}`, {
-    botConfig: bot,
-    ...(leaderTitle === undefined ? {} : { title: leaderTitle }),
-  });
-  const worker = orchestration.addThread(`worker-local-progress-${key}`, {
-    groupedUnderThreadId: leader.id,
-    pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
-  });
-  const recorded = new Map<RunId, OrchestrationV2Run>();
-  const record = Effect.fn("test.recordWorkerRun")(function* (
-    ordinal: number,
-    origin: "julio" | "monitor" | "delegated" | ThreadId,
-    text = "The build still has work to do.",
-    staged = true,
-    /** How the turn ended. A restart that cuts a turn ends it as cancelled. */
-    outcome: "completed" | "failed" | "cancelled" | "interrupted" = "completed",
-  ) {
-    const event = milestone(`worker-${ordinal}`, { threadId: worker.id });
-    if (event.type !== "thread.run_settled") return yield* Effect.die("expected a settled run");
-    const now = yield* DateTime.now;
-    const inputId = MessageId.make(`worker-input-${ordinal}`);
-    const run: OrchestrationV2Run = {
-      id: event.runId,
-      threadId: worker.id,
-      ordinal,
-      status: outcome,
-      providerInstanceId: model.instanceId,
-      userMessageId: inputId,
-      startedAt: now,
-      completedAt: now,
-      modelSelection: model,
-      providerThreadId: null,
-      rootNodeId: null,
-      activeAttemptId: null,
-      requestedAt: now,
-      checkpointId: null,
-      contextHandoffId: null,
-    };
-    recorded.set(event.runId, run);
-    if (staged) yield* stageCompletion(event, run);
-    orchestration.workerRuns.set(event.runId, {
-      threadId: worker.id,
-      run,
-      messages: [
-        {
-          id: inputId,
-          role: "user",
-          createdBy: origin === "julio" ? "user" : "agent",
-          creationSource: origin === "julio" ? "web" : "server",
-          ...(origin === "monitor"
-            ? {
-                notification: {
-                  source: { kind: "monitor" as const },
-                  outcome: "updated" as const,
-                  summary: "CI still running",
-                },
-              }
-            : origin === "delegated"
-              ? {
-                  delegatedCompletion: {
-                    parentRunId: RunId.make("worker-1"),
-                    generation: ordinal,
-                    taskIds: [NodeId.make(`task-${ordinal}`)],
-                  },
-                }
-              : origin !== "julio"
-                ? { senderThreadId: origin }
-                : {}),
-        },
-        { role: "assistant", streaming: false, text },
-      ],
-    });
-    worker.latestRunId = event.runId;
-    return { ...event, outcome, occurredAt: DateTime.formatIso(now) };
-  });
-  /** The continuation recovery dispatched for the cut run `source`: `run` is its turn. */
-  const continues = (source: RunId, run: RunId, fields: Partial<OrchestrationV2Run> = {}) => {
-    const cut = orchestration.workerRuns.get(source)!;
-    cut.messages = [
-      ...cut.messages,
-      { id: MessageId.make(`message:restart-continuation:${source}`), runId: run },
-    ];
-    const entry = orchestration.workerRuns.get(run)!;
-    entry.run = { ...entry.run, restartContinuationOfRunId: source, ...fields };
-  };
-  /** The event transaction stages a turn's end as the turn ends. */
-  const stage = (event: Extract<MilestoneEvent, { type: "thread.run_settled" }>) =>
-    stageCompletion(event, recorded.get(event.runId)!);
-  return { orchestration, leader, worker, record, continues, stage };
-};
-
-it.effect.each([
-  ["a successful idle compaction", "agent", "server", "beforeCacheExpires", "completed", false, 0],
-  ["a failed idle compaction run", "agent", "server", "beforeCacheExpires", "failed", false, 1],
-  ["a completed run whose compaction failed", "agent", "server", undefined, "completed", true, 1],
-  ["a /compact someone typed", "user", "web", undefined, "completed", false, 1],
-] as const)(
-  "after a routine's quiet result, only real work wakes its Bot: %s",
-  ([, createdBy, creationSource, idleCompaction, outcome, failedItem, wakes]) => {
-    const { orchestration, leader, worker, record, stage } = setupWorker();
-    worker.pendingBackgroundTasks = [];
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      const sql = yield* SqlClient;
-      const routine = yield* record(1, "monitor", "NOTHING TO REPORT");
-      // The routine layer took this end; the compaction after it is a separate turn.
-      yield* bots.forgetWorkerEnd(worker.id, routine.runId);
-      yield* bots.addWatch(leader.id, { threadId: worker.id, reason: "manual" });
-      yield* TestClock.adjust("1 minute");
-      const compact = yield* record(2, "julio", "", false, outcome);
-      const run = orchestration.workerRuns.get(compact.runId)!.run;
-      yield* sql`
-        INSERT INTO orchestration_v2_projection_messages
-          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-        VALUES (${run.userMessageId}, ${worker.id}, ${run.id}, 'user', 0,
-          ${compact.occurredAt}, ${compact.occurredAt},
-          ${JSON.stringify({ createdBy, creationSource, idleCompaction, text: "/compact", attachments: [] })})
-      `;
-      if (failedItem)
-        yield* sql`
-          INSERT INTO orchestration_v2_projection_turn_items
-            (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
-          VALUES ('compaction-item', ${worker.id}, ${run.id}, 1, 'compaction', 'failed',
-            ${compact.occurredAt}, '{}')
-        `;
-      yield* stage(compact);
-      yield* bots.handleMilestone(compact);
-      assert.lengthOf(orchestration.sent, wakes);
-      // Housekeeping does not end the watch either.
-      assert.lengthOf(yield* bots.watches(leader.id), wakes === 0 ? 1 : 0);
-    }).pipe(provideBots(orchestration));
-  },
-);
-
 it.effect.each([
   [
     "new comments on a watched PR with a queued wake while the worker runs other work",
@@ -803,101 +559,6 @@ it.effect("a monitor's 60 substantive replies in an hour start zero intermediate
 });
 
 it.effect(
-  "a still-working lead's delegated-completion turn wakes only its owning Bot when it needs action and holds pure progress",
-  () => {
-    const { orchestration, leader, worker, record } = setupWorker("Nico");
-    const observer = orchestration.addThread("other-bot-delegated", {
-      title: "Observer",
-      botConfig: bot,
-    });
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
-      yield* TestClock.adjust("10 seconds");
-      // Pure progress on a subagent completion stays silent.
-      yield* bots.handleMilestone(
-        yield* record(
-          1,
-          "delegated",
-          "PR 4 is merged. Still waiting on PR 2, PR 3 and PR 7. This isn't the final report.",
-        ),
-      );
-      assert.lengthOf(orchestration.sent, 0);
-
-      // A time-limited sign-in relay addressed to Nico wakes Nico at once (without a '?')
-      // and does not wake an unrelated manual observer.
-      yield* TestClock.adjust("10 seconds");
-      yield* bots.handleMilestone(
-        yield* record(
-          2,
-          "delegated",
-          "Nico, the Neon sign-in for boxes is ready. Please pass this to Julio:\nhttps://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fexample.test",
-        ),
-      );
-      assert.lengthOf(orchestration.sent, 1);
-      assert.strictEqual(orchestration.sent[0]!.threadId, leader.id);
-      assert.include(orchestration.sent[0]!.text, "Read run 2");
-
-      // Explicit NEEDS BOT: structural marker wakes Nico at once even past no cooldown.
-      yield* TestClock.adjust("10 seconds");
-      yield* bots.handleMilestone(
-        yield* record(3, "delegated", "NEEDS BOT: Ready for Tailscale grant verification."),
-      );
-      assert.lengthOf(orchestration.sent, 2);
-      assert.strictEqual(orchestration.sent[1]!.threadId, leader.id);
-      assert.include(orchestration.sent[1]!.text, "Read run 3");
-
-      // Julio-started reply addressed to the owning Bot wakes only the named Bot, keeping an
-      // unrelated manual observer quiet (S5 + S9).
-      yield* TestClock.adjust("10 seconds");
-      yield* bots.handleMilestone(yield* record(4, "julio", "Nico, the report is ready."));
-      assert.lengthOf(orchestration.sent, 3);
-      assert.strictEqual(orchestration.sent[2]!.threadId, leader.id);
-      assert.include(orchestration.sent[2]!.text, "Read run 4");
-    }).pipe(provideBots(orchestration));
-  },
-);
-
-// Dec 8 2026: the JWC Bot was woken 10 times in two hours by "replied and is still working"
-// updates and acted on 2.
-it.effect(
-  "a still-working worker's later replies start no Bot turn; its end wakes once with the newest",
-  () => {
-    const { orchestration, leader, worker, record } = setupWorker();
-    const observer = orchestration.addThread("other-bot", { botConfig: bot });
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
-      for (let n = 1; n <= 5; n += 1) {
-        yield* TestClock.adjust("10 seconds");
-        // A reply that asks something wakes at once.
-        yield* bots.handleMilestone(
-          yield* record(n, leader.id, n === 1 ? "Started. Which branch should I use?" : undefined),
-        );
-      }
-      assert.lengthOf(orchestration.sent, 1);
-      assert.include(orchestration.sent[0]!.text, "Read run 1");
-      // Past the cooldown, the four "still working" replies still start no turn.
-      yield* TestClock.adjust("11 minutes");
-      yield* bots.flushWorkerReplies();
-      assert.lengthOf(orchestration.sent, 1);
-
-      // The end wakes both watching Bots once; only the one the worker replied to gets the reply.
-      worker.pendingBackgroundTasks = [];
-      yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true));
-      assert.deepStrictEqual(
-        orchestration.sent.map(({ threadId }) => threadId).toSorted(),
-        [leader.id, leader.id, observer.id].toSorted(),
-      );
-      const ends = orchestration.sent.slice(1);
-      assert.isTrue(ends.every(({ text }) => text.includes("turn completed.")));
-      const leaderEnd = ends.find(({ threadId }) => threadId === leader.id)!;
-      assert.include(leaderEnd.text, "Earlier reply in run 5. It replied to your message.");
-    }).pipe(provideBots(orchestration));
-  },
-);
-
-it.effect(
   "drops a deferred local reply when the Bot reads it after the worker's run completes",
   () => {
     const { orchestration, leader, worker, record } = setupWorker();
@@ -981,63 +642,6 @@ it.effect.each([
       assert.include(end, "Earlier reply in run 2. It replied to your message.");
       if (ends === "before") assert.include(end, "Earlier reply in run 1.");
     }).pipe(provideBots(orchestration));
-  },
-);
-
-it.effect.each(["finished", "archived", "deleted"] as const)(
-  "recovers a %s worker's held end and pending reply after the Bot service restarts",
-  (ending) => {
-    const { orchestration, leader, worker, record } = setupWorker();
-    // An explicit watch has no grouping to fall back to.
-    worker.groupedUnderThreadId = null;
-    const layer = botLayer(orchestration);
-    return Effect.gen(function* () {
-      yield* Effect.gen(function* () {
-        const bots = yield* BotService.BotService;
-        yield* bots.addWatch(leader.id, { threadId: worker.id, reason: "manual" });
-        yield* bots.handleMilestone(yield* record(1, leader.id, "Started. Which base?"));
-        yield* TestClock.adjust("10 seconds");
-        yield* bots.handleMilestone(yield* record(2, leader.id));
-        assert.lengthOf(orchestration.sent, 1);
-      }).pipe(Effect.provide(layer));
-
-      if (ending === "finished") worker.pendingBackgroundTasks = [];
-      if (ending === "archived") worker.archivedAt = "2026-11-30T06:00:00Z";
-      if (ending === "deleted") worker.deletedAt = "2026-11-30T06:00:00Z";
-
-      yield* Effect.gen(function* () {
-        const bots = yield* BotService.BotService;
-        if (ending === "finished") {
-          yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true));
-        } else {
-          const event = yield* bots.settledAfterBackgroundWork({
-            type: ending === "archived" ? "thread.archived" : "thread.deleted",
-            threadId: worker.id,
-          } as OrchestrationV2DomainEvent);
-          assert.isDefined(event);
-          yield* bots.handleMilestone(event!, true);
-        }
-        yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true));
-        assert.lengthOf(orchestration.sent, 2);
-        assert.include(
-          orchestration.sent[1]!.text,
-          "Earlier reply in run 2. It replied to your message.",
-        );
-        assert.strictEqual(
-          orchestration.sent[1]!.commandId,
-          `bot-wake:run:run:worker-2:${leader.id}`,
-        );
-        assert.deepStrictEqual(yield* bots.watches(leader.id), []);
-      }).pipe(Effect.provide(Layer.fresh(layer)));
-    }).pipe(
-      Effect.provide(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-restart-" }).pipe(
-          Layer.provideMerge(
-            Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, SqlitePersistence.layerMemory),
-          ),
-        ),
-      ),
-    );
   },
 );
 
@@ -1383,14 +987,6 @@ it.effect(
       );
     }).pipe(provideBots(orchestration));
   },
-);
-
-const restartTestServices = ServerConfig.layerTest(process.cwd(), {
-  prefix: "t3-bot-recovery-",
-}).pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
 it.effect(

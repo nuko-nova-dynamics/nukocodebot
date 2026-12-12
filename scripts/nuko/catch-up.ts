@@ -54,6 +54,7 @@ import {
   type ResolutionReview,
   reviewRefusal,
 } from "./resolution-review.ts";
+import { isRegressionTest, runRegressionSuite } from "./regression-check.ts";
 import { verifyOnBoxes } from "./remote-verify.ts";
 import { verifyBaseline } from "./test-baseline.ts";
 
@@ -99,6 +100,8 @@ const workerAttempt = (worker: string) => {
 const threadId = process.env.T3CODE_THREAD_ID;
 const rebrandTest = "scripts/lib/nuko/rebrand.test.ts";
 const testFile = /\.test\.[cm]?[jt]sx?$/;
+/** The t3 package's tests, matching the root Vitest include (`test`, `spec` and `story` files). */
+const t3TestFile = /^apps\/server\/.+\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
 const splitFiles = (output: string) => output.split("\0").filter(Boolean);
 
 type Prepared = HandState & {
@@ -123,6 +126,8 @@ type Prepared = HandState & {
     commit: string;
     passed: boolean;
     rollbackChecked?: boolean;
+    /** Absent on a verdict from a script that did not run the regression suite. */
+    regressionChecked?: boolean;
     hand?: HandResolved | undefined;
   } | null;
   /** The last recorded round of the Codex review of the hand-resolved paths. */
@@ -155,9 +160,12 @@ await job(
       install?: boolean;
       /** The Nuko main a host runs before this build, when it is not `base`; null for none. */
       rollback?: string | null;
+      /** The Nuko main this tree merges, whose every regression test it must keep. */
+      nukoMain: string;
     }) {
       const { cwd, base, upstreamMain, scratch, migrationParents, rollback = base } = options;
-      const { vp, env } = toolchain(cwd);
+      const { nukoMain } = options;
+      const { vp, env, node } = toolchain(cwd);
       step("Verify migration manifests and generated files");
       verifyMigrations(cwd, [...new Set(migrationParents ?? [base, upstreamMain])]);
       // Upstream ships files whose content has trailing whitespace (a vendored .patch, for
@@ -180,9 +188,12 @@ await job(
       const sources = new Set(
         changes.filter((file) => !testFile.test(file)).map((file) => file.replace(/\.[^.]+$/, "")),
       );
+      const t3Tests = tracked.filter((file) => t3TestFile.test(file));
       const selected = new Set([
         ...changes,
         ...botsAndNuko,
+        // The whole t3 suite runs, so its files that upstream fails the same way are compared too.
+        ...t3Tests,
         ...tracked.filter(
           (file) =>
             testFile.test(file) && sources.has(file.replace(/(?:\.browser)?\.test\.[^.]+$/, "")),
@@ -199,6 +210,8 @@ await job(
         upstreamMain,
         selected,
         botsAndNuko,
+        t3Tests,
+        nukoMain,
         home: root,
         hostScratch: scratch,
         env,
@@ -217,6 +230,17 @@ await job(
       vp(["run", "i18n:check"]);
       vp(["test", "run", rebrandTest]);
 
+      // Before the long checks: a red suite needs the agent, whatever else passes.
+      step("Run the regression suite");
+      const suite = runRegressionSuite({
+        cwd,
+        nukoMain,
+        report: NodePath.join(scratch, "regression-suite.json"),
+        node,
+        env,
+      });
+      if (!suite.ran) note(`Skipped the regression suite: ${suite.reason}.`);
+
       step("Compare known test failures with upstream main");
       const allowance = verifyBaseline(repo, scratch, cwd, upstreamMain, selected, note);
       step("Run changed-file checks");
@@ -233,9 +257,14 @@ await job(
         },
         4 * 3_600_000,
       );
+      // A regression test is never excused, even if a stale list names it.
+      const excused = new Set(allowance.filter((file) => !isRegressionTest(file)));
       step("Run Bot and Nuko tests");
-      const tests = botsAndNuko.filter((file) => !allowance.includes(file));
+      const tests = botsAndNuko.filter((file) => !excused.has(file));
       if (tests.length > 0) vp(["test", "run", ...tests]);
+      step("Run the t3 tests");
+      const t3Run = t3Tests.filter((file) => !excused.has(file));
+      if (t3Run.length > 0) vp(["test", "run", ...t3Run]);
       step("Build and test the database upgrade");
       await verifyUpgrade({ repo, cwd, scratch, base, rollback, root });
     }
@@ -281,6 +310,7 @@ await job(
           install: true,
           // Without an acceptance record `base` is upstream's commit, which no host runs.
           rollback: record?.commit ?? null,
+          nukoMain: commit,
         });
         if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
           throw new Error("The worktree changed during verification.");
@@ -540,10 +570,18 @@ await job(
         migrationParents: [checkBase ?? base, base, tips.main],
         // `checkBase` is where the changed-file checks start; hosts run the newest main merged.
         rollback: base,
+        nukoMain: base,
       });
       if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
         throw new Error("The worktree changed during verification.");
-      prepared.verdict = { commit, tree, passed: true, rollbackChecked: true, hand };
+      prepared.verdict = {
+        commit,
+        tree,
+        passed: true,
+        rollbackChecked: true,
+        regressionChecked: true,
+        hand,
+      };
       save(prepared);
       verifying = false;
       note(`Verified tree ${tree}.`);
@@ -651,13 +689,24 @@ await job(
       console.log(message);
     }
 
+    /**
+     * Refuses a merge whose verify did not pass on the commit in the worktree, or ran before the
+     * regression suite or the rollback check were part of it.
+     */
+    function assertVerified(prepared: Prepared) {
+      const { verdict } = prepared;
+      if (!verdict?.passed || !verdict.rollbackChecked || !verdict.regressionChecked)
+        throw new Error("Verify must pass before publishing.");
+      if (git(prepared.cwd, "rev-parse", "HEAD") !== verdict.commit)
+        throw new Error("The worktree changed after verification. Run verify again.");
+      return verdict;
+    }
+
     /** Publishes the verified merge; returns paths a newer Nuko main left unresolved. */
     async function publish(prepared: Prepared) {
-      const { cwd, base, tips, verdict } = prepared;
+      const { cwd, base, tips } = prepared;
       step("Check the verified tree");
-      if (!verdict?.passed || !verdict.rollbackChecked)
-        throw new Error("Verify must pass before publishing.");
-      const { commit, tree } = verdict;
+      const { commit, tree } = assertVerified(prepared);
       if (
         git(cwd, "rev-parse", "HEAD") !== commit ||
         git(cwd, "rev-parse", "HEAD^{tree}") !== tree ||
@@ -688,6 +737,9 @@ await job(
           terminal = true;
           step("Publish accepted merge to Nuko main");
           idle();
+          // A newer Nuko main merged in is pushed only once its own verify, regression suite
+          // included, passed on the commit in the worktree.
+          assertVerified(prepared);
           // A newer Nuko main merged into the verified commit can change the reviewed paths.
           checkReview(prepared);
         },
@@ -735,7 +787,9 @@ await job(
       if (error instanceof Skip || !(error instanceof Error)) return false;
       const failed = result.step ?? "verification";
       // The same output a failed run records, so a check that passes for the agent keeps it.
-      note(`${failed}: ${commandLog(error) ?? error.message}`);
+      // The message first: a regression failure's message tells the agent what to fix.
+      const log = commandLog(error);
+      note(`${failed}: ${log === undefined ? error.message : `${error.message}\n${log}`}`);
       handOff(`the failed check "${failed}"`);
       return true;
     }
