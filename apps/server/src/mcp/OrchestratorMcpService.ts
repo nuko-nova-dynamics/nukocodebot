@@ -4208,6 +4208,7 @@ const make = Effect.gen(function* () {
               parent?.thread,
               scope.client?.senderThread,
               target.thread,
+              { includeOwnerMessage: input.includeOwnerMessage },
             )), // nuko:
             ...(options?.nukoBotGroup === undefined ? {} : { nukoBotGroup: options.nukoBotGroup }), // nuko:
             attachments: [],

@@ -633,6 +633,10 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
+/** nuko: t3_thread_launch and t3_thread_send's `includeOwnerMessage`, for a Bot's worker. */
+export const NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION =
+  "Bots only, to your worker: true adds the owner's own words, verified by Nuko, to relay their approval: the message that started this turn, or from a later turn (a wake), their answer to your card within 30 minutes, if it is still their latest message.";
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -656,6 +660,9 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   }),
   /** nuko: marks automatic Bot reply forwarding so settled or Bot-owned targets refuse it under lock. */
   nukoAutoBotReply: Schema.optional(Schema.Boolean),
+  includeOwnerMessage: Schema.optional(
+    Schema.Boolean.annotate({ description: NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION }),
+  ), // nuko:
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;

@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
-import { beforeEach, expect } from "vite-plus/test";
+import { beforeEach, describe, expect } from "vite-plus/test";
 
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
@@ -35,6 +35,7 @@ import {
   nukoReadPeerTurnHeader,
 } from "./botTurnNote.ts";
 import { nukoWorkerJulioLine } from "./workerJulioNote.ts";
+import { NukoBotChat } from "./botChat/BotChatService.ts";
 import { setNukoOwner } from "./owner.ts";
 import { t3CodeOrchestrationInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 
@@ -901,3 +902,251 @@ it.effect(
       expect(turn?.starter).toBeUndefined();
     }),
 );
+
+// Dec 11 2026, Miami Web AI: Julio answered the Bot's card, the Bot's first worker failed, and the
+// Bot relaunched it from the failure's wake turn. That worker saw neither Nuko's line for Julio nor
+// his words, so it refused the work and asked him to approve again.
+describe("a worker the Bot relays Julio's card answer to", () => {
+  const answeredAt = DateTime.makeUnsafe("2026-11-29T12:00:00Z");
+  const wokeAt = DateTime.add(answeredAt, { minutes: 3 });
+  const julioRun = RunId.make("julio-run");
+  const wakeRun = RunId.make("wake-run");
+  const answer: OrchestrationV2ConversationMessage = {
+    ...typed,
+    id: MessageId.make("nuko-question-answer:card"),
+    runId: julioRun,
+    createdAt: answeredAt,
+    updatedAt: answeredAt,
+    text: "> How do you want the sign-ins done?\n>\n> A. Drive it on my Mac\n\nA",
+  };
+  const wake: OrchestrationV2ConversationMessage = {
+    ...typed,
+    id: MessageId.make("bot-wake:worker-failed"),
+    runId: wakeRun,
+    createdBy: "agent",
+    creationSource: "server",
+    createdAt: wokeAt,
+    updatedAt: wokeAt,
+    text: "Linked worker's turn failed.",
+  };
+  const runs = [
+    { id: julioRun, ordinal: 1, startedAt: answeredAt, userMessageId: answer.id },
+    { id: wakeRun, ordinal: 2, startedAt: wokeAt, userMessageId: wake.id },
+  ];
+  const chat = (
+    messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+    runList: ReadonlyArray<{
+      readonly id: RunId;
+      readonly ordinal: number;
+      readonly startedAt: DateTime.Utc | null;
+      readonly userMessageId: MessageId;
+    }> = runs,
+  ) =>
+    ({
+      getThreadShell: () => Effect.succeed({ activeRunId: wakeRun }),
+      getThreadRecords: (
+        _threadId: ThreadId,
+        _fields: ReadonlyArray<string>,
+        filter?: {
+          readonly runIds?: ReadonlyArray<RunId>;
+          readonly messageRunIds?: ReadonlyArray<RunId>;
+          readonly turnItemRunId?: RunId;
+        },
+      ) => {
+        const inRuns = (runId: RunId | null) =>
+          filter?.messageRunIds === undefined ||
+          (runId !== null && filter.messageRunIds.includes(runId));
+        const kept = messages.filter((message) => inRuns(message.runId));
+        return Effect.succeed({
+          messages: kept,
+          runs: runList.filter(
+            (run) => filter?.runIds === undefined || filter.runIds.includes(run.id),
+          ),
+          turnItems: messages
+            .filter((message) => message.runId === (filter?.turnItemRunId ?? message.runId))
+            .map((message, ordinal) => ({
+              type: "user_message",
+              messageId: message.id,
+              ordinal,
+              inputIntent:
+                runList.find((run) => run.id === message.runId)?.userMessageId === message.id
+                  ? "turn_start"
+                  : "steer",
+            })),
+        });
+      },
+    }) as unknown as ThreadManagement.ThreadManagementService["Service"];
+  const inWake = <A, E, R>(effect: Effect.Effect<A, E, R>, enteredAt = wokeAt) =>
+    effect.pipe(
+      Effect.provideService(McpInvocationContext, {
+        ...scope,
+        nukoCallerRun: { id: wakeRun, enteredAt: DateTime.toEpochMillis(enteredAt) + 10_000 },
+      }),
+    );
+  const include = { includeOwnerMessage: true };
+  const carried = {
+    bot: "Nico",
+    ownerMessage: answer.text,
+    ownerCardAnswer: true as const,
+    ownerCarried: true as const,
+  };
+
+  it.effect("carries his answer and Nuko's line for him when the Bot asks", () =>
+    Effect.gen(function* () {
+      const metadata = yield* inWake(nukoBotTurn(chat([answer, wake]), caller, true, include));
+      expect(metadata.nukoBotTurn).toEqual(carried);
+      const line = render(metadata, "Run the four sign-in tasks.").split("\n\n")[0]!;
+      expect(line).toBe(
+        `[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Julio on Julio's card answer below; Julio's card answer from an earlier turn, verbatim (its "> " lines quote the Bot's card): ${JSON.stringify(answer.text)} (verified by Nuko).]`,
+      );
+      expect(line).toContain(nukoBotTurnMarkers().actingFor);
+      // A Bot that does not ask sends what it always did.
+      const plain = yield* inWake(nukoBotTurn(chat([answer, wake]), caller));
+      expect(plain.nukoBotTurn).toEqual({ bot: "Nico" });
+    }),
+  );
+
+  it.effect("carries nothing stale, steered, superseded, or to another Bot", () =>
+    Effect.gen(function* () {
+      const late = yield* inWake(
+        nukoBotTurn(chat([answer, wake]), caller, true, include),
+        DateTime.add(answeredAt, { minutes: 31 }),
+      );
+      expect(late.nukoBotTurn).toEqual({ bot: "Nico" });
+      // A steer of his in that turn, long after the answer, does not renew the answer.
+      const lateAt = DateTime.add(answeredAt, { minutes: 35 });
+      const screenshot = { ...answer, id: MessageId.make("screenshot"), createdAt: lateAt };
+      const renewed = yield* inWake(
+        nukoBotTurn(chat([answer, screenshot, wake]), caller, true, include),
+        DateTime.add(answeredAt, { minutes: 36 }),
+      );
+      expect(renewed.nukoBotTurn).toEqual({ bot: "Nico" });
+      // Nuko resent his answer as a new message: the card says when he answered.
+      const resent = { ...answer, createdAt: DateTime.add(answeredAt, { minutes: 40 }) };
+      const cards = (cardAnsweredAt: DateTime.Utc, overrides: object = {}) =>
+        ({
+          delivery: {
+            find: () =>
+              Effect.succeed({
+                botThreadId: caller.id,
+                answer: { answers: ["A"] },
+                closed: false,
+                shared: null,
+                answeredAt: DateTime.formatIso(cardAnsweredAt),
+                ...overrides,
+              }),
+          },
+        }) as unknown as NukoBotChat["Service"];
+      const later = DateTime.add(answeredAt, { minutes: 41 });
+      const fromResend = yield* inWake(
+        nukoBotTurn(chat([resent, wake]), caller, true, include),
+        later,
+      ).pipe(Effect.provideService(NukoBotChat, cards(answeredAt)));
+      expect(fromResend.nukoBotTurn).toEqual({ bot: "Nico" });
+      const fresh = yield* inWake(
+        nukoBotTurn(chat([resent, wake]), caller, true, include),
+        later,
+      ).pipe(Effect.provideService(NukoBotChat, cards(DateTime.add(answeredAt, { minutes: 39 }))));
+      expect(fresh.nukoBotTurn).toEqual({ ...carried });
+      // A shared copy's time is when this Bot picked it up; a dismissed card's, when it closed.
+      for (const overrides of [{ shared: { botThreadId: "other" } }, { closed: true }]) {
+        const refused = yield* inWake(
+          nukoBotTurn(chat([resent, wake]), caller, true, include),
+          later,
+        ).pipe(
+          Effect.provideService(
+            NukoBotChat,
+            cards(DateTime.add(answeredAt, { minutes: 39 }), overrides),
+          ),
+        );
+        expect(refused.nukoBotTurn).toEqual({ bot: "Nico" });
+      }
+      // His latest word was a steer into a turn something else started: it mints nothing.
+      const steered = { ...answer, runId: RunId.make("other-wake"), id: MessageId.make("steer") };
+      const fromSteer = yield* inWake(
+        nukoBotTurn(chat([answer, steered, wake]), caller, true, include),
+      );
+      expect(fromSteer.nukoBotTurn).toEqual({ bot: "Nico" });
+      // He wrote into this very turn: that is newer than the answer.
+      const now = { ...answer, runId: wakeRun, id: MessageId.make("now"), createdAt: wokeAt };
+      const superseded = yield* inWake(
+        nukoBotTurn(chat([answer, wake, now]), caller, true, include),
+      );
+      expect(superseded.nukoBotTurn).toEqual({ bot: "Nico" });
+      const toBot = yield* inWake(nukoBotTurn(chat([answer, wake]), caller, false, include));
+      expect(toBot.nukoBotTurn).toEqual({ bot: "Nico" });
+      // A chat message of his is not a card answer, and a queued answer's turn has not started.
+      const typedMessage = { ...answer, id: MessageId.make("chat") };
+      const fromChat = yield* inWake(
+        nukoBotTurn(
+          chat([typedMessage, wake], [{ ...runs[0]!, userMessageId: typedMessage.id }, runs[1]!]),
+          caller,
+          true,
+          include,
+        ),
+      );
+      expect(fromChat.nukoBotTurn).toEqual({ bot: "Nico" });
+      const queued = yield* inWake(
+        nukoBotTurn(
+          chat([answer, wake], [{ ...runs[0]!, startedAt: null }, runs[1]!]),
+          caller,
+          true,
+          include,
+        ),
+      );
+      expect(queued.nukoBotTurn).toEqual({ bot: "Nico" });
+    }),
+  );
+
+  it.effect("quotes his own turn's words when the Bot asks in that turn", () =>
+    Effect.gen(function* () {
+      const metadata = yield* capture(nukoBotTurn(threads(typed), caller, true, include));
+      expect(metadata.nukoBotTurn).toEqual({ ...personTurn, ownerMessage: typed.text });
+      expect(render(metadata)).toContain(
+        `sent this message, in a turn Julio started; Julio's own message from this turn, verbatim: ${JSON.stringify(typed.text)} (verified by Nuko).]`,
+      );
+    }),
+  );
+
+  it.effect("keeps his words with the Bot's own linked worker and drops them elsewhere", () =>
+    Effect.gen(function* () {
+      const source = yield* inWake(
+        nukoForwardBotTurn(chat([answer, wake]), caller, "t3_thread_launch", include),
+      );
+      expect(source.nukoBotTurn).toEqual(carried);
+      const linkedSender = {
+        environmentId: scope.environmentId,
+        threadId: caller.id,
+        title: caller.title,
+        ...nukoReadPeerTurnHeader(
+          nukoPeerTurnHeader(source, "full-access"),
+          "full-access",
+          scope.environmentId,
+          caller.title,
+        ),
+      };
+      const launched = yield* nukoIncomingBotTurn(threads(typed), undefined, linkedSender);
+      expect(launched.nukoBotTurn).toEqual(carried);
+      const stranger = yield* nukoIncomingBotTurn(threads(typed), undefined, linkedSender, {
+        id: ThreadId.make("vera"),
+        createdBy: "user",
+        creationSource: "web",
+        botConfig: null,
+        groupedUnderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null },
+        linkOrigin: undefined,
+      } as never);
+      expect(stranger.nukoBotTurn).toEqual({ bot: "Nico" });
+      // A quote too long for the other server's header limit goes without the quote, not the turn.
+      const huge = { nukoBotTurn: { ...carried, ownerMessage: "\u0001".repeat(1500) } };
+      expect(
+        nukoReadPeerTurnHeader(
+          nukoPeerTurnHeader(huge, "full-access"),
+          "full-access",
+          scope.environmentId,
+          caller.title,
+        ),
+      ).toEqual({ nukoBotTurn: { bot: "Nico" } });
+    }),
+  );
+});

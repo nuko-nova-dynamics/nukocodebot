@@ -672,6 +672,8 @@ const launchesThread = McpToolAccess.startsThreads(
                   caller,
                   scope.client?.senderThread,
                   input.message ?? "",
+                  undefined,
+                  { includeOwnerMessage: input.includeOwnerMessage },
                 )), // nuko:
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),

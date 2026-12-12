@@ -261,6 +261,8 @@ const make = Effect.gen(function* () {
             ...(yield* nukoForwardBotTurn(threads, caller, toolName, args, scope)), // nuko:
             ...nukoLinkedBot(caller), // nuko:
           };
+    // nuko: this server read it into the sender's turn; the other server reads only that.
+    delete args.includeOwnerMessage;
     return yield* peers.call({
       environmentId,
       tool: toolName,

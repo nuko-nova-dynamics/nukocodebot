@@ -2,6 +2,7 @@ import {
   type BotAvatarChoice,
   isBotRestartBackgroundWorkNoticeMessage,
   MessageId,
+  NUKO_OWNER_QUOTE_MAX_CHARS,
   NukoBotTurn,
   type NukoBotCandidate,
   type NukoBotGroupMeta,
@@ -36,6 +37,10 @@ import {
 import { nukoMachineMcpImages } from "./machineMcp/imageResult.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
 import { recordTurnObservation } from "./constitution/turnObservations.ts";
+import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
+import { NukoBotChat } from "./botChat/BotChatService.ts";
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
+import { holdsSecretValue, quotesHoldSecretValue } from "./memory/secrets.ts";
 import { renderOwnerText } from "./owner.ts";
 
 type BotTurnThreads = Pick<
@@ -61,14 +66,149 @@ export const nukoUnattestedBotTurn = (bot: string): NukoBotTurn => ({
 });
 
 /**
+ * A Bot's choice to quote Julio to a worker (t3_thread_launch and t3_thread_send's
+ * `includeOwnerMessage`). True quotes the turn his own message started, or from a later turn
+ * carries his latest turn's words; otherwise the worker gets only the line, as before.
+ */
+export interface NukoOwnerQuoteChoice {
+  readonly includeOwnerMessage?: boolean | undefined;
+}
+
+/** How long after Julio's own message a Bot may carry it to a worker from a later turn. */
+const NUKO_OWNER_CARRY_WINDOW_MS = 30 * 60_000;
+/** Enough of the Bot's newest user messages to reach Julio's latest across a busy half hour. */
+const OWNER_CARRY_SCAN_LIMIT = 64;
+
+/**
+ * Julio's messages as one verbatim quote, or nothing when it is empty, too long or shows a secret.
+ * `cardAnswer`: one is his answer to the Bot's card, whose text quotes the card he answered.
+ */
+const ownerQuote = (
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+): { readonly text: string; readonly cardAnswer: boolean } | undefined => {
+  const text = messages
+    .map((message) => message.text.trim())
+    .filter((part) => part !== "")
+    .join("\n\n");
+  if (
+    text === "" ||
+    text.length > NUKO_OWNER_QUOTE_MAX_CHARS ||
+    holdsSecretValue(text) ||
+    quotesHoldSecretValue(text)
+  )
+    return undefined;
+  return { text, cardAnswer: messages.some((message) => nukoIsQuestionAnswerMessage(message.id)) };
+};
+
+/**
+ * When Julio answered the card a card-answer message carries, from the card itself: a resend of the
+ * answer is a new message. Without the card store (some tests), the message's own time.
+ */
+const cardAnsweredAt = Effect.fn("Nuko.cardAnsweredAt")(function* (
+  threadId: ThreadId,
+  message: OrchestrationV2ConversationMessage,
+) {
+  const chat = yield* Effect.serviceOption(NukoBotChat);
+  if (Option.isNone(chat)) return DateTime.toEpochMillis(message.createdAt);
+  const questionId = nukoQuestionAnswerQuestionId(message.id);
+  if (questionId === null) return undefined;
+  const card = yield* chat.value.delivery.find(questionId).pipe(Effect.orElseSucceed(() => null));
+  // A shared copy records when this Bot picked the answer up, and a dismissal rewrites the time.
+  if (
+    card === null ||
+    card.botThreadId !== threadId ||
+    card.answer === null ||
+    card.closed ||
+    card.shared !== null ||
+    card.answeredAt === null
+  )
+    return undefined;
+  const at = Date.parse(card.answeredAt);
+  return Number.isNaN(at) ? undefined : at;
+});
+
+/**
+ * For a Bot's call from a turn Julio did not start: his answer to the Bot's card, with his other
+ * messages in the turn it started, when they are still his latest word to the Bot. His latest
+ * message must be recent and belong to that turn, which must have started before the call; a
+ * steer of his into another turn, or a chat message, never carries.
+ */
+const carriedOwnerQuote = Effect.fn("Nuko.carriedOwnerQuote")(function* (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+  call: { readonly id: RunId; readonly enteredAt: number },
+) {
+  const recent = yield* threads
+    .getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["user"],
+      recentMessageLimit: OWNER_CARRY_SCAN_LIMIT,
+    })
+    .pipe(Effect.orElseSucceed(() => undefined));
+  const latest = recent?.messages
+    .filter(
+      (message) =>
+        message.threadId === threadId &&
+        message.role === "user" &&
+        before(message, call.enteredAt) &&
+        nukoIsJulioMessage(message),
+    )
+    .toSorted(
+      (left, right) =>
+        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+    )
+    .at(-1);
+  if (latest === undefined || latest.runId === null || latest.runId === call.id) return undefined;
+  const runId = latest.runId;
+  const records = yield* threads
+    .getThreadRecords(threadId, ["runs", "messages"], {
+      runIds: [runId],
+      messageRunIds: [runId],
+      messageRoles: ["user"],
+    })
+    .pipe(Effect.orElseSucceed(() => undefined));
+  const run = records?.runs.find((candidate) => candidate.id === runId);
+  const messages = (records?.messages ?? []).filter(
+    (message) => message.threadId === threadId && message.runId === runId,
+  );
+  const starter = messages.find((message) => message.id === run?.userMessageId);
+  if (
+    run?.startedAt == null ||
+    DateTime.toEpochMillis(run.startedAt) > call.enteredAt ||
+    starter === undefined ||
+    !nukoIsJulioMessage(starter) ||
+    !nukoIsQuestionAnswerMessage(starter.id)
+  )
+    return undefined;
+  // The window runs from when he answered: neither a later steer nor a resend renews it.
+  const answeredAt = yield* cardAnsweredAt(threadId, starter);
+  if (answeredAt === undefined || answeredAt < call.enteredAt - NUKO_OWNER_CARRY_WINDOW_MS)
+    return undefined;
+  return ownerQuote(
+    messages
+      .filter((message) => nukoIsJulioMessage(message) && before(message, call.enteredAt))
+      .toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+      ),
+  );
+});
+
+const ownerFields = (quote: { readonly text: string; readonly cardAnswer: boolean }) => ({
+  ownerMessage: quote.text,
+  ...(quote.cardAnswer ? { ownerCardAnswer: true as const } : {}),
+});
+
+/**
  * The provenance of a Bot's call, from server state alone: which Bot, whether Julio's standing
  * grant covers this target (`worker`), and the run his own message started, when the call came
- * from that run while it is still the active one.
+ * from that run while it is still the active one. A worker also gets his own words: the turn's,
+ * or, when the Bot asks (`includeOwnerMessage: true`) from a later turn, his latest turn's.
  */
 export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
   threads: BotTurnThreads,
   caller: BotCaller,
   worker = true,
+  choice?: NukoOwnerQuoteChoice,
 ): Effect.fn.Return<BotTurnSource> {
   if (!nukoIsBot(caller, true)) return {};
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
@@ -78,6 +218,17 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
     turn !== undefined &&
     captured != null &&
     (yield* activeRun(threads, caller.id)) === captured.id;
+  const quoting = attested && worker && choice?.includeOwnerMessage === true;
+  const turnWords =
+    quoting && turn.starter !== undefined ? ownerQuote([turn.starter, ...turn.steers]) : undefined;
+  // Carry only from a turn with no word of Julio's in it: a steer of his here is newer.
+  const carriedWords =
+    quoting && turn.starter === undefined && !turn.someByJulio
+      ? yield* carriedOwnerQuote(threads, caller.id, captured)
+      : undefined;
+  // The quote is read across turns, so the call must still be in the run it arrived in.
+  const stillAttested =
+    carriedWords === undefined || (yield* activeRun(threads, caller.id)) === captured?.id;
   return {
     nukoBotTurn: {
       bot: botName(caller),
@@ -87,6 +238,10 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
       ...(attested && turn.starter !== undefined ? { personRunId: turn.runId } : {}),
       ...(attested && turn.byJulio ? { personOnly: true as const } : {}),
       ...(attested ? {} : { unattested: true as const }),
+      ...(turnWords === undefined ? {} : ownerFields(turnWords)),
+      ...(carriedWords === undefined || !stillAttested
+        ? {}
+        : { ...ownerFields(carriedWords), ownerCarried: true as const }),
     },
   };
 });
@@ -170,6 +325,7 @@ export const nukoIncomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
   caller: BotCaller,
   linkedSender: OrchestrationV2LinkedSender | undefined,
   target?: WorkerTarget,
+  choice?: NukoOwnerQuoteChoice,
 ): Effect.fn.Return<BotTurnSource & { readonly linkedSender?: OrchestrationV2LinkedSender }> {
   if (linkedSender === undefined)
     return yield* nukoBotTurn(
@@ -180,6 +336,7 @@ export const nukoIncomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
           (target.groupedUnderThreadId === caller?.id ||
             (target.lineage.relationshipToParent === "subagent" &&
               target.lineage.parentThreadId === caller?.id))),
+      choice,
     );
   const turn = linkedSender.nukoBotTurn;
   if (turn === undefined) return {};
@@ -187,8 +344,15 @@ export const nukoIncomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   if (scope._tag === "Some" && (yield* nukoIsLinkedWorker(threads, target, scope.value)))
     return { nukoBotTurn: turn, linkedSender };
-  // Julio's standing grant covers only the Bot's own workers, as it does on the Bot's server.
-  const { actsForMe: _grant, ...request } = turn;
+  // Julio's standing grant and his quoted words go only to the Bot's own workers, as they do on
+  // the Bot's server.
+  const {
+    actsForMe: _grant,
+    ownerMessage: _words,
+    ownerCarried: _carried,
+    ownerCardAnswer: _card,
+    ...request
+  } = turn;
   return { nukoBotTurn: request, linkedSender: { ...linkedSender, nukoBotTurn: request } };
 });
 
@@ -197,9 +361,10 @@ export const nukoAgentPrompt = (
   linkedSender: OrchestrationV2LinkedSender | undefined,
   text: string,
   target?: WorkerTarget,
+  choice?: NukoOwnerQuoteChoice,
 ) =>
   Effect.service(ThreadManagement.ThreadManagementService).pipe(
-    Effect.flatMap((threads) => nukoIncomingBotTurn(threads, caller, linkedSender, target)),
+    Effect.flatMap((threads) => nukoIncomingBotTurn(threads, caller, linkedSender, target, choice)),
     Effect.map((turn) => ({
       ...turn,
       text: nukoAgentText(text),
@@ -216,11 +381,12 @@ export const nukoForwardBotTurn = Effect.fn("Nuko.forwardBotTurn")(function* (
   if (!nukoIsBot(caller, true)) return {};
   // An automatic answer is the Bot's text, not a turn of its, so it carries no standing authority.
   if (scope?.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true) return {};
-  if (
-    tool === "t3_thread_launch" ||
-    tool === "t3_thread_send" ||
-    (tool === "t3_pending_request" && args?.action === "respond")
-  )
+  if (tool === "t3_thread_launch" || tool === "t3_thread_send")
+    return yield* nukoBotTurn(threads, caller, true, {
+      includeOwnerMessage:
+        typeof args?.includeOwnerMessage === "boolean" ? args.includeOwnerMessage : undefined,
+    });
+  if (tool === "t3_pending_request" && args?.action === "respond")
     return yield* nukoBotTurn(threads, caller);
   if (
     [
@@ -273,9 +439,19 @@ const decodeHeader = <A>(
   encoded: string | undefined,
   decode: (json: string) => Option.Option<A>,
 ): Option.Option<A> =>
-  encoded === undefined || !/^[a-z0-9_-]{1,8192}$/iu.test(encoded)
+  encoded === undefined || !new RegExp(`^[a-z0-9_-]{1,${MAX_HEADER_CHARS}}$`, "iu").test(encoded)
     ? Option.none()
     : decode(Buffer.from(encoded, "base64url").toString());
+
+const MAX_HEADER_CHARS = 8192;
+
+const encodeBotTurn = (turn: NukoBotTurn): string => {
+  const encoded = Buffer.from(JSON.stringify(turn)).toString("base64url");
+  if (encoded.length <= MAX_HEADER_CHARS) return encoded;
+  // The other server drops a header over its limit, and the turn with it: drop only the quote.
+  const { ownerMessage: _words, ownerCarried: _carried, ownerCardAnswer: _card, ...rest } = turn;
+  return Buffer.from(JSON.stringify(rest)).toString("base64url");
+};
 
 /** `access`: the link's. Only a full-access link's server accepts the turn, so only it gets one. */
 export const nukoPeerTurnHeader = (
@@ -291,7 +467,7 @@ export const nukoPeerTurnHeader = (
   ...(sender.nukoBotTurn === undefined || access !== "full-access"
     ? {}
     : {
-        [BOT_TURN_HEADER]: Buffer.from(JSON.stringify(sender.nukoBotTurn)).toString("base64url"),
+        [BOT_TURN_HEADER]: encodeBotTurn(sender.nukoBotTurn),
         [LEGACY_BOT_TURN_HEADER]: Buffer.from(legacyNote(sender.nukoBotTurn)).toString("base64url"),
       }),
 });

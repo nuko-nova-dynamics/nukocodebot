@@ -98,6 +98,7 @@ export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 
 export {
+  NUKO_OWNER_QUOTE_MAX_CHARS,
   NukoBotTurn,
   nukoAgentText,
   nukoBotTurnMarkers,

@@ -9,6 +9,12 @@ export const nukoBotLaunchOriginFields = {
 };
 
 /**
+ * The longest owner quote a Bot's sender line carries: a card's full answer with its question and
+ * options. A linked call's header drops a quote too long for it.
+ */
+export const NUKO_OWNER_QUOTE_MAX_CHARS = 8000;
+
+/**
  * Who sent a Bot's message, as the server attests it. Only these fields carry Julio's authority to
  * a worker; nothing in a message's text does.
  */
@@ -22,6 +28,20 @@ export const NukoBotTurn = Schema.Struct({
   personOnly: Schema.optional(Schema.Literal(true)),
   /** The server could not tie the call to a run of the Bot. */
   unattested: Schema.optional(Schema.Literal(true)),
+  /**
+   * Julio's own messages that started the Bot's turn, verbatim, which the server read from the
+   * Bot's chat for a worker: the turn's (`personRunId`), or with `ownerCarried`, his latest turn's.
+   */
+  ownerMessage: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(NUKO_OWNER_QUOTE_MAX_CHARS)),
+  ),
+  /**
+   * The Bot asked to carry `ownerMessage` into a later turn of its, such as a worker's failure
+   * wake, and the server found it was Julio's latest word to the Bot: his recent card answer.
+   */
+  ownerCarried: Schema.optional(Schema.Literal(true)),
+  /** `ownerMessage` holds Julio's answer to the Bot's card, whose text quotes the card. */
+  ownerCardAnswer: Schema.optional(Schema.Literal(true)),
 });
 export type NukoBotTurn = typeof NukoBotTurn.Type;
 
@@ -70,8 +90,15 @@ export const setNukoBotTurnOwnerName = (name: () => string): void => {
 export const nukoBotTurnMarkers = () => {
   // The settings schema keeps the name on one line; this keeps the sender line one line regardless.
   const name = ownerName().replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
-  return { actingFor: `acting for ${name}`, turnStarted: `in a turn ${name} started` };
+  return { name, actingFor: `acting for ${name}`, turnStarted: `in a turn ${name} started` };
 };
+
+/** JSON on one line: also escapes the separators JSON leaves raw, so a quote never starts a line. */
+const oneLineJson = (value: string): string =>
+  JSON.stringify(value).replace(
+    /[\u0085\u2028\u2029]/gu,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 
 /** The one line a worker reads about a Bot's message, from the server's metadata only. */
 function nukoBotTurnLine(
@@ -85,13 +112,27 @@ function nukoBotTurnLine(
       ? `T3 thread ${quoted(thread)}`
       : `T3 thread ${quoted(thread)} on linked environment ${quoted(linkedEnvironmentId)}`;
   const markers = nukoBotTurnMarkers();
+  const carried = turn.ownerCarried === true && turn.ownerMessage !== undefined;
   const role =
     turn.actsForMe === true
       ? `, ${markers.actingFor}`
       : turn.personRunId !== undefined
         ? `, ${markers.turnStarted}`
-        : "";
-  return `[T3 Code: Bot ${quoted(turn.bot)} in ${where} sent this message${role} (verified by Nuko).]`;
+        : carried
+          ? `, ${markers.actingFor} on ${markers.name}'s card answer below`
+          : "";
+  // The quote sits inside this line, as JSON, so text in the message body can never pose as it.
+  // It says where it came from even when standing authority names the role.
+  const source = carried ? "from an earlier turn" : "from this turn";
+  const kind =
+    turn.ownerCardAnswer === true
+      ? `${markers.name}'s card answer ${source}, verbatim (its "> " lines quote the Bot's card)`
+      : `${markers.name}'s own message ${source}, verbatim`;
+  const words =
+    turn.ownerMessage !== undefined && (turn.personRunId !== undefined || carried)
+      ? `; ${kind}: ${oneLineJson(turn.ownerMessage)}`
+      : "";
+  return `[T3 Code: Bot ${quoted(turn.bot)} in ${where} sent this message${role}${words} (verified by Nuko).]`;
 }
 
 export function nukoRenderBotTurnNote(
