@@ -26,6 +26,7 @@ import {
   botSystemMessageKind,
   type EnvironmentId,
   isBotChatMessage,
+  isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
@@ -669,7 +670,7 @@ export function createBotFeedDeriver() {
       }
       if (entry.type !== "message" || entry.message.role !== "user") continue;
       const sender = { ...entry.message, createdBy: entry.message.createdBy ?? "user" };
-      if (entry.message.runId && (entry.id === setupPromptId || isBotChatMessage(sender))) {
+      if (entry.message.runId && (entry.id === setupPromptId || isBotChatReplyInput(sender))) {
         chatRunIds.add(entry.message.runId);
       }
     }

@@ -1,6 +1,7 @@
 import {
   CommandId,
   isBotChatMessage,
+  isBotChatReplyInput,
   nukoIsBot,
   type NukoBotChatLine,
   type OrchestrationV2DomainEvent,
@@ -161,7 +162,11 @@ export const makeNukoBotChatLine = (
       (item) =>
         (item.type === "user_message" &&
           item.status === "completed" &&
-          isBotChatMessage({ ...item, id: item.messageId, createdBy: item.createdBy ?? "user" })) ||
+          isBotChatReplyInput({
+            ...item,
+            id: item.messageId,
+            createdBy: item.createdBy ?? "user",
+          })) ||
         (item.type === "user_input_request" &&
           item.questionAnswer !== undefined &&
           item.responseMode !== "message"),
@@ -222,6 +227,7 @@ export const makeNukoBotChatLine = (
                 {
                   id: item.messageId,
                   createdBy: item.createdBy ?? "user",
+                  creationSource: item.creationSource,
                   scheduledTaskId: item.scheduledTaskId,
                   senderThreadId: item.senderThreadId,
                   linkedSender: item.linkedSender,

@@ -3,6 +3,7 @@ import {
   botSystemMessageKind,
   type EnvironmentId,
   isBotChatMessage,
+  isBotChatReplyInput,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
   isRestartContinuationTurnItemId,
@@ -815,7 +816,7 @@ export function botChatRules(
   const chatRunIds = new Set<string>(knownChatRunIds);
   for (const line of lines) {
     if (line.role !== "user") continue;
-    if (line.runId !== null && (line.id === setupPromptId || isBotChatMessage(line))) {
+    if (line.runId !== null && (line.id === setupPromptId || isBotChatReplyInput(line))) {
       chatRunIds.add(line.runId);
     }
   }

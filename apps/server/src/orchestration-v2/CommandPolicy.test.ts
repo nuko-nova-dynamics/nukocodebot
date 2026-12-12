@@ -210,6 +210,41 @@ it("queues a steer for a provider that cannot steer either way", () => {
   );
 });
 
+it("queues Bot requests and automatic owner follow-ups separately while preserving explicit steers", () => {
+  const base = dispatchProjection(baseCapabilities);
+  const projection = {
+    ...base,
+    thread: {
+      ...base.thread,
+      botConfig: { enabled: true, muteChildren: false },
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    },
+    messages: [{ ...base.messages[0]!, nukoBotTurn: { bot: "Miami Web AI" } }],
+  } as OrchestrationV2ThreadProjection;
+  const input = {
+    dispatchMode: { type: "start_immediately" },
+    deliveryIntent: "auto",
+    text: "Another question",
+    attachments: [],
+  } as const;
+  const owner = { ...input, createdBy: "user" as const };
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatch(projection, {
+      ...input,
+      createdBy: "agent",
+      nukoBotTurn: { bot: "JWC" },
+    }),
+    { type: "queue_after_active" },
+  );
+  assert.deepEqual(CommandPolicy.resolveMessageDispatch(projection, owner), {
+    type: "queue_after_active",
+  });
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatch(projection, { ...owner, deliveryIntent: "steer" }),
+    { type: "steer_active", targetRunId: activeRunId },
+  );
+});
+
 // regression: #32606 a slash command steered into a running turn replaced the task
 it.each([
   ["/compact", { type: "queue_after_active" }],
@@ -219,6 +254,7 @@ it.each([
   for (const deliveryIntent of ["auto", "steer"] as const) {
     assert.deepEqual(
       CommandPolicy.resolveMessageDispatch(projection, {
+        createdBy: "user",
         dispatchMode: { type: "start_immediately" },
         deliveryIntent,
         text,

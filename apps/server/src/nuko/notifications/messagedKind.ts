@@ -1,5 +1,6 @@
 import {
-  isBotChatMessage,
+  botReplyNotificationOwner,
+  isBotChatReplyInput,
   isBotLinkedWorkerMessage,
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
@@ -54,7 +55,10 @@ export const nukoMessagedKind = (
       messagedPriority:
         urgent && !isDreamWake
           ? ("urgent" as const)
-          : julioJoined || (startedBy !== undefined && nukoIsJulioMessage(startedBy))
+          : julioJoined ||
+              (startedBy !== undefined &&
+                (nukoIsJulioMessage(startedBy) ||
+                  (startedBy.createdBy === "agent" && isBotChatReplyInput(startedBy))))
             ? ("reply" as const)
             : null,
       messagePreview,
@@ -96,6 +100,7 @@ type RunUserOwnershipInput = Pick<
   OrchestrationV2ConversationMessage,
   | "id"
   | "createdBy"
+  | "creationSource"
   | "scheduledTaskId"
   | "senderThreadId"
   | "linkedSender"
@@ -117,10 +122,16 @@ const sortTurnItemsByOrdinal = (
 const ownerOfUser = (
   message: Pick<
     RunUserOwnershipInput,
-    "id" | "createdBy" | "scheduledTaskId" | "senderThreadId" | "linkedSender" | "nukoBotGroup"
+    | "id"
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "senderThreadId"
+    | "linkedSender"
+    | "nukoBotGroup"
   >,
 ): NukoRunReplyOwner =>
-  isBotPeerMessage(message) ? "peer" : isBotChatMessage(message) ? "human" : "other";
+  isBotChatReplyInput(message) ? "human" : isBotPeerMessage(message) ? "peer" : "other";
 
 const isEligibleAssistantTurnItem = (
   item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>,
@@ -129,16 +140,6 @@ const isEligibleAssistantTurnItem = (
   item.streaming !== true &&
   (item.phase === undefined || item.phase === "final_answer") &&
   item.delivery !== "async";
-
-const isPeerNotificationItem = (
-  item: Extract<OrchestrationV2TurnItem, { readonly type: "notification" }>,
-): boolean => {
-  const id = String(item.id);
-  return (
-    id.startsWith("turn-item:message:nuko-bot-reply:") ||
-    id.startsWith("turn-item:message:nuko-bot-reply%3A")
-  );
-};
 
 const isSyncQuestionAnswerItem = (
   item: OrchestrationV2TurnItem,
@@ -183,6 +184,7 @@ function nukoRunReplyOwnerStateFromTurnItems(
       const user = {
         id: item.messageId,
         createdBy: item.createdBy ?? "user",
+        creationSource: item.creationSource,
         scheduledTaskId: item.scheduledTaskId,
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
@@ -212,9 +214,10 @@ function nukoRunReplyOwnerStateFromTurnItems(
       if (owner === "human") humanUnanswered = false;
     } else if (item.type === "notification") {
       if (item.source?.kind === "nuko_bot_group") continue;
-      if (isPeerNotificationItem(item)) {
-        owner = "peer";
-        humanUnanswered = false;
+      const replyOwner = botReplyNotificationOwner(item.id);
+      if (replyOwner !== undefined) {
+        owner = replyOwner;
+        humanUnanswered = owner === "human";
       } else if (owner === undefined) {
         owner = "other";
       }
@@ -271,6 +274,7 @@ export function nukoRunHumanRepliesFromTurnItems(
       const user = {
         id: item.messageId,
         createdBy: item.createdBy ?? "user",
+        creationSource: item.creationSource,
         scheduledTaskId: item.scheduledTaskId,
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
@@ -295,9 +299,10 @@ export function nukoRunHumanRepliesFromTurnItems(
       if (owner === "human") humanUnanswered = false;
     } else if (item.type === "notification") {
       if (item.source?.kind === "nuko_bot_group") continue;
-      if (isPeerNotificationItem(item)) {
-        owner = "peer";
-        humanUnanswered = false;
+      const replyOwner = botReplyNotificationOwner(item.id);
+      if (replyOwner !== undefined) {
+        owner = replyOwner;
+        humanUnanswered = owner === "human";
       } else if (owner === undefined) {
         owner = "other";
       }
@@ -339,6 +344,7 @@ export function nukoRunPeerTextsFromTurnItems(
       const user = {
         id: item.messageId,
         createdBy: item.createdBy ?? "user",
+        creationSource: item.creationSource,
         scheduledTaskId: item.scheduledTaskId,
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
@@ -376,9 +382,10 @@ export function nukoRunPeerTextsFromTurnItems(
       if (owner === "human") humanUnanswered = false;
     } else if (item.type === "notification") {
       if (item.source?.kind === "nuko_bot_group") continue;
-      if (isPeerNotificationItem(item)) {
-        owner = "peer";
-        humanUnanswered = false;
+      const replyOwner = botReplyNotificationOwner(item.id);
+      if (replyOwner !== undefined) {
+        owner = replyOwner;
+        humanUnanswered = owner === "human";
       } else if (owner === undefined) {
         owner = "other";
       }
@@ -630,7 +637,7 @@ export const nukoResolveRunContinuationContext = Effect.fnUntraced(function* <E>
   const startedByIsOwnDirect =
     startedBy !== undefined &&
     (startedBy.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) ||
-      isBotChatMessage(startedBy) ||
+      isBotChatReplyInput(startedBy) ||
       isBotPeerMessage(startedBy));
   const effectiveStartedBy =
     startedByIsOwnDirect || rootStartedBy === undefined ? startedBy : rootStartedBy;
@@ -701,8 +708,8 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
   })).messages;
   const hasHumanInput =
     inheritedOwner === "human" ||
-    (effectiveStartedBy !== undefined && isBotChatMessage(effectiveStartedBy)) ||
-    runUsers.some((candidate) => isBotChatMessage(candidate));
+    (effectiveStartedBy !== undefined && isBotChatReplyInput(effectiveStartedBy)) ||
+    runUsers.some((candidate) => isBotChatReplyInput(candidate));
   if (!hasHumanInput) return [];
   const assistantMessages = (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
     messageRunIds: [runId],

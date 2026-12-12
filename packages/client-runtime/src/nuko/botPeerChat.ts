@@ -1,7 +1,7 @@
 import {
   type BotAvatarChoice,
   type EnvironmentId,
-  isBotChatMessage,
+  isBotChatReplyInput,
   isBotLinkedWorkerMessage,
   isBotPeerMessage,
   type NukoBotGroupMember,
@@ -350,7 +350,8 @@ export function nukoExtractPeerChat(
           });
           peerKeyByEntryId.set(entry.id, key);
         }
-      } else if (entry.id === options.setupPromptId || isBotChatMessage(msg)) {
+      }
+      if (entry.id === options.setupPromptId || isBotChatReplyInput(msg)) {
         if (entry.runId !== null) humanChatRunIds.add(entry.runId);
       }
     } else if (entry.kind === "handoff") {
@@ -469,7 +470,11 @@ export function nukoExtractPeerChat(
           pendingAnswerByRun.delete(runId);
         }
         const peerKey = peerKeyByEntryId.get(entry.id);
-        if (peerKey !== undefined) {
+        if (isBotChatReplyInput({ ...entry, id: entry.messageId })) {
+          ownerByRun.set(runId, { kind: "human" });
+          unansweredHumanRunIds.add(runId);
+          lastHumanFinalAnswerByRun.delete(runId);
+        } else if (peerKey !== undefined) {
           // A linked worker reply arriving mid-run before the Bot has answered the human must
           // stay out of main chat without hijacking the human's reply into the Bot-to-Bot lane.
           if (!(unansweredHumanRunIds.has(runId) && linkedWorkerEntryIds.has(entry.id))) {
@@ -484,20 +489,6 @@ export function nukoExtractPeerChat(
               groupIncomingByEntryId.has(entry.id) ? { kind: "group" } : { kind: "peer", peerKey },
             );
           }
-        } else if (
-          isBotChatMessage({
-            id: entry.messageId,
-            createdBy: entry.createdBy,
-            creationSource: entry.creationSource,
-            idleCompaction: entry.idleCompaction,
-            scheduledTaskId: entry.scheduledTaskId,
-            senderThreadId: entry.senderThreadId,
-            linkedSender: entry.linkedSender,
-          })
-        ) {
-          ownerByRun.set(runId, { kind: "human" });
-          unansweredHumanRunIds.add(runId);
-          lastHumanFinalAnswerByRun.delete(runId);
         } else if (entry.id === options.setupPromptId) {
           ownerByRun.set(runId, { kind: "setup" });
           unansweredHumanRunIds.delete(runId);

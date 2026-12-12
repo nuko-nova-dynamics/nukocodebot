@@ -90,6 +90,35 @@ describe("nukoStripBotAnswerPrefix & nukoOutboundHandoffText", () => {
 });
 
 describe("nukoExtractPeerChat", () => {
+  it("keeps the peer input private and shows the requesting Bot's final relay in the owner's chat", () => {
+    const incoming = {
+      kind: "user",
+      id: "peer",
+      messageId: "nuko-bot-reply:owner:3681:miami",
+      runId: "1299",
+      text: "Internal details",
+      createdAt: at(1),
+      createdBy: "agent",
+      creationSource: "server",
+      senderThreadId: nicoId,
+    } as const;
+    const final = {
+      kind: "assistant",
+      id: "answer",
+      runId: "1299",
+      text: "Use a fresh task.",
+      createdAt: at(2),
+    } as const;
+    const relay = nukoExtractPeerChat([incoming, final], { activeRunId: null });
+    expect([...relay.entryPeerMessage.keys()]).toEqual(["peer"]);
+    expect([...relay.humanFinalReplyIds]).toEqual(["answer"]);
+    const ordinary = nukoExtractPeerChat(
+      [{ ...incoming, messageId: "nuko-bot-reply:3681:miami" }, final],
+      { activeRunId: null },
+    );
+    expect([...ordinary.humanFinalReplyIds]).toEqual([]);
+  });
+
   it("routes incoming Bot messages, outbound handoffs, and peer-turn replies into peer conversations", () => {
     const rHuman = RunId.make("run-human");
     const rPeer = RunId.make("run-peer");

@@ -1,5 +1,6 @@
 import {
   isBotChatMessage,
+  isBotChatReplyInput,
   isBotPeerMessage,
   isBotSetupPromptCandidate,
   isBotSystemMessage,
@@ -596,7 +597,8 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               };
               if (isBotPeerMessage(msg)) {
                 excludedPositions.add(payload.position);
-                if (payload.runId !== null) ownerByRun.set(payload.runId, "peer");
+                if (payload.runId !== null)
+                  ownerByRun.set(payload.runId, isBotChatReplyInput(msg) ? "human" : "peer");
               } else if (isBotSystemMessage(msg) || msg.scheduledTaskId !== undefined) {
                 if (!includeSystem) excludedPositions.add(payload.position);
                 if (payload.runId !== null && ownerByRun.get(payload.runId) !== "human") {

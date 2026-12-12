@@ -723,6 +723,19 @@ describe("deskPreviewMessage", () => {
     expect(deskPreviewMessage(items as never, matchingPreview(long))).toBe(long);
   });
 
+  it("opens the requesting Bot's full answer on Home after an owner relay", () => {
+    const items = [
+      user("relay", {
+        messageId: "nuko-bot-reply:owner:source:recipient",
+        createdBy: "agent",
+        creationSource: "server",
+        senderThreadId: "peer-bot",
+      }),
+      reply("relay", long),
+    ];
+    expect(deskPreviewMessage(items as never, matchingPreview(long))).toBe(long);
+  });
+
   it("does not take a peer or routine reply, even one whose text matches the preview", () => {
     const peer = [user("r1", { senderThreadId: "peer-bot" }), reply("r1", long)];
     const routine = [user("r2", { scheduledTaskId: "routine-1" }), reply("r2", long)];

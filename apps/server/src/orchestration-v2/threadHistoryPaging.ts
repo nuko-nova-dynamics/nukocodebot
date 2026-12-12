@@ -7,7 +7,7 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { botChatRunIds, isBotChatMessage, isBotSystemMessage } from "@t3tools/contracts";
+import { botChatRunIds, isBotChatReplyInput, isBotSystemMessage } from "@t3tools/contracts";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import {
   htmlRenderFromToolItem,
@@ -880,7 +880,7 @@ function shownBotWindowAssistantIds<Row extends HistoryRow>(
       if (
         item.type === "user_message" &&
         !steer &&
-        isBotChatMessage({
+        isBotChatReplyInput({
           id: item.messageId,
           createdBy: item.createdBy ?? "user",
           creationSource: item.creationSource,
@@ -1029,7 +1029,7 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
             if (
               item.type === "user_message" &&
               item.runId != null &&
-              isBotChatMessage({
+              isBotChatReplyInput({
                 id: item.messageId,
                 createdBy: item.createdBy ?? "user",
                 creationSource: item.creationSource,

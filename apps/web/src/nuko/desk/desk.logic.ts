@@ -13,7 +13,8 @@ import { type BotGroups, botWorkersBoard } from "@t3tools/client-runtime/state/t
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import {
   type EnvironmentId,
-  isBotChatMessage,
+  botReplyNotificationOwner,
+  isBotChatReplyInput,
   isBotPeerMessage,
   type NukoBotChatState,
   type NukoBotQuestion,
@@ -680,15 +681,16 @@ export function deskPreviewMessage(
       const message = {
         id: item.messageId,
         createdBy: item.createdBy ?? "user",
+        creationSource: item.creationSource,
         scheduledTaskId: item.scheduledTaskId,
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
         nukoBotGroup: item.nukoBotGroup,
       };
-      const next: ReplyOwner = isBotPeerMessage(message)
-        ? "peer"
-        : isBotChatMessage(message)
-          ? "human"
+      const next: ReplyOwner = isBotChatReplyInput(message)
+        ? "human"
+        : isBotPeerMessage(message)
+          ? "peer"
           : "other";
       if (next !== "other" || owner === undefined) owner = next;
     } else if (
@@ -699,13 +701,7 @@ export function deskPreviewMessage(
       owner = "human";
     } else if (item.type === "notification") {
       if (item.source?.kind === "nuko_bot_group") continue;
-      const id = String(item.id);
-      if (
-        id.startsWith("turn-item:message:nuko-bot-reply:") ||
-        id.startsWith("turn-item:message:nuko-bot-reply%3A")
-      ) {
-        owner = "peer";
-      } else if (owner === undefined) owner = "other";
+      owner = botReplyNotificationOwner(item.id) ?? owner ?? "other";
     } else if (item.type === "assistant_message") {
       if (
         owner === "human" &&

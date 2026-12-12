@@ -294,6 +294,65 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
   "durable Bot replies across server restarts",
   (it) => {
     it.effect(
+      "keeps the owner relay in chat history and delivers the requesting Bot's answer to Home",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const runId = RunId.make("relay");
+          const incoming = makeMessage(
+            MessageId.make("nuko-bot-reply:owner:source:recipient"),
+            runId,
+            "user",
+            "Peer details",
+            0,
+            {
+              createdBy: "agent",
+              creationSource: "server",
+              senderThreadId: ThreadId.make("peer"),
+            },
+          );
+          const final = makeMessage(
+            MessageId.make("final"),
+            runId,
+            "assistant",
+            "Use the emailed PDF.",
+            100,
+          );
+          const run = makeRun(runId, 1, incoming.id);
+          const messages = [incoming, final];
+          yield* seedProjectionTables(sql, {
+            runs: [{ ...run, status: "running", completedAt: null }],
+            messages,
+          });
+          assert.deepStrictEqual(yield* readNukoChatRunIds(sql, botId, [runId]), [runId]);
+          yield* nukoStageUserDeliveries(sql, [
+            {
+              event: { type: "run.updated", threadId: botId, payload: run },
+            } as unknown as OrchestrationV2StoredEvent,
+          ]);
+          const store = makeMemoryProjectionStore({
+            runs: [run],
+            messages,
+            turnItems: [makeUserItem(incoming, 1), makeAssistantItem(final, 2)],
+            botConfig: { enabled: true, muteChildren: false },
+          });
+          const updates: NukoBotChainUpdate[] = [];
+          const engine = {
+            dispatch: (command: { nukoBotChain: NukoBotChainUpdate }) =>
+              Effect.sync(() => updates.push(command.nukoBotChain)),
+          };
+          yield* makeNukoUserDeliveryProcessor({
+            sql,
+            engine: engine as never,
+            projections: store as never,
+          }).flush();
+          assert.strictEqual(updates[0]?.messagePreview, final.text);
+          assert.strictEqual(updates[0]?.messagedPriority, "reply");
+          assert.strictEqual(updates[1]?.chatLine?.text, final.text);
+        }),
+    );
+
+    it.effect(
       "preserves Julio attribution on a restart-continued Bot turn and delivers its final reply exactly once",
       () =>
         Effect.gen(function* () {

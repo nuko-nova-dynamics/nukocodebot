@@ -334,6 +334,27 @@ export function isBotChatMessage(message: {
   return message.createdBy === "user";
 }
 
+/** The peer's message stays in Bot chat. Only the receiving Bot's answer goes to the owner. */
+export const NUKO_OWNER_RELAY_PREFIX = "nuko-bot-reply:owner:";
+
+/** A reply from a narrower runtime arrives as a watch notification instead of a user item. */
+export function botReplyNotificationOwner(id: string): "human" | "peer" | undefined {
+  const prefix = "turn-item:message:";
+  if (!id.startsWith(prefix)) return undefined;
+  const messageId = id.slice(prefix.length).replaceAll("%3A", ":");
+  if (messageId.startsWith(NUKO_OWNER_RELAY_PREFIX)) return "human";
+  return messageId.startsWith("nuko-bot-reply:") ? "peer" : undefined;
+}
+
+export function isBotChatReplyInput(message: Parameters<typeof isBotChatMessage>[0]): boolean {
+  return (
+    isBotChatMessage(message) ||
+    (message.createdBy === "agent" &&
+      message.creationSource === "server" &&
+      message.id?.startsWith(NUKO_OWNER_RELAY_PREFIX) === true)
+  );
+}
+
 const RESTART_BACKGROUND_WORK_ONLY_SUMMARIES = new Set([
   "T3 Code restarted and stopped background work",
   "The agent runtime exited and stopped background work",
@@ -420,7 +441,7 @@ export function botChatRunIds(projection: {
   for (const message of projection.messages) {
     if (message.role === "user") {
       if (message.id !== undefined) userMessageById.set(message.id, message);
-      if (message.runId !== null && isBotChatMessage(message)) runIds.add(message.runId);
+      if (message.runId !== null && isBotChatReplyInput(message)) runIds.add(message.runId);
     }
   }
   const runs = projection.runs;

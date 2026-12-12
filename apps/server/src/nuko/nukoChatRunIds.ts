@@ -1,4 +1,4 @@
-import type { RunId, ThreadId } from "@t3tools/contracts";
+import { NUKO_OWNER_RELAY_PREFIX, type RunId, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -93,11 +93,19 @@ export const readNukoChatRunIds = Effect.fnUntraced(function* (
       AND json_extract(message.payload_json, '$.idleCompaction') IS NULL
       AND message.message_id NOT LIKE 'pre-compact-flush:%'
       AND message.message_id NOT LIKE 'idle-compact:%'
-      AND json_extract(message.payload_json, '$.createdBy') = 'user'
-      AND json_extract(message.payload_json, '$.senderThreadId') IS NULL
       AND (
-        json_extract(message.payload_json, '$.linkedSender') IS NULL
-        OR message.message_id LIKE 'thread:import:%:continue'
+        (
+          json_extract(message.payload_json, '$.createdBy') = 'user'
+          AND json_extract(message.payload_json, '$.senderThreadId') IS NULL
+          AND (
+            json_extract(message.payload_json, '$.linkedSender') IS NULL
+            OR message.message_id LIKE 'thread:import:%:continue'
+          )
+        ) OR (
+          message.message_id GLOB ${NUKO_OWNER_RELAY_PREFIX + "*"}
+          AND json_extract(message.payload_json, '$.createdBy') = 'agent'
+          AND json_extract(message.payload_json, '$.creationSource') = 'server'
+        )
       )
     UNION
     SELECT DISTINCT ca.target_run_id AS run_id

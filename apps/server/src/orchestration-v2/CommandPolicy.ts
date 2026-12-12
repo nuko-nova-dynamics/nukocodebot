@@ -1,6 +1,7 @@
 import {
   type ChatAttachment,
   CommandId,
+  nukoIsBot,
   type OrchestrationV2Command,
   OrchestrationV2ProviderCapabilities,
   type OrchestrationV2GoalCommand,
@@ -106,7 +107,7 @@ export function resolveMessageDispatch(
   projection: OrchestrationV2ThreadProjection,
   message: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-    "dispatchMode" | "deliveryIntent" | "text" | "attachments"
+    "dispatchMode" | "deliveryIntent" | "text" | "attachments" | "createdBy" | "nukoBotTurn"
   >,
 ): MessageDispatchMode {
   const mode = resolveMessageDispatchIntent(
@@ -114,6 +115,22 @@ export function resolveMessageDispatch(
     message.dispatchMode,
     message.deliveryIntent,
   );
+  // Give a Bot request its own answer by default. The owner can still explicitly steer.
+  if (
+    message.deliveryIntent === "auto" &&
+    (mode.type === "steer_active" || mode.type === "restart_active") &&
+    nukoIsBot(projection.thread)
+  ) {
+    const active = projection.runs.find((run) => run.id === mode.targetRunId);
+    if (
+      message.nukoBotTurn !== undefined ||
+      (message.createdBy === "user" &&
+        projection.messages.some(
+          (input) => input.id === active?.userMessageId && input.nukoBotTurn !== undefined,
+        ))
+    )
+      return { type: "queue_after_active" };
+  }
   // A provider runs a steered command in place of the turn's task, so commands wait.
   return mode.type === "steer_active" && isSlashCommand(message)
     ? { type: "queue_after_active" }
