@@ -95,27 +95,30 @@ const proposeSafeDreamHypothesis = Effect.gen(function* () {
 });
 
 // Regression for #683: https://github.com/nuko-nova-dynamics/nuko/pull/683
-it.effect("#683 production reconcile verifies a holdout-passing candidate on the Bot's model", () => {
-  const calls: Array<DayReviewGenerationInput> = [];
-  return Effect.gen(function* () {
-    const rsi = yield* RsiService.RsiService;
-    const proposal = yield* proposeSafeDreamHypothesis;
+it.effect(
+  "#683 production reconcile verifies a holdout-passing candidate on the Bot's model",
+  () => {
+    const calls: Array<DayReviewGenerationInput> = [];
+    return Effect.gen(function* () {
+      const rsi = yield* RsiService.RsiService;
+      const proposal = yield* proposeSafeDreamHypothesis;
 
-    yield* rsi.reconcile();
+      yield* rsi.reconcile();
 
-    const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
-    assert.strictEqual(item?.holdoutPassed, true);
-    assert.strictEqual(item?.stage, "verified");
-    assert.strictEqual(item?.verifierVerdict, "approved");
-    assert.strictEqual(item?.verifierModel, BOT_MODEL.model);
-    assert.match(item?.verifierThreadId ?? "", /^rsi-auto-verifier:/u);
-    // Verified is not adopted: a guarded candidate still waits for the owner.
-    assert.strictEqual(item?.requiresOwnerApproval, true);
-    assert.lengthOf(calls, 1);
-    assert.deepStrictEqual(calls[0]?.modelSelection, BOT_MODEL);
-    assert.include(calls[0]?.prompt ?? "", proposal.id);
-  }).pipe(Effect.provide(productionLayer("approve", calls)));
-});
+      const item = (yield* rsi.getBotSnapshot(BOT)).improvements.find((i) => i.id === proposal.id);
+      assert.strictEqual(item?.holdoutPassed, true);
+      assert.strictEqual(item?.stage, "verified");
+      assert.strictEqual(item?.verifierVerdict, "approved");
+      assert.strictEqual(item?.verifierModel, BOT_MODEL.model);
+      assert.match(item?.verifierThreadId ?? "", /^rsi-auto-verifier:/u);
+      // Verified is not adopted: a guarded candidate still waits for the owner.
+      assert.strictEqual(item?.requiresOwnerApproval, true);
+      assert.lengthOf(calls, 1);
+      assert.deepStrictEqual(calls[0]?.modelSelection, BOT_MODEL);
+      assert.include(calls[0]?.prompt ?? "", proposal.id);
+    }).pipe(Effect.provide(productionLayer("approve", calls)));
+  },
+);
 
 // Regression for #683: https://github.com/nuko-nova-dynamics/nuko/pull/683
 it.effect("#683 production reconcile records the verifier's rejection and its reason", () => {
@@ -179,7 +182,11 @@ it.effect("#683 production reconcile never lets the Bot's model verify an auto-s
       hypothesis: "Raises holdout precision and reduces injected chars",
       targetArtifact: "policy:memory",
       changeSummary: "minRelevanceScore: 0.02 -> 0.15, stalenessWindowHours: 72 -> 24",
-      changePayload: { promptBudgetChars: 1_350, minRelevanceScore: 0.15, stalenessWindowHours: 24 },
+      changePayload: {
+        promptBudgetChars: 1_350,
+        minRelevanceScore: 0.15,
+        stalenessWindowHours: 24,
+      },
     });
 
     yield* rsi.reconcile();

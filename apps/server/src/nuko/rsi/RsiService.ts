@@ -952,7 +952,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   // independent reviewer.
   const verifierFor = (item: RsiImprovement) =>
     options.runVerifier ??
-    (item.requiresOwnerApproval && item.riskTier !== "auto_safe" ? productionRunVerifier : undefined);
+    (item.requiresOwnerApproval && item.riskTier !== "auto_safe"
+      ? productionRunVerifier
+      : undefined);
   yield* ensureRsiTables(sql);
   yield* ensureExperimentLedgerTable(sql);
 
