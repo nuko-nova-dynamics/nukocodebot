@@ -53,6 +53,20 @@ const OPEN_WORK_MAX_LINES = 15;
 const GOALS_MAX_LINES = 10;
 const GOAL_STALE_DAYS = 7;
 const PULL_REQUEST_MAX_LINES = 10;
+const PROJECT_PULL_REQUEST_MAX_LINES = 15;
+const PROJECTS_MAX = 15;
+const ROUTINES_MAX_LINES = 20;
+const NUKO_MAX_LINES = 10;
+// A chief can own a thousand finished workers; only the ones that may need it are listed.
+const WORKERS_MAX_LINES = 20;
+const PEER_LINKS_MAX_LINES = 12;
+const HISTORY_MAX_CHARS = 2_000;
+const RSI_SUMMARY_MAX_CHARS = 2_000;
+/**
+ * The whole heartbeat text stays far under the 120,000-character message limit, which also holds
+ * the routine's own prompt. Every section is capped above; this is the last guard.
+ */
+export const HEARTBEAT_TEXT_MAX_CHARS = 40_000;
 
 export interface HeartbeatLocalWorker {
   readonly threadId: string;
@@ -63,6 +77,8 @@ export interface HeartbeatLocalWorker {
   readonly hasPendingRequest: boolean;
   readonly pendingRequests?: ReadonlyArray<string> | undefined;
   readonly stallState?: "active" | "stalled" | "idle" | undefined;
+  /** Last activity; within a status the newest worker is listed first. */
+  readonly updatedAt?: string | null | undefined;
 }
 
 export interface HeartbeatPeerLink {
@@ -89,6 +105,12 @@ const oneLine = (text: string) => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length <= LINE_MAX_CHARS ? line : `${line.slice(0, LINE_MAX_CHARS - 1)}…`;
 };
+
+const clipText = (text: string, max: number) =>
+  text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+
+const moreLine = (hidden: number, detail?: string) =>
+  hidden > 0 ? [`  - and ${hidden} more${detail === undefined ? "" : ` (${detail})`}`] : [];
 
 const shortGoalMeta = (text: string) => {
   const clean = maskSecretsIn(text).text.replace(/\s+/gu, " ").trim();
@@ -179,10 +201,10 @@ const projectPullRequestLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<str
   const counts = (["blocked", "ready", "working"] as const)
     .map((state) => `${prs.open.filter((pr) => pr.state === state).length} ${state}`)
     .join(", ");
-  const shown = [...prs.open].sort(
-    (a, b) => PULL_REQUEST_ORDER[a.state] - PULL_REQUEST_ORDER[b.state],
-  );
-  const hidden = Math.max(0, prs.total - shown.length);
+  const shown = [...prs.open]
+    .sort((a, b) => PULL_REQUEST_ORDER[a.state] - PULL_REQUEST_ORDER[b.state])
+    .slice(0, PROJECT_PULL_REQUEST_MAX_LINES);
+  const hidden = Math.max(0, Math.max(prs.total, prs.open.length) - shown.length);
   return [
     [
       `- Project open pull requests (${counts}):`,
@@ -215,12 +237,23 @@ const localWorkerLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> =>
     const pa = WORKER_STATUS_PRIORITY[a.runStatus ?? ""] ?? 6;
     const pb = WORKER_STATUS_PRIORITY[b.runStatus ?? ""] ?? 6;
     if (pa !== pb) return pa - pb;
-    return a.threadId.localeCompare(b.threadId);
+    const recency = (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+    return recency !== 0 ? recency : a.threadId.localeCompare(b.threadId);
   });
+  const shown = sorted.slice(0, WORKERS_MAX_LINES);
+  const hiddenByStatus = new Map<string, number>();
+  for (const worker of sorted.slice(WORKERS_MAX_LINES)) {
+    const status = worker.runStatus ?? "no run";
+    hiddenByStatus.set(status, (hiddenByStatus.get(status) ?? 0) + 1);
+  }
+  const hiddenDetail = [...hiddenByStatus]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([status, count]) => `${count} ${status}`)
+    .join(", ");
   return [
     [
-      "- Local workers (already read by Nuko; call t3_thread_read only for workers needing inspection):",
-      ...sorted.map((worker) => {
+      `- Local workers (${workers.length}; already read by Nuko; call t3_thread_read only for workers needing inspection):`,
+      ...shown.map((worker) => {
         const flags = [
           worker.runStatus ?? "no run",
           worker.stallState === "stalled" ? "stalled" : undefined,
@@ -228,17 +261,28 @@ const localWorkerLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> =>
         ].filter((flag): flag is string => flag !== undefined);
         return `  - "${oneLine(worker.title)}" (${flags.join(", ")}; threadId ${worker.threadId})`;
       }),
+      ...moreLine(sorted.length - shown.length, hiddenDetail),
     ].join("\n"),
   ];
 };
 
+// A machine with a problem comes before a healthy one, so the cap never hides it.
+const peerLinkTrouble = (link: HeartbeatPeerLink) =>
+  link.unreachableSince !== null ||
+  link.fenced ||
+  link.expiryBucket === "expired" ||
+  link.expiryBucket === "expiring" ||
+  (link.lastError !== null && link.lastError !== "");
+
 const peerLinkLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
   const links = snapshot.peerLinks;
   if (links === undefined || links.length === 0) return [];
+  const ordered = [...links.filter(peerLinkTrouble), ...links.filter((l) => !peerLinkTrouble(l))];
+  const shown = ordered.slice(0, PEER_LINKS_MAX_LINES);
   return [
     [
       "- Linked machines (already read by Nuko):",
-      ...links.map((link) => {
+      ...shown.map((link) => {
         const name =
           link.label === "" ? link.environmentId : `${oneLine(link.label)} (${link.environmentId})`;
         const flags = [
@@ -257,6 +301,10 @@ const peerLinkLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
         ].filter((flag): flag is string => flag !== undefined);
         return `  - ${name}: ${flags.join(", ")}`;
       }),
+      ...moreLine(
+        ordered.length - shown.length,
+        ordered.slice(shown.length).some(peerLinkTrouble) ? undefined : "all reachable",
+      ),
     ].join("\n"),
   ];
 };
@@ -379,7 +427,7 @@ const heartbeatHistoryLine = (result: {
   readonly text: string;
   readonly at: string;
 }) => {
-  const flat = result.text.replace(/\s+/gu, " ").trim();
+  const flat = clipText(result.text.replace(/\s+/gu, " ").trim(), HISTORY_MAX_CHARS);
   return `${result.kind} at ${result.at}${flat === "" ? "" : `: ${flat}`}`;
 };
 
@@ -390,8 +438,65 @@ const resultLine = (result: {
 }) =>
   `${result.kind} at ${result.at}${result.text.trim() === "" ? "" : `: ${oneLine(result.text)}`}`;
 
+// A failing routine comes before a quiet one, so the cap never hides it.
+const routineRank = (routine: HeartbeatSnapshot["routines"][number]) =>
+  (routine.consecutiveFailures ?? 0) >= 2 || routine.result?.kind === "failed"
+    ? 0
+    : routine.result?.kind === "attention"
+      ? 1
+      : 2;
+
+const routineLines = (snapshot: HeartbeatSnapshot): string => {
+  if (snapshot.routines.length === 0) return "- Other routines: none.";
+  const ordered = snapshot.routines
+    .map((routine, index) => ({ routine, index }))
+    .sort((a, b) => routineRank(a.routine) - routineRank(b.routine) || a.index - b.index)
+    .map(({ routine }) => routine);
+  const shown = ordered.slice(0, ROUTINES_MAX_LINES);
+  return [
+    "- Other routines, last result:",
+    ...shown.map((routine) => {
+      const streak =
+        (routine.consecutiveFailures ?? 0) >= 2
+          ? ` (${routine.consecutiveFailures} identical failures in a row)`
+          : "";
+      return `  - "${oneLine(routine.title)}": ${routine.result === null ? "no run yet" : resultLine(routine.result)}${streak}`;
+    }),
+    ...moreLine(ordered.length - shown.length),
+  ].join("\n");
+};
+
+const projectLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
+  // With no projects there are no pull requests to check, so the line is left out.
+  if (snapshot.projects.length === 0) return [];
+  const shown = snapshot.projects.slice(0, PROJECTS_MAX).map(oneLine);
+  const hidden = snapshot.projects.length - shown.length;
+  return [
+    `- Projects the Bot looks after: ${shown.join("; ")}${hidden > 0 ? `; and ${hidden} more` : ""}.`,
+  ];
+};
+
+const nukoLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
+  if (snapshot.nuko === null || snapshot.nuko.length === 0) return [];
+  const shown = snapshot.nuko.slice(0, NUKO_MAX_LINES).map(oneLine);
+  const hidden = snapshot.nuko.length - shown.length;
+  return [`- Nuko: ${shown.join("; ")}${hidden > 0 ? `; and ${hidden} more` : ""}.`];
+};
+
+/** Cuts at a line end under `max`, and says so, so a cut never leaves half a line. */
+const capHeartbeatText = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  const notice = `\n- (Snapshot cut at ${max.toLocaleString("en-US")} characters; read the rest with tools.)`;
+  const budget = max - notice.length;
+  const lineEnd = text.lastIndexOf("\n", budget);
+  return `${text.slice(0, lineEnd > 0 ? lineEnd : budget)}${notice}`;
+};
+
 /** What the server adds to a heartbeat run: how to work, when Julio hears now, and the snapshot. */
-export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
+export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string =>
+  capHeartbeatText(heartbeatRunTextUncapped(snapshot), HEARTBEAT_TEXT_MAX_CHARS);
+
+const heartbeatRunTextUncapped = (snapshot: HeartbeatSnapshot): string => {
   const shown = snapshot.openWork.slice(0, OPEN_WORK_MAX_LINES);
   const hidden = snapshot.openWork.length - shown.length + snapshot.openWorkHidden;
   return [
@@ -415,29 +520,13 @@ export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
           ...shown.map(openWorkLine),
           ...(hidden > 0 ? [`  - and ${hidden} more`] : []),
         ].join("\n"),
-    // With no projects there are no pull requests to check, so the line is left out.
-    ...(snapshot.projects.length === 0
-      ? []
-      : [`- Projects the Bot looks after: ${snapshot.projects.join("; ")}.`]),
+    ...projectLines(snapshot),
     ...goalLines(snapshot),
-    snapshot.routines.length === 0
-      ? "- Other routines: none."
-      : [
-          "- Other routines, last result:",
-          ...snapshot.routines.map((routine) => {
-            const streak =
-              (routine.consecutiveFailures ?? 0) >= 2
-                ? ` (${routine.consecutiveFailures} identical failures in a row)`
-                : "";
-            return `  - "${oneLine(routine.title)}": ${routine.result === null ? "no run yet" : resultLine(routine.result)}${streak}`;
-          }),
-        ].join("\n"),
-    ...(snapshot.nuko === null || snapshot.nuko.length === 0
-      ? []
-      : [`- Nuko: ${snapshot.nuko.join("; ")}.`]),
+    routineLines(snapshot),
+    ...nukoLines(snapshot),
     ...(snapshot.rsiSummary === undefined || snapshot.rsiSummary === null
       ? []
-      : [snapshot.rsiSummary]),
+      : [clipText(snapshot.rsiSummary, RSI_SUMMARY_MAX_CHARS)]),
     ...pullRequestLines(snapshot),
     ...projectPullRequestLines(snapshot),
     ...localWorkerLines(snapshot),
@@ -937,10 +1026,9 @@ export const canSkipUnchangedHeartbeat = (input: {
 };
 
 /**
- * Reads local worker status signatures for `botThreadId` (excluding heartbeat threads and volatile
- * raw `t.updated_at`). Includes pending/waiting request IDs+kinds and a coarse running-worker
- * stall state bucket (`stalled` vs `active` vs `idle`) so new approvals or newly stalled workers
- * always invalidate the fingerprint. Sets `truncated: true` past 64 workers or on SQL error.
+ * Reads every local worker of `botThreadId` (not heartbeat threads) with pending requests and a
+ * stall bucket, so new approvals or stalls change the fingerprint. The run text shows only the
+ * first `WORKERS_MAX_LINES`. Sets `truncated: true` on SQL error.
  */
 const readLocalWorkerStates = (
   sql: SqlClient.SqlClient,
@@ -1038,6 +1126,7 @@ const readLocalWorkerStates = (
           hasPendingRequest: pendingRequests.length > 0,
           pendingRequests,
           stallState,
+          updatedAt: row.updated_at,
         };
       });
       return {

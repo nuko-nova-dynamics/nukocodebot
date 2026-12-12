@@ -1390,3 +1390,82 @@ it.effect(
     );
   },
 );
+
+it.effect("a routine that keeps failing to start wakes its Bot from the second failure", () => {
+  const world = makeRoutineWorld();
+  // Each delivery carries its own id; only the error's shape decides "the same error".
+  const deliveryIds = new Map([
+    ["160,519", "0f8e2a64-1b3c-4d5e-8f90-a1b2c3d4e5f6"],
+    ["160,602", "7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d"],
+    ["160,700", "11223344-5566-4778-8899-aabbccddeeff"],
+  ]);
+  const oversized = (size: string) =>
+    `Message exceeds 120,000 characters after expanding quotes (it has ${size}). Shorten it and try again. Delivery ${deliveryIds.get(size) ?? "none"}.`;
+  const nextLaunchFailureWake: Effect.Effect<string> = world.nextSent.pipe(
+    Effect.filterOrElse(
+      (text) => text.includes("failed to start"),
+      () => nextLaunchFailureWake,
+    ),
+  );
+  return Effect.gen(function* () {
+    const { routines, scheduled } = yield* services;
+    const sql = yield* SqlClient.SqlClient;
+    const wakeStates = sql<{ wake_state: string }>`
+      SELECT wake_state FROM nuko_routine_runs ORDER BY started_at ASC, rowid ASC
+    `.pipe(Effect.map((rows) => rows.map((row) => row.wake_state)));
+    const heartbeat = yield* routines.save(
+      { botThreadId: botId, kind: "heartbeat" },
+      { kind: "bot" },
+    );
+    const fail = (cause: string) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("1 second");
+        world.failLaunches({ cause });
+        yield* Effect.exit(scheduled.runNow({ id: heartbeat.task.id }));
+      });
+
+    yield* fail(oversized("160,519"));
+    assert.deepStrictEqual(yield* wakeStates, ["none"]);
+    const first = (yield* routineOf(heartbeat.task.id)).recentRuns?.[0];
+    assert.strictEqual(first?.state, "abandoned");
+    assert.include(first?.text, "it has 160,519");
+
+    yield* fail(oversized("160,602"));
+    const wake = yield* nextLaunchFailureWake;
+    assert.include(wake, `(scheduledTaskId ${heartbeat.task.id}) failed to start 2 times`);
+    assert.include(wake, "it has 160,602");
+
+    // The same error a third time stays quiet: the Bot already knows.
+    yield* fail(oversized("160,700"));
+    assert.strictEqual((yield* wakeStates).at(-1), "none");
+
+    // A different error wakes it again at once.
+    yield* fail("Project no longer exists.");
+    assert.include(yield* nextLaunchFailureWake, "failed to start 4 times");
+    assert.deepStrictEqual(yield* wakeStates, ["none", "sent", "none", "sent"]);
+
+    // A run dropped at a restart ends the row, so the same error twice more wakes the Bot again.
+    yield* TestClock.adjust("1 second");
+    yield* insertOccurrence(sql, {
+      occurrenceId: "occurrence:restart",
+      taskId: heartbeat.task.id,
+      threadId: null,
+      messageId: null,
+      state: "launching",
+      startedAt: DateTime.formatIso(yield* DateTime.now),
+    });
+    yield* markOccurrence(
+      sql,
+      "occurrence:restart",
+      "abandoned",
+      "The server restarted before this run started.",
+    );
+    yield* fail("Project no longer exists.");
+    yield* fail("Project no longer exists.");
+    assert.include(yield* nextLaunchFailureWake, "failed to start 2 times");
+  }).pipe(
+    Effect.provide(world.layer),
+    Effect.provideService(ServerActivation, Effect.void),
+    Effect.provide(SqlitePersistence.layerMemory),
+  );
+});

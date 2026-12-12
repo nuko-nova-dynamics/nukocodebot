@@ -95,7 +95,9 @@ import {
   insertOccurrence,
   lastStartedAt,
   markOccurrence,
+  launchFailureReason,
   type Occurrence,
+  recordLaunchFailure,
   resetRoutineFailures,
   type RoutineOwnerRow,
   updateRoutineOwner,
@@ -1062,19 +1064,27 @@ export const routineLaunches = Layer.effect(
           }),
         );
         if (prepared === null) return yield* base.launch(input);
-        const launched = yield* base
-          .launch(prepared)
-          .pipe(
-            Effect.tapError((error) =>
-              Effect.all([
-                markOccurrence(sql, input.commandId, "abandoned", error.message).pipe(
-                  Effect.ignore,
-                ),
-                discardPendingRoutinePreCheckSnapshot(sql, input.commandId).pipe(Effect.ignore),
-                discardPendingRoutineShadowPredictions(sql, input.commandId).pipe(Effect.ignore),
-              ]),
-            ),
-          );
+        const launched = yield* base.launch(prepared).pipe(
+          Effect.tapError((error) =>
+            Effect.all([
+              // A routine that cannot start is a failure its Bot hears about, not a quiet skip.
+              Effect.gen(function* () {
+                const recorded = yield* recordLaunchFailure(sql, {
+                  occurrenceId: input.commandId,
+                  title: input.title,
+                  reason: launchFailureReason(error),
+                  at: DateTime.formatIso(yield* DateTime.now),
+                });
+                if (recorded.wake) {
+                  yield* PubSub.publish(events.launchFailureWakes, input.commandId);
+                }
+                yield* PubSub.publish(events.changed, undefined);
+              }).pipe(Effect.ignoreCause({ log: true })),
+              discardPendingRoutinePreCheckSnapshot(sql, input.commandId).pipe(Effect.ignore),
+              discardPendingRoutineShadowPredictions(sql, input.commandId).pipe(Effect.ignore),
+            ]),
+          ),
+        );
         yield* markOccurrence(sql, input.commandId, "running").pipe(Effect.ignore);
         yield* PubSub.publish(events.changed, undefined);
         return launched;

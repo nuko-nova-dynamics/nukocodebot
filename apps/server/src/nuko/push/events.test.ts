@@ -115,6 +115,7 @@ const setup = Effect.fnUntraced(function* (options?: {
     Effect.provideService(RoutineEvents, {
       changed: changes,
       ownersChanged: changes,
+      launchFailureWakes: yield* PubSub.unbounded<string>(),
       lock: yield* Semaphore.make(1),
     }),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {

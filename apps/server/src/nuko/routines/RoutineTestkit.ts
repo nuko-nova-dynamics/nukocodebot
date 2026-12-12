@@ -105,6 +105,8 @@ export const makeRoutineWorld = () => {
   const domainEvents = Effect.runSync(Queue.unbounded<OrchestrationV2DomainEvent>());
   /** Offered each time the service asks for its next domain event, so after the last one ended. */
   const domainEventsIdle = Effect.runSync(Queue.unbounded<void>());
+  /** Each sent text, so a test can await a send made by a background fiber. */
+  const sentTexts = Effect.runSync(Queue.unbounded<string>());
   const visited: Array<ThreadId> = [];
   const settledThreads: Array<ThreadId> = [];
   /** Called after each launch, so a test can await one it did not start itself. */
@@ -114,6 +116,8 @@ export const makeRoutineWorld = () => {
   let deliverWakes = true;
   let failBotProjection = false;
   let failProjectRead = false;
+  /** When set, every launch fails creating its thread with this cause. */
+  let launchFailure: unknown = null;
   const threadShellFaults = new Map<ThreadId, { limit: number; used: number }>();
 
   const addThread = (id: ThreadId, fields: Partial<Omit<FakeThread, "id">> = {}) => {
@@ -205,43 +209,57 @@ export const makeRoutineWorld = () => {
 
   const baseLaunch = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
     launch: (input) =>
-      Effect.sync(() => {
-        const threadId = input.threadId!;
-        launched.push(input);
-        if (!threads.has(threadId)) {
-          addThread(threadId, {
-            title: input.title,
-            projectId: input.projectId,
-            groupedUnderThreadId: input.groupedUnderThreadId ?? null,
-          });
-          const messageId = input.initialMessage!.messageId!;
-          const runId = RunId.make(`run:${threadId}`);
-          runs.set(threadId, [
-            {
-              id: runId,
-              ordinal: 1,
-              userMessageId: messageId,
-              startedAt: DateTime.makeUnsafe(clock),
-              status: "running",
-            },
-          ]);
-          addMessage(threadId, {
-            id: messageId,
-            runId,
-            role: "user",
-            text: input.initialMessage!.text,
-            createdBy: input.createdBy === "user" ? "user" : "agent",
-            creationSource: input.creationSource,
-            ...(input.initialMessage!.scheduledTaskId === undefined
-              ? {}
-              : { scheduledTaskId: input.initialMessage!.scheduledTaskId }),
-          });
+      Effect.suspend(() => {
+        if (launchFailure !== null) {
+          return Effect.fail(
+            new ThreadLaunchService.ThreadLaunchError({
+              operation: "create-thread",
+              commandId: input.commandId,
+              projectId: input.projectId,
+              cause: launchFailure,
+            }),
+          );
         }
-        for (const listener of onLaunch.splice(0)) listener();
-        return { threadId } as ThreadLaunchService.ThreadLaunchResult;
+        return Effect.sync(() => launchSync(input));
       }),
     isNonGitProject: () => Effect.succeed(false),
   });
+
+  const launchSync = (input: ThreadLaunchService.ThreadLaunchInput) => {
+    const threadId = input.threadId!;
+    launched.push(input);
+    if (!threads.has(threadId)) {
+      addThread(threadId, {
+        title: input.title,
+        projectId: input.projectId,
+        groupedUnderThreadId: input.groupedUnderThreadId ?? null,
+      });
+      const messageId = input.initialMessage!.messageId!;
+      const runId = RunId.make(`run:${threadId}`);
+      runs.set(threadId, [
+        {
+          id: runId,
+          ordinal: 1,
+          userMessageId: messageId,
+          startedAt: DateTime.makeUnsafe(clock),
+          status: "running",
+        },
+      ]);
+      addMessage(threadId, {
+        id: messageId,
+        runId,
+        role: "user",
+        text: input.initialMessage!.text,
+        createdBy: input.createdBy === "user" ? "user" : "agent",
+        creationSource: input.creationSource,
+        ...(input.initialMessage!.scheduledTaskId === undefined
+          ? {}
+          : { scheduledTaskId: input.initialMessage!.scheduledTaskId }),
+      });
+    }
+    for (const listener of onLaunch.splice(0)) listener();
+    return { threadId } as ThreadLaunchService.ThreadLaunchResult;
+  };
 
   const threadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) =>
@@ -314,7 +332,7 @@ export const makeRoutineWorld = () => {
           });
         }
         return {} as ThreadManagementService.ThreadManagementSendResult;
-      }),
+      }).pipe(Effect.tap(() => Queue.offer(sentTexts, input.text))),
   });
 
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -399,6 +417,8 @@ export const makeRoutineWorld = () => {
     turnItems,
     launched,
     sent,
+    /** Takes the next sent text, waiting for it. */
+    nextSent: Queue.take(sentTexts),
     deletedProjects,
     visited,
     settledThreads,
@@ -430,6 +450,9 @@ export const makeRoutineWorld = () => {
     },
     failNextBotProjectionRead: () => {
       failBotProjection = true;
+    },
+    failLaunches: (cause: unknown) => {
+      launchFailure = cause;
     },
     failNextProjectRead: () => {
       failProjectRead = true;

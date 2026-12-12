@@ -15,6 +15,8 @@ export class RoutineEvents extends Context.Service<
     readonly changed: PubSub.PubSub<void>;
     /** A launch found a routine's Bot or project gone, so routines need reconciling. */
     readonly ownersChanged: PubSub.PubSub<void>;
+    /** A failed launch recorded a wake for its Bot: the occurrence id to deliver. */
+    readonly launchFailureWakes: PubSub.PubSub<string>;
     /**
      * Held by every change to a routine's settings or waiting request: saves, decisions and page
      * pause or resume. Never held while taking it again.
@@ -30,6 +32,8 @@ export const layer = Layer.effect(
     return RoutineEvents.of({
       changed: yield* PubSub.sliding<void>(1),
       ownersChanged: yield* PubSub.sliding<void>(1),
+      // Every wake matters here; a restart delivers any still pending.
+      launchFailureWakes: yield* PubSub.unbounded<string>(),
       lock: yield* Semaphore.make(1),
     });
   }),

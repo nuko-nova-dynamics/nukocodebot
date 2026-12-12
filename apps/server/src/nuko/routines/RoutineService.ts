@@ -40,6 +40,7 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { hasPendingThreadReminder } from "../autoSettle/dbGuards.ts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -137,6 +138,7 @@ import {
   isRoutineRunThread,
   listRoutineOwners,
   markHandled,
+  launchFailureReason,
   markOccurrence,
   markWake,
   pendingAutoPauses,
@@ -145,6 +147,7 @@ import {
   occurrenceSummaries,
   readAwayState,
   recentOccurrences,
+  recordLaunchFailure,
   pruneRoutineOwners,
   recentRunThreadIds,
   resetRoutineFailures,
@@ -1944,12 +1947,17 @@ const make = Effect.gen(function* () {
                     .pipe(
                       Effect.as(true),
                       Effect.catchCause((cause) =>
-                        markOccurrence(
-                          sql,
-                          occurrence.occurrenceId,
-                          "abandoned",
-                          String(cause),
-                        ).pipe(Effect.as(false)),
+                        Effect.gen(function* () {
+                          const recorded = yield* recordLaunchFailure(sql, {
+                            occurrenceId: occurrence.occurrenceId,
+                            title: task.title,
+                            reason: launchFailureReason(Cause.squash(cause)),
+                            at: DateTime.formatIso(yield* DateTime.now),
+                          });
+                          // Delivered below with this occurrence's other pending wake.
+                          if (recorded.wake) yield* notify;
+                          return false;
+                        }),
                       ),
                     );
           if (relaunched) yield* markOccurrence(sql, occurrence.occurrenceId, "running");
@@ -2290,6 +2298,15 @@ const make = Effect.gen(function* () {
 
   // After the server is up: settle what a restart left, then follow Bots being archived and user activity.
   yield* forkParked(reconcile());
+  // A routine that keeps failing to start wakes its Bot as soon as the failure is recorded.
+  const launchFailureWakes = yield* PubSub.subscribe(events.launchFailureWakes);
+  yield* forkParked(
+    Stream.fromSubscription(launchFailureWakes).pipe(
+      Stream.runForEach((occurrenceId) =>
+        deliverWake(occurrenceId).pipe(Effect.ignoreCause({ log: true })),
+      ),
+    ),
+  );
   const ownerSignals = yield* PubSub.subscribe(events.ownersChanged);
   yield* forkParked(
     Stream.fromSubscription(ownerSignals).pipe(
