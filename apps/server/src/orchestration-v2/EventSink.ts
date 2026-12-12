@@ -18,6 +18,7 @@ import {
   RuntimeRequestId,
   NodeId,
   type ProjectId,
+  ProviderUserInputAnswers,
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -428,6 +429,53 @@ const layerBase: Layer.Layer<
         });
       });
 
+    // Live adapters report a resolved question from their own pending copy, which
+    // never carries the user's answer. Keep the answer the orchestrator recorded.
+    const decodeStoredAnswers = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(ProviderUserInputAnswers),
+    );
+    // The enclosing write span already traces this projection bookkeeping.
+    const keepRecordedAnswer = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (
+        event.type === "runtime-request.updated" &&
+        event.payload.kind === "user_input" &&
+        event.payload.answers === undefined
+      ) {
+        const rows = yield* sql<{ readonly answers: string | null }>`
+          SELECT json_extract(payload_json, '$.answers') AS answers
+          FROM orchestration_v2_projection_runtime_requests
+          WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
+        `;
+        const stored = rows[0]?.answers;
+        if (stored != null) {
+          const answers = yield* decodeStoredAnswers(stored);
+          return { ...event, payload: { ...event.payload, answers } };
+        }
+      }
+      if (
+        event.type === "turn-item.updated" &&
+        event.payload.type === "user_input_request" &&
+        event.payload.questionAnswer === undefined
+      ) {
+        const current = yield* projectionStore.getTurnItem({
+          threadId: event.payload.threadId,
+          itemId: event.payload.id,
+        });
+        if (
+          current?.type === "user_input_request" &&
+          current.questionAnswer?.requestId === event.payload.requestId
+        ) {
+          return {
+            ...event,
+            payload: { ...event.payload, questionAnswer: current.questionAnswer },
+          };
+        }
+      }
+      return event;
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -445,63 +493,71 @@ const layerBase: Layer.Layer<
       );
       return Effect.forEach(
         events,
-        (event): Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, unknown> => {
-          if (event.type !== "turn-item.updated") {
-            return Effect.succeed([event]);
-          }
-          const runOrdinal =
-            event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId);
-          if (moveTurnItemBefore !== undefined && event.payload.id === moveTurnItemBefore.itemId) {
-            return Effect.gen(function* () {
-              const moved = yield* turnItemPositions.moveBefore({
-                threadId: event.payload.threadId,
-                turnItemId: event.payload.id,
-                beforeTurnItemId: moveTurnItemBefore.beforeItemId,
-                runId: event.payload.runId,
-                ...(runOrdinal === undefined ? {} : { runOrdinal }),
-              });
-              const out: Array<OrchestrationV2DomainEvent> = [];
-              if (moved.parkedOrdinal !== undefined) {
-                const current = yield* projectionStore.getTurnItem({
-                  threadId: event.payload.threadId,
-                  itemId: event.payload.id,
-                });
-                if (current !== null) {
-                  out.push({
-                    ...event,
-                    id: EventId.make(`${event.id}:park`),
-                    payload: { ...current, ordinal: moved.parkedOrdinal },
+        (input) =>
+          keepRecordedAnswer(input).pipe(
+            Effect.flatMap(
+              (event): Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, unknown> => {
+                if (event.type !== "turn-item.updated") {
+                  return Effect.succeed([event]);
+                }
+                const runOrdinal =
+                  event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId);
+                if (
+                  moveTurnItemBefore !== undefined &&
+                  event.payload.id === moveTurnItemBefore.itemId
+                ) {
+                  return Effect.gen(function* () {
+                    const moved = yield* turnItemPositions.moveBefore({
+                      threadId: event.payload.threadId,
+                      turnItemId: event.payload.id,
+                      beforeTurnItemId: moveTurnItemBefore.beforeItemId,
+                      runId: event.payload.runId,
+                      ...(runOrdinal === undefined ? {} : { runOrdinal }),
+                    });
+                    const out: Array<OrchestrationV2DomainEvent> = [];
+                    if (moved.parkedOrdinal !== undefined) {
+                      const current = yield* projectionStore.getTurnItem({
+                        threadId: event.payload.threadId,
+                        itemId: event.payload.id,
+                      });
+                      if (current !== null) {
+                        out.push({
+                          ...event,
+                          id: EventId.make(`${event.id}:park`),
+                          payload: { ...current, ordinal: moved.parkedOrdinal },
+                        });
+                      }
+                    }
+                    for (const [index, shifted] of moved.shifted.entries()) {
+                      const existing = yield* projectionStore.getTurnItem({
+                        threadId: event.payload.threadId,
+                        itemId: shifted.turnItemId,
+                      });
+                      if (existing === null || existing.ordinal === shifted.ordinal) continue;
+                      out.push({
+                        ...event,
+                        id: EventId.make(`${event.id}:shift:${index}`),
+                        runId: existing.runId ?? event.runId,
+                        nodeId: existing.nodeId ?? event.nodeId,
+                        payload: { ...existing, ordinal: shifted.ordinal },
+                      });
+                    }
+                    out.push({
+                      ...event,
+                      payload:
+                        event.payload.ordinal === moved.ordinal
+                          ? event.payload
+                          : { ...event.payload, ordinal: moved.ordinal },
+                    });
+                    return out;
                   });
                 }
-              }
-              for (const [index, shifted] of moved.shifted.entries()) {
-                const existing = yield* projectionStore.getTurnItem({
-                  threadId: event.payload.threadId,
-                  itemId: shifted.turnItemId,
-                });
-                if (existing === null || existing.ordinal === shifted.ordinal) continue;
-                out.push({
-                  ...event,
-                  id: EventId.make(`${event.id}:shift:${index}`),
-                  runId: existing.runId ?? event.runId,
-                  nodeId: existing.nodeId ?? event.nodeId,
-                  payload: { ...existing, ordinal: shifted.ordinal },
-                });
-              }
-              out.push({
-                ...event,
-                payload:
-                  event.payload.ordinal === moved.ordinal
-                    ? event.payload
-                    : { ...event.payload, ordinal: moved.ordinal },
-              });
-              return out;
-            });
-          }
-          return turnItemPositions
-            .normalize(event.payload, runOrdinal, event.payload.id === moveTurnItemToEnd)
-            .pipe(Effect.map((payload) => [{ ...event, payload }]));
-        },
+                return turnItemPositions
+                  .normalize(event.payload, runOrdinal, event.payload.id === moveTurnItemToEnd)
+                  .pipe(Effect.map((payload) => [{ ...event, payload }]));
+              },
+            ),
+          ),
         { concurrency: 1 },
       ).pipe(Effect.map((groups) => groups.flat()));
     };

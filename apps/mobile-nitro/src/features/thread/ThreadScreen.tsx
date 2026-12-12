@@ -409,7 +409,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const thread = useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef));
   const syncingMessages = useSyncingMessages(threadRef, thread !== null);
   const shell = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.platform.os ===
     "windows";
@@ -1125,7 +1125,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           providerSubagentStatus: null,
         };
       }
-      const latestRun = deriveThreadActivityRun(projection);
+      const latestRun = deriveThreadActivityRun(projection, providers ?? undefined);
       const runtime = deriveThreadStructureRuntime(projection);
       const runlessWorkStartedAt = deriveRunlessWorkStartedAt(projection);
       return {
@@ -1135,7 +1135,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           resolveThreadWorkingStartedAt({ latestRun, runtime }) ?? runlessWorkStartedAt,
         providerSubagentStatus: deriveProviderSubagentStatus(projection),
       };
-    }, [projection]);
+    }, [projection, providers]);
 
   const pendingMessage = useAtomValue(threadPendingMessageAtom(scopedThreadKey(threadRef)));
   const outboxEntry = useMemo(
@@ -1497,7 +1497,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
   const providerSubagentProvider =
     isProviderSubagent && shell
-      ? (providers.find((candidate) => candidate.instanceId === shell.modelSelection.instanceId) ??
+      ? (providers?.find((candidate) => candidate.instanceId === shell.modelSelection.instanceId) ??
         null)
       : null;
   const providerSubagentModel =

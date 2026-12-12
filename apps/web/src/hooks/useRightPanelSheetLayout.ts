@@ -1,27 +1,20 @@
 import { useSyncExternalStore } from "react";
 
 import { observeResize } from "../lib/observeResize";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { RIGHT_PANEL_INLINE_MIN_WORKSPACE_WIDTH } from "./usePreviewPanelInlineSize";
 
 // Element fullscreen grows the viewport to the screen. Switching layout then would remount
 // the panel, and removing the fullscreen element (e.g. a video) makes the browser exit fullscreen.
-let sheetLayoutBeforeFullscreen = false;
+// Kept per window, so a thread pop-out follows its own size.
+const sheetLayoutBeforeFullscreen = new WeakMap<Window, boolean>();
 
-function subscribe(callback: () => void) {
-  const mql = window.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
-  mql.addEventListener("change", callback);
-  document.addEventListener("fullscreenchange", callback);
-  return () => {
-    mql.removeEventListener("change", callback);
-    document.removeEventListener("fullscreenchange", callback);
-  };
-}
-
-function getSnapshot() {
-  if (document.fullscreenElement) return sheetLayoutBeforeFullscreen;
-  sheetLayoutBeforeFullscreen = window.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY).matches;
-  return sheetLayoutBeforeFullscreen;
+function readSheetLayout(view: Window) {
+  if (view.document.fullscreenElement) return sheetLayoutBeforeFullscreen.get(view) ?? false;
+  const sheetLayout = view.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY).matches;
+  sheetLayoutBeforeFullscreen.set(view, sheetLayout);
+  return sheetLayout;
 }
 
 function getServerSnapshot() {
@@ -29,7 +22,17 @@ function getServerSnapshot() {
 }
 
 export function useRightPanelSheetLayout(): boolean {
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const view = useOwnerWindow();
+  const subscribe = (callback: () => void) => {
+    const mql = view.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+    mql.addEventListener("change", callback);
+    view.document.addEventListener("fullscreenchange", callback);
+    return () => {
+      mql.removeEventListener("change", callback);
+      view.document.removeEventListener("fullscreenchange", callback);
+    };
+  };
+  return useSyncExternalStore(subscribe, () => readSheetLayout(view), getServerSnapshot);
 }
 
 // The last answer per workspace, kept while an element is fullscreen, as above.
@@ -39,7 +42,8 @@ const measuredWorkspaces = new Set<HTMLElement>();
 
 function readWorkspaceTooNarrow(workspace: HTMLElement | null): boolean {
   if (workspace === null) return false;
-  if (document.fullscreenElement) return workspaceTooNarrowBeforeFullscreen.get(workspace) ?? false;
+  if (workspace.ownerDocument.fullscreenElement)
+    return workspaceTooNarrowBeforeFullscreen.get(workspace) ?? false;
   const width = workspace.clientWidth;
   // A workspace that is not laid out yet measures 0; it says nothing about the room it will have.
   const tooNarrow = width > 0 && width < RIGHT_PANEL_INLINE_MIN_WORKSPACE_WIDTH;
@@ -58,11 +62,13 @@ export function useWorkspaceTooNarrowForInlinePanel(workspace: HTMLElement | nul
       if (workspace === null) return () => {};
       measuredWorkspaces.add(workspace);
       const stopObserving = observeResize(workspace, callback);
-      document.addEventListener("fullscreenchange", callback);
+      // A thread pop-out's workspace lives in its own window and document.
+      const ownerDocument = workspace.ownerDocument;
+      ownerDocument.addEventListener("fullscreenchange", callback);
       return () => {
         measuredWorkspaces.delete(workspace);
         stopObserving();
-        document.removeEventListener("fullscreenchange", callback);
+        ownerDocument.removeEventListener("fullscreenchange", callback);
       };
     },
     () => readWorkspaceTooNarrow(workspace),
@@ -75,7 +81,7 @@ export function useWorkspaceTooNarrowForInlinePanel(workspace: HTMLElement | nul
  * query, or a mounted chat's workspace too narrow for an inline panel.
  */
 export function readRightPanelSheetLayout(): boolean {
-  if (getSnapshot()) return true;
+  if (readSheetLayout(window)) return true;
   for (const workspace of measuredWorkspaces) {
     // A maximized right panel renders inline whatever the room, as the chat decides.
     if (workspace.querySelector('[data-chat-column-maximized-away="true"]') !== null) continue;
