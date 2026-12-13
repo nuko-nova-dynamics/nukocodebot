@@ -12,13 +12,13 @@ import { nukoBotMergeCheckAction, nukoBotMergeRecheckAction } from "./tools.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 const LANDED = "c".repeat(40);
 const MERGE = "d".repeat(40);
 
-it.effect("sends a billing change to Julio with the proof, and lets a footer fix merge", () =>
+it.effect("sends a billing change to Alex with the proof, and lets a footer fix merge", () =>
   Effect.gen(function* () {
     const billing = withGh(answers("apps/server/src/billing/savedCards.ts"));
     const refused = yield* nukoBotMergeCheckAction(input).pipe(billing.provide);
@@ -95,7 +95,7 @@ it.effect("reads checks past the first page at the head commit, as gh pr view di
   }),
 );
 
-it.effect("sends a pull request GitHub cannot show to Julio, with the proof", () =>
+it.effect("sends a pull request GitHub cannot show to Alex, with the proof", () =>
   Effect.gen(function* () {
     const result = yield* nukoBotMergeCheckAction(input).pipe(
       Effect.provideService(NukoGh, {
@@ -307,7 +307,7 @@ it.effect(
           throw new Error(`unexpected gh ${args.join(" ")}`);
         });
 
-      // Executable GitHub Actions workflow files ALWAYS wait for Julio.
+      // Executable GitHub Actions workflow files ALWAYS wait for Alex.
       const workflowPr = yield* nukoBotMergeCheckAction(input).pipe(
         makeGh([
           {

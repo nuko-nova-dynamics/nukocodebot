@@ -101,7 +101,7 @@ const withRecheckGh = (input: {
 
 /**
  * Real-code Dec 6 Merge Gate v2 Replay Eval.
- * Verifies the 10 Dec 6 merge cards drop from 10/10 waiting on Julio to 5/10 (auth, SQL schema,
+ * Verifies the 10 Dec 6 merge cards drop from 10/10 waiting on Alex to 5/10 (auth, SQL schema,
  * multi-area catch-up, and executable GitHub Actions workflow files stay strictly gated) and
  * enforces fail-closed invariants.
  */
@@ -135,7 +135,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
           }),
         );
 
-        // Executable `.github/workflows/*.yml` files always wait for Julio's manual Yes/No approval
+        // Executable `.github/workflows/*.yml` files always wait for Alex's manual Yes/No approval
         // because GitHub's Pull Request merge API pins only expectedHeadOid, not baseRef/baseSha.
         const card3WorkflowRunnerFix = nukoMergeGate(
           baseGateInput({
@@ -439,7 +439,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
           ).autoMerge,
         ).toBe(false);
 
-        // Intervening commit touching a PR file (even if net compare diff omits it) MUST ask Julio.
+        // Intervening commit touching a PR file (even if net compare diff omits it) MUST ask Alex.
         const touchAndRevert = yield* nukoBotMergeRecheckAction({
           pullRequestUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/501",
           headSha: HEAD,
@@ -458,7 +458,7 @@ describe("Dec 6 replay eval (real production code, PR 3 RSI & Merge Gate v2)", (
         expect(touchAndRevert.baseMoveDisjoint).toBe(false);
         expect(touchAndRevert.next).toContain("Do not revert it yourself");
 
-        // Overlapping or sensitive landed commit on base move MUST ask Julio.
+        // Overlapping or sensitive landed commit on base move MUST ask Alex.
         const overlapping = yield* nukoBotMergeRecheckAction({
           pullRequestUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/501",
           headSha: HEAD,

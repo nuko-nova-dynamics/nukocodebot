@@ -391,7 +391,7 @@ describe("one alert across windows, with real cross-tab locks", () => {
     expect(scene.shown()).toEqual([]);
   });
 
-  // Codex round 8 (S3): Julio opened the Bot's tab while it waited its turn.
+  // Codex round 8 (S3): Alex opened the Bot's tab while it waited its turn.
   it("a tab that brings the Bot on screen while it waits keeps the other tabs quiet", async () => {
     using scene = openScene();
     const opening = scene.open({}, () => new Promise<string | undefined>(() => {}));

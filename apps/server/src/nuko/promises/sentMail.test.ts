@@ -78,7 +78,7 @@ const behest = (request: HttpClientRequest.HttpClientRequest): Response => {
       : executed({
           messages: [
             {
-              from: { address: "julio@acme.test" },
+              from: { address: "alex@acme.test" },
               to: [{ name: "Lena Park", address: "lena@park.test" }],
               cc: [{ address: "ops@acme.test" }],
               isSent: true,
@@ -120,7 +120,7 @@ const busy =
     if (action.type === "read-thread") {
       return executed({
         messages: Array.from({ length: messages }, (_, index) => ({
-          from: { address: "julio@acme.test" },
+          from: { address: "alex@acme.test" },
           isSent: true,
           date: index,
           body: { content: `${index} ${"word ".repeat(110)}` },
@@ -349,7 +349,7 @@ it.effect(
         subject: "Contract",
         messages: [
           {
-            from: "julio@acme.test",
+            from: "alex@acme.test",
             to: "ana@acme.test",
             sentByJulio: true,
             at: "2026-12-08T10:00:00.000Z",
@@ -363,7 +363,7 @@ it.effect(
           ...threadA.messages,
           {
             from: "ana@acme.test",
-            to: "julio@acme.test",
+            to: "alex@acme.test",
             sentByJulio: false,
             at: "2026-12-09T07:00:00.000Z",
             text: "Received, thanks!",

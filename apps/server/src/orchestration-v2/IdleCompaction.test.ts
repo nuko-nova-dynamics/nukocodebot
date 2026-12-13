@@ -552,14 +552,14 @@ describe("IdleCompactionService", () => {
 });
 
 describe("IdleCompactionService on a Bot", () => {
-  it.effect("keeps the deadline Julio's turn set while wake turns refresh the cache", () =>
+  it.effect("keeps the deadline Alex's turn set while wake turns refresh the cache", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const base = records({ cacheExpiresInMs: 60 * MINUTE_MS });
-      const julioRun = base.runs[0]!;
+      const alexRun = base.runs[0]!;
       const wakeMessageId = MessageId.make("wake-message");
       const wakeRun = {
-        ...julioRun,
+        ...alexRun,
         id: RunId.make("wake-run"),
         ordinal: 2,
         userMessageId: wakeMessageId,
@@ -581,7 +581,7 @@ describe("IdleCompactionService on a Bot", () => {
       const thread = { ...base.thread, botConfig: { enabled: true, muteChildren: false } };
       let data = { ...base, thread } as unknown as OrchestrationV2ThreadProjection;
       const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-      const completed = (run: typeof julioRun) =>
+      const completed = (run: typeof alexRun) =>
         ({
           id: EventId.make(`completed-${run.id}`),
           type: "run.updated",
@@ -625,12 +625,12 @@ describe("IdleCompactionService on a Bot", () => {
       yield* Effect.gen(function* () {
         const service = yield* IdleCompactionService.make;
         yield* service.start();
-        yield* Queue.offer(events, completed(julioRun));
+        yield* Queue.offer(events, completed(alexRun));
         yield* TestClock.adjust(30 * MINUTE_MS);
         // A wake turn ends with the cache refreshed for another hour.
         data = {
           ...data,
-          runs: [julioRun, wakeRun],
+          runs: [alexRun, wakeRun],
           messages: [...data.messages, wakeMessage],
           providerTurns: [
             {
@@ -657,13 +657,13 @@ describe("IdleCompactionService on a Bot", () => {
           ...base.messages[0]!,
           id: flushMessageId,
           runId: flushRun.id,
-          text: "[Pre-compaction memory flush, from Nuko]\nThis chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember (include scope and source for service/account/machine rules) or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Julio. When done, reply FLUSHED.",
+          text: "[Pre-compaction memory flush, from Nuko]\nThis chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember (include scope and source for service/account/machine rules) or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Alex. When done, reply FLUSHED.",
           createdBy: "agent" as const,
           creationSource: "server" as const,
         };
         data = {
           ...data,
-          runs: [julioRun, wakeRun, flushRun],
+          runs: [alexRun, wakeRun, flushRun],
           messages: [...data.messages, flushMessage],
           // Even when the flush turn's usage omits promptCacheExpiresAt, /compact still fires while warm.
           providerTurns: [

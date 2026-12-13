@@ -21,7 +21,7 @@ import {
 
 const at = (minute: number) => `2026-12-08T12:${String(minute).padStart(2, "0")}:00.000Z`;
 const homeEnv = EnvironmentId.make("env-home");
-const remoteEnv = EnvironmentId.make("env-buypower");
+const remoteEnv = EnvironmentId.make("env-laptop");
 const nicoId = ThreadId.make("bot-nico");
 const miamiId = ThreadId.make("bot-miami");
 
@@ -61,16 +61,16 @@ describe("isBotPeerMessage & isBotChatMessage classification", () => {
 
 describe("nukoStripBotAnswerPrefix & nukoOutboundHandoffText", () => {
   it("strips the replyToSender boilerplate while keeping standalone notices intact", () => {
-    expect(nukoStripBotAnswerPrefix("JWC's answer to your message:\n\nDraft is ready.")).toBe(
+    expect(nukoStripBotAnswerPrefix("Acme's answer to your message:\n\nDraft is ready.")).toBe(
       "Draft is ready.",
     );
     expect(
       nukoStripBotAnswerPrefix(
-        "JWC's answer to your message, cut at 20000 characters (read it with t3_thread_read, threadId bot-jwc for the rest):\n\nLong report",
+        "Acme's answer to your message, cut at 20000 characters (read it with t3_thread_read, threadId bot-acme for the rest):\n\nLong report",
       ),
     ).toBe("Long report");
     const notice =
-      "Miami Web AI finished the turn your message started. It also answered other requests in it, so read it with t3_thread_read, threadId bot-miami.";
+      "Acme finished the turn your message started. It also answered other requests in it, so read it with t3_thread_read, threadId bot-miami.";
     expect(nukoStripBotAnswerPrefix(notice)).toBe(notice);
     expect(nukoStripBotAnswerPrefix("Plain message from Nico")).toBe("Plain message from Nico");
   });
@@ -80,7 +80,7 @@ describe("nukoStripBotAnswerPrefix & nukoOutboundHandoffText", () => {
       nukoOutboundHandoffText(
         {
           type: "dynamic_tool",
-          input: { bot: "JWC", message: "Full first line\n\nSecond paragraph details." },
+          input: { bot: "Acme", message: "Full first line\n\nSecond paragraph details." },
         } as never,
         "Full first line",
       ),
@@ -138,16 +138,16 @@ describe("nukoExtractPeerChat", () => {
         kind: "assistant",
         id: "a-1",
         runId: rHuman,
-        text: "Sent to Joel.",
+        text: "Sent to Sam.",
         createdAt: at(2),
       },
-      // Nico asks JWC -> JWC asks Miami Web AI -> JWC replies to Nico.
+      // Nico asks Acme -> Acme asks Acme -> Acme replies to Nico.
       {
         kind: "user",
         id: "p-nico-1",
         messageId: "p-nico-1",
         runId: rPeer,
-        text: "Hey JWC! Check Joel's email.",
+        text: "Hey Acme! Check Sam's email.",
         createdAt: at(5),
         createdBy: "agent",
         senderThreadId: nicoId,
@@ -157,8 +157,8 @@ describe("nukoExtractPeerChat", () => {
         id: "h-miami-1",
         runId: rPeer,
         threadId: miamiId,
-        name: "Miami Web AI",
-        text: "Check the live stream schedule for Joel.",
+        name: "Acme",
+        text: "Check the live stream schedule for Sam.",
         createdAt: at(6),
       },
       {
@@ -168,13 +168,13 @@ describe("nukoExtractPeerChat", () => {
         text: "I sent you the findings and draft reply.",
         createdAt: at(7),
       },
-      // Miami Web AI answers JWC back.
+      // Acme answers Acme back.
       {
         kind: "user",
         id: "p-miami-1",
         messageId: "p-miami-1",
         runId: rReplyBack,
-        text: "Miami Web AI's answer to your message:\n\nLive stream is up.",
+        text: "Acme's answer to your message:\n\nLive stream is up.",
         createdAt: at(9),
         createdBy: "agent",
         senderThreadId: miamiId,
@@ -183,7 +183,7 @@ describe("nukoExtractPeerChat", () => {
         kind: "assistant",
         id: "a-peer-2",
         runId: rReplyBack,
-        text: "Noted, preparing card for Julio.",
+        text: "Noted, preparing card for Alex.",
         createdAt: at(10),
       },
     ];
@@ -199,24 +199,24 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.entryPeerMessage.has("u-1")).toBe(false);
     expect(extracted.entryPeerMessage.has("a-1")).toBe(false);
 
-    // Most recently active peer first: Miami Web AI (at 10), then Nico (at 7).
+    // Most recently active peer first: Acme (at 10), then Nico (at 7).
     expect(extracted.conversations.map((c) => c.peer.key)).toEqual([
       nukoPeerKey(miamiId),
       nukoPeerKey(nicoId),
     ]);
 
     const miamiConv = extracted.conversations[0]!;
-    expect(miamiConv.peer.name).toBe("Miami Web AI");
+    expect(miamiConv.peer.name).toBe("Acme");
     expect(miamiConv.peer.isBot).toBe(true);
     expect(miamiConv.messages.map((m) => [m.direction, m.kind, m.text])).toEqual([
-      ["to-peer", "handoff", "Check the live stream schedule for Joel."],
+      ["to-peer", "handoff", "Check the live stream schedule for Sam."],
       ["from-peer", "incoming", "Live stream is up."],
-      ["to-peer", "reply", "Noted, preparing card for Julio."],
+      ["to-peer", "reply", "Noted, preparing card for Alex."],
     ]);
 
     const nicoConv = extracted.conversations[1]!;
     expect(nicoConv.messages.map((m) => [m.direction, m.kind, m.text])).toEqual([
-      ["from-peer", "incoming", "Hey JWC! Check Joel's email."],
+      ["from-peer", "incoming", "Hey Acme! Check Sam's email."],
       ["to-peer", "reply", "I sent you the findings and draft reply."],
     ]);
 
@@ -236,7 +236,7 @@ describe("nukoExtractPeerChat", () => {
       anchorMessageId: "p-nico-1",
     });
     expect(markers[1]).toMatchObject({
-      peer: { key: nukoPeerKey(miamiId), name: "Miami Web AI" },
+      peer: { key: nukoPeerKey(miamiId), name: "Acme" },
       messageCount: 3,
       receivedCount: 1,
       sentCount: 2,
@@ -266,8 +266,8 @@ describe("nukoExtractPeerChat", () => {
       },
       {
         kind: "user",
-        id: "julio-steer",
-        messageId: "julio-steer",
+        id: "alex-steer",
+        messageId: "alex-steer",
         runId: rMixed,
         text: "Also check staging for me",
         createdAt: at(3),
@@ -287,10 +287,10 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.peerRunIds.has(rMixed)).toBe(true);
     // Mixed run has a human steer, so it is NOT peer-only.
     expect(extracted.peerOnlyRunIds.has(rMixed)).toBe(false);
-    // Pre-steer answer to Nico stays in the Bot-to-Bot lane; final reply to Julio stays out of it.
+    // Pre-steer answer to Nico stays in the Bot-to-Bot lane; final reply to Alex stays out of it.
     expect(extracted.entryPeerMessage.has("p-1")).toBe(true);
     expect(extracted.entryPeerMessage.has("a-for-nico")).toBe(true);
-    expect(extracted.entryPeerMessage.has("julio-steer")).toBe(false);
+    expect(extracted.entryPeerMessage.has("alex-steer")).toBe(false);
     expect(extracted.entryPeerMessage.has("a-for-julio")).toBe(false);
   });
 
@@ -305,7 +305,7 @@ describe("nukoExtractPeerChat", () => {
         threadId: nicoId,
         environmentId: remoteEnv,
         name: "Nico",
-        text: "Can you run the build on buypower?",
+        text: "Can you run the build on laptop?",
         createdAt: at(1),
       },
       {
@@ -340,12 +340,12 @@ describe("nukoExtractPeerChat", () => {
       avatar: { shape: "cat", color: "#f8a01c" },
     });
     expect(conv.messages.map((m) => m.text)).toEqual([
-      "Can you run the build on buypower?",
+      "Can you run the build on laptop?",
       "Build passed.",
     ]);
   });
 
-  it("keeps Julio's first-steer answer in main chat when Julio steers a peer-started run twice", () => {
+  it("keeps Alex's first-steer answer in main chat when Alex steers a peer-started run twice", () => {
     const rMixed = RunId.make("run-double-steer");
     const entries: NukoPeerScanEntry[] = [
       {
@@ -605,7 +605,7 @@ describe("nukoExtractPeerChat", () => {
     ]);
   });
 
-  it("does not attribute pre-steer clipped replies to Julio when a run's peer opener is above the window", () => {
+  it("does not attribute pre-steer clipped replies to Alex when a run's peer opener is above the window", () => {
     const rClipped = RunId.make("run-clipped-mixed");
     const entries: NukoPeerScanEntry[] = [
       {
@@ -617,8 +617,8 @@ describe("nukoExtractPeerChat", () => {
       },
       {
         kind: "user",
-        id: "julio-steer",
-        messageId: "julio-steer",
+        id: "alex-steer",
+        messageId: "alex-steer",
         runId: rClipped,
         text: "Check staging for me",
         createdAt: at(2),
@@ -646,11 +646,11 @@ describe("nukoExtractPeerChat", () => {
   it("extracts named multi-Bot group chats (woken, outbound, and passive) into one group conversation and keeps wrap-up out of main chat", () => {
     const rGroupWake = RunId.make("run-group-wake");
     const rGroupOut = RunId.make("run-group-out");
-    const jwcId = ThreadId.make("bot-jwc");
+    const jwcId = ThreadId.make("bot-acme");
     const members = [
       { threadId: nicoId, environmentId: homeEnv, name: "Nico" },
-      { threadId: miamiId, environmentId: remoteEnv, name: "Miami Web AI" },
-      { threadId: jwcId, environmentId: homeEnv, name: "JWC" },
+      { threadId: miamiId, environmentId: remoteEnv, name: "Acme Web" },
+      { threadId: jwcId, environmentId: homeEnv, name: "Acme" },
     ];
     const groupMeta = {
       groupId: "life-chat",
@@ -691,7 +691,7 @@ describe("nukoExtractPeerChat", () => {
         text: "Posted my reply in Life chat.",
         createdAt: at(3),
       },
-      // Passive record when Miami Web AI replied without re-waking this Bot.
+      // Passive record when Acme replied without re-waking this Bot.
       {
         kind: "group-passive",
         id: "g-passive-1",
@@ -701,7 +701,7 @@ describe("nukoExtractPeerChat", () => {
         sender: {
           threadId: miamiId,
           environmentId: remoteEnv,
-          name: "Miami Web AI",
+          name: "Acme Web",
           avatar: { shape: "rocket", color: "#528bf8" },
         },
         text: "I will bring dessert.",
@@ -741,7 +741,7 @@ describe("nukoExtractPeerChat", () => {
     expect(groupConv.messages.map((m) => [m.direction, m.sender?.name ?? "self", m.text])).toEqual([
       ["from-peer", "Nico", "Sunday dinner at 7?"],
       ["to-peer", "self", "Count me in!"],
-      ["from-peer", "Miami Web AI", "I will bring dessert."],
+      ["from-peer", "Acme Web", "I will bring dessert."],
       ["to-peer", "self", "Bringing sparkling water too."],
     ]);
 
@@ -761,7 +761,7 @@ describe("nukoExtractPeerChat", () => {
     });
   });
 
-  it("keeps the Bot's final reply in main chat when a worker or peer message arrives mid-run before Julio is answered", () => {
+  it("keeps the Bot's final reply in main chat when a worker or peer message arrives mid-run before Alex is answered", () => {
     const rHuman = RunId.make("run-1441");
     const workerId = ThreadId.make("mcp:launch:audit-lead");
     const entries: NukoPeerScanEntry[] = [
@@ -788,7 +788,7 @@ describe("nukoExtractPeerChat", () => {
         linkedSender: {
           environmentId: remoteEnv,
           threadId: workerId,
-          title: "JWC facts audit",
+          title: "Acme facts audit",
         },
       },
       {
@@ -808,7 +808,7 @@ describe("nukoExtractPeerChat", () => {
     expect(extracted.entryPeerMessage.has("a-julio-final")).toBe(false);
     expect(extracted.humanFinalReplyIds.has("a-julio-final")).toBe(true);
 
-    // Once Julio has received send_to_user in the run, a later linked worker steer still moves its reply out of main chat.
+    // Once Alex has received send_to_user in the run, a later linked worker steer still moves its reply out of main chat.
     const rSentThenWorker = RunId.make("run-sent-then-worker");
     const afterSent = nukoExtractPeerChat(
       [
@@ -834,7 +834,7 @@ describe("nukoExtractPeerChat", () => {
           linkedSender: {
             environmentId: remoteEnv,
             threadId: workerId,
-            title: "JWC facts audit",
+            title: "Acme facts audit",
           },
         },
         {
@@ -850,7 +850,7 @@ describe("nukoExtractPeerChat", () => {
     expect(afterSent.entryPeerMessage.has("a-worker-2")).toBe(true);
     expect(afterSent.humanFinalReplyIds.has("a-worker-2")).toBe(false);
 
-    // A peer Bot steering before Julio is answered still takes reply ownership (matching OpenWorkService).
+    // A peer Bot steering before Alex is answered still takes reply ownership (matching OpenWorkService).
     const rPeerTakeover = RunId.make("run-peer-takeover");
     const peerTakeover = nukoExtractPeerChat(
       [
@@ -923,7 +923,7 @@ describe("nukoExtractPeerChat", () => {
           linkedSender: {
             environmentId: remoteEnv,
             threadId: workerId,
-            title: "JWC facts audit",
+            title: "Acme facts audit",
           },
         },
         {
@@ -938,7 +938,7 @@ describe("nukoExtractPeerChat", () => {
     );
     expect(peerThenWorker.entryPeerMessage.get("a-ptw")?.peer.key).toBe(`${remoteEnv}:${workerId}`);
 
-    // Once a provider-labelled final_answer ran for Julio, trailing work before a linked worker steer still hands off.
+    // Once a provider-labelled final_answer ran for Alex, trailing work before a linked worker steer still hands off.
     const rFinalThenWork = RunId.make("run-final-then-work");
     const afterFinal = nukoExtractPeerChat(
       [
@@ -972,7 +972,7 @@ describe("nukoExtractPeerChat", () => {
           linkedSender: {
             environmentId: remoteEnv,
             threadId: workerId,
-            title: "JWC facts audit",
+            title: "Acme facts audit",
           },
         },
         {

@@ -410,7 +410,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       assert.isUndefined(noTools.extraArgs?.[flag], flag);
     }
     // nuko: a resumed Bot session keeps its rules in the system prompt.
-    const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+    const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
     const resumedWithRules = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       nativeThreadId: "native-resumed-rules",
@@ -6325,7 +6325,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           nativeTurnId: `turn:${firstInput.attemptId}`,
         });
 
-        // Queue Julio's steer while Claude is still answering the peer opener.
+        // Queue Alex's steer while Claude is still answering the peer opener.
         yield* harness.runtime.steerTurn({
           threadId: harness.threadId,
           runId: firstInput.runId,
@@ -6342,7 +6342,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const streamedSteerUuid = harness.offeredMessages.at(-1)?.uuid;
         assert.isDefined(streamedSteerUuid);
 
-        // Peer's reply finishes while Julio's steer is queued.
+        // Peer's reply finishes while Alex's steer is queued.
         yield* harness.offerAndWait(
           claudeSdkFrame({
             type: "assistant",
@@ -6366,7 +6366,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         );
 
-        // Claude then streams the answer to Julio before the completed `assistant` snapshot echoes the steer uuid.
+        // Claude then streams the answer to Alex before the completed `assistant` snapshot echoes the steer uuid.
         const streamedMsgId = "msg_streamed_steer_reply";
         yield* harness.offerAndWait(
           claudeSdkFrame({
@@ -7911,7 +7911,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   // nuko: regression: a Bot's preferences.md gained a line while a background shell ran, and the
-  // changed rules digest refused Julio's next messages as a model or setting change.
+  // changed rules digest refused Alex's next messages as a model or setting change.
   it.effect("keeps background shell work when a Bot's rules change, and sends the new rules", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarnessWithOptions({
@@ -7919,7 +7919,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         freshQueueOnReopen: true,
       });
       const now = yield* DateTime.now;
-      const oldRules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const oldRules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
       const newRules = `${oldRules}\n- Put handout questions in the handout itself.`;
       const turn = (ordinal: number, rules: string, modelSelection?: ModelSelection) => ({
         ...makeClaudeTestTurnInput({
@@ -8136,9 +8136,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const authority0 = "[Owner attested rules]\n- Keep replies concise.";
         const authority1 = `${authority0}\n- Run heavy builds on instabox.`;
         const rsi0 =
-          "[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n- [recovery] Inspect stderr first.";
+          "[Bot Verified Self-Improvement Strategies (subordinate to Alex's attested rules)]\n- [recovery] Inspect stderr first.";
         const rsi1 =
-          "[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n- [recovery] Read targeted line ranges first.";
+          "[Bot Verified Self-Improvement Strategies (subordinate to Alex's attested rules)]\n- [recovery] Read targeted line ranges first.";
         const rules0 = `${authority0}\n\n${base}\n\n${rsi0}`;
         const rules1 = `${authority1}\n\n${base}\n\n${rsi0}`;
         const rules2 = `${authority1}\n\n${base}\n\n${rsi1}`;
@@ -11229,7 +11229,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
       const now = yield* DateTime.now;
-      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
       const turn = (ordinal: number, text: string) => ({
         ...makeClaudeTestTurnInput({
           threadId: harness.threadId,
@@ -14058,7 +14058,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           nativeTurnId: `turn:${attemptId}`,
         });
 
-        // Routine opens the run and launches a background task before Julio steers.
+        // Routine opens the run and launches a background task before Alex steers.
         yield* harness.runtime.startTurn(
           makeClaudeTestTurnInput({
             threadId: harness.threadId,
@@ -14111,7 +14111,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* harness.offerAndWait(frame);
         }
 
-        // Julio steers mid-run, and the steered segment launches a second task in the same run.
+        // Alex steers mid-run, and the steered segment launches a second task in the same run.
         yield* harness.runtime.steerTurn({
           threadId: harness.threadId,
           runId: sharedRunId,
@@ -16754,7 +16754,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       user_message_uuids: promptUuids,
     });
 
-  // nuko: regression: Claude opened a wake turn and folded Julio's next prompt into it, and the
+  // nuko: regression: Claude opened a wake turn and folded Alex's next prompt into it, and the
   // run went live while the wake still worked, so the wake's calls counted as his.
   it.effect("puts a Bot's run live only when its own message opens Claude's turn", () =>
     Effect.gen(function* () {

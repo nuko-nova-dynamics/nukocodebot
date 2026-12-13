@@ -94,7 +94,7 @@ describe("t3_bot_create", () => {
     const create = (homeProjectId?: string) =>
       nukoBotCreateAction({
         name: "MWA",
-        job: "Look after the Miami Web AI repos.",
+        job: "Look after the Acme repos.",
         mustNot: "Change files itself.",
         tools: "Read access to the repos.",
         ...(homeProjectId === undefined ? {} : { homeProjectId: ProjectId.make(homeProjectId) }),
@@ -155,7 +155,7 @@ describe("t3_bot_create", () => {
       const refused = yield* Effect.flip(
         nukoBotCreateAction({
           name: "MWA",
-          job: "Look after the Miami Web AI repos.",
+          job: "Look after the Acme repos.",
           mustNot: "Change files itself.",
           tools: "Read access to the repos.",
         }).pipe(

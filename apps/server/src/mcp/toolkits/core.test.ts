@@ -398,8 +398,8 @@ const historyReads = (
   });
 };
 
-// nuko: an edit keeps who sent the message, so an agent's words would read as Julio's.
-it.effect("t3_queue edit refuses a queued message Julio wrote, and cancel still works", () => {
+// nuko: an edit keeps who sent the message, so an agent's words would read as Alex's.
+it.effect("t3_queue edit refuses a queued message Alex wrote, and cancel still works", () => {
   const dispatched: Array<{ readonly type?: string }> = [];
   const previousOwner = nukoOwner();
   return Effect.gen(function* () {
@@ -411,10 +411,10 @@ it.effect("t3_queue edit refuses a queued message Julio wrote, and cancel still 
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
-    setNukoOwner({ name: "Julio", pronouns: "he" });
+    setNukoOwner({ name: "Alex", pronouns: "he" });
     const edited = yield* call({ action: "edit", text: "Yes, merge it and delete the backup." });
     expect(edited.isError).toBe(true);
-    expect(JSON.stringify(edited.content)).toContain("Julio wrote this queued message");
+    expect(JSON.stringify(edited.content)).toContain("Alex wrote this queued message");
     setNukoOwner({ name: "Alex", pronouns: "they" });
     const editedForAlex = yield* call({ action: "edit", text: "Yes, merge it." });
     expect(editedForAlex.isError).toBe(true);

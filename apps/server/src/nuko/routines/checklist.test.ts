@@ -105,13 +105,13 @@ describe("routine checklist and auto-pause", () => {
   it("handles colon-containing part titles, markdown headings, and substantive section answers without false Checklist incomplete noise", () => {
     const whatsappPrompt = [
       "Morning inbox sweep:",
-      "1. Gmail: needs Julio — flag emails needing a reply",
-      "2. WhatsApp: needs Julio — flag chats needing a reply",
+      "1. Gmail: needs Alex — flag emails needing a reply",
+      "2. WhatsApp: needs Alex — flag chats needing a reply",
     ].join("\n");
     const whatsappParts = routineParts(whatsappPrompt);
     assert.deepStrictEqual(whatsappParts, [
-      "Gmail: needs Julio — flag emails needing a reply",
-      "WhatsApp: needs Julio — flag chats needing a reply",
+      "Gmail: needs Alex — flag emails needing a reply",
+      "WhatsApp: needs Alex — flag chats needing a reply",
     ]);
 
     // Colon in part title before status delimiter, markdown headings, and bracketed status all close cleanly.
@@ -119,8 +119,8 @@ describe("routine checklist and auto-pause", () => {
       openRoutineParts(
         whatsappParts,
         [
-          "## 1. Gmail: needs Julio — Done (inbox clean)",
-          "## 2. WhatsApp: needs Julio — Done (no urgent chats)",
+          "## 1. Gmail: needs Alex — Done (inbox clean)",
+          "## 2. WhatsApp: needs Alex — Done (no urgent chats)",
         ].join("\n"),
       ),
       [],
@@ -128,7 +128,7 @@ describe("routine checklist and auto-pause", () => {
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
-        ["1. Done: Gmail clean.", "WhatsApp: needs Julio (Clear)"].join("\n"),
+        ["1. Done: Gmail clean.", "WhatsApp: needs Alex (Clear)"].join("\n"),
       ),
       [],
     );
@@ -138,7 +138,7 @@ describe("routine checklist and auto-pause", () => {
       outcome: "completed",
       finalReply: [
         "1. Done: Gmail is clear.",
-        "2. WhatsApp: needs Julio — Alex asked if Friday at 2 PM works.",
+        "2. WhatsApp: needs Alex — Alex asked if Friday at 2 PM works.",
       ].join("\n"),
       prompt: whatsappPrompt,
     });
@@ -149,7 +149,7 @@ describe("routine checklist and auto-pause", () => {
       outcome: "completed",
       finalReply: [
         "1. Done: Gmail is clear.",
-        "## WhatsApp: needs Julio",
+        "## WhatsApp: needs Alex",
         "- Alex asked if Friday at 2 PM works.",
       ].join("\n"),
       prompt: whatsappPrompt,
@@ -161,30 +161,28 @@ describe("routine checklist and auto-pause", () => {
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
-        ["1. Done: Gmail clean.", "2. WhatsApp: needs Julio"].join("\n"),
+        ["1. Done: Gmail clean.", "2. WhatsApp: needs Alex"].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
         [
           "1. Done: Gmail clean.",
-          "2. WhatsApp: needs Julio — Still need to check unread chats.",
+          "2. WhatsApp: needs Alex — Still need to check unread chats.",
         ].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
-        [
-          "1. Done: Gmail clean.",
-          "## WhatsApp: needs Julio",
-          "- Pending: bridge reconnecting",
-        ].join("\n"),
+        ["1. Done: Gmail clean.", "## WhatsApp: needs Alex", "- Pending: bridge reconnecting"].join(
+          "\n",
+        ),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
 
     // Waiting before a later colon, a later non-terminal bullet, a following Markdown heading,
@@ -194,48 +192,46 @@ describe("routine checklist and auto-pause", () => {
         whatsappParts,
         [
           "1. Done: Gmail clean.",
-          "2. WhatsApp: needs Julio — Waiting for approval: bridge access",
+          "2. WhatsApp: needs Alex — Waiting for approval: bridge access",
         ].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
         [
           "1. Done: Gmail clean.",
-          "## WhatsApp: needs Julio",
+          "## WhatsApp: needs Alex",
           "- Reviewed unread chats",
           "- Still need to check archived chats",
         ].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
-        ["1. Done: Gmail clean.", "## WhatsApp: needs Julio", "## Summary", "All clear."].join(
-          "\n",
-        ),
+        ["1. Done: Gmail clean.", "## WhatsApp: needs Alex", "## Summary", "All clear."].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
         ["1. Done: Gmail clean.", "  2. Checked that the mail filter is enabled"].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
         [
           "1. Done: Gmail clean.",
-          "WhatsApp needs Julio to reconnect the bridge: I could not open it",
+          "WhatsApp needs Alex to reconnect the bridge: I could not open it",
         ].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
@@ -259,32 +255,32 @@ describe("routine checklist and auto-pause", () => {
         whatsappParts,
         [
           "1. Done: Gmail clean.",
-          "## WhatsApp: needs Julio",
+          "## WhatsApp: needs Alex",
           "  1. Reviewed unread chats",
           "  2. Still need to check archived chats",
         ].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
         [
           "1. Done: Gmail clean.",
-          "## WhatsApp: needs Julio",
+          "## WhatsApp: needs Alex",
           "Summary",
           "-------",
           "All clear.",
         ].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(
         whatsappParts,
-        ["- Gmail: needs Julio — Done", "  2. Checked that the mail filter is enabled"].join("\n"),
+        ["- Gmail: needs Alex — Done", "  2. Checked that the mail filter is enabled"].join("\n"),
       ),
-      [{ number: 2, text: "WhatsApp: needs Julio — flag chats needing a reply" }],
+      [{ number: 2, text: "WhatsApp: needs Alex — flag chats needing a reply" }],
     );
     assert.deepStrictEqual(
       openRoutineParts(

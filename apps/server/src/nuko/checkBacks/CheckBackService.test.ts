@@ -317,7 +317,7 @@ it.effect("enforces 1m..90d bounds, rejects secrets in note, and supports cancel
 });
 
 it.effect(
-  "B4 proof: thread-scoped reminder wakes the target thread once, stays silent to Julio, and creates no routine",
+  "B4 proof: thread-scoped reminder wakes the target thread once, stays silent to Alex, and creates no routine",
   () => {
     const world = makeWorld();
     return world.run(
@@ -362,7 +362,7 @@ it.effect(
         yield* service.pollDue();
         assert.lengthOf(world.sent, 0);
 
-        // Due at 5m -> wakes ownedThreadId (not botId) once, silent to Julio (createdBy: agent),
+        // Due at 5m -> wakes ownedThreadId (not botId) once, silent to Alex (createdBy: agent),
         // carrying the silent wakeId prefix and dispatch-lock ownership guard.
         yield* TestClock.adjust("1 minute");
         yield* service.pollDue();
@@ -373,7 +373,9 @@ it.effect(
         assert.strictEqual(delivered.creationSource, "server");
         assert.strictEqual(delivered.mode, "queue");
         assert.strictEqual(delivered.requireOwnerBotThreadId, botId);
-        assert.isTrue(delivered.messageId.startsWith(CheckBackService.SILENT_THREAD_REMINDER_WAKE_PREFIX));
+        assert.isTrue(
+          delivered.messageId.startsWith(CheckBackService.SILENT_THREAD_REMINDER_WAKE_PREFIX),
+        );
         assert.isFalse(isBotChatMessage({ createdBy: delivered.createdBy }));
         assert.include(delivered.text, `Thread reminder (${scheduled.checkBackId}`);
         assert.include(delivered.text, "Silent reminder (noSync)");
@@ -610,7 +612,9 @@ it.effect(
       [
         runSilent,
         {
-          runs: [{ id: runSilent, userMessageId: MessageId.make("nuko:thread-reminder:silent:cb_1") }],
+          runs: [
+            { id: runSilent, userMessageId: MessageId.make("nuko:thread-reminder:silent:cb_1") },
+          ],
           messages: [
             {
               id: MessageId.make("nuko:thread-reminder:silent:cb_1"),
@@ -638,7 +642,9 @@ it.effect(
       [
         runSteered,
         {
-          runs: [{ id: runSteered, userMessageId: MessageId.make("nuko:thread-reminder:silent:cb_3") }],
+          runs: [
+            { id: runSteered, userMessageId: MessageId.make("nuko:thread-reminder:silent:cb_3") },
+          ],
           messages: [
             {
               id: MessageId.make("nuko:thread-reminder:silent:cb_3"),
@@ -683,7 +689,9 @@ it.effect(
               ),
             getThreadRecords: (_threadId, _sections, opts) => {
               const id = opts?.runIds?.[0];
-              return Effect.succeed((id !== undefined ? recordsByRun.get(id) : { runs: [], messages: [] }) as never);
+              return Effect.succeed(
+                (id !== undefined ? recordsByRun.get(id) : { runs: [], messages: [] }) as never,
+              );
             },
           }),
         ),
@@ -746,7 +754,7 @@ it.effect(
       assert.include(forwarded, `thread.run_settled:${runSteered}`);
 
       // 5) Silent reminder on the Bot's OWN main thread -> NOT swallowed so noteMessaged still
-      // stamps messagedAt if the Bot alerts Julio via send_to_user.
+      // stamps messagedAt if the Bot alerts Alex via send_to_user.
       forwarded.length = 0;
       yield* bots.handleMilestone(
         {

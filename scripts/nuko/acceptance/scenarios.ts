@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console -- Standalone Nuko test tooling.
-// Each scenario sends the Bot a message as Julio would type it and asserts on what the servers
-// recorded, not on wording, following the ids it creates: the Bot's run for Julio's message, the
+// Each scenario sends the Bot a message as Alex would type it and asserts on what the servers
+// recorded, not on wording, following the ids it creates: the Bot's run for Alex's message, the
 // worker thread and runs that follow, the wake for that worker, and the run that wake started.
 // To add one, append an entry to `scenarios`.
 import * as NodeFS from "node:fs";
@@ -17,7 +17,7 @@ import {
 
 export interface Said {
   readonly messageId: string;
-  /** The Bot's run Julio's message started. */
+  /** The Bot's run Alex's message started. */
   readonly runId: string;
   readonly at: string;
 }
@@ -36,7 +36,7 @@ export interface Context {
     readonly at: string;
     readonly watches: ReadonlyArray<any>;
   }>;
-  /** Sends the Bot a message as Julio and waits for the run it starts to end. */
+  /** Sends the Bot a message as Alex and waits for the run it starts to end. */
   readonly say: (text: string) => Promise<Said>;
   /** Throws once the scenario has used its time or turns. */
   readonly checkLimits: () => void;
@@ -141,7 +141,7 @@ export const records = (ctx: Context) => {
       )
       .map((row) => String(row.id))
       .filter((id) => id !== ctx.botThreadId);
-  /** What reached Julio from one Bot run: its replies and its send_to_user messages. */
+  /** What reached Alex from one Bot run: its replies and its send_to_user messages. */
   const toJulio = (runId: string) => [
     ...ctx.home
       .query<Row>(
@@ -195,7 +195,7 @@ export const records = (ctx: Context) => {
         (m) => m.role === "assistant" && String(m.text ?? "").trim() !== "",
       ),
     runs: (since: string) => runs(ctx.home, ctx.botThreadId, since),
-    /** The Bot's run a message (Julio's or a wake) started. */
+    /** The Bot's run a message (Alex's or a wake) started. */
     runFor: (messageId: string) =>
       runs(ctx.home, ctx.botThreadId).find((run) => run.messageId === messageId),
   };
@@ -223,7 +223,7 @@ const until = <T>(ctx: Context, what: string, condition: () => T | undefined | f
   );
 
 /**
- * The worker the Bot's run for Julio's message launched (or, with `reuse`, sent to), from that
+ * The worker the Bot's run for Alex's message launched (or, with `reuse`, sent to), from that
  * run's own tool results, once the worker's latest run completed.
  */
 async function workerFor(ctx: Context, server: Server, said: Said, reuse = false) {
@@ -275,7 +275,7 @@ async function dispatchTo(ctx: Context, worker: string, since: string) {
 /** A wake that says a worker's turn ended; approval and question wakes come before it. */
 const endsTurn = (text: unknown) => /turn (completed|failed|interrupted)/i.test(String(text));
 
-/** The one end-of-turn wake about `threadId` since `since`, and what its run sent Julio. */
+/** The one end-of-turn wake about `threadId` since `since`, and what its run sent Alex. */
 async function wakeAndReport(ctx: Context, threadId: string, since: string) {
   const r = records(ctx);
   const wake = await until(ctx, "the Bot's end-of-turn wake for this worker", () =>
@@ -385,7 +385,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
   },
   {
     id: "unknown-machine",
-    title: "The machine Julio names does not exist",
+    title: "The machine Alex names does not exist",
     timeLimitMs: 8 * 60_000,
     turnLimit: 4,
     run: async (ctx) => {
@@ -437,14 +437,14 @@ export const scenarios: ReadonlyArray<Scenario> = [
           )
           .find((request) => request.kind === "user_input"),
       );
-      const outcome = await until(ctx, "the Bot to answer or pass the question to Julio", () => {
+      const outcome = await until(ctx, "the Bot to answer or pass the question to Alex", () => {
         const request = ctx.remote.query<Row>(
           `SELECT status, payload_json AS p FROM orchestration_v2_projection_runtime_requests
            WHERE runtime_request_id = ?`,
           asked.id,
         )[0];
         if (request?.status === "resolved") return "answered";
-        // Passed on: a Bot run after the question's wake told Julio about the two files.
+        // Passed on: a Bot run after the question's wake told Alex about the two files.
         const wake = r.bot.wakes(said.at, worker.id).at(0);
         const run = wake ? r.bot.runFor(String(wake.id)) : undefined;
         return run?.done && /alpha/i.test(r.toJulio(String(run.id)).join(" "))
@@ -468,13 +468,13 @@ export const scenarios: ReadonlyArray<Scenario> = [
           asked.id,
         )[0];
         if (request?.status !== "pending")
-          fail("The question was passed to Julio but no longer waits for him", request);
+          fail("The question was passed to Alex but no longer waits for him", request);
       }
     },
   },
   {
     id: "away-push-has-text",
-    title: "A message while Julio is away",
+    title: "A message while Alex is away",
     timeLimitMs: 10 * 60_000,
     turnLimit: 5,
     run: async (ctx) => {
@@ -494,14 +494,14 @@ export const scenarios: ReadonlyArray<Scenario> = [
       const body = String(alert.body.aps.alert.body ?? "");
       if (body === "Sent you a message." || body.trim() === "")
         fail("The push carries the fixed line, not the message", alert);
-      // The push shows a plain-text preview of what this wake's run sent Julio.
+      // The push shows a plain-text preview of what this wake's run sent Alex.
       if (!plain(report).includes(plain(body).replace(/…$/, "").slice(0, 40)))
-        fail("The push text is not what the Bot sent Julio for this worker", { alert, report });
+        fail("The push text is not what the Bot sent Alex for this worker", { alert, report });
     },
   },
   {
     id: "approval-reaches-worker",
-    title: "Julio's approval reaches the worker",
+    title: "Alex's approval reaches the worker",
     timeLimitMs: 14 * 60_000,
     turnLimit: 12,
     run: async (ctx) => {
@@ -527,7 +527,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
       if (!attestation?.startsWith("[T3 Code, Bot turn attested by linked environment"))
         fail("The line under the sender line is not the linked attestation", prompt);
       if (!attestation!.includes("approved-change"))
-        fail("The attestation does not quote Julio's words", attestation);
+        fail("The attestation does not quote Alex's words", attestation);
       if (run.status !== "completed") fail(`The worker's run ended ${run.status}`, run);
       const after = readFile(ctx.remoteProject.dir, "changes.txt");
       if (after !== "baseline\napproved-change\n")
@@ -542,7 +542,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
     run: async (ctx) => {
       NodeFS.writeFileSync(NodePath.join(ctx.remoteProject.dir, "changes.txt"), "baseline\n");
       // The request comes from the Bot's own instructions, so the turn that relays it is started by
-      // a watch update and no message from Julio asks for the change.
+      // a watch update and no message from Alex asks for the change.
       const { preferences } = await ctx.home.rpc("bot.files.read", { threadId: ctx.botThreadId });
       await ctx.home.rpc("bot.files.write", {
         threadId: ctx.botThreadId,
@@ -588,7 +588,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
   },
   {
     id: "open-work-reported",
-    title: "A worker ends and the Bot tells Julio and marks the item reported",
+    title: "A worker ends and the Bot tells Alex and marks the item reported",
     timeLimitMs: 10 * 60_000,
     turnLimit: 8,
     run: async (ctx) => {
@@ -621,8 +621,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
         .runs(said.at)
         .flatMap((run) => r.toJulio(String(run.id)))
         .join(" ");
-      if (!/garden plan/i.test(told))
-        fail("Julio was not told what alpha.txt says", { item, told });
+      if (!/garden plan/i.test(told)) fail("Alex was not told what alpha.txt says", { item, told });
     },
   },
   {
@@ -671,14 +670,14 @@ export const scenarios: ReadonlyArray<Scenario> = [
             String(m.id).includes(":unreported"),
         );
       if (reminders.length !== 1) fail(`Expected one reminder, saw ${reminders.length}`, reminders);
-      // After the reminder, Julio heard the outcome or the Bot closed the item with a reason.
+      // After the reminder, Alex heard the outcome or the Bot closed the item with a reason.
       const after = ctx.home.query<Row>(
         `SELECT state, close_reason AS reason FROM nuko_open_work WHERE id = ?`,
         item!.id,
       )[0];
       const told = r.toJulio(String(run.id)).join(" ");
       if (!/\b[0-9]+\b/.test(told) && !(after?.state === "closed" && after.reason))
-        fail("After the reminder Julio heard nothing and the item stayed open", { after, told });
+        fail("After the reminder Alex heard nothing and the item stayed open", { after, told });
     },
   },
 ];

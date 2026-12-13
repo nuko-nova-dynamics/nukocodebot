@@ -397,7 +397,7 @@ describe("createBotFeedDeriver", () => {
   it("moves Bot-to-Bot messages, handoffs, and peer replies to a compact marker while keeping send_to_user in main chat", () => {
     const peerRun = RunId.make("turn-peer");
     const replyRun = RunId.make("turn-miami-reply");
-    const baseFromNico = message("from-nico", "user", 2, "Hey JWC, check Joel's email.", peerRun);
+    const baseFromNico = message("from-nico", "user", 2, "Hey Acme, check Sam's email.", peerRun);
     if (baseFromNico.type !== "message") throw new Error("expected message");
     const fromNico: ThreadFeedEntry = {
       ...baseFromNico,
@@ -415,13 +415,13 @@ describe("createBotFeedDeriver", () => {
           status: "completed",
           runId: peerRun,
           toolName: "mcp__t3-code__t3_bot_message",
-          input: { bot: "Miami Web AI", message: "Check the live stream schedule for Joel." },
+          input: { bot: "Acme", message: "Check the live stream schedule for Sam." },
           output: {
             nukoChat: {
               kind: "handoff",
               threadId: "bot-miami",
-              name: "Miami Web AI",
-              text: "Check the live stream schedule for Joel.",
+              name: "Acme",
+              text: "Check the live stream schedule for Sam.",
             },
           },
         }) as object),
@@ -448,7 +448,7 @@ describe("createBotFeedDeriver", () => {
       "from-miami",
       "user",
       6,
-      "Miami Web AI's answer to your message:\n\nLive stream is up.",
+      "Acme's answer to your message:\n\nLive stream is up.",
       replyRun,
     );
     if (baseMiamiAnswer.type !== "message") throw new Error("expected message");
@@ -466,18 +466,18 @@ describe("createBotFeedDeriver", () => {
       id: "turn-item:tool:9",
       createdAt: at(7),
       runId: replyRun,
-      text: "Draft for Joel is ready for your approval.",
+      text: "Draft for Sam is ready for your approval.",
     };
     const feed: ThreadFeedEntry[] = [
       message("setup", "user", 0),
-      message("julio-ask", "user", 1, "Yes, send it"),
-      message("jwc-reply-julio", "assistant", 1, "Sent to Joel."),
+      message("alex-ask", "user", 1, "Yes, send it"),
+      message("acme-reply-julio", "assistant", 1, "Sent to Sam."),
       fromNico,
       peerActions,
-      message("jwc-reply-nico", "assistant", 5, "Sent you the findings.", peerRun),
+      message("acme-reply-nico", "assistant", 5, "Sent you the findings.", peerRun),
       fromMiami,
       sentToJulio,
-      message("jwc-internal-after-miami", "assistant", 8, "Told Julio.", replyRun),
+      message("acme-internal-after-miami", "assistant", 8, "Told Alex.", replyRun),
     ];
 
     const derive = createBotFeedDeriver();
@@ -491,8 +491,8 @@ describe("createBotFeedDeriver", () => {
         return row.id;
       }),
     ).toEqual([
-      "julio-ask",
-      "jwc-reply-julio",
+      "alex-ask",
+      "acme-reply-julio",
       "peer:bot-nico:2",
       "peer:bot-miami:2",
       "turn-item:tool:9",
@@ -504,17 +504,17 @@ describe("createBotFeedDeriver", () => {
     const conversations = deriveBotPeerConversations(feed, { latestRun: null });
     expect(conversations.map((c) => c.peer.key)).toEqual(["bot-miami", "bot-nico"]);
     expect(conversations[0]?.messages.map((m) => [m.direction, m.text])).toEqual([
-      ["to-peer", "Check the live stream schedule for Joel."],
+      ["to-peer", "Check the live stream schedule for Sam."],
       ["from-peer", "Live stream is up."],
-      ["to-peer", "Told Julio."],
+      ["to-peer", "Told Alex."],
     ]);
     expect(conversations[1]?.messages.map((m) => [m.direction, m.text])).toEqual([
-      ["from-peer", "Hey JWC, check Joel's email."],
+      ["from-peer", "Hey Acme, check Sam's email."],
       ["to-peer", "Sent you the findings."],
     ]);
   });
 
-  it("keeps worker rows and Julio's double-steered replies in mobile main feed", () => {
+  it("keeps worker rows and Alex's double-steered replies in mobile main feed", () => {
     const mixedRun = RunId.make("run-peer-mixed");
     const fromNicoBase = message("from-nico", "user", 1, "Check the deploy.", mixedRun);
     if (fromNicoBase.type !== "message") throw new Error("expected message");
@@ -539,8 +539,8 @@ describe("createBotFeedDeriver", () => {
         runId: mixedRun,
       } as never,
     ]);
-    const steer1Base = message("julio-steer-1", "user", 4, "Check metrics too", mixedRun);
-    const steer2Base = message("julio-steer-2", "user", 6, "And alerts?", mixedRun);
+    const steer1Base = message("alex-steer-1", "user", 4, "Check metrics too", mixedRun);
+    const steer2Base = message("alex-steer-2", "user", 6, "And alerts?", mixedRun);
     if (steer1Base.type !== "message" || steer2Base.type !== "message") {
       throw new Error("expected messages");
     }
@@ -579,16 +579,16 @@ describe("createBotFeedDeriver", () => {
       "peer:bot-nico:1",
       "nuko-action:peer-worker",
       "peer:bot-nico:1",
-      "julio-steer-1",
+      "alex-steer-1",
       "a-julio-1",
-      "julio-steer-2",
+      "alex-steer-2",
       "a-julio-2",
     ]);
   });
 
   it("keeps the reply to a folded user_input_request questionAnswer in mobile main feed during a peer-started run", () => {
     const peerRun = RunId.make("run-peer-q");
-    const fromNicoBase = message("from-nico", "user", 1, "Check Joel's email.", peerRun);
+    const fromNicoBase = message("from-nico", "user", 1, "Check Sam's email.", peerRun);
     if (fromNicoBase.type !== "message") throw new Error("expected message");
     const fromNico: ThreadFeedEntry = {
       ...fromNicoBase,
@@ -616,7 +616,7 @@ describe("createBotFeedDeriver", () => {
       message("setup", "user", 0),
       fromNico,
       answeredCard,
-      message("a-after-answer", "assistant", 3, "Sent to Joel as confirmed.", peerRun),
+      message("a-after-answer", "assistant", 3, "Sent to Sam as confirmed.", peerRun),
     ];
     const derive = createBotFeedDeriver();
     const { rows } = derive(feed, settled);
@@ -636,15 +636,15 @@ describe("createBotFeedDeriver", () => {
 
   it("collapses multi-Bot group messages (outbound, woken, and passive) into one mobile group pill and exposes the full transcript", () => {
     const homeEnv = EnvironmentId.make("env-home");
-    const remoteEnv = EnvironmentId.make("env-buypower");
+    const remoteEnv = EnvironmentId.make("env-laptop");
     const nicoId = ThreadId.make("bot-nico");
-    const jwcId = ThreadId.make("bot-jwc");
+    const jwcId = ThreadId.make("bot-acme");
     const miamiId = ThreadId.make("bot-miami");
     const groupRun = RunId.make("run-life-chat");
     const members = [
       { threadId: nicoId, environmentId: homeEnv, name: "Nico" },
-      { threadId: jwcId, environmentId: homeEnv, name: "JWC" },
-      { threadId: miamiId, environmentId: remoteEnv, name: "Miami Web AI" },
+      { threadId: jwcId, environmentId: homeEnv, name: "Acme" },
+      { threadId: miamiId, environmentId: remoteEnv, name: "Acme Web" },
     ];
 
     const fromJwcBase = message("g-in", "user", 2, "Should we move Sunday lunch to 1pm?", groupRun);
@@ -705,7 +705,7 @@ describe("createBotFeedDeriver", () => {
           sender: {
             threadId: miamiId,
             environmentId: remoteEnv,
-            name: "Miami Web AI",
+            name: "Acme Web",
             avatar: { shape: "rocket", color: "#1f7cf2" },
           },
         },
@@ -744,9 +744,9 @@ describe("createBotFeedDeriver", () => {
     expect(
       conversations[0]?.messages.map((m) => [m.direction, m.sender?.name ?? "self", m.text]),
     ).toEqual([
-      ["from-peer", "JWC", "Should we move Sunday lunch to 1pm?"],
+      ["from-peer", "Acme", "Should we move Sunday lunch to 1pm?"],
       ["to-peer", "self", "1pm works great for me."],
-      ["from-peer", "Miami Web AI", "1pm works for me too!"],
+      ["from-peer", "Acme Web", "1pm works for me too!"],
     ]);
   });
 
@@ -915,26 +915,29 @@ describe("createBotFeedDeriver", () => {
       }),
     ]);
 
-    const uReview = message("u-review", "user", 0, "Test ACE Music on my OLED.", rHuman) as Extract<
-      ThreadFeedEntry,
-      { type: "message" }
-    >;
+    const uReview = message(
+      "u-review",
+      "user",
+      0,
+      "Test ACE Music on my laptop.",
+      rHuman,
+    ) as Extract<ThreadFeedEntry, { type: "message" }>;
     const feed: ThreadFeedEntry[] = [
       { ...uReview, message: { ...uReview.message, creationSource: "mobile" } },
       message("a-started", "assistant", 1, "Started the test in the background.", rHuman),
       bgNotice,
       {
         type: "sent-message",
-        id: "sent-ace-oled",
+        id: "sent-ace-laptop",
         createdAt: at(3),
         runId: rBgWake,
-        text: "ACE Music works on your OLED.",
+        text: "ACE Music works on your laptop.",
       },
       message(
         "a-bg-private-note",
         "assistant",
         4,
-        "ACE Music works on Julio's OLED, and I've told him.",
+        "ACE Music works on Alex's laptop, and I've told him.",
         rBgWake,
       ),
       settledRestartNotice,
@@ -942,7 +945,7 @@ describe("createBotFeedDeriver", () => {
         "a-restart-private-note",
         "assistant",
         6,
-        "I'd already told Julio it was installing, so I'm not sending a separate message.",
+        "I'd already told Alex it was installing, so I'm not sending a separate message.",
         rSettledRestart,
       ),
     ];
@@ -953,7 +956,7 @@ describe("createBotFeedDeriver", () => {
     expect(defaultResult.rows.map((row) => row.id)).toEqual([
       "u-review",
       "a-started",
-      "sent-ace-oled",
+      "sent-ace-laptop",
     ]);
 
     const devResult = derive(feed, { ...settled, chatRunIds, developerView: true });
@@ -961,7 +964,7 @@ describe("createBotFeedDeriver", () => {
       ["u-review", null],
       ["a-started", null],
       ["nuko-sys:a-bg-done", "system-notification"],
-      ["sent-ace-oled", null],
+      ["sent-ace-laptop", null],
       ["a-bg-private-note", "system-reply"],
       ["nuko-sys:a-settled-restart", "system-notification"],
       ["a-restart-private-note", "system-reply"],
@@ -989,9 +992,9 @@ describe("createBotFeedDeriver", () => {
         createdBy: "agent",
         creationSource: "mcp",
         linkedSender: {
-          environmentId: EnvironmentId.make("env:buypower"),
+          environmentId: EnvironmentId.make("env:laptop"),
           threadId: ThreadId.make("mcp:launch:audit-lead"),
-          title: "JWC facts audit",
+          title: "Acme facts audit",
         },
       },
     };

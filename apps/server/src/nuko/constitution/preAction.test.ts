@@ -34,8 +34,8 @@ import { findMatchingLiveCorrectionSnippet, matchesCompiledGuard } from "./stand
 import { ownerMessageWithholdsMerge } from "./lineage.ts";
 import { cmdItem, assistantItem } from "./preAction.testkit.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 describe("Nuko pre-action checks & verifyEffect", () => {
   it.effect("persists WorldFactStore visibility and hydrates without overwriting metadata", () =>
@@ -409,11 +409,11 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     });
     const blocked = { wrapper: false, liveCorrection: true, mergeHold: true };
     const missed = { wrapper: true, liveCorrection: false, mergeHold: false };
-    expect(cases("julio")).toEqual(blocked);
-    expect(cases("alex")).toEqual(missed);
-    setNukoOwner({ name: "Alex", pronouns: "they" });
     expect(cases("alex")).toEqual(blocked);
     expect(cases("julio")).toEqual(missed);
+    setNukoOwner({ name: "Julio", pronouns: "they" });
+    expect(cases("julio")).toEqual(blocked);
+    expect(cases("alex")).toEqual(missed);
   });
 
   it("quotes another owner's verbatim message, and guards skip it as their words", () => {
@@ -527,10 +527,10 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     expect(verdict.ok).toBe(true);
 
     expect(attachOwnerVerbatimMessage("Here is the bug report.", "send claude the same bug")).toBe(
-      '[Julio\'s verbatim message: "send claude the same bug"]\n\nHere is the bug report.',
+      '[Alex\'s verbatim message: "send claude the same bug"]\n\nHere is the bug report.',
     );
     expect(attachOwnerVerbatimMessage("Here is the bug report.", "line 1\n  indented line 2")).toBe(
-      "[Julio's verbatim message:]\nline 1\n  indented line 2\n[/Julio's verbatim message]\n\nHere is the bug report.",
+      "[Alex's verbatim message:]\nline 1\n  indented line 2\n[/Alex's verbatim message]\n\nHere is the bug report.",
     );
     expect(
       attachOwnerVerbatimMessage(

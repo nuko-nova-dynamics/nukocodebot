@@ -476,8 +476,8 @@ describe("AlreadyHandled external session scanner", () => {
         `;
 
         const snapshot = yield* collectLocalUserActivity(sql, {
-          machine: "OLED Mac",
-          environmentId: "env-oled",
+          machine: "laptop Mac",
+          environmentId: "env-laptop",
           lookbackDays: 7,
           nowMs,
           extraCollectors: makeExternalSessionCollectors({
@@ -563,8 +563,8 @@ describe("AlreadyHandled external session scanner", () => {
           t3OfficialDbPath: t3DbPath,
         });
         const walOnlyRes = yield* walOnlyCollectors[0]!({
-          machine: "OLED Mac",
-          environmentId: "env-oled",
+          machine: "laptop Mac",
+          environmentId: "env-laptop",
           sinceIso: DateTime.formatIso(DateTime.makeUnsafe(nowMs - 24 * 60 * 60_000)),
           limit: 10,
         });
@@ -577,8 +577,8 @@ describe("AlreadyHandled external session scanner", () => {
           liveWriter.prepare("SELECT count(*) FROM projection_projects").get();
           const shmBefore = NodeFS.readFileSync(`${t3DbPath}-shm`);
           const liveRes = yield* walOnlyCollectors[0]!({
-            machine: "OLED Mac",
-            environmentId: "env-oled",
+            machine: "laptop Mac",
+            environmentId: "env-laptop",
             sinceIso: DateTime.formatIso(DateTime.makeUnsafe(nowMs - 24 * 60 * 60_000)),
             limit: 10,
           });
@@ -603,9 +603,9 @@ describe("AlreadyHandled external session scanner", () => {
       ): UserActivityEntry => ({
         id,
         source,
-        machine: "OLED Mac",
-        environmentId: "env-oled",
-        link: source === "nuko" ? "[t](t3-thread://v2/env-oled/t)" : null,
+        machine: "laptop Mac",
+        environmentId: "env-laptop",
+        link: source === "nuko" ? "[t](t3-thread://v2/env-laptop/t)" : null,
         title: "Weekly payroll review",
         project: "Ops",
         branch: null,

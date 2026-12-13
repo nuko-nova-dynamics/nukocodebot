@@ -2889,7 +2889,7 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
       assert.isNull(yield* callIn(runOf(4)), "queued");
       yield* session.endTurn(3, true);
       assert.equal(yield* callIn(runOf(4)), runOf(4), "queued");
-      // Force stop keeps the session for Julio's follow-up without the provider ending turn 4.
+      // Force stop keeps the session for Alex's follow-up without the provider ending turn 4.
       yield* manager.releaseUnlessBusy({
         providerSessionId: session.providerSessionId,
         ownProviderThreadIds: [session.providerThread.id],

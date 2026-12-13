@@ -4617,7 +4617,7 @@ describe("OrchestratorMcpService thread lookup", () => {
           ...liveThreadShell(ThreadId.make("mcp:launch:own-linked-worker"), { activeRunId: null }),
           linkOrigin: {
             sessionId: "sess-1" as never,
-            label: "T3 Code · hermes-home",
+            label: "T3 Code · laptop",
             access: "full-access" as const,
             nukoBotThreadId: botId,
           },
@@ -4629,7 +4629,7 @@ describe("OrchestratorMcpService thread lookup", () => {
           requestNamespace: "client:link-hermes",
           client: {
             sessionId: "link-hermes",
-            label: "T3 Code · hermes-home",
+            label: "T3 Code · laptop",
             access: "full-access",
             linked: true,
             senderThread: {

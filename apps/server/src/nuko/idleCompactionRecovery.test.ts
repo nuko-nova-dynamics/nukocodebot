@@ -502,7 +502,7 @@ it.effect("compacts a Bot's chat after a restart between its flush and its /comp
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("drops a Bot's pending /compact when Julio writes during the flush capture", () =>
+it.effect("drops a Bot's pending /compact when Alex writes during the flush capture", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("flush-cancelled");
     const bot = yield* setup({ id: threadId, bot: true, usedTokens: 150_000, expiresInMs: minute });
@@ -518,7 +518,7 @@ it.effect("drops a Bot's pending /compact when Julio writes during the flush cap
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("julio-writes"),
-          messageId: MessageId.make("julio-message"),
+          messageId: MessageId.make("alex-message"),
           threadId,
           text: "One more thing",
           attachments: [],

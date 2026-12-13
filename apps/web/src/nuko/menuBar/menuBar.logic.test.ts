@@ -9,7 +9,7 @@ describe("nukoMenuBarBotState", () => {
       "working",
     );
     expect(nukoMenuBarBotState({ state: "working", mood: "neutral", needsYou: 0 })).toBe("working");
-    // A Bot whose own skills need Julio still counts, though its avatar does not wait.
+    // A Bot whose own skills need Alex still counts, though its avatar does not wait.
     expect(nukoMenuBarBotState({ state: "working", mood: "neutral", needsYou: 1 })).toBe(
       "attention",
     );

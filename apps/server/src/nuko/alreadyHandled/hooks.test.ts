@@ -938,11 +938,11 @@ describe("AlreadyHandled advisory hooks (PR 4)", () => {
         expect(crossEnvRefused.code).toBe("invalid_request");
         expect(crossEnvRefused.message).toContain("Northwind");
 
-        // Reconnect Expired Codex Login on OLED must NOT false-match Reconnect WhatsApp Bridge Session.
+        // Reconnect Expired Codex Login on laptop must NOT false-match Reconnect WhatsApp Bridge Session.
         yield* nukoGuardAlreadyHandledLaunch({
           callerIsBot: true,
           title: "Reconnect Expired Codex Login",
-          brief: "Reconnect the expired Codex login on OLED.",
+          brief: "Reconnect the expired Codex login on laptop.",
         }).pipe(Effect.provide(baseLayer));
 
         // A genuinely duplicate launch against a DIFFERENT non-requesting thread is still blocked.

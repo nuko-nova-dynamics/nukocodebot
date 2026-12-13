@@ -36,7 +36,7 @@ const glassCss = NodeFS.readFileSync(new URL("./glass.css", import.meta.url), "u
 const APPEARANCES = ["light", "dark"] as const;
 const PANES = ["sidebar", "workspace", "dense"] as const;
 
-/** Blue is what Julio asked to leave out: an OKLCH hue between cyan-blue and violet-blue. */
+/** Blue is what Alex asked to leave out: an OKLCH hue between cyan-blue and violet-blue. */
 function isBlue(hex: string): boolean {
   const { c, h } = toOklch(rgbFromHex(hex));
   return c > 0.03 && h >= 215 && h <= 275;

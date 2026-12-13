@@ -147,9 +147,9 @@ describe("Pi session instructions", () => {
       const withoutFile = await hook({ systemPrompt: "base" }, ctx);
       assert.notInclude(withoutFile!.systemPrompt, "Nuko Bot rules");
 
-      await NodeFSP.writeFile(path, "[Nuko Bot rules]\n- Ask Julio first.\n");
+      await NodeFSP.writeFile(path, "[Nuko Bot rules]\n- Ask Alex first.\n");
       const appended = await hook({ systemPrompt: "base" }, ctx);
-      assert.isTrue(appended!.systemPrompt.endsWith("[Nuko Bot rules]\n- Ask Julio first."));
+      assert.isTrue(appended!.systemPrompt.endsWith("[Nuko Bot rules]\n- Ask Alex first."));
       const sections: Record<string, string> = {};
       await hook({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
       assert.include(sections.t3_code_orchestration, "[Nuko Bot rules]");
@@ -169,7 +169,7 @@ describe("Pi session instructions", () => {
         (event: unknown, ctx: unknown) => { messages: ReadonlyArray<unknown> } | undefined
       >;
       const ctx = { ui: { notify: assert.fail } };
-      const rules = "[Nuko Bot rules]\n- Ask Julio first.";
+      const rules = "[Nuko Bot rules]\n- Ask Alex first.";
       await NodeFSP.writeFile(path, `${rules}\n`);
       const history = [{ role: "custom", customType: "wake", content: "Done.", display: true }];
       const context = () => handlers.get("context")!({ messages: history }, ctx);

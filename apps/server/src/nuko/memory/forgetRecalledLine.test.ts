@@ -216,7 +216,7 @@ it.effect.each([
           recalledFrom === "hindsight" ? `${line!.text} | When: 2026-12-10` : line!.text;
         const quote = withHeader ? recalledText : parseScopedMemory(recalledText).body;
         // As `t3_bot_forget` calls it.
-        const receipt = yield* memory.forget(botId, quote, "Julio retired this rule.", {
+        const receipt = yield* memory.forget(botId, quote, "Alex retired this rule.", {
           ownOnly: true,
           quoteMayOmitScope: true,
         });
@@ -250,7 +250,7 @@ it.effect(
         );
         yield* services.episodesSaved(2);
 
-        const receipt = yield* memory.forget(botId, rule, "Julio retired this rule.", {
+        const receipt = yield* memory.forget(botId, rule, "Alex retired this rule.", {
           quoteMayOmitScope: true,
         });
         expect(receipt).toEqual({
@@ -273,7 +273,7 @@ it.effect("forgets nothing for a quote without its scope header when an engine c
       yield* services.episodesSaved(1);
       services.setGraphitiSearchDown(true);
 
-      const receipt = yield* memory.forget(botId, rule, "Julio retired this rule.", {
+      const receipt = yield* memory.forget(botId, rule, "Alex retired this rule.", {
         ownOnly: true,
         quoteMayOmitScope: true,
       });
@@ -296,7 +296,7 @@ it.effect("forgets the current scoped line, not an expired unscoped copy that sa
       yield* memory.remember(botId, scoped);
       yield* services.episodesSaved(2);
 
-      const receipt = yield* memory.forget(botId, rule, "Julio retired this rule.", {
+      const receipt = yield* memory.forget(botId, rule, "Alex retired this rule.", {
         ownOnly: true,
         quoteMayOmitScope: true,
       });
@@ -350,7 +350,7 @@ it.effect("does not let a quote of an expired line reach a current scoped copy",
       const receipt = yield* memory.forget(
         botId,
         `${rule} (until 2026-12-08)`,
-        "Julio retired this rule.",
+        "Alex retired this rule.",
         { ownOnly: true, quoteMayOmitScope: true },
       );
       expect(receipt.unavailable).toEqual([]);
@@ -376,7 +376,7 @@ it.effect.each([
       const receipt = yield* memory.forget(
         botId,
         `${rule} (true from 2026-12-01 until ${until})`,
-        "Julio retired this rule.",
+        "Alex retired this rule.",
         { ownOnly: true, quoteMayOmitScope: true },
       );
       expect(receipt.forgotten.length > 0).toBe(reachesScoped);

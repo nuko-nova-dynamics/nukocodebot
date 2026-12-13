@@ -22,11 +22,11 @@ const registration = (name: string, description: string) => ({
   handle: () => Effect.die("not called"),
 });
 
-afterEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+afterEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 it.effect("renders tool text for the owner and registers it again when the owner changes", () =>
   Effect.gen(function* () {
-    setNukoOwner({ name: "Julio", pronouns: "he" });
+    setNukoOwner({ name: "Alex", pronouns: "he" });
     const registered = yield* Queue.unbounded<McpSchema.Tool>();
     const owner = nukoOwnerToolText((options) => Queue.offer(registered, options.tool));
 
@@ -39,7 +39,7 @@ it.effect("renders tool text for the owner and registers it again when the owner
     assert.deepEqual(
       first.map((tool) => [tool.name, tool.title, tool.description]),
       [
-        ["t3_bot_ask", "Ask Julio what he wants", "Ask Julio what he wants"],
+        ["t3_bot_ask", "Ask Alex what he wants", "Ask Alex what he wants"],
         ["t3_thread_read", "Read a thread", "Read a thread"],
       ],
     );

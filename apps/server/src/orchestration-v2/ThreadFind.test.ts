@@ -1019,7 +1019,7 @@ describe("V2 thread find", () => {
           ...item(
             "hist-settled-restart-reply",
             4,
-            "I already told Julio it was installing.",
+            "I already told Alex it was installing.",
             "assistant_message",
           ),
           threadId: botThread,
@@ -1431,7 +1431,7 @@ describe("V2 history materialization", () => {
           runId: peerRunId,
         },
         {
-          ...item("human-u", 3, "secret-needle from Julio", "user_message", botThreadId),
+          ...item("human-u", 3, "secret-needle from Alex", "user_message", botThreadId),
           runId: humanRunId,
           createdBy: "user",
           creationSource: "web",

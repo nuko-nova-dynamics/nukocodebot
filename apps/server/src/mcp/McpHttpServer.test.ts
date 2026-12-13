@@ -1175,7 +1175,7 @@ it.effect("credits a Bot's call only to a run live when the call reached /mcp", 
         ),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            // Julio's run goes live while the first tool call is still being authenticated.
+            // Alex's run goes live while the first tool call is still being authenticated.
             resolve: (presented) =>
               Effect.suspend(() =>
                 (authentications += 1) >= 2 ? nukoRunLive(bot, julios) : Effect.void,
@@ -2504,7 +2504,7 @@ it.effect(
         const botTools = [
           "t3_bot_already_handled", // nuko: already-handled check before a duplicate launch
           "t3_bot_approval", // nuko: P10 lets a Bot answer its workers' approvals
-          "t3_bot_ask", // nuko: a Bot asks Julio on a question card
+          "t3_bot_ask", // nuko: a Bot asks Alex on a question card
           "t3_bot_avatar_set",
           "t3_bot_create", // nuko: P1 adds Bot creation to the Bot toolkit
           "t3_bot_file_read", // nuko: P35 lets a Bot read a file here or on a linked machine
@@ -2524,7 +2524,7 @@ it.effect(
           "t3_bot_note_search",
           "t3_bot_note_write",
           "t3_bot_notifications", // nuko: Bots can change notification settings
-          "t3_bot_open_prs", // nuko: Julio's open pull requests
+          "t3_bot_open_prs", // nuko: Alex's open pull requests
           "t3_bot_open_work_close", // nuko: a Bot's open work
           "t3_bot_open_work_reported", // nuko: a Bot's open work
           "t3_bot_open_work_task_claim", // nuko: ordered open-work tasks
@@ -2534,7 +2534,7 @@ it.effect(
           "t3_bot_preferences_append",
           "t3_bot_project_lookup", // nuko: P9 adds a Bot's projects
           "t3_bot_projects_update", // nuko: P9 adds a Bot's projects
-          "t3_bot_promises", // nuko: Julio's promises for the morning brief
+          "t3_bot_promises", // nuko: Alex's promises for the morning brief
           "t3_bot_question_answer", // nuko: chief-of-staff Bot answers reporting Bots' decision cards
           "t3_bot_question_close", // nuko: close an open question card when answered in chat or obsolete
           "t3_bot_run", // nuko: short commands on linked machines

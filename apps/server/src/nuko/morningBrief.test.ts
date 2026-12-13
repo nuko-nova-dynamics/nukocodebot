@@ -474,7 +474,7 @@ it("formats brief sections: routine age, last night, guest waits, promises, and 
           subject: "Pricing",
           messages: [
             {
-              from: "julio@example.com",
+              from: "alex@example.com",
               to: "Ana Ruiz <ana@ruiz.test>",
               sentByJulio: true,
               at: "2026-11-30T10:00:00.000Z",
@@ -772,7 +772,7 @@ it.effect(
         subject,
         messages: [
           {
-            from: "julio@example.com",
+            from: "alex@example.com",
             to: "recipient@example.com",
             sentByJulio: true,
             at: "2026-12-01T10:00:00.000Z",
@@ -884,7 +884,7 @@ it.effect(
                 ...thread.messages,
                 {
                   from: "partner@example.com",
-                  to: "julio@example.com",
+                  to: "alex@example.com",
                   sentByJulio: false,
                   at: "2026-12-09T14:00:00.000Z",
                   text: "Can you sign the addendum today?",
@@ -936,7 +936,7 @@ it.effect(
         subject: "Dana sync",
         messages: [
           {
-            from: "julio@example.com",
+            from: "alex@example.com",
             to: "dana@example.com",
             sentByJulio: true,
             at: "2026-12-07T10:00:00.000Z",
@@ -949,7 +949,7 @@ it.effect(
         subject: "Contract",
         messages: [
           {
-            from: "julio@example.com",
+            from: "alex@example.com",
             to: "ana@example.com",
             sentByJulio: true,
             at: "2026-12-07T11:00:00.000Z",
@@ -962,7 +962,7 @@ it.effect(
         subject: "Thanks",
         messages: [
           {
-            from: "julio@example.com",
+            from: "alex@example.com",
             to: "bob@example.com",
             sentByJulio: true,
             at: "2026-12-07T12:00:00.000Z",

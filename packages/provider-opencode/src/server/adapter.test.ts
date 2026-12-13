@@ -3800,7 +3800,7 @@ describe("OpenCodeAdapterV2", () => {
   // nuko: session.command takes no system prompt, so a Bot's rules ride its arguments.
   it.effect("adds a Bot's rules to a native command's arguments", () =>
     Effect.gen(function* () {
-      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
       const calls = yield* Queue.unbounded<{ command: string; arguments: string }>();
       const sessionId = "native-command-bot";
       const harness = yield* makeOpenCodeRuntimeHarness(

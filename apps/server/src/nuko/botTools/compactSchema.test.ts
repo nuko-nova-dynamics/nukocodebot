@@ -422,7 +422,7 @@ describe("nukoCompactOutputSchema", () => {
   });
 
   it("compacts advertised outputSchema across all registered Nuko tools and eager Bot tools while preserving inputSchema byte-for-byte", async () => {
-    const owner = { name: "Julio", pronouns: "he" } as const;
+    const owner = { name: "Alex", pronouns: "he" } as const;
     setNukoOwner(owner);
     const advertisedTools = await registerWithMcpHttpServer();
     const rawByName = rawNukoToolsByName();

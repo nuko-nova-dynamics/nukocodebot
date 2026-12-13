@@ -231,7 +231,7 @@ it.effect("both scopes find a message the index leaves out in an archived Bot th
       messageId: "m-archived-bot",
       threadId: botA,
       role: "user",
-      text: "Julio asked about the Plover migration window.",
+      text: "Alex asked about the Plover migration window.",
       createdAt: "2026-12-02T10:00:00.000Z",
     });
     yield* runMigrations();
@@ -345,7 +345,7 @@ it.effect("keeps ranking, limit and filters when indexed and scanned hits mix", 
     yield* message("archived-3", archivedWorker, 3);
     yield* message("live-4", liveWorker, 4);
     yield* message("archived-5", archivedWorker, 5);
-    // Not Julio's words: the role filter drops it from the scan as it would from FTS.
+    // Not Alex's words: the role filter drops it from the scan as it would from FTS.
     yield* seedMessage(sql, {
       messageId: "archived-agent-prompt",
       threadId: archivedWorker,
@@ -534,7 +534,7 @@ it.effect("enforces the 2,000-character total snippet budget across many hits", 
 );
 
 it.effect.each(["provenanceguard", "pq"])(
-  "only names owner-authored history as Julio's (%s)",
+  "only names owner-authored history as Alex's (%s)",
   (query) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

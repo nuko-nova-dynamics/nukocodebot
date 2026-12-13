@@ -34,9 +34,9 @@ const world = (actions: (action: Record<string, unknown>) => Response) => {
       return Response.json({
         agent: { id: "agt_1" },
         mailboxes: [
-          { id: "mb_outlook", address: "judiazm@outlook.com", policy: { levels: { send: "ask" } } },
-          { id: "mb_gmail", address: "julio@gmail.example", policy: { levels: { send: "allow" } } },
-          { id: "mb_work", address: "julio@work.example", policy: { levels: { send: "deny" } } },
+          { id: "mb_outlook", address: "alex@acme.test", policy: { levels: { send: "ask" } } },
+          { id: "mb_gmail", address: "alex@gmail.example", policy: { levels: { send: "allow" } } },
+          { id: "mb_work", address: "alex@work.example", policy: { levels: { send: "deny" } } },
         ],
       });
     }
@@ -88,12 +88,12 @@ const world = (actions: (action: Record<string, unknown>) => Response) => {
 
 const draft: NukoBotDraft = {
   kind: "email",
-  to: "management@elev8tionfitness.com",
+  to: "management@acme-fitness.example",
   subject: "Re: Membership freeze",
   body: "Hi,\n\nPlease freeze my membership for December.\n\nJulio",
   mail: {
-    from: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
-    to: ["management@elev8tionfitness.com"],
+    from: { mailboxId: "mb_outlook", address: "alex@acme.test" },
+    to: ["management@acme-fitness.example"],
     cc: ["Ana <ana@example.com>"],
     attachments: [
       { name: "note.txt", mimeType: "text/plain", file: { type: "nuko", attachmentId: "" } },
@@ -178,7 +178,7 @@ it.effect(
       const fresh: NukoBotDraft = {
         ...draft,
         mail: {
-          from: { mailboxId: "mb_gmail", address: "julio@gmail.example" },
+          from: { mailboxId: "mb_gmail", address: "alex@gmail.example" },
           to: ["a@b.example"],
         },
       };
@@ -234,8 +234,8 @@ it.effect("pins a reply to the thread's latest message and whom Behest's reply g
             id: "msg_latest",
             isDraft: false,
             isSent: false,
-            from: { name: "Elev8tion", address: "hello@elev8tion.example" },
-            replyTo: [{ address: "management@elev8tion.example" }],
+            from: { name: "Acme Fitness", address: "hello@acme-fitness.example" },
+            replyTo: [{ address: "management@acme-fitness.example" }],
             subject: "",
             date: Date.UTC(2026, 11, 9, 21, 12),
             snippet: "Reply to pause.",
@@ -248,10 +248,10 @@ it.effect("pins a reply to the thread's latest message and whom Behest's reply g
   return Effect.gen(function* () {
     const mail = yield* NukoDraftMail;
     assert.deepStrictEqual(yield* mail.pinReply(bot, "thr_9"), {
-      mailbox: { mailboxId: "mb_outlook", address: "judiazm@outlook.com" },
+      mailbox: { mailboxId: "mb_outlook", address: "alex@acme.test" },
       messageId: "msg_latest",
-      to: ["management@elev8tion.example"],
-      from: "Elev8tion <hello@elev8tion.example>",
+      to: ["management@acme-fitness.example"],
+      from: "Acme Fitness <hello@acme-fitness.example>",
       subject: "Membership",
       sentAt: "2026-12-09T21:12:00.000Z",
       excerpt: "Reply to pause.",
@@ -266,11 +266,11 @@ it.effect("offers only mailboxes the agent may send from, and checks a Bot's Fro
     const listed = yield* mail.mailboxes(bot);
     assert.deepStrictEqual(
       listed.mailboxes.map((mailbox) => mailbox.address),
-      ["judiazm@outlook.com", "julio@gmail.example"],
+      ["alex@acme.test", "alex@gmail.example"],
     );
     assert.deepStrictEqual(yield* mail.fromMailbox(bot, "mb_gmail"), {
       mailboxId: "mb_gmail",
-      address: "julio@gmail.example",
+      address: "alex@gmail.example",
     });
     const denied = yield* mail.fromMailbox(bot, "mb_work").pipe(Effect.flip);
     assert.include(denied, "cannot send from mailbox mb_work");

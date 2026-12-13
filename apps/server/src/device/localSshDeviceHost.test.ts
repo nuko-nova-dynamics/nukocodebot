@@ -23,7 +23,7 @@ const spawner = ChildProcessSpawner.make((command) =>
     expect(command.args).toContain("-G");
     const target = command.args.map(String).at(-1);
     const configs: Record<string, string> = {
-      "mac-mini": "hostname 100.65.180.100\nport 22\n",
+      "mac-mini": "hostname 100.64.0.1\nport 22\n",
       remote: "hostname 192.0.2.1\nport 22\n",
       loopback: "hostname 127.0.1.1\nport 22\n",
       ipv6: "hostname ::1\nport 22\n",
@@ -57,10 +57,7 @@ const provide = <A, E>(
 ) =>
   effect.pipe(
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    Effect.provideService(
-      LocalDeviceHostAddresses,
-      new Set(["100.65.180.100", "fd7a:115c:a1e0::1"]),
-    ),
+    Effect.provideService(LocalDeviceHostAddresses, new Set(["100.64.0.1", "fd7a:115c:a1e0::1"])),
     Effect.provide(NodeServices.layer),
   );
 

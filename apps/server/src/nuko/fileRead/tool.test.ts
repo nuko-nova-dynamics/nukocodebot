@@ -65,7 +65,7 @@ const peer = (
   thread: undefined,
   client: {
     sessionId: "linked-session",
-    label: "hermes-home",
+    label: "laptop",
     access: fields.access ?? "full-access",
     linked: true,
     peerEnvironmentId: EnvironmentId.make("env-home"),

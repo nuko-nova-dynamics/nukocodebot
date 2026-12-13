@@ -2529,7 +2529,7 @@ describe("AcpAdapterV2", () => {
         runtimePolicy,
       });
       const now = yield* DateTime.now;
-      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
       const sentPrompt = Effect.fnUntraced(function* (ordinal: number, messageText: string) {
         yield* runtime.startTurn({
           ...makeTurnInput({

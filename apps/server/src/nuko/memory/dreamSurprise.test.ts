@@ -75,8 +75,10 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
   it("triggers a compact micro-dream on 1-to-2-message days with real owner corrections, contradictions, or high-signal errors", () => {
     // 1-message explicit correction day (previously skipped by ownerMessageCount >= 3).
     const oneMsgCorrection = scoreDreamWindow({
-      ownerMessages: ["why ops? Clerk uses Ardia on the OLED."],
-      exchanges: [{ role: "julio", ownerIndex: 1, text: "why ops? Clerk uses Ardia on the OLED." }],
+      ownerMessages: ["why ops? Clerk uses Ardia on the laptop."],
+      exchanges: [
+        { role: "julio", ownerIndex: 1, text: "why ops? Clerk uses Ardia on the laptop." },
+      ],
       minOwnerMessages: 3,
     });
     expect(oneMsgCorrection.tier).toBe("micro");
@@ -123,7 +125,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
       ],
       minOwnerMessages: 3,
       workerFailureCount: 2,
-      dayReviewSection: "[Day review]\n\n- [2] routine failed · buypower: Nightly deploy failed",
+      dayReviewSection: "[Day review]\n\n- [2] routine failed · laptop: Nightly deploy failed",
     });
     expect(oneMsgError.tier).toBe("micro");
     expect(oneMsgError.signals.errorScore).toBeGreaterThanOrEqual(0.5);
@@ -304,7 +306,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
       ownerMessages: [],
       exchanges: [],
       minOwnerMessages: 3,
-      dayReviewSection: "[Day review]\n\n- [2] routine failed · buypower: Nightly deploy failed.",
+      dayReviewSection: "[Day review]\n\n- [2] routine failed · laptop: Nightly deploy failed.",
     });
     expect(sev2ZeroMsg.tier).toBe("skip");
   });
@@ -367,7 +369,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
         },
         { role: "bot", at: "2026-12-09T11:01:00Z", text: "Noted, using Ardia for Clerk." },
       ],
-      preferences: "- Keep replies concise.\n- Use Ardia for Clerk dashboard on OLED.",
+      preferences: "- Keep replies concise.\n- Use Ardia for Clerk dashboard on laptop.",
       notes: [
         { slug: "coffee", title: "Coffee", preview: "Favorite roast." },
         { slug: "clerk-auth", title: "Clerk Auth", preview: "Browser profile rules for Clerk." },

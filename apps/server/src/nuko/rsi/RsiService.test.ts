@@ -776,7 +776,7 @@ describe("RsiService persistent lifecycle", () => {
           domain: "behavior",
           title: "Run nightly sweep for finished unmerged worker threads",
           hypothesis:
-            "Run a nightly read-only sweep of completed worker threads with no merged PR.\nBasis: Catch unshipped work before Julio notices.",
+            "Run a nightly read-only sweep of completed worker threads with no merged PR.\nBasis: Catch unshipped work before Alex notices.",
           targetArtifact: "hypothesis:behavior:abc123456789",
           changeSummary: "Dream hypothesis: sweep completed worker threads nightly.",
           changePayload: {
@@ -2287,7 +2287,7 @@ describe("RsiService persistent lifecycle", () => {
         const rsi = yield* RsiService.RsiService;
         const chat = yield* NukoBotChat.NukoBotChat;
 
-        // 1. Verified protected behavior candidate automatically creates ONE approval card for Julio.
+        // 1. Verified protected behavior candidate automatically creates ONE approval card for Alex.
         const propA = yield* rsi.proposeImprovement({
           botThreadId: BOT_A,
           domain: "behavior",
@@ -2498,7 +2498,7 @@ describe("RsiService persistent lifecycle", () => {
         });
         const cardBRev2Id = yield* rsi.ensureApprovalCard(BOT_A, propB.id);
         assert.isNotNull(cardBRev2Id);
-        // Simulate Julio answering the rev 2 card right before a re-evaluation occurs.
+        // Simulate Alex answering the rev 2 card right before a re-evaluation occurs.
         yield* chat.recordAnswer({
           threadId: BOT_A,
           questionId: cardBRev2Id!,
@@ -2537,7 +2537,7 @@ describe("RsiService persistent lifecycle", () => {
           "verified",
         );
 
-        // Ambiguous answer delivered -> ensureApprovalCard reissues a fresh open card so Julio can decide after clarification.
+        // Ambiguous answer delivered -> ensureApprovalCard reissues a fresh open card so Alex can decide after clarification.
         yield* chat.recordAnswer({
           threadId: BOT_A,
           questionId: cardBRev3Id!,

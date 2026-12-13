@@ -404,7 +404,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
       }),
       VOICE_CHECK_INSUFFICIENT_PAIRS_REASON,
     );
-    // Must NOT skip when a gap needs to be reported to Julio.
+    // Must NOT skip when a gap needs to be reported to Alex.
     assert.isNull(
       shouldSkipVoiceCheck({
         pairs: [],
@@ -724,19 +724,19 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
       nuko: null,
       pullRequests: { open: [], total: 0 },
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Julio=0, 24h spend=$12.34/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$12.34/$10.00.",
     };
     const sameStateDifferentSpend = {
       ...baseSnapshot,
       at: "2026-12-09T11:00:00.000Z",
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Julio=0, 24h spend=$987.65/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=3, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$987.65/$10.00.",
     };
     const actionableRsiChange = {
       ...baseSnapshot,
       at: "2026-12-09T11:00:00.000Z",
       rsiSummary:
-        "- Self-improvement (RSI): autonomous=on, open weaknesses=4, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Julio=0, 24h spend=$12.34/$10.00.",
+        "- Self-improvement (RSI): autonomous=on, open weaknesses=4, queued proposals=1, active experiments=0, ready for independent review=0, awaiting Alex=0, 24h spend=$12.34/$10.00.",
     };
     assert.strictEqual(
       heartbeatSnapshotFingerprint(baseSnapshot, NUKO_HEARTBEAT_CHECKLIST),
@@ -1071,7 +1071,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             subject: `Thread ${idx}`,
             messages: [
               {
-                from: "julio@acme.test",
+                from: "alex@acme.test",
                 to: `person${idx}@acme.test`,
                 sentByJulio: true,
                 at: "2026-12-01T10:00:00.000Z",

@@ -199,7 +199,7 @@ it.effect(
             text: "maintenance",
           },
           label: "Maintenance ends",
-          onMatch: "Tell Julio maintenance is over.",
+          onMatch: "Tell Alex maintenance is over.",
         });
         assert.strictEqual(missingRes.waits[0]?.setBy, "julio");
 

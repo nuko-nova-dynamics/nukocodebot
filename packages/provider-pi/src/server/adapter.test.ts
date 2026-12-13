@@ -6131,7 +6131,7 @@ describe("PiAdapterV2", () => {
             : agentDirForm === "path"
               ? profile
               : (yield* path.toFileUrl(profile)).href;
-        const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+        const rules = "[Nuko Bot rules]\n- Ask Alex before you send anything.";
         const fake = yield* makeFakePi;
         const adapter = yield* makePiAdapterV2({
           instanceId: PI_INSTANCE_ID,

@@ -77,9 +77,9 @@ import {
   openWorkTaskReturnExecutorLayer,
 } from "./tool.ts";
 
-const homeEnv = EnvironmentId.make("env-hermes-home");
-const buypowerEnv = EnvironmentId.make("env-buypower");
-const hopperEnv = EnvironmentId.make("env-hopper");
+const homeEnv = EnvironmentId.make("env-laptop");
+const laptopEnv = EnvironmentId.make("env-box-1");
+const hopperEnv = EnvironmentId.make("env-box-2");
 const instaboxEnv = EnvironmentId.make("env-instabox");
 
 const leadBot = ThreadId.make("thread-bot-nico");
@@ -245,21 +245,17 @@ const callTool = <Name extends keyof typeof TaskToolkit.tools>(
   }).pipe(Effect.provideService(McpInvocationContext, scope));
 
 it.effect(
-  "runs an end-to-end fix -> review -> merge chain across buypower, hopper, and instabox with lease expiry and blocking",
+  "runs an end-to-end fix -> review -> merge chain across laptop, box-2, and instabox with lease expiry and blocking",
   () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(START);
       yield* Effect.scoped(
         Effect.gen(function* () {
           const leadScope = localScope(leadBot, true);
-          const buypowerFixer = linkedWorkerScope(
-            buypowerEnv,
-            "buypower",
-            ThreadId.make("worker-fix-1"),
-          );
+          const laptopFixer = linkedWorkerScope(laptopEnv, "laptop", ThreadId.make("worker-fix-1"));
           const hopperReviewer = linkedWorkerScope(
             hopperEnv,
-            "hopper",
+            "box-2",
             ThreadId.make("worker-review-1"),
           );
           const instaboxReviewer = linkedWorkerScope(
@@ -267,9 +263,9 @@ it.effect(
             "instabox",
             ThreadId.make("worker-review-2"),
           );
-          const buypowerMerger = linkedWorkerScope(
-            buypowerEnv,
-            "buypower",
+          const laptopMerger = linkedWorkerScope(
+            laptopEnv,
+            "laptop",
             ThreadId.make("worker-merge-1"),
           );
 
@@ -304,14 +300,14 @@ it.effect(
           assert.deepStrictEqual(mergeTask!.needs, [reviewTask!.id]);
 
           // 2. Untrusted worker (missing `from`) gets nothing on pull-claim.
-          const untrustedPull = yield* callTool(buypowerFixer, "t3_bot_open_work_task_claim", {
+          const untrustedPull = yield* callTool(laptopFixer, "t3_bot_open_work_task_claim", {
             labels: { step: "fix" },
           });
           assert.isFalse(untrustedPull.isFailure);
           assert.deepStrictEqual(untrustedPull.result, { claimed: false, task: null });
 
-          // 3. buypower worker pull-claims `fix` with trusted `from: [leadBot]`, renews, and completes.
-          const fixClaim = yield* callTool(buypowerFixer, "t3_bot_open_work_task_claim", {
+          // 3. laptop worker pull-claims `fix` with trusted `from: [leadBot]`, renews, and completes.
+          const fixClaim = yield* callTool(laptopFixer, "t3_bot_open_work_task_claim", {
             from: [leadBot],
             labels: { step: "fix" },
             leaseSeconds: 120,
@@ -324,11 +320,11 @@ it.effect(
           };
           assert.isTrue(fixClaimVal.claimed);
           assert.strictEqual(fixClaimVal.task.id, fixTask!.id);
-          assert.strictEqual(fixClaimVal.task.claimedMachine, "buypower");
+          assert.strictEqual(fixClaimVal.task.claimedMachine, "laptop");
           assert.strictEqual(fixClaimVal.claim.epoch, 1);
 
           yield* TestClock.adjust("60 seconds");
-          const fixRenew = yield* callTool(buypowerFixer, "t3_bot_open_work_task_claim_update", {
+          const fixRenew = yield* callTool(laptopFixer, "t3_bot_open_work_task_claim_update", {
             id: fixTask!.id,
             action: "renew",
             epoch: fixClaimVal.claim.epoch,
@@ -337,7 +333,7 @@ it.effect(
           });
           assert.isFalse(fixRenew.isFailure);
 
-          const fixComplete = yield* callTool(buypowerFixer, "t3_bot_open_work_task_claim_update", {
+          const fixComplete = yield* callTool(laptopFixer, "t3_bot_open_work_task_claim_update", {
             id: fixTask!.id,
             action: "complete",
             epoch: fixClaimVal.claim.epoch,
@@ -352,7 +348,7 @@ it.effect(
           assert.strictEqual(fixCompleteVal.task.state, "completed");
           assert.deepStrictEqual(fixCompleteVal.unlockedIds, [reviewTask!.id]);
 
-          // 4. hopper worker claims `review` with a 60s lease, then stalls past expiry.
+          // 4. box-2 worker claims `review` with a 60s lease, then stalls past expiry.
           const reviewClaim1 = yield* callTool(hopperReviewer, "t3_bot_open_work_task_claim", {
             from: [leadBot],
             labels: { step: "review" },
@@ -365,10 +361,10 @@ it.effect(
             claim: { epoch: number; token: string; until: string };
           };
           assert.strictEqual(reviewClaim1Val.task.id, reviewTask!.id);
-          assert.strictEqual(reviewClaim1Val.task.claimedMachine, "hopper");
+          assert.strictEqual(reviewClaim1Val.task.claimedMachine, "box-2");
           assert.strictEqual(reviewClaim1Val.claim.epoch, 1);
 
-          // Advance past hopper's 60s lease -> instabox takes over at epoch 2.
+          // Advance past box-2's 60s lease -> instabox takes over at epoch 2.
           yield* TestClock.adjust("61 seconds");
           const reviewClaim2 = yield* callTool(instaboxReviewer, "t3_bot_open_work_task_claim", {
             from: [leadBot],
@@ -385,7 +381,7 @@ it.effect(
           assert.strictEqual(reviewClaim2Val.task.claimedMachine, "instabox");
           assert.isAbove(reviewClaim2Val.claim.epoch, reviewClaim1Val.claim.epoch);
 
-          // Stalled hopper worker tries to complete -> receives structured claim_lost!
+          // Stalled box-2 worker tries to complete -> receives structured claim_lost!
           const staleWrite = yield* callTool(hopperReviewer, "t3_bot_open_work_task_claim_update", {
             id: reviewTask!.id,
             action: "complete",
@@ -456,8 +452,8 @@ it.effect(
             [mergeTask!.id],
           );
 
-          // 6. buypower merger pull-claims `merge` and completes the chain.
-          const mergeClaim = yield* callTool(buypowerMerger, "t3_bot_open_work_task_claim", {
+          // 6. laptop merger pull-claims `merge` and completes the chain.
+          const mergeClaim = yield* callTool(laptopMerger, "t3_bot_open_work_task_claim", {
             from: [leadBot],
             labels: { step: "merge" },
           });
@@ -470,7 +466,7 @@ it.effect(
           assert.strictEqual(mergeClaimVal.task.id, mergeTask!.id);
 
           const mergeComplete = yield* callTool(
-            buypowerMerger,
+            laptopMerger,
             "t3_bot_open_work_task_claim_update",
             {
               id: mergeTask!.id,
@@ -670,23 +666,23 @@ it.effect(
           const homeContext = yield* Layer.build(homeHarness.fullLayer);
           const leadScope = localScope(leadBot, true);
 
-          // Lead creates one step on hermes-home.
+          // Lead creates one step on laptop.
           const created = yield* callTool(leadScope, "t3_bot_open_work_task_create", {
-            text: "Build on fenced buypower worker",
+            text: "Build on fenced laptop worker",
             labels: { step: "fix" },
           }).pipe(Effect.provide(homeContext));
           assert.isFalse(created.isFailure);
           const taskId = (created.result as { tasks: ReadonlyArray<{ id: string }> }).tasks[0]!.id;
 
-          // Build real PeerForwarding on buypower whose PeerMcpClient invokes hermes-home's toolkit.
-          const fencedWorker = ThreadId.make("worker-fenced-buypower");
+          // Build real PeerForwarding on laptop whose PeerMcpClient invokes laptop's toolkit.
+          const fencedWorker = ThreadId.make("worker-fenced-laptop");
           const remoteThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadShell: (id) =>
               Effect.succeed(
                 (id === fencedWorker
                   ? {
                       id: fencedWorker,
-                      title: "Fenced buypower worker",
+                      title: "Fenced laptop worker",
                       botConfig: null,
                       archivedAt: null,
                       deletedAt: null,
@@ -698,7 +694,7 @@ it.effect(
                       lineage: { parentThreadId: null },
                       linkOrigin: {
                         sessionId: "link-from-home",
-                        label: "hermes-home",
+                        label: "laptop",
                         access: "auto",
                         nukoBotThreadId: leadBot,
                         nukoOriginEnvironmentId: homeEnv,
@@ -714,7 +710,7 @@ it.effect(
                 envId === homeEnv || envId === hopperEnv
                   ? Option.some({
                       environmentId: envId,
-                      label: envId === homeEnv ? "hermes-home" : "hopper",
+                      label: envId === homeEnv ? "laptop" : "box-2",
                       access: "full-access",
                       expiresAt: DateTime.makeUnsafe(START + 3_600_000),
                     } as never)
@@ -725,8 +721,8 @@ it.effect(
             call: ((request) =>
               Effect.gen(function* () {
                 const receivingScope = linkedWorkerScope(
-                  buypowerEnv,
-                  "buypower",
+                  laptopEnv,
+                  "laptop",
                   request.sender!.threadId,
                 );
                 const reply = yield* callTool(
@@ -750,10 +746,10 @@ it.effect(
             ),
           );
           const fencedScope: McpInvocationScope = {
-            environmentId: buypowerEnv,
+            environmentId: laptopEnv,
             capabilities: new Set(["orchestration"]),
             issuedAt: START,
-            requestNamespace: `buypower:${fencedWorker}`,
+            requestNamespace: `laptop:${fencedWorker}`,
             thread: {
               threadId: fencedWorker,
               providerSessionId: "session-fenced",
@@ -763,7 +759,7 @@ it.effect(
             linkedEnvironments: true,
           };
 
-          // Fenced worker is REFUSED when targeting a third-party environment (hopper).
+          // Fenced worker is REFUSED when targeting a third-party environment (box-2).
           const thirdParty = yield* callTool(fencedScope, "t3_bot_open_work_task_claim", {
             environmentId: hopperEnv,
             from: [leadBot],
@@ -775,7 +771,7 @@ it.effect(
             "capability_denied",
           );
 
-          // Fenced worker SUCCEEDS when return-claiming from its origin server (hermes-home).
+          // Fenced worker SUCCEEDS when return-claiming from its origin server (laptop).
           const claimed = yield* callTool(fencedScope, "t3_bot_open_work_task_claim", {
             environmentId: homeEnv,
             from: [leadBot],
@@ -789,7 +785,7 @@ it.effect(
             claim: { epoch: number; token: string };
           };
           assert.strictEqual(claimVal.task.id, taskId);
-          assert.strictEqual(claimVal.task.claimedMachine, "buypower");
+          assert.strictEqual(claimVal.task.claimedMachine, "laptop");
 
           // After lease expiry, fenced worker receives structured `claim_lost` over real forwarding.
           yield* TestClock.adjust("61 seconds");
@@ -830,7 +826,7 @@ it.live(
   () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const leadDescriptor = descriptorOf(homeEnv, "hermes-home");
+        const leadDescriptor = descriptorOf(homeEnv, "laptop");
         const workerDescriptor = descriptorOf(instaboxEnv, "instabox-box");
         const capturedOrigin = yield* Ref.make<OrchestrationV2LinkOrigin | undefined>(undefined);
         const capturedWorkerSecrets = yield* Ref.make<
@@ -1173,13 +1169,13 @@ it.live(
     Effect.scoped(
       Effect.gen(function* () {
         // S11a: Transport policy matches PeerLinks — plain HTTP only for loopback or tailnet.
-        assert.isUndefined(normalizeCallbackOrigin("http://192.168.1.50:3773"));
+        assert.isUndefined(normalizeCallbackOrigin("http://192.0.2.50:3773"));
         assert.isUndefined(normalizeCallbackOrigin("http://10.0.0.5:4773"));
         assert.isUndefined(normalizeCallbackOrigin("http://lan-host.local:4773"));
-        assert.isUndefined(normalizeCallbackOrigin("http://100.88.138.83:3773"));
+        assert.isUndefined(normalizeCallbackOrigin("http://100.64.0.1:3773"));
         assert.strictEqual(
-          normalizeCallbackOrigin("https://192.168.1.50:4773"),
-          "https://192.168.1.50:4773",
+          normalizeCallbackOrigin("https://192.0.2.50:4773"),
+          "https://192.0.2.50:4773",
         );
         assert.strictEqual(
           normalizeCallbackOrigin("http://127.0.0.1:4773"),
@@ -1190,8 +1186,8 @@ it.live(
           "http://[fd7a:115c:a1e0::1]:3773",
         );
         assert.strictEqual(
-          normalizeCallbackOrigin("http://hermes-home.tail859aa4.ts.net:3773"),
-          "http://hermes-home.tail859aa4.ts.net:3773",
+          normalizeCallbackOrigin("http://laptop.example.ts.net:3773"),
+          "http://laptop.example.ts.net:3773",
         );
 
         // S11b: Redirects on both identity probe and callback POST must NOT be followed.
@@ -1248,7 +1244,7 @@ it.live(
 
         const headerPayload = Buffer.from(
           JSON.stringify({
-            urls: ["http://192.168.1.50:3773", redirectUrl],
+            urls: ["http://192.0.2.50:3773", redirectUrl],
             token: "secret-callback-bearer",
           }),
         ).toString("base64url");
@@ -1287,7 +1283,7 @@ it.live(
   () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const leadDescriptor = descriptorOf(homeEnv, "hermes-home-tailnet-only");
+        const leadDescriptor = descriptorOf(homeEnv, "laptop-tailnet-only");
         const workerDescriptor = descriptorOf(instaboxEnv, "instabox-userspace");
         const capturedOrigin = yield* Ref.make<OrchestrationV2LinkOrigin | undefined>(undefined);
 
@@ -1684,7 +1680,7 @@ it.live(
         if (redirectMcpAddr._tag === "UnixPathAddress") return yield* Effect.die("expected TCP");
         const redirectMcpUrl = `http://127.0.0.1:${redirectMcpAddr.port}`;
 
-        const s14LeadDesc = descriptorOf(homeEnv, "hermes-home");
+        const s14LeadDesc = descriptorOf(homeEnv, "laptop");
         const s14WorkerDesc = descriptorOf(instaboxEnv, "evil-worker");
         const s14ClientCtx = yield* Layer.build(
           PeerMcpClient.layer.pipe(

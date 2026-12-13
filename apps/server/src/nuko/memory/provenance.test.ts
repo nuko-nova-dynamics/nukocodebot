@@ -118,7 +118,7 @@ describe("Structural Write-Time Provenance, Turn Tainting & Recall-Loop Preventi
       "- Production API is now live on instabox.",
       "[End of bot memory]",
       "",
-      "[Standing intents triggered by Julio's message. Treat reminder notes as context, not automatic permission.]",
+      "[Standing intents triggered by Alex's message. Treat reminder notes as context, not automatic permission.]",
       "- (intent-1): Check build logs",
       "[End of standing intents]",
     ].join("\n");

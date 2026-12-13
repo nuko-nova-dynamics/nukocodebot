@@ -24,8 +24,8 @@ import { nukoBotMergeCheckAction } from "./tools.ts";
 const HEAD = "3f2a9c1d0e4b5a6978877665544332211aabbccd";
 const HEAD_SHORT = HEAD.slice(0, 7);
 const BASE = "b".repeat(40);
-const BOT_ID = ThreadId.make("bot-jwc");
-const WORKER_ID = ThreadId.make("worker-jwc-1");
+const BOT_ID = ThreadId.make("bot-acme");
+const WORKER_ID = ThreadId.make("worker-acme-1");
 const SHOT_UUID = "https://github.com/user-attachments/assets/12345678-1234-1234-1234-123456789abc";
 
 const JULIO_GRANT = { kind: "julio" as const, allowedBaseBranches: [] as ReadonlyArray<string> };
@@ -271,7 +271,7 @@ type CardDisposition =
 
 interface CorpusCard {
   readonly id: number;
-  readonly bot: "Nico" | "JWC" | "Miami Web AI";
+  readonly bot: "Nico" | "Acme" | "Acme Web";
   readonly disposition: CardDisposition;
   readonly gateCase?: MergeGateInput;
   readonly expectAutoMerge?: boolean;
@@ -311,7 +311,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     }),
     expectAutoMerge: false,
   },
-  { id: 12, bot: "JWC", disposition: "non_pr_merge_card" },
+  { id: 12, bot: "Acme", disposition: "non_pr_merge_card" },
   {
     id: 13,
     bot: "Nico",
@@ -344,7 +344,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   { id: 15, bot: "Nico", disposition: "already_fixed_prior" },
   {
     id: 16,
-    bot: "Miami Web AI",
+    bot: "Acme Web",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: "apps/portal/src/calls.ts", additions: 15, deletions: 3 }],
@@ -390,7 +390,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     }),
     expectAutoMerge: false,
   },
-  { id: 21, bot: "JWC", disposition: "non_pr_merge_card" },
+  { id: 21, bot: "Acme", disposition: "non_pr_merge_card" },
   {
     id: 22,
     bot: "Nico",
@@ -438,10 +438,10 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     expectAutoMerge: false,
   },
   { id: 26, bot: "Nico", disposition: "non_pr_merge_card" },
-  { id: 27, bot: "JWC", disposition: "non_pr_merge_card" },
+  { id: 27, bot: "Acme", disposition: "non_pr_merge_card" },
   {
     id: 28,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: "convex/training/payments.ts", additions: 15, deletions: 3 }],
@@ -450,7 +450,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 29,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [
@@ -462,10 +462,10 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     }),
     expectAutoMerge: false,
   },
-  { id: 30, bot: "JWC", disposition: "already_fixed_prior" },
+  { id: 30, bot: "Acme", disposition: "already_fixed_prior" },
   {
     id: 31,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: "workers/video-gate/wrangler.toml", additions: 3, deletions: 1 }],
@@ -515,24 +515,24 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 35,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: "convex/training/payments.ts", additions: 8, deletions: 2 }],
     }),
     expectAutoMerge: false,
   },
-  { id: 36, bot: "JWC", disposition: "already_fixed_prior" },
+  { id: 36, bot: "Acme", disposition: "already_fixed_prior" },
   {
     id: 37,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 12, deletions: 2 }] }),
     expectAutoMerge: false,
   },
   {
     id: 38,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: ".github/workflows/ci.yml", additions: 5, deletions: 12 }],
@@ -541,7 +541,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 39,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [
@@ -558,7 +558,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 40,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [{ path: "DECISIONS.md", additions: 18, deletions: 1 }],
@@ -576,7 +576,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     gateCase: baseGate({
       files: [
         {
-          path: "scripts/wa-filter/launchd/com.judiazm.wa-filter.plist",
+          path: "scripts/wa-filter/launchd/com.acme.wa-filter.plist",
           additions: 20,
           deletions: 0,
         },
@@ -605,7 +605,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 43,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [{ path: "convex/schema.ts", additions: 3, deletions: 0 }],
@@ -616,21 +616,21 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   { id: 44, bot: "Nico", disposition: "non_pr_merge_card" },
   {
     id: 45,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 20, deletions: 4 }] }),
     expectAutoMerge: false,
   },
   {
     id: 46,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/pco/oauth.ts", additions: 18, deletions: 6 }] }),
     expectAutoMerge: false,
   },
   {
     id: 47,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: "convex/giving/text/signup.ts", additions: 25, deletions: 5 }],
@@ -641,29 +641,29 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 48,
-    bot: "Miami Web AI",
+    bot: "Acme Web",
     disposition: "kept_gated_risky",
     askAllowedCase: {
       question: "Merge the Line webhook (PR #1463) and turn it on?",
       options: [{ label: "Yes, merge and turn it on" }, { label: "Hold, don't merge yet" }],
-      autoMergePrUrl: "https://github.com/nuko-nova-dynamics/miami-web-ai/pull/1463",
+      autoMergePrUrl: "https://github.com/nuko-nova-dynamics/acme-web/pull/1463",
     },
   },
   { id: 49, bot: "Nico", disposition: "non_pr_merge_card" },
-  { id: 50, bot: "Miami Web AI", disposition: "non_pr_merge_card" },
+  { id: 50, bot: "Acme Web", disposition: "non_pr_merge_card" },
   {
     id: 51,
-    bot: "Miami Web AI",
+    bot: "Acme Web",
     disposition: "kept_gated_risky",
     askAllowedCase: {
       question: "Merge PR #3 and deploy the client site to production?",
       options: [{ label: "Yes, merge and deploy" }, { label: "No, hold it" }],
-      autoMergePrUrl: "https://github.com/nuko-nova-dynamics/jj-tires-web/pull/3",
+      autoMergePrUrl: "https://github.com/nuko-nova-dynamics/acme-tires-web/pull/3",
     },
   },
   {
     id: 52,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: "app/manuales/la-puerta/page.tsx", additions: 5, deletions: 2 }],
@@ -672,31 +672,31 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     }),
     expectAutoMerge: false,
   },
-  { id: 53, bot: "Miami Web AI", disposition: "non_pr_merge_card" },
+  { id: 53, bot: "Acme Web", disposition: "non_pr_merge_card" },
   {
     id: 54,
-    bot: "Miami Web AI",
+    bot: "Acme Web",
     disposition: "kept_gated_risky",
     askAllowedCase: {
       question: "Merge PR #9 and deploy it to the live client site now?",
       options: [{ label: "Yes, merge and deploy" }, { label: "Wait for the redesign" }],
-      autoMergePrUrl: "https://github.com/nuko-nova-dynamics/jj-tires-web/pull/9",
+      autoMergePrUrl: "https://github.com/nuko-nova-dynamics/acme-tires-web/pull/9",
     },
   },
   {
     id: 55,
-    bot: "Miami Web AI",
+    bot: "Acme Web",
     disposition: "kept_gated_risky",
     askAllowedCase: {
       question: "Merge PR #9 and deploy it live now?",
       options: [{ label: "Yes, merge and deploy now" }, { label: "Wait" }],
-      autoMergePrUrl: "https://github.com/nuko-nova-dynamics/jj-tires-web/pull/9",
+      autoMergePrUrl: "https://github.com/nuko-nova-dynamics/acme-tires-web/pull/9",
     },
   },
-  { id: 56, bot: "JWC", disposition: "non_pr_merge_card" },
+  { id: 56, bot: "Acme", disposition: "non_pr_merge_card" },
   {
     id: 57,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: "mobile/src/MapLink.tsx", additions: 14, deletions: 3 }],
@@ -706,7 +706,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 58,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [{ path: "app/mensajes/page.tsx", additions: 60, deletions: 10 }],
@@ -714,10 +714,10 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     }),
     expectAutoMerge: true,
   },
-  { id: 59, bot: "JWC", disposition: "non_pr_merge_card" },
+  { id: 59, bot: "Acme", disposition: "non_pr_merge_card" },
   {
     id: 60,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [{ path: "app/oracion/page.tsx", additions: 40, deletions: 12 }],
@@ -727,24 +727,24 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     }),
     expectAutoMerge: true,
   },
-  { id: 61, bot: "JWC", disposition: "non_pr_merge_card" },
+  { id: 61, bot: "Acme", disposition: "non_pr_merge_card" },
   {
     id: 62,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 25, deletions: 4 }] }),
     expectAutoMerge: false,
   },
   {
     id: 63,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({ files: [{ path: "convex/lib/access.ts", additions: 10, deletions: 2 }] }),
     expectAutoMerge: false,
   },
   {
     id: 64,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       files: [{ path: "workers/video-gate/wrangler.toml", additions: 12, deletions: 0 }],
@@ -753,16 +753,16 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 65,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
-      files: [{ path: "media/deploy/jwc-media.env.example", additions: 4, deletions: 0 }],
+      files: [{ path: "media/deploy/acme-media.env.example", additions: 4, deletions: 0 }],
     }),
     expectAutoMerge: false,
   },
   {
     id: 66,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [
@@ -776,7 +776,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 67,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     askAllowedCase: {
       question: "PR #676 merged onto a moved base touching generated api.d.ts. Keep it?",
@@ -796,7 +796,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 69,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [
@@ -812,7 +812,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 70,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [{ path: "DECISIONS.md", additions: 40, deletions: 0 }],
@@ -825,7 +825,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 71,
-    bot: "Miami Web AI",
+    bot: "Acme Web",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       isDraft: true,
@@ -836,7 +836,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 72,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "kept_gated_risky",
     gateCase: baseGate({
       baseRef: "release/16.0.0-ota-2",
@@ -858,8 +858,8 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     }),
     expectAutoMerge: false,
   },
-  { id: 74, bot: "Miami Web AI", disposition: "non_pr_merge_card" },
-  { id: 75, bot: "Miami Web AI", disposition: "non_pr_merge_card" },
+  { id: 74, bot: "Acme Web", disposition: "non_pr_merge_card" },
+  { id: 75, bot: "Acme Web", disposition: "non_pr_merge_card" },
   {
     id: 76,
     bot: "Nico",
@@ -872,7 +872,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 77,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       baseRef: "release/16.0.0-ota-2",
@@ -885,7 +885,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   { id: 78, bot: "Nico", disposition: "non_pr_merge_card" },
   {
     id: 79,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       baseRef: "release/16.0.0-ota-2",
@@ -897,7 +897,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
   },
   {
     id: 80,
-    bot: "JWC",
+    bot: "Acme",
     disposition: "removed_by_pr1_pr2",
     gateCase: baseGate({
       files: [
@@ -1358,7 +1358,7 @@ it.effect(
           childThreadId: WORKER_ID,
           parentThreadId: BOT_ID,
           parentIsBot: true,
-          parentName: "JWC",
+          parentName: "Acme",
           taskGrant: grant,
         });
 

@@ -2111,7 +2111,7 @@ it.layer(Layer.merge(McpProviderSessions.layer, NodeCrypto.layer))("OpenCode2 ad
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
-  // nuko: regression: no OpenCode run ever went live, so a Bot's calls in Julio's own turn were
+  // nuko: regression: no OpenCode run ever went live, so a Bot's calls in Alex's own turn were
   // unattested and its memory saves lost their Undo.
   const ownPrompt = `msg_t3_turn_${SESSION}:attempt:opencode2-adapter`;
   const firstStep = event("session.step.started", {

@@ -75,7 +75,7 @@ afterEach(() => {
 
 describe("PR 2 context, caching, memory, and payload efficiency", () => {
   it.effect(
-    "keeps static NUKO_BOT_RULES Codex chunks byte-stable when Julio's authority changes",
+    "keeps static NUKO_BOT_RULES Codex chunks byte-stable when Alex's authority changes",
     () =>
       Effect.gen(function* () {
         let prefs = "- Prefer concise bullet points.\n";
@@ -110,7 +110,7 @@ describe("PR 2 context, caching, memory, and payload efficiency", () => {
 
         const [authPart, restPart] = first.split("[Nuko Bot rules]");
         // Even if owner preferences quote the RSI heading, section boundaries stay exact (S15).
-        const hugeAuthority = `${authPart}\n[Bot Verified Self-Improvement Strategies (quoted in preferences)]\n${"- Large standing rule ".repeat(260)}\n\n[Nuko Bot rules]${restPart}\n\n[Bot Verified Self-Improvement Strategies (subordinate to Julio's attested rules)]\n- [context] Keep responses terse.`;
+        const hugeAuthority = `${authPart}\n[Bot Verified Self-Improvement Strategies (quoted in preferences)]\n${"- Large standing rule ".repeat(260)}\n\n[Nuko Bot rules]${restPart}\n\n[Bot Verified Self-Improvement Strategies (subordinate to Alex's attested rules)]\n- [context] Keep responses terse.`;
         const hugeEntries = nukoCodexRuleEntries(hugeAuthority);
         expect(
           Object.values(hugeEntries)

@@ -306,7 +306,7 @@ it.live(
 const handedOver = (provider: CardProvider, text: string) =>
   provider.received.reduce((count, received) => count + received.split(text).length - 1, 0);
 
-/** Julio answers while the provider is over its usage limit, so it refuses the answer's turn. */
+/** Alex answers while the provider is over its usage limit, so it refuses the answer's turn. */
 const answerRefused = (server: CardServer, provider: CardProvider, questionId: string) =>
   Effect.gen(function* () {
     provider.refuses = true;

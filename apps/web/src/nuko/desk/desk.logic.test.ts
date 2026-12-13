@@ -229,7 +229,7 @@ describe("buildMovingNow", () => {
     const rows = buildMovingNow({
       groups: groupBots([scout, worker, idle]),
       shellByKey: shellsByKey([scout, worker, idle]),
-      machineById: new Map([[HOME, "hermes-home.tail1.ts.net"]]),
+      machineById: new Map([[HOME, "laptop.tail1.ts.net"]]),
     });
     expect(
       rows.map((row) => [
@@ -239,9 +239,9 @@ describe("buildMovingNow", () => {
         deskMovingDoing(row)?.kind ?? null,
       ]),
     ).toEqual([
-      ["worker", "hermes-home", "2026-11-01T12:00:00.000Z", null],
+      ["worker", "laptop", "2026-11-01T12:00:00.000Z", null],
       ["Work remote", "the Mac", "2026-11-01T11:00:00.000Z", "stalled"],
-      ["scout", "hermes-home", "2026-11-01T10:00:00.000Z", "step"],
+      ["scout", "laptop", "2026-11-01T10:00:00.000Z", "step"],
     ]);
     expect(deskMovingDoing(rows[2]!)).toEqual({ kind: "step", text: "Reading the PR" });
   });
@@ -271,14 +271,14 @@ describe("buildMovingNow with open work that has a shell", () => {
       groups: groupBots([scout, linked, local, idle]),
       shellByKey: shellsByKey([scout, linked, local, idle]),
       machineById: new Map([
-        [HOME, "hermes-home"],
+        [HOME, "laptop"],
         [MAC, "the Mac"],
       ]),
     });
     expect(rows.map((row) => [row.title, row.machine, deskMovingDoing(row)?.kind ?? null])).toEqual(
       [
         ["linked", "the Mac", null],
-        ["local", "hermes-home", "stalled"],
+        ["local", "laptop", "stalled"],
       ],
     );
   });
@@ -711,7 +711,7 @@ describe("deskPreviewMessage", () => {
   });
   const long = `The venue confirmed Saturday at 7 PM for 8 people. ${"More details follow here. ".repeat(12)}`;
 
-  it("finds the full reply to Julio the preview was cut from, past later peer and routine replies", () => {
+  it("finds the full reply to Alex the preview was cut from, past later peer and routine replies", () => {
     const items = [
       user("r1"),
       reply("r1", long),
@@ -748,10 +748,10 @@ describe("deskPreviewMessage", () => {
 describe("deskShortMachine", () => {
   it("cuts a machine label to its short host name", () => {
     expect(
-      ["instabox-nuko-7f3a2", "hermes-home.tail1.ts.net", "buypower", "the Mac", undefined].map(
+      ["instabox-nuko-7f3a2", "laptop.tail1.ts.net", "laptop", "the Mac", undefined].map(
         deskShortMachine,
       ),
-    ).toEqual(["instabox", "hermes-home", "buypower", "the Mac", undefined]);
+    ).toEqual(["instabox", "laptop", "laptop", "the Mac", undefined]);
   });
 });
 

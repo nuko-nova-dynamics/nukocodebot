@@ -3729,7 +3729,7 @@ const main = Effect.gen(function* () {
       context: { type: "boolean", default: false },
       // nuko: who the Bots work for, as Settings sets it. The defaults send main's text from before
       // the owner setting. An empty name is unset: the text says "the user", with they pronouns.
-      "owner-name": { ...string, default: "Julio" },
+      "owner-name": { ...string, default: "Alex" },
       "owner-pronouns": { ...string, default: "he" },
       // nuko: Prints the agent and proxy shell models this harness runs, as JSON, then exits.
       models: { type: "boolean", default: false },

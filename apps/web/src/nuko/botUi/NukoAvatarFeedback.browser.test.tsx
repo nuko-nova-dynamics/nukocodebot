@@ -43,7 +43,7 @@ function reduceMotion() {
     );
 }
 
-it("perks up when Julio starts typing to the Bot, not in a side chat", async () => {
+it("perks up when Alex starts typing to the Bot, not in a side chat", async () => {
   await using _screen = await render(<Chat idle />);
   type("Side chat composer");
   expect(moving()).toBe(false);
@@ -59,7 +59,7 @@ it("shakes when a send to this Bot fails, not another Bot's", async () => {
   expect(moving()).toBe(true);
 });
 
-it("dozes once idle and left alone, and wakes when Julio types", async () => {
+it("dozes once idle and left alone, and wakes when Alex types", async () => {
   using _timers = fakeTimers();
   await using _screen = await render(<Chat idle />);
   vi.advanceTimersByTime(NUKO_DOZE_AFTER_MS - 1);

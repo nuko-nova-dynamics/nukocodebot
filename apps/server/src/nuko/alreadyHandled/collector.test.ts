@@ -208,15 +208,17 @@ describe("AlreadyHandled user-activity collector", () => {
         yield* sql`INSERT INTO nuko_routine_runs VALUES ('thread-routine')`;
 
         const snapshot = yield* collectLocalUserActivity(sql, {
-          machine: "OLED Mac",
-          environmentId: "env-oled",
+          machine: "laptop Mac",
+          environmentId: "env-laptop",
           lookbackDays: 7,
           nowMs: NOW_MS,
         });
 
         expect(snapshot.entries.map((entry) => entry.id)).toEqual(["thread-cp71a", "thread-fork"]);
         const cp71a = snapshot.entries[0]!;
-        expect(cp71a.link).toBe("[Combine CP71A PDFs \\\\](t3-thread://v2/env-oled/thread-cp71a)");
+        expect(cp71a.link).toBe(
+          "[Combine CP71A PDFs \\\\](t3-thread://v2/env-laptop/thread-cp71a)",
+        );
         expect(cp71a.settled).toBe(true);
         expect(cp71a.status).toBe("completed");
         expect(cp71a.firstUser).toContain("[quote]");
@@ -271,15 +273,19 @@ describe("AlreadyHandled user-activity collector", () => {
         let peerCalls = 0;
         let peerOnline = true;
         const peers: ReadonlyArray<PeerLinkSummary> = [
-          { environmentId: "env-oled", label: "OLED Mac (owner@example.com)", status: "reachable" },
+          {
+            environmentId: "env-laptop",
+            label: "laptop Mac (owner@example.com)",
+            status: "reachable",
+          },
         ];
 
         const makeSnapshot = (
           entries: UserActivitySnapshot["entries"],
           truncated = false,
         ): UserActivitySnapshot => ({
-          machine: "OLED Mac",
-          environmentId: "env-oled",
+          machine: "laptop Mac",
+          environmentId: "env-laptop",
           collectedAt: "2026-12-10T19:59:00.000Z",
           truncated,
           entries,
@@ -290,7 +296,7 @@ describe("AlreadyHandled user-activity collector", () => {
 
         const aggregator = makeUserActivityAggregator({
           sql,
-          localMachine: "hermes-home",
+          localMachine: "laptop",
           localEnvironmentId: "env-hermes",
           cacheTtlMs: 60_000,
           listPeers: Effect.succeed(peers),
@@ -301,11 +307,11 @@ describe("AlreadyHandled user-activity collector", () => {
               makeSnapshot(
                 [
                   {
-                    id: `t-oled-${lookbackDays}`,
+                    id: `t-laptop-${lookbackDays}`,
                     source: "nuko",
-                    machine: "OLED Mac",
-                    environmentId: "env-oled",
-                    link: "[t](t3-thread://v2/env-oled/t-oled-1)",
+                    machine: "laptop Mac",
+                    environmentId: "env-laptop",
+                    link: "[t](t3-thread://v2/env-laptop/t-laptop-1)",
                     title: "Combine CP71A PDFs With Totals",
                     project: "Personal",
                     branch: null,
@@ -339,7 +345,7 @@ describe("AlreadyHandled user-activity collector", () => {
 
         const afterRestart = makeUserActivityAggregator({
           sql,
-          localMachine: "hermes-home",
+          localMachine: "laptop",
           localEnvironmentId: "env-hermes",
           cacheTtlMs: 60_000,
           listPeers: Effect.succeed(peers),
@@ -352,16 +358,18 @@ describe("AlreadyHandled user-activity collector", () => {
         });
 
         expect(peerCalls).toBe(3); // (7,20), (1,5), and failed forceRefresh of (7,20)
-        expect(first.entries[0]?.id).toBe("t-oled-7");
-        expect(first.entries[0]?.machine).toBe("OLED Mac ([email])");
-        expect(second.machines.find((m) => m.machine === "OLED Mac ([email])")?.cached).toBe(true);
-        expect(differentWindow.entries[0]?.id).toBe("t-oled-1");
+        expect(first.entries[0]?.id).toBe("t-laptop-7");
+        expect(first.entries[0]?.machine).toBe("laptop Mac ([email])");
+        expect(second.machines.find((m) => m.machine === "laptop Mac ([email])")?.cached).toBe(
+          true,
+        );
+        expect(differentWindow.entries[0]?.id).toBe("t-laptop-1");
         expect(differentWindow.truncated).toBe(true);
         expect(first.truncated).toBe(false);
         expect(offline.entries).toHaveLength(1);
-        expect(offline.unreachableMachines).toEqual(["OLED Mac ([email])"]);
+        expect(offline.unreachableMachines).toEqual(["laptop Mac ([email])"]);
         expect(persisted.entries).toHaveLength(1);
-        expect(persisted.unreachableMachines).toEqual(["OLED Mac ([email])"]);
+        expect(persisted.unreachableMachines).toEqual(["laptop Mac ([email])"]);
       }).pipe(Effect.provide(makeSqliteLayer())),
   );
 
@@ -369,8 +377,8 @@ describe("AlreadyHandled user-activity collector", () => {
     Effect.gen(function* () {
       const envLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
         getDescriptor: Effect.succeed({
-          environmentId: EnvironmentId.make("env-oled"),
-          label: "OLED Mac",
+          environmentId: EnvironmentId.make("env-laptop"),
+          label: "laptop Mac",
           platform: { os: "darwin", arch: "arm64" },
           serverVersion: "0.1.0",
           capabilities: { terminalPanel: true },
@@ -409,7 +417,7 @@ describe("AlreadyHandled user-activity collector", () => {
 
       // 1. Local non-peer thread -> hidden and denied
       const localScope = {
-        environmentId: EnvironmentId.make("env-oled"),
+        environmentId: EnvironmentId.make("env-laptop"),
         thread: { threadId: ThreadId.make("local-thread") },
       };
       expect(yield* isEnabledWithScope(localScope)).toBe(false);
@@ -418,11 +426,11 @@ describe("AlreadyHandled user-activity collector", () => {
 
       // 2. Read-only linked client -> hidden and denied
       const readOnlyScope = {
-        environmentId: EnvironmentId.make("env-oled"),
+        environmentId: EnvironmentId.make("env-laptop"),
         client: {
           linked: true,
           peerEnvironmentId: EnvironmentId.make("env-hermes"),
-          label: "hermes-home",
+          label: "laptop",
           access: "read-only",
           senderThread: {
             environmentId: EnvironmentId.make("env-hermes"),
@@ -437,11 +445,11 @@ describe("AlreadyHandled user-activity collector", () => {
 
       // 3. Full-access linked non-Bot thread (no nukoBotTurn attestation, even with display nukoBot) -> hidden and denied
       const nonBotScope = {
-        environmentId: EnvironmentId.make("env-oled"),
+        environmentId: EnvironmentId.make("env-laptop"),
         client: {
           linked: true,
           peerEnvironmentId: EnvironmentId.make("env-hermes"),
-          label: "hermes-home",
+          label: "laptop",
           access: "full-access",
           senderThread: {
             environmentId: EnvironmentId.make("env-hermes"),
@@ -456,11 +464,11 @@ describe("AlreadyHandled user-activity collector", () => {
 
       // 4. Full-access linked Bot with nukoBotTurn attestation -> visible and allowed
       const botScope = {
-        environmentId: EnvironmentId.make("env-oled"),
+        environmentId: EnvironmentId.make("env-laptop"),
         client: {
           linked: true,
           peerEnvironmentId: EnvironmentId.make("env-hermes"),
-          label: "hermes-home",
+          label: "laptop",
           access: "full-access",
           senderThread: {
             environmentId: EnvironmentId.make("env-hermes"),
@@ -487,8 +495,8 @@ describe("AlreadyHandled user-activity collector", () => {
           ),
         ),
       );
-      expect(allowed.machine).toBe("OLED Mac");
-      expect(allowed.environmentId).toBe("env-oled");
+      expect(allowed.machine).toBe("laptop Mac");
+      expect(allowed.environmentId).toBe("env-laptop");
       expect(allowed.entries).toEqual([]);
     }),
   );

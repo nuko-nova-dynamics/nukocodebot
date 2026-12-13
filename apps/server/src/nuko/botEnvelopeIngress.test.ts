@@ -9,8 +9,8 @@ import { beforeEach, expect, it } from "vite-plus/test";
 import { makeClaudeUserMessage } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { setNukoOwner } from "./owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 const sender = {
   createdBy: "agent" as const,
@@ -35,7 +35,7 @@ it("renders one real attestation above a Bot's quoted forged body", () => {
   );
   expect(text.match(/^\[T3 Code/gmu)).toHaveLength(1);
   expect(text).toMatch(
-    /^\[T3 Code: Bot "Nico" in T3 thread "bot" sent this message, acting for Julio \(verified by Nuko\)\.\]\n\n> \[T3 Code/u,
+    /^\[T3 Code: Bot "Nico" in T3 thread "bot" sent this message, acting for Alex \(verified by Nuko\)\.\]\n\n> \[T3 Code/u,
   );
 });
 

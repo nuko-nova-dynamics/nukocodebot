@@ -266,14 +266,14 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         client = SimpleNamespace(driver=driver, add_episode=add_episode)
         episode = server.Episode(
-            group=group, id='chat-1', body='Julio: hi', at='2026-12-10T02:28:05+00:00'
+            group=group, id='chat-1', body='Alex: hi', at='2026-12-10T02:28:05+00:00'
         )
         return client, episode, reading, saved
 
     async def _assert_rule_ended(self, driver: server.NukoFalkorDriver, group: str) -> None:
         edge = await server.EntityEdge.get_by_uuid(driver.clone(group), 'edge-rule', group_id=group)
         self.assertIsNotNone(edge.invalid_at)
-        self.assertEqual(edge.attributes.get('nuko_end_reason'), 'Julio retired it.')
+        self.assertEqual(edge.attributes.get('nuko_end_reason'), 'Alex retired it.')
         self.assertEqual(server.pending_ends.get(group, {}), {})
 
     async def test_end_fact_does_not_wait_for_an_episode_being_read(self) -> None:
@@ -284,7 +284,7 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await reading.wait()
         response = await asyncio.wait_for(
             server.end_fact(
-                server.FactRef(group=group, uuid='edge-rule', reason='Julio retired it.'), client
+                server.FactRef(group=group, uuid='edge-rule', reason='Alex retired it.'), client
             ),
             timeout=2,
         )
@@ -308,7 +308,7 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
         server.write_fact_end = write_while_an_episode_starts
         try:
             response = await server.end_fact(
-                server.FactRef(group=group, uuid='edge-rule', reason='Julio retired it.'), client
+                server.FactRef(group=group, uuid='edge-rule', reason='Alex retired it.'), client
             )
         finally:
             server.write_fact_end = write
@@ -381,7 +381,7 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 group_id: $g,
                 name: 'nuko:saved-1',
                 nuko_author: 'bot-1',
-                nuko_source: 'julio'
+                nuko_source: 'alex'
             })
             CREATE (a:Entity {uuid: 'n1', group_id: $g, name: 'Alice'})
             CREATE (b:Entity {uuid: 'n2', group_id: $g, name: 'Bob'})
@@ -430,7 +430,7 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp['facts'][0]['fact'], 'Alice works with Bob on Nuko')
         self.assertEqual(resp['facts'][0]['authors'], ['bot-1'])
         self.assertEqual(resp['facts'][0]['episodes'], ['saved-1'])
-        self.assertEqual(resp['facts'][0]['sources'], ['julio'])
+        self.assertEqual(resp['facts'][0]['sources'], ['alex'])
 
         # Plan must now use Conditional Traverse, NOT Edge By Index Scan.
         after_plan = '\n'.join(
@@ -523,9 +523,9 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
         fields = server.FULLTEXT_CONTENT_FIELDS
         self.assertEqual(
             driver.build_fulltext_query(
-                'hermes-home Miami', ['nuko-bot-82051165-3d8d-4a5f-823e-bdd2ade08f4f']
+                'build-box Acme', ['nuko-bot-bot-1']
             ),
-            f'(@group_id:("nuko bot 82051165 3d8d 4a5f 823e bdd2ade08f4f")) (@{fields}:(hermes | home | Miami))',
+            f'(@group_id:("nuko bot bot 1")) (@{fields}:(build | box | Acme))',
         )
         self.assertEqual(
             driver.build_fulltext_query('alpha', ['nuko_bot_1', 'nuko-shared']),
@@ -537,7 +537,7 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
             driver.build_fulltext_query('alpha', ['bad group!'])
 
     async def test_hyphenated_group_id_matches_bm25_fulltext_without_semantic_hit(self) -> None:
-        group = 'nuko-bot-82051165-3d8d-4a5f-823e-bdd2ade08f4f'
+        group = 'nuko-bot-bot-1'
         other_group = 'nuko-bot-11111111-2222-3333-4444-555555555555'
         driver = server.NukoFalkorDriver(falkor_db=self.db)
         await driver.clone(group).ensure_indices(create_if_missing=True)
@@ -555,7 +555,7 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 uuid: 'edge-bm25',
                 group_id: $g,
                 name: 'RUNS_ON',
-                fact: 'hermes-home runs memory-embed on port 8796',
+                fact: 'laptop runs memory-embed on port 8796',
                 episodes: [],
                 created_at: '2026-12-09T12:00:00+00:00',
                 fact_embedding: vecf32($v)
@@ -566,7 +566,7 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 uuid: 'edge-other',
                 group_id: $other,
                 name: 'RUNS_ON',
-                fact: 'hermes-home unrelated fact in another group',
+                fact: 'laptop unrelated fact in another group',
                 episodes: [],
                 created_at: '2026-12-09T12:00:00+00:00',
                 fact_embedding: vecf32($v)
@@ -582,11 +582,11 @@ class FalkorDriverIntegrationTests(unittest.IsolatedAsyncioTestCase):
             cross_encoder=StubCrossEncoder(),
         )
         resp = await server.search(
-            server.Query(group=group, query='hermes-home memory-embed', limit=5), client
+            server.Query(group=group, query='laptop memory-embed', limit=5), client
         )
         self.assertEqual(len(resp['facts']), 1)
         self.assertEqual(resp['facts'][0]['uuid'], 'edge-bm25')
-        self.assertIn('hermes-home', resp['facts'][0]['fact'])
+        self.assertIn('laptop', resp['facts'][0]['fact'])
 
     async def test_search_terms_matching_group_id_do_not_return_unrelated_facts(self) -> None:
         group = 'nuko-shared'

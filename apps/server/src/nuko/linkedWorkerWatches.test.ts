@@ -41,8 +41,8 @@ import {
   repairing,
 } from "./linkedWorkerWatches.testkit.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 it.effect.each(["completed", "failed", "interrupted"])(
   "reports a %s run after an outage or a fresh follower start",
@@ -119,22 +119,22 @@ it.effect("wakes for open requests and skips requests already answered", () =>
   }),
 );
 
-// Dec 7 2026: Nico watched the JWC Bot's worker and asked Julio the same question again.
+// Dec 7 2026: Nico watched the Acme Bot's worker and asked Alex the same question again.
 it.effect(
   "a worker's question goes to the Bot that launched it; a watcher only hears it has it",
   () =>
     Effect.gen(function* () {
-      const jwc = ThreadId.make("bot-jwc");
+      const acme = ThreadId.make("bot-acme");
       const addedAt = "2026-12-07T00:00:00.000Z";
       const watches = new Map([
-        [jwc, [{ ...target, reason: "launched" as const, addedAt }]],
+        [acme, [{ ...target, reason: "launched" as const, addedAt }]],
         [botThreadId, [{ ...target, reason: "manual" as const, addedAt }]],
       ]);
-      expect(nukoLinkedWorkerOwner(watches, botThreadId, watches.get(botThreadId)![0]!)).toBe(jwc);
-      expect(nukoLinkedWorkerOwner(watches, jwc, watches.get(jwc)![0]!)).toBeUndefined();
+      expect(nukoLinkedWorkerOwner(watches, botThreadId, watches.get(botThreadId)![0]!)).toBe(acme);
+      expect(nukoLinkedWorkerOwner(watches, acme, watches.get(acme)![0]!)).toBeUndefined();
       // Two Bots that only watch it both hear the question: neither launched it.
       const manualOnly = new Map([
-        [jwc, [{ ...target, reason: "manual" as const, addedAt }]],
+        [acme, [{ ...target, reason: "manual" as const, addedAt }]],
         [botThreadId, [{ ...target, reason: "manual" as const, addedAt }]],
       ]);
       expect(nukoLinkedWorkerOwner(manualOnly, botThreadId, manualOnly.get(botThreadId)![0]!)).toBe(
@@ -164,13 +164,13 @@ it.effect(
         undefined,
         undefined,
         undefined,
-        "JWC Bot",
+        "Acme Bot",
       );
       expect(wakes.map((wake) => wake.notification.summary)).toEqual([
         "Linked worker requested an approval",
-        "Linked worker requested an answer; JWC Bot has it",
+        "Linked worker requested an answer; Acme Bot has it",
       ]);
-      expect(wakes[1]?.text).toContain("Do not ask Julio about it.");
+      expect(wakes[1]?.text).toContain("Do not ask Alex about it.");
       expect(wakes.map((wake) => wake.urgent === true)).toEqual([true, false]);
     }),
 );
@@ -560,7 +560,7 @@ it.effect("catch-up keeps only the newest reply and folds it into a single end w
 });
 
 // Dec 8 2026: "Linked worker replied and is still working. It is waiting on a delegated task."
-// woke the JWC Bot 10 times in two hours; 8 of those turns did nothing.
+// woke the Acme Bot 10 times in two hours; 8 of those turns did nothing.
 it.effect.each([
   { asks: false, now: 0 },
   { asks: true, now: 1 },

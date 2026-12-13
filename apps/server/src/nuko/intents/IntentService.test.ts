@@ -137,7 +137,7 @@ it.effect(
 );
 
 it.effect(
-  "protects Julio-set intents from non-Julio cancel, rejects secrets, and enforces 20-intent and 1,200-char caps",
+  "protects Alex-set intents from non-Alex cancel, rejects secrets, and enforces 20-intent and 1,200-char caps",
   () =>
     run(
       Effect.gen(function* () {
@@ -216,7 +216,7 @@ it.effect(
 );
 
 it.effect(
-  "surfaces standing intents only on Julio turns and restores one-fire intents on rejected or dropped starts",
+  "surfaces standing intents only on Alex turns and restores one-fire intents on rejected or dropped starts",
   () =>
     run(
       Effect.gen(function* () {

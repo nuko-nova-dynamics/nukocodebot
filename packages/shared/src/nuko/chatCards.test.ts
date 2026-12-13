@@ -302,7 +302,7 @@ describe("Nuko chat cards", () => {
     });
     nukoQuestionTicks.clear("multi");
     expect(nukoTypedAnswer(nukoQuestionTicks.get("multi"), "Friday")).toEqual({ text: "Friday" });
-    // An answered multiple-choice card shows every option Julio picked, and his words.
+    // An answered multiple-choice card shows every option Alex picked, and his words.
     const answered = card("m", "2026-12-03T10:00:00.000Z", {
       multiSelect: true,
       status: "answered",
@@ -342,7 +342,7 @@ describe("Nuko chat cards", () => {
     });
     expect(
       nukoQuestionAnswerDisplayText(
-        "> Instabox: buypower and hopper can't reach Pro.\n>\n> B. Full sign-in on each\n> Run instabox login on both\n\nB",
+        "> Instabox: laptop and box-2 can't reach Pro.\n>\n> B. Full sign-in on each\n> Run instabox login on both\n\nB",
         singleCard,
       ),
     ).toBe("B. Full sign-in on each");
@@ -385,7 +385,7 @@ describe("Nuko chat cards", () => {
       status: "answered",
       delivery: "delivered",
       unanchored: true,
-      closed: { by: "bot", reason: "Julio answered in chat" },
+      closed: { by: "bot", reason: "Alex answered in chat" },
     });
     const open = card("o", "2026-12-03T12:00:00.000Z", { unanchored: true });
 
@@ -397,7 +397,7 @@ describe("Nuko chat cards", () => {
     expect(nukoQuestionCardView(resolved)).toEqual({
       status: "closed",
       by: "bot",
-      reason: "Julio answered in chat",
+      reason: "Alex answered in chat",
     });
     expect(nukoComposerQuestions([dismissed, resolved, open]).map((q) => q.questionId)).toEqual([
       "o",

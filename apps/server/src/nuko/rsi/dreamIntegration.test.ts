@@ -250,7 +250,7 @@ describe("dreamFactCheck RSI extensions", () => {
     const raw = JSON.stringify({
       learned: [
         {
-          text: "Julio wants PR summaries under 100 words.",
+          text: "Alex wants PR summaries under 100 words.",
           from: [1],
           evidence: ["Keep PR summaries under 100 words."],
           confidence: 0.9,
@@ -266,16 +266,16 @@ describe("dreamFactCheck RSI extensions", () => {
   });
 
   it("enforces custom options (limits, minConfidence) and anti-loop fingerprint suppression", () => {
-    const fp = dreamProposalFingerprint("learned", "Julio wants PR summaries under 100 words!");
+    const fp = dreamProposalFingerprint("learned", "Alex wants PR summaries under 100 words!");
     assert.strictEqual(
       fp,
-      dreamProposalFingerprint("LEARNED", "  julio wants PR summaries under 100 words. "),
+      dreamProposalFingerprint("LEARNED", "  alex wants PR summaries under 100 words. "),
     );
 
     const raw = JSON.stringify({
       learned: [
         {
-          text: "Julio wants PR summaries under 100 words.",
+          text: "Alex wants PR summaries under 100 words.",
           from: [1],
           evidence: ["Keep PR summaries under 100 words."],
           confidence: 0.95,
@@ -521,7 +521,7 @@ describe("dreamIntegration RSI bridge", () => {
           JSON.stringify({
             learned: [
               {
-                text: "Julio prefers short updates.",
+                text: "Alex prefers short updates.",
                 from: [1],
                 evidence: ["I prefer short updates."],
                 confidence: 0.9,
@@ -628,7 +628,7 @@ describe("dreamIntegration RSI bridge", () => {
           occurrenceId: "occ:dream-skip",
           botThreadId,
           status: "skipped",
-          skipReason: "Fewer than 3 messages from Julio since the last dream.",
+          skipReason: "Fewer than 3 messages from Alex since the last dream.",
           exchangesReviewed: 2,
           workerThreadsReviewed: 0,
           proposals: null,
@@ -828,7 +828,7 @@ describe("dreamIntegration RSI bridge", () => {
         const reply1 = JSON.stringify({
           learned: [
             {
-              text: "Julio prefers concise bullet lists.",
+              text: "Alex prefers concise bullet lists.",
               from: [1],
               evidence: ["Prefer concise bullet lists."],
               confidence: 0.9,
@@ -859,7 +859,7 @@ describe("dreamIntegration RSI bridge", () => {
         });
         const settled1 = yield* verifyDreamReplyAtSettlement(reply1, persistedRun, undefined, sql);
         assert.strictEqual(settled1.kind, "attention");
-        assert.include(settled1.text, "Julio prefers concise bullet lists.");
+        assert.include(settled1.text, "Alex prefers concise bullet lists.");
         assert.notInclude(settled1.text, "Low confidence item");
         assert.include(settled1.text, "Hypotheses to test:");
         assert.include(settled1.text, "Weaknesses spotted:");
@@ -874,7 +874,7 @@ describe("dreamIntegration RSI bridge", () => {
           JSON.stringify({
             learned: [
               {
-                text: "Julio prefers concise bullet lists.",
+                text: "Alex prefers concise bullet lists.",
                 from: [1],
                 evidence: ["Prefer concise bullet lists."],
                 confidence: 0.92,
@@ -972,7 +972,7 @@ describe("dreamIntegration RSI bridge", () => {
         JSON.stringify({
           learned: [
             {
-              text: "Julio prefers short summaries.",
+              text: "Alex prefers short summaries.",
               from: [1],
               evidence: ["Always use short summaries."],
               confidence: 0.9,
@@ -982,7 +982,7 @@ describe("dreamIntegration RSI bridge", () => {
         persisted,
       );
       assert.strictEqual(outcome.kind, "attention");
-      assert.include(outcome.text, "Julio prefers short summaries.");
+      assert.include(outcome.text, "Alex prefers short summaries.");
     }),
   );
 

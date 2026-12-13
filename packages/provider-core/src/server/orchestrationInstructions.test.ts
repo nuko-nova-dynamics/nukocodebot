@@ -128,7 +128,7 @@ describe("T3 device instructions", () => {
 
   // nuko: a Bot's rules ride with the orchestration text, so they come back after compaction.
   it("send a Bot's rules on the first prompt and after compaction, not on every turn", () => {
-    const rules = "[Nuko Bot rules] Ask Julio first.";
+    const rules = "[Nuko Bot rules] Ask Alex first.";
     const cursor = (orchestrationDelivered: boolean, hasT3Mcp = true) =>
       t3OrchestrationPrompt({
         prompt: "Check the inbox.",

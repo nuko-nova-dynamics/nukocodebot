@@ -116,7 +116,7 @@ const http = NodeHttp.createServer(async (request, response) => {
         }
       : message.method === "tools/list"
         ? { tools: [{ name: "whoami", inputSchema: { type: "object" } }] }
-        : { content: [{ type: "text", text: "signed in as Julio" }] };
+        : { content: [{ type: "text", text: "signed in as Alex" }] };
   return json(response, 200, { jsonrpc: "2.0", id: message.id, result });
 });
 await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
@@ -148,7 +148,7 @@ it("signs in once on this machine, keeps the grant here and refreshes it when it
 
   const link = new URL((await pool.startSignIn(server))!);
   expect(link.pathname).toBe("/authorize");
-  // Julio approves: the authorization server sends the browser to Nuko's loopback callback.
+  // Alex approves: the authorization server sends the browser to Nuko's loopback callback.
   const callback = new URL(link.searchParams.get("redirect_uri")!);
   callback.searchParams.set("code", "approved-code");
   callback.searchParams.set("state", link.searchParams.get("state")!);
@@ -157,12 +157,12 @@ it("signs in once on this machine, keeps the grant here and refreshes it when it
   expect(pool.signedIn(server)).toBe(true);
 
   const first = await pool.call(server, "whoami", {}, 10_000);
-  expect(first.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
+  expect(first.content).toEqual([{ type: "text", text: "signed in as Alex" }]);
 
   // The access token expires: the SDK refreshes it here with the stored refresh token.
   expireNext = true;
   const refreshed = await pool.call(server, "whoami", {}, 10_000);
-  expect(refreshed.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
+  expect(refreshed.content).toEqual([{ type: "text", text: "signed in as Alex" }]);
   const files = NodeFS.readdirSync(store.folder);
   expect(files).toHaveLength(1);
   expect(NodeFS.statSync(NodePath.join(store.folder, files[0]!)).mode & 0o777).toBe(0o600);
@@ -197,8 +197,8 @@ it("refreshes once when calls find the token expired together, and never shows a
     pool.call(server, "whoami", {}, 10_000),
   ]);
   expect(both.map((result) => result.content)).toEqual([
-    [{ type: "text", text: "signed in as Julio" }],
-    [{ type: "text", text: "signed in as Julio" }],
+    [{ type: "text", text: "signed in as Alex" }],
+    [{ type: "text", text: "signed in as Alex" }],
   ]);
   expect(refreshGrants - before).toBe(1);
 
@@ -214,7 +214,7 @@ it("refreshes once when calls find the token expired together, and never shows a
 
   // A transient 500 on refresh is not cached: the next call retries and refreshes cleanly.
   const recovered = await pool.call(server, "whoami", {}, 10_000);
-  expect(recovered.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
+  expect(recovered.content).toEqual([{ type: "text", text: "signed in as Alex" }]);
 });
 
 it("signs in with the OAuth client set in Nuko's settings instead of registering one", async () => {
