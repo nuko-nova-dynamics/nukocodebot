@@ -279,7 +279,11 @@ if (suites.has("dreaming")) {
 
 if (suites.has("coverage")) {
   if (args["state-db"] === undefined) throw new Error("--suite coverage needs --state-db <copy>.");
-  const coverage = await coverageReport(args["state-db"], args.since);
+  const coverage = await coverageReport(
+    args["state-db"],
+    args.since,
+    settings.honcho?.userPeer ?? "owner",
+  );
   say();
   say("## Write coverage (the owner's messages that reached the learning engines)");
   say();

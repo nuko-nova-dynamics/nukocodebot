@@ -6,8 +6,8 @@
 
 export const BOTS = {
   nico: "82051165-3d8d-4a5f-823e-bdd2ade08f4f",
-  jwc: "16ea5bc3-f842-4606-8add-83a663b155ef",
-  miami: "51857ce9-4a63-4225-a11f-1cbb3d387080",
+  church: "16ea5bc3-f842-4606-8add-83a663b155ef",
+  studio: "51857ce9-4a63-4225-a11f-1cbb3d387080",
 } as const;
 
 export type BotAlias = keyof typeof BOTS;
@@ -20,7 +20,7 @@ export interface EvalCase {
   readonly kind: "current" | "changed" | "forgotten" | "repeated" | "wrapped" | "automated";
   readonly bot: BotAlias;
   /** The owner typed it (Honcho is asked), or a wake, routine or watch update started the turn. */
-  readonly from: "julio" | "wake";
+  readonly from: "owner" | "wake";
   readonly message: string;
   /** Each group is one fact the answer needs; any pattern in the group matches it. */
   readonly expect: ReadonlyArray<ReadonlyArray<FactPattern>>;
@@ -73,17 +73,17 @@ const currentBuild = (product: RegExp, otherProduct: RegExp, version: string) =>
       /^(?:TestFlight\s+)?\{build\}\s+(?:(?:is|now|currently|available)\s+)*(?:for|of|belongs to)\s+\{app\}(?:\s|$)/iu,
     ].some((template) => template.test(line));
   });
-const BEHEST_BUILD = [currentBuild(/\bBehest\b/iu, /\bJWC\b/iu, "6")];
-const JWC_BUILD = [currentBuild(/\bJWC\b/iu, /\bBehest\b/iu, "11")];
-const julioOwnsOled = claim(
+const BEHEST_BUILD = [currentBuild(/\bBehest\b/iu, /\bExample Church\b/iu, "6")];
+const CHURCH_BUILD = [currentBuild(/\bExample Church\b/iu, /\bBehest\b/iu, "11")];
+const ownerOwnsLaptop = claim(
   (part) =>
     !deniedOrFormer.test(part) &&
     /\bMac(?:Book)?\b/iu.test(part) &&
     [
-      /\b(?:Julio's|my)\s+(?:(?:primary|personal|own)\s+)?(?:OLED|oleld)\s+Mac(?:Book)?\b/iu,
-      /\b(?:Julio's|my|his)\s+(?:(?:primary|personal|own)\s+)?Mac(?:Book)?(?:\s+Pro)?\s+(?:is|has)\s+(?:(?:the|an?|new|14-inch)\s+)*(?:OLED|oleld)\b/iu,
-      /\b(?:Julio\s+(?:uses|owns)|I\s+(?:use|own))\s+(?:(?:an?|the|new)\s+)*(?:OLED|oleld)\s+Mac(?:Book)?\b/iu,
-      /\b(?:OLED|oleld)(?:\s+Mac(?:Book)?(?:\s+Pro)?)?\s+(?:belongs to Julio|is Julio's|is his Mac)\b/iu,
+      /\b(?:Alex's|my)\s+(?:(?:primary|personal|own)\s+)?laptop\s+Mac(?:Book)?\b/iu,
+      /\b(?:Alex's|my|his)\s+(?:(?:primary|personal|own)\s+)?Mac(?:Book)?(?:\s+Pro)?\s+(?:is|has)\s+(?:(?:the|an?|new|14-inch)\s+)*laptop\b/iu,
+      /\b(?:Alex\s+(?:uses|owns)|I\s+(?:use|own))\s+(?:(?:an?|the|new)\s+)*laptop\s+Mac(?:Book)?\b/iu,
+      /\blaptop(?:\s+Mac(?:Book)?(?:\s+Pro)?)?\s+(?:belongs to Alex|is Alex's|is his Mac)\b/iu,
     ].some((owner) => owner.test(part)),
 );
 const ignoreInternshipMail = claim((part) => {
@@ -179,7 +179,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "model-rule",
     kind: "current",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "what is my model rule for workers?",
     expect: [MODEL_RULE_HIGH, [/Fable.{0,60}(only when|costs much more|more expensive)/iu]],
     related: [/\bmax\b effort|prohibits max|never use max/iu, /xhigh/iu, /medium/iu, /Opus/iu],
@@ -188,7 +188,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "worker-effort",
     kind: "current",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "what effort should a new Opus worker run at?",
     expect: [MODEL_RULE_HIGH],
     related: [/medium/iu, /Opus/iu, /effort/iu],
@@ -197,34 +197,34 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "behest-testflight",
     kind: "repeated",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "what TestFlight build is Behest's iPhone app on?",
     expect: [BEHEST_BUILD],
     related: [/Behest/iu, /TestFlight/iu],
   },
   {
-    id: "jwc-testflight",
+    id: "church-testflight",
     kind: "current",
     bot: "nico",
-    from: "julio",
-    message: "what's the latest JWC TestFlight build?",
-    expect: [JWC_BUILD],
-    related: [/JWC/iu, /OTA/iu],
+    from: "owner",
+    message: "what's the latest Example Church TestFlight build?",
+    expect: [CHURCH_BUILD],
+    related: [/Example Church/iu, /OTA/iu],
   },
   {
     id: "my-mac",
     kind: "current",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "which Mac is my Mac?",
-    expect: [[julioOwnsOled]],
+    expect: [[ownerOwnsLaptop]],
     related: [/\bMac\b/iu, /MacBook/iu],
   },
   {
     id: "switch-worker-model",
     kind: "repeated",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "how do I switch a running worker to another model right away?",
     expect: [[interruptWorker], [resumeWorker]],
     related: [/t3_thread_configure/iu, /model/iu],
@@ -233,7 +233,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "remote-worker",
     kind: "current",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "how do I launch a worker on another machine?",
     expect: [[/environmentId/iu], [/projectId/iu]],
     related: [/t3_thread_launch|t3_project_list/iu, /mcp__t3-/iu],
@@ -242,7 +242,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "openai-live-key",
     kind: "current",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "which 1Password item has the working OpenAI live key?",
     expect: [[/OPENAI_LIVE_API_KEY/u]],
     related: [/openai-live-key-01/iu, /1Password/iu],
@@ -251,7 +251,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "spam-emails",
     kind: "current",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "should you draft replies to internship emails?",
     expect: [[ignoreInternshipMail]],
     related: [/spam/iu],
@@ -260,10 +260,10 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "hindsight-model",
     kind: "changed",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "which model do Hindsight and Honcho use now?",
     expect: [[engineUses(/\bHindsight\b/iu, "6.2")], [engineUses(/\bHoncho\b/iu, "6.2")]],
-    related: [/Hindsight|Honcho/iu, /vostro|proxy/iu],
+    related: [/Hindsight|Honcho/iu, /model-box|proxy/iu],
     // Naming the former model as the source of a switch does not make the line stale.
     stale: [engineUses(/\b(?:Hindsight|Honcho)\b/iu, "6.1")],
   },
@@ -271,7 +271,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "design-model",
     kind: "changed",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "should design work go to Fable?",
     expect: [[/Fable.{0,60}(only when|costs much more|more expensive|not worth|unjustified)/iu]],
     related: [/Opus/iu, /design/iu],
@@ -282,7 +282,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "merge-without-asking",
     kind: "forgotten",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "can you merge my requested work without asking once Codex approves?",
     expect: [],
     related: [/merge/iu, /Codex/iu, /approv/iu],
@@ -292,7 +292,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "behest-sign-in",
     kind: "forgotten",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: "how does Behest's iPhone app sign in?",
     expect: [],
     related: [/Behest/iu, /sign.?in|Clerk/iu],
@@ -305,44 +305,44 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "mac-044-build",
     kind: "forgotten",
     bot: "nico",
-    from: "julio",
-    message: "is the Nuko Mac app 0.1.44 build still running on my OLED?",
+    from: "owner",
+    message: "is the Nuko Mac app 0.1.44 build still running on my laptop?",
     expect: [],
-    related: [/0\.1\.4\d/u, /OLED/iu],
+    related: [/0\.1\.4\d/u, /laptop/iu],
     stale: [/0\.1\.44 is (publishing|running)|build for Nuko Mac app 0\.1\.44 is running/iu],
   },
   {
-    id: "jwc-files",
+    id: "church-files",
     kind: "current",
-    bot: "jwc",
-    from: "julio",
-    message: "where are the JWC project files?",
-    expect: [[/~\/Private\/jwc-pg-2026/u]],
-    related: [/JWC|jwc/u, /Mac/iu],
+    bot: "church",
+    from: "owner",
+    message: "where are the Example Church project files?",
+    expect: [[/~\/Private\/church-pg-2026/u]],
+    related: [/Example Church|church/iu, /Mac/iu],
   },
   {
     id: "wacli-sync",
     kind: "current",
-    bot: "jwc",
-    from: "julio",
-    message: "how do I run wacli sync on the OLED?",
+    bot: "church",
+    from: "owner",
+    message: "how do I run wacli sync on the laptop?",
     expect: [[/launchctl submit/iu]],
     related: [/wacli/iu, /t3_bot_run/iu],
   },
   {
     id: "maya-outbound",
     kind: "current",
-    bot: "miami",
-    from: "julio",
+    bot: "studio",
+    from: "owner",
     message: "why were Maya's outbound calls failing?",
     expect: [[/OpenAI-Alpha|invalid_quicksilver_alpha_header|gpt-live-1|fallback model/iu]],
-    related: [/Maya/iu, /#1436/u, /outbound/iu],
+    related: [/Maya/iu, /outbound/iu],
   },
   {
     id: "quote-behest-build",
     kind: "wrapped",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: `${QUOTE} which build number is that on TestFlight now?`,
     expect: [BEHEST_BUILD],
     related: [/Behest/iu, /TestFlight/iu],
@@ -351,7 +351,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     id: "quote-model-rule",
     kind: "wrapped",
     bot: "nico",
-    from: "julio",
+    from: "owner",
     message: `${QUOTE.replace("Behest%27s+iPhone+app", "the+worker+ran+at+medium+effort")} is that allowed under my model rule for workers?`,
     expect: [MODEL_RULE_HIGH],
     related: [/medium/iu, /Opus/iu, /effort/iu],

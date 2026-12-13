@@ -16,14 +16,14 @@ export interface Injected {
   /** Hindsight and Graphiti lines, in the order the turn shows them. */
   readonly memory: ReadonlyArray<string>;
   /** Honcho's "About the owner" lines. */
-  readonly julio: ReadonlyArray<string>;
+  readonly owner: ReadonlyArray<string>;
   /** Banks and graphs the turn named as not answering in time. */
   readonly missed: ReadonlyArray<string>;
   readonly outage: boolean;
 }
 
 const frameEnd = SEARCH_HINT + FOOTER;
-const noMemory = (): Injected => ({ memory: [], julio: [], missed: [], outage: false });
+const noMemory = (): Injected => ({ memory: [], owner: [], missed: [], outage: false });
 
 export function parseInjected(prompt: string, base: string): Injected {
   // The eval passes precisely the same base as the turn. A mismatch is not a recall sample.
@@ -35,11 +35,11 @@ export function parseInjected(prompt: string, base: string): Injected {
   const lines = added.slice(HEADING.length, -frameEnd.length).split("\n");
   if (lines.pop() !== "") return noMemory();
   const memory: string[] = [];
-  const julio: string[] = [];
+  const owner: string[] = [];
   let missed: string[] = [];
-  let section: "memory" | "julio" = "memory";
+  let section: "memory" | "owner" = "memory";
   for (const [index, line] of lines.entries()) {
-    if (line === aboutOwner().trimEnd() && section === "memory") section = "julio";
+    if (line === aboutOwner().trimEnd() && section === "memory") section = "owner";
     else if (line.startsWith(MISSED) && index === lines.length - 1) {
       missed = line
         .slice(MISSED.length)
@@ -49,13 +49,13 @@ export function parseInjected(prompt: string, base: string): Injected {
       try {
         const text: unknown = JSON.parse(line);
         if (typeof text !== "string") return noMemory();
-        (section === "memory" ? memory : julio).push(text);
+        (section === "memory" ? memory : owner).push(text);
       } catch {
         return noMemory();
       }
     } else return noMemory();
   }
-  return { memory, julio, missed, outage: false };
+  return { memory, owner, missed, outage: false };
 }
 
 const matchesAny = (text: string, patterns: ReadonlyArray<FactPattern>) =>
@@ -92,7 +92,7 @@ export interface CaseScore {
 }
 
 export function scoreCase(evalCase: EvalCase, injected: Injected): CaseScore {
-  const lines = [...injected.memory, ...injected.julio];
+  const lines = [...injected.memory, ...injected.owner];
   const answers = evalCase.expect.flat();
   const hitIndex = lines.findIndex((line) => matchesAny(line, answers));
   const relevant = [...answers, ...(evalCase.related ?? [])];

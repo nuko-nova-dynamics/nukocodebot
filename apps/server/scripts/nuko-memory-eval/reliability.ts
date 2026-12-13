@@ -89,7 +89,7 @@ function answer(
     };
   }
   if (path.endsWith("/conclusions/query")) {
-    return { status: 200, json: [{ content: "Julio prefers short answers.", session_id: null }] };
+    return { status: 200, json: [{ content: "Alex prefers short answers.", session_id: null }] };
   }
   if (path.includes("/messages/list")) return { status: 200, json: { items: [] } };
   return { status: 200, json: {} };
@@ -151,7 +151,7 @@ function settingsFor(urls: Record<Engine, string>): MemorySettings {
 }
 
 let messages = 0;
-const julioSays = (text: string, tag = "turn") => {
+const ownerSays = (text: string, tag = "turn") => {
   messages += 1;
   return {
     id: MessageId.make(`reliability-${tag}-${messages}`),
@@ -179,11 +179,11 @@ export interface ReliabilityRow {
 async function turn(settings: MemorySettings, withMemory?: ReturnType<typeof makeTurnMemory>) {
   const run = withMemory ?? makeTurnMemory(settings, { background: () => Effect.void });
   const started = performance.now();
-  const prompt = await Effect.runPromise(run(BOT, julioSays("where do we deploy?"), [], PROMPT));
+  const prompt = await Effect.runPromise(run(BOT, ownerSays("where do we deploy?"), [], PROMPT));
   const injected = parseInjected(prompt, PROMPT);
   return {
     ms: performance.now() - started,
-    lines: injected.memory.length + injected.julio.length,
+    lines: injected.memory.length + injected.owner.length,
     missed: injected.missed.join(", ") || "–",
     notice: injected.outage ? "memory unavailable" : "–",
   };
@@ -327,7 +327,7 @@ export async function runWriter(raw: string) {
   const withMemory = makeTurnMemory(settingsFor(urls));
   for (let index = 0; index < count; index++) {
     await Effect.runPromise(
-      withMemory(BOT, julioSays(`message ${index} to remember`, tag), [], PROMPT),
+      withMemory(BOT, ownerSays(`message ${index} to remember`, tag), [], PROMPT),
     );
   }
   if (tag === "after") {

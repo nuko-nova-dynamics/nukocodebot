@@ -22,7 +22,7 @@ const typedByOwner = (payload: Payload) =>
 
 export interface TrafficSample {
   readonly bot: string;
-  readonly julio: boolean;
+  readonly owner: boolean;
   readonly ms: number;
   readonly hindsightMs: number | undefined;
   readonly missed: number;
@@ -66,24 +66,24 @@ export async function trafficReport(
 ) {
   const samples: TrafficSample[] = [];
   for (const turn of recentTurns(stateDb, limit)) {
-    const julio = typedByOwner(turn.payload);
+    const owner = typedByOwner(turn.payload);
     const result = await Effect.runPromise(
       recallTurn(
         settings,
         engines,
         turn.bot,
-        { id: `traffic-${turn.id}`, text: turn.payload.text!, julio },
+        { id: `traffic-${turn.id}`, text: turn.payload.text!, owner },
         false,
       ),
     );
     const hindsight = result.engines.find((entry: EngineSample) => entry.engine === "hindsight");
     samples.push({
       bot: turn.bot,
-      julio,
+      owner,
       ms: result.ms,
       hindsightMs: hindsight?.ms,
       missed: result.engines.filter((entry) => entry.missed > 0 || entry.down).length,
-      lines: result.injected.memory.length + result.injected.julio.length,
+      lines: result.injected.memory.length + result.injected.owner.length,
       queryChars: result.query.length,
       injectedChars: result.injectedChars,
     });
@@ -93,8 +93,8 @@ export async function trafficReport(
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const [label, chosen] of [
-    ["Julio", samples.filter(({ julio }) => julio)],
-    ["a wake, routine or watch update", samples.filter(({ julio }) => !julio)],
+    ["the owner", samples.filter(({ owner }) => owner)],
+    ["a wake, routine or watch update", samples.filter(({ owner }) => !owner)],
     ["all", samples],
   ] as const) {
     if (chosen.length === 0) continue;

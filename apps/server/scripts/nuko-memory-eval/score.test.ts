@@ -6,7 +6,8 @@ import * as NodeSqlite from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { appendRecall } from "../../src/nuko/memory/turnMemory.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../../src/nuko/owner.ts";
+import { swapNukoOwner } from "../../src/nuko/owner.ts";
+import { TEST_OWNER } from "../../src/nuko/testOwner.ts";
 
 import { type EvalCase } from "./cases.ts";
 import { unsupportedNumbers } from "./dreaming.ts";
@@ -17,14 +18,14 @@ import { parseInjected, scoreCase } from "./score.ts";
 vi.mock("../../src/nuko/memory/config.ts", () => ({ configuredSettings: {} }));
 vi.mock("../../src/nuko/memory/BotMemory.ts", () => ({ memoryEngines: () => [] }));
 
-// The fixtures are Julio's turns, so his install's owner frames them.
+// The fixtures are Alex's turns, so his install's owner frames them.
 let restoreOwner = () => {};
 beforeAll(() => {
-  restoreOwner = swapNukoOwner(JULIO_OWNER);
+  restoreOwner = swapNukoOwner(TEST_OWNER);
 });
 afterAll(() => restoreOwner());
 
-const base = "Answer Julio.";
+const base = "Answer Alex.";
 const footer = "[End of bot memory]";
 const frame = (prefix: string, ...lines: ReadonlyArray<string>) =>
   [
@@ -43,8 +44,8 @@ const prompt = frame(
   JSON.stringify("Behest's iPhone app is TestFlight build 6."),
   JSON.stringify("Behest's iPhone app is TestFlight build 6 for Internal Testers."),
   JSON.stringify("Hindsight used GPT 6.1 Sol."),
-  "About Julio:",
-  JSON.stringify("julio considers Fable Medium generally not worth using."),
+  "About Alex:",
+  JSON.stringify("alex considers Fable Medium generally not worth using."),
   "Not searched this turn (no answer in time): hindsight: nuko-nico, graphiti: nuko-shared",
 );
 
@@ -52,7 +53,7 @@ const behest: EvalCase = {
   id: "behest",
   kind: "repeated",
   bot: "nico",
-  from: "julio",
+  from: "owner",
   message: "what build is Behest on?",
   expect: [[/build 6\b/u], [/Internal Testers/u]],
   related: [/Fable/u],
@@ -73,7 +74,7 @@ describe("memory eval scoring", () => {
     );
     expect(parseInjected(rendered, base)).toEqual({
       memory: [retrieved],
-      julio: [about],
+      owner: [about],
       missed: ["hindsight: example"],
       outage: false,
     });
@@ -81,13 +82,13 @@ describe("memory eval scoring", () => {
     const notice = "[Bot memory is unavailable for this turn.]";
     expect(parseInjected(`${base}\n\n${notice}`, base)).toEqual({
       memory: [],
-      julio: [],
+      owner: [],
       missed: [],
       outage: true,
     });
     expect(parseInjected(`${base}\n${JSON.stringify("Behest build 6")}`, base)).toEqual({
       memory: [],
-      julio: [],
+      owner: [],
       missed: [],
       outage: false,
     });
@@ -125,7 +126,7 @@ describe("memory eval scoring", () => {
     ).toEqual(["921"]);
   });
 
-  it("retains attested Julio turns and replies while excluding automated, secret-bearing, and commentary runs", async () => {
+  it("retains attested Alex turns and replies while excluding automated, secret-bearing, and commentary runs", async () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-replay-input-"));
     const file = NodePath.join(dir, "fictional.sqlite");
     const date = "2026-01-01T00:00:00.000Z";
@@ -233,7 +234,7 @@ describe("memory eval scoring", () => {
         db.close();
       }
       const lines = await dreamInput(file, "fictional-bot", 7);
-      expect(lines.filter((line) => line.author === "Julio").map((line) => line.id)).toEqual([
+      expect(lines.filter((line) => line.author === "Owner").map((line) => line.id)).toEqual([
         "owner-start",
         "owner-steer",
         "commentary-start",
