@@ -285,14 +285,15 @@ export function gitFetch(repo: string, ...args: string[]) {
 
 export const refspec = (branch: string) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
 
-export function loadWindowsServiceEnv(root: string) {
+/** Sets each KEY=value of `<root>/service.env`; with `override` false, only keys not yet set. */
+export function loadWindowsServiceEnv(root: string, override = true) {
   const file = NodePath.join(root, "service.env");
   if (!NodeFS.existsSync(file)) return;
   for (const line of NodeFS.readFileSync(file, "utf8").split(/\r?\n/)) {
     if (/^\s*(#|$)/.test(line)) continue;
     const match = /^([a-zA-Z_][a-zA-Z0-9_]*)=(.*)$/.exec(line);
     if (!match) throw new Error(`Use KEY=value lines in ${file}.`);
-    process.env[match[1]!] = match[2];
+    if (override || process.env[match[1]!] === undefined) process.env[match[1]!] = match[2];
   }
 }
 
