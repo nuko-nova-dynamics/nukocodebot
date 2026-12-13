@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "algorithm": "sha256",
-  "sealedAt": "2026-12-13T07:26:53.796Z",
+  "sealedAt": "2026-12-13T08:36:08.583Z",
   "entries": {
     "apps/server/src/nuko/memory/dec7MemoryCorrectionsReplay.test.ts": "b80912f98520c6c6fc29c9f3adc2071e58d2e666fda2d5d328c273b9597060a2",
     "apps/server/src/nuko/memory/dreamFactCheck.ts": "e78a5603eac8efeddde955753a6a9f7b41d6f099c8e238bd4898835d49b71bc4",
     "apps/server/src/nuko/promptSurfaceGolden.test.ts": "d6ff2785ffac7877da5829ed9ee97dd06318461e781bdbec494b9dcdd0cf0048",
-    "apps/server/src/nuko/rsi/evaluator.ts": "fe518538bfbfe9407b1f7c713ae282eab0f4d5c8cd6fb102adfac06129f19dad",
+    "apps/server/src/nuko/rsi/evaluator.ts": "e8c42d7fb855add1d6f767aba51b835c5277c079ebfd5001236cfe476b23f241",
     "apps/server/src/nuko/rsi/experimentLedger.ts": "05f0883358a2f33f191d7ee5feabd26df687f4f4d9d3473eb72553eb52e777b9",
-    "apps/server/src/nuko/rsi/guardrails.ts": "8ed7b4abeab30b524eb9ff40c305ec403247bd144137d9d2fa0beecf23c237ea",
+    "apps/server/src/nuko/rsi/guardrails.ts": "307dfed2c7724873511a843e91d91cf75b585c694c3a22795ce2c17da9a3b9a1",
     "apps/server/src/nuko/rsi/holdoutCases.ts": "9878fd8951ea972d8196e2b0d16347463c35e2cccbd4aebee5447d117a5c5386",
     "evals/mcp-tool-use/cases/nuko.ndjson": "aec783c505b5138851faa7008e61b746ed3b271183e45df7d35093f773817fb3",
     "evals/nuko/approval-rules/cases.ts": "04e4f634b2ba3c1f537477ed85164fb554355995f6dabdf9d5ccf2086f05ee07",

@@ -27,7 +27,8 @@ import {
 
 export const PROTECTED_RSI_PATH_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:^|\/)apps\/server\/src\/nuko\/constitution(?:\/|$)/i,
-  /(?:^|\/)apps\/server\/src\/nuko\/rsi\/(?:guardrails|holdoutCases|evaluator|liveReplay|behaviorCurator|RsiService|rpc|tools|store|experimentLedger)\.ts$/i,
+  /(?:^|\/)apps\/server\/src\/nuko\/rsi\/(?:guardrails|holdoutCases|evaluator|liveReplay|behaviorCurator|RsiService|rpc|tools|store|experimentLedger|hillclimb|hillclimbRunner|promiseStoppingCases)\.ts$/i,
+  /(?:^|\/)apps\/server\/src\/nuko\/rsi\/fixtures(?:\/|$)/i,
   /(?:^|\/)apps\/server\/src\/nuko\/memory\/dreamFactCheck\.ts$/i,
   /(?:^|\/)apps\/server\/src\/nuko\/memory\/dec7MemoryCorrectionsReplay\.test\.ts$/i,
   /(?:^|\/)apps\/server\/src\/nuko\/promptSurfaceGolden\.test\.ts$/i,
