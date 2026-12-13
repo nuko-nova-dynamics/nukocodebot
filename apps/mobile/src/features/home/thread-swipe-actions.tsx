@@ -25,7 +25,7 @@ import type {
   StyleProp,
   ViewStyle,
 } from "react-native";
-import { Platform, Pressable, View, useWindowDimensions } from "react-native";
+import { I18nManager, Platform, Pressable, View, useWindowDimensions } from "react-native";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
@@ -606,7 +606,9 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
   );
 }
 
-const ACTION_LAYER_STYLE = { position: "absolute", top: 0, bottom: 0, right: 0 } as const;
+// The row slides off its physical right edge; `start` is that edge in right-to-left layouts.
+const PHYSICAL_RIGHT = I18nManager.isRTL ? ({ start: 0 } as const) : ({ end: 0 } as const);
+const ACTION_LAYER_STYLE = { position: "absolute", top: 0, bottom: 0, ...PHYSICAL_RIGHT } as const;
 
 function SwipeActionSlot({
   actionOpacity,
@@ -626,7 +628,7 @@ function SwipeActionSlot({
     position: "absolute",
     top: 0,
     bottom: 0,
-    right: 0,
+    ...PHYSICAL_RIGHT,
     width: Math.max(0, -translation.value),
     overflow: "hidden",
   }));
