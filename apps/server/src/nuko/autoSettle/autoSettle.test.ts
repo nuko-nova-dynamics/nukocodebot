@@ -26,6 +26,8 @@ import { makeBotAutoSettleService } from "./service.ts";
 import { evaluateTier0, extractLastSubstantiveReport } from "./tier0.ts";
 import { classifyGrayCase, resolveAutoSettleModels } from "./tier1.ts";
 import { BOT_A, baseCandidate, NOW_MS } from "./autoSettle.testkit.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
 describe("BotAutoSettle Tier 0", () => {
   it("settles a completed, delivered, quiet Bot worker with merged/no open PRs at Tier 0", () => {
@@ -68,14 +70,39 @@ describe("BotAutoSettle Tier 0", () => {
   });
 
   it("reads a report that waits on the owner by name as needing a decision", () => {
-    const decision = evaluateTier0(
-      baseCandidate({ finalReportText: "PR #702 is green. It needs Alex's approval to merge." }),
-      NOW_MS,
-      { sweepBotThreadId: BOT_A },
-    );
-    assert.strictEqual(decision.action, "gray");
-    if (decision.action === "gray") {
-      assert.strictEqual(decision.matchedSignal, "needs_decision");
+    const restore = swapNukoOwner(TEST_OWNER);
+    try {
+      const decision = evaluateTier0(
+        baseCandidate({ finalReportText: "PR #702 is green. It needs Alex's approval to merge." }),
+        NOW_MS,
+        { sweepBotThreadId: BOT_A },
+      );
+      assert.strictEqual(decision.action, "gray");
+      if (decision.action === "gray") {
+        assert.strictEqual(decision.matchedSignal, "needs_decision");
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not read another name's approval in a finished report as waiting on the owner", () => {
+    const restore = swapNukoOwner(TEST_OWNER);
+    try {
+      const decision = evaluateTier0(
+        baseCandidate({
+          finalReportText:
+            'I changed the tooltip to say "This needs GitHub\'s approval." All checks passed.',
+        }),
+        NOW_MS,
+        { sweepBotThreadId: BOT_A },
+      );
+      assert.notStrictEqual(
+        decision.action === "gray" ? decision.matchedSignal : undefined,
+        "needs_decision",
+      );
+    } finally {
+      restore();
     }
   });
 

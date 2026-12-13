@@ -209,4 +209,14 @@ describe("fleetLoadPreference", () => {
       ["model-box", "home-server"],
     );
   });
+
+  it("matches configured hosts written the way the host label is shown", () => {
+    const order: FleetHostOrder = {
+      preferred: [],
+      last: [],
+      lightOnly: ["T3 Code · Model-Box"],
+    };
+
+    assert.isTrue(isLightWorkOnlyMachine("T3 Code · model-box", order));
+  });
 });

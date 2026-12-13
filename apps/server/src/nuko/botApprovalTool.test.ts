@@ -676,6 +676,46 @@ it.effect("forwards the calling Bot's attested targets to linked peer workers", 
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("keeps an older linked worker's owner-only reason under the new field names", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
+    const environmentId = EnvironmentId.make("env-remote");
+    world.watches.set(botId, [
+      { threadId: workerId, environmentId, reason: "launched", addedAt: DateTime.formatIso(at) },
+    ]);
+    // A worker on a build from before the rename sends onlyJulio / forJulio / askedJulio.
+    const olderWorkerPage = {
+      approvals: [
+        {
+          threadId: workerId,
+          title: "Worker",
+          requestId: RuntimeRequestId.make("older"),
+          kind: "command",
+          decisions: ["decline"],
+          feedback: false,
+          onlyJulio: "Only the owner can approve a push to main.",
+          askedJulio: "Push to main? Yes / No",
+        },
+      ],
+    };
+    const result = yield* world
+      .asBot(nukoApprovalActions.list({ action: "list", environmentId }))
+      .pipe(
+        Effect.provide(
+          Layer.mock(PeerForwarding)({
+            call: () => Effect.succeed(olderWorkerPage) as never,
+          }),
+        ),
+      );
+    const approval = result.approvals.find((a) => a.requestId === "older");
+    expect(approval?.onlyOwner).toBe("Only the owner can approve a push to main.");
+    expect(approval?.askedOwner).toBe("Push to main? Yes / No");
+    expect(approval).not.toHaveProperty("onlyJulio");
+    expect(approval).not.toHaveProperty("askedJulio");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("keeps both of two approval questions asked concurrently", () =>
   Effect.gen(function* () {
     let stored: ReadonlyArray<NukoApprovalQuestion> = [];

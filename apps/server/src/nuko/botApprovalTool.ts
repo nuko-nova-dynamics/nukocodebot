@@ -109,9 +109,35 @@ const Approval = Schema.Struct({
   onlyOwner: Schema.optional(Schema.String),
   forOwner: Schema.optional(Schema.String),
   askedOwner: Schema.optional(Schema.String),
+  /**
+   * The same three fields under the names a linked worker sent before they were renamed. A Bot
+   * reads them through `withOwnerKeys`, so an upgraded Bot keeps an older worker's owner-only
+   * reasons. Remove once every linked machine runs a build with the new names.
+   */
+  onlyJulio: Schema.optional(Schema.String),
+  forJulio: Schema.optional(Schema.String),
+  askedJulio: Schema.optional(Schema.String),
   outsideOnlyTargets: Schema.optional(Schema.Array(Schema.String)),
 });
 type Approval = typeof Approval.Type;
+
+/** An approval from a linked worker, with fields under their old names moved to the new ones. */
+export const withOwnerKeys = ({
+  onlyJulio,
+  forJulio,
+  askedJulio,
+  ...approval
+}: Approval): Approval => {
+  const onlyOwner = approval.onlyOwner ?? onlyJulio;
+  const forOwner = approval.forOwner ?? forJulio;
+  const askedOwner = approval.askedOwner ?? askedJulio;
+  return {
+    ...approval,
+    ...(onlyOwner === undefined ? {} : { onlyOwner }),
+    ...(forOwner === undefined ? {} : { forOwner }),
+    ...(askedOwner === undefined ? {} : { askedOwner }),
+  };
+};
 
 const Parameters = Schema.Struct({
   action: Schema.Literals(["list", "respond", "ask"]),
@@ -1045,7 +1071,9 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
         });
         const matched =
           "approvals" in listed
-            ? listed.approvals.find((approval) => approval.requestId === requestId)
+            ? listed.approvals
+                .map(withOwnerKeys)
+                .find((approval) => approval.requestId === requestId)
             : undefined;
         if (
           matched !== undefined &&
@@ -1114,7 +1142,7 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
     } else if ("approvals" in page.success) {
       checked.add(threadId);
       for (const rawApproval of page.success.approvals) {
-        let approval: Approval = { ...rawApproval, environmentId };
+        let approval: Approval = { ...withOwnerKeys(rawApproval), environmentId };
         if (
           rules !== undefined &&
           rules.rules.length > 0 &&

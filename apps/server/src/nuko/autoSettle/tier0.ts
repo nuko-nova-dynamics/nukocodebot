@@ -1,3 +1,4 @@
+import { nukoOwner } from "../owner.ts";
 import type { BotWorkerSettlementCandidate, SettlementDecision } from "./types.ts";
 
 /** Quiet period (10 min): clears all active handoffs (<=4.3m) and settles well before 58m /compact. */
@@ -30,14 +31,27 @@ const GRAY_SIGNAL_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re:
     re: /\b(?:i'?m\s+holding\b|holding:|on\s+hold\b|paused\s+for)\b/iu,
   },
   {
-    label: "needs_decision",
-    re: /\b(?:you\s+need\s+to\s+decide|need(?:s)?\s+(?:your|\w+'s|owner'?s?|a)\s+(?:decision|approval|confirmation|input|go-ahead)|pending\s+(?:approval|decision|confirmation|reply|answer|response))\b/iu,
-  },
-  {
     label: "blocked_on_reply",
     re: /\b(?:until\s+(?:you|the\s+bot|\w+)\s+(?:replies?|responds?|answers?|confirms?|approves?|sends?\s+the\s+next))\b/iu,
   },
 ];
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+const needsDecisionPatterns = new Map<string, RegExp>();
+
+/** "needs your / the owner's / <owner name>'s / a decision", or a pending approval or answer. */
+const needsDecisionPattern = (ownerName: string): RegExp => {
+  const cached = needsDecisionPatterns.get(ownerName);
+  if (cached !== undefined) return cached;
+  const name = ownerName === "" ? "" : `|${escapeRegExp(ownerName)}'?s?`;
+  const pattern = new RegExp(
+    String.raw`\b(?:you\s+need\s+to\s+decide|need(?:s)?\s+(?:your|owner'?s?|the\s+owner'?s?|a${name})\s+(?:decision|approval|confirmation|input|go-ahead)|pending\s+(?:approval|decision|confirmation|reply|answer|response))\b`,
+    "iu",
+  );
+  needsDecisionPatterns.set(ownerName, pattern);
+  return pattern;
+};
 
 const parseMs = (iso: string | null | undefined): number | null => {
   if (iso === null || iso === undefined || iso === "") return null;
@@ -295,7 +309,13 @@ export const evaluateTier0 = (
     };
   }
 
-  for (const pattern of GRAY_SIGNAL_PATTERNS) {
+  // needs_decision is checked where it always was: just before blocked_on_reply.
+  const patterns = [
+    ...GRAY_SIGNAL_PATTERNS.slice(0, -1),
+    { label: "needs_decision", re: needsDecisionPattern(nukoOwner().name.trim()) },
+    ...GRAY_SIGNAL_PATTERNS.slice(-1),
+  ];
+  for (const pattern of patterns) {
     if (pattern.re.test(report)) {
       return {
         action: "gray",

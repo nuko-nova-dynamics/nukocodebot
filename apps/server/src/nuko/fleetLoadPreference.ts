@@ -126,7 +126,7 @@ export interface FleetHostOrder {
 const hostList = (value: string | undefined): ReadonlyArray<string> =>
   (value ?? "")
     .split(",")
-    .map((name) => name.trim().toLowerCase())
+    .map((name) => name.trim())
     .filter((name) => name !== "");
 
 export const FLEET_HOST_ORDER: FleetHostOrder = {
@@ -138,9 +138,10 @@ export const FLEET_HOST_ORDER: FleetHostOrder = {
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 const labelNames = (label: string, name: string): boolean =>
-  new RegExp(String.raw`(?:^|[^a-z0-9])${escapeRegExp(name)}(?:$|[^a-z0-9])`, "u").test(
-    normalizeMachineLabel(label),
-  );
+  new RegExp(
+    String.raw`(?:^|[^a-z0-9])${escapeRegExp(normalizeMachineLabel(name))}(?:$|[^a-z0-9])`,
+    "u",
+  ).test(normalizeMachineLabel(label));
 
 /** Hosts reserved for light work only (excluded from automatic heavy worker recommendations). */
 export const isLightWorkOnlyMachine = (
