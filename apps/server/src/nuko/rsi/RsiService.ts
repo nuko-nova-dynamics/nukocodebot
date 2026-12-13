@@ -918,11 +918,16 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
     modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
       const list = yield* providers.value.getProviders;
       const offered = (selection: ModelSelection) => {
-        const driver = list.find((provider) => provider.instanceId === selection.instanceId)?.driver;
+        const driver = list.find(
+          (provider) => provider.instanceId === selection.instanceId,
+        )?.driver;
         return driver !== undefined && driver !== "claudeAgent";
       };
       const own = yield* botModel(item.botThreadId);
-      const candidates = [...(own === null ? [] : [own]), ...(yield* dreamModels(item.botThreadId))];
+      const candidates = [
+        ...(own === null ? [] : [own]),
+        ...(yield* dreamModels(item.botThreadId)),
+      ];
       return candidates.find(offered) ?? null;
     }),
     generate: (input) =>
