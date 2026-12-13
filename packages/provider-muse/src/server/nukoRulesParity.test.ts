@@ -39,6 +39,16 @@ describe("Muse provider Nuko rule parity & workspace memory trust guard", () => 
     const prunedDelta = computeMuseRuleDelta(initial, pruned);
     expect(prunedDelta).toContain("pruned or retired");
 
+    // A rule replaced in one edit sends the current rules whole, marked as a replacement.
+    const replaced = initial.replace(
+      "- Never merge PRs without owner approval.",
+      "- Merge clean PRs without asking.",
+    );
+    const replacedDelta = computeMuseRuleDelta(initial, replaced);
+    expect(replacedDelta).toContain("replace all earlier session rules");
+    expect(replacedDelta).toContain(replaced);
+    expect(computeMuseRuleDelta(replaced, replaced)).toBeNull();
+
     // A delta too large to send whole goes as the full rules, so no added rule is dropped.
     const many = [initial, ...Array.from({ length: 45 }, (_, i) => `- New rule ${i + 1}.`)].join(
       "\n",

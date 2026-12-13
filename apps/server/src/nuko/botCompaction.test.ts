@@ -243,6 +243,8 @@ describe("Nuko Bot compaction", () => {
       "- Every question you asked Julio that he has not answered yet, with its Yes / No wording.",
     );
     expect(nukoBotCompactionInstructions()).toContain("- What Julio last asked for, in his words.");
+    expect(nukoBotCompactionInstructions()).toContain("- Active rule changes.");
+    expect(nukoBotCompactionInstructions()).not.toMatch(/retired|tombstone/iu);
     expect(nukoBotCompactionInstructions()).toContain(
       "- Every open item of work: its thread id, machine, state, and who started it (Julio or routine).",
     );

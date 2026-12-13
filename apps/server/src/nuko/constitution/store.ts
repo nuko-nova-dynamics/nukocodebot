@@ -95,7 +95,7 @@ export interface ConstitutionStore {
   ) => Effect.Effect<void, SqlError.SqlError>;
   readonly readAttestedPreferences: (botThreadId: ThreadId) => string;
   readonly listActiveSharedRules: () => ReadonlyArray<LineageRuleEntry>;
-  /** The newest tombstones (shared, plus this Bot's), capped for the session prompt. */
+  /** The newest tombstones (shared, plus this Bot's), capped at the lineage bundle limit. */
   readonly listTombstones: (
     botThreadId?: ThreadId | undefined,
   ) => ReadonlyArray<LineageTombstoneEntry>;

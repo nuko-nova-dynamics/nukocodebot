@@ -132,6 +132,12 @@ export const computeMuseRuleDelta = (
   if (addedOrChanged.length === 0) {
     return "[Nuko rule update since session start]\nEarlier session rules were pruned or retired; follow only active owner instructions and ignore retired rules.\n[End of Nuko rule update]";
   }
+  // nuko: a rule replaced in one edit sends the current rules whole, marked as replacing the old ones;
+  // the added line alone would leave the superseded rule in effect.
+  const nextLines = new Set(next.split(/\r?\n/u).map((line) => line.trim()));
+  if ([...prevLines].some((line) => !nextLines.has(line))) {
+    return `[Nuko rule update since session start]\nThe rules below replace all earlier session rules; drop any earlier rule not listed.\n${next}\n[End of Nuko rule update]`;
+  }
   const delta = addedOrChanged.join("\n");
   // A delta too large to send whole goes as the full rules, so nothing is marked sent unsent.
   if (addedOrChanged.length > 40 || delta.length > 3_500) return next;

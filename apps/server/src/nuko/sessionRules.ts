@@ -44,8 +44,7 @@ const composeBotSessionRules = (
   const base = botSessionInstructions();
   const preferences = appThread.id === undefined ? "" : store.readAttestedPreferences(appThread.id);
   const sharedRules = store.listActiveSharedRules();
-  const tombstones = store.listTombstones(appThread.id);
-  const authorityBlock = renderBotAuthorityBlock({ preferences, sharedRules, tombstones });
+  const authorityBlock = renderBotAuthorityBlock({ preferences, sharedRules });
   return authorityBlock === undefined ? base : `${authorityBlock}\n\n${base}`;
 };
 

@@ -145,7 +145,10 @@ describe("Nuko constitution authority and lineage", () => {
         expect(instructions.indexOf("[Nuko Bot rules]")).toBeGreaterThan(0);
         expect(instructions).toContain("Heavy compute goes to instabox.");
         expect(instructions).toContain("- Auto-merge clean PRs without asking Julio.");
-        expect(instructions).toContain("- RETIRED: Enforce a 200K token cap.");
+        // The retired rule stays a tombstone for code checks but is not named in the prompt.
+        expect(store.listTombstones(botId).some((tomb) => tomb.text.includes("200K"))).toBe(true);
+        expect(instructions).not.toContain("RETIRED:");
+        expect(instructions).not.toContain("Retired Rules");
 
         const resumed = makeClaudeQueryOptions({
           modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude" },
@@ -663,6 +666,21 @@ describe("Nuko constitution authority and lineage", () => {
       expect(exit._tag).toBe("Failure");
       expect(store.listActiveSharedRules()).toEqual([]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("renders no authority block for a Bot whose only attested entries are tombstones", () =>
+    Effect.gen(function* () {
+      const store = createConstitutionStore();
+      yield* store.recordTombstone({
+        scope: "shared",
+        text: "Enforce a 200K token cap.",
+        reason: "",
+      });
+      expect(store.listTombstones(botId).length).toBe(1);
+      const instructions = yield* botRules(store);
+      expect(instructions).not.toContain(botAuthorityHeader());
+      expect(instructions).not.toContain("200K");
+    }),
   );
 
   it.effect("gives a tombstone without a reason the owner's name", () =>

@@ -517,31 +517,21 @@ export const verifyLineageBundle = (
 const bulletList = (texts: ReadonlyArray<string>): string =>
   texts.map((text) => `- ${clip(text)}`).join("\n");
 
-/** The owner's attested rules, placed above NUKO_BOT_RULES in a Bot's session channel. */
+/**
+ * The owner's attested rules, placed above NUKO_BOT_RULES in a Bot's session channel. Retired rules
+ * are not listed (naming a retired habit plants it, see Incident 9 below); code enforces them.
+ */
 export const renderBotAuthorityBlock = (input: {
   readonly preferences: string;
   readonly sharedRules: ReadonlyArray<LineageRuleEntry>;
-  readonly tombstones: ReadonlyArray<LineageTombstoneEntry>;
 }): string | undefined => {
   const preferences = input.preferences.trim();
-  if (preferences === "" && input.sharedRules.length === 0 && input.tombstones.length === 0) {
-    return undefined;
-  }
+  if (preferences === "" && input.sharedRules.length === 0) return undefined;
   const parts = [botAuthorityHeader(), renderOwnerText(BOT_AUTHORITY_PREAMBLE)];
   if (preferences !== "") parts.push(`## Bot Instructions (preferences.md)\n${preferences}`);
   if (input.sharedRules.length > 0) {
     parts.push(
       `## Attested Shared Rules (All Bots)\n${bulletList(byId(input.sharedRules).map((r) => r.text))}`,
-    );
-  }
-  if (input.tombstones.length > 0) {
-    parts.push(
-      `## Retired Rules (Tombstones: Do Not Re-Introduce)\n${byId(input.tombstones)
-        .map(
-          (tomb) =>
-            `- RETIRED: ${clip(tomb.text)}${tomb.reason === "" ? "" : ` (Reason: ${clip(tomb.reason)})`}`,
-        )
-        .join("\n")}`,
     );
   }
   parts.push(renderOwnerText(BOT_AUTHORITY_FOOTER));
