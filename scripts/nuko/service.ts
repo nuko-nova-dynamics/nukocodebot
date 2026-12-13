@@ -34,6 +34,7 @@ import {
   releaseFile,
   releaseWindow,
   refreshMaintenance,
+  refreshUserUnit,
   removeWorktree,
   resumeLaunches,
   returnRequest,
@@ -169,29 +170,18 @@ function placeLaunchAgent(jobs: string, label: string) {
 
 /** Brings an installed catch-up schedule up to `build`'s, so an update can change it. */
 function refreshCatchUpSchedule(build: string) {
-  const jobs = NodePath.join(build, "scripts", "nuko");
   if (platform === "linux") {
-    const timer = NodePath.join(systemdFolder(), "nuko-catch-up.timer");
-    if (!NodeFS.existsSync(timer)) return;
-    const previous = NodeFS.readFileSync(timer, "utf8");
-    const next = NodeFS.readFileSync(NodePath.join(jobs, "systemd", "nuko-catch-up.timer"), "utf8");
-    if (previous === next) return;
-    NodeFS.writeFileSync(timer, next);
-    try {
+    refreshUserUnit(systemdFolder(), build, "nuko-catch-up.timer", () => {
       checked(repo, "systemctl", ["--user", "daemon-reload"]);
       // A timer someone stopped stays stopped.
       checked(repo, "systemctl", ["--user", "try-restart", "nuko-catch-up.timer"]);
-    } catch (error) {
-      // The old file makes the next update try again.
-      NodeFS.writeFileSync(timer, previous);
-      throw error;
-    }
+    });
   } else if (platform === "darwin") {
     const label = "com.nukonova.nuko.catch-up";
     const domain = `gui/${process.getuid!()}`;
     // A job someone unloaded stays unloaded; the installer loads it.
     if (run(repo, "launchctl", ["print", `${domain}/${label}`]).status === 0)
-      placeLaunchAgent(jobs, label);
+      placeLaunchAgent(NodePath.join(build, "scripts", "nuko"), label);
   }
 }
 
@@ -228,8 +218,21 @@ function placeJobs(build: string) {
 }
 
 /** Refreshes the installed maintenance scripts and catch-up schedule from `build`. */
+/** A reload applies `build`'s server unit settings, such as its oomd preference, to the running server. */
+function refreshServerUnit(build: string, note: (message: string) => void) {
+  if (platform !== "linux") return;
+  try {
+    refreshUserUnit(systemdFolder(), build, "nuko.service", () =>
+      checked(repo, "systemctl", ["--user", "daemon-reload"]),
+    );
+  } catch (error) {
+    note(`Could not refresh the server unit: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
 function refreshJobs(build: string, note: (message: string) => void) {
   refreshMaintenance(root, build, repo);
+  refreshServerUnit(build, note);
   try {
     refreshCatchUpSchedule(build);
   } catch (error) {
@@ -277,6 +280,10 @@ await job(
   root,
   "update",
   async ({ result, step, note, once, adopt }) => {
+    // The updater that installed this build was the previous build's, which did not refresh the
+    // server unit. Every run does it first, so it lands on the next scheduled run.
+    const installed = existingBuild(root, "current");
+    if (action === "update" && installed && !dryRun && !sandbox) refreshServerUnit(installed, note);
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);

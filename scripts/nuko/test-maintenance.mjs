@@ -36,6 +36,7 @@ import {
   nextQuietTime,
   pointLink,
   refreshMaintenance,
+  refreshUserUnit,
   releaseWindow,
   requestWatch,
   restartMoment,
@@ -629,6 +630,44 @@ NodeTest.test("build pointers, acceptance check, and missing maintenance script 
     NodeAssert.strict.deepEqual(NodeFS.readdirSync(installed), ["serve.sh"]);
   });
 });
+
+NodeTest.test(
+  "an update refreshes the installed server unit and keeps it on a failed reload",
+  () => {
+    const repoUnit = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "systemd", "nuko.service"),
+      "utf8",
+    );
+    NodeAssert.match(repoUnit, /^ManagedOOMPreference=avoid$/m);
+    withTempDir("nuko-unit-", (root) => {
+      const folder = NodePath.join(root, "systemd-user");
+      const build = NodePath.join(root, "build");
+      const units = NodePath.join(build, "scripts", "nuko", "systemd");
+      NodeFS.mkdirSync(folder);
+      NodeFS.mkdirSync(units, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(units, "nuko.service"), repoUnit);
+      const installed = NodePath.join(folder, "nuko.service");
+      let reloads = 0;
+      const reload = () => void reloads++;
+      // A host that never installed the server keeps it uninstalled.
+      NodeAssert.strict.equal(refreshUserUnit(folder, build, "nuko.service", reload), false);
+      NodeAssert.strict.equal(NodeFS.existsSync(installed), false);
+      NodeFS.writeFileSync(installed, "[Service]\nExecStart=old\n");
+      NodeAssert.strict.throws(
+        () =>
+          refreshUserUnit(folder, build, "nuko.service", () => {
+            throw new Error("reload failed");
+          }),
+        /reload failed/,
+      );
+      NodeAssert.strict.equal(NodeFS.readFileSync(installed, "utf8"), "[Service]\nExecStart=old\n");
+      NodeAssert.strict.equal(refreshUserUnit(folder, build, "nuko.service", reload), true);
+      NodeAssert.strict.equal(NodeFS.readFileSync(installed, "utf8"), repoUnit);
+      NodeAssert.strict.equal(refreshUserUnit(folder, build, "nuko.service", reload), false);
+      NodeAssert.strict.equal(reloads, 1);
+    });
+  },
+);
 
 NodeTest.test(
   "button requests handle skips, missing Node, invalid/moved targets, lock requeue, and git secret redaction",

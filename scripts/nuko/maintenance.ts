@@ -47,6 +47,30 @@ export function atomicJson(file: string, data: unknown, retryRename = false) {
   }
 }
 
+/**
+ * Replaces an installed user unit with `build`'s copy when they differ, then calls `reload`.
+ * A unit that is not installed stays uninstalled. A failed reload puts the old file back, so the
+ * next update tries again. Returns whether the unit changed.
+ */
+export function refreshUserUnit(folder: string, build: string, unit: string, reload: () => void) {
+  const target = NodePath.join(folder, unit);
+  if (!NodeFS.existsSync(target)) return false;
+  const previous = NodeFS.readFileSync(target, "utf8");
+  const next = NodeFS.readFileSync(
+    NodePath.join(build, "scripts", "nuko", "systemd", unit),
+    "utf8",
+  );
+  if (previous === next) return false;
+  NodeFS.writeFileSync(target, next);
+  try {
+    reload();
+  } catch (error) {
+    NodeFS.writeFileSync(target, previous);
+    throw error;
+  }
+  return true;
+}
+
 export function refreshMaintenance(root: string, build: string, repo: string) {
   const target = NodePath.join(root, "maintenance");
   const source = NodePath.join(build, "scripts", "nuko");
