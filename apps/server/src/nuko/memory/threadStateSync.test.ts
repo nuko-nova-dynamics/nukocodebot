@@ -35,9 +35,9 @@ import {
 import { makeTurnMemory } from "./turnMemory.ts";
 
 const homeEnvId = EnvironmentId.make("env-laptop");
-const laptopEnvId = EnvironmentId.make("3cdf30b3-3ffb-4ead-95b6-a759a6713e40");
-const churchProjectId = ProjectId.make("9b32d812-97ce-44ca-8d3e-8f64feb1ff57");
-const churchBotId = ThreadId.make("16ea5bc3-f842-4606-8add-83a663b155ef");
+const laptopEnvId = EnvironmentId.make("00000000-0000-4000-8000-000000000001");
+const churchProjectId = ProjectId.make("00000000-0000-4000-8000-000000000002");
+const churchBotId = ThreadId.make("00000000-0000-4000-8000-000000000003");
 const nicoBotId = ThreadId.make("bot-82051165");
 const orchestratorThreadId = ThreadId.make("mcp:launch:training-orchestrator-468");
 

@@ -90,6 +90,10 @@ const readEnvFile = (path: string): NodeJS.ProcessEnv => {
   return env;
 };
 const env = flags["env-file"] === undefined ? process.env : readEnvFile(flags["env-file"]);
+// The cleanup reads its skip terms from process.env, so the env file's terms must reach it there.
+if (flags["env-file"] !== undefined) {
+  process.env.NUKO_MEMORY_CLEANUP_SKIP_TERMS = env.NUKO_MEMORY_CLEANUP_SKIP_TERMS ?? "";
+}
 // Hindsight only: the cleanup reads, removes and restores nothing in any other engine.
 const settings: MemorySettings = { hindsight: readMemoryConfig(env, console.warn) };
 if (!cleanupCanList(settings)) {
