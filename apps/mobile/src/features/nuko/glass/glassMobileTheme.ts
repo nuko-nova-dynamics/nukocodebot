@@ -1,5 +1,6 @@
 import {
   DEFAULT_GLASS_PICKS,
+  GLASS_CLARITY,
   resolveGlassLook,
   type GlassModeLook,
   type GlassPresetId,
@@ -15,22 +16,22 @@ import {
 
 /*
  * Glass on the phone, from the same presets and readability floors as web. Each screen paints the
- * sky (GlassSky); content surfaces are the tint at the pane's alpha so the sky and the Liquid Glass
- * bars show through. Sheets and code keep the preset's solid colors.
+ * sky and one frost layer over it (GlassSky); the surfaces on it stay clear, so tints never stack,
+ * and the Liquid Glass bars refract the sky. Cards are denser glass; sheets and code stay solid.
  */
 
 export const DEFAULT_GLASS_PRESET: GlassPresetId = DEFAULT_GLASS_PICKS.preset;
 
 const looks = new Map<GlassPresetId, ReturnType<typeof resolveGlassLook>>();
 
-/** The preset as web resolves it with no custom picks. */
+/** The preset as web resolves it at its clearest readable setting, with no custom picks. */
 export function glassModeLook(
   preset: GlassPresetId,
   appearance: MobileThemeAppearance,
 ): GlassModeLook {
   let look = looks.get(preset);
   if (look === undefined) {
-    look = resolveGlassLook({ ...DEFAULT_GLASS_PICKS, preset });
+    look = resolveGlassLook({ ...DEFAULT_GLASS_PICKS, preset, clarity: GLASS_CLARITY.max });
     looks.set(preset, look);
   }
   return look[appearance];
@@ -56,20 +57,27 @@ export function glassMobileThemeVariables(
     colors.messageAction,
     colors.messageActionForeground,
   ]);
-  const pane = tintAt(look.tint, look.alphas.workspace);
+  const clear = tintAt(look.tint, 0);
   const dense = tintAt(look.tint, look.alphas.dense);
   return {
     ...base,
-    "--color-screen": pane,
-    "--color-thread-canvas": pane,
-    "--color-drawer": tintAt(look.tint, look.alphas.sidebar),
+    // GlassSky paints the frost once per screen; nested screens, lists and rows stay clear.
+    "--color-screen": clear,
+    "--color-thread-canvas": clear,
+    "--color-drawer": clear,
     "--color-card": dense,
     "--color-grouped-card": dense,
     "--color-input": dense,
     // The bars are Liquid Glass over the sky; the status bar has nothing of its own to paint.
-    "--color-header": tintAt(look.tint, 0),
-    "--color-status-bar": tintAt(look.tint, 0),
+    "--color-header": clear,
+    "--color-status-bar": clear,
   };
+}
+
+/** The frost over the sky: the pane tint at the workspace's readable alpha. */
+export function glassFrost(preset: GlassPresetId, appearance: MobileThemeAppearance): string {
+  const look = glassModeLook(preset, appearance);
+  return tintAt(look.tint, look.alphas.workspace);
 }
 
 /**
