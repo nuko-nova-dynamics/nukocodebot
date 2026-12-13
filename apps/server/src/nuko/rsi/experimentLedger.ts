@@ -113,6 +113,24 @@ const canonicalJsonStringify = (value: unknown): string => {
   return `{${pairs.join(",")}}`;
 };
 
+/**
+ * Ledger rows store hashes of policy keys. The owner's profile budget was hashed under its name
+ * from before the owner setting, so it keeps that spelling here and old rejections still match.
+ */
+const FINGERPRINT_KEYS: Readonly<Record<string, string>> = {
+  aboutOwnerBudgetChars: "aboutJulioBudgetChars",
+};
+const fingerprintKey = (key: string) => FINGERPRINT_KEYS[key] ?? key;
+const withFingerprintKeys = (value: unknown): unknown =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+          fingerprintKey(key),
+          entry,
+        ]),
+      )
+    : value;
+
 const parsePlainObject = (value: unknown): Record<string, unknown> | null => {
   if (typeof value === "string") {
     try {
@@ -164,7 +182,7 @@ export const hashChangePayload = (
     const effective = extractEffectivePolicyPatch(payload, baselinePolicy);
     if (effective !== null) {
       return NodeCrypto.createHash("sha256")
-        .update(canonicalJsonStringify(effective))
+        .update(canonicalJsonStringify(withFingerprintKeys(effective)))
         .digest("hex");
     }
   }
@@ -172,12 +190,12 @@ export const hashChangePayload = (
     typeof payload === "string"
       ? (() => {
           try {
-            return canonicalJsonStringify(JSON.parse(payload));
+            return canonicalJsonStringify(withFingerprintKeys(JSON.parse(payload)));
           } catch {
             return payload.trim();
           }
         })()
-      : canonicalJsonStringify(payload ?? {});
+      : canonicalJsonStringify(withFingerprintKeys(payload ?? {}));
   return NodeCrypto.createHash("sha256").update(normalized).digest("hex");
 };
 
@@ -212,6 +230,7 @@ export const buildHypothesisKey = (input: {
       ? []
       : Object.keys(effectivePatch)
           .filter((key) => effectivePatch[key] !== undefined)
+          .map(fingerprintKey)
           .sort();
 
   const mechanismPart =

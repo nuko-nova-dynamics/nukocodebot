@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Signs a bundle the way the previous version did.
+import * as NodeCrypto from "node:crypto";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
@@ -11,6 +14,11 @@ import { ensureBotChatTables, listQuestions } from "./botChat/store.ts";
 import { ensureLifetimeTables, readLifetime } from "./boxes/lifetimeStore.ts";
 import { ensureCheckBacksTable, listBotCheckBacks } from "./checkBacks/store.ts";
 import { createHydratedRsiCompilerStore } from "./constitution/rsiCompiler.ts";
+import {
+  type LineageBundlePayload,
+  signLineageBundle,
+  verifyLineageBundle,
+} from "./constitution/lineage.ts";
 import { createHydratedConstitutionStore } from "./constitution/store.ts";
 import {
   ensureOpenWorkTable,
@@ -18,6 +26,7 @@ import {
   OPEN_WORK_BY_OWNER,
 } from "./openWork/openWorkStore.ts";
 import { ensurePromisesTable, listOpenPromises } from "./promises/store.ts";
+import { buildHypothesisKey, hashChangePayload } from "./rsi/experimentLedger.ts";
 import { ensureRsiTables, getActiveMemoryPolicy } from "./rsi/store.ts";
 import { makeWorkerReplyStore, workerReplyKey } from "./workerReplyStore.ts";
 
@@ -54,14 +63,23 @@ it.effect("open work keeps who asked for it and who closed it", () =>
         stalled_woken INTEGER NOT NULL DEFAULT 0,
         escalated_at TEXT,
         closed_by TEXT,
+        merge_grant_json TEXT,
         UNIQUE (bot_thread_id, environment_id, thread_id)
       )
     `;
     const at = "2026-11-20T10:00:00.000Z";
     yield* sql`
       INSERT INTO nuko_open_work (id, bot_thread_id, thread_id, title, by_julio, state,
-        started_at, changed_at, last_activity_at, closed_by)
-      VALUES ('w1', 'bot', 'worker', 'Build', 1, 'closed', ${at}, ${at}, ${at}, 'julio')
+        started_at, changed_at, last_activity_at, closed_by, merge_grant_json)
+      VALUES ('w1', 'bot', 'worker', 'Build', 1, 'closed', ${at}, ${at}, ${at}, 'julio',
+        ${JSON.stringify({
+          grantedBy: "julio",
+          originBotThreadId: "bot",
+          originRunId: "run-1",
+          grantedAtMs: 1,
+          mergeWithheld: false,
+          allowedBaseBranches: [],
+        })})
     `;
 
     yield* ensureOpenWorkTable(sql);
@@ -69,6 +87,7 @@ it.effect("open work keeps who asked for it and who closed it", () =>
     const row = yield* makeOpenWorkStore(sql).byKey("bot", "", "worker");
     assert.strictEqual(row?.by_owner, OPEN_WORK_BY_OWNER);
     assert.strictEqual(row?.closed_by, "owner");
+    assert.strictEqual(JSON.parse(row?.merge_grant_json ?? "{}").grantedBy, "owner");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -285,6 +304,72 @@ it.effect("a memory policy keeps the owner's profile budget", () =>
     assert.deepStrictEqual(JSON.parse(row!.policy_json), { aboutOwnerBudgetChars: 420 });
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("a rule bundle signed before the owner setting is re-signed and still verifies", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* createHydratedConstitutionStore({ sql });
+    const [{ secret_hex } = { secret_hex: "" }] = yield* sql<{ readonly secret_hex: string }>`
+      SELECT secret_hex FROM nuko_constitution_keys
+    `;
+    const key = Buffer.from(secret_hex, "hex");
+    const payload: LineageBundlePayload = {
+      version: 1,
+      rootBotThreadId: ThreadId.make("bot"),
+      rootBotName: "Nico",
+      parentThreadId: ThreadId.make("bot"),
+      hop: 1,
+      rules: [{ id: "rule-1", scope: "bot", origin: "owner", text: "Never deploy on Fridays." }],
+      tombstones: [],
+    };
+    // The previous version signed the same payload with the owner named "julio".
+    const legacyBody = JSON.stringify(signLineageBundle(payload, key).payload).replaceAll(
+      '"owner"',
+      '"julio"',
+    );
+    const legacy = {
+      payload: JSON.parse(legacyBody),
+      signature: NodeCrypto.createHmac("sha256", key).update(legacyBody).digest("hex"),
+    };
+    yield* sql`
+      INSERT INTO nuko_thread_rule_bundles
+        (thread_id, root_bot_thread_id, parent_thread_id, hop, bundle_json, created_at_ms)
+      VALUES ('worker', 'bot', 'bot', 1, ${JSON.stringify(legacy)}, 1)
+    `;
+
+    const store = yield* createHydratedConstitutionStore({ sql });
+
+    assert.isNotNull(store.getVerifiedThreadBundle(ThreadId.make("worker")));
+    const [row] = yield* sql<{ readonly bundle_json: string }>`
+      SELECT bundle_json FROM nuko_thread_rule_bundles
+    `;
+    const stored = JSON.parse(row!.bundle_json);
+    assert.isTrue(verifyLineageBundle(stored, key).valid);
+    assert.deepStrictEqual(
+      stored.payload.rules.map(({ origin }: { readonly origin: string }) => origin),
+      ["owner"],
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it("a rejected profile-budget change still matches the ledger entry saved before the rename", () => {
+  const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
+  // The previous version hashed the budget under its old key name.
+  assert.strictEqual(
+    hashChangePayload({ aboutOwnerBudgetChars: 500 }, { aboutOwnerBudgetChars: 800 }),
+    sha256('{"aboutJulioBudgetChars":500}'),
+  );
+  assert.strictEqual(
+    buildHypothesisKey({
+      domain: "memory",
+      targetArtifact: "policy:memory",
+      title: "Trim the profile",
+      changePayload: { aboutOwnerBudgetChars: 500 },
+      baselinePolicy: { aboutOwnerBudgetChars: 800 },
+    }),
+    `memory:policy:memory:${sha256("memory|policy:memory|keys:aboutJulioBudgetChars").slice(0, 16)}`,
+  );
+});
 
 it.layer(NodeServices.layer)("worker reply state file", (it) => {
   it.effect("reads a pending reply the owner's message started as the owner's", () =>

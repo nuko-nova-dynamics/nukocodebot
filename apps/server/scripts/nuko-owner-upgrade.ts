@@ -80,6 +80,16 @@ const LEFTOVERS: ReadonlyArray<readonly [label: string, table: string, sql: stri
     "SELECT COUNT(*) FROM nuko_open_work WHERE closed_by = 'julio'",
   ],
   [
+    "nuko_open_work.merge_grant_json grantedBy 'julio'",
+    "nuko_open_work",
+    "SELECT COUNT(*) FROM nuko_open_work WHERE json_valid(merge_grant_json) AND json_extract(merge_grant_json, '$.grantedBy') = 'julio'",
+  ],
+  [
+    "nuko_thread_rule_bundles signed with 'julio'",
+    "nuko_thread_rule_bundles",
+    "SELECT COUNT(*) FROM nuko_thread_rule_bundles WHERE bundle_json LIKE '%\"julio\"%'",
+  ],
+  [
     "nuko_box_lifetime.delete_reason 'julio'",
     "nuko_box_lifetime",
     "SELECT COUNT(*) FROM nuko_box_lifetime WHERE delete_reason = 'julio'",

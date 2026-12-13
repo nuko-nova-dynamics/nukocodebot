@@ -79,6 +79,10 @@ export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(functi
     if (!present.has(name))
       yield* sql.unsafe(`ALTER TABLE nuko_open_work ADD COLUMN ${name} ${type}`);
   }
+  yield* sql`
+    UPDATE nuko_open_work SET merge_grant_json = json_set(merge_grant_json, '$.grantedBy', 'owner')
+    WHERE json_valid(merge_grant_json) AND json_extract(merge_grant_json, '$.grantedBy') = 'julio'
+  `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_thread ON nuko_open_work (thread_id)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_state ON nuko_open_work (state, changed_at)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_task_queue ON nuko_open_work (state, started_at)`;

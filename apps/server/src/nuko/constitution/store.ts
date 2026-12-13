@@ -199,6 +199,9 @@ const ensureTables = Effect.fn("NukoConstitution.ensureTables")(function* (
   `;
 });
 
+/** A signed bundle as it is stored. Normalized bundles are plain JSON, so this never throws. */
+const bundleJson = (bundle: SignedLineageBundle): string => JSON.stringify(bundle);
+
 const loadOrCreateSigningKey = Effect.fn("NukoConstitution.loadOrCreateSigningKey")(function* (
   sql: SqlClient.SqlClient,
   nowMs: number,
@@ -870,10 +873,18 @@ function makeInternalConstitutionStore(
     bundles.clear();
     for (const row of bundleRows) {
       const parsed = parseJson(row.bundle_json);
-      if (!verifyLineageBundle(parsed, key).valid) continue;
+      const verified = verifyLineageBundle(parsed, key);
+      if (!verified.valid) continue;
+      // A bundle signed before the owner setting names the owner after the first owner: re-sign it.
+      const bundle = signLineageBundle(verified.payload, key);
+      if (bundle.signature !== (parsed as SignedLineageBundle).signature)
+        yield* sql`
+          UPDATE nuko_thread_rule_bundles SET bundle_json = ${bundleJson(bundle)}
+          WHERE thread_id = ${row.thread_id}
+        `;
       bundles.set(ThreadId.make(row.thread_id), {
         parentThreadId: row.parent_thread_id === null ? null : ThreadId.make(row.parent_thread_id),
-        bundle: parsed as SignedLineageBundle,
+        bundle,
         peerIssuedAtMs: row.peer_issued_at_ms,
       });
     }

@@ -23,7 +23,3 @@ const LegacyOwner = Schema.Literal(NUKO_LEGACY_OWNER_VALUE).pipe(
  */
 export const nukoOwnerOr = <const Others extends ReadonlyArray<string>>(others: Others) =>
   Schema.Union([Schema.Literals(["owner", ...others] as const), LegacyOwner]);
-
-/** A plain stored value with the legacy owner value read as `"owner"`. */
-export const nukoReadOwnerValue = <A extends string>(value: A): A | "owner" =>
-  value === NUKO_LEGACY_OWNER_VALUE ? "owner" : value;
