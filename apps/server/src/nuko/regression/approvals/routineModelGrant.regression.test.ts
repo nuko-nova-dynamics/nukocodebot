@@ -31,7 +31,6 @@ import * as CheckBackService from "../../checkBacks/CheckBackService.ts";
 import * as HistorySearchService from "../../memory/HistorySearchService.ts";
 import { nukoAttestedTurn, nukoBotTurn, nukoCaptureWithThreads } from "../../botTurnNote.ts";
 import { nukoRunLive } from "../../botCallsInFlight.ts";
-import * as WaitService from "../../waits/WaitService.ts";
 import * as WatcherService from "../../watchers/WatcherService.ts";
 import { RoutineToolkit, routineToolHandlers } from "../../routines/mcp.ts";
 import * as RoutineService from "../../routines/RoutineService.ts";
@@ -206,7 +205,6 @@ it.effect(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provide(botsLayer),
       Layer.provide(Layer.mock(WatcherService.WatcherService)({ list: () => Effect.succeed([]) })),
-      Layer.provide(Layer.mock(WaitService.WaitService)({})),
       Layer.provide(Layer.mock(CheckBackService.CheckBackService)({})),
       Layer.provide(Layer.mock(HistorySearchService.BotHistorySearchService)({})),
       Layer.provide(attestedThreads),

@@ -9,6 +9,7 @@ import {
   parseGithubRepoSlug,
   projectOpenPullRequests,
   pullRequestFacts,
+  pullRequestProgress,
 } from "./github.ts";
 
 const BASE_A = "a".repeat(40);
@@ -562,3 +563,45 @@ describe("github.ts immutable commit-SHA blob cache and batched project PR looku
       }),
   );
 });
+
+it.effect("reads whether every check on a pull request's head commit has finished", () =>
+  Effect.gen(function* () {
+    const answer = (rollup: unknown) => ({
+      run: () =>
+        Effect.succeed(
+          JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  state: "OPEN",
+                  commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] },
+                },
+              },
+            },
+          }),
+        ),
+    });
+    const read = (rollup: unknown) =>
+      pullRequestProgress("https://github.com/acme/app/pull/12").pipe(
+        Effect.provideService(NukoGh, answer(rollup)),
+      );
+    const contexts = (checkRuns: Record<string, number>) => ({
+      checkRunCountsByState: Object.entries(checkRuns).map(([state, n]) => ({ state, count: n })),
+      statusContextCountsByState: [{ state: "SUCCESS", count: 1 }],
+    });
+
+    // GitHub reports FAILURE as soon as one check fails, while others still run.
+    const stillRunning = yield* read({
+      state: "FAILURE",
+      contexts: contexts({ FAILURE: 1, IN_PROGRESS: 1 }),
+    });
+    assert.isFalse(stillRunning.checksDone);
+    const finished = yield* read({
+      state: "FAILURE",
+      contexts: contexts({ FAILURE: 1, SUCCESS: 140 }),
+    });
+    assert.isTrue(finished.checksDone);
+    const noChecks = yield* read(null);
+    assert.deepStrictEqual(noChecks, { state: "OPEN", checks: null, checksDone: false });
+  }),
+);

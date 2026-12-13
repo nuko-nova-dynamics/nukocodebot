@@ -32,7 +32,6 @@ import * as RoutineHandlers from "../../routines/handlers.ts";
 import * as RoutineService from "../../routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "../../routines/RoutineTestkit.ts";
 import { RoutineToolkit } from "../../routines/tools.ts";
-import * as WaitService from "../../waits/WaitService.ts";
 import * as WatcherService from "../../watchers/WatcherService.ts";
 import * as HistorySearchService from "../../memory/HistorySearchService.ts";
 import { beforeEach } from "vite-plus/test";
@@ -121,7 +120,6 @@ it.effect(
         Layer.mergeAll(
           bots,
           watchers,
-          Layer.mock(WaitService.WaitService)({}),
           Layer.mock(CheckBackService.CheckBackService)({}),
           Layer.mock(HistorySearchService.BotHistorySearchService)({}),
         ),

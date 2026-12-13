@@ -55,7 +55,7 @@ export const hasHeldWorkerEnd = (
     `,
   );
 
-/** True when a Bot has an active or wake-pending wait referencing this thread (`nuko_bot_waits`). */
+/** True when a Bot has a pending check-back waiting for this thread to finish its run. */
 export const hasActiveBotWait = (
   sql: SqlClient.SqlClient,
   botThreadId: string,
@@ -63,10 +63,17 @@ export const hasActiveBotWait = (
 ): Effect.Effect<boolean> =>
   failClosedHasRow(
     sql`
-      SELECT 1 FROM nuko_bot_waits
+      SELECT 1 FROM nuko_check_backs
       WHERE bot_thread_id = ${botThreadId}
-        AND (state = 'armed' OR wake_state = 'pending')
-        AND condition_json LIKE ${`%${threadId}%`}
+        AND state IN ('scheduled', 'starting')
+        AND json_extract(until_json, '$.type') = 'thread_idle'
+        AND json_extract(until_json, '$.threadId') = ${threadId}
+      UNION ALL
+      SELECT 1 FROM nuko_thread_reminders
+      WHERE bot_thread_id = ${botThreadId}
+        AND state IN ('scheduled', 'starting')
+        AND json_extract(until_json, '$.type') = 'thread_idle'
+        AND json_extract(until_json, '$.threadId') = ${threadId}
       LIMIT 1
     `,
   );

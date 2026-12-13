@@ -195,6 +195,18 @@ describe("Nuko schema", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("drops the condition waits table on a current database, rows included", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`CREATE TABLE nuko_bot_waits (wait_id TEXT PRIMARY KEY, state TEXT NOT NULL)`;
+      yield* sql`INSERT INTO nuko_bot_waits (wait_id, state) VALUES ('wait_1', 'armed')`;
+      yield* runMigrations();
+      const left = yield* sql`SELECT name FROM sqlite_master WHERE name = 'nuko_bot_waits'`;
+      assert.deepStrictEqual(left, []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("leaves an unknown history at those ids for startup to refuse", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

@@ -68,12 +68,14 @@ const THREAD_PARENT_INDEX = "nuko_projection_threads_parent_idx";
 const THREAD_GROUP_INDEX = "nuko_projection_threads_group_idx";
 const USER_DELIVERY_OUTBOX_TABLE = "nuko_user_delivery_outbox";
 const USER_DELIVERY_OUTBOX_INDEX = "nuko_user_delivery_outbox_pending_idx";
-// Tables of removed Nuko features: two write-only audit tables, standing intents and proactive proposals.
+// Tables of removed Nuko features: two write-only audit tables, standing intents, proactive
+// proposals, and the condition waits that check-backs with `until` replaced.
 const REMOVED_TABLES = [
   "nuko_push_decision_audit",
   "nuko_linked_cancel_audit",
   "nuko_standing_intents",
   "nuko_bot_proposals",
+  "nuko_bot_waits",
 ] as const;
 
 /** Whether Nuko's schema objects are already in place, read without the write lock. */

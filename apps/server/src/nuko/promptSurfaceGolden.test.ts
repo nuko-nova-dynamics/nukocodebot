@@ -53,7 +53,6 @@ import { renderActiveBehaviorRulesText } from "./rsi/behaviorCurator.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 import { nukoCodexRuleEntries, nukoWithSessionRules } from "./sessionRules.ts";
 import * as NukoThreadMove from "./threadProjectMove/mcp.ts";
-import { WaitService } from "./waits/WaitService.ts";
 import { WatcherService } from "./watchers/WatcherService.ts";
 
 // What a Bot's provider receives from Nuko: assembled session rules per thread kind and every Nuko
@@ -171,7 +170,6 @@ const layerNukoTools = Layer.mergeAll(
       Layer.mock(ScheduledTaskService)({}),
       ServerConfig.layerTest(process.cwd(), { prefix: "nuko-prompt-golden-" }),
       Layer.mock(ThreadManagementService)({}),
-      Layer.mock(WaitService)({}),
       Layer.mock(WatcherService)({}),
       NodeSqliteClient.layer({ filename: ":memory:" }),
     ),

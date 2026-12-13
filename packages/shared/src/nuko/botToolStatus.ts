@@ -501,7 +501,6 @@ function mapKnownTool(
       return { phrase: resolve(msg("Searching threads")), icon: "search" };
     case "t3_thread_wait":
     case "t3_background_wait":
-    case "t3_bot_wait":
       return { phrase: resolve(msg("Waiting on a task")), icon: "routine" };
     case "t3_thread_organize":
     case "t3_thread_update":

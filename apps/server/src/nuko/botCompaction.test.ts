@@ -45,7 +45,7 @@ import {
 } from "./botCompaction.ts";
 import { recordForgetTombstone, resetMemoryControlStoreForTest } from "./memory/controlRules.ts";
 import { ensurePromisesTable } from "./promises/store.ts";
-import { ensureWaitsTable } from "./waits/store.ts";
+import { ensureCheckBacksTable } from "./checkBacks/store.ts";
 import { JULIO_OWNER, swapNukoOwner } from "./owner.ts";
 
 const NOW_MS = Date.parse("2026-11-29T12:00:00.000Z");
@@ -683,7 +683,7 @@ describe("Nuko Bot compaction", () => {
         resetMemoryControlStoreForTest();
         const sql = yield* SqlClient.SqlClient;
         yield* ensurePromisesTable(sql);
-        yield* ensureWaitsTable(sql);
+        yield* ensureCheckBacksTable(sql);
         yield* sql`
           CREATE TABLE IF NOT EXISTS nuko_attested_rules (
             rule_id TEXT PRIMARY KEY,
@@ -705,8 +705,8 @@ describe("Nuko Bot compaction", () => {
           VALUES ('p-1', ${threadId}, 'Send updated Q4 budget sheet', 'Maria', 'chat', 'msg-1', ${nowIso}, '2026-12-15', 'open')
         `;
         yield* sql`
-          INSERT INTO nuko_bot_waits (wait_id, bot_thread_id, condition_json, label, on_match, state, set_by, created_at, expires_at, wake_id)
-          VALUES ('w-1', ${threadId}, '{}', 'CI green on PR #402', 'notify owner', 'armed', 'julio', ${nowIso}, ${futureIso}, 'wake-1')
+          INSERT INTO nuko_check_backs (check_back_id, bot_thread_id, run_at, note, state, set_by, created_at, wake_id, until_json)
+          VALUES ('cb-1', ${threadId}, ${futureIso}, 'CI green on PR #402', 'scheduled', 'julio', ${nowIso}, 'wake-1', '{"type":"pr_checks_done","pr":"https://github.com/acme/app/pull/1"}')
         `;
         yield* sql`
           INSERT INTO nuko_attested_rules (rule_id, scope, bot_thread_id, text, status, attestation, tombstone_reason, created_at_ms, updated_at_ms)

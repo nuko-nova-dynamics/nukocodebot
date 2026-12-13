@@ -11,6 +11,7 @@ import { nukoCallerTurn } from "../callerTurn.ts";
 import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import * as CheckBackService from "./CheckBackService.ts";
 import { CHECK_BACK_MAX_DELAY_MS, type CheckBackRecord } from "./store.ts";
+import { CheckBackUntil } from "./until.ts";
 
 const MAX_DELAY_MINUTES = Math.floor(CHECK_BACK_MAX_DELAY_MS / 60_000);
 
@@ -50,6 +51,12 @@ const Parameters = Schema.Struct({
       description: "schedule: brief note reminding yourself what to check when you wake.",
     }),
   ),
+  until: Schema.optional(
+    CheckBackUntil.annotate({
+      description:
+        "schedule: wake as soon as this is true instead of at the time, which becomes the deadline. The server checks it every 30 seconds with no model turn. pr_checks_done and pr_merged take a GitHub PR URL; thread_idle wakes when that thread's current or next run ends; url wakes on a 2xx (or `status`), optionally containing `text`; file_exists takes a path.",
+    }),
+  ),
   noSync: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -74,6 +81,9 @@ const CheckBackView = Schema.Struct({
   setBy: Schema.Literals(["julio", "bot"]),
   createdAt: Schema.String,
   sentAt: Schema.NullOr(Schema.String),
+  until: Schema.NullOr(CheckBackUntil),
+  untilMet: Schema.NullOr(Schema.String),
+  untilError: Schema.NullOr(Schema.String),
 });
 
 export const NukoBotCheckBack = Tool.make("t3_bot_check_back", {
@@ -86,7 +96,7 @@ export const NukoBotCheckBack = Tool.make("t3_bot_check_back", {
     CheckBackService.CheckBackService,
   ],
   description:
-    'Schedule a one-shot delayed reminder (Bot-level or thread-scoped via `threadId`) between 1 minute and 90 days from now, without creating a recurring routine and without notifying {{owner}} (`noSync`, default true). Use this instead of background polling loops when you just need to check back later. Accepts `in` (e.g. "5m", "2h"), `delayMinutes`, `at`, or `runAt`. Fires at most once and discloses wakes >2 minutes late. Up to 20 scheduled reminders per Bot. Use t3_bot_wait for URL/file/process/Bot-idle conditions.',
+    'Schedule a one-shot delayed reminder (Bot-level or thread-scoped via `threadId`) between 1 minute and 90 days from now, without creating a recurring routine and without notifying {{owner}} (`noSync`, default true). Use this instead of background polling loops when you just need to check back later. Accepts `in` (e.g. "5m", "2h"), `delayMinutes`, `at`, or `runAt`. Pass `until` to wake as soon as PR checks finish, a PR merges, a thread finishes its run, a URL answers, or a file appears; the time is then the deadline, and the wake says which came first. Fires at most once and discloses wakes >2 minutes late. Up to 20 scheduled reminders per Bot.',
   parameters: Parameters,
   success: Schema.Struct({
     checkBacks: Schema.Array(CheckBackView),
@@ -112,6 +122,9 @@ const toView = (row: CheckBackRecord) => ({
   setBy: row.setBy,
   createdAt: row.createdAt,
   sentAt: row.sentAt,
+  until: row.until,
+  untilMet: row.untilMet,
+  untilError: row.untilError,
 });
 
 export const nukoBotCheckBackAction = Effect.fn("Nuko.botCheckBack")(function* (
@@ -153,6 +166,7 @@ export const nukoBotCheckBackAction = Effect.fn("Nuko.botCheckBack")(function* (
       at: input.at,
       runAt: input.runAt,
       noSync: input.noSync,
+      until: input.until,
       setBy: turn.byJulio ? "julio" : "bot",
     })
     .pipe(Effect.mapError(mapCheckBackError));

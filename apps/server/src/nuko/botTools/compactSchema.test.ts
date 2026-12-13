@@ -33,7 +33,6 @@ import { renderOwnerJson, setNukoOwner } from "../owner.ts";
 import * as NukoRoutineTools from "../routines/mcp.ts";
 import { RoutineService } from "../routines/RoutineService.ts";
 import * as NukoThreadMove from "../threadProjectMove/mcp.ts";
-import { WaitService } from "../waits/WaitService.ts";
 import { WatcherService } from "../watchers/WatcherService.ts";
 import { nukoCompactOutputSchema, nukoCompactOutputSchemaField } from "./compactSchema.ts";
 import { NUKO_CORE_EAGER_BOT_TOOLS } from "./eagerTools.ts";
@@ -54,7 +53,6 @@ const mockServices = Layer.mergeAll(
   Layer.mock(ScheduledTaskService)({}),
   ServerConfig.layerTest(process.cwd(), { prefix: "nuko-compact-schema-test-" }),
   Layer.mock(ThreadManagementService)({}),
-  Layer.mock(WaitService)({}),
   Layer.mock(WatcherService)({}),
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );

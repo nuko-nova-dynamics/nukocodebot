@@ -40,7 +40,7 @@ import {
 import { rankAndReconcileMemories } from "../rsi/memoryOptimizer.ts";
 import { computeWeaknessPriority, ensureRsiTables, listDreamReports } from "../rsi/store.ts";
 import { ingestUsageReviewWeaknesses } from "../rsi/usageReview.ts";
-import { ensureWaitsTable } from "../waits/store.ts";
+import { ensureCheckBacksTable } from "../checkBacks/store.ts";
 import { matchPrefEvalDirectives } from "./activeRecall.ts";
 import {
   type ContextualIntegrityChannel,
@@ -311,7 +311,7 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
         resetMemoryControlStoreForTest();
         const sql = yield* SqlClient.SqlClient;
         yield* ensurePromisesTable(sql);
-        yield* ensureWaitsTable(sql);
+        yield* ensureCheckBacksTable(sql);
         yield* sql`
           CREATE TABLE IF NOT EXISTS nuko_attested_rules (
             rule_id TEXT PRIMARY KEY,
@@ -336,8 +336,8 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
           VALUES ('p-1', ${botId}, 'Deliver Q4 reliability report to Alex', 'Alex', 'chat', 'msg-1', ${nowIso}, '2026-12-12', 'open')
         `;
         yield* sql`
-          INSERT INTO nuko_bot_waits (wait_id, bot_thread_id, condition_json, label, on_match, state, set_by, created_at, expires_at, wake_id)
-          VALUES ('w-1', ${botId}, '{}', 'Waiting for staging soak CI run #884', 'notify owner', 'armed', 'julio', ${nowIso}, ${futureIso}, 'wake-1')
+          INSERT INTO nuko_check_backs (check_back_id, bot_thread_id, run_at, note, state, set_by, created_at, wake_id, until_json)
+          VALUES ('cb-1', ${botId}, ${futureIso}, 'Waiting for staging soak CI run #884', 'scheduled', 'julio', ${nowIso}, 'wake-1', '{"type":"pr_checks_done","pr":"https://github.com/acme/app/pull/1"}')
         `;
         yield* sql`
           INSERT INTO nuko_attested_rules (rule_id, scope, bot_thread_id, text, status, attestation, tombstone_reason, created_at_ms, updated_at_ms)

@@ -647,14 +647,14 @@ describe("BotAutoSettleService sweep", () => {
   );
 
   it.effect(
-    "blocks scheduled reminders and armed waits (not cancelled waits), expands truncated linked reports, and retries transient Tier 1 failures",
+    "blocks scheduled reminders (not cancelled condition check-backs), expands truncated linked reports, and retries transient Tier 1 failures",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)`;
         yield* sql`CREATE TABLE nuko_open_work (id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT '', thread_id TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, round INTEGER NOT NULL DEFAULT 1, machine TEXT, ended_at TEXT, changed_at TEXT NOT NULL)`;
-        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL)`;
-        yield* sql`CREATE TABLE nuko_bot_waits (wait_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, condition_json TEXT NOT NULL, state TEXT NOT NULL, wake_state TEXT NOT NULL DEFAULT 'none')`;
+        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
+        yield* sql`CREATE TABLE nuko_check_backs (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
 
         yield* TestClock.setTime(NOW_MS);
 
@@ -671,7 +671,7 @@ describe("BotAutoSettleService sweep", () => {
         }
         yield* sql`INSERT INTO nuko_open_work (id, bot_thread_id, environment_id, thread_id, state, outcome, round, machine, ended_at, changed_at) VALUES ('ow-trunc', ${botA}, ${linkedEnv}, ${truncatedLinked}, 'reported', 'completed', 1, 'box-2', '2026-12-11T01:00:00.000Z', '2026-12-11T01:00:00.000Z')`;
         yield* sql`INSERT INTO nuko_thread_reminders (check_back_id, bot_thread_id, target_thread_id, state) VALUES ('rem-1', ${botA}, ${remindedWorker}, 'scheduled')`;
-        yield* sql`INSERT INTO nuko_bot_waits (wait_id, bot_thread_id, condition_json, state, wake_state) VALUES ('wait-1', ${botA}, ${JSON.stringify({ threadId: cancelledWaitWorker })}, 'cancelled', 'none')`;
+        yield* sql`INSERT INTO nuko_check_backs (check_back_id, bot_thread_id, state, until_json) VALUES ('cb-1', ${botA}, 'cancelled', ${JSON.stringify({ type: "thread_idle", threadId: cancelledWaitWorker })})`;
 
         const settledLocal = new Set<string>();
         let tier1Attempts = 0;
@@ -982,8 +982,8 @@ describe("BotAutoSettleService sweep", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, payload_json TEXT NOT NULL)`;
         yield* sql`CREATE TABLE nuko_open_work (id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, environment_id TEXT NOT NULL DEFAULT '', thread_id TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, round INTEGER NOT NULL DEFAULT 1, machine TEXT, ended_at TEXT, changed_at TEXT NOT NULL)`;
-        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL)`;
-        yield* sql`CREATE TABLE nuko_bot_waits (wait_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, condition_json TEXT NOT NULL, state TEXT NOT NULL, wake_state TEXT NOT NULL DEFAULT 'none')`;
+        yield* sql`CREATE TABLE nuko_thread_reminders (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, target_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
+        yield* sql`CREATE TABLE nuko_check_backs (check_back_id TEXT PRIMARY KEY, bot_thread_id TEXT NOT NULL, state TEXT NOT NULL, until_json TEXT)`;
 
         yield* TestClock.setTime(NOW_MS);
 

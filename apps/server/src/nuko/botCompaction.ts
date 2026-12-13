@@ -1002,7 +1002,7 @@ const sanitizeAnchorLine = (text: string, maxLen = 140): string =>
   maskSecretsIn(text).text.replace(/\s+/gu, " ").trim().slice(0, maxLen);
 
 /**
- * Synthesizes a deterministic `[Active State Anchor]` from SQLite promises, waits,
+ * Synthesizes a deterministic `[Active State Anchor]` from SQLite promises, check-backs waiting on a condition,
  * retired rules, and forget tombstones so commitments survive repeated compactions.
  */
 export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(function* (
@@ -1038,10 +1038,13 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
     sql === undefined
       ? []
       : yield* safeQuery(
-          sql<{ readonly label: string; readonly on_match: string; readonly expires_at: string }>`
-            SELECT label, on_match, expires_at FROM nuko_bot_waits
-            WHERE bot_thread_id = ${botThreadId} AND state = 'armed'
-            ORDER BY created_at DESC
+          sql<{ readonly note: string; readonly run_at: string }>`
+            SELECT note, run_at FROM nuko_check_backs
+            WHERE bot_thread_id = ${botThreadId} AND state = 'scheduled' AND until_json IS NOT NULL
+            UNION ALL
+            SELECT note, run_at FROM nuko_thread_reminders
+            WHERE bot_thread_id = ${botThreadId} AND state = 'scheduled' AND until_json IS NOT NULL
+            ORDER BY run_at ASC
             LIMIT 8
           `,
         );
@@ -1094,8 +1097,8 @@ export const buildActiveStateAnchor = Effect.fn("Nuko.buildActiveStateAnchor")(f
   }
   if (waits.length > 0) {
     sections.push(
-      `Armed waits (${waits.length}): ${waits
-        .map((w) => `"${sanitizeAnchorLine(w.label, 80)}" -> ${sanitizeAnchorLine(w.on_match, 60)}`)
+      `Check-backs waiting on a condition (${waits.length}): ${waits
+        .map((w) => `"${sanitizeAnchorLine(w.note, 120)}" (deadline ${w.run_at})`)
         .join("; ")}`,
     );
   }

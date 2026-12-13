@@ -28,7 +28,6 @@ import { isMorningBrief } from "../morningBrief.ts";
 import { isVoiceCheck } from "../voice/check.ts";
 import { nukoBotKnowledgeHandler, nukoBotRecipeHandler, nukoBotRsiHandler } from "../rsi/tools.ts";
 import { nukoBotRoutineProgramHandler } from "../script/tool.ts";
-import { nukoBotWaitHandler } from "../waits/tool.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import { readingBotOf } from "./heartbeatCaller.ts";
 import * as RoutineService from "./RoutineService.ts";
@@ -407,7 +406,6 @@ export const layer = McpToolAccess.toLayer(
           return yield* summarize(routine);
         }),
     ),
-    t3_bot_wait: nukoBotWaitHandler,
     t3_bot_check_back: nukoBotCheckBackHandler,
     t3_bot_history_search: nukoBotHistorySearchHandler,
     t3_bot_rsi: nukoBotRsiHandler,
