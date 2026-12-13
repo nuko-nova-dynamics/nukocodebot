@@ -107,8 +107,9 @@ const testFile = /\.test\.[cm]?[jt]sx?$/;
 /** The t3 package's tests, matching the root Vitest include (`test`, `spec` and `story` files). */
 const t3TestFile = /^apps\/server\/.+\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
 const splitFiles = (output: string) => output.split("\0").filter(Boolean);
-// The agent runs this script directly, not through nightly.sh, so the host's settings load here too.
-loadWindowsServiceEnv(root);
+// The agent runs this script directly, not through nightly.sh, so the host's settings load here
+// too, without replacing what a launcher already set (nightly.sh's PATH, for one).
+loadWindowsServiceEnv(root, false);
 /**
  * A host with build hosts runs Bots: it never installs, builds or runs checks itself. The build
  * hosts regenerate its merges, and the Mac or instabox boxes run its checks.

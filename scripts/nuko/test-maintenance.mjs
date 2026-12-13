@@ -1744,9 +1744,12 @@ HOME=${JSON.stringify(NodePath.join(sandbox, "builder-home"))} VITE_PLUS_BIN_DIR
       NodeAssert.strict.equal(hostRan(), "");
 
       // The agent's unstaged fix reaches the build host, and an agent's own run of the script
-      // reads the host's settings from service.env.
+      // reads the host's settings from service.env without replacing its launcher's PATH.
       NodeFS.writeFileSync(NodePath.join(cwd, "fix.txt"), "fixed\n");
-      NodeFS.writeFileSync(NodePath.join(sandbox, "service.env"), "NUKO_BUILD_HOSTS=builder\n");
+      NodeFS.writeFileSync(
+        NodePath.join(sandbox, "service.env"),
+        "NUKO_BUILD_HOSTS=builder\nPATH=/usr/bin:/bin\n",
+      );
       const fixed = runTool("verify", undefined);
       NodeAssert.strict.equal(fixed.status, 0, fixed.stderr);
       NodeAssert.match(logOf(fixed), /does not run them itself/);
