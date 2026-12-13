@@ -174,15 +174,27 @@ export const extractEffectivePolicyPatch = (
   return diff;
 };
 
+/** The effective patch with both sides keyed as ledger rows were hashed. */
+const fingerprintPatch = (
+  payload: unknown,
+  baselinePolicy?: Readonly<Record<string, unknown>> | null | undefined,
+) =>
+  extractEffectivePolicyPatch(
+    withFingerprintKeys(parsePlainObject(payload) ?? payload),
+    baselinePolicy === undefined || baselinePolicy === null
+      ? baselinePolicy
+      : (withFingerprintKeys(baselinePolicy) as Readonly<Record<string, unknown>>),
+  );
+
 export const hashChangePayload = (
   payload: unknown,
   baselinePolicy?: Readonly<Record<string, unknown>> | null | undefined,
 ): string => {
   if (baselinePolicy !== undefined && baselinePolicy !== null) {
-    const effective = extractEffectivePolicyPatch(payload, baselinePolicy);
+    const effective = fingerprintPatch(payload, baselinePolicy);
     if (effective !== null) {
       return NodeCrypto.createHash("sha256")
-        .update(canonicalJsonStringify(withFingerprintKeys(effective)))
+        .update(canonicalJsonStringify(effective))
         .digest("hex");
     }
   }
@@ -224,13 +236,12 @@ export const buildHypothesisKey = (input: {
     return input.explicitKey.trim().slice(0, 240);
   }
   const artifact = input.targetArtifact.trim().toLowerCase();
-  const effectivePatch = extractEffectivePolicyPatch(input.changePayload, input.baselinePolicy);
+  const effectivePatch = fingerprintPatch(input.changePayload, input.baselinePolicy);
   const payloadKeys =
     effectivePatch === null
       ? []
       : Object.keys(effectivePatch)
           .filter((key) => effectivePatch[key] !== undefined)
-          .map(fingerprintKey)
           .sort();
 
   const mechanismPart =

@@ -87,7 +87,7 @@ const LEFTOVERS: ReadonlyArray<readonly [label: string, table: string, sql: stri
   [
     "nuko_thread_rule_bundles signed with 'julio'",
     "nuko_thread_rule_bundles",
-    "SELECT COUNT(*) FROM nuko_thread_rule_bundles WHERE bundle_json LIKE '%\"julio\"%'",
+    "SELECT COUNT(*) FROM nuko_thread_rule_bundles WHERE json_valid(bundle_json) AND (json_extract(bundle_json, '$.payload.taskGrant.grantedBy') = 'julio' OR EXISTS (SELECT 1 FROM json_each(bundle_json, '$.payload.rules') WHERE json_extract(value, '$.origin') = 'julio'))",
   ],
   [
     "nuko_box_lifetime.delete_reason 'julio'",

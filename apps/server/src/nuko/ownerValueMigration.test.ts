@@ -369,6 +369,16 @@ it("a rejected profile-budget change still matches the ledger entry saved before
     }),
     `memory:policy:memory:${sha256("memory|policy:memory|keys:aboutJulioBudgetChars").slice(0, 16)}`,
   );
+  // A proposal saved before the rename that leaves the budget alone changes only its other keys.
+  const baseline = { aboutOwnerBudgetChars: 800, maxLines: 12 };
+  assert.strictEqual(
+    hashChangePayload({ aboutJulioBudgetChars: 800, maxLines: 9 }, baseline),
+    hashChangePayload({ aboutOwnerBudgetChars: 800, maxLines: 9 }, baseline),
+  );
+  assert.strictEqual(
+    hashChangePayload({ aboutJulioBudgetChars: 800, maxLines: 9 }, baseline),
+    sha256('{"maxLines":9}'),
+  );
 });
 
 it.layer(NodeServices.layer)("worker reply state file", (it) => {
