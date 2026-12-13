@@ -12,7 +12,7 @@ import {
   GLASS_CSS_VARIABLE_NAMES,
   resolveGlassLook,
   type GlassPicks,
-} from "./glassPresets";
+} from "@t3tools/shared/nukoGlass/glassPresets";
 import { GLASS_THEME_ID } from "./glassTheme";
 
 const bootScript = (() => {

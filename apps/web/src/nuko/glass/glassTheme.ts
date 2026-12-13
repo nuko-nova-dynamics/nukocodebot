@@ -11,7 +11,7 @@ import {
   resolveGlassLook,
   type GlassLook,
   type GlassPicks,
-} from "./glassPresets";
+} from "@t3tools/shared/nukoGlass/glassPresets";
 import { syncGlassWindowMaterial } from "./glassWindowMaterial";
 
 /**

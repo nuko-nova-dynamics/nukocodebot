@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { DEFAULT_GLASS_PICKS, resolveGlassLook } from "./glassPresets";
+import { DEFAULT_GLASS_PICKS, resolveGlassLook } from "@t3tools/shared/nukoGlass/glassPresets";
 import {
   GLASS_CUSTOMIZATION_STORAGE_KEY,
   parseGlassPicks,

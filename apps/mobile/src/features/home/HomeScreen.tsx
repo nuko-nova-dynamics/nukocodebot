@@ -133,6 +133,7 @@ import {
 import { buildHomeBots } from "../bots/homeBots";
 import { HomeBotSection } from "../bots/HomeBotSection";
 import { nukoHome } from "../nuko/home/NukoThreadsSection"; // nuko:
+import { useNukoHomeMode } from "../nuko/layout/nukoLayout"; // nuko:
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -406,6 +407,7 @@ export function HomeScreen(props: HomeScreenProps) {
     [projectScopes],
   );
   const { threads } = props;
+  const nukoHomeMode = useNukoHomeMode(); // nuko:
   const homeBots = useMemo(
     () =>
       buildHomeBots({ threads, environmentId: selectedEnvironmentId, searching: hasSearchQuery }),
@@ -939,7 +941,7 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
-  const nuko = nukoHome(homeBots, threadListV2Items, hasSearchQuery, props); // nuko:
+  const nuko = nukoHome(homeBots, threadListV2Items, hasSearchQuery, props, nukoHomeMode); // nuko:
 
   const v2ListHeader = (
     <>
@@ -1060,7 +1062,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 onTouchEnd={(event) => trackListTouches(event, false)}
                 onTouchCancel={(event) => trackListTouches(event, false)}
                 renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
-                data={homeListItems}
+                data={nuko.items(homeListItems)} // nuko:
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}
                 getItemType={(item) =>

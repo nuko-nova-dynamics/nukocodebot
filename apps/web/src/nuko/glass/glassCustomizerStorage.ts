@@ -4,7 +4,7 @@ import {
   normalizeHex,
   relativeLuminance,
   rgbFromHex,
-} from "./glassColor";
+} from "@t3tools/shared/nukoGlass/glassColor";
 import {
   DEFAULT_GLASS_PICKS,
   GLASS_BLUR,
@@ -15,7 +15,7 @@ import {
   isGlassPresetId,
   type GlassLook,
   type GlassPicks,
-} from "./glassPresets";
+} from "@t3tools/shared/nukoGlass/glassPresets";
 
 /*
  * Picks live in localStorage with their resolved custom properties and splash colors, so the boot

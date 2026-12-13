@@ -7,8 +7,11 @@ import { HomeBotSection } from "../../bots/HomeBotSection";
 import type { HomeBots } from "../../bots/homeBots";
 import { ThreadListFilters } from "../../home/ThreadListFilters";
 import { ThreadListV2SectionDivider } from "../../threads/thread-list-v2-items";
+import { SegmentedControl } from "../../../components/ui/SegmentedControl";
+import type { NukoHomeMode, NukoHomeModeState } from "../layout/nukoLayout";
 
 type Pane = "screen" | "sidebar";
+const NO_ITEMS: ReadonlyArray<never> = [];
 
 /**
  * Coding threads sit below the Bots on the home, under their own heading: the Bots are the frame,
@@ -36,6 +39,50 @@ function NukoNoThreads() {
   );
 }
 
+/**
+ * Bots first's switch at the top of the home. The Bots side keeps the count of what needs the
+ * user while the threads show, as on web.
+ */
+function NukoHomeModeSwitch(props: {
+  readonly state: NukoHomeModeState;
+  readonly needsYou: number;
+  readonly pane: Pane;
+}) {
+  const gt = useGT();
+  const bots = gt({ context: "home switch, the user's Bots" })`Bots`;
+  return (
+    <View className={props.pane === "sidebar" ? "px-1 pb-2 pt-1" : "px-4 pb-3 pt-1"}>
+      <SegmentedControl<NukoHomeMode>
+        options={[
+          {
+            value: "bots",
+            label:
+              props.state.mode === "threads" && props.needsYou > 0
+                ? `${bots} · ${props.needsYou}`
+                : bots,
+          },
+          { value: "threads", label: gt({ context: "home switch, coding threads" })`Threads` },
+        ]}
+        selected={props.state.mode}
+        onSelect={props.state.setMode}
+        role="tab"
+      />
+    </View>
+  );
+}
+
+/** Bots first with no Bot to show yet. */
+function NukoNoBots() {
+  const gt = useGT();
+  return (
+    <View className="px-5 py-3">
+      <Text className="text-sm text-foreground-muted">
+        {gt`Your Bots show up here, with what each one needs from you.`}
+      </Text>
+    </View>
+  );
+}
+
 /** The filters only show when there is something for them to filter. */
 export function nukoShowsThreadFilters(input: {
   readonly hasBots: boolean;
@@ -58,11 +105,38 @@ export function nukoHome(
     readonly selectedEnvironmentId: string | null;
     readonly selectedProjectKey: string | null;
   },
+  /** Bots first's switch; null in the Classic layout. A search lists both, as Classic does. */
+  homeMode: NukoHomeModeState | null = null,
 ) {
   const hasBots = homeBots.rows.length > 0;
   const filtered = filters.selectedEnvironmentId !== null || filters.selectedProjectKey !== null;
+  const mode = searching ? null : (homeMode?.mode ?? null);
   return {
+    /** The rows under the header: none on the Bots side, whose Bots live in the header. */
+    items<Item>(items: ReadonlyArray<Item>): ReadonlyArray<Item> {
+      return mode === "bots" ? (NO_ITEMS as ReadonlyArray<Item>) : items;
+    },
     header(header: ReactElement): ReactElement {
+      if (mode !== null && homeMode !== null && isValidElement<{ children?: ReactNode }>(header)) {
+        const parts = Children.toArray(header.props.children);
+        const isType = (part: ReactNode, type: unknown) =>
+          isValidElement(part) && part.type === type;
+        const bots = parts.find((part) => isType(part, HomeBotSection));
+        const threadFilters = parts.find((part) => isType(part, ThreadListFilters));
+        const rest = parts.filter((part) => part !== bots && part !== threadFilters);
+        const pane =
+          isValidElement<{ pane?: Pane }>(bots) && bots.props.pane !== undefined
+            ? bots.props.pane
+            : "screen";
+        const needsYou = homeBots.rows.reduce((sum, row) => sum + row.status.needsYou, 0);
+        return (
+          <Fragment>
+            {rest}
+            <NukoHomeModeSwitch state={homeMode} needsYou={needsYou} pane={pane} />
+            {mode === "bots" ? hasBots ? bots : <NukoNoBots /> : threadFilters}
+          </Fragment>
+        );
+      }
       if (!hasBots || !isValidElement<{ children?: ReactNode }>(header)) return header;
       const parts = Children.toArray(header.props.children);
       const isType = (part: ReactNode, type: unknown) => isValidElement(part) && part.type === type;
@@ -87,7 +161,9 @@ export function nukoHome(
         </Fragment>
       );
     },
-    empty(empty: ReactElement): ReactElement {
+    empty(empty: ReactElement): ReactElement | null {
+      if (mode === "bots") return null;
+      if (mode === "threads") return empty;
       return hasBots && !searching && !filtered ? <NukoNoThreads /> : empty;
     },
   };
