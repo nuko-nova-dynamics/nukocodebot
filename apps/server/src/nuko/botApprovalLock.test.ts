@@ -35,7 +35,7 @@ import { nukoBotApprovalCommandId } from "./botChain.ts";
 import { swapNukoOwner } from "./owner.ts";
 import { TEST_OWNER } from "./testOwner.ts";
 
-// These cases pin Julio's wording; the refusals name whoever owns the install.
+// These cases pin Alex's wording; the refusals name whoever owns the install.
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -140,17 +140,17 @@ it.effect("7. checks a Bot's answer under the grouping lock, against the worker'
 );
 
 it.effect(
-  "4. once a Bot asked Julio, the server refuses its accept and lets a decline through",
+  "4. once a Bot asked Alex, the server refuses its accept and lets a decline through",
   () =>
     Effect.gen(function* () {
       const { group, ask, answer } = yield* setUp;
       yield* group(ada);
       yield* ask(requestA);
       assert.include(yield* answer(ada, requestA, "accept"), "only he can accept it");
-      swapNukoOwner({ name: "Alex", pronouns: "they" });
+      swapNukoOwner({ name: "Sam", pronouns: "they" });
       assert.include(
         yield* answer(ada, requestA, "accept"),
-        "The Bot asked Alex about this approval, so only they can accept it.",
+        "The Bot asked Sam about this approval, so only they can accept it.",
       );
       assert.include(yield* answer(ada, requestA, "decline"), "was not found");
       // A question about request A says nothing about request B on the same worker.
@@ -186,7 +186,7 @@ it.effect("5. closes the question of the request that resolved, and only that on
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("8. a Bot's accept is refused once Julio changed his rules after it was decided", () =>
+it.effect("8. a Bot's accept is refused once Alex changed his rules after it was decided", () =>
   Effect.gen(function* () {
     const { orchestrator, group } = yield* setUp;
     yield* group(ada);

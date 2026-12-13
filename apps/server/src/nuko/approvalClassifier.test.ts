@@ -128,7 +128,7 @@ describe("a Bot may accept only what the server can classify", () => {
         action: { type: "file_change", fileName: "File change" } as unknown as ApprovalAction,
       },
     ],
-    ["a Windows drive path", commandFacts("type C:\\Users\\julio\\notes.txt")],
+    ["a Windows drive path", commandFacts("type C:\\Users\\user\\notes.txt")],
     ["a Windows variable path", commandFacts("dir %USERPROFILE%\\Documents")],
     ["a Windows file change", fileFacts("src\\app.ts")],
     ["Nuko's secrets", commandFacts("ls /Users/alex/.nuko/userdata/secrets")],

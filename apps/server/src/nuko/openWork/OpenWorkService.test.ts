@@ -300,13 +300,13 @@ it.effect("settles a mark in Alex's turn only on a finished reply of a completed
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
         yield* service.onMilestone(settled(worker, workerRun));
         for (const [name, reply, outcome, left] of [
-          ["run-julio-1", undefined, "completed", 1],
-          ["run-julio-2", "The login test is fixed.", "interrupted", 1],
-          ["run-julio-3", "The login test is fixed.", "completed", 0],
+          ["run-alex-1", undefined, "completed", 1],
+          ["run-alex-2", "The login test is fixed.", "interrupted", 1],
+          ["run-alex-3", "The login test is fixed.", "completed", 0],
         ] as const) {
           const run = RunId.make(name);
           w.shells.get(bot)!.activeRunId = run;
-          w.julioRuns.add(run);
+          w.ownerRuns.add(run);
           assert.deepStrictEqual(
             yield* service.markReported({
               botThreadId: bot,
@@ -821,7 +821,7 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
   Effect.gen(function* () {
     const reminder = Effect.fnUntraced(function* (origin: "owner" | "wake" | "unknown") {
       const w = world();
-      if (origin === "owner") w.julioRuns.add(botRun);
+      if (origin === "owner") w.ownerRuns.add(botRun);
       if (origin === "wake") w.wakeRuns.add(botRun);
       yield* TestClock.setTime(START);
       yield* w.start((service) =>
@@ -844,9 +844,9 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
       assert.lengthOf(w.wakes, 1);
       return w.wakes[0]!.text;
     });
-    const julio = yield* reminder("owner");
-    assert.include(julio, "Alex asked for it");
-    assert.notInclude(julio, "t3_bot_open_work_close");
+    const alex = yield* reminder("owner");
+    assert.include(alex, "Alex asked for it");
+    assert.notInclude(alex, "t3_bot_open_work_close");
     const unknown = yield* reminder("unknown");
     assert.notInclude(unknown, "Alex asked for it");
     assert.include(unknown, "Tell him the outcome with send_to_user");
@@ -857,10 +857,10 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
     const sam = yield* reminder("owner");
     assert.include(sam, "Sam asked for it, and they have not heard from you since.");
     assert.include(sam, "Tell them the outcome with send_to_user");
-    const alexWake = yield* reminder("wake");
-    assert.include(alexWake, "If they asked for it or it needs them, tell them with send_to_user");
-    assert.include(alexWake, "and send them nothing.");
-    assert.notInclude(sam + alexWake, "Alex");
+    const samWake = yield* reminder("wake");
+    assert.include(samWake, "If they asked for it or it needs them, tell them with send_to_user");
+    assert.include(samWake, "and send them nothing.");
+    assert.notInclude(sam + samWake, "Alex");
   }).pipe(provideSql),
 );
 
@@ -1089,7 +1089,7 @@ it.effect("lets a Bot mark work Alex already heard about in an earlier turn", ()
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(worker, workerRun));
         // Alex's turn completes with a reply after the worker ended.
-        w.julioRuns.add(botRun);
+        w.ownerRuns.add(botRun);
         w.replies.set(`${bot}:${botRun}`, [{ text: "The login test is fixed.", at: START + 1 }]);
         w.runs.set(`${bot}:${botRun}`, {
           ordinal: 1,
@@ -1305,9 +1305,9 @@ it.effect("allows markReported in a wake turn that Alex's own message joined as 
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(worker, workerRun));
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
-        const joinedRun = RunId.make("run-bot-joined-by-julio");
+        const joinedRun = RunId.make("run-bot-joined-by-alex");
         w.shells.get(bot)!.activeRunId = joinedRun;
-        w.steeredJulioRuns.add(joinedRun);
+        w.steeredOwnerRuns.add(joinedRun);
         const marked = yield* service.markReported({
           botThreadId: bot,
           id,
@@ -1331,7 +1331,7 @@ it.effect("does not close open work when a peer took reply ownership before the 
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
         const mixedRun = RunId.make("run-bot-peer-owned");
         w.shells.get(bot)!.activeRunId = mixedRun;
-        w.steeredJulioRuns.add(mixedRun);
+        w.steeredOwnerRuns.add(mixedRun);
         // Alex steered in, then a peer Bot took reply ownership before the assistant answered.
         w.starts.set(`${bot}:${mixedRun}`, {
           text: "Wake",
@@ -1340,7 +1340,7 @@ it.effect("does not close open work when a peer took reply ownership before the 
         });
         w.runUserMessages.set(`${bot}:${mixedRun}`, [
           {
-            id: MessageId.make("msg-julio-steer"),
+            id: MessageId.make("msg-alex-steer"),
             role: "user",
             text: "How did the login fix go?",
             createdBy: "user",
@@ -1398,7 +1398,7 @@ it.effect("recognizes a Alex steer across a restart continuation when checking h
         });
         w.runUserMessages.set(`${bot}:${cutRun}`, [
           {
-            id: MessageId.make("msg-julio-before-restart"),
+            id: MessageId.make("msg-alex-before-restart"),
             role: "user",
             text: "Tell me how the login test went.",
             createdBy: "user",
@@ -1500,21 +1500,21 @@ it.effect(
 
           // 3. Another Bot's Alex grant (PR-bound or unbound) does not lend Alex-only
           //    exemptions to the chief; it resolves as unrequested.
-          const julioGrant = JSON.stringify({
+          const ownerGrant = JSON.stringify({
             grantedBy: "owner",
             originBotThreadId: bot,
-            originRunId: "run-julio",
+            originRunId: "run-alex",
             grantedAtMs: START,
             mergeWithheld: false,
             allowedBaseBranches: ["release/1.0"],
           });
           yield* sql`INSERT INTO nuko_open_work
             (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
-            VALUES ('ow-julio-other', ${bot}, '', 'worker-julio-other', 'run-julio', 'Other bot Alex work', 1, ${julioGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
+            VALUES ('ow-alex-other', ${bot}, '', 'worker-alex-other', 'run-alex', 'Other bot Alex work', 1, ${ownerGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
 
           const crossBotWorker = yield* service.resolveMergeGrant!({
             botThreadId: chief,
-            workerThreadId: ThreadId.make("worker-julio-other"),
+            workerThreadId: ThreadId.make("worker-alex-other"),
             includeAllBots: true,
           });
           assert.deepStrictEqual(crossBotWorker, {
@@ -1524,7 +1524,7 @@ it.effect(
 
           yield* sql`INSERT INTO nuko_open_work_pull_requests
             (thread_id, pr_key, linked_at, item_id, round, run_id, host_open, project_id, link_identity, origin_event_id, assignment_generation)
-            VALUES ('worker-julio-other', 'github.com:acme/web#778', ${at}, 'ow-julio-other', 1, 'run-julio', 1, 'proj', ${JSON.stringify(["github.com", "acme/web", 778, "https://github.com/acme/web/pull/778"])}, 'ev-julio', 1)`;
+            VALUES ('worker-alex-other', 'github.com:acme/web#778', ${at}, 'ow-alex-other', 1, 'run-alex', 1, 'proj', ${JSON.stringify(["github.com", "acme/web", 778, "https://github.com/acme/web/pull/778"])}, 'ev-alex', 1)`;
           const crossBotBound = yield* service.resolveMergeGrant!({
             botThreadId: chief,
             pullRequestUrl: "https://github.com/acme/web/pull/778",
@@ -1533,7 +1533,7 @@ it.effect(
           assert.deepStrictEqual(crossBotBound, {
             source: "pr_binding",
             grant: { kind: "unrequested" },
-            localThreadIds: [ThreadId.make("worker-julio-other")],
+            localThreadIds: [ThreadId.make("worker-alex-other")],
           });
 
           // 4. Another Bot's unbound worker with unknown provenance fails closed as not_found.

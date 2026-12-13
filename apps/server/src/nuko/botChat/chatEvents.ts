@@ -20,9 +20,9 @@ export const nukoMemorySaved = Effect.fn("Nuko.memorySaved")(function* <E, R>(
 ) {
   const chat = yield* Effect.serviceOption(NukoBotChat);
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const { byJulio } = yield* nukoCallerTurn(threads, caller);
+  const { byOwner } = yield* nukoCallerTurn(threads, caller);
   const saveId =
-    Option.isSome(chat) && byJulio
+    Option.isSome(chat) && byOwner
       ? yield* chat.value.newSaveId.pipe(Effect.orElseSucceed(() => undefined))
       : undefined;
   const { hindsightBank, destinations, knowledgeId } = yield* save(saveId);

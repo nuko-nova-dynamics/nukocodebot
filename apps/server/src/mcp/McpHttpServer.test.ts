@@ -1125,7 +1125,7 @@ it.effect("credits a Bot's call only to a run live when the call reached /mcp", 
     Effect.gen(function* () {
       const bot = ThreadId.make("thread-mcp-bot");
       const earlier = RunId.make("run-mcp-bot-earlier");
-      const julios = RunId.make("run-mcp-bot-julios");
+      const ownerRun = RunId.make("run-mcp-bot-ownerRun");
       const token = "botProviderToken";
       yield* nukoRunLive(bot, earlier);
       const botScope: McpInvocationContext.McpInvocationScope = {
@@ -1170,7 +1170,7 @@ it.effect("credits a Bot's call only to a run live when the call reached /mcp", 
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadShell: () => Effect.succeed({ activeRunId: julios } as never),
+            getThreadShell: () => Effect.succeed({ activeRunId: ownerRun } as never),
           }),
         ),
         Layer.provide(
@@ -1178,7 +1178,7 @@ it.effect("credits a Bot's call only to a run live when the call reached /mcp", 
             // Alex's run goes live while the first tool call is still being authenticated.
             resolve: (presented) =>
               Effect.suspend(() =>
-                (authentications += 1) >= 2 ? nukoRunLive(bot, julios) : Effect.void,
+                (authentications += 1) >= 2 ? nukoRunLive(bot, ownerRun) : Effect.void,
               ).pipe(
                 Effect.as(
                   presented === token
@@ -1224,7 +1224,7 @@ it.effect("credits a Bot's call only to a run live when the call reached /mcp", 
       });
       expect((yield* probe).status).toBe(200);
       expect((yield* probe).status).toBe(200);
-      expect(stamped).toEqual([null, julios]);
+      expect(stamped).toEqual([null, ownerRun]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1234,11 +1234,11 @@ it.effect("credits a Bot's stamped call only to the run whose turn it names", ()
   Effect.scoped(
     Effect.gen(function* () {
       const bot = ThreadId.make("thread-mcp-bot-stamped");
-      const julios = RunId.make("run-mcp-bot-stamped-julios");
+      const ownerRun = RunId.make("run-mcp-bot-stamped-ownerRun");
       const token = "botStampedProviderToken";
       // The run is live, so only the stamp can tell the calls apart.
-      yield* nukoRunLive(bot, julios);
-      yield* nukoBindProviderTurn(bot, julios, "julio-turn");
+      yield* nukoRunLive(bot, ownerRun);
+      yield* nukoBindProviderTurn(bot, ownerRun, "owner-turn");
       const botScope: McpInvocationContext.McpInvocationScope = {
         environmentId,
         requestNamespace: "bot-stamped-session",
@@ -1280,7 +1280,7 @@ it.effect("credits a Bot's stamped call only to the run whose turn it names", ()
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadShell: () => Effect.succeed({ activeRunId: julios } as never),
+            getThreadShell: () => Effect.succeed({ activeRunId: ownerRun } as never),
           }),
         ),
         Layer.provide(
@@ -1365,9 +1365,9 @@ it.effect("credits a Bot's stamped call only to the run whose turn it names", ()
         });
       for (const call of [sessionCall, statelessCall]) {
         expect((yield* call("turn-before-the-stop")).status).toBe(200);
-        expect((yield* call("julio-turn")).status).toBe(200);
+        expect((yield* call("owner-turn")).status).toBe(200);
       }
-      expect(credited).toEqual([null, julios, null, julios]);
+      expect(credited).toEqual([null, ownerRun, null, ownerRun]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

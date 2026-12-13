@@ -9,7 +9,7 @@ import { TEST_OWNER } from "./testOwner.ts";
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const at = "2026-11-30T12:00:00.000Z";
-const julioGoal: NukoBotGoal = {
+const ownerGoal: NukoBotGoal = {
   id: "g1",
   text: "Keep the release notes current",
   priority: "normal",
@@ -18,8 +18,8 @@ const julioGoal: NukoBotGoal = {
   createdAt: "2026-11-29T12:00:00.000Z",
   changedAt: "2026-11-29T12:00:00.000Z",
 };
-const edit = (params: Parameters<typeof nukoBotGoalToolEdit>[0]["params"], byJulio: boolean) =>
-  nukoBotGoalToolEdit({ params, goals: [julioGoal], byJulio, at, newId: "new1" });
+const edit = (params: Parameters<typeof nukoBotGoalToolEdit>[0]["params"], byOwner: boolean) =>
+  nukoBotGoalToolEdit({ params, goals: [ownerGoal], byOwner, at, newId: "new1" });
 
 describe("nukoBotGoalToolEdit", () => {
   it("records who set a new goal from who started the turn", () => {
@@ -41,7 +41,7 @@ describe("nukoBotGoalToolEdit", () => {
     const mixed = nukoBotGoalToolEdit({
       params: { action: "add", text: "Tidy notes" },
       goals: [],
-      byJulio: false,
+      byOwner: false,
       mixed: true,
       at,
       newId: "new2",
@@ -62,13 +62,13 @@ describe("nukoBotGoalToolEdit", () => {
   });
 
   it("removes a settled goal, refusing an open one or an unknown id", () => {
-    const done: NukoBotGoal = { ...julioGoal, id: "g2", state: "done", setBy: "bot" };
-    const goals = [julioGoal, done];
+    const done: NukoBotGoal = { ...ownerGoal, id: "g2", state: "done", setBy: "bot" };
+    const goals = [ownerGoal, done];
     const remove = (goalId: string) =>
       nukoBotGoalToolEdit({
         params: { action: "remove", goalId },
         goals,
-        byJulio: false,
+        byOwner: false,
         at,
         newId: "new1",
       });
@@ -78,12 +78,12 @@ describe("nukoBotGoalToolEdit", () => {
   });
 
   it("removes a goal Alex set only in a turn his own message started", () => {
-    const dropped: NukoBotGoal = { ...julioGoal, state: "dropped" };
-    const remove = (byJulio: boolean) =>
+    const dropped: NukoBotGoal = { ...ownerGoal, state: "dropped" };
+    const remove = (byOwner: boolean) =>
       nukoBotGoalToolEdit({
         params: { action: "remove", goalId: "g1" },
         goals: [dropped],
-        byJulio,
+        byOwner,
         at,
         newId: "new1",
       });
@@ -99,7 +99,7 @@ describe("nukoBotGoalToolEdit", () => {
     const mixed = nukoBotGoalToolEdit({
       params: { action: "add", text: "Tidy notes" },
       goals: [],
-      byJulio: false,
+      byOwner: false,
       mixed: true,
       at,
       newId: "new2",
@@ -126,8 +126,8 @@ describe("nukoBotGoalToolEdit", () => {
           text: "Check cookies",
           verifyCommand: "sqlite3 /srv/custom/server-browser/profiles/bot-1/Default/Cookies .dump",
         },
-        goals: [julioGoal],
-        byJulio: true,
+        goals: [ownerGoal],
+        byOwner: true,
         at,
         newId: "b5",
         protectedPaths: ["/srv/custom/secrets", "/srv/custom/server-browser"],
@@ -139,7 +139,7 @@ describe("nukoBotGoalToolEdit", () => {
 
   it("shows a manager the open goals of every Bot below it, and no one else's", () => {
     const mkGoal = (id: string, state: NukoBotGoal["state"] = "open"): NukoBotGoal => ({
-      ...julioGoal,
+      ...ownerGoal,
       id,
       text: `Goal ${id}`,
       state,

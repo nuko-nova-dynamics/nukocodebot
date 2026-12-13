@@ -101,7 +101,7 @@ import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nu
 import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { hasAllOutboxSendDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
-import { nukoWorkerOwnerNote } from "../nuko/workerJulioNote.ts"; // nuko:
+import { nukoWorkerOwnerNote } from "../nuko/workerOwnerNote.ts"; // nuko:
 import { nukoCommentsForRunningWorker } from "../nuko/pullRequestCommentWakes.ts"; // nuko:
 import {
   BATCH_WATCH_HOLD_MS,

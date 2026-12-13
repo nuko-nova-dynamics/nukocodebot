@@ -70,7 +70,7 @@ const chain = (
   const onlySteered = new Set<ThreadId>();
   orchestration.addThread(chiefId, {
     botConfig: bot({ chief: true }),
-    activeRunId: RunId.make("run-julio"),
+    activeRunId: RunId.make("run-owner"),
   });
   orchestration.addThread(reportId, { botConfig: bot({ reportsTo: chiefId }) });
   orchestration.addThread(deepId, { botConfig: bot({ reportsTo: reportId }) });

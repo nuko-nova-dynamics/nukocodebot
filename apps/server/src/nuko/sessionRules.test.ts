@@ -116,7 +116,7 @@ describe("Bot rules in the session channel", () => {
   it.effect("leave a Bot turn's prompt", () =>
     Effect.gen(function* () {
       const message = {
-        id: MessageId.make("julio-1"),
+        id: MessageId.make("owner-1"),
         role: "user" as const,
         text: "Check the inbox.",
         runId: null,

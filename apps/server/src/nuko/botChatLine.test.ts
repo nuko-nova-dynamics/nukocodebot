@@ -60,7 +60,7 @@ it.effect("keeps a steer newer than an earlier send when the run ends without a 
   }),
 );
 
-it.effect("shows the final reply of a routine turn Julio steered, once it ends", () =>
+it.effect("shows the final reply of a routine turn Alex steered, once it ends", () =>
   Effect.gen(function* () {
     const routine = userItem("routine", 1_000, "Check the deploys.", {
       inputIntent: "turn_start",
@@ -113,7 +113,7 @@ it.effect("skips workers, the setup prompt, and peer Bot messages, and shows gue
         }),
       ),
     );
-    // Another Bot's message or automatic reply belongs in the Bot-to-Bot lane, not Julio's preview.
+    // Another Bot's message or automatic reply belongs in the Bot-to-Bot lane, not Alex's preview.
     yield* reactor.onEvent(
       updated(
         userItem("peer", 2_000, "Review is done.", {
@@ -149,12 +149,12 @@ it.effect("gives a Bot without a line the newest one from its latest run at star
 );
 
 it.effect(
-  "does not overwrite Julio's sidebar line with a late peer-steered reply in the same run",
+  "does not overwrite Alex's sidebar line with a late peer-steered reply in the same run",
   () =>
     Effect.gen(function* () {
       const { lines, reactor } = world({
         turnItems: [
-          userItem("julio-1", 1_000, "How is staging?"),
+          userItem("owner-1", 1_000, "How is staging?"),
           userItem("peer-steer", 3_000, "Send me the deploy logs.", {
             createdBy: "agent",
             creationSource: "mcp",
@@ -172,7 +172,7 @@ it.effect(
 );
 
 it.effect(
-  "keeps Acme's sidebar line on Julio's human lane when Acme Web steers and finishes the run",
+  "keeps Acme's sidebar line on Alex's human lane when Acme Web steers and finishes the run",
   () =>
     Effect.gen(function* () {
       const miamiId = ThreadId.make("bot-miami");
@@ -253,7 +253,7 @@ it.effect(
 );
 
 it.effect(
-  "shows Julio's citation comment in chatLine instead of 'Assistant quote' and still redacts secrets",
+  "shows Alex's citation comment in chatLine instead of 'Assistant quote' and still redacts secrets",
   () =>
     Effect.gen(function* () {
       const { lines, reactor } = world();
@@ -454,7 +454,7 @@ it.effect(
             }),
           ],
           [run979]: [
-            userItem("julio-late", 80_000, "Update?", { runId: run979, ordinal: 1 }),
+            userItem("owner-late", 80_000, "Update?", { runId: run979, ordinal: 1 }),
             assistantItem("human-late", 90_000, "Later chat reply.", {
               runId: run979,
               ordinal: 2,

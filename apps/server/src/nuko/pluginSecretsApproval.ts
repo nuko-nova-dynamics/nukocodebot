@@ -891,7 +891,7 @@ function extractProgramAndArgs(
 
 /**
  * Hard server-side guard: commands that change accounts, auth, billing, or production, or write
- * secret-bearing output to files on disk, stay Julio-only even when using project secrets.
+ * secret-bearing output to files on disk, stay owner-only even when using project secrets.
  */
 export function pluginSecretsRiskReason(command: string): string | undefined {
   const stripped = stripUnquotedShellComments(command);

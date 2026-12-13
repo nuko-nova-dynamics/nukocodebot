@@ -229,7 +229,7 @@ const setup = Effect.fn(function* (
 
 const reads = (calls: ReadonlyArray<string>) => calls.filter((call) => call === "read").length;
 
-/** The hour a kept box's Bot has passes with its work still there: the next look asks the owner. */
+/** The hour a kept box's Bot has passes with its work still there: the next look asks Alex. */
 const botHourPasses = (lifetime: Pick<BoxLifetime, "watchTick">) =>
   TestClock.adjust(BOT_DECIDES_MS).pipe(Effect.andThen(lifetime.watchTick()));
 
@@ -541,7 +541,7 @@ it.effect("a failing gh keeps an idle box asleep for ten minutes", () =>
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("the sweep leaves an expired box that waits on the owner's answer", () =>
+it.effect("the sweep leaves an expired box that waits on Alex's answer", () =>
   Effect.gen(function* () {
     const { lifetime, calls, sql } = yield* setup({ expiresAt: "1970-01-01T01:00:00.000Z" });
     yield* TestClock.setTime(2 * HOUR);
@@ -558,7 +558,7 @@ it.effect("the sweep leaves an expired box that waits on the owner's answer", ()
 );
 
 it.effect(
-  "keeps a box with uncommitted work, tells its Bot, asks the owner an hour later, acts on his answer",
+  "keeps a box with uncommitted work, tells its Bot, asks Alex an hour later, acts on his answer",
   () =>
     Effect.gen(function* () {
       const { lifetime, state, calls, cards, wakes, sql } = yield* setup();
@@ -610,7 +610,7 @@ it.effect("raises the card again later when it could not be stored at first", ()
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("a box the owner keeps is never deleted by the rules", () =>
+it.effect("a box Alex keeps is never deleted by the rules", () =>
   Effect.gen(function* () {
     const { lifetime, state, calls, sql } = yield* setup();
     state.running = false;
@@ -832,7 +832,7 @@ it.effect("sweeps expired boxes and this server's boxes with no ledger row, noth
         name: "other-device",
         metadata: { "managed-by": "nuko", "owner-env": "x" },
       }),
-      box({ id: "m_film", name: "jwc-film-gpu", metadata: { role: "jwc-film-gpu" } }),
+      box({ id: "m_film", name: "church-film-gpu", metadata: { role: "church-film-gpu" } }),
     );
     yield* lifetime.prTick(); // first look at the thread
     yield* lifetime.prTick(); // unchanged since: delete
@@ -961,7 +961,7 @@ it.effect("an orphan box whose removal fails opens again and is not reported del
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("The owner's Delete goes on after a failed removal, whatever the box holds by then", () =>
+it.effect("Alex's Delete goes on after a failed removal, whatever the box holds by then", () =>
   Effect.gen(function* () {
     const world = yield* setup();
     const { state, sql } = world;
@@ -1010,7 +1010,7 @@ it.effect("an automatic delete checks git again before it tries a failed removal
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("The owner's Delete on a box an automatic delete had unlinked finishes the removal", () =>
+it.effect("Alex's Delete on a box an automatic delete had unlinked finishes the removal", () =>
   Effect.gen(function* () {
     const { lifetime, state, cards, sql } = yield* setup();
     state.running = false;
@@ -1349,7 +1349,7 @@ it.effect("a resumed removal waits until the box is closed to clients again", ()
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("a kept box whose Bot saves or discards the work goes with no card for the owner", () =>
+it.effect("a kept box whose Bot saves or discards the work goes with no card for Alex", () =>
   Effect.gen(function* () {
     const { lifetime, state, cards, wakes, sql } = yield* setup();
     state.running = false;
@@ -1387,7 +1387,7 @@ it.effect.each([
   { answer: "closed", outcome: "dismissed" },
   { answer: "keep", outcome: "kept" },
 ] as const)(
-  "a kept box's card the owner $outcome never comes back, nor its cleanup, after a restart",
+  "a kept box's card Alex $outcome never comes back, nor its cleanup, after a restart",
   ({ answer }) =>
     Effect.gen(function* () {
       const { lifetime, state, calls, cards, deps, sql } = yield* setup();
@@ -1423,7 +1423,7 @@ it.effect.each([
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("an orphan box's card the owner dismissed never comes back, a restart included", () =>
+it.effect("an orphan box's card Alex dismissed never comes back, a restart included", () =>
   Effect.gen(function* () {
     const { lifetime, state, calls, cards, deps, sql } = yield* setup();
     yield* TestClock.setTime(2 * HOUR);
@@ -1452,7 +1452,7 @@ it.effect("an orphan box's card the owner dismissed never comes back, a restart 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("a box that goes while its card is open takes the card off the owner's list", () =>
+it.effect("a box that goes while its card is open takes the card off Alex's list", () =>
   Effect.gen(function* () {
     const { lifetime, state, cards, closedCards, sql } = yield* setup();
     state.running = false;
@@ -1470,7 +1470,7 @@ it.effect("a box that goes while its card is open takes the card off the owner's
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("an expired box kept for its work reaches the owner after its Bot's hour, once", () =>
+it.effect("an expired box kept for its work reaches Alex after its Bot's hour, once", () =>
   Effect.gen(function* () {
     const { lifetime, state, cards, wakes } = yield* setup({
       expiresAt: "1970-01-01T01:00:00.000Z",
@@ -1491,7 +1491,7 @@ it.effect("an expired box kept for its work reaches the owner after its Bot's ho
 );
 
 it.effect(
-  "a settle its Bot forwards while the owner's card waits deletes the saved box and its card",
+  "a settle its Bot forwards while Alex's card waits deletes the saved box and its card",
   () =>
     Effect.gen(function* () {
       const { lifetime, state, closedCards, sql } = yield* setup();
@@ -1508,7 +1508,7 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("an orphan box deleted by hand takes its card off the owner's list", () =>
+it.effect("an orphan box deleted by hand takes its card off Alex's list", () =>
   Effect.gen(function* () {
     const { lifetime, state, cards, closedCards } = yield* setup();
     yield* TestClock.setTime(2 * HOUR);
@@ -1580,36 +1580,34 @@ it.effect("an orphan box whose only change is a harness edit goes with no card",
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect(
-  "a kept box whose finishing delete finds new work stays open until the owner answers",
-  () =>
-    Effect.gen(function* () {
-      const world = yield* setup();
-      const { state, calls, sql } = world;
-      let fail = false;
-      const lifetime = withFailingRemove(world, sql, () => fail);
-      state.running = false;
-      state.settled = true;
-      state.git = DIRTY_GIT;
-      yield* lifetime.watchTick();
-      yield* lifetime.watchTick();
-      yield* botHourPasses(lifetime);
-      state.git = CLEAN_GIT;
-      fail = true;
-      yield* lifetime.checkNow("box-env", "box-thread"); // removal fails past the unlink
-      // Someone works on the box again before the next try.
-      state.git = DIRTY_GIT;
-      fail = false;
+it.effect("a kept box whose finishing delete finds new work stays open until Alex answers", () =>
+  Effect.gen(function* () {
+    const world = yield* setup();
+    const { state, calls, sql } = world;
+    let fail = false;
+    const lifetime = withFailingRemove(world, sql, () => fail);
+    state.running = false;
+    state.settled = true;
+    state.git = DIRTY_GIT;
+    yield* lifetime.watchTick();
+    yield* lifetime.watchTick();
+    yield* botHourPasses(lifetime);
+    state.git = CLEAN_GIT;
+    fail = true;
+    yield* lifetime.checkNow("box-env", "box-thread"); // removal fails past the unlink
+    // Someone works on the box again before the next try.
+    state.git = DIRTY_GIT;
+    fail = false;
+    yield* TestClock.adjust("40 minutes");
+    yield* lifetime.watchTick(); // the finishing try finds the work and holds the box
+    const closes = calls.filter((call) => call === "close m_box1").length;
+    for (let pass = 0; pass < 4; pass++) {
       yield* TestClock.adjust("40 minutes");
-      yield* lifetime.watchTick(); // the finishing try finds the work and holds the box
-      const closes = calls.filter((call) => call === "close m_box1").length;
-      for (let pass = 0; pass < 4; pass++) {
-        yield* TestClock.adjust("40 minutes");
-        yield* lifetime.watchTick();
-      }
-      assert.equal(calls.filter((call) => call === "close m_box1").length, closes);
-      assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      yield* lifetime.watchTick();
+    }
+    assert.equal(calls.filter((call) => call === "close m_box1").length, closes);
+    assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("a server stop during a settle-started removal finishes it after the restart", () =>

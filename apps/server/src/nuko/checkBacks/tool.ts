@@ -167,7 +167,7 @@ export const nukoBotCheckBackAction = Effect.fn("Nuko.botCheckBack")(function* (
       runAt: input.runAt,
       noSync: input.noSync,
       until: input.until,
-      setBy: turn.byJulio ? "owner" : "bot",
+      setBy: turn.byOwner ? "owner" : "bot",
     })
     .pipe(Effect.mapError(mapCheckBackError));
   return { checkBacks: result.checkBacks.map(toView), checkBackId: result.checkBackId };

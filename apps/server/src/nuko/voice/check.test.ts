@@ -21,22 +21,22 @@ describe("voice check and privacy guards", () => {
       gap: null,
     };
     const restore = swapNukoOwner(TEST_OWNER);
-    const he = voiceCheckRunText({ voice: "# Voice", replies });
+    const alex = voiceCheckRunText({ voice: "# Voice", replies });
     swapNukoOwner({ name: "Sam", pronouns: "they" });
-    const they = voiceCheckRunText({ voice: "# Voice", replies });
+    const sam = voiceCheckRunText({ voice: "# Voice", replies });
     const skipped = voiceCheckSkippedText("no pairs");
     restore();
-    expect(he).toContain(
+    expect(alex).toContain(
       "Learn how Alex edits what his Bots draft before he sends it, and propose changes to his voice profile only when they are clear.",
     );
-    expect(they).toContain(
+    expect(sam).toContain(
       "Learn how Sam edits what their Bots draft before they send it, and propose changes to their voice profile only when they are clear.",
     );
-    expect(they).toContain("- Note how they changed each draft:");
-    expect(they).toContain("at most one short example per rule in their words");
-    expect(they).toContain("Sam's voice profile now:");
-    expect(they).toContain("  Sam sent:");
-    expect(they).not.toContain("Alex");
+    expect(sam).toContain("- Note how they changed each draft:");
+    expect(sam).toContain("at most one short example per rule in their words");
+    expect(sam).toContain("Sam's voice profile now:");
+    expect(sam).toContain("  Sam sent:");
+    expect(sam).not.toContain("Alex");
     expect(skipped).toContain("so Sam learns it was skipped:");
   });
 

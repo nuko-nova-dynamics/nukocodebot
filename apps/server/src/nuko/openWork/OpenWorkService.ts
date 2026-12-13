@@ -44,7 +44,7 @@ import {
 } from "../constitution/lineage.ts";
 import { nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import {
   nukoLoadRunHumanReplies,
   nukoResolveRunContinuationContext,
@@ -968,20 +968,20 @@ const make = Effect.gen(function* () {
   const reachesOwner = Effect.fn("OpenWork.reachesOwner")(
     function* (botThreadId: ThreadId, runId: RunId) {
       const startedBy = yield* projections.getRunMessage(botThreadId, runId);
-      if (startedBy !== undefined && nukoIsJulioMessage(startedBy)) return true;
+      if (startedBy !== undefined && nukoIsOwnerMessage(startedBy)) return true;
       const { chain, effectiveStartedBy } = yield* nukoResolveRunContinuationContext(
         projections,
         botThreadId,
         runId,
         startedBy,
       );
-      if (effectiveStartedBy !== undefined && nukoIsJulioMessage(effectiveStartedBy)) return true;
+      if (effectiveStartedBy !== undefined && nukoIsOwnerMessage(effectiveStartedBy)) return true;
       const chainRunIds = chain.length > 0 ? chain.map((candidate) => candidate.id) : [runId];
       const { messages } = yield* projections.getThreadRecords(botThreadId, ["messages"], {
         messageRunIds: chainRunIds,
         messageRoles: ["user"],
       });
-      return messages.some((entry) => entry.role === "user" && nukoIsJulioMessage(entry));
+      return messages.some((entry) => entry.role === "user" && nukoIsOwnerMessage(entry));
     },
     Effect.orElseSucceed(() => false),
   );

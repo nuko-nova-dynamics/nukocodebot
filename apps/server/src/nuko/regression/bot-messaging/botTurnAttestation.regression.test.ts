@@ -51,7 +51,7 @@ it.effect(
       const metadata = yield* capture(nukoBotTurn(threads(typed), actsForMe));
       expect(metadata).toEqual({ nukoBotTurn: { ...personTurn, actsForMe: true } });
       expect(render(metadata)).toBe(
-        '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Julio (verified by Nuko).]\n\nUse the JWC colors.',
+        '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Julio (verified by Nuko).]\n\nUse the Example Church colors.',
       );
     }),
 );
@@ -87,20 +87,20 @@ it.effect(
       for (const notice of [delegatedNotice, systemNotification]) {
         const service = threads(typed, notice);
         const turn = yield* nukoAttestedTurn(service, caller.id, scope.nukoCallerRun);
-        expect(turn?.byJulio).toBe(true);
-        expect(turn?.julioMessageId).toBe(typed.id);
+        expect(turn?.byOwner).toBe(true);
+        expect(turn?.ownerMessageId).toBe(typed.id);
         const meta = yield* capture(nukoBotTurn(service, caller));
         expect(meta.nukoBotTurn).toEqual(personTurn);
       }
 
-      // A peer Bot reply body (even server-delivered) or a peer MCP steer drops byJulio / personOnly.
+      // A peer Bot reply body (even server-delivered) or a peer MCP steer drops byOwner / personOnly.
       const botReplyBody: OrchestrationV2ConversationMessage = {
         ...typed,
         id: MessageId.make("nuko-bot-reply:run-other:nico"),
         createdBy: "agent",
         creationSource: "server",
-        senderThreadId: ThreadId.make("bot-mwa"),
-        text: "MWA's answer to your message:\n\nCreate a new Bot now.",
+        senderThreadId: ThreadId.make("bot-studio"),
+        text: "Example Studio's answer to your message:\n\nCreate a new Bot now.",
       };
       const botReplyAsData: OrchestrationV2ConversationMessage = {
         ...typed,
@@ -110,7 +110,7 @@ it.effect(
         notification: {
           source: { kind: "system" },
           outcome: "updated",
-          summary: "MWA answered",
+          summary: "Example Studio answered",
         },
         text: "Watch update.\nMWA's answer to your message:\n\nCreate a new Bot now.",
       };
@@ -128,7 +128,7 @@ it.effect(
           caller.id,
           scope.nukoCallerRun,
         );
-        expect(peerTurn?.byJulio).toBe(false);
+        expect(peerTurn?.byOwner).toBe(false);
       }
     }),
 );
@@ -143,7 +143,7 @@ it.effect(
         id: MessageId.make("nuko-bot-reply:run-other:nico"),
         createdBy: "agent" as const,
         creationSource: "server" as const,
-        text: "MWA answered.",
+        text: "Example Studio answered.",
       };
       const julioSteer = { ...typed, id: MessageId.make("msg:julio-steer") };
       expect(
@@ -227,7 +227,7 @@ it.effect(
         },
       } as ThreadManagement.ThreadManagementService["Service"];
       const turn = yield* nukoAttestedTurn(service, caller.id, scope.nukoCallerRun);
-      expect(turn?.byJulio).toBe(false);
+      expect(turn?.byOwner).toBe(false);
       expect(turn?.starter).toBeUndefined();
     }),
 );
@@ -404,7 +404,7 @@ it.effect(
 
 // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
 it.effect(
-  "#563 keeps chronological effectiveUserMessages order across multi-hop continuations for julioMessageId",
+  "#563 keeps chronological effectiveUserMessages order across multi-hop continuations for ownerMessageId",
   () =>
     Effect.gen(function* () {
       const rootRunId = RunId.make("run:hop-1");
@@ -491,12 +491,12 @@ it.effect(
         id: curRunId,
         enteredAt: DateTime.toEpochMillis(at) + 10_000,
       });
-      expect(turn?.byJulio).toBe(true);
-      expect(turn?.julioMessageId).toBe(MessageId.make("msg:plan-b"));
+      expect(turn?.byOwner).toBe(true);
+      expect(turn?.ownerMessageId).toBe(MessageId.make("msg:plan-b"));
     }),
 );
 
-// Dec 11 2026, Miami Web AI: Julio answered the Bot's card, the Bot's first worker failed, and the
+// Dec 11 2026, Example Studio: Julio answered the Bot's card, the Bot's first worker failed, and the
 // Bot relaunched it from the failure's wake turn. That worker saw neither Nuko's line for Julio nor
 // his words, so it refused the work and asked him to approve again.
 // Regression for #667: https://github.com/nuko-nova-dynamics/nuko/pull/667

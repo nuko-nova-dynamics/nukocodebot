@@ -26,7 +26,7 @@ type Starter = Pick<
   OrchestrationV2ConversationMessage,
   "createdBy" | "creationSource" | "senderThreadId" | "id" | "text"
 >;
-const julio = { id: "msg-1", createdBy: "user", creationSource: "web" } as Starter;
+const owner = { id: "msg-1", createdBy: "user", creationSource: "web" } as Starter;
 const worker = {
   id: "msg-2",
   createdBy: "user",
@@ -85,7 +85,7 @@ const world = (starter: Starter | null, steer?: Partial<Starter>) => {
 };
 
 it.effect("records promises once per person and settles them when Alex says done", () => {
-  const { asBot, provide } = world(julio);
+  const { asBot, provide } = world(owner);
   return Effect.gen(function* () {
     const add = {
       action: "add",
@@ -154,7 +154,7 @@ it.effect.each([
 );
 
 it.effect("caps list at 30 and finds promises past the page via Unicode-folded query", () => {
-  const { asBot, provide } = world(julio);
+  const { asBot, provide } = world(owner);
   return Effect.gen(function* () {
     for (let index = 0; index < 31; index++) {
       yield* asBot(

@@ -80,7 +80,7 @@ const world = (start: "owner" | "onlySteered" | "notification") => {
         environmentId: here,
         capabilities: new Set(["orchestration"] as const),
         issuedAt: 1,
-        requestNamespace: "julio-turn-test",
+        requestNamespace: "alex-turn-test",
         client: undefined,
         thread: {
           threadId: botId,
@@ -127,9 +127,9 @@ describe("tools that act only in a turn Alex's own message started", () => {
     "$name: acts in Alex's turn, refused in runs he only steered or wakes he steered",
     ({ action, refusal }) =>
       Effect.gen(function* () {
-        const julio = world("owner");
-        yield* julio.run(action());
-        assert.lengthOf(julio.orchestration.dispatched, 1);
+        const alex = world("owner");
+        yield* alex.run(action());
+        assert.lengthOf(alex.orchestration.dispatched, 1);
 
         for (const mode of ["onlySteered", "notification"] as const) {
           const steered = world(mode);

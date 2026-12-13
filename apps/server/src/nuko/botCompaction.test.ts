@@ -186,12 +186,12 @@ const serverCompaction = {
 describe("Nuko Bot compaction", () => {
   it("still recognizes a flush written for another owner", () => {
     const restore = swapNukoOwner(TEST_OWNER);
-    const writtenForJulio = nukoPreCompactionFlushText();
+    const writtenForOwner = nukoPreCompactionFlushText();
     try {
       swapNukoOwner({ name: "Sam", pronouns: "they" });
       const flush = {
         id: "pre-compact-flush:thread-1:run-1",
-        text: writtenForJulio,
+        text: writtenForOwner,
         createdBy: "agent",
         creationSource: "server",
       };
@@ -516,7 +516,7 @@ describe("Nuko Bot compaction", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* ensureCompactionStateTable(sql);
 
-        // Seed 21 expired deadline-only rows (matching observed buypower shape) + 1 active future row.
+        // Seed 21 expired deadline-only rows (matching observed build-box shape) + 1 active future row.
         for (let i = 1; i <= 21; i += 1) {
           const expiredDeadline = NOW_MS - NUKO_COMPACTION_EXPIRED_DEADLINE_GRACE_MS - i * 60_000;
           yield* sql`

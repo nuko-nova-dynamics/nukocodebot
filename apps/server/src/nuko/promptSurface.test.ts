@@ -41,8 +41,8 @@ const collectRegisteredBotTools = (): ReadonlyArray<Tool.Any> => [
 ];
 
 describe("Nuko prompt and tool surface guard", () => {
-  // Budgets are measured on Julio's render; owner names vary in length.
-  beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+  // Budgets are measured on Alex's render; owner names vary in length.
+  beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
   it("keeps all registered Bot MCP tools unique, named consistently, and within description and schema budgets", () => {
     const tools = collectRegisteredBotTools();

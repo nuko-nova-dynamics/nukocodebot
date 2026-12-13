@@ -18,7 +18,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts";
 import type { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { OWNER_NAME_END, ownerRegExp, ownerWords, renderOwnerText } from "./owner.ts";
 
 export type WorkerReplyOrigin = NonNullable<OrchestratorMcpThreadRun["nukoReplyOrigin"]>;
@@ -465,7 +465,7 @@ function replyFrom(
 ): WorkerReplyOrigin | undefined {
   if (trigger?.role !== "user" || trigger.notification || trigger.delegatedCompletion)
     return undefined;
-  return fromWatcher(trigger) ? "watcher" : nukoIsJulioMessage(trigger) ? "owner" : undefined;
+  return fromWatcher(trigger) ? "watcher" : nukoIsOwnerMessage(trigger) ? "owner" : undefined;
 }
 
 const isAutonomousTrigger = (trigger: OrchestrationV2ConversationMessage | undefined) =>

@@ -232,7 +232,7 @@ export interface CardView {
 export interface CardServer {
   /** The Bot stores a card, from its running turn when it has one. */
   readonly ask: (question: string) => Effect.Effect<string>;
-  /** Julio taps or types an answer; true when his answer is the card's. */
+  /** Alex taps or types an answer; true when his answer is the card's. */
   readonly answer: (
     questionId: string,
     answer: NukoBotQuestionAnswer,
@@ -249,7 +249,7 @@ export interface CardServer {
     answer: NukoBotQuestionAnswer,
   ) => Effect.Effect<void>;
   /**
-   * Julio answers while a client opening the Bot's chat refreshes Needs you, the refresh reading
+   * Alex answers while a client opening the Bot's chat refreshes Needs you, the refresh reading
    * the cards before the answer and finishing after it.
    */
   readonly answerWhileNeedsYouRefreshes: (
@@ -262,15 +262,15 @@ export interface CardServer {
   readonly card: (questionId: string) => Effect.Effect<CardView>;
   /** How many of the Bot's cards Needs you lists. */
   readonly needsYou: Effect.Effect<number>;
-  /** Julio queues an ordinary message behind the running turn. */
+  /** Alex queues an ordinary message behind the running turn. */
   readonly queueMessage: (text: string) => Effect.Effect<void>;
-  /** Julio's message starts a turn; resolves once the provider took it. */
+  /** Alex's message starts a turn; resolves once the provider took it. */
   readonly startTurn: (text: string) => Effect.Effect<void>;
   /** A turn starts and the provider never takes its prompt. */
   readonly startTurnTheProviderNeverTakes: (text: string) => Effect.Effect<void>;
   /** The provider ends the running turn; resolves once its run has completed. */
   readonly finishTurn: Effect.Effect<void>;
-  /** Julio presses Stop, which holds the queue, and the provider ends the turn. */
+  /** Alex presses Stop, which holds the queue, and the provider ends the turn. */
   readonly stopTurn: Effect.Effect<void>;
   /** Where the thread's events stand now, for an `until` that must not miss what happens next. */
   readonly mark: Effect.Effect<number>;
@@ -287,7 +287,7 @@ export interface CardServer {
   readonly dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"];
 }
 
-/** What the provider took as Julio's answer to this card: his message, quoting the question. */
+/** What the provider took as Alex's answer to this card: his message, quoting the question. */
 export const answerPrompt = (question: string, answer: NukoBotQuestionAnswer) =>
   nukoQuestionAnswerText(question, cardOptions, answer);
 

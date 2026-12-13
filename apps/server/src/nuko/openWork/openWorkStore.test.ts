@@ -130,7 +130,7 @@ it.effect(
       const workerId = ThreadId.make("worker");
       const projectId = ProjectId.make("proj-1");
       const approval = deriveTaskGrantFromOwnerTurn({
-        byJulio: true,
+        byOwner: true,
         originBotThreadId: botId,
         originRunId: "bot-run-1",
         grantedAtMs: 1_000,
@@ -191,7 +191,7 @@ it.effect(
       yield* store.transition(endedRow.id, expectRead(endedRow), "reported", at(4));
 
       const hold = deriveTaskGrantFromOwnerTurn({
-        byJulio: true,
+        byOwner: true,
         originBotThreadId: botId,
         originRunId: "bot-run-2",
         grantedAtMs: 5_000,

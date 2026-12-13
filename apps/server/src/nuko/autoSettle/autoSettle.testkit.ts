@@ -2,13 +2,13 @@ import type { BotWorkerSettlementCandidate } from "./types.ts";
 
 /** A Bot worker that finished, reported to its Bot and went quiet, with its pull request merged. */
 export const BOT_A = "bot-nico";
-export const BOT_B = "bot-jwc";
+export const BOT_B = "bot-church";
 export const NOW_MS = Date.parse("2026-12-11T01:30:00.000Z");
 
 export const baseCandidate = (
   overrides: Partial<BotWorkerSettlementCandidate> = {},
 ): BotWorkerSettlementCandidate => ({
-  machine: "hermes-home",
+  machine: "home-server",
   environmentId: "env-home",
   threadId: "mcp:launch:worker-1",
   title: "Fix feature",

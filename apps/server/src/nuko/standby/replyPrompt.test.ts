@@ -35,12 +35,12 @@ const referenceData = (prompt: string) =>
 
 it("answers the owner by name from standby", () => {
   const restore = swapNukoOwner(TEST_OWNER);
-  const julio = standbyReplyPrompt(copy(), [], "hi", [], false);
+  const alex = standbyReplyPrompt(copy(), [], "hi", [], false);
   swapNukoOwner({ name: "Sam", pronouns: "they" });
   const sam = standbyReplyPrompt(copy(), [], "hi", [], false);
   restore();
-  assert.include(julio, "answering Alex from standby");
-  assert.include(julio, 'Alex’s current message: "hi"');
+  assert.include(alex, "answering Alex from standby");
+  assert.include(alex, 'Alex’s current message: "hi"');
   assert.include(sam, "answering Sam from standby");
   assert.include(sam, "Follow Sam's current request within the stated limits.");
   assert.include(sam, 'Sam’s current message: "hi"');

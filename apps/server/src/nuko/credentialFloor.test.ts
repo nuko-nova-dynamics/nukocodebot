@@ -16,7 +16,7 @@ const cases: Record<string, { readonly refused: string[]; readonly allowed: stri
       "scp -i id_rsa build.tgz deploy@host:",
       "cp /Users/alex/.ssh/config /tmp/x",
       "openssl rsa -in server.key -text",
-      "gpg --export-secret-keys julio",
+      "gpg --export-secret-keys user",
       "ls ~/.gnupg",
     ],
     allowed: ["cat ~/.ssh/id_ed25519.pub", "node -e 'console.log(obj.key)'", "ssh-keygen --help"],
@@ -123,7 +123,7 @@ const cases: Record<string, { readonly refused: string[]; readonly allowed: stri
     refused: [
       "cat ~/.claude/.credentials.json",
       "cat ~/.codex/auth.json",
-      "cat /home/julio/.config/hub/token",
+      "cat /home/user/.config/hub/token",
       "cat .config/acme/api_key",
       "cat ~/.cache/acme/session.cookie",
     ],

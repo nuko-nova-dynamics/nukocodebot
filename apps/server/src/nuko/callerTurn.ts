@@ -6,10 +6,10 @@ import { nukoAttestedTurn, nukoCallerRunFor } from "./botTurnNote.ts";
 
 const UNATTESTED = {
   runId: null,
-  byJulio: false,
-  startedByJulio: false,
-  someByJulio: false,
-  julioMessageId: null,
+  byOwner: false,
+  startedByOwner: false,
+  someByOwner: false,
+  ownerMessageId: null,
 };
 
 /**
@@ -29,12 +29,12 @@ export const nukoCallerTurn = Effect.fn("Nuko.callerTurn")(function* (
   if (turn === undefined) return UNATTESTED;
   return {
     runId: turn.runId,
-    byJulio: turn.byJulio,
+    byOwner: turn.byOwner,
     /** the owner's own message started the run, before the call, whoever steered it since. */
-    startedByJulio: turn.starter !== undefined,
+    startedByOwner: turn.starter !== undefined,
     /** At least one message, though maybe not all, is the owner's. */
-    someByJulio: turn.someByJulio,
+    someByOwner: turn.someByOwner,
     /** When the owner started the turn: his latest message in it. */
-    julioMessageId: turn.julioMessageId,
+    ownerMessageId: turn.ownerMessageId,
   };
 });

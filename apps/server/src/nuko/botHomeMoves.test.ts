@@ -20,7 +20,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import { nukoFollowHomeMoves } from "./botHomeMoves.ts";
 
 const here = EnvironmentId.make("env:laptop");
-const mwa = ProjectId.make("project:mwa");
+const studio = ProjectId.make("project:studio");
 const docs = ProjectId.make("project:docs");
 
 const bot = (id: string, projectId?: ProjectId) =>
@@ -34,7 +34,7 @@ const bot = (id: string, projectId?: ProjectId) =>
       ...(projectId === undefined ? {} : { homeProject: { environmentId: here, projectId } }),
     },
   }) as unknown as OrchestrationV2AppThread;
-const bots = [bot("bot:mwa", mwa), bot("bot:docs", docs), bot("bot:scratch")];
+const bots = [bot("bot:studio", studio), bot("bot:docs", docs), bot("bot:scratch")];
 const projections = {
   listBots: () => Effect.succeed(bots.map((thread) => ({ threadId: thread.id, title: "" }))),
   findThread: (threadId: ThreadId) =>
@@ -102,7 +102,7 @@ const settled = (threadId: string) =>
 
 it.effect("ends the session of a Bot whose home project is deleted", () =>
   Effect.gen(function* () {
-    assert.deepEqual(yield* endedFor([event(1, "project.deleted", mwa)]), ["bot:mwa"]);
+    assert.deepEqual(yield* endedFor([event(1, "project.deleted", studio)]), ["bot:studio"]);
   }),
 );
 
@@ -110,27 +110,27 @@ it.effect("ends it when the home's root or tracked folders change, and not for o
   Effect.gen(function* () {
     assert.deepEqual(
       yield* endedFor([
-        event(1, "project.meta-updated", mwa, { workspaceRoot: "/repos/mwa-moved" }),
+        event(1, "project.meta-updated", studio, { workspaceRoot: "/repos/studio-moved" }),
         event(2, "project.meta-updated", docs, { trackedFolders: [] }),
-        event(3, "project.meta-updated", mwa, { title: "Acme" }),
+        event(3, "project.meta-updated", studio, { title: "Acme" }),
       ]),
-      ["bot:mwa", "bot:docs"],
+      ["bot:studio", "bot:docs"],
     );
   }),
 );
 
 it.effect("retries a Bot that was mid-turn when its home moved, once that turn ends", () =>
   Effect.gen(function* () {
-    const busy = new Set(["bot:mwa"]);
-    const { ended, onRunSettled } = yield* follow([event(1, "project.deleted", mwa)], busy);
+    const busy = new Set(["bot:studio"]);
+    const { ended, onRunSettled } = yield* follow([event(1, "project.deleted", studio)], busy);
     assert.deepEqual(ended(), []);
     yield* onRunSettled(settled("bot:docs"));
     assert.deepEqual(ended(), []);
     busy.clear();
-    yield* onRunSettled(settled("bot:mwa"));
-    assert.deepEqual(ended(), ["bot:mwa"]);
+    yield* onRunSettled(settled("bot:studio"));
+    assert.deepEqual(ended(), ["bot:studio"]);
     // Done once: a later turn of the same Bot sends nothing more.
-    yield* onRunSettled(settled("bot:mwa"));
-    assert.deepEqual(ended(), ["bot:mwa"]);
+    yield* onRunSettled(settled("bot:studio"));
+    assert.deepEqual(ended(), ["bot:studio"]);
   }),
 );

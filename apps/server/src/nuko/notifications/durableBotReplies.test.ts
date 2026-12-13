@@ -59,7 +59,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           yield* TestClock.setTime(baseMs + 60_000);
           const sql = yield* SqlClient.SqlClient;
           const run1 = RunId.make("run:outbox-1");
-          const julioMsg = makeMessage(MessageId.make("msg:j"), run1, "user", "Deploy status?", 0);
+          const ownerMsg = makeMessage(MessageId.make("msg:j"), run1, "user", "Deploy status?", 0);
           const replyMsg = makeMessage(
             MessageId.make("msg:r"),
             run1,
@@ -67,14 +67,14 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             "Deployed v9 cleanly.",
             60_000,
           );
-          const r1Running = makeRun(run1, 1, julioMsg.id, { status: "running", completedAt: null });
-          const r1Completed = makeRun(run1, 1, julioMsg.id, {
+          const r1Running = makeRun(run1, 1, ownerMsg.id, { status: "running", completedAt: null });
+          const r1Completed = makeRun(run1, 1, ownerMsg.id, {
             status: "completed",
             completedAt: at(60_000),
           });
           yield* seedProjectionTables(sql, {
             runs: [r1Running],
-            messages: [julioMsg, replyMsg],
+            messages: [ownerMsg, replyMsg],
           });
           yield* nukoStageUserDeliveries(sql, [
             {
@@ -92,8 +92,8 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           ]);
           const store = makeMemoryProjectionStore({
             runs: [r1Completed],
-            messages: [julioMsg, replyMsg],
-            turnItems: [makeUserItem(julioMsg, 1), makeAssistantItem(replyMsg, 2)],
+            messages: [ownerMsg, replyMsg],
+            turnItems: [makeUserItem(ownerMsg, 1), makeAssistantItem(replyMsg, 2)],
             botConfig: { enabled: true, muteChildren: false },
           });
 
@@ -521,8 +521,8 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           const sql = yield* SqlClient.SqlClient;
           const run1 = RunId.make("run:anc-1");
           const run2 = RunId.make("run:anc-2");
-          const julioMsg = makeMessage(
-            MessageId.make("msg:anc-julio"),
+          const ownerMsg = makeMessage(
+            MessageId.make("msg:anc-owner"),
             run1,
             "user",
             "Check logs.",
@@ -547,7 +547,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             "Logs look clean.",
             20_000,
           );
-          const r1 = makeRun(run1, 1, julioMsg.id, {
+          const r1 = makeRun(run1, 1, ownerMsg.id, {
             status: "interrupted",
             completedAt: at(5_000),
           });
@@ -563,7 +563,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           });
           yield* seedProjectionTables(sql, {
             runs: [r1, r2Running],
-            messages: [julioMsg, resumeMsg, replyMsg],
+            messages: [ownerMsg, resumeMsg, replyMsg],
           });
           yield* nukoStageUserDeliveries(sql, [
             {
@@ -582,8 +582,8 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
 
           const baseStore = makeMemoryProjectionStore({
             runs: [r1, r2Completed],
-            messages: [julioMsg, resumeMsg, replyMsg],
-            turnItems: [makeUserItem(julioMsg, 1), makeAssistantItem(replyMsg, 2)],
+            messages: [ownerMsg, resumeMsg, replyMsg],
+            turnItems: [makeUserItem(ownerMsg, 1), makeAssistantItem(replyMsg, 2)],
             botConfig: { enabled: true, muteChildren: false },
           });
           let failRunLookup = true;

@@ -362,10 +362,10 @@ it.effect("creates a Bot with a home project on its own machine, and refuses one
     const bots = yield* BotService.BotService;
     const homeProject = {
       environmentId: EnvironmentId.make("env:here"),
-      projectId: ProjectId.make("project:mwa"),
+      projectId: ProjectId.make("project:studio"),
     };
     const { threadId } = yield* bots.create({
-      title: "MWA",
+      title: "Example Studio",
       instructions: "Look after the Acme Web repos.",
       modelSelection: model,
       nukoChain: { homeProject },
@@ -870,7 +870,7 @@ it.effect(
           updatedAt: DateTime.makeUnsafe("2026-12-06T03:50:00.000Z"),
         },
       } as unknown as OrchestrationV2DomainEvent;
-      const julioSays = (
+      const ownerSays = (
         id: string,
         at: string,
         text: string,
@@ -903,19 +903,19 @@ it.effect(
           // Run 32 still runs: its reply came, and Alex steered twice after it.
           yield* Queue.offerAll(events, [
             reply,
-            julioSays(
+            ownerSays(
               "steer-1",
               "2026-12-06T03:52:00.000Z",
               "so you are saying its not profitable",
             ),
-            julioSays("steer-2", "2026-12-06T03:54:00.000Z", "ehhh sooo the issue here is…"),
+            ownerSays("steer-2", "2026-12-06T03:54:00.000Z", "ehhh sooo the issue here is…"),
             // A queued follow-up is not in the chat until its turn starts.
-            julioSays("queued", "2026-12-06T03:55:00.000Z", "and after that, the pricing", {
+            ownerSays("queued", "2026-12-06T03:55:00.000Z", "and after that, the pricing", {
               inputIntent: "queued_turn",
               status: "pending",
             }),
             // A late update of an older message does not replace the newer line.
-            julioSays(
+            ownerSays(
               "steer-1",
               "2026-12-06T03:52:00.000Z",
               "so you are saying its not profitable",

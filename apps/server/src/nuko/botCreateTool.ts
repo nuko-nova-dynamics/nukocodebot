@@ -25,7 +25,7 @@ import {
 } from "./botTools/tool.ts";
 import { nukoPlaceToolNames } from "./botTools/place.ts";
 import { NukoBotToolsService } from "./botTools/tag.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
 import { renderOwnerText } from "./owner.ts";
 
@@ -78,7 +78,7 @@ export const NukoBotCreate = Tool.make("t3_bot_create", {
 const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-export { nukoIsJulioMessage };
+export { nukoIsOwnerMessage };
 
 const notFromOwner = () =>
   failure(
@@ -103,7 +103,7 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
   const unreadable = () => failure("Your thread could not be read.");
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
-  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromOwner();
+  if (!(yield* nukoCallerTurn(threads, callerId)).byOwner) return yield* notFromOwner();
   const homeProject =
     input.homeProjectId === undefined
       ? undefined

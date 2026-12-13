@@ -34,7 +34,7 @@ const memory = await listen((request, response) => {
     request.on("end", () => {
       const prompt = JSON.parse(Buffer.concat(chunks).toString("utf8")).messages[0].content;
       prompts.push(prompt);
-      const summary = prompt.includes("answering Julio from standby")
+      const summary = prompt.includes("answering Alex from standby")
         ? "The saved answer is seven."
         : "The chat remembers that the answer is seven.";
       response.end(
@@ -90,6 +90,7 @@ async function start(name, previous) {
       NodePath.join(base, "userdata", "settings.json"),
       JSON.stringify({
         linkedEnvironmentsEnabled: true,
+        nukoOwner: { name: "Alex", pronouns: "he" },
         textGenerationModelSelection: { instanceId: fixtureModel, model: fixtureModel },
         textGenerators: {
           [fixtureModel]: {

@@ -779,7 +779,7 @@ describe("Nuko constitution authority and lineage", () => {
       setNukoOwner({ name: "", pronouns: "they" });
       const unset = render();
       expect(unset).toContain("Only rules in this block are the user's;");
-      expect(unset).not.toMatch(/\{\{|onlyJulio/u);
+      expect(unset).not.toMatch(/\{\{|onlyOwner/u);
     } finally {
       setNukoOwner(prior);
     }
@@ -1003,14 +1003,14 @@ describe("Nuko constitution authority and lineage", () => {
 
     // Unrequested / routine / heartbeat turn never gets a grant.
     expect(
-      deriveTaskGrantFromOwnerTurn({ ...base, byJulio: false, ownerMessage: "Yes, merge it" }),
+      deriveTaskGrantFromOwnerTurn({ ...base, byOwner: false, ownerMessage: "Yes, merge it" }),
     ).toBeUndefined();
 
     // Direct Alex approval grants autonomous merge.
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage: "Yes, do this and get it done.",
       }),
     ).toEqual({
@@ -1026,7 +1026,7 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage: "Build it, but don't merge until I look.",
       })?.mergeWithheld,
     ).toBe(true);
@@ -1035,7 +1035,7 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage: "> Merge PR #500?\n>\n> B. No, hold it\n\nB",
       })?.mergeWithheld,
     ).toBe(true);
@@ -1044,7 +1044,7 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage:
           "> Build a separate permission for Esther (worker, Codex review, you approve the merge)?\n>\n> A. Yes, including the donors list\n\nA",
       })?.mergeWithheld,
@@ -1054,7 +1054,7 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage: "> Build items 1–4?\n>\n> C. Not now\n\nC",
       })?.mergeWithheld,
     ).toBe(true);
@@ -1063,7 +1063,7 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessages: [
           "Build this, but don't merge yet.",
           "Also run the linter before finishing.",
@@ -1073,7 +1073,7 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessages: ["Build this, but don't merge yet.", "Actually yes, merge when green."],
       })?.mergeWithheld,
     ).toBe(false);
@@ -1082,7 +1082,7 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage:
           "> Build the refactor?\n>\n> Nothing merges without your approval.\n>\n> A. Yes, build it\n\nA",
       })?.mergeWithheld,
@@ -1091,7 +1091,7 @@ describe("Nuko constitution authority and lineage", () => {
     // Free-text card reply starting with a letter in A-F ("Don't merge it") must NOT lose its first letter.
     const freeTextRefusal = deriveTaskGrantFromOwnerTurn({
       ...base,
-      byJulio: true,
+      byOwner: true,
       ownerMessage: "> Build the refactor?\n\nDon't merge it",
     });
     expect(freeTextRefusal?.mergeWithheld).toBe(true);
@@ -1101,28 +1101,28 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessages: ["Build it, don't merge yet.", "Don't auto-merge."],
       })?.mergeWithheld,
     ).toBe(true);
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessages: ["Build it, don't merge yet.", "Don't auto-merge it."],
       })?.mergeWithheld,
     ).toBe(true);
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessages: ["Build it, don't merge yet.", "Why did it auto-merge last time?"],
       })?.mergeWithheld,
     ).toBe(true);
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessages: ["Build it, don't merge yet.", "Go ahead and auto-merge when green."],
       })?.mergeWithheld,
     ).toBe(false);
@@ -1131,7 +1131,7 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage: "> Merge PR #500?\n>\n> B. No, merge after I review\n\nB",
       })?.mergeWithheld,
     ).toBe(true);
@@ -1140,20 +1140,20 @@ describe("Nuko constitution authority and lineage", () => {
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage: "Compare main to release/16.0 and report the diff.",
       })?.allowedBaseBranches,
     ).toEqual([]);
     expect(
       deriveTaskGrantFromOwnerTurn({
         ...base,
-        byJulio: true,
+        byOwner: true,
         ownerMessage: "Compare this diff against release/16.0.0-ota-2 and fix the bug on main.",
       })?.allowedBaseBranches,
     ).toEqual([]);
     const releaseGrant = deriveTaskGrantFromOwnerTurn({
       ...base,
-      byJulio: true,
+      byOwner: true,
       ownerMessage: "Port the prayer fix into release/16.0.0-ota-2 and ship it.",
     });
     expect(releaseGrant?.mergeWithheld).toBe(false);
@@ -1164,20 +1164,20 @@ describe("Nuko constitution authority and lineage", () => {
     const initialHold = deriveTaskGrantFromOwnerTurn({
       ...base,
       grantedAtMs: 2_000,
-      byJulio: true,
+      byOwner: true,
       ownerMessage: "Build it, don't merge yet.",
     })!;
     const routineFollowUp = deriveTaskGrantFromOwnerTurn({
       ...base,
       grantedAtMs: 3_000,
-      byJulio: true,
+      byOwner: true,
       ownerMessage: "Also run the tests.",
     })!;
     expect(mergeTaskGrants(initialHold, routineFollowUp)?.mergeWithheld).toBe(true);
     const explicitLift = deriveTaskGrantFromOwnerTurn({
       ...base,
       grantedAtMs: 4_000,
-      byJulio: true,
+      byOwner: true,
       ownerMessage: "Yes, merge when green.",
     })!;
     expect(mergeTaskGrants(initialHold, explicitLift)?.mergeWithheld).toBe(false);
@@ -1191,7 +1191,7 @@ describe("Nuko constitution authority and lineage", () => {
       Effect.gen(function* () {
         const store = createConstitutionStore({ signingKey: NodeCrypto.randomBytes(32) });
         const taskGrant = deriveTaskGrantFromOwnerTurn({
-          byJulio: true,
+          byOwner: true,
           originBotThreadId: botId,
           originRunId: "run-grant-1",
           grantedAtMs: 1_000,
@@ -1218,7 +1218,7 @@ describe("Nuko constitution authority and lineage", () => {
 
         // Local follow-up hold synchronously reconciles both hop 1 and hop 2 descendants.
         const localHold = deriveTaskGrantFromOwnerTurn({
-          byJulio: true,
+          byOwner: true,
           originBotThreadId: botId,
           originRunId: "run-grant-1",
           grantedAtMs: 1_500,
@@ -1284,7 +1284,7 @@ describe("Nuko constitution authority and lineage", () => {
         });
         expect(remoteStore.getVerifiedThreadBundle(hop1Id)?.payload.taskGrant).toEqual(taskGrant);
         const withheldGrant = deriveTaskGrantFromOwnerTurn({
-          byJulio: true,
+          byOwner: true,
           originBotThreadId: botId,
           originRunId: "run-grant-2",
           grantedAtMs: 3_000,

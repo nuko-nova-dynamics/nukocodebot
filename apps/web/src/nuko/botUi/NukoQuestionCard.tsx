@@ -357,7 +357,7 @@ function QuestionCard(props: {
       {open && props.multiSelect ? (
         <div className="flex items-center justify-end gap-2 px-2 pt-1">
           <span className="text-2xs text-muted-foreground">
-            <T context="a Bot's multiple-choice question card: Julio may tick several options">
+            <T context="a Bot's multiple-choice question card: the owner may tick several options">
               Pick any that apply
             </T>
           </span>
@@ -380,7 +380,7 @@ function QuestionCard(props: {
                 context: "a Bot's question card that the chief-of-staff Bot answered",
               })`Answered by ${{ name: view.answeredBy.name }}`
             ) : (
-              <T context="a Bot's question card that Julio answered">Answered</T>
+              <T context="a Bot's question card that the owner answered">Answered</T>
             )
           ) : view.delivery === "waiting" ? (
             view.answeredBy !== null ? (
@@ -389,7 +389,7 @@ function QuestionCard(props: {
                   "a Bot's question card: the chief-of-staff Bot answered, and the answer waits for the asking Bot",
               })`Answered by ${{ name: view.answeredBy.name }}. Waiting for the Bot.`
             ) : (
-              <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
+              <T context="a Bot's question card: the owner answered, and their answer waits for the Bot or the Bot is reading it">
                 Answered. Waiting for the Bot.
               </T>
             )
@@ -402,7 +402,7 @@ function QuestionCard(props: {
                       "a Bot's question card: the chief-of-staff Bot's answer did not reach the asking Bot",
                   })`${{ name: view.answeredBy.name }}'s answer did not reach the Bot.`
                 ) : (
-                  <T context="a Bot's question card: Julio's answer did not reach the Bot">
+                  <T context="a Bot's question card: the owner's answer did not reach the Bot">
                     Your answer did not reach the Bot.
                   </T>
                 )}
@@ -413,7 +413,7 @@ function QuestionCard(props: {
                 disabled={!canOperate || busy}
                 onClick={sendAgain}
               >
-                <T context="button on a Bot's question card: send Julio's same answer to the Bot again">
+                <T context="button on a Bot's question card: send the owner's same answer to the Bot again">
                   Send again
                 </T>
               </Button>
@@ -432,7 +432,7 @@ function QuestionCard(props: {
               <T context="a Bot's question card that the Bot closed">Resolved</T>
             )
           ) : (
-            <T context="a Bot's question card that Julio dismissed">Dismissed</T>
+            <T context="a Bot's question card that the owner dismissed">Dismissed</T>
           )}
         </div>
       ) : null}
