@@ -1,6 +1,23 @@
 {
   "7318f81c2e3778f8": "Nuko konnte nicht gestartet werden",
   "eb7a98801da6a8d7": "Dieses T3-Home ist nicht verfügbar",
+  "a296e790f9a214aa": ["Zu ", ["requestedApp"], " wechseln?"],
+  "0ce4afa127b42905": [
+    "Beim Wechsel wird ",
+    ["runningApp"],
+    " geschlossen. Befehle in lokalen Terminals werden beendet, und laufende Agenten können unterbrochen werden."
+  ],
+  "ca6445ddae9080f7": ["Zu ", ["requestedApp"], " wechseln"],
+  "744985ab3a0d1e4e": "Abbrechen",
+  "a1f25b9eb19f653d": ["Wechsel zu ", ["requestedApp"], " nicht möglich"],
+  "e596d72661bcd5cc": "Prüfe, ob die App noch installiert ist und du sie öffnen darfst.",
+  "bc6141a0927f0417": [
+    "Nach dieser Meldung wird ",
+    ["runningApp"],
+    " geschlossen. Öffne ",
+    ["requestedApp"],
+    " selbst, um fortzufahren."
+  ],
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Gib den vollständigen Pfad zu einem Build-Ordner mit index.html ein.",
   "2fcf62b16083c240": "Die Frontend-Einstellung konnte nicht gespeichert werden",
@@ -25,24 +42,26 @@
   "bf2b26aeee1552f1": [
     "Version ",
     ["version"],
-    " lief auf diesem Computer korrekt. Lade sie herunter und installiere sie, um zurückzuwechseln."
+    " started correctly on this computer. Download it and install it to go back."
   ],
-  "518893f91e445430": [["version"], " herunterladen"],
-  "60372d4553a730fd": "Hol dir eine andere Version von der Release-Seite.",
+  "518893f91e445430": ["Download ", ["version"]],
+  "542df728e6d87def": "Auf der Releases-Seite findest du Updates.",
   "c53bda742e62e95f": "Releases öffnen",
   "c820db6953d5a7a0": "Auf diesem privaten Update-Kanal ist kein verifizierter Wiederherstellungsdownload verfügbar.",
   "b361e713c066dfcd": "Für diese Installation ist kein verifizierter Wiederherstellungsdownload verfügbar.",
   "fdbbcfc567834af1": "Die verwaltete Richtlinie deiner Organisation hat den Start von Nuko verhindert. Sende die folgenden Details an deinen IT-Administrator.",
-  "8f3deb4fc7eac029": "Nuko konnte nicht starten",
-  "2a1bb6d6e945a5e9": "Details kopieren",
-  "36376190a4b2e0fa": "Beenden",
-  "8ac85f6f6b935f15": "Der Server hat keine Ausgabe geschrieben.",
+  "4b99117c06a10209": ["Version ", ["version"], ". Logs: ", ["logDir"]],
   "a46ebca2afed4d46": [
     "Version ",
     ["version"],
     ". Nuko versucht es im Hintergrund erneut. Logs: ",
     ["logDir"]
   ],
+  "8f3deb4fc7eac029": "Nuko konnte nicht starten",
+  "2a1bb6d6e945a5e9": "Details kopieren",
+  "36376190a4b2e0fa": "Beenden",
+  "8ac85f6f6b935f15": "Der Server hat keine Ausgabe geschrieben.",
+  "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "Das WSL-Backend ist weiterhin nicht verfügbar",
   "754f62e6118fd8ca": "Nuko verwendet für diesen Start das Windows-Backend und versucht es beim nächsten App-Start erneut mit WSL.",
   "1d2cdba7f33a334f": "Das WSL-Backend konnte nicht starten",
@@ -105,7 +124,6 @@
   "c6843519bc2ace40": "macOS hat Nuko den Zugriff auf dein Mikrofon verweigert",
   "61e38f691e648ee0": "macOS hat Nuko den Zugriff auf deine Kamera verweigert",
   "c345d00924a92be1": "Öffnen",
-  "744985ab3a0d1e4e": "Abbrechen",
   "7fbe6d61df6b59b8": ["Diesen ", ["protocol"], "-Link öffnen?"],
   "e2bde7802b0fb8b2": ["Eine Seite im Browser möchte eine andere Anwendung öffnen:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Vertrauen und merken",

@@ -1,6 +1,23 @@
 {
   "7318f81c2e3778f8": "Nuko를 시작하지 못했습니다",
   "eb7a98801da6a8d7": "이 T3 홈을 사용할 수 없습니다",
+  "a296e790f9a214aa": [["requestedApp"], "(으)로 전환하시겠습니까?"],
+  "0ce4afa127b42905": [
+    "전환하면 ",
+    ["runningApp"],
+    "이(가) 종료됩니다. 로컬 터미널의 명령이 중지되고 실행 중인 에이전트가 중단될 수 있습니다."
+  ],
+  "ca6445ddae9080f7": [["requestedApp"], "(으)로 전환"],
+  "744985ab3a0d1e4e": "취소",
+  "a1f25b9eb19f653d": [["requestedApp"], "(으)로 전환할 수 없습니다"],
+  "e596d72661bcd5cc": "앱이 여전히 설치되어 있고 앱을 열 권한이 있는지 확인하세요.",
+  "bc6141a0927f0417": [
+    "이 메시지 후 ",
+    ["runningApp"],
+    "이(가) 종료됩니다. 계속하려면 ",
+    ["requestedApp"],
+    "을(를) 직접 여세요."
+  ],
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "index.html이 있는 빌드 폴더의 전체 경로를 입력하세요.",
   "2fcf62b16083c240": "프런트엔드 설정을 저장하지 못했습니다",
@@ -23,26 +40,28 @@
     "%). 다운로드가 끝나면 Nuko가 다시 시작됩니다."
   ],
   "bf2b26aeee1552f1": [
-    "버전 ",
+    "Version ",
     ["version"],
-    "은(는) 이 컴퓨터에서 정상적으로 시작되었습니다. 되돌아가려면 다운로드하여 설치하세요."
+    " started correctly on this computer. Download it and install it to go back."
   ],
-  "518893f91e445430": [["version"], " 다운로드"],
-  "60372d4553a730fd": "릴리스 페이지에서 다른 버전을 받으세요.",
+  "518893f91e445430": ["Download ", ["version"]],
+  "542df728e6d87def": "릴리스 페이지에서 업데이트를 확인하세요.",
   "c53bda742e62e95f": "릴리스 열기",
   "c820db6953d5a7a0": "이 비공개 업데이트 채널에는 검증된 복구용 다운로드가 없습니다.",
   "b361e713c066dfcd": "이 설치에서 사용할 수 있는 검증된 복구 다운로드가 없습니다.",
   "fdbbcfc567834af1": "조직의 관리 정책 때문에 Nuko를 시작하지 못했습니다. 아래 세부 정보를 IT 관리자에게 보내세요.",
-  "8f3deb4fc7eac029": "Nuko를 시작할 수 없습니다",
-  "2a1bb6d6e945a5e9": "세부 정보 복사",
-  "36376190a4b2e0fa": "종료",
-  "8ac85f6f6b935f15": "서버가 출력을 남기지 않았습니다.",
+  "4b99117c06a10209": ["버전 ", ["version"], ". 로그: ", ["logDir"]],
   "a46ebca2afed4d46": [
     "버전 ",
     ["version"],
     ". Nuko가 백그라운드에서 다시 시도합니다. 로그: ",
     ["logDir"]
   ],
+  "8f3deb4fc7eac029": "Nuko를 시작할 수 없습니다",
+  "2a1bb6d6e945a5e9": "세부 정보 복사",
+  "36376190a4b2e0fa": "종료",
+  "8ac85f6f6b935f15": "서버가 출력을 남기지 않았습니다.",
+  "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "WSL 백엔드를 여전히 사용할 수 없습니다",
   "754f62e6118fd8ca": "이번 실행에서는 Nuko가 Windows 백엔드를 사용하고, 다음에 앱을 시작할 때 WSL을 다시 시도합니다.",
   "1d2cdba7f33a334f": "WSL 백엔드를 시작할 수 없습니다",
@@ -105,7 +124,6 @@
   "c6843519bc2ace40": "macOS가 Nuko의 마이크 사용을 차단했습니다",
   "61e38f691e648ee0": "macOS가 Nuko의 카메라 사용을 차단했습니다",
   "c345d00924a92be1": "열기",
-  "744985ab3a0d1e4e": "취소",
   "7fbe6d61df6b59b8": ["이 ", ["protocol"], " 링크를 열까요?"],
   "e2bde7802b0fb8b2": ["브라우저의 페이지에서 다른 애플리케이션을 열려고 합니다:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "신뢰하고 기억",

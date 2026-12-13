@@ -16,6 +16,9 @@ import { nukoWithoutRefusedAnswers } from "./refusedAnswers.ts";
 const threadId = ThreadId.make("bot-nico");
 const attempt = (runId: string, attemptOrdinal: number) =>
   IdAllocator.derive.runAttempt({ runId: RunId.make(runId), attemptOrdinal });
+/** An attempt ID a database kept from before upstream changed how attempt IDs are derived. */
+const legacyAttempt = (runId: string, attemptOrdinal: number) =>
+  RunAttemptId.make(`run-attempt:run:${runId}:attempt:${attemptOrdinal}`);
 
 interface Run {
   readonly id: string;
@@ -23,14 +26,25 @@ interface Run {
   readonly activeAttempt: number | null;
   /** The cut run this one continues (the backup model, a model switch, Resume). */
   readonly continues?: string;
+  /** Its attempts were stored before upstream's attempt ID change. */
+  readonly legacyAttempts?: true;
 }
 
 /** History and the records behind it: runs, their attempts and the provider turns that kept one. */
 const world = (runs: ReadonlyArray<Run>, keptAttempts: ReadonlyArray<RunAttemptId>) => {
+  const attemptOf = (run: Run, ordinal: number) =>
+    run.legacyAttempts ? legacyAttempt(run.id, ordinal) : attempt(run.id, ordinal);
+  const stored = runs.flatMap((run) =>
+    Array.from({ length: run.activeAttempt ?? 0 }, (_, index) => ({
+      id: attemptOf(run, index + 1),
+      runId: RunId.make(run.id),
+      attemptOrdinal: index + 1,
+    })),
+  );
   const projected = runs.map((run) => ({
     id: RunId.make(run.id),
     status: run.status,
-    activeAttemptId: run.activeAttempt === null ? null : attempt(run.id, run.activeAttempt),
+    activeAttemptId: run.activeAttempt === null ? null : attemptOf(run, run.activeAttempt),
     manualContinuationOfRunId: run.continues === undefined ? undefined : RunId.make(run.continues),
   }));
   const projectionStore: Pick<
@@ -42,10 +56,10 @@ const world = (runs: ReadonlyArray<Run>, keptAttempts: ReadonlyArray<RunAttemptI
     getThreadRecords: (_threadId, _fields, filter) =>
       Effect.succeed({
         runs: projected.filter((run) => filter?.runIds?.includes(run.id) ?? true),
-        attempts: runs.flatMap((run) =>
-          run.activeAttempt === null
-            ? []
-            : [{ id: attempt(run.id, run.activeAttempt), attemptOrdinal: run.activeAttempt }],
+        attempts: stored.filter(
+          (row) =>
+            (filter?.attemptIds?.includes(row.id) ?? true) &&
+            (filter?.attemptRunIds?.includes(row.runId) ?? true),
         ),
         providerTurns: keptAttempts
           .filter((id) => filter?.providerTurnAttemptIds?.includes(id) ?? true)
@@ -151,6 +165,23 @@ it.effect("keeps an answer the first attempt took when the restart's attempt was
     assert.deepStrictEqual(
       kept.map((item) => item.id),
       ["answer:restarted", "output:restarted", "restart:julio"],
+    );
+  }),
+);
+
+// Upstream changed how attempt IDs are derived, so a database from before it holds IDs a
+// derivation no longer produces; the answer its first attempt took still counts.
+it.effect("keeps an answer the first attempt took when the attempts predate the ID change", () =>
+  Effect.gen(function* () {
+    const records = world(
+      [{ id: "run-restarted", status: "failed", activeAttempt: 2, legacyAttempts: true }],
+      [legacyAttempt("run-restarted", 1)],
+    );
+    const items = [message("answer:restarted", "run-restarted", answer("q1"))];
+    const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items);
+    assert.deepStrictEqual(
+      kept.map((item) => item.id),
+      ["answer:restarted"],
     );
   }),
 );

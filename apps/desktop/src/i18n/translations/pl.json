@@ -1,6 +1,23 @@
 {
   "7318f81c2e3778f8": "Nie udało się uruchomić Nuko",
   "eb7a98801da6a8d7": "Ten katalog domowy T3 jest niedostępny",
+  "a296e790f9a214aa": ["Przełączyć na ", ["requestedApp"], "?"],
+  "0ce4afa127b42905": [
+    "Przełączenie zamknie ",
+    ["runningApp"],
+    ". Polecenia w lokalnych terminalach zostaną zatrzymane, a uruchomieni agenci mogą zostać przerwani."
+  ],
+  "ca6445ddae9080f7": ["Przełącz na ", ["requestedApp"]],
+  "744985ab3a0d1e4e": "Anuluj",
+  "a1f25b9eb19f653d": ["Nie można przełączyć na ", ["requestedApp"]],
+  "e596d72661bcd5cc": "Sprawdź, czy aplikacja jest nadal zainstalowana i czy masz uprawnienia do jej otwarcia.",
+  "bc6141a0927f0417": [
+    "Po tym komunikacie nastąpi zamknięcie ",
+    ["runningApp"],
+    ". Aby kontynuować, otwórz ",
+    ["requestedApp"],
+    " samodzielnie."
+  ],
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Podaj pełną ścieżkę do folderu kompilacji z plikiem index.html.",
   "2fcf62b16083c240": "Nie udało się zapisać wyboru interfejsu",
@@ -21,26 +38,28 @@
     "%). Nuko uruchomi się ponownie po zakończeniu pobierania."
   ],
   "bf2b26aeee1552f1": [
-    "Wersja ",
+    "Version ",
     ["version"],
-    " działała poprawnie na tym komputerze. Pobierz ją i zainstaluj, aby przywrócić starszą wersję."
+    " started correctly on this computer. Download it and install it to go back."
   ],
-  "518893f91e445430": ["Pobierz wersję ", ["version"]],
-  "60372d4553a730fd": "Inną wersję znajdziesz na stronie wydań.",
+  "518893f91e445430": ["Download ", ["version"]],
+  "542df728e6d87def": "Sprawdź dostępne aktualizacje na stronie wydań.",
   "c53bda742e62e95f": "Otwórz stronę wydań",
   "c820db6953d5a7a0": "W tym prywatnym kanale aktualizacji nie ma zweryfikowanego pakietu do odzyskiwania.",
   "b361e713c066dfcd": "Dla tej instalacji nie ma zweryfikowanego pliku do pobrania w celu odzyskania.",
   "fdbbcfc567834af1": "Zarządzana zasada Twojej organizacji zablokowała uruchomienie Nuko. Przekaż poniższe szczegóły administratorowi IT.",
-  "8f3deb4fc7eac029": "Nie udało się uruchomić Nuko",
-  "2a1bb6d6e945a5e9": "Skopiuj szczegóły",
-  "36376190a4b2e0fa": "Zakończ",
-  "8ac85f6f6b935f15": "Serwer nie zwrócił żadnych komunikatów.",
+  "4b99117c06a10209": ["Wersja ", ["version"], ". Dzienniki: ", ["logDir"]],
   "a46ebca2afed4d46": [
     "Wersja ",
     ["version"],
     ". Nuko spróbuje ponownie w tle. Dzienniki: ",
     ["logDir"]
   ],
+  "8f3deb4fc7eac029": "Nie udało się uruchomić Nuko",
+  "2a1bb6d6e945a5e9": "Skopiuj szczegóły",
+  "36376190a4b2e0fa": "Zakończ",
+  "8ac85f6f6b935f15": "Serwer nie zwrócił żadnych komunikatów.",
+  "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "Backend WSL nadal jest niedostępny",
   "754f62e6118fd8ca": "Przy tym uruchomieniu Nuko użyje backendu Windows i spróbuje ponownie z WSL przy następnym starcie aplikacji.",
   "1d2cdba7f33a334f": "Nie udało się uruchomić backendu WSL",
@@ -103,7 +122,6 @@
   "c6843519bc2ace40": "macOS zablokował Nuko możliwość korzystania z mikrofonu",
   "61e38f691e648ee0": "macOS zablokował Nuko możliwość korzystania z kamery",
   "c345d00924a92be1": "Otwórz",
-  "744985ab3a0d1e4e": "Anuluj",
   "7fbe6d61df6b59b8": ["Otworzyć ten link ", ["protocol"], "?"],
   "e2bde7802b0fb8b2": ["Strona w przeglądarce chce otworzyć inną aplikację:\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Zaufaj i zapamiętaj",

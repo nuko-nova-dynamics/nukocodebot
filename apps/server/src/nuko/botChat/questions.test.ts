@@ -536,7 +536,10 @@ it.effect(
       const first = IdAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
       const restart = IdAllocator.derive.runAttempt({ runId, attemptOrdinal: 2 });
       world.state.providerTurns = [{ runAttemptId: first }];
-      world.state.attempts = [{ id: restart, runId, attemptOrdinal: 2 }];
+      world.state.attempts = [
+        { id: first, runId, attemptOrdinal: 1 },
+        { id: restart, runId, attemptOrdinal: 2 },
+      ];
       world.setRun("run-answer", { status: "failed", activeAttemptId: restart });
       yield* delivery.reconcile;
       assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");

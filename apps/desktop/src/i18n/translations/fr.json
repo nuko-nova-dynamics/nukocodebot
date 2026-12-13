@@ -1,6 +1,23 @@
 {
   "7318f81c2e3778f8": "Échec du démarrage de Nuko",
   "eb7a98801da6a8d7": "Ce home T3 n’est pas disponible",
+  "a296e790f9a214aa": ["Passer à ", ["requestedApp"], " ?"],
+  "0ce4afa127b42905": [
+    "Le changement fermera ",
+    ["runningApp"],
+    ". Les commandes des terminaux locaux s’arrêteront et les agents en cours d’exécution pourraient être interrompus."
+  ],
+  "ca6445ddae9080f7": ["Passer à ", ["requestedApp"]],
+  "744985ab3a0d1e4e": "Annuler",
+  "a1f25b9eb19f653d": ["Impossible de passer à ", ["requestedApp"]],
+  "e596d72661bcd5cc": "Vérifiez que l’application est toujours installée et que vous avez l’autorisation de l’ouvrir.",
+  "bc6141a0927f0417": [
+    "Après ce message, ",
+    ["runningApp"],
+    " se fermera. Ouvrez ",
+    ["requestedApp"],
+    " vous-même pour continuer."
+  ],
   "fe89439994c21007": "Enter the root URL of a running Nuko development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Saisissez le chemin complet du dossier de compilation contenant index.html.",
   "2fcf62b16083c240": "Impossible d’enregistrer le choix de l’interface",
@@ -25,26 +42,28 @@
     " %). Nuko redémarrera une fois le téléchargement terminé."
   ],
   "bf2b26aeee1552f1": [
-    "La version ",
+    "Version ",
     ["version"],
-    " a démarré correctement sur cet ordinateur. Téléchargez-la et installez-la pour y revenir."
+    " started correctly on this computer. Download it and install it to go back."
   ],
-  "518893f91e445430": ["Télécharger ", ["version"]],
-  "60372d4553a730fd": "Obtenez une autre version depuis la page des versions.",
+  "518893f91e445430": ["Download ", ["version"]],
+  "542df728e6d87def": "Consultez la page des versions pour trouver une mise à jour.",
   "c53bda742e62e95f": "Ouvrir les versions",
   "c820db6953d5a7a0": "Aucun téléchargement de récupération vérifié n’est disponible sur ce canal privé de mise à jour.",
   "b361e713c066dfcd": "Aucun téléchargement de récupération vérifié n’est disponible pour cette installation.",
   "fdbbcfc567834af1": "La politique gérée de votre organisation a empêché Nuko de démarrer. Envoyez les détails ci-dessous à votre administrateur informatique.",
-  "8f3deb4fc7eac029": "Nuko n’a pas pu démarrer",
-  "2a1bb6d6e945a5e9": "Copier les détails",
-  "36376190a4b2e0fa": "Quitter",
-  "8ac85f6f6b935f15": "Le serveur n’a écrit aucune sortie.",
+  "4b99117c06a10209": ["Version ", ["version"], ". Journaux : ", ["logDir"]],
   "a46ebca2afed4d46": [
     "Version ",
     ["version"],
     ". Nuko réessaie en arrière-plan. Journaux : ",
     ["logDir"]
   ],
+  "8f3deb4fc7eac029": "Nuko n’a pas pu démarrer",
+  "2a1bb6d6e945a5e9": "Copier les détails",
+  "36376190a4b2e0fa": "Quitter",
+  "8ac85f6f6b935f15": "Le serveur n’a écrit aucune sortie.",
+  "8194523b2104f3d2": "This version of Nuko does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
   "4f12f349194f1c68": "Le backend WSL est toujours indisponible",
   "754f62e6118fd8ca": "Nuko utilisera le backend Windows pour ce lancement et réessaiera WSL au prochain démarrage de l’app.",
   "1d2cdba7f33a334f": "Le backend WSL n’a pas pu démarrer",
@@ -107,7 +126,6 @@
   "c6843519bc2ace40": "macOS a empêché Nuko d’utiliser votre micro",
   "61e38f691e648ee0": "macOS a empêché Nuko d’utiliser votre caméra",
   "c345d00924a92be1": "Ouvrir",
-  "744985ab3a0d1e4e": "Annuler",
   "7fbe6d61df6b59b8": ["Ouvrir ce lien ", ["protocol"], " ?"],
   "e2bde7802b0fb8b2": ["Une page du navigateur veut ouvrir une autre application :\n\n", ["url"]],
   "c4e4ae0b8fe1b147": "Faire confiance et mémoriser",

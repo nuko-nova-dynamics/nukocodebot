@@ -1,11 +1,13 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import { msg, useGT, useMessages } from "gt-react-native";
+import type { ReactNode } from "react";
 import { Pressable } from "react-native";
 
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
 import type { ComposerMediaSource } from "../../lib/composerImages";
+import { useComposerCamera } from "./ComposerCamera";
 
 const MEDIA_MENU_ACTIONS: MenuAction[] = [
   { id: "camera", title: msg("Take Photo"), image: "camera" },
@@ -22,18 +24,21 @@ const NUKO_MODEL_MENU_ACTION = {
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
   readonly size?: "regular" | "large";
-  readonly supportsFiles: boolean;
+  readonly supportsFiles?: boolean;
+  readonly children?: ReactNode;
   readonly onPickMedia: (source: ComposerMediaSource) => Promise<void>;
-  readonly onPickFiles: () => Promise<void>;
+  readonly onPickFiles?: () => Promise<void>;
   /** nuko: a Bot's chat keeps its model here instead of beside the send button. */
   readonly nukoOnChooseModel?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { scale } = useAndroidControlSizing();
-  const button = (
+  const { camera, takePhoto } = useComposerCamera();
+  const label = props.children ? gt`Add image` : gt`Add attachment`;
+  const button = props.children ?? (
     <Pressable
-      accessibilityLabel={gt`Add attachment`}
+      accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
       className="size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
@@ -49,33 +54,39 @@ export function ComposerAttachmentButton(props: {
     </Pressable>
   );
 
-  if (props.disabled) {
-    return button;
-  }
   const nukoModel = props.nukoOnChooseModel; // nuko:
   const actions = [
-    ...(props.supportsFiles ? [...MEDIA_MENU_ACTIONS, FILES_MENU_ACTION] : MEDIA_MENU_ACTIONS),
+    ...(props.supportsFiles && props.onPickFiles
+      ? [...MEDIA_MENU_ACTIONS, FILES_MENU_ACTION]
+      : MEDIA_MENU_ACTIONS),
     ...(nukoModel === undefined ? [] : [NUKO_MODEL_MENU_ACTION]), // nuko:
   ];
 
   return (
-    <Menu
-      accessible
-      accessibilityLabel={gt`Add attachment`}
-      accessibilityRole="button"
-      actions={actions.map((action) => ({ ...action, title: m(action.title) }))}
-      onPressAction={({ nativeEvent }) => {
-        if (nativeEvent.event === NUKO_MODEL_MENU_ACTION.id) nukoModel?.(); // nuko:
-        if (nativeEvent.event === "camera") {
-          void props.onPickMedia("camera");
-        } else if (nativeEvent.event === "photos") {
-          void props.onPickMedia("library");
-        } else if (nativeEvent.event === "files") {
-          void props.onPickFiles();
-        }
-      }}
-    >
-      {button}
-    </Menu>
+    <>
+      {camera}
+      {props.disabled ? (
+        button
+      ) : (
+        <Menu
+          accessible
+          accessibilityLabel={label}
+          accessibilityRole="button"
+          actions={actions.map((action) => ({ ...action, title: m(action.title) }))}
+          onPressAction={({ nativeEvent }) => {
+            if (nativeEvent.event === NUKO_MODEL_MENU_ACTION.id) nukoModel?.(); // nuko:
+            if (nativeEvent.event === "camera") {
+              void props.onPickMedia({ takePhoto });
+            } else if (nativeEvent.event === "photos") {
+              void props.onPickMedia("library");
+            } else if (nativeEvent.event === "files") {
+              void props.onPickFiles?.();
+            }
+          }}
+        >
+          {button}
+        </Menu>
+      )}
+    </>
   );
 }

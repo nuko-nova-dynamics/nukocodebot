@@ -38,8 +38,6 @@ export function ThreadHeader(props: {
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
-  readonly hasSubagents?: boolean;
-  readonly onOpenAgentsInspector?: () => void;
   /** The thread's Bot: the thread itself, or the Bot it works for. */
   readonly bot?: {
     readonly ref: ScopedThreadRef;
@@ -60,7 +58,6 @@ export function ThreadHeader(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
-  const agentsVisible = props.inspectorMode === "agents" && panes.auxiliaryPaneVisible;
   const openBotThread = useOpenBotThread();
   const { bot, onOpenBotInspector } = props;
   const botPanelVisible = props.inspectorMode === "bot" && panes.auxiliaryPaneVisible;
@@ -87,15 +84,6 @@ export function ThreadHeader(props: {
           onPress: () => openBotThread(bot.ref),
         };
   const actions: AppBarAction[] = [];
-  if (botChat === null && props.hasSubagents && props.onOpenAgentsInspector) {
-    actions.push({
-      accessibilityLabel: gt`Agents`,
-      icon: "person.2",
-      selected: agentsVisible,
-      separateBackground: false,
-      onPress: agentsVisible ? toggleAuxiliaryPane : props.onOpenAgentsInspector,
-    });
-  }
   if (botChat === null && props.hasThreadCwd) {
     actions.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,
