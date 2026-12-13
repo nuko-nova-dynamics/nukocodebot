@@ -84,7 +84,7 @@ const OTHER_PROJECT_ID = ProjectId.make("project:other-app");
 const INSTANCE_ID = ProviderInstanceId.make("claude_px");
 const MODEL_SELECTION = { instanceId: INSTANCE_ID, model: "claude-opus-5-5" };
 const BOT_ID = ThreadId.make("bot-church");
-const WORKER_ID = ThreadId.make("worker-resi-sync");
+const WORKER_ID = ThreadId.make("worker-stream-sync");
 const OTHER_WORKER_ID = ThreadId.make("worker-other-project");
 const USER_GROUPED_THREAD_ID = ThreadId.make("user-grouped-thread");
 const decodePeerApprovalParams = Schema.decodeUnknownEffect(
@@ -239,7 +239,7 @@ const setupLocalThreads = (botConfig: ThreadBotConfig) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const config = yield* ServerConfig.ServerConfig;
-    const managedWorktree = `${config.worktreesDir}/example-church/t3-resi-sync`;
+    const managedWorktree = `${config.worktreesDir}/example-church/t3-stream-sync`;
 
     yield* orchestrator.dispatch({
       type: "thread.create",
@@ -281,7 +281,7 @@ const setupLocalThreads = (botConfig: ThreadBotConfig) =>
         commandId: CommandId.make(`msg:${id}`),
         threadId: id,
         messageId: MessageId.make(`msg:${id}`),
-        text: "Sync Young Adults sermons from Resi.",
+        text: "Sync weekly videos from StreamCo.",
         attachments: [],
         createdBy: "agent",
         creationSource: "mcp",
@@ -311,7 +311,7 @@ const setupLocalThreads = (botConfig: ThreadBotConfig) =>
       commandId: CommandId.make("msg:user-grouped"),
       threadId: USER_GROUPED_THREAD_ID,
       messageId: MessageId.make("msg:user-grouped"),
-      text: "Check Resi playlists.",
+      text: "Check StreamCo playlists.",
       attachments: [],
       createdBy: "user",
       creationSource: "web",
@@ -521,45 +521,47 @@ it.effect(
 
       // 1. Managed-worktree worker + separate Claude event ordering (request before question item)
       //    + full delivery to provider double with a single "Allow once" answer.
-      const resiCommand =
-        'printf \'client_id=%s&client_secret=%s\' "$STREAM_CLIENT_ID" "$STREAM_CLIENT_SECRET" | curl -s -X POST --data-binary @- https://api.resi.io/oauth/token';
-      const resiRequestId = RuntimeRequestId.make("req:resi-read");
+      const streamCommand =
+        'printf \'client_id=%s&client_secret=%s\' "$STREAM_CLIENT_ID" "$STREAM_CLIENT_SECRET" | curl -s -X POST --data-binary @- https://api.streamco.example/oauth/token';
+      const streamRequestId = RuntimeRequestId.make("req:streamco-read");
       let wakeBeforeItem: string | undefined;
-      const resiQuestionId = yield* emitPluginPrompt({
+      const streamQuestionId = yield* emitPluginPrompt({
         threadId: WORKER_ID,
-        requestId: resiRequestId,
+        requestId: streamRequestId,
         nativeId: "toolu_plugin_2be9778b0fe44ad6a109eda10aef5c0a",
         header: "Secrets",
-        question: `Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\n${resiCommand}`,
+        question: `Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\n${streamCommand}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: resiCommand, secrets: ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"] },
+          input: { command: streamCommand, secrets: ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"] },
         },
         onBeforeItem: () =>
           Effect.gen(function* () {
             const store = yield* ProjectionStore.ProjectionStoreV2;
-            wakeBeforeItem = yield* nukoClassifyPluginWakePrompt(store, WORKER_ID, resiRequestId);
+            wakeBeforeItem = yield* nukoClassifyPluginWakePrompt(store, WORKER_ID, streamRequestId);
           }),
       });
       expect(wakeBeforeItem).toBe("pending_item");
-      expect(nukoWorkerPluginMaybeSecretsWake("Resi sync", WORKER_ID)).toContain("t3_bot_approval");
+      expect(nukoWorkerPluginMaybeSecretsWake("StreamCo sync", WORKER_ID)).toContain(
+        "t3_bot_approval",
+      );
       const store = yield* ProjectionStore.ProjectionStoreV2;
-      expect(yield* nukoClassifyPluginWakePrompt(store, WORKER_ID, resiRequestId)).toBe(
+      expect(yield* nukoClassifyPluginWakePrompt(store, WORKER_ID, streamRequestId)).toBe(
         "bot_approval",
       );
 
       const listed = yield* nukoApprovalActions.list();
       expect(listed.approvals).toHaveLength(1);
-      const resiApproval = listed.approvals[0]!;
-      expect(resiApproval.threadId).toBe(WORKER_ID);
-      expect(resiApproval.requestId).toBe(resiRequestId);
-      expect(resiApproval.decisions).toEqual(["accept", "decline"]);
-      expect(resiApproval.onlyOwner).toBeUndefined();
+      const streamApproval = listed.approvals[0]!;
+      expect(streamApproval.threadId).toBe(WORKER_ID);
+      expect(streamApproval.requestId).toBe(streamRequestId);
+      expect(streamApproval.decisions).toEqual(["accept", "decline"]);
+      expect(streamApproval.onlyOwner).toBeUndefined();
 
       const accepted = yield* nukoApprovalActions.respond({
         action: "respond",
         threadId: WORKER_ID,
-        requestId: resiRequestId,
+        requestId: streamRequestId,
         decision: "accept",
       });
       expect(accepted).toEqual({ answered: true });
@@ -567,14 +569,14 @@ it.effect(
       yield* flushNextRuntimeResponseToProvider;
       expect(recordedResponses).toHaveLength(1);
       expect(recordedResponses[0]).toMatchObject({
-        requestId: resiRequestId,
-        answers: { [resiQuestionId]: SECRETS_ENV_ALLOW_ONCE },
+        requestId: streamRequestId,
+        answers: { [streamQuestionId]: SECRETS_ENV_ALLOW_ONCE },
       });
 
       // 2. Hidden previously-allowed global secret in dynamic_tool.input.secrets is caught even
       //    when the prompt text only names the project secret.
       const hiddenGlobalId = RuntimeRequestId.make("req:hidden-global");
-      const hiddenCmd = "curl -s https://api.resi.io/v1/playlists";
+      const hiddenCmd = "curl -s https://api.streamco.example/v1/playlists";
       yield* emitPluginPrompt({
         threadId: WORKER_ID,
         requestId: hiddenGlobalId,
@@ -727,7 +729,7 @@ it.effect(
 
       // 8. Asking Alex about an eligible secrets approval locks out later Bot accept.
       const askLockReqId = RuntimeRequestId.make("req:ask-locks-accept");
-      const askLockCmd = "curl -s https://api.resi.io/v1/channels";
+      const askLockCmd = "curl -s https://api.streamco.example/v1/channels";
       yield* emitPluginPrompt({
         threadId: WORKER_ID,
         requestId: askLockReqId,
@@ -743,7 +745,7 @@ it.effect(
         action: "ask",
         threadId: WORKER_ID,
         requestId: askLockReqId,
-        question: "Allow Resi channel read? Yes / No",
+        question: "Allow StreamCo channel read? Yes / No",
       });
       expect(asked).toMatchObject({ asked: true });
       const acceptAfterAsk = yield* nukoApprovalActions
@@ -1018,7 +1020,7 @@ it.effect(
         commandId: CommandId.make("create:linked-worker"),
         threadId: WORKER_ID,
         projectId: CHURCH_PROJECT_ID,
-        title: "Mensajes: sync Resi playlists",
+        title: "Messages: sync StreamCo playlists",
         modelSelection: MODEL_SELECTION,
         runtimeMode: "full-access",
         interactionMode: "default",
@@ -1038,7 +1040,7 @@ it.effect(
         commandId: CommandId.make("msg:linked-worker"),
         threadId: WORKER_ID,
         messageId: MessageId.make("msg:linked-worker"),
-        text: "Sync Young Adults sermons from Resi.",
+        text: "Sync weekly videos from StreamCo.",
         attachments: [],
         createdBy: "agent",
         creationSource: "mcp",
@@ -1074,17 +1076,17 @@ it.effect(
       } as unknown as PeerForwarding["Service"]);
 
       // 1. Linked Bot lists and approves project secrets through linkedCall -> PeerForwarding.
-      const resiCmd = "curl -s https://api.resi.io/v1/playlists";
-      const peerReqId = RuntimeRequestId.make("req:linked-resi");
+      const streamCmd = "curl -s https://api.streamco.example/v1/playlists";
+      const peerReqId = RuntimeRequestId.make("req:linked-streamco");
       const peerQuestionId = yield* emitPluginPrompt({
         threadId: WORKER_ID,
         requestId: peerReqId,
         nativeId: "toolu_plugin_2be9778b0fe44ad6a109eda10aef5c0a",
         header: "Secrets",
-        question: `Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\n${resiCmd}`,
+        question: `Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\n${streamCmd}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: resiCmd, secrets: ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"] },
+          input: { command: streamCmd, secrets: ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"] },
         },
       });
 
@@ -1116,7 +1118,7 @@ it.effect(
 
       // 2. Linked ask persists the handoff on both home and peer, blocking later accept.
       const linkedAskId = RuntimeRequestId.make("req:linked-ask-lock");
-      const linkedAskCmd = "curl -s https://api.resi.io/v1/channels";
+      const linkedAskCmd = "curl -s https://api.streamco.example/v1/channels";
       yield* emitPluginPrompt({
         threadId: WORKER_ID,
         requestId: linkedAskId,
@@ -1134,7 +1136,7 @@ it.effect(
           environmentId: PEER_ENV_ID,
           threadId: WORKER_ID,
           requestId: linkedAskId,
-          question: "Allow Resi channels read? Yes / No",
+          question: "Allow StreamCo channels read? Yes / No",
         })
         .pipe(Effect.provide(forwardingLayer));
       expect(asked).toMatchObject({ asked: true });
@@ -1150,7 +1152,7 @@ it.effect(
       expect(acceptLinkedAfterAsk.code).toBe("capability_denied");
 
       // 3. Saved Ask-first rule on the home Bot blocks linked accept before forwarding respond.
-      const askRuleId = NukoApprovalRuleId.make("rule:ask-resi");
+      const askRuleId = NukoApprovalRuleId.make("rule:ask-streamco");
       yield* orchestrator
         .dispatch({
           type: "thread.metadata.update",
@@ -1160,14 +1162,14 @@ it.effect(
             addApprovalRule: {
               id: askRuleId,
               kind: "ask",
-              text: "Any Resi API call",
+              text: "Any StreamCo API call",
               createdAt: "2026-12-12T20:05:00.000Z",
             },
           },
         })
         .pipe(Effect.provideService(NukoAuthorityEditor, true));
       const ruledReqId = RuntimeRequestId.make("req:linked-ask-rule");
-      const ruledCmd = "curl -s https://api.resi.io/v1/events";
+      const ruledCmd = "curl -s https://api.streamco.example/v1/events";
       yield* emitPluginPrompt({
         threadId: WORKER_ID,
         requestId: ruledReqId,

@@ -816,7 +816,7 @@ describe("Dec 7 memory scope, correction feedback, and service-account map", () 
           "[Scope: service=Clerk] Open dashboard.clerk.com in Chrome on the old laptop.";
         expect(memoryContradictsCorrection(unrelatedClerkChrome, narrowParsed!)).toBe(false);
 
-        // S3: Clerk correction for EXS on laptop must NOT retire a EC/old-Mac rule or a prose Gmail-only rule.
+        // S3: Clerk correction for EXS on laptop must NOT retire a EC/old laptop rule or a prose Gmail-only rule.
         const clerkStudioLaptop = parseMemoryCorrection(
           "why ops? Clerk is in the EXS account on the laptop, use Ardia",
         );

@@ -341,7 +341,7 @@ const isTestOnlyMigrationFile = (file: MergeGateFile): boolean => {
 
 /**
  * Exempts a test-only file outside sensitive directories whose ONLY sensitive match is the
- * filename word `"access"` (e.g. `convex/pco/vinculosAccess.test.ts`). Tests inside `auth/`
+ * filename word `"access"` (e.g. `convex/crm/linksAccess.test.ts`). Tests inside `auth/`
  * or naming `auth`/`oauth`/`login`/`secret`/etc. remain gated.
  */
 const isTestOnlyAccessPath = (path: string): boolean => {

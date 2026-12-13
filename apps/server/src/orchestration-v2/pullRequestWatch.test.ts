@@ -10,7 +10,7 @@ import {
   evaluatePullRequestWatch as evaluate,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
-import pr641 from "./testkit/fixtures/pr_watch_codex_review/pr641.json" with { type: "json" };
+import pr101 from "./testkit/fixtures/pr_watch_codex_review/pr101.json" with { type: "json" };
 
 // These cases read the head once or at one moment, so the no-checks notice never comes due.
 const evaluatePullRequestWatch = (
@@ -841,12 +841,12 @@ This comment shows the latest Codex review activity on this pull request.
     ]);
   });
 
-  it("replays nuko-nova-dynamics/example-church-website#641 with only its running Codex summaries quiet", () => {
+  it("replays nuko-nova-dynamics/example-church-website#101 with only its running Codex summaries quiet", () => {
     const toStatus = (conclusion: string | null): PullRequestCheck["status"] =>
       conclusion === "success" || conclusion === "skipped" || conclusion === "cancelled"
         ? conclusion
         : "pending";
-    const { summaryComment, heads } = pr641;
+    const { summaryComment, heads } = pr101;
     const events = [
       ...summaryComment.versions.map(({ editedAt }) => editedAt),
       ...heads.flatMap(({ pushedAt, checks }) => [
@@ -855,8 +855,8 @@ This comment shows the latest Codex review activity on this pull request.
       ]),
     ].toSorted();
     let current = watch({
-      startedAt: "2026-12-08T02:11:54Z",
-      remarksThrough: "2026-12-08T02:11:54Z",
+      startedAt: "2026-10-07T20:54:54Z",
+      remarksThrough: "2026-10-07T20:54:54Z",
     });
     const quiet: Array<string> = [];
     const wakes: Array<{ readonly at: string; readonly kinds: ReadonlyArray<string> }> = [];
@@ -894,10 +894,10 @@ This comment shows the latest Codex review activity on this pull request.
     const running = summaryComment.versions
       .filter(({ body }) => body.includes("🔄 Running"))
       .map(({ editedAt }) => editedAt);
-    // Every running summary is quiet, the five the burn alert counted from 9:13 to 9:46 PM ET among them.
+    // Every running summary is quiet, the five the burn alert counted among them.
     assert.deepEqual(quiet, running);
     assert.lengthOf(
-      running.filter((at) => at >= "2026-12-08T02:13:00Z" && at <= "2026-12-08T02:46:59Z"),
+      running.filter((at) => at >= "2026-10-07T20:56:00Z" && at <= "2026-10-07T21:29:59Z"),
       5,
     );
     // Each finished review still wakes, and so does CI on the head it ran on.
@@ -922,7 +922,7 @@ This comment shows the latest Codex review activity on this pull request.
     );
     assert.deepEqual(
       wakes.filter(({ kinds }) => kinds.includes("checks-failed")).map(({ at }) => at),
-      ["2026-12-08T02:36:29Z"],
+      ["2026-10-07T21:19:29Z"],
     );
   });
 

@@ -82,10 +82,10 @@ it.effect("#321 a base merge policy GitHub cannot read requires review", () =>
 it("#530 a test-only file named for access is not held on a Alex task with test proof", () => {
   const accessTest = {
     ...lowRisk,
-    files: [{ path: "convex/pco/vinculosAccess.test.ts", additions: 30, deletions: 5 }],
+    files: [{ path: "convex/crm/linksAccess.test.ts", additions: 30, deletions: 5 }],
     changedFiles: 1,
     proof: {
-      checks: [{ name: "vp test run vinculosAccess", result: "passed" as const }],
+      checks: [{ name: "vp test run linksAccess", result: "passed" as const }],
       screenshots: [],
     },
   };
@@ -100,7 +100,7 @@ it("#530 a test-only file named for access is not held on a Alex task with test 
     nukoMergeGate({
       ...accessTest,
       taskGrant: { kind: "owner" },
-      files: [{ path: "apps/server/src/auth/vinculosAccess.test.ts", additions: 30, deletions: 5 }],
+      files: [{ path: "apps/server/src/auth/linksAccess.test.ts", additions: 30, deletions: 5 }],
     }).autoMerge,
   ).toBe(false);
 });

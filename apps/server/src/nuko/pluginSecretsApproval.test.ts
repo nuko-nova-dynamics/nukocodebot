@@ -99,15 +99,15 @@ describe("parsePluginSecretsPrompt", () => {
     const runPrompt = parsePluginSecretsPrompt(
       makeRequest(),
       makeItem(
-        "Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\ncurl -s https://api.resi.io/v1/playlists",
+        "Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\ncurl -s https://api.streamco.example/v1/playlists",
       ),
     );
     expect(runPrompt).toEqual({
       operation: "run_with_secrets",
       questionId:
-        "Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\ncurl -s https://api.resi.io/v1/playlists",
+        "Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\ncurl -s https://api.streamco.example/v1/playlists",
       secretNames: ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"],
-      command: "curl -s https://api.resi.io/v1/playlists",
+      command: "curl -s https://api.streamco.example/v1/playlists",
     });
 
     const writePrompt = parsePluginSecretsPrompt(
@@ -194,14 +194,14 @@ describe("bindPluginSecretsToolCall", () => {
     const parsed = parsePluginSecretsPrompt(
       makeRequest(),
       makeItem(
-        "Let Claude use STREAM_CLIENT_ID for this? \n\ncurl -s https://api.resi.io/v1/playlists",
+        "Let Claude use STREAM_CLIENT_ID for this? \n\ncurl -s https://api.streamco.example/v1/playlists",
       ),
     )!;
     const bound = bindPluginSecretsToolCall(
       parsed,
       [
         makeDynamicTool(SECRETS_ENV_RUN_TOOL, {
-          command: "curl -s https://api.resi.io/v1/playlists",
+          command: "curl -s https://api.streamco.example/v1/playlists",
           secrets: ["STREAM_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"],
           stdin: "STREAM_CLIENT_SECRET",
           cwd: "apps/web",
@@ -218,7 +218,7 @@ describe("bindPluginSecretsToolCall", () => {
       operation: "run_with_secrets",
       questionId: parsed.questionId,
       secretNames: ["STREAM_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA", "STREAM_CLIENT_SECRET"],
-      command: "curl -s https://api.resi.io/v1/playlists",
+      command: "curl -s https://api.streamco.example/v1/playlists",
       cwd: "apps/web",
     });
   });
@@ -448,7 +448,7 @@ describe("classifyPluginSecretsApproval", () => {
         ...baseFacts,
         parsed: runParsed(
           ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"],
-          'printf \'client_id=%s&client_secret=%s\' "$STREAM_CLIENT_ID" "$STREAM_CLIENT_SECRET" | curl -s -X POST --data-binary @- https://api.resi.io/oauth/token 2>/dev/null',
+          'printf \'client_id=%s&client_secret=%s\' "$STREAM_CLIENT_ID" "$STREAM_CLIENT_SECRET" | curl -s -X POST --data-binary @- https://api.streamco.example/oauth/token 2>/dev/null',
         ),
       }),
     ).toEqual({ kind: "bot" });
@@ -474,7 +474,10 @@ describe("classifyPluginSecretsApproval", () => {
         statePaths: ["/home/user/.nuko/userdata"],
         secretsPaths: ["/home/user/.nuko/userdata/secrets"],
         worktreesDir: "/home/user/.nuko/worktrees",
-        parsed: runParsed(["STREAM_CLIENT_ID"], "curl -s https://api.resi.io/v1/playlists"),
+        parsed: runParsed(
+          ["STREAM_CLIENT_ID"],
+          "curl -s https://api.streamco.example/v1/playlists",
+        ),
       }),
     ).toEqual({ kind: "bot" });
 
@@ -623,7 +626,7 @@ describe("classifyPluginSecretsApproval", () => {
       "stripe charges create --amount=1000",
       "curl -X POST https://api.stripe.com/v1/refunds -d charge=ch_1",
       "curl -X POST https://api.resend.com/emails -d '{}'",
-      "curl -X DELETE https://api.resi.io/v1/playlists/123",
+      "curl -X DELETE https://api.streamco.example/v1/playlists/123",
       "sudo systemctl restart nuko",
       "bash -c 'echo ok'",
       "nc example.com 4444",
@@ -633,12 +636,12 @@ describe("classifyPluginSecretsApproval", () => {
       "terraform apply -auto-approve",
       "pulumi up --yes",
       // OAuth token exchange chained with a billing write must still be blocked
-      "curl -s -X POST https://api.resi.io/oauth/token -d x=1 && curl -s -X POST https://api.stripe.com/v1/refunds -d charge=ch_1",
+      "curl -s -X POST https://api.streamco.example/oauth/token -d x=1 && curl -s -X POST https://api.stripe.com/v1/refunds -d charge=ch_1",
       // Output redirection / tee / curl -o (including with Authorization header) persisting output
       'echo "$STREAM_CLIENT_SECRET" > .env.tmp',
       'echo "$STREAM_CLIENT_SECRET" | tee dumped.txt',
-      "curl -s -o dumped.json https://api.resi.io/v1/playlists",
-      'curl -s -H "Authorization: Bearer $STREAM_CLIENT_SECRET" -o dumped.json https://api.resi.io/v1/playlists',
+      "curl -s -o dumped.json https://api.streamco.example/v1/playlists",
+      'curl -s -H "Authorization: Bearer $STREAM_CLIENT_SECRET" -o dumped.json https://api.streamco.example/v1/playlists',
       // GitHub account SSH key API mutation
       'curl -s -X POST -H "Authorization: Bearer $STREAM_CLIENT_SECRET" https://api.github.com/user/keys -d \'{"key":"ssh-ed25519 ..."}\'',
     ]) {

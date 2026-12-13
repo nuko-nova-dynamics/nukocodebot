@@ -76,7 +76,7 @@ const alex: OrchestrationV2ConversationMessage = {
   attachments: [],
 };
 
-/** Behest's own checks (postmaster packages/api/src/owner-instruction.ts), for the test's side. */
+/** Behest's own check of an owner instruction, for the test's side. */
 const behestVerify = (token: string, now: number) => {
   const [payload, signature] = token.split(".") as [string, string];
   const key = NodeCrypto.createPublicKey({
