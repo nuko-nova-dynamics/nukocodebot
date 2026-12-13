@@ -8,7 +8,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { databasePath, maskSecrets } from "./maintenance.ts";
+import { maskSecrets } from "./maintenance.ts";
 import {
   validateConfig,
   type CheckStep,
@@ -24,6 +24,7 @@ import {
   hostScriptFiles,
   keepLogs,
   probeHostDatabase,
+  probesHostDatabase,
   regressionScript,
   type RemoteVerifyOptions,
 } from "./remote-verify.ts";
@@ -263,6 +264,8 @@ export function macPassed(status: Pick<Status, "steps" | "setupError">) {
 export type MacResult = {
   /** The Mac passed every check. Otherwise instabox decides, with its rerun of timed-out tests. */
   readonly passed: boolean;
+  /** The checks that failed on the Mac, when it ran them. */
+  readonly failed?: string;
   /** This host's database copy was upgraded during the Mac's run, so instabox need not repeat it. */
   readonly hostProbed: boolean;
 };
@@ -345,7 +348,7 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
     `run ${runId} on ${host}: load ${probe.load[1].toFixed(1)} on ${probe.cores} cores, idle ${probe.idleSeconds === null ? "unknown" : `${Math.floor(probe.idleSeconds / 60)} min`}, ${probe.freeGB} GB free`,
   );
   // This host's database never leaves it; its copy upgrades here while the Mac works.
-  const liveProbe = NodeFS.existsSync(databasePath(home))
+  const liveProbe = probesHostDatabase(home, env)
     ? probeHostDatabase({
         repo,
         cwd,
@@ -501,7 +504,11 @@ export async function verifyOnMac(options: MacVerifyOptions): Promise<MacResult>
             .slice(-30)
             .join("\n")}`,
         );
-      return skip("a check failed there; instabox decides on the fleet's platform");
+      const failed = status.steps.filter((entry) => entry.status === "failed");
+      return {
+        ...skip("a check failed there; instabox decides on the fleet's platform"),
+        failed: `The Mac failed ${failed.map((entry) => entry.name).join(", ") || "a check"}.`,
+      };
     }
 
     log(`Mac verification passed in ${elapsed()}`);
