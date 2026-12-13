@@ -20,7 +20,7 @@ import {
   synthesizeStandingBadExample,
 } from "./standingGuard.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
-import { nukoOwner, renderOwnerText } from "../owner.ts";
+import { nukoOwnerTimeZone, renderOwnerText } from "../owner.ts";
 
 export type CorrectionTier = "warn" | "block_and_tombstone" | "hard_guard";
 
@@ -475,16 +475,13 @@ interface LiveCorrectionPattern {
   readonly rhetoricalComplaintRe?: RegExp;
 }
 
-// The owner's time zone for the UTC correction. There is no owner time zone setting, so it is
-// this server's zone, read once at startup.
-const SERVER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
-
 /**
  * The owner's local time as the retired UTC rule names it: "Miami ET" on America/New_York (the owner's
  * installs, as before), else Intl's generic zone name ("PT", "Spain Time"), or "local time" on a
- * server kept in UTC.
+ * server kept in UTC. With no zone given, the configured owner's zone (this machine's zone when none
+ * is set).
  */
-export const localTimeLabel = (zone: string = SERVER_TIME_ZONE): string => {
+export const localTimeLabel = (zone: string = nukoOwnerTimeZone()): string => {
   if (zone === "America/New_York") return "Miami ET";
   if (/^(?:UTC|GMT|Etc\/)/u.test(zone)) return "local time";
   return (
@@ -495,7 +492,7 @@ export const localTimeLabel = (zone: string = SERVER_TIME_ZONE): string => {
 };
 
 // "always use Miami time" and the like; another zone's own name counts too ("always use PT").
-export const localTimeLabelSrc = (zone: string = SERVER_TIME_ZONE): string =>
+export const localTimeLabelSrc = (zone: string = nukoOwnerTimeZone()): string =>
   zone === "America/New_York"
     ? ""
     : `|${localTimeLabel(zone)
@@ -503,14 +500,13 @@ export const localTimeLabelSrc = (zone: string = SERVER_TIME_ZONE): string =>
         .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
         .replace(/\s+/gu, String.raw`\s+`)}${String.raw`(?:\s+time)?`}`;
 
-// The UTC rule as main wrote it. Tombstones match rule text exactly, so the owner's installs and any
-// America/New_York server keep this literal text (and its pattern) on every host zone.
+// The UTC rule as main wrote it for America/New_York. Tombstones match rule text exactly, so an
+// owner whose zone is America/New_York keeps this literal text (and its pattern) on every host.
 const UTC_RETIRED_TEXT_MIAMI = "Report timestamps in UTC instead of Miami ET";
-const keepsMiamiUtcRule = (zone: string): boolean =>
-  zone === "America/New_York" || nukoOwner().name === "Julio";
+const keepsMiamiUtcRule = (zone: string): boolean => zone === "America/New_York";
 
-/** The retired UTC rule's text: main's literal text for the owner or America/New_York, else the zone's. */
-export const utcRetiredText = (zone: string = SERVER_TIME_ZONE): string =>
+/** The retired UTC rule's text: the Miami literal on America/New_York, else the zone's. */
+export const utcRetiredText = (zone: string = nukoOwnerTimeZone()): string =>
   keepsMiamiUtcRule(zone)
     ? UTC_RETIRED_TEXT_MIAMI
     : `Report timestamps in UTC instead of ${localTimeLabel(zone)}`;
@@ -524,10 +520,12 @@ const utcClauseRe = (zoneSrc: string) =>
     String.raw`no(?:\s+more)?\s+utc(?:\s+times?|\s+timestamps?)?`,
     zoneSrc === ""
       ? String.raw`always\s+use\s+(?:miami|et|eastern)\s+time`
-      : String.raw`always\s+use\s+(?:(?:miami|et|eastern)\s+time${zoneSrc})`,
+      : String.raw`always\s+use\s+(?:${zoneSrc.replace(/^\|/, "")})`,
   ]);
 const UTC_CLAUSE_RE_MIAMI = utcClauseRe("");
-const UTC_CLAUSE_RE_ZONE = utcClauseRe(localTimeLabelSrc());
+
+/** The clause pattern for the owner's current zone; built per check so a zone change applies. */
+const utcClauseReForOwner = (): RegExp => utcClauseRe(localTimeLabelSrc());
 
 const resolvePattern = <A>(value: A | (() => A)): A =>
   typeof value === "function" ? (value as () => A)() : value;
@@ -653,7 +651,7 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
     category: "recurring_human_friction_default",
     surface: "send_to_user",
     clauseRe: () =>
-      keepsMiamiUtcRule(SERVER_TIME_ZONE) ? UTC_CLAUSE_RE_MIAMI : UTC_CLAUSE_RE_ZONE,
+      keepsMiamiUtcRule(nukoOwnerTimeZone()) ? UTC_CLAUSE_RE_MIAMI : utcClauseReForOwner(),
     badExample: "The job finished at 14:30 UTC.",
     retiredText: () => utcRetiredText(),
   },

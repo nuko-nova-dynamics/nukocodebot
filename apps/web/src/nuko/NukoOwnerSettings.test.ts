@@ -45,14 +45,23 @@ describe("owner settings across all environments", () => {
     expect(mixed({ name: "Alex", pronouns: "he" }, { name: "Alex", pronouns: "they" })).toEqual({
       name: false,
       pronouns: true,
+      timeZone: false,
     });
     expect(mixed({ name: "Alex", pronouns: "she" }, { name: "Maria", pronouns: "she" })).toEqual({
       name: true,
       pronouns: false,
+      timeZone: false,
     });
     expect(mixed({ name: "Alex", pronouns: "she" }, { name: "Alex", pronouns: "she" })).toEqual({
       name: false,
       pronouns: false,
+      timeZone: false,
     });
+    expect(
+      mixed(
+        { name: "Alex", pronouns: "she", timeZone: "Europe/Madrid" },
+        { name: "Alex", pronouns: "she", timeZone: "America/New_York" },
+      ),
+    ).toEqual({ name: false, pronouns: false, timeZone: true });
   });
 });

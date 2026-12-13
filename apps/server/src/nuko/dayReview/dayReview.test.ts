@@ -25,6 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { setNukoOwner } from "../owner.ts";
 import { collectLocalThreads } from "./collector.ts";
 import {
   capDayReviewStage,
@@ -1187,6 +1188,8 @@ describe("day review stage", () => {
   );
 
   it("keeps the dream's section within its budget however many findings there are", () => {
+    // Pin an Eastern owner so the section's window label is ET on any host zone.
+    setNukoOwner({ name: "Julio", pronouns: "he", timeZone: "America/New_York" });
     const findings: Array<DayReviewFinding> = Array.from({ length: 500 }, (_, index) => ({
       kind: "unsettled_thread",
       severity: 1,

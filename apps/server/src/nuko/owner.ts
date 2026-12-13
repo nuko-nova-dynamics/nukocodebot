@@ -16,7 +16,12 @@ const listeners = new Set<(owner: NukoOwner) => void>();
 export const nukoOwner = (): NukoOwner => current;
 
 export const setNukoOwner = (owner: NukoOwner): void => {
-  if (owner.name === current.name && owner.pronouns === current.pronouns) return;
+  if (
+    owner.name === current.name &&
+    owner.pronouns === current.pronouns &&
+    owner.timeZone === current.timeZone
+  )
+    return;
   current = owner;
   for (const listener of listeners) listener(owner);
 };
@@ -31,8 +36,38 @@ export const swapNukoOwner = (owner: NukoOwner): (() => void) => {
   return () => setNukoOwner(previous);
 };
 
-/** The owner Julio's installs have. Tests that pin his text set it. */
-export const JULIO_OWNER: NukoOwner = { name: "Julio", pronouns: "he" };
+/**
+ * The owner a legacy install from before the owner setting really is: Julio's, in Miami. Only
+ * the legacy migration and legacy-text recognition use it. Everything else uses the configured
+ * owner; a fresh install never becomes this.
+ */
+export const JULIO_OWNER: NukoOwner = {
+  name: "Julio",
+  pronouns: "he",
+  timeZone: "America/New_York",
+};
+
+/** This machine's time zone, read once at startup. */
+export const SERVER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+const isKnownTimeZone = (zone: string): boolean => {
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone !== "";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The owner's time zone: the configured one when it is a real IANA name, else this machine's.
+ * An unset owner has no configured zone, so it follows the machine.
+ */
+export const nukoOwnerTimeZone = (who: NukoOwner = current): string => {
+  const configured = who.timeZone?.trim();
+  return configured !== undefined && configured !== "" && isKnownTimeZone(configured)
+    ? configured
+    : SERVER_TIME_ZONE;
+};
 
 /** Each owner change, starting from the current owner. */
 export const nukoOwnerChanges: Stream.Stream<NukoOwner> = Stream.callback<NukoOwner>(

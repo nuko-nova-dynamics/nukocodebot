@@ -56,20 +56,30 @@ describe("Nuko RSI compiler and nightly self-play", () => {
     expect(alwaysUse("Europe/Madrid").test("always use Spain time")).toBe(true);
   });
 
-  it("keeps main's retired UTC rule text for Julio on any host zone, names the zone for others", () => {
+  it("keeps main's retired UTC rule text for an America/New_York owner on any host zone, names the owner's zone for others", () => {
     const miami = "Report timestamps in UTC instead of Miami ET";
     try {
-      setNukoOwner({ name: "Julio", pronouns: "he" });
-      expect(utcRetiredText("UTC")).toBe(miami);
-      expect(utcRetiredText("America/Los_Angeles")).toBe(miami);
-      expect(detectLiveOwnerCorrection("stop using UTC")?.retiredText).toBe(miami);
-      expect(detectLiveOwnerCorrection("always use local time")).toBeNull();
-      setNukoOwner({ name: "Alex", pronouns: "they" });
+      // A legacy Julio install, as the migration writes it: his name and his zone.
+      setNukoOwner({ name: "Julio", pronouns: "he", timeZone: "America/New_York" });
+      // The Miami literal is kept for his own zone (the retired text as written), not for a
+      // zone passed in: an explicit other zone names itself.
+      expect(utcRetiredText()).toBe(miami);
+      expect(utcRetiredText("America/New_York")).toBe(miami);
       expect(utcRetiredText("UTC")).toBe("Report timestamps in UTC instead of local time");
       expect(utcRetiredText("America/Los_Angeles")).toBe("Report timestamps in UTC instead of PT");
-      expect(utcRetiredText("America/New_York")).toBe(miami);
+      expect(detectLiveOwnerCorrection("stop using UTC")?.retiredText).toBe(miami);
+      expect(detectLiveOwnerCorrection("always use local time")).toBeNull();
+      // A teammate with her own zone gets her zone's text, whatever the host, and no Miami.
+      setNukoOwner({ name: "Alex", pronouns: "they", timeZone: "America/Los_Angeles" });
+      expect(utcRetiredText("UTC")).toBe("Report timestamps in UTC instead of local time");
+      expect(utcRetiredText("America/Los_Angeles")).toBe("Report timestamps in UTC instead of PT");
+      expect(utcRetiredText()).toBe("Report timestamps in UTC instead of PT");
+      expect(detectLiveOwnerCorrection("stop using UTC")?.retiredText).toBe(
+        "Report timestamps in UTC instead of PT",
+      );
+      expect(detectLiveOwnerCorrection("always use PT")).not.toBeNull();
     } finally {
-      setNukoOwner({ name: "Julio", pronouns: "he" });
+      setNukoOwner({ name: "Julio", pronouns: "he", timeZone: "America/New_York" });
     }
   });
 

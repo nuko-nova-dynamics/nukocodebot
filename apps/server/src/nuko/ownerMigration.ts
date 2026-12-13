@@ -19,12 +19,17 @@ import {
 // without a settings write. nukoOwnerMigrated keeps a later reset from bringing Julio back.
 const NUKO_OWNER_SETTING_ADDED_AT = "2026-12-10T00:00:00.000Z";
 
-/** Whether this install has threads from before the owner setting; undefined if unknown. */
+/**
+ * Whether this install has threads from before the owner setting; undefined if unknown. A
+ * provider-history import keeps its original creation date, so imported threads (`v1_import`
+ * provenance in the payload) never count: a fresh install that imports old threads is not legacy.
+ */
 export const nukoInstalledBeforeOwner = Effect.fn("NukoOwner.installedBeforeOwner")(
   function* (sql: SqlClient.SqlClient) {
     const current = yield* sql<{ readonly found: number }>`
       SELECT 1 AS found FROM orchestration_v2_projection_threads
       WHERE created_at < ${NUKO_OWNER_SETTING_ADDED_AT}
+        AND COALESCE(json_extract(payload_json, '$.historyOrigin'), '') <> 'v1_import'
       LIMIT 1
     `;
     if (current.length > 0) return true;
@@ -52,10 +57,25 @@ export const nukoInstalledBeforeOwner = Effect.fn("NukoOwner.installedBeforeOwne
 export const nukoMigrateOwner = (
   settings: ServerSettings,
   installedBefore: boolean | undefined,
-): ServerSettings =>
-  settings.nukoOwnerMigrated || installedBefore !== true || settings.nukoOwner.name !== ""
+): ServerSettings => {
+  if (settings.nukoOwnerMigrated) {
+    // An install the earlier migration already gave Julio has no zone saved. Backfill his
+    // Miami zone once, without touching the saved identity.
+    const owner = settings.nukoOwner;
+    return owner.name === "Julio" &&
+      owner.pronouns === "he" &&
+      (owner.timeZone === undefined || owner.timeZone === "")
+      ? { ...settings, nukoOwner: { ...owner, timeZone: "America/New_York" } }
+      : settings;
+  }
+  return installedBefore !== true || settings.nukoOwner.name !== ""
     ? settings
-    : { ...settings, nukoOwner: { name: "Julio", pronouns: "he" }, nukoOwnerMigrated: true };
+    : {
+        ...settings,
+        nukoOwner: { name: "Julio", pronouns: "he", timeZone: "America/New_York" },
+        nukoOwnerMigrated: true,
+      };
+};
 
 // An install from before nukoOwner gets Julio's built-in machine names (nukoLegacyMachinesMigrated)
 // and service accounts note (nukoLegacyInfraMigrated) once each, even after the owner migration.

@@ -1481,9 +1481,16 @@ export const NukoOwnerName = Schema.String.pipe(
     }),
   ),
 ).check(Schema.isMaxLength(NUKO_OWNER_NAME_MAX_LENGTH));
+/**
+ * An IANA name of a time zone, trimmed and at most 64 chars: "America/New_York", "Europe/Madrid".
+ * Validated at use: an unknown name is ignored by callers, never a decode failure.
+ */
+export const NukoOwnerTimeZone = TrimmedString.check(Schema.isMaxLength(64));
 export const NukoOwner = Schema.Struct({
   name: NukoOwnerName.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
   pronouns: NukoOwnerPronouns.pipe(Schema.withDecodingDefaultKey(Effect.succeed("they" as const))),
+  /** The owner's time zone. Absent means this machine's time zone; never stored unless set. */
+  timeZone: ForwardCompatibleOptional(NukoOwnerTimeZone),
 });
 export type NukoOwner = typeof NukoOwner.Type;
 export const DEFAULT_NUKO_OWNER: NukoOwner = { name: "", pronouns: "they" };
@@ -2287,6 +2294,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({
       name: Schema.optionalKey(NukoOwnerName),
       pronouns: Schema.optionalKey(NukoOwnerPronouns),
+      timeZone: Schema.optionalKey(Schema.UndefinedOr(NukoOwnerTimeZone)),
     }),
   ), // nuko:
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),

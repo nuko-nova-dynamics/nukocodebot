@@ -12,5 +12,9 @@ export const nukoOwnerMixed = (
   const owners = targets.map((target) => target.settings.nukoOwner);
   const differs = (field: keyof NukoOwner) =>
     owners.some((owner) => owner[field] !== owners[0]?.[field]);
-  return { name: differs("name"), pronouns: differs("pronouns") };
+  return {
+    name: differs("name"),
+    pronouns: differs("pronouns"),
+    timeZone: differs("timeZone"),
+  };
 };

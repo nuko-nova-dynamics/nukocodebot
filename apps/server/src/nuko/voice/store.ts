@@ -5,6 +5,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
+import { ownerWords } from "../owner.ts";
 import { nukoInstalledBeforeOwner, nukoWriteNewFile } from "../ownerMigration.ts";
 
 /**
@@ -18,9 +19,21 @@ No style notes yet.
 `;
 
 /**
- * The profile Nuko started every install with before the owner setting. An install from then that
- * never saved one keeps it: the first read writes it to the file, so every reader sees it.
+ * The profile Nuko started every install with before the owner setting, titled for the configured
+ * owner ("the user" while unset). An install from then that never saved one keeps its body: the
+ * first read writes it to the file, so every reader sees it. A file already saved loads as it is.
  */
+export const nukoLegacyVoice = (): string =>
+  `# ${ownerWords().possessive} voice
+
+## English
+- Short and plain: a few lines. No filler, no recap, no padding. A five-paragraph reply is too wordy.
+
+## Spanish
+- Corto y directo: pocas líneas, sin relleno ni resúmenes.
+`;
+
+/** The legacy profile as written before the owner setting, for a legacy install's check. */
 export const NUKO_LEGACY_VOICE = `# Julio's voice
 
 ## English
@@ -41,7 +54,7 @@ export const nukoStartingVoice = Effect.fn("Nuko.startingVoice")(function* (
   sql: SqlClient.SqlClient | undefined,
 ) {
   return sql !== undefined && (yield* nukoInstalledBeforeOwner(sql)) === true
-    ? NUKO_LEGACY_VOICE
+    ? nukoLegacyVoice()
     : NUKO_DEFAULT_VOICE;
 });
 
@@ -58,14 +71,12 @@ export const nukoReadVoice = Effect.fn("Nuko.readVoice")(function* () {
   if (Option.isSome(saved)) return saved.value;
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const starting = yield* nukoStartingVoice(Option.getOrUndefined(sql));
-  if (starting !== NUKO_LEGACY_VOICE) return starting;
+  if (starting === NUKO_DEFAULT_VOICE) return starting;
   // Published whole, so a reader at the same moment never sees an empty or partial profile.
-  yield* nukoWriteNewFile(target, NUKO_LEGACY_VOICE, ".voice-").pipe(
+  yield* nukoWriteNewFile(target, starting, ".voice-").pipe(
     Effect.provideService(FileSystem.FileSystem, fileSystem.value),
     Effect.provideService(Path.Path, path.value),
     Effect.ignore,
   );
-  return yield* fileSystem.value
-    .readFileString(target)
-    .pipe(Effect.orElseSucceed(() => NUKO_LEGACY_VOICE));
+  return yield* fileSystem.value.readFileString(target).pipe(Effect.orElseSucceed(() => starting));
 });

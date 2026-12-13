@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { hasOwnerTokens, ownerWords, renderOwnerText } from "./owner.ts";
+import {
+  hasOwnerTokens,
+  nukoOwnerTimeZone,
+  ownerWords,
+  renderOwnerText,
+  SERVER_TIME_ZONE,
+} from "./owner.ts";
 
 const TEXT =
   "{{Owner}} decides. Ask {{owner}}; {{they}} {{verb:picks|pick}} it {{themselves}} in {{their}} chat, and {{Their}} brief is {{theirs}}. Tell {{them}} about {{owner's}} future {{owner-modifier}} turns. Keep {{body.id}} and {{body}}.";
@@ -30,5 +36,19 @@ describe("owner text", () => {
 
   it("starts a sentence with the capitalized name", () => {
     expect(ownerWords({ name: "", pronouns: "they" }).Possessive).toBe("The user's");
+  });
+
+  it("uses the configured time zone, else this machine's", () => {
+    expect(nukoOwnerTimeZone({ name: "Alex", pronouns: "they", timeZone: "Europe/Madrid" })).toBe(
+      "Europe/Madrid",
+    );
+    expect(nukoOwnerTimeZone({ name: "Alex", pronouns: "they" })).toBe(SERVER_TIME_ZONE);
+    expect(nukoOwnerTimeZone({ name: "Alex", pronouns: "they", timeZone: "" })).toBe(
+      SERVER_TIME_ZONE,
+    );
+    expect(nukoOwnerTimeZone({ name: "Alex", pronouns: "they", timeZone: "Not/AZone" })).toBe(
+      SERVER_TIME_ZONE,
+    );
+    expect(nukoOwnerTimeZone({ name: "", pronouns: "they" })).toBe(SERVER_TIME_ZONE);
   });
 });

@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { DayReviewResolved } from "../../dayReview/types.ts";
+import { nukoOwnerTimeZone } from "../../owner.ts";
 import type { BotMemory } from "../BotMemory.ts";
 import type { EngineLocation, EngineRead, StoredFact } from "../engines.ts";
 import { sameWording } from "../hygiene.ts";
@@ -65,17 +66,25 @@ export const GRAPHITI_NOT_CLEANED = "graphiti: not cleaned by the nightly cleanu
 /** Said when a log entry's Hindsight service or bank is not where this server keeps it now. */
 const BANK_CHANGED = "unavailable: bank changed";
 
-const MIAMI_DAY = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/New_York",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
+const dayInZone = (ms: number, zone: string) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(ms);
 
-/** The Miami date of an instant, `YYYY-MM-DD`. */
-export const miamiDay = (ms: number) => MIAMI_DAY.format(ms);
+/**
+ * The Miami date of an instant, `YYYY-MM-DD`. Persisted cleanup keys (`night`, `night_key`,
+ * `cap_night`) are counted on this day, so a retry after a zone change cannot land on a new
+ * night's caps. The name is kept for those keys.
+ */
+export const miamiDay = (ms: number) => dayInZone(ms, "America/New_York");
 
-/** The Miami date a run started on, which names the night. */
+/** The owner's date of an instant, `YYYY-MM-DD`, for expiry evaluation. */
+const ownerDay = (ms: number) => dayInZone(ms, nukoOwnerTimeZone());
+
+/** The Miami date a run started on, which names the night its caps count on. */
 export const cleanupNight = (startedAt: string) => miamiDay(Date.parse(startedAt));
 
 export interface CleanupBot {
@@ -471,7 +480,7 @@ export const runNightlyCleanup = Effect.fn("NightlyCleanup.run")(function* (
             sameWording(claimText(entry.text), claimText(line.text)),
         );
       const now = yield* Clock.currentTimeMillis;
-      const today = miamiDay(now);
+      const today = ownerDay(now);
       const detected = detectCleanup({ lines, today, resolved, restored, restoredLines });
       const eligibleChars = detected.eligible.reduce((sum, line) => sum + line.text.length, 0);
       const judge = makeCleanupJudge({

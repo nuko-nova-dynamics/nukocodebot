@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
 import { holdsSecret, maskSecretsIn, secretSpans } from "../memory/secrets.ts";
-import { formatMiamiTime } from "./time.ts";
+import { formatOwnerTime } from "./time.ts";
 import type {
   DayReviewCall,
   DayReviewFinding,
@@ -57,7 +57,7 @@ const BARE_LEVEL: ExcerptLevel = { brief: 0, report: 0, julio: 0, julioCount: 0 
 const clip = (text: string, max: number) =>
   max <= 0 ? "" : text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`;
 
-/** A thread as one compact JSON line for the model. Times are Miami time. */
+/** A thread as one compact JSON line for the model. Times are in the owner's time zone. */
 const threadBlock = (thread: DayReviewThread, level: ExcerptLevel): string =>
   JSON.stringify({
     threadId: thread.threadId,
@@ -67,8 +67,8 @@ const threadBlock = (thread: DayReviewThread, level: ExcerptLevel): string =>
     model: thread.model,
     provider: thread.provider,
     effort: thread.effort,
-    started: thread.startedAt === null ? null : formatMiamiTime(thread.startedAt),
-    ended: thread.endedAt === null ? null : formatMiamiTime(thread.endedAt),
+    started: thread.startedAt === null ? null : formatOwnerTime(thread.startedAt),
+    ended: thread.endedAt === null ? null : formatOwnerTime(thread.endedAt),
     status: thread.runStatus,
     settled: thread.settled,
     codexReview: thread.isCodexReview,
@@ -661,7 +661,7 @@ export const dayReviewPrompt = (input: {
     "Mechanical checks (unmerged pull requests, unsettled threads, failed routines, UTC times) are done in code: do not repeat them.",
     'Reply with one JSON object: {"findings":[{"kind":"standing_rule_broken|repeated_correction|other","severity":1,"machine":"...","threadId":"...","evidence":"short exact quote","suggestedAction":"..."}]}. Severity 3 = the owner must act, 2 = should fix, 1 = minor. Reply {"findings":[]} when nothing qualifies.',
     "",
-    `Machine: ${input.chunk.machine}. Window: ${formatMiamiTime(input.windowStart)} to ${formatMiamiTime(input.windowEnd)}.`,
+    `Machine: ${input.chunk.machine}. Window: ${formatOwnerTime(input.windowStart)} to ${formatOwnerTime(input.windowEnd)}.`,
     "",
     "Owner's standing rules (material):",
     input.standingRules.trim() === ""

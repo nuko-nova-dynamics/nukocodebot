@@ -94,14 +94,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Nuko owner migra
       const settings = yield* ServerSettingsModule.ServerSettingsService;
 
       const loaded = yield* settings.getSettings;
-      assert.deepEqual(loaded.nukoOwner, { name: "Julio", pronouns: "he" });
+      assert.deepEqual(loaded.nukoOwner, {
+        name: "Julio",
+        pronouns: "he",
+        timeZone: "America/New_York",
+      });
       const file = yield* readSettingsFile;
-      assert.deepEqual(file.nukoOwner, { name: "Julio", pronouns: "he" });
+      assert.deepEqual(file.nukoOwner, {
+        name: "Julio",
+        pronouns: "he",
+        timeZone: "America/New_York",
+      });
       assert.isTrue(file.nukoOwnerMigrated);
 
       // Clearing the name drops the key from the sparse file; the flag keeps Julio from returning.
-      yield* settings.updateSettings({ nukoOwner: { name: "", pronouns: "they" } });
-      assert.deepEqual((yield* restartAndLoad).nukoOwner, { name: "", pronouns: "they" });
+      yield* settings.updateSettings({ nukoOwner: { name: "", pronouns: "they", timeZone: "" } });
+      assert.deepEqual((yield* restartAndLoad).nukoOwner, {
+        name: "",
+        pronouns: "they",
+        timeZone: "",
+      });
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
@@ -121,7 +133,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Nuko owner migra
   it.effect("gives Julio to a V1 install whose threads are not imported yet", () =>
     Effect.gen(function* () {
       yield* insertLegacyThread("v1-thread", "2026-06-01T00:00:00.000Z");
-      assert.deepEqual((yield* restartAndLoad).nukoOwner, { name: "Julio", pronouns: "he" });
+      assert.deepEqual((yield* restartAndLoad).nukoOwner, {
+        name: "Julio",
+        pronouns: "he",
+        timeZone: "America/New_York",
+      });
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

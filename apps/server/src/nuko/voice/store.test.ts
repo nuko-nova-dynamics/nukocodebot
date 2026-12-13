@@ -9,7 +9,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { NUKO_DEFAULT_VOICE, NUKO_LEGACY_VOICE, nukoReadVoice, nukoVoicePath } from "./store.ts";
+import { swapNukoOwner } from "../owner.ts";
+import {
+  NUKO_DEFAULT_VOICE,
+  NUKO_LEGACY_VOICE,
+  nukoLegacyVoice,
+  nukoReadVoice,
+  nukoVoicePath,
+} from "./store.ts";
 
 // A temp base dir and an in-memory database per test; never a live install's userdata.
 const freshInstall = () =>
@@ -54,54 +61,109 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
 
   it.effect("keeps the old profile for an install from before the owner setting", () =>
     Effect.gen(function* () {
-      yield* insertThread("2026-11-20T00:00:00.000Z");
-      assert.strictEqual(yield* nukoReadVoice(), NUKO_LEGACY_VOICE);
-      const saved = yield* savedVoice;
-      assert.isTrue(saved._tag === "Some" && saved.value === NUKO_LEGACY_VOICE);
+      const restore = swapNukoOwner({
+        name: "Julio",
+        pronouns: "he",
+        timeZone: "America/New_York",
+      });
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          yield* insertThread("2026-11-20T00:00:00.000Z");
+          assert.strictEqual(yield* nukoReadVoice(), NUKO_LEGACY_VOICE);
+          const saved = yield* savedVoice;
+          assert.isTrue(saved._tag === "Some" && saved.value === NUKO_LEGACY_VOICE);
+        }),
+        Effect.sync(() => restore()),
+      );
     }).pipe(Effect.provide(freshInstall())),
+  );
+
+  it.effect(
+    "titles the starting profile for the configured owner, and loads a saved file as-is",
+    () =>
+      Effect.gen(function* () {
+        const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            yield* insertThread("2026-11-20T00:00:00.000Z");
+            const titled = nukoLegacyVoice();
+            assert.include(titled, "# Alex's voice");
+            assert.notInclude(titled, "Julio");
+            assert.strictEqual(yield* nukoReadVoice(), titled);
+            // A file saved under the old title still loads exactly as stored.
+            const { baseDir } = yield* ServerConfig.ServerConfig;
+            const path = yield* Path.Path;
+            const target = nukoVoicePath(path, baseDir);
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.writeFileString(target, NUKO_LEGACY_VOICE);
+            assert.strictEqual(yield* nukoReadVoice(), NUKO_LEGACY_VOICE);
+          }),
+          Effect.sync(() => restore()),
+        );
+      }).pipe(Effect.provide(freshInstall())),
   );
 
   it.effect("publishes the old profile whole, owner-only, with no temp file left", () =>
     Effect.gen(function* () {
-      yield* insertThread("2026-11-20T00:00:00.000Z");
-      // Readers at the same moment each see the whole profile, never an empty file.
-      const reads = yield* Effect.all(
-        Array.from({ length: 20 }, () => nukoReadVoice()),
-        { concurrency: "unbounded" },
+      const restore = swapNukoOwner({
+        name: "Julio",
+        pronouns: "he",
+        timeZone: "America/New_York",
+      });
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          yield* insertThread("2026-11-20T00:00:00.000Z");
+          // Readers at the same moment each see the whole profile, never an empty file.
+          const reads = yield* Effect.all(
+            Array.from({ length: 20 }, () => nukoReadVoice()),
+            { concurrency: "unbounded" },
+          );
+          assert.deepStrictEqual(new Set(reads), new Set([NUKO_LEGACY_VOICE]));
+          const { baseDir } = yield* ServerConfig.ServerConfig;
+          const path = yield* Path.Path;
+          const target = nukoVoicePath(path, baseDir);
+          const fs = yield* FileSystem.FileSystem;
+          assert.strictEqual(Number((yield* fs.stat(target)).mode) & 0o777, 0o600);
+          assert.deepStrictEqual(yield* fs.readDirectory(path.dirname(target)), ["voice.md"]);
+        }),
+        Effect.sync(() => restore()),
       );
-      assert.deepStrictEqual(new Set(reads), new Set([NUKO_LEGACY_VOICE]));
-      const { baseDir } = yield* ServerConfig.ServerConfig;
-      const path = yield* Path.Path;
-      const target = nukoVoicePath(path, baseDir);
-      const fs = yield* FileSystem.FileSystem;
-      assert.strictEqual(Number((yield* fs.stat(target)).mode) & 0o777, 0o600);
-      assert.deepStrictEqual(yield* fs.readDirectory(path.dirname(target)), ["voice.md"]);
     }).pipe(Effect.provide(freshInstall())),
   );
 
   it.effect("never shows a reader an empty profile while it writes the old one", () =>
     Effect.gen(function* () {
-      yield* insertThread("2026-11-20T00:00:00.000Z");
-      const { baseDir } = yield* ServerConfig.ServerConfig;
-      const path = yield* Path.Path;
-      const target = nukoVoicePath(path, baseDir);
-      const fs = yield* FileSystem.FileSystem;
-      // Each write creates its file empty first, and another reader looks at the profile then.
-      const seen: Array<string | null> = [];
-      const slowWrites: FileSystem.FileSystem = {
-        ...fs,
-        writeFileString: (file, data, options) =>
-          fs.writeFileString(file, "", options).pipe(
-            Effect.andThen(fs.readFileString(target).pipe(Effect.option)),
-            Effect.tap((read) => Effect.sync(() => seen.push(Option.getOrNull(read)))),
-            Effect.andThen(fs.writeFileString(file, data)),
-          ),
-      };
-      const read = yield* nukoReadVoice().pipe(
-        Effect.provideService(FileSystem.FileSystem, slowWrites),
+      const restore = swapNukoOwner({
+        name: "Julio",
+        pronouns: "he",
+        timeZone: "America/New_York",
+      });
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          yield* insertThread("2026-11-20T00:00:00.000Z");
+          const { baseDir } = yield* ServerConfig.ServerConfig;
+          const path = yield* Path.Path;
+          const target = nukoVoicePath(path, baseDir);
+          const fs = yield* FileSystem.FileSystem;
+          // Each write creates its file empty first, and another reader looks at the profile then.
+          const seen: Array<string | null> = [];
+          const slowWrites: FileSystem.FileSystem = {
+            ...fs,
+            writeFileString: (file, data, options) =>
+              fs.writeFileString(file, "", options).pipe(
+                Effect.andThen(fs.readFileString(target).pipe(Effect.option)),
+                Effect.tap((read) => Effect.sync(() => seen.push(Option.getOrNull(read)))),
+                Effect.andThen(fs.writeFileString(file, data)),
+              ),
+          };
+          const read = yield* nukoReadVoice().pipe(
+            Effect.provideService(FileSystem.FileSystem, slowWrites),
+          );
+          assert.strictEqual(read, NUKO_LEGACY_VOICE);
+          assert.deepStrictEqual(seen, [null]);
+        }),
+        Effect.sync(() => restore()),
       );
-      assert.strictEqual(read, NUKO_LEGACY_VOICE);
-      assert.deepStrictEqual(seen, [null]);
     }).pipe(Effect.provide(freshInstall())),
   );
 

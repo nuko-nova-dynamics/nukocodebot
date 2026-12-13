@@ -30,7 +30,7 @@ import { recordKnowledge } from "../rsi/knowledge.ts";
 import { ensureRsiTables } from "../rsi/store.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
 import { swapNukoOwner } from "../owner.ts";
-import { NUKO_DEFAULT_VOICE, NUKO_LEGACY_VOICE } from "../voice/store.ts";
+import { NUKO_DEFAULT_VOICE, nukoLegacyVoice } from "../voice/store.ts";
 
 const botId = ThreadId.make("bot-acme");
 const isChatEvent = Schema.is(NukoBotChatEvent);
@@ -577,10 +577,11 @@ describe("a change to Julio's voice", () => {
           updated_at: "2026-11-20T00:00:00.000Z",
           payload_json: JSON.stringify({ botConfig: { enabled: true } }),
         })}`;
-        const proposed = `${NUKO_LEGACY_VOICE}- No sign-off.\n`;
+        const oldProfile = nukoLegacyVoice();
+        const proposed = `${oldProfile}- No sign-off.\n`;
         const voice = yield* chat.propose({
           botThreadId: botId,
-          base: NUKO_LEGACY_VOICE,
+          base: oldProfile,
           proposed,
           reason: "You cut every sign-off.",
           target: "voice",
