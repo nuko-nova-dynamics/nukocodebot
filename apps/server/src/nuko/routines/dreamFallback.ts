@@ -20,8 +20,12 @@ const DREAM_FALLBACK_PREFIX = "nuko-dream-fallback:";
 export const nukoDreamFallbackMessageId = (occurrenceId: string) =>
   MessageId.make(`${DREAM_FALLBACK_PREFIX}${occurrenceId}`);
 
+export const isDreamFallbackStatus = (
+  status: OrchestrationV2Run["status"],
+): status is "failed" | "cancelled" => status === "failed" || status === "cancelled";
+
 /**
- * The routine's fallback model a nightly dream retries on once after a provider failure, or null.
+ * The routine's fallback model a nightly dream retries on once after failure or cancellation.
  * It must be offered and up, keep the run tool-free, and be on the provider instance the worker
  * thread was marked tool-free for. On OpenCode that takes 1.x and a server T3 starts itself.
  */
@@ -30,8 +34,6 @@ export const nukoDreamFallbackSelection = (input: {
   readonly failedRun: Pick<OrchestrationV2Run, "status" | "modelSelection" | "userMessageId">;
   /** The message the occurrence's prompt started; a retry's own failure is never retried. */
   readonly occurrenceMessageId: string;
-  /** True when the run ended on a provider failure, not on anything the reply said. */
-  readonly providerFailed: boolean;
   readonly fallbackModel: ModelSelection | null | undefined;
   readonly consecutiveFailures?: number | undefined;
   /** Claude's managed hooks would see the dream's input; read only for a Claude fallback. */
@@ -40,7 +42,7 @@ export const nukoDreamFallbackSelection = (input: {
   readonly openCodeServerUrl?: string | undefined;
 }): ModelSelection | null => {
   const { failedRun, fallbackModel } = input;
-  if (failedRun.status !== "failed" || !input.providerFailed) return null;
+  if (!isDreamFallbackStatus(failedRun.status)) return null;
   if (failedRun.userMessageId !== input.occurrenceMessageId) return null;
   if (fallbackModel == null) return null;
   const selection = resolveAdaptiveInferencePolicy({

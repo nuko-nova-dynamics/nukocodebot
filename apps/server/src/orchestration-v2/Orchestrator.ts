@@ -516,8 +516,12 @@ type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run
   readonly allowAlreadySettled?: true;
 };
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
-  | RunInterruptCommand;
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "message.dispatch" }>
+  | RunInterruptCommand
+  | (Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> & {
+      /** A server retry must yield to a Stop on its source run. */
+      readonly requireUnstoppedRunId?: RunId;
+    });
 
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
@@ -17081,6 +17085,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const executed = latestExecutedRun(projection.runs);
     const reached = new Map<RunId, OrchestrationV2Run>();
     if (target !== undefined) reached.set(target.id, target);
+    // Shutdown can cancel a run before provider start. It can still have a retry waiting
+    // for this lock, even though latestExecutedRun skips it.
+    if (latestRun?.status === "cancelled" && latestRun.startedAt === null) {
+      reached.set(latestRun.id, latestRun);
+    }
     if (executed !== null && !hasLiveRun({ runs: [executed] })) reached.set(executed.id, executed);
     for (const run of reached.values()) {
       // The record still stops a late tool call, but a run that ended with nothing left to
@@ -19342,6 +19351,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+
+    if (
+      command.type === "message.dispatch" &&
+      command.requireUnstoppedRunId !== undefined &&
+      (yield* stopReachedRun(command, command.threadId, command.requireUnstoppedRunId))
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The source run was stopped.",
+      });
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

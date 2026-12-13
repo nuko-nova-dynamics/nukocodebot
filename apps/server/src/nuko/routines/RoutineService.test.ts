@@ -30,17 +30,16 @@ import {
   findOccurrence,
   findOccurrenceByThread,
   insertOccurrence,
-  insertRoutineOwner,
   lastStartedAt,
   markOccurrence,
   recentOccurrences,
   routineRunOwner,
-  updateRoutineOwner,
 } from "./routineStore.ts";
 import { routineLaunches } from "./routineTasks.ts";
 import { decorateBots } from "./routineWakes.ts";
 import {
   getRoutinePreCheckBinding,
+  listDreamReports,
   readRoutineDefinitionHash,
   upsertRoutinePreCheckBinding,
 } from "../rsi/store.ts";
@@ -1209,9 +1208,14 @@ it.effect("retains newest finished runs, active runs, and lastStartedAt in routi
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect(
-  "retries a nightly dream whose run failed before it started, and settles the retry's own early failure",
-  () => {
+it.effect.each([
+  { status: "failed", afterShutdown: false, stopRequested: false },
+  { status: "cancelled", afterShutdown: false, stopRequested: false },
+  { status: "cancelled", afterShutdown: true, stopRequested: false },
+  { status: "cancelled", afterShutdown: true, stopRequested: true },
+] as const)(
+  "settles nightly dreams after failure, cancellation, or an explicit Stop request %j",
+  ({ status, afterShutdown, stopRequested }) => {
     const world = makeRoutineWorld();
     const opencode = ProviderInstanceId.make("opencode");
     const ember = { instanceId: opencode, model: "opencode/muse-ember-1.1-free" };
@@ -1227,91 +1231,125 @@ it.effect(
       checkedAt: "2026-12-10T00:00:00.000Z",
       models: [ember.model, flash.model].map((slug) => ({ slug, name: slug, isCustom: false })),
     };
-    const taskId = ScheduledTaskId.make("task:dream");
     const worker = ThreadId.make("thread:dream-worker");
     const occurrenceId = "occ:dream";
     const promptId = MessageId.make("msg:dream");
+    const primaryRunId = RunId.make("run:dream:1");
+    const fallbackRunId = RunId.make("run:dream:2");
+    const fallbackMessageId = nukoDreamFallbackMessageId(occurrenceId);
+    const requestedAt = "2026-12-10T07:36:22.061Z";
+    const startedAt = DateTime.makeUnsafe("2026-12-10T07:36:27.026Z");
+    const completedAt = DateTime.makeUnsafe("2026-12-10T07:49:45.762Z");
     world.addThread(worker, { groupedUnderThreadId: botId, modelSelection: ember });
     world.messages.set(worker, [
       {
         id: promptId,
-        runId: RunId.make("run:dream:1"),
+        runId: primaryRunId,
         role: "user",
         text: "dream prompt",
-        createdAt: DateTime.makeUnsafe(1),
+        createdAt: DateTime.makeUnsafe(requestedAt),
         createdBy: "user",
         creationSource: "server",
       } as never,
     ]);
-    // A run whose session could not open: failed, with a provider error, never started.
-    const failBeforeStart = (id: RunId, ordinal: number, userMessageId: MessageId) => {
+    const endRun = (
+      id: RunId,
+      ordinal: number,
+      userMessageId: MessageId,
+      status: "failed" | "cancelled" | "completed",
+      startedAt: DateTime.Utc | null = null,
+    ) => {
       world.runs.set(worker, [
         ...(world.runs.get(worker) ?? []),
         {
           id,
           ordinal,
           userMessageId,
-          startedAt: null,
-          status: "failed",
+          startedAt,
+          status,
           modelSelection: ordinal === 1 ? ember : flash,
           rootNodeId: `node:${id}`,
         },
       ]);
-      world.turnItems.set(worker, [
-        ...(world.turnItems.get(worker) ?? []),
-        {
-          id: TurnItemId.make(`error:${id}`),
-          type: "error",
-          status: "failed",
-          runId: id,
-          nodeId: `node:${id}`,
-          ordinal: 1,
-          updatedAt: DateTime.makeUnsafe(2),
-          failure: { message: "session could not open", class: "unknown" },
-        } as never,
-      ]);
-      return world.deliverDomainEvent({
+      return {
         type: "run.updated",
         threadId: worker,
         payload: {
           id,
-          status: "failed",
-          startedAt: null,
-          completedAt: DateTime.makeUnsafe(3),
+          status,
+          startedAt,
+          completedAt,
         },
-      } as never);
+      } as const;
     };
     return Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* RoutineService.RoutineService;
-      yield* insertRoutineOwner(sql, taskId, botId, "dream");
-      yield* updateRoutineOwner(sql, taskId, { fallbackModel: flash });
+      const routines = yield* RoutineService.RoutineService;
+      const { task } = yield* routines.save(
+        { botThreadId: botId, kind: "dream", modelSelection: ember, fallbackModelSelection: flash },
+        { kind: "user" },
+      );
       yield* insertOccurrence(sql, {
         occurrenceId,
-        taskId,
+        taskId: task.id,
         threadId: worker,
         messageId: promptId,
         state: "launching",
-        startedAt: "2026-12-10T07:30:00.000Z",
+        startedAt: requestedAt,
       });
       yield* markOccurrence(sql, occurrenceId, "running");
       yield* world.domainEventsStarted;
 
-      yield* failBeforeStart(RunId.make("run:dream:1"), 1, promptId);
-      assert.lengthOf(world.dispatched, 1);
-      assert.strictEqual(world.dispatched[0]!.messageId, nukoDreamFallbackMessageId(occurrenceId));
+      const primary = endRun(primaryRunId, 1, promptId, status, afterShutdown ? startedAt : null);
+      if (stopRequested) {
+        world.turnItems.set(worker, [
+          { type: "run_interrupt_request", status: "completed", runId: primaryRunId } as never,
+        ]);
+      }
+      // After shutdown, the run is already cancelled when the service reconciles its occurrence.
+      if (afterShutdown) yield* routines.reconcile();
+      else yield* world.deliverDomainEvent(primary as never);
+      if (stopRequested) {
+        assert.lengthOf(world.dispatched, 0, "fallback dispatch count after Stop");
+        assert.strictEqual((yield* findOccurrence(sql, occurrenceId))?.state, "settled");
+        return;
+      }
+      assert.lengthOf(world.dispatched, 1, "fallback dispatch count");
+      assert.strictEqual(world.dispatched[0]!.messageId, fallbackMessageId);
+      assert.strictEqual(world.dispatched[0]!.requireUnstoppedRunId, primaryRunId);
       assert.deepStrictEqual(world.dispatched[0]!.modelSelection, flash);
       assert.strictEqual((yield* findOccurrence(sql, occurrenceId))?.state, "running");
 
-      yield* failBeforeStart(
-        RunId.make("run:dream:2"),
-        2,
-        nukoDreamFallbackMessageId(occurrenceId),
-      );
+      if (afterShutdown) {
+        yield* sql`
+          INSERT INTO nuko_dream_runs (
+            occurrence_id, task_id, bot_thread_id, owner_messages_json, note_slugs_json, created_at
+          ) VALUES (${occurrenceId}, ${task.id}, ${botId}, '[]', '[]', ${requestedAt})
+        `;
+        endRun(fallbackRunId, 2, fallbackMessageId, "completed", completedAt);
+        world.finishRun(worker, "completed", "NOTHING TO REPORT");
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: fallbackRunId,
+          outcome: "completed",
+        });
+      } else {
+        yield* world.deliverDomainEvent(
+          endRun(fallbackRunId, 2, fallbackMessageId, status) as never,
+        );
+      }
       const settled = yield* findOccurrence(sql, occurrenceId);
       assert.strictEqual(settled?.state, "settled");
-      assert.strictEqual(settled?.resultKind, "failed");
+      assert.strictEqual(settled?.resultKind, afterShutdown ? "nothing" : "failed");
+      yield* routines.handleRunSettled({ threadId: worker, runId: primaryRunId, outcome: status });
       assert.lengthOf(world.dispatched, 1);
+      if (afterShutdown) {
+        const reports = yield* listDreamReports(sql, botId);
+        assert.strictEqual(
+          reports.find((report) => report.occurrenceId === occurrenceId)?.status,
+          "completed",
+        );
+      }
     }).pipe(
       Effect.provide(world.layer),
       Effect.provideService(ServerActivation, Effect.void),

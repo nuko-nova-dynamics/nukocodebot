@@ -6,6 +6,7 @@ import {
   type ModelSelection,
   type OrchestrationV2Notification,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
   NUKO_DREAM_CHECKLIST,
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
@@ -56,6 +57,7 @@ import * as Stream from "effect/Stream";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { restartStopRequested } from "../../orchestration-v2/RestartContinuation.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
@@ -101,6 +103,7 @@ import {
 } from "./checklist.ts";
 import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
 import {
+  isDreamFallbackStatus,
   nukoDreamFallbackDispatch,
   nukoDreamFallbackMessageId,
   nukoDreamFallbackSelection,
@@ -1097,22 +1100,16 @@ const make = Effect.gen(function* () {
     );
 
   /**
-   * nuko: a nightly dream whose first run failed because its model or provider errored runs once
-   * more, in the same occurrence and worker thread, on the routine's fallback model. True when the
-   * retry was sent; its end then settles the occurrence.
+   * A nightly dream whose first run fails or is cancelled retries on its fallback model in the
+   * same occurrence and worker thread. The retry's end then settles the occurrence.
    */
   const retryDreamOnFallback = Effect.fn("RoutineService.retryDreamOnFallback")(
-    function* (occurrence: Occurrence, run: OrchestrationV2Run) {
-      const threadId = occurrence.threadId;
-      if (threadId === null || run.status !== "failed" || Option.isNone(providers)) return false;
+    function* (occurrence: Occurrence, run: OrchestrationV2Run, shell: OrchestrationV2ThreadShell) {
+      const threadId = shell.id;
+      if (Option.isNone(providers)) return false;
       if (run.userMessageId !== occurrence.messageId) return false;
       const owner = yield* findRoutineOwner(sql, occurrence.taskId);
       if (owner?.kind !== "dream" || owner.fallbackModel == null) return false;
-      const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
-        turnItemRunId: run.id,
-        turnItemTypes: ["error"],
-        turnItemStatuses: ["failed"],
-      });
       const providerList = yield* providers.value.getProviders;
       // nuko: hooks are Claude's; the fallback shares the failed run's instance.
       const hooks =
@@ -1125,7 +1122,6 @@ const make = Effect.gen(function* () {
         providers: providerList,
         failedRun: run,
         occurrenceMessageId: occurrence.messageId ?? "",
-        providerFailed: latestRootProviderFailure(run, turnItems) !== null,
         fallbackModel: owner.fallbackModel,
         consecutiveFailures: owner.consecutiveFailures,
         claudeManagedHooks: () => hooks,
@@ -1138,20 +1134,22 @@ const make = Effect.gen(function* () {
             : undefined,
       });
       if (selection === null) return false;
+      if (yield* restartStopRequested(threads.getThreadRecords, shell, run)) return false;
       const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
         messageIds: [run.userMessageId],
       });
       const prompt = messages.find((message) => message.id === run.userMessageId);
       if (prompt === undefined) return false;
-      yield* engine.dispatch(
-        nukoDreamFallbackDispatch({
+      yield* engine.dispatch({
+        ...nukoDreamFallbackDispatch({
           occurrenceId: occurrence.occurrenceId,
           taskId: occurrence.taskId,
           threadId,
           prompt,
           modelSelection: selection,
         }),
-      );
+        requireUnstoppedRunId: run.id,
+      });
       yield* Effect.logInfo("A nightly dream run retries on its fallback model.", {
         taskId: occurrence.taskId,
         occurrenceId: occurrence.occurrenceId,
@@ -1197,7 +1195,6 @@ const make = Effect.gen(function* () {
         );
       return;
     }
-    if (outcome === "failed" && (yield* retryDreamOnFallback(occurrence, run))) return;
     const shellOutcome = yield* ReadOutcome.fromNullable(
       Effect.suspend(() => threads.getThreadShell(threadId)),
       awaitLaterTurns
@@ -1223,6 +1220,16 @@ const make = Effect.gen(function* () {
         (shell.pendingBackgroundTasks ?? []).some(
           (task) => task.awaited === true || !isPullRequestWatchTask(task),
         ))
+    )
+      return;
+    if (
+      awaitLaterTurns &&
+      (occurrence.state === "launching" || occurrence.state === "running") &&
+      shell !== null &&
+      shell.deletedAt === null &&
+      shell.archivedAt === null &&
+      isDreamFallbackStatus(outcome) &&
+      (yield* retryDreamOnFallback(occurrence, run, shell))
     )
       return;
     const { messages: replies } = yield* threads.getThreadRecords(threadId, ["messages"], {
@@ -1660,6 +1667,13 @@ const make = Effect.gen(function* () {
       if (handedOff) yield* abandonHandedOff(occurrence);
       const run = own.find((candidate) => candidate.id === runId);
       if (run === undefined) return false;
+      // A replay of the primary's settlement must leave the fallback's result intact.
+      const fallbackMessageId = nukoDreamFallbackMessageId(occurrence.occurrenceId);
+      if (
+        run.userMessageId === occurrence.messageId &&
+        own.some((candidate) => candidate.userMessageId === fallbackMessageId)
+      )
+        return true;
       // Replays and the reconcile pass record nothing twice; the run is still handled. Once
       // someone else continued the run, only a run that already has a result takes a newer one.
       if (!handedOff || occurrence.state === "settled")
@@ -2342,15 +2356,15 @@ const make = Effect.gen(function* () {
       ) {
         return recordUserActivity(DateTime.formatIso(event.payload.createdAt));
       }
-      // nuko: a run whose provider failed before it started, such as a session that could not
-      // open, never settles as a milestone, so its failure is read from the run itself.
+      // A run that fails or is cancelled before it starts has no settlement milestone.
       if (
         event.type === "run.updated" &&
-        event.payload.status === "failed" &&
+        isDreamFallbackStatus(event.payload.status) &&
         event.payload.startedAt === null &&
         event.payload.completedAt !== null
       ) {
         // Only a dream retries on its fallback; other routines keep their milestone settlement.
+        const outcome = event.payload.status;
         return isDreamRunThread(sql, event.threadId).pipe(
           Effect.orElseSucceed(() => false),
           Effect.flatMap((dream) =>
@@ -2358,7 +2372,7 @@ const make = Effect.gen(function* () {
               ? handleRunSettled({
                   threadId: event.threadId,
                   runId: event.payload.id,
-                  outcome: "failed",
+                  outcome,
                 }).pipe(Effect.asVoid)
               : Effect.void,
           ),

@@ -78,20 +78,19 @@ const decide = (overrides: Partial<Parameters<typeof nukoDreamFallbackSelection>
     providers,
     failedRun,
     occurrenceMessageId: "msg:dream",
-    providerFailed: true,
     fallbackModel: flashLow,
     claudeManagedHooks: () => false,
     ...overrides,
   });
 
 describe("nightly dream fallback", () => {
-  it("retries a provider failure once on the routine's fallback model, keeping its variant", () => {
+  it("retries on the routine's fallback model, keeping its variant", () => {
     assert.deepStrictEqual(decide(), flashLow);
   });
 
-  it("does not retry a run that did not fail on its provider, or the retry itself", () => {
-    assert.isNull(decide({ providerFailed: false }));
-    assert.isNull(decide({ failedRun: { ...failedRun, status: "completed" } as never }));
+  it("skips completed and interrupted runs and the retry itself", () => {
+    assert.isNull(decide({ failedRun: { ...failedRun, status: "completed" } }));
+    assert.isNull(decide({ failedRun: { ...failedRun, status: "interrupted" } }));
     assert.isNull(
       decide({
         failedRun: { ...failedRun, userMessageId: nukoDreamFallbackMessageId("occ:1") },

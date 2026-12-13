@@ -4249,7 +4249,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       const end = (
         key: string,
-        status: "completed" | "failed",
+        status: "completed" | "failed" | "cancelled",
         revision = "",
         patch: Partial<OrchestrationV2Run> = {},
       ) =>
@@ -4325,6 +4325,46 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
+
+  it.effect.each(["failed", "cancelled"] as const)(
+    "Stop blocks a late retry when the primary %s before provider start",
+    (status) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make(`retry-before-start:${status}`);
+        const worker = yield* queueTestThread(threadId);
+        yield* worker.send("dream", "user", true);
+        yield* worker.end("dream", status, "", { startedAt: null });
+        const run = yield* worker.runFor("dream");
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(`${threadId}:stop`),
+          threadId,
+        });
+        const retry = yield* Effect.result(
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`${threadId}:retry`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:retry`),
+            text: "Retry the routine prompt.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            requireUnstoppedRunId: run.id,
+            createdBy: "user",
+            creationSource: "server",
+          }),
+        );
+        assert.isTrue(Result.isFailure(retry), "Stop must reject the retry prepared earlier");
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 1);
+        assert.isTrue(
+          after.turnItems.some(
+            (item) => item.type === "run_interrupt_request" && item.runId === run.id,
+          ),
+        );
+      }),
+  );
 
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {
