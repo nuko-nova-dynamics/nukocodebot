@@ -1,6 +1,6 @@
 import type { RsiDomain } from "@t3tools/contracts";
 
-import { ownerWords } from "../owner.ts";
+import { ownerRegExp, ownerWords } from "../owner.ts";
 import { holdsSecret } from "./secrets.ts";
 
 /**
@@ -232,17 +232,22 @@ export function statedInOwnerMessage(ownerMessage: string, quote: string): boole
 }
 
 /**
- * One closing "(Julio, message [n])" at the very end of a claim cites its own `from` index, so
+ * One closing "(<owner>, message [n])" at the very end of a claim cites its own `from` index, so
  * that note alone skips number grounding; numbers anywhere else are still grounded.
  */
-const SOURCE_NOTE =
-  /(?<=\s)\(\s*Julio,\s*(?:messages?|msgs?)\s*((?:\[\s*\d+\s*\]|\d+)(?:\s*(?:,|and|&)\s*(?:\[\s*\d+\s*\]|\d+))*)\s*\)(?=[\s.!]*$)/iu;
+const sourceNote = ownerRegExp(
+  (name) =>
+    new RegExp(
+      String.raw`(?<=\s)\(\s*${name},\s*(?:messages?|msgs?)\s*((?:\[\s*\d+\s*\]|\d+)(?:\s*(?:,|and|&)\s*(?:\[\s*\d+\s*\]|\d+))*)\s*\)(?=[\s.!]*$)`,
+      "iu",
+    ),
+);
 const withoutCitedIndices = (text: string, from: ReadonlyArray<number> | undefined): string =>
   // A claim at the length cap may have been clipped, so its end is not known to close it. The
   // clip can leave one trailing space that is trimmed later, hence the one-character margin.
   from === undefined || from.length === 0 || text.length >= MAX_CLAIM_CHARS - 1
     ? text
-    : text.replace(SOURCE_NOTE, (note, indices: string) =>
+    : text.replace(sourceNote(), (note, indices: string) =>
         (indices.match(/\d+/gu) ?? []).every((index) => from.includes(Number(index))) ? " " : note,
       );
 

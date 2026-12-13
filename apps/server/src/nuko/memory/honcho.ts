@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { NUKO_LEGACY_OWNER_VALUE, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -34,10 +34,11 @@ const MessagePage = Schema.Struct({
   ),
 });
 const isMessagePage = Schema.is(MessagePage);
+// Lines queued before the owner setting name the owner's author after the first owner.
 const isChatLine = Schema.is(
   Schema.Struct({
     id: Schema.String,
-    author: Schema.Literals(["julio", "bot"]),
+    author: Schema.Literals(["owner", "bot", NUKO_LEGACY_OWNER_VALUE]),
     text: Schema.String,
     at: Schema.optional(Schema.String),
   }),
@@ -162,7 +163,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
     const messages = lines
       .filter(({ id }) => !present.has(id))
       .map(({ id, author, text }) => ({
-        peer_id: author === "julio" ? userPeer() : botPeer(bot),
+        peer_id: author === "bot" ? botPeer(bot) : userPeer(),
         content: clipMemoryText(text, MESSAGE_LIMIT),
         metadata: { nuko_message_id: id },
       }));
@@ -174,7 +175,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
     destination: `${config.url.href} ${config.workspace}`,
     limit: OUTBOX_LIMIT,
     batchSize: BATCH_SIZE,
-    isItem: isChatLine,
+    isItem: isChatLine as (value: unknown) => value is ChatLine,
     send: write,
   });
   const observe = (bot: ThreadId, lines: ReadonlyArray<ChatLine>) =>

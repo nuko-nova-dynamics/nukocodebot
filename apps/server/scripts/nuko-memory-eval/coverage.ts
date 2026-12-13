@@ -29,7 +29,12 @@ const episodeName = (id: string) => `nuko:${id.replace(/[^\w.:-]/gu, "-")}`;
 
 type Kind = "started its own turn" | "recorded as steer" | "route unknown" | "plain command";
 
-export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:00Z") {
+export async function coverageReport(
+  stateDb: string,
+  since = "2026-11-29T14:00:00Z",
+  /** The owner's Honcho peer: NUKO_HONCHO_USER_PEER from the env file, else "owner". */
+  ownerPeer = "owner",
+) {
   const database = new NodeSqlite.DatabaseSync(stateDb, { readOnly: true });
   // A write takes Graphiti minutes; the last half hour may still be on its way.
   const until = new Date(Date.now() - 30 * 60_000).toISOString();
@@ -70,7 +75,7 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
     const honcho = new Set(
       sql(
         "honcho",
-        `select metadata->>'nuko_message_id' from messages where session_name = 'chat-${bot}' and peer_name = 'julio'`,
+        `select metadata->>'nuko_message_id' from messages where session_name = 'chat-${bot}' and peer_name = '${ownerPeer.replaceAll("'", "''")}'`,
       ).map(([id]) => id),
     );
     for (const row of rows) {

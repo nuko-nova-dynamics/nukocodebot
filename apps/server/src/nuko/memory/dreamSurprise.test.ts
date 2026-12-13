@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it } from "@effect/vitest";
 
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 import {
   compactMicroDreamMaterial,
   MICRO_DREAM_MAX_TOKENS,
   scoreDreamWindow,
 } from "./dreamSurprise.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
   it("skips zero-message and trivial-chatter windows even when ownerMessageCount >= 3", () => {
@@ -22,11 +23,11 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     const trivialChatter = scoreDreamWindow({
       ownerMessages: ["ok", "Thanks!", "sounds good", "LGTM.", "dale"],
       exchanges: [
-        { role: "julio", ownerIndex: 1, text: "ok" },
-        { role: "julio", ownerIndex: 2, text: "Thanks!" },
-        { role: "julio", ownerIndex: 3, text: "sounds good" },
-        { role: "julio", ownerIndex: 4, text: "LGTM." },
-        { role: "julio", ownerIndex: 5, text: "dale" },
+        { role: "owner", ownerIndex: 1, text: "ok" },
+        { role: "owner", ownerIndex: 2, text: "Thanks!" },
+        { role: "owner", ownerIndex: 3, text: "sounds good" },
+        { role: "owner", ownerIndex: 4, text: "LGTM." },
+        { role: "owner", ownerIndex: 5, text: "dale" },
       ],
       minOwnerMessages: 3,
     });
@@ -50,13 +51,13 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
       ],
       exchanges: [
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 1,
           text: "Prefer concise bullet summaries for deploy reports.",
         },
-        { role: "julio", ownerIndex: 2, text: "Never deploy to production on Fridays." },
+        { role: "owner", ownerIndex: 2, text: "Never deploy to production on Fridays." },
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 3,
           text: "Always run vp run check:changed before opening pull requests.",
         },
@@ -77,7 +78,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     const oneMsgCorrection = scoreDreamWindow({
       ownerMessages: ["why ops? Clerk uses Ardia on the laptop."],
       exchanges: [
-        { role: "julio", ownerIndex: 1, text: "why ops? Clerk uses Ardia on the laptop." },
+        { role: "owner", ownerIndex: 1, text: "why ops? Clerk uses Ardia on the laptop." },
       ],
       minOwnerMessages: 3,
     });
@@ -90,9 +91,9 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     const twoMsgCorrection = scoreDreamWindow({
       ownerMessages: ["ok", "Stop using ops@ Chrome for billing tasks, use Ardia instead."],
       exchanges: [
-        { role: "julio", ownerIndex: 1, text: "ok" },
+        { role: "owner", ownerIndex: 1, text: "ok" },
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 2,
           text: "Stop using ops@ Chrome for billing tasks, use Ardia instead.",
         },
@@ -106,7 +107,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     const oneMsgContradiction = scoreDreamWindow({
       ownerMessages: ["Staging API server listens on port 4200."],
       exchanges: [
-        { role: "julio", ownerIndex: 1, text: "Staging API server listens on port 4200." },
+        { role: "owner", ownerIndex: 1, text: "Staging API server listens on port 4200." },
       ],
       minOwnerMessages: 3,
       existingKnowledgeClaims: [
@@ -121,7 +122,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     const oneMsgError = scoreDreamWindow({
       ownerMessages: ["Check why the mobile build failed overnight."],
       exchanges: [
-        { role: "julio", ownerIndex: 1, text: "Check why the mobile build failed overnight." },
+        { role: "owner", ownerIndex: 1, text: "Check why the mobile build failed overnight." },
       ],
       minOwnerMessages: 3,
       workerFailureCount: 2,
@@ -134,8 +135,8 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     const twoMsgRoutine = scoreDreamWindow({
       ownerMessages: ["I prefer bullet summaries.", "Never deploy on Fridays."],
       exchanges: [
-        { role: "julio", ownerIndex: 1, text: "I prefer bullet summaries." },
-        { role: "julio", ownerIndex: 2, text: "Never deploy on Fridays." },
+        { role: "owner", ownerIndex: 1, text: "I prefer bullet summaries." },
+        { role: "owner", ownerIndex: 2, text: "Never deploy on Fridays." },
       ],
       minOwnerMessages: 3,
     });
@@ -184,7 +185,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     for (const phrase of correctionPhrases) {
       const oneMsg = scoreDreamWindow({
         ownerMessages: [phrase],
-        exchanges: [{ role: "julio", ownerIndex: 1, text: phrase }],
+        exchanges: [{ role: "owner", ownerIndex: 1, text: phrase }],
         minOwnerMessages: 3,
       });
       expect(oneMsg.tier, `1-msg window should trigger micro for: ${phrase}`).toBe("micro");
@@ -195,8 +196,8 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
       const twoMsg = scoreDreamWindow({
         ownerMessages: ["ok", phrase],
         exchanges: [
-          { role: "julio", ownerIndex: 1, text: "ok" },
-          { role: "julio", ownerIndex: 2, text: phrase },
+          { role: "owner", ownerIndex: 1, text: "ok" },
+          { role: "owner", ownerIndex: 2, text: phrase },
         ],
         minOwnerMessages: 3,
       });
@@ -207,9 +208,9 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     // compactMicroDreamMaterial keeps rejections and never treats them as positive acks.
     const compacted = compactMicroDreamMaterial({
       exchanges: [
-        { role: "julio", ownerIndex: 1, at: "2026-12-09T10:00:00Z", text: "ok" },
+        { role: "owner", ownerIndex: 1, at: "2026-12-09T10:00:00Z", text: "ok" },
         { role: "bot", at: "2026-12-09T10:01:00Z", text: "Sure." },
-        { role: "julio", ownerIndex: 2, at: "2026-12-09T10:02:00Z", text: "no thanks" },
+        { role: "owner", ownerIndex: 2, at: "2026-12-09T10:02:00Z", text: "no thanks" },
         { role: "bot", at: "2026-12-09T10:03:00Z", text: "Understood, cancelled." },
       ],
       preferences: "",
@@ -217,7 +218,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     });
     expect(compacted.ownerMessages).toEqual(["no thanks"]);
     expect(compacted.exchanges.map((e) => [e.role, e.ownerIndex, e.text])).toEqual([
-      ["julio", 1, "no thanks"],
+      ["owner", 1, "no thanks"],
       ["bot", undefined, "Understood, cancelled."],
     ]);
   });
@@ -231,17 +232,17 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
       ],
       exchanges: [
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 1,
           text: "Set up PostHog funnel alerts for mobile onboarding drop-off.",
         },
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 2,
           text: "Configure Sentry release health thresholds for Expo SDK builds.",
         },
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 3,
           text: "Add RevenueCat webhook replay tooling for sandbox testing.",
         },
@@ -257,7 +258,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     // Severity-3 Day Review finding triggers micro-dream even with 0 errors/corrections on a 1-msg day.
     const sev3OneMsg = scoreDreamWindow({
       ownerMessages: ["Check morning status."],
-      exchanges: [{ role: "julio", ownerIndex: 1, text: "Check morning status." }],
+      exchanges: [{ role: "owner", ownerIndex: 1, text: "Check morning status." }],
       minOwnerMessages: 3,
       dayReviewSection:
         "[Day review]\n\n- [3] standing rule broken · macbook: Merged production billing change without Codex review.",
@@ -270,9 +271,9 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     const sev3AckWindow = scoreDreamWindow({
       ownerMessages: ["ok", "thanks", "sounds good"],
       exchanges: [
-        { role: "julio", ownerIndex: 1, text: "ok" },
-        { role: "julio", ownerIndex: 2, text: "thanks" },
-        { role: "julio", ownerIndex: 3, text: "sounds good" },
+        { role: "owner", ownerIndex: 1, text: "ok" },
+        { role: "owner", ownerIndex: 2, text: "thanks" },
+        { role: "owner", ownerIndex: 3, text: "sounds good" },
       ],
       minOwnerMessages: 3,
       dayReviewSection:
@@ -320,17 +321,17 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
       ],
       exchanges: [
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 1,
           text: "Run staging database migrations on Railway EU-West before shifting canary traffic.",
         },
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 2,
           text: "Keep TestFlight release notes under 200 characters per locale.",
         },
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 3,
           text: "Should we move the nightly backup job to 04:00 ET?",
         },
@@ -345,10 +346,10 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
     const mixedDay = scoreDreamWindow({
       ownerMessages: ["ok", "thanks", "sounds good", "Move analytics sync to Railway US-East."],
       exchanges: [
-        { role: "julio", ownerIndex: 1, text: "ok" },
-        { role: "julio", ownerIndex: 2, text: "thanks" },
-        { role: "julio", ownerIndex: 3, text: "sounds good" },
-        { role: "julio", ownerIndex: 4, text: "Move analytics sync to Railway US-East." },
+        { role: "owner", ownerIndex: 1, text: "ok" },
+        { role: "owner", ownerIndex: 2, text: "thanks" },
+        { role: "owner", ownerIndex: 3, text: "sounds good" },
+        { role: "owner", ownerIndex: 4, text: "Move analytics sync to Railway US-East." },
       ],
       minOwnerMessages: 3,
     });
@@ -359,10 +360,10 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
   it("compacts micro-dream material while keeping 1-based ownerIndex aligned and prioritizing matching notes", () => {
     const compacted = compactMicroDreamMaterial({
       exchanges: [
-        { role: "julio", ownerIndex: 1, at: "2026-12-09T10:00:00Z", text: "ok" },
+        { role: "owner", ownerIndex: 1, at: "2026-12-09T10:00:00Z", text: "ok" },
         { role: "bot", at: "2026-12-09T10:01:00Z", text: "Got it." },
         {
-          role: "julio",
+          role: "owner",
           ownerIndex: 2,
           at: "2026-12-09T11:00:00Z",
           text: "Stop using ops@ Chrome for Clerk, use Ardia.",
@@ -378,7 +379,7 @@ describe("surprise- and novelty-gated dreaming (scoreDreamWindow)", () => {
 
     expect(compacted.ownerMessages).toEqual(["Stop using ops@ Chrome for Clerk, use Ardia."]);
     expect(compacted.exchanges.map((e) => [e.role, e.ownerIndex, e.text])).toEqual([
-      ["julio", 1, "Stop using ops@ Chrome for Clerk, use Ardia."],
+      ["owner", 1, "Stop using ops@ Chrome for Clerk, use Ardia."],
       ["bot", undefined, "Noted, using Ardia for Clerk."],
     ]);
     expect(compacted.notes[0]?.slug).toBe("clerk-auth");

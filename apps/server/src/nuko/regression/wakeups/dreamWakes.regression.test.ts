@@ -14,14 +14,15 @@ import * as ServerConfig from "../../../config.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as RoutineService from "../../routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "../../routines/RoutineTestkit.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../../owner.ts";
+import { swapNukoOwner } from "../../owner.ts";
+import { TEST_OWNER } from "../../testOwner.ts";
 import {
   dreamTestLayer,
   insertProjectionMessage,
   startDreamRoutine,
 } from "../../memory/dream.testkit.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 // Regression for #408: https://github.com/nuko-nova-dynamics/nuko/pull/408
 it.effect.each(["removed", "mixed", "unreadable", "expired-shadow"] as const)(

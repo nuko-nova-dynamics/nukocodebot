@@ -32,10 +32,14 @@ import {
   PEER_BUNDLE_MAX_AGE_MS,
   PEER_RULE_BUNDLE_HEADER,
   PEER_TASK_GRANT_HEADER,
+  isValidTaskGrant,
   renderBotAuthorityBlock,
+  signLineageBundle,
   signPeerLineageBundleHeader,
+  signPeerTaskGrantHeader,
   verifyLineageBundle,
   verifyPeerLineageBundleHeader,
+  verifyPeerTaskGrantHeader,
   WORKER_LINEAGE_HEADER_PREFIX,
 } from "./lineage.ts";
 import {
@@ -410,7 +414,7 @@ describe("Nuko constitution authority and lineage", () => {
           yield* store.recordAttestedRule({
             scope: "shared",
             text: "Use API token ghp_1234567890abcdefghijklmnopqrstuvwxyz1234",
-            attestation: "julio_card_update",
+            attestation: "owner_card_update",
           }),
         ).toBeNull();
 
@@ -612,6 +616,85 @@ describe("Nuko constitution authority and lineage", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  describe("owner values saved before the owner setting", () => {
+    const payload: LineageBundlePayload = {
+      version: 1,
+      rootBotThreadId: botId,
+      rootBotName: "Nico",
+      parentThreadId: botId,
+      hop: 1,
+      rules: [{ id: "rule-1", scope: "bot", origin: "owner", text: "Never deploy on Fridays." }],
+      tombstones: [],
+      taskGrant: {
+        grantedBy: "owner",
+        originBotThreadId: botId,
+        originRunId: "run-1",
+        grantedAtMs: 1_000,
+        mergeWithheld: false,
+        allowedBaseBranches: [],
+      },
+    };
+    // What the previous version stored: the same bundle, its owner named "julio", signed so.
+    const legacyBody = (signed: { readonly payload: LineageBundlePayload }) =>
+      JSON.stringify(signed.payload).replaceAll('"owner"', '"julio"');
+
+    it("verifies a stored bundle signed with the old owner value and reads it as the owner's", () => {
+      const key = NodeCrypto.randomBytes(32);
+      const body = legacyBody(signLineageBundle(payload, key));
+      const stored = {
+        payload: JSON.parse(body),
+        signature: NodeCrypto.createHmac("sha256", key).update(body).digest("hex"),
+      };
+      const verified = verifyLineageBundle(stored, key);
+      expect(verified.valid).toBe(true);
+      if (!verified.valid) return;
+      expect(verified.payload.rules.map((rule) => rule.origin)).toEqual(["owner"]);
+      expect(verified.payload.taskGrant?.grantedBy).toBe("owner");
+      expect(verifyLineageBundle(stored, NodeCrypto.randomBytes(32)).valid).toBe(false);
+    });
+
+    it("accepts a stored merge grant the owner gave under the old value", () => {
+      expect(isValidTaskGrant({ ...payload.taskGrant, grantedBy: "julio" })).toBe(true);
+      expect(isValidTaskGrant({ ...payload.taskGrant, grantedBy: "bot" })).toBe(false);
+    });
+
+    it("sends rules in the form older peers verify, and reads them back as the owner's", () => {
+      const binding = {
+        senderEnvironmentId: EnvironmentId.make("env-a"),
+        senderThreadId: botId,
+        tool: "t3_thread_launch" as const,
+        clientRequestId: "req",
+        issuedAtMs: 1_000,
+      };
+      const encoded = signPeerLineageBundleHeader(payload, binding, "token")!;
+      const sent = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+      expect(sent.payload.rules.map((rule: { origin: string }) => rule.origin)).toEqual(["julio"]);
+      const read = verifyPeerLineageBundleHeader(encoded, {
+        bearerToken: "token",
+        senderEnvironmentId: binding.senderEnvironmentId,
+        senderThreadId: botId,
+        nowMs: 1_000,
+      });
+      expect(read?.payload.rules.map((rule) => rule.origin)).toEqual(["owner"]);
+    });
+
+    it("sends a merge grant in the form older peers verify, and reads it back as the owner's", () => {
+      const binding = {
+        senderEnvironmentId: EnvironmentId.make("env-a"),
+        senderThreadId: botId,
+        tool: "t3_thread_send" as const,
+        clientRequestId: "req",
+        issuedAtMs: 1_000,
+      };
+      const encoded = signPeerTaskGrantHeader(payload.taskGrant!, binding, "token")!;
+      const sent = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+      // A worker on the previous version accepts only this label, so a hold still reaches it.
+      expect(sent.taskGrant.grantedBy).toBe("julio");
+      const read = verifyPeerTaskGrantHeader(encoded, { bearerToken: "token", binding });
+      expect(read?.grantedBy).toBe("owner");
+    });
+  });
+
   it("drops rules, then tombstones, until a peer header fits the header budget", () => {
     const long = (label: string, idx: number) => `${label} ${idx}: ${"policy ".repeat(80)}`.trim();
     const payload: LineageBundlePayload = {
@@ -623,7 +706,7 @@ describe("Nuko constitution authority and lineage", () => {
       rules: Array.from({ length: 80 }, (_, idx) => ({
         id: `rule-${idx}`,
         scope: "bot" as const,
-        origin: "julio" as const,
+        origin: "owner" as const,
         text: long("Rule", idx),
       })),
       tombstones: Array.from({ length: 25 }, (_, idx) => ({
@@ -660,7 +743,7 @@ describe("Nuko constitution authority and lineage", () => {
         store.recordAttestedRule({
           scope: "shared",
           text: "Must not publish on write failure.",
-          attestation: "julio_card_update",
+          attestation: "owner_card_update",
         }),
       );
       expect(exit._tag).toBe("Failure");
@@ -843,13 +926,13 @@ describe("Nuko constitution authority and lineage", () => {
         const suppressedRule = {
           id: "r-local-retired",
           scope: "shared" as const,
-          origin: "julio" as const,
+          origin: "owner" as const,
           text: "Unrelated local rule 1.",
         };
         const freshRule = {
           id: "r-fresh-peer",
           scope: "shared" as const,
-          origin: "julio" as const,
+          origin: "owner" as const,
           text: "Always prefer instabox for heavy runs.",
         };
         yield* store.issueChildBundle({
@@ -949,7 +1032,7 @@ describe("Nuko constitution authority and lineage", () => {
         ownerMessage: "Yes, do this and get it done.",
       }),
     ).toEqual({
-      grantedBy: "julio",
+      grantedBy: "owner",
       originBotThreadId: botId,
       originRunId: "run-1",
       grantedAtMs: 1_700_000_000_000,
@@ -1168,7 +1251,7 @@ describe("Nuko constitution authority and lineage", () => {
         const bigRules = Array.from({ length: 60 }, (_, idx) => ({
           id: `r-${idx}`,
           scope: "bot" as const,
-          origin: "julio" as const,
+          origin: "owner" as const,
           text: `Rule ${idx}: ${"x".repeat(160)}`,
         }));
         const headers = yield* nukoPeerRuleBundleHeader(

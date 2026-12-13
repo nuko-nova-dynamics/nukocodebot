@@ -332,12 +332,12 @@ describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
         const nowMs = Date.parse(nowIso);
 
         yield* sql`
-          INSERT INTO nuko_julio_promises (id, bot_thread_id, text, who, source, source_ref, made_at, due, state)
+          INSERT INTO nuko_owner_promises (id, bot_thread_id, text, who, source, source_ref, made_at, due, state)
           VALUES ('p-1', ${botId}, 'Deliver Q4 reliability report to Alex', 'Alex', 'chat', 'msg-1', ${nowIso}, '2026-12-12', 'open')
         `;
         yield* sql`
           INSERT INTO nuko_check_backs (check_back_id, bot_thread_id, run_at, note, state, set_by, created_at, wake_id, until_json)
-          VALUES ('cb-1', ${botId}, ${futureIso}, 'Waiting for staging soak CI run #884', 'scheduled', 'julio', ${nowIso}, 'wake-1', '{"type":"pr_checks_done","pr":"https://github.com/acme/app/pull/1"}')
+          VALUES ('cb-1', ${botId}, ${futureIso}, 'Waiting for staging soak CI run #884', 'scheduled', 'owner', ${nowIso}, 'wake-1', '{"type":"pr_checks_done","pr":"https://github.com/acme/app/pull/1"}')
         `;
         yield* sql`
           INSERT INTO nuko_attested_rules (rule_id, scope, bot_thread_id, text, status, attestation, tombstone_reason, created_at_ms, updated_at_ms)

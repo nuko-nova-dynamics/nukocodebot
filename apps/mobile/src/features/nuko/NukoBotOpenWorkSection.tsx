@@ -163,7 +163,7 @@ export function NukoBotOpenWorkSection(props: {
             return gt({ context: "open work state" })`Ended, not reported`;
         }
       case "closed":
-        return item.closedBy === "julio"
+        return item.closedBy === "owner"
           ? gt({ context: "open work closed by the user" })`Dismissed by you`
           : item.closedBy === "bot"
             ? gt({ context: "open work closed by the Bot" })`Closed by the Bot`

@@ -569,7 +569,7 @@ export const lookupProjectSecrets = Effect.fn("Nuko.lookupProjectSecrets")(funct
   }).pipe(Effect.orElseSucceed(() => ({ ok: false as const })));
 });
 
-const ownerOnly = (reason: string): BotApprovalVerdict => ({ kind: "julio", reason });
+const ownerOnly = (reason: string): BotApprovalVerdict => ({ kind: "owner", reason });
 
 function resolvePath(filePath: string, from: string, home: string): string | undefined {
   let absolute = filePath;

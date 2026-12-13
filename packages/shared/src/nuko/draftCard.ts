@@ -51,7 +51,7 @@ export type NukoDraftCardView =
       readonly text: string;
       readonly delivery: "waiting" | "delivered" | "failed";
     }
-  | { readonly status: "closed"; readonly by: "julio" | "bot"; readonly reason: string | null };
+  | { readonly status: "closed"; readonly by: "owner" | "bot"; readonly reason: string | null };
 
 // A bare address, or a display name and the address in angle brackets.
 const BARE_ADDRESS = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/u;

@@ -16,7 +16,7 @@ const goal = (id: string, fields: Partial<NukoBotGoal> = {}): NukoBotGoal => ({
   text: `Goal ${id}`,
   priority: "normal",
   state: "open",
-  setBy: "julio",
+  setBy: "owner",
   createdAt: "2026-11-30T10:00:00.000Z",
   changedAt: "2026-11-30T10:00:00.000Z",
   ...fields,

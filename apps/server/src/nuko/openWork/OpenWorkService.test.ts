@@ -593,7 +593,7 @@ it.effect(
             "dismissed",
           ]);
           const closed = (yield* store.byId(request.itemId))!;
-          assert.deepStrictEqual([closed.state, closed.closed_by], ["closed", "julio"]);
+          assert.deepStrictEqual([closed.state, closed.closed_by], ["closed", "owner"]);
         }).pipe(Effect.scoped),
       );
     }).pipe(provideSql),
@@ -1451,7 +1451,7 @@ it.effect(
         Effect.gen(function* () {
           // 1. Reporting Bot holds an explicit withheld PR binding -> chief sees it even with different URL casing.
           const withheldGrant = JSON.stringify({
-            grantedBy: "julio",
+            grantedBy: "owner",
             originBotThreadId: bot,
             originRunId: "run-hold",
             grantedAtMs: START,
@@ -1459,7 +1459,7 @@ it.effect(
             allowedBaseBranches: [],
           });
           yield* sql`INSERT INTO nuko_open_work
-            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
             VALUES ('ow-hold', ${bot}, '', 'worker-hold', 'run-hold', 'Held PR', 1, ${withheldGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
           yield* sql`INSERT INTO nuko_open_work_pull_requests
             (thread_id, pr_key, linked_at, item_id, round, run_id, host_open, project_id, link_identity, origin_event_id, assignment_generation)
@@ -1501,7 +1501,7 @@ it.effect(
           // 3. Another Bot's Alex grant (PR-bound or unbound) does not lend Alex-only
           //    exemptions to the chief; it resolves as unrequested.
           const ownerGrant = JSON.stringify({
-            grantedBy: "julio",
+            grantedBy: "owner",
             originBotThreadId: bot,
             originRunId: "run-alex",
             grantedAtMs: START,
@@ -1509,7 +1509,7 @@ it.effect(
             allowedBaseBranches: ["release/1.0"],
           });
           yield* sql`INSERT INTO nuko_open_work
-            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
             VALUES ('ow-alex-other', ${bot}, '', 'worker-alex-other', 'run-alex', 'Other bot Alex work', 1, ${ownerGrant}, 1, 'running', 1, ${at}, ${at}, ${at})`;
 
           const crossBotWorker = yield* service.resolveMergeGrant!({
@@ -1538,7 +1538,7 @@ it.effect(
 
           // 4. Another Bot's unbound worker with unknown provenance fails closed as not_found.
           yield* sql`INSERT INTO nuko_open_work
-            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_julio, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
+            (id, bot_thread_id, environment_id, thread_id, run_id, title, by_owner, merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at)
             VALUES ('ow-unknown-other', ${bot}, '', 'worker-unknown-other', 'run-unknown', 'Unknown provenance', 2, NULL, 1, 'running', 1, ${at}, ${at}, ${at})`;
           const crossBotUnknown = yield* service.resolveMergeGrant!({
             botThreadId: chief,

@@ -78,7 +78,7 @@ const CheckBackView = Schema.Struct({
   note: Schema.String,
   noSync: Schema.Boolean,
   state: Schema.Literals(["scheduled", "starting", "sent", "cancelled", "dropped"]),
-  setBy: Schema.Literals(["julio", "bot"]),
+  setBy: Schema.Literals(["owner", "bot"]),
   createdAt: Schema.String,
   sentAt: Schema.NullOr(Schema.String),
   until: Schema.NullOr(CheckBackUntil),
@@ -167,7 +167,7 @@ export const nukoBotCheckBackAction = Effect.fn("Nuko.botCheckBack")(function* (
       runAt: input.runAt,
       noSync: input.noSync,
       until: input.until,
-      setBy: turn.byOwner ? "julio" : "bot",
+      setBy: turn.byOwner ? "owner" : "bot",
     })
     .pipe(Effect.mapError(mapCheckBackError));
   return { checkBacks: result.checkBacks.map(toView), checkBackId: result.checkBackId };

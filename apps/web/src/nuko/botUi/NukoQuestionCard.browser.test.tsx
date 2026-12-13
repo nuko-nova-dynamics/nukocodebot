@@ -151,7 +151,7 @@ async function openBotChat(name: string, initial: ReadonlyArray<NukoBotQuestion>
         answer: null,
         answeredAt: "2026-12-04T02:05:00.000Z",
         delivery: "delivered",
-        closed: { by: "julio" },
+        closed: { by: "owner" },
       };
       feed.push(feed.getCurrent().map((q) => (q.questionId === input.questionId ? closed : q)));
       return Effect.succeed(closed);

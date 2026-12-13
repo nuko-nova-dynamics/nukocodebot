@@ -9,14 +9,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
-import {
-  NUKO_DEFAULT_VOICE,
-  NUKO_LEGACY_VOICE,
-  nukoLegacyVoice,
-  nukoReadVoice,
-  nukoVoicePath,
-} from "./store.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
+import { NUKO_DEFAULT_VOICE, nukoLegacyVoice, nukoReadVoice, nukoVoicePath } from "./store.ts";
 
 // A temp base dir and an in-memory database per test; never a live install's userdata.
 const freshInstall = () =>
@@ -61,13 +56,15 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
 
   it.effect("keeps the old profile for an install from before the owner setting", () =>
     Effect.gen(function* () {
-      const restore = swapNukoOwner(JULIO_OWNER);
+      const restore = swapNukoOwner(TEST_OWNER);
       yield* Effect.ensuring(
         Effect.gen(function* () {
           yield* insertThread("2026-11-20T00:00:00.000Z");
-          assert.strictEqual(yield* nukoReadVoice(), NUKO_LEGACY_VOICE);
+          const legacy = nukoLegacyVoice();
+          assert.include(legacy, "# Alex's voice");
+          assert.strictEqual(yield* nukoReadVoice(), legacy);
           const saved = yield* savedVoice;
-          assert.isTrue(saved._tag === "Some" && saved.value === NUKO_LEGACY_VOICE);
+          assert.isTrue(saved._tag === "Some" && saved.value === legacy);
         }),
         Effect.sync(() => restore()),
       );
@@ -84,15 +81,15 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
             yield* insertThread("2026-11-20T00:00:00.000Z");
             const titled = nukoLegacyVoice();
             assert.include(titled, "# Alex's voice");
-            assert.notInclude(titled, JULIO_OWNER.name);
             assert.strictEqual(yield* nukoReadVoice(), titled);
-            // A file saved under the old title still loads exactly as stored.
+            // A file saved under another owner's title still loads exactly as stored.
             const { baseDir } = yield* ServerConfig.ServerConfig;
             const path = yield* Path.Path;
             const target = nukoVoicePath(path, baseDir);
             const fs = yield* FileSystem.FileSystem;
-            yield* fs.writeFileString(target, NUKO_LEGACY_VOICE);
-            assert.strictEqual(yield* nukoReadVoice(), NUKO_LEGACY_VOICE);
+            const other = titled.replace("# Alex's voice", "# Sam's voice");
+            yield* fs.writeFileString(target, other);
+            assert.strictEqual(yield* nukoReadVoice(), other);
           }),
           Effect.sync(() => restore()),
         );
@@ -101,7 +98,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
 
   it.effect("publishes the old profile whole, owner-only, with no temp file left", () =>
     Effect.gen(function* () {
-      const restore = swapNukoOwner(JULIO_OWNER);
+      const restore = swapNukoOwner(TEST_OWNER);
       yield* Effect.ensuring(
         Effect.gen(function* () {
           yield* insertThread("2026-11-20T00:00:00.000Z");
@@ -110,7 +107,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
             Array.from({ length: 20 }, () => nukoReadVoice()),
             { concurrency: "unbounded" },
           );
-          assert.deepStrictEqual(new Set(reads), new Set([NUKO_LEGACY_VOICE]));
+          assert.deepStrictEqual(new Set(reads), new Set([nukoLegacyVoice()]));
           const { baseDir } = yield* ServerConfig.ServerConfig;
           const path = yield* Path.Path;
           const target = nukoVoicePath(path, baseDir);
@@ -125,7 +122,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
 
   it.effect("never shows a reader an empty profile while it writes the old one", () =>
     Effect.gen(function* () {
-      const restore = swapNukoOwner(JULIO_OWNER);
+      const restore = swapNukoOwner(TEST_OWNER);
       yield* Effect.ensuring(
         Effect.gen(function* () {
           yield* insertThread("2026-11-20T00:00:00.000Z");
@@ -147,7 +144,7 @@ it.layer(NodeServices.layer)("Nuko voice profile", (it) => {
           const read = yield* nukoReadVoice().pipe(
             Effect.provideService(FileSystem.FileSystem, slowWrites),
           );
-          assert.strictEqual(read, NUKO_LEGACY_VOICE);
+          assert.strictEqual(read, nukoLegacyVoice());
           assert.deepStrictEqual(seen, [null]);
         }),
         Effect.sync(() => restore()),

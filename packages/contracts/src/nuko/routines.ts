@@ -76,19 +76,15 @@ export const NUKO_HEARTBEAT_CHECKLIST = `Heartbeat checklist. Check each line. R
 /**
  * The first line of a heartbeat's result when the owner must hear now: a failure, a decision that
  * is theirs, or a result they asked for. Without it, what the heartbeat raises only goes on their
- * list. This is the owner's marker, which results saved before the owner setting carry; see
- * {@link routineNeedsNowMarker} for the owner's.
+ * list. This is the marker when no plain owner name is set; see {@link routineNeedsNowMarker}.
  */
-export const ROUTINE_NEEDS_JULIO_NOW = "NEEDS JULIO NOW";
-
-/** The needs-now marker when no plain owner name is set. */
-const ROUTINE_NEEDS_OWNER_NOW = "NEEDS OWNER NOW";
+export const ROUTINE_NEEDS_OWNER_NOW = "NEEDS OWNER NOW";
 
 const PLAIN_MARKER_NAME = /^[A-Z]+(?: [A-Z]+)*$/u;
 
 /**
- * The needs-now marker for an owner: NEEDS <NAME> NOW with the name uppercased (NEEDS JULIO NOW for
- * The owner), or NEEDS OWNER NOW when no name is set or the uppercased name is not plain letters.
+ * The needs-now marker for an owner: NEEDS <NAME> NOW with the name uppercased (NEEDS ALEX NOW for
+ * Alex), or NEEDS OWNER NOW when no name is set or the uppercased name is not plain letters.
  */
 export const routineNeedsNowMarker = (ownerName: string): string => {
   const name = ownerName.trim().toUpperCase();
@@ -96,14 +92,13 @@ export const routineNeedsNowMarker = (ownerName: string): string => {
 };
 
 /**
- * Whether a line is exactly a needs-now marker Nuko issues: NEEDS JULIO NOW, NEEDS OWNER NOW, or
- * the marker for `ownerName`. A null owner (a client that does not know it) matches only the first
- * two. Any other NEEDS ... NOW line, such as NEEDS REVIEW NOW, is not one.
+ * Whether a line is exactly a needs-now marker Nuko issues: NEEDS OWNER NOW or the marker for
+ * `ownerName`. A null owner (a client that does not know it) matches only NEEDS OWNER NOW. Any
+ * other NEEDS ... NOW line, such as NEEDS REVIEW NOW, is not one.
  */
 export const isRoutineNeedsNowLine = (line: string, ownerName: string | null): boolean => {
   const trimmed = line.trim();
   return (
-    trimmed === ROUTINE_NEEDS_JULIO_NOW ||
     trimmed === ROUTINE_NEEDS_OWNER_NOW ||
     (ownerName !== null && trimmed === routineNeedsNowMarker(ownerName))
   );

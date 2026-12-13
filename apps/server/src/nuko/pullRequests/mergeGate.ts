@@ -38,7 +38,7 @@ export interface VerifiedFlakeEvidence {
 /** Server-attested task-lineage merge grant resolved from the owner's originating turn / worker bundle. */
 export type MergeTaskGrant =
   | {
-      readonly kind: "julio";
+      readonly kind: "owner";
       readonly allowedBaseBranches?: ReadonlyArray<string> | undefined;
       readonly grantedAtMs?: number | undefined;
     }
@@ -438,7 +438,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // GitHub's merge pins the head commit but not the base, so only the default branch—or a release/hotfix
   // branch explicitly targeted in the owner's granted task lineage—qualifies.
   const grantedBaseBranch =
-    input.taskGrant?.kind === "julio" &&
+    input.taskGrant?.kind === "owner" &&
     input.baseRef !== "" &&
     (input.taskGrant.allowedBaseBranches ?? []).includes(input.baseRef);
   if (!grantedBaseBranch && (input.defaultBranch === "" || input.baseRef !== input.defaultBranch)) {
@@ -516,7 +516,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (input.repositoryHasCi === false) {
     if (input.localChecksPolicy._tag === "absent") {
       const grantedNoCiSafe =
-        input.taskGrant?.kind === "julio" && (allDocsOnly || hasHeadPinnedTestProof);
+        input.taskGrant?.kind === "owner" && (allDocsOnly || hasHeadPinnedTestProof);
       if (!grantedNoCiSafe) {
         reasons.push(
           "The repository has no CI and no .github/nuko-merge.json naming the local checks that stand in for it.",
@@ -588,14 +588,14 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
   const sensitive = input.files.flatMap((file) => {
     if (hasAnchoredTestProof && isTestOnlyMigrationFile(file)) return [];
-    if (hasAnchoredTestProof && input.taskGrant?.kind === "julio" && isTestOnlyAccessFile(file)) {
+    if (hasAnchoredTestProof && input.taskGrant?.kind === "owner" && isTestOnlyAccessFile(file)) {
       return [];
     }
     if (
       file.previousPath === undefined &&
       CONVEX_SCHEMA_FILE.test(file.path) &&
       (input.convexSchemaSafety === "comment_only" ||
-        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "julio"))
+        (input.convexSchemaSafety === "additive" && input.taskGrant?.kind === "owner"))
     ) {
       return [];
     }

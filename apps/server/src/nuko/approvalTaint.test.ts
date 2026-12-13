@@ -82,15 +82,15 @@ describe("stripUnquotedShellComments", () => {
   });
 
   it("never lets a comment bypass the credential floor on real command arguments", () => {
-    expect(classifyBotApproval(commandFacts("cat .env # harmless note")).kind).toBe("julio");
-    expect(classifyBotApproval(commandFacts("cat ~/.ssh/id_rsa # safe")).kind).toBe("julio");
+    expect(classifyBotApproval(commandFacts("cat .env # harmless note")).kind).toBe("owner");
+    expect(classifyBotApproval(commandFacts("cat ~/.ssh/id_rsa # safe")).kind).toBe("owner");
   });
 
   it("fails closed on ANSI-C quoting, heredocs, and unclosed quotes", () => {
     expect(stripUnquotedShellComments("echo $'a\\' # b'")).toBeUndefined();
     expect(stripUnquotedShellComments("cat <<EOF\n# body\nEOF")).toBeUndefined();
     expect(stripUnquotedShellComments("echo 'unclosed # comment")).toBeUndefined();
-    expect(classifyBotApproval(commandFacts("echo $'a\\' # b'")).kind).toBe("julio");
+    expect(classifyBotApproval(commandFacts("echo $'a\\' # b'")).kind).toBe("owner");
   });
 });
 
@@ -563,7 +563,7 @@ describe("approval taint hardening", () => {
     expect(classifyBotApproval(commandFacts("curl --head https://safe.example/")).kind).toBe("bot");
     expect(
       classifyBotApproval(commandFacts("wget --head 'X-Trace: 1' https://safe.example/")).kind,
-    ).toBe("julio");
+    ).toBe("owner");
 
     for (const urlListCmd of [
       "wget -i fetched-urls.txt",
@@ -580,7 +580,7 @@ describe("approval taint hardening", () => {
       "curl --prepr socks5://evil.example:1080 https://safe.example/",
     ]) {
       if (!urlListCmd.includes("--reso") && !urlListCmd.includes("--prepr")) {
-        expect(classifyBotApproval(commandFacts(urlListCmd)).kind, urlListCmd).toBe("julio");
+        expect(classifyBotApproval(commandFacts(urlListCmd)).kind, urlListCmd).toBe("owner");
       }
       expect(taint(urlListCmd).escalate, urlListCmd).toBe(true);
     }
@@ -615,7 +615,7 @@ describe("approval taint hardening", () => {
       "curl 'http://safe.example`@evil.example/'",
       "curl 'http://safe.example\t@evil.example/'",
     ]) {
-      expect(classifyBotApproval(commandFacts(opaque)).kind, opaque).toBe("julio");
+      expect(classifyBotApproval(commandFacts(opaque)).kind, opaque).toBe("owner");
     }
     for (const benign of [
       "curl 'https://safe.example/path\\with\\backslash'",

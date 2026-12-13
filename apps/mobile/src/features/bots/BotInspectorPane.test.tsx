@@ -177,7 +177,7 @@ it("scopes dismissal to authorized live home Bots and enforces versioned rounds"
     expect(dismissBtn()?.disabled).toBe(true);
     expect(container.textContent).not.toContain("Dismissed by you");
 
-    const closed: NukoOpenWorkItem[] = [{ ...listedItem(2), state: "closed", closedBy: "julio" }];
+    const closed: NukoOpenWorkItem[] = [{ ...listedItem(2), state: "closed", closedBy: "owner" }];
     render(home, makeShell(home, closed), closed);
     expect(dismissBtn()).toBeUndefined();
     expect(container.textContent).toContain("Dismissed by you");

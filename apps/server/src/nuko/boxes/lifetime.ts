@@ -454,7 +454,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     // delete to be finished, so a stop anywhere past here leaves it in the ledger.
     const before = yield* readLifetime(sql, row.id);
     const finishing =
-      reason !== "julio" && before.held_reason !== null && before.held_question_id !== null ? 1 : 0;
+      reason !== "owner" && before.held_reason !== null && before.held_question_id !== null ? 1 : 0;
     yield* updateLifetime(sql, row.id, {
       delete_reason: reason,
       archive_path: archivePath,
@@ -648,8 +648,8 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         // again first and every check runs again.
         if (!linked) {
           // the owner's Delete, given on a card for this box, is what the removal goes on with.
-          const resumed = reason === "julio" ? reason : (life.delete_reason as DeleteReason);
-          if (resumed === "julio") {
+          const resumed = reason === "owner" ? reason : (life.delete_reason as DeleteReason);
+          if (resumed === "owner") {
             yield* updateLifetime(sql, row.id, { delete_reason: resumed });
             if (row.box_id !== null && !(yield* onBox(row.box_id, closeBoxCommand, "@@CLOSED")))
               return "retry" as Outcome;
@@ -735,7 +735,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       }
       // This delete archives git.txt, harness churn and its diff included.
       const lost = lostWork(git, true);
-      if (lost !== null && reason !== "julio") {
+      if (lost !== null && reason !== "owner") {
         yield* hold(row, lost, git.repositories, thread.link);
         return "held" as Outcome;
       }
@@ -774,7 +774,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       const boxId = row.box_id;
       // An automatic delete checks git once more with the box closed; the owner's Delete does not.
       const gitAgain = Effect.gen(function* () {
-        if (reason === "julio") return null;
+        if (reason === "owner") return null;
         const again = yield* runOnBox(
           instabox,
           boxId,
@@ -857,7 +857,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
     const row = yield* stillReady(stale);
     if (row === null) return "skipped" as const;
     const life = yield* readLifetime(sql, row.id);
-    if (life.kept_by_julio === 1) return "skipped" as const;
+    if (life.kept_by_owner === 1) return "skipped" as const;
     if (life.held_reason !== null) {
       if (life.held_question_id === null) {
         // Its Bot decides: the guarded delete runs again every ten minutes from the rules as they
@@ -879,9 +879,9 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         return yield* deleteNestedAware(row, reason);
       }
       const answer = yield* deps.needsOwnerAnswer(life.held_question_id);
-      if (answer === "delete") return yield* deleteNestedAware(row, "julio");
+      if (answer === "delete") return yield* deleteNestedAware(row, "owner");
       if (answer === "keep" || answer === "closed") {
-        yield* updateLifetime(sql, row.id, { kept_by_julio: 1 });
+        yield* updateLifetime(sql, row.id, { kept_by_owner: 1 });
         return "skipped" as const;
       }
       // While the card waits the box is not woken, except when its Bot settles the thread again
@@ -1023,7 +1023,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       if (!Number.isFinite(expires) || expires > nowMs) continue;
       const life = yield* readLifetime(sql, row.id);
       // A box the owner keeps, or one waiting on his answer, stays his call.
-      if (life.kept_by_julio === 1 || life.held_reason !== null) continue;
+      if (life.kept_by_owner === 1 || life.held_reason !== null) continue;
       const current = yield* readBox(sql, row.id);
       if (current?.state === "ready") yield* deleteNestedAware(current, "expired");
     }

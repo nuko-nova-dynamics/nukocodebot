@@ -167,7 +167,7 @@ it("reads a kept box's card: open waits, option 0 deletes, the chief's pick coun
   assert.equal(boxCardAnswer(card), "delete");
   assert.equal(boxCardAnswer({ ...card, answer: { option: 1 }, picked: [1] }), "keep");
   assert.equal(
-    boxCardAnswer({ ...card, answer: null, picked: undefined, closed: { by: "julio" } }),
+    boxCardAnswer({ ...card, answer: null, picked: undefined, closed: { by: "owner" } }),
     "closed",
   );
   assert.equal(boxCardAnswer(null), "closed");

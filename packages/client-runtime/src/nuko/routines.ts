@@ -293,7 +293,7 @@ export function dreamSaveInput(
 
 /**
  * What one run of a routine came to. `nothing`: it found nothing to tell. `reported`: it passed a
- * result to the Bot. `needsYou`: the owner has to look, because the result says NEEDS JULIO NOW or the
+ * result to the Bot. `needsYou`: the owner has to look, because the result says NEEDS <NAME> NOW or the
  * run waits on his answer. `abandoned`: it stopped before it had a result.
  */
 export type RoutineRunStatus =
@@ -308,7 +308,7 @@ export type RoutineRunStatus =
 
 export interface RoutineRunView {
   readonly status: RoutineRunStatus;
-  /** Why it needs the owner: a question the run waits on, or a result marked NEEDS JULIO NOW. */
+  /** Why it needs the owner: a question the run waits on, or a result marked NEEDS <NAME> NOW. */
   readonly needsYou: "question" | "result" | null;
   /** Nothing waits on the Bot for this run any more. */
   readonly handled: boolean;
@@ -323,9 +323,9 @@ export interface RoutineRunView {
 const MARKDOWN_LEAD = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/u;
 
 /**
- * Whether a run's result needs the owner now. The server decides it with the owner it knows; a
- * run settled before it recorded that counts only the fixed markers (NEEDS JULIO NOW, NEEDS OWNER
- * NOW), since this client does not know the owner's name.
+ * Whether a run's result needs the owner now. The server decides it with the owner it knows; from
+ * a server that does not say, only NEEDS OWNER NOW counts, since this client does not know the
+ * owner's name.
  */
 function runNeedsOwnerNow(run: RoutineRun): boolean {
   return run.needsOwnerNow ?? routineNeedsOwnerNow(run.text, null);
@@ -350,9 +350,9 @@ function routineRunSummary(run: RoutineRun): string | null {
 
 /**
  * How the run list shows a run. A result the Bot already dealt with (it finished the turn the
- * result started) no longer needs the owner: a NEEDS JULIO NOW result reads as reported, and a failure
+ * result started) no longer needs the owner: a NEEDS <NAME> NOW result reads as reported, and a failure
  * keeps its label without the warning color. A failure followed by a run that did its job is over
- * too. A NEEDS JULIO NOW result is not: a later quiet run only means nothing changed since.
+ * too. A NEEDS <NAME> NOW result is not: a later quiet run only means nothing changed since.
  */
 export function routineRunStatus(
   run: RoutineRun,

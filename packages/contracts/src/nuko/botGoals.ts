@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { nukoOwnerOr } from "./ownerValue.ts";
 
 /** The list rides on every update of the Bot's thread, so it stays small. */
 export const NUKO_BOT_GOALS_OPEN_MAX = 20;
@@ -35,7 +36,7 @@ export type NukoBotGoalPriority = typeof NukoBotGoalPriority.Type;
 export const NukoBotGoalState = Schema.Literals(["open", "done", "dropped"]);
 export type NukoBotGoalState = typeof NukoBotGoalState.Type;
 /** The owner, on the Bot's page or in a turn his own message started, or the Bot on its own. */
-export const NukoBotGoalSetter = Schema.Literals(["julio", "bot"]);
+export const NukoBotGoalSetter = nukoOwnerOr(["bot"]);
 export type NukoBotGoalSetter = typeof NukoBotGoalSetter.Type;
 const isCalendarDay = (day: string) => {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);

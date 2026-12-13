@@ -1,4 +1,4 @@
-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, nukoOwnerOr, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -8,7 +8,7 @@ const Pending = Schema.Struct({
   runId: RunId,
   ordinal: Schema.Number,
   completedAt: Schema.String,
-  origin: Schema.Literals(["watcher", "julio"]),
+  origin: nukoOwnerOr(["watcher"]),
   summary: Schema.String,
   /** Kept for the end wake instead of waking the Bot on its own. */
   quiet: Schema.optional(Schema.Boolean),

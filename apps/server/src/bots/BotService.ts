@@ -1490,7 +1490,7 @@ const make = Effect.gen(function* () {
           // nuko: apply name-based urgency per recipient on the owner-started replies so a message
           // addressed to the owning Bot does not wake unrelated manual observers.
           const recipientAsks =
-            baseReply.origin === "julio" ? asksFor(watcherNames.get(botThreadId)) : baseReply.asks;
+            baseReply.origin === "owner" ? asksFor(watcherNames.get(botThreadId)) : baseReply.asks;
           yield* wake({
             botThreadId,
             key: "",

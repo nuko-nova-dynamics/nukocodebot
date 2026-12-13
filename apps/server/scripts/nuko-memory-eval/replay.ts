@@ -25,7 +25,7 @@ import { wordOverlap } from "./score.ts";
 interface Line {
   readonly id: string;
   readonly at: string;
-  readonly author: "Julio" | "Bot";
+  readonly author: "Owner" | "Bot";
   readonly text: string;
 }
 
@@ -89,7 +89,7 @@ export async function dreamInput(stateDb: string, bot: string, days: number): Pr
       nukoIsOwnerMessage(payload as Parameters<typeof nukoIsOwnerMessage>[0]) &&
       !isProviderCommand({ text, attachments: payload.attachments })
     ) {
-      lines.push({ id: row.id, at: row.at, author: "Julio", text });
+      lines.push({ id: row.id, at: row.at, author: "Owner", text });
     } else if (
       row.role === "assistant" &&
       row.run !== null &&
@@ -241,28 +241,28 @@ export async function replayReport(options: {
         closest = `${(best.overlap * 100).toFixed(0)}%: ${best.text.slice(0, 120)}`;
     }
     const sourceExists = source !== undefined;
-    const fromJulio = source?.author === "Julio";
+    const fromOwner = source?.author === "Owner";
     const exactQuote =
       source !== undefined && proposal.quote.trim() !== "" && source.text.includes(proposal.quote);
-    rows.push({ ...proposal, sourceExists, fromJulio, exactQuote, closest });
+    rows.push({ ...proposal, sourceExists, fromOwner, exactQuote, closest });
   }
   const proposalColumns = [
     "#",
     "kind",
     "proposal",
     "source",
-    "Julio",
+    "owner",
     "exact quote",
     "closest saved line (word overlap)",
   ];
   const lines = [
-    `Bot ${options.bot}, last ${options.days} days: ${input.length} lines (${input.filter(({ author }) => author === "Julio").length} from Julio), ${transcript.length} characters. Model ${model}: ${response.usage?.prompt_tokens ?? "?"} input and ${response.usage?.completion_tokens ?? "?"} output tokens in ${seconds.toFixed(0)} s.${malformed === 0 ? "" : ` ${malformed} malformed proposals left out.`}`,
+    `Bot ${options.bot}, last ${options.days} days: ${input.length} lines (${input.filter(({ author }) => author === "Owner").length} from the owner), ${transcript.length} characters. Model ${model}: ${response.usage?.prompt_tokens ?? "?"} input and ${response.usage?.completion_tokens ?? "?"} output tokens in ${seconds.toFixed(0)} s.${malformed === 0 ? "" : ` ${malformed} malformed proposals left out.`}`,
     "",
     `| ${proposalColumns.join(" | ")} |`,
     `| ${proposalColumns.map(() => "---").join(" | ")} |`,
     ...rows.map(
       (row, index) =>
-        `| ${index + 1} | ${row.kind} | ${escapeCell(row.text)} | ${row.sourceExists ? "yes" : "no"} | ${row.fromJulio ? "yes" : "no"} | ${row.exactQuote ? "yes" : "no"} | ${escapeCell(row.closest)} |`,
+        `| ${index + 1} | ${row.kind} | ${escapeCell(row.text)} | ${row.sourceExists ? "yes" : "no"} | ${row.fromOwner ? "yes" : "no"} | ${row.exactQuote ? "yes" : "no"} | ${escapeCell(row.closest)} |`,
     ),
   ];
   return {

@@ -465,7 +465,7 @@ function replyFrom(
 ): WorkerReplyOrigin | undefined {
   if (trigger?.role !== "user" || trigger.notification || trigger.delegatedCompletion)
     return undefined;
-  return fromWatcher(trigger) ? "watcher" : nukoIsOwnerMessage(trigger) ? "julio" : undefined;
+  return fromWatcher(trigger) ? "watcher" : nukoIsOwnerMessage(trigger) ? "owner" : undefined;
 }
 
 const isAutonomousTrigger = (trigger: OrchestrationV2ConversationMessage | undefined) =>
@@ -561,7 +561,7 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
     // cannot be shadowed by a later quiet progress run in the same poll window.
     const rows = yield* sql<{
       readonly runId: string;
-      readonly kind: "watcher" | "julio" | "autonomous";
+      readonly kind: "watcher" | "owner" | "autonomous";
       readonly text: string | null;
       readonly starterText: string | null;
     }>`
@@ -572,7 +572,7 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
               THEN 'autonomous'
             WHEN json_extract(starter.payload_json, '$.linkedSender.threadId') = ${watcher.threadId}
               THEN 'watcher'
-            ELSE 'julio'
+            ELSE 'owner'
           END AS kind,
           json_extract(answer.payload_json, '$.text') AS text,
           json_extract(starter.payload_json, '$.text') AS starterText
@@ -615,7 +615,7 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
     const grouped = new Map<
       string,
       {
-        readonly kind: "watcher" | "julio" | "autonomous";
+        readonly kind: "watcher" | "owner" | "autonomous";
         readonly starterText: string | null;
         readonly texts: Array<string>;
       }

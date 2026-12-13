@@ -3,6 +3,7 @@ import {
   RoutineApproval,
   type RoutineKind,
   RoutinePendingChange,
+  routineNeedsOwnerNow,
   type RoutineResult,
   type RoutineRun,
   type RoutineResultKind,
@@ -17,7 +18,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { DREAM_WAKE_ID_PREFIX, pruneDreamRuns } from "../memory/dream.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
-import { renderOwnerText } from "../owner.ts";
+import { nukoOwner, renderOwnerText } from "../owner.ts";
 import { settleScriptTick } from "../script/store.ts";
 import { failureSignature } from "./checklist.ts";
 import {
@@ -1196,19 +1197,24 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
   const byTask = new Map<string, RoutineRun[]>();
   for (const row of rows) {
     const runs = byTask.get(row.task_id) ?? [];
+    const text =
+      row.state === "skipped" || row.state === "abandoned"
+        ? (row.skip_reason ?? "")
+        : (row.result_text ?? "");
     runs.push({
       startedAt: row.started_at,
       settledAt: row.settled_at,
       state: row.state,
       resultKind: row.result_kind,
-      text:
-        row.state === "skipped" || row.state === "abandoned"
-          ? (row.skip_reason ?? "")
-          : (row.result_text ?? ""),
+      text,
       threadId: row.thread_id === null ? null : ThreadId.make(row.thread_id),
       // A result with no wake never waited on the Bot: it found nothing, or went to the owner directly.
       handled: row.handled_at !== null || (row.state === "settled" && row.wake_state === "none"),
-      ...(row.needs_owner_now === null ? {} : { needsOwnerNow: row.needs_owner_now === 1 }),
+      // A run settled before this was recorded is read with the owner's name, which clients lack.
+      needsOwnerNow:
+        row.needs_owner_now === null
+          ? routineNeedsOwnerNow(text, nukoOwner().name)
+          : row.needs_owner_now === 1,
     });
     byTask.set(row.task_id, runs);
   }
