@@ -30,10 +30,12 @@ permissions:
 jobs:
   resolve:
     name: Verify preview eligibility
-    if: >-
+    if: >- # nuko: skipped outside upstream and the private repo
+      (github.repository == 'pingdotgg/t3code' || github.repository == 'nuko-nova-dynamics/nuko') && (
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success'
+      )
     # The build workflow completes for every PR push (its label gate is on the
     # job), so this runs often and usually finds nothing. Keep it cheap.
     runs-on: ubuntu-24.04
