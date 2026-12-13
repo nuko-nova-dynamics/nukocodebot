@@ -183,5 +183,5 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
       lines.filter(({ text }) => text.trim() !== ""),
     );
 
-  return { name: "honcho", julioTurnsOnly: true, recall, observe };
+  return { name: "honcho", ownerTurnsOnly: true, recall, observe };
 }

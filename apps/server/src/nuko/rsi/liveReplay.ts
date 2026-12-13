@@ -378,27 +378,27 @@ export const evaluateLiveMemoryReplayCase = (
   });
 
   // Match turnMemory.ts prompt framing overhead (HEADING 83 + FOOTER 19 = 102 chars;
-  // ABOUT_JULIO "About <owner>:\n", 13 chars for Julio; JSON-quoted clipped line + newline) so memories that fit the
+  // the "About <owner>:\n" header, its length set by the owner's name; JSON-quoted clipped line + newline) so memories that fit the
   // optimizer's raw budget but get dropped during rendering are not credited by replay.
   const RECALL_FRAME_OVERHEAD_CHARS = 102;
-  const ABOUT_JULIO_HEADER_CHARS = `About ${ownerWords().name}:\n`.length;
+  const ABOUT_OWNER_HEADER_CHARS = `About ${ownerWords().name}:\n`.length;
   const memoryRenderBudget = Math.max(0, policy.promptBudgetChars - RECALL_FRAME_OVERHEAD_CHARS);
-  const julioRenderBudget = Math.max(0, policy.aboutJulioBudgetChars - ABOUT_JULIO_HEADER_CHARS);
+  const ownerRenderBudget = Math.max(0, policy.aboutJulioBudgetChars - ABOUT_OWNER_HEADER_CHARS);
   let memoryRenderedChars = 0;
-  let julioRenderedChars = 0;
+  let ownerRenderedChars = 0;
   const renderedSelected: MemoryCandidate[] = [];
   for (const item of out.selected) {
     const lineLen = JSON.stringify(clipMemoryText(item.text, 380)).length + 1;
     if (item.engine === "honcho") {
-      if (julioRenderedChars + lineLen > julioRenderBudget) continue;
-      julioRenderedChars += lineLen;
+      if (ownerRenderedChars + lineLen > ownerRenderBudget) continue;
+      ownerRenderedChars += lineLen;
     } else {
       if (memoryRenderedChars + lineLen > memoryRenderBudget) continue;
       memoryRenderedChars += lineLen;
     }
     renderedSelected.push(item);
   }
-  const renderedChars = memoryRenderedChars + julioRenderedChars;
+  const renderedChars = memoryRenderedChars + ownerRenderedChars;
 
   // Score strictly by record ID (object identity) so a stale record with text identical to
   // a fresh record is not miscounted as leaked when only the fresh record was selected.

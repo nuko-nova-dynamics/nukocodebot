@@ -859,7 +859,7 @@ const hasUnresolvedStructuredPrFailure = (
   }
   return [...latestStateByPr.values()].some((state) => state === "failing");
 };
-const JULIO_ATTRIBUTION_RE =
+const OWNER_ATTRIBUTION_RE =
   /\b(?:your\s+(?:standing\s+)?(?:rule|policy|requirement)|per\s+your\s+(?:standing\s+)?(?:rule|policy))\b/iu;
 const ATTRIBUTION_RETRACTION_RE =
   /\b(?:not\s+your\s+(?:standing\s+)?rule|my\s+rule,?\s+not\s+yours|shouldn't\s+have\s+called\s+it|never\s+set\s+that\s+rule)\b/iu;
@@ -980,8 +980,8 @@ const checkRuleAttribution = (
           .filter((l) => l !== "")),
   ];
   for (const sentence of sentences) {
-    if (!JULIO_ATTRIBUTION_RE.test(sentence) || ATTRIBUTION_RETRACTION_RE.test(sentence)) continue;
-    if (constitution.hasJulioAttestedRule(sentence, botThreadId)) continue;
+    if (!OWNER_ATTRIBUTION_RE.test(sentence) || ATTRIBUTION_RETRACTION_RE.test(sentence)) continue;
+    if (constitution.hasOwnerAttestedRule(sentence, botThreadId)) continue;
     const claimed = distinctiveTokens(sentence);
     if (claimed.size === 0) continue;
     const supported = attestedTexts.some((ruleText) => {

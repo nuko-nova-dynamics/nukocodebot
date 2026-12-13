@@ -121,8 +121,8 @@ export interface ChatLine {
  */
 export interface MemoryEngine {
   readonly name: EngineName;
-  /** Read before a turn only when the owner typed the message: what this engine holds is about him. */
-  readonly julioTurnsOnly?: boolean | undefined;
+  /** Read before a turn only when the owner typed the message: what this engine holds is about the owner. */
+  readonly ownerTurnsOnly?: boolean | undefined;
   readonly recall: (
     scope: RecallScope,
     query: string,

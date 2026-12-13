@@ -34,8 +34,8 @@ const LINKED_DETAIL_READS = 80;
 const LINKED_LIST_PAGES = 6;
 const BRIEF_MAX_CHARS = 2_000;
 const REPORT_MAX_CHARS = 2_400;
-const JULIO_MAX_CHARS = 800;
-const JULIO_MAX_MESSAGES = 10;
+const OWNER_MAX_CHARS = 800;
+const OWNER_MAX_MESSAGES = 10;
 const IN_CHUNK = 400;
 const REVIEW_PREFIX = "Act as the review sub-agent";
 
@@ -292,7 +292,7 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
           ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at DESC, message_id DESC) AS rn_desc
         FROM orchestration_v2_projection_messages
         WHERE ${sql.in("thread_id", chunk)} AND role = 'user'
-      ) WHERE rn_asc = 1 OR rn_desc <= ${JULIO_MAX_MESSAGES * 2}
+      ) WHERE rn_asc = 1 OR rn_desc <= ${OWNER_MAX_MESSAGES * 2}
       ORDER BY thread_id, rn_asc
     `,
   );
@@ -345,10 +345,10 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
     const messages = userMessages.get(row.thread_id) ?? [];
     const briefMessage = messages.find((entry) => entry.first)?.message;
     const brief = reviewText(briefMessage?.text ?? "", BRIEF_MAX_CHARS);
-    const julio = messages
+    const fromOwner = messages
       .filter((entry) => !entry.first && nukoIsJulioMessage(entry.message))
-      .slice(-JULIO_MAX_MESSAGES)
-      .map((entry) => reviewText(entry.message.text, JULIO_MAX_CHARS));
+      .slice(-OWNER_MAX_MESSAGES)
+      .map((entry) => reviewText(entry.message.text, OWNER_MAX_CHARS));
     const answer =
       run === undefined
         ? null
@@ -392,11 +392,11 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
       pullRequests: pullRequestsOf(payload),
       brief: brief.text,
       finalReport: report.text,
-      julioMessages: julio.map((entry) => entry.text).filter((text) => text !== ""),
+      ownerMessages: fromOwner.map((entry) => entry.text).filter((text) => text !== ""),
       isCodexReview:
         (instanceId ?? "").toLowerCase().includes("codex") &&
         ((briefMessage?.text ?? "").startsWith(REVIEW_PREFIX) || /review/iu.test(row.title)),
-      secretsMasked: brief.masked || report.masked || julio.some((entry) => entry.masked),
+      secretsMasked: brief.masked || report.masked || fromOwner.some((entry) => entry.masked),
     };
   });
 });
@@ -709,7 +709,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
         const lastAnswer = endItems.findLast((entry) => entry.type === "assistant_message");
         // A linked read carries no attestation fields: a person's own web or mobile message
         // that no thread sent stands in for the owner's.
-        const julio = endItems
+        const fromOwner = endItems
           .filter(
             (entry) =>
               entry.createdBy === "user" &&
@@ -717,8 +717,8 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
               entry.senderThreadId === undefined &&
               entry.itemId !== firstUser?.itemId,
           )
-          .slice(-JULIO_MAX_MESSAGES)
-          .map((entry) => reviewText(entry.text ?? "", JULIO_MAX_CHARS));
+          .slice(-OWNER_MAX_MESSAGES)
+          .map((entry) => reviewText(entry.text ?? "", OWNER_MAX_CHARS));
         const brief = reviewText(firstUser?.text ?? "", BRIEF_MAX_CHARS);
         const report = reviewText(lastAnswer?.text ?? "", REPORT_MAX_CHARS);
         const runs = Option.getOrUndefined(end)?.recentRuns ?? [];
@@ -770,11 +770,11 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
           ],
           brief: brief.text,
           finalReport: report.text,
-          julioMessages: julio.map((entry) => entry.text).filter((text) => text !== ""),
+          ownerMessages: fromOwner.map((entry) => entry.text).filter((text) => text !== ""),
           isCodexReview:
             item.providerInstanceId.toLowerCase().includes("codex") &&
             ((firstUser?.text ?? "").startsWith(REVIEW_PREFIX) || /review/iu.test(item.title)),
-          secretsMasked: brief.masked || report.masked || julio.some((entry) => entry.masked),
+          secretsMasked: brief.masked || report.masked || fromOwner.some((entry) => entry.masked),
         } satisfies DayReviewThread;
       }),
     { concurrency: 4 },

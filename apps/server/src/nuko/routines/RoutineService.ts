@@ -202,13 +202,13 @@ const sameFallback = (left: ModelSelection | null, right: ModelSelection | null)
 /**
  * Who asks. The user saves anything from the Bot's page (`by` says where they approved a Bot's
  * change). A Bot's save that would run faster than hourly waits for the user's approval instead
- * of taking effect, unless the user's own message (`julioMessageId`, the owner's message) started the Bot's turn.
+ * of taking effect, unless the user's own message (`ownerMessageId`) started the Bot's turn.
  */
 export type RoutineActor =
   | { readonly kind: "user"; readonly by?: "page" | "card" | undefined }
   | {
       readonly kind: "bot";
-      readonly julioMessageId?: string | undefined;
+      readonly ownerMessageId?: string | undefined;
     };
 
 const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
@@ -571,7 +571,7 @@ const make = Effect.gen(function* () {
           : live);
     const byUser =
       actor.kind === "user" ||
-      (actor.julioMessageId !== undefined && actor.julioMessageId.trim() !== "");
+      (actor.ownerMessageId !== undefined && actor.ownerMessageId.trim() !== "");
     // Turning on a nightly dream routine (on create or resume) requires the user: either on the
     // Routines tab or in a turn the user's own message started (including a question-card answer).
     if (
@@ -635,14 +635,14 @@ const make = Effect.gen(function* () {
     const rateFaster =
       requestedWebhookMs !== undefined && requestedWebhookMs < webhookEveryMs(approved);
     const fasterThanApproved = clockFaster || rateFaster;
-    const julioMessageId = actor.kind === "bot" ? actor.julioMessageId : undefined;
-    const asksUser = actor.kind === "bot" && julioMessageId === undefined;
+    const ownerMessageId = actor.kind === "bot" ? actor.ownerMessageId : undefined;
+    const asksUser = actor.kind === "bot" && ownerMessageId === undefined;
     const now = DateTime.formatIso(yield* DateTime.now);
     const approval: RoutineApproval | null =
       actor.kind === "user"
         ? { by: actor.by ?? "page", at: now, messageId: null }
-        : julioMessageId !== undefined && fasterThanApproved
-          ? { by: "message", at: now, messageId: julioMessageId }
+        : ownerMessageId !== undefined && fasterThanApproved
+          ? { by: "message", at: now, messageId: ownerMessageId }
           : null;
     const key = approvalKey(schedule, requestedWebhookMs);
 

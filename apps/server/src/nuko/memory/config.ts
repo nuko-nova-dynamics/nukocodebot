@@ -134,7 +134,7 @@ export function readHonchoConfig(
 
 /**
  * The owner's Honcho peer when NUKO_HONCHO_USER_PEER is unset: their name in lowercase with only
- * the characters Honcho allows (the owner's name lowercased, e.g. "julio"), or "owner" while no name is set.
+ * the characters Honcho allows (the owner's name lowercased, e.g. "alex"), or "owner" while no name is set.
  */
 export const honchoOwnerPeer = (ownerName: string): string =>
   ownerName
