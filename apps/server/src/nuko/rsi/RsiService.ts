@@ -915,18 +915,16 @@ const productionVerifier = Effect.fn("RsiService.productionVerifier")(function* 
       Effect.orElseSucceed(() => [] as ReadonlyArray<ModelSelection>),
     );
   return makeRsiAutoVerifier({
-    modelFor: (item) =>
-      Effect.gen(function* () {
-        const list = yield* providers.value.getProviders;
-        const offered = (selection: ModelSelection) => {
-          const driver = list.find((provider) => provider.instanceId === selection.instanceId)
-            ?.driver;
-          return driver !== undefined && driver !== "claudeAgent";
-        };
-        const own = yield* botModel(item.botThreadId);
-        const candidates = [...(own === null ? [] : [own]), ...(yield* dreamModels(item.botThreadId))];
-        return candidates.find(offered) ?? null;
-      }),
+    modelFor: Effect.fn("RsiAutoVerifier.modelFor")(function* (item: RsiImprovement) {
+      const list = yield* providers.value.getProviders;
+      const offered = (selection: ModelSelection) => {
+        const driver = list.find((provider) => provider.instanceId === selection.instanceId)?.driver;
+        return driver !== undefined && driver !== "claudeAgent";
+      };
+      const own = yield* botModel(item.botThreadId);
+      const candidates = [...(own === null ? [] : [own]), ...(yield* dreamModels(item.botThreadId))];
+      return candidates.find(offered) ?? null;
+    }),
     generate: (input) =>
       fs.value.makeTempDirectoryScoped({ prefix: "nuko-rsi-verifier-" }).pipe(
         Effect.mapError(
