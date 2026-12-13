@@ -80,6 +80,18 @@ describe("defaultThemeToAdopt", () => {
     });
   });
 
+  it("lets a newer stock set win over an older Glass set in either order", () => {
+    const glass = {
+      environmentId: "mac",
+      defaultTheme: "nuko_glass",
+      defaultThemeSetAt: "2026-12-12T00:00:00.000Z",
+    };
+    const stock = hermes("", "2026-12-13T00:00:00.000Z");
+    expect(defaultThemeToAdopt([glass, stock], undefined)?.themeId).toBeNull();
+    const stockFirst = defaultThemeToAdopt([stock], undefined);
+    expect(defaultThemeToAdopt([stock, glass], stockFirst!.applied)?.themeId).toBeNull();
+  });
+
   it("does nothing while no machine has set a theme", () => {
     expect(defaultThemeToAdopt([hermes("", "")], undefined)).toBeNull();
   });

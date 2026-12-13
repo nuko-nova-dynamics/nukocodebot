@@ -52,16 +52,22 @@ export function defaultThemeToAdopt(
   }, "");
   const next = { ...applied };
   for (const machine of pending) next[machine.environmentId] = generationOf(machine);
-  const choices = pending.filter(
-    (machine) =>
-      machine.defaultThemeSetAt > seenThrough &&
-      (machine.defaultTheme !== "" || applied?.[machine.environmentId] !== undefined),
-  );
-  const newest = [...choices].sort((a, b) =>
-    b.defaultThemeSetAt.localeCompare(a.defaultThemeSetAt),
-  )[0];
+  const newest = pending
+    .filter((machine) => machine.defaultThemeSetAt > seenThrough)
+    .reduce<MachineDefaultTheme | undefined>(
+      (latest, machine) =>
+        latest === undefined || machine.defaultThemeSetAt > latest.defaultThemeSetAt
+          ? machine
+          : latest,
+      undefined,
+    );
+  // A machine's stock default, the first time the phone sees that machine, is recorded only.
+  const firstSightStock =
+    newest !== undefined &&
+    newest.defaultTheme === "" &&
+    applied?.[newest.environmentId] === undefined;
   return {
-    themeId: newest === undefined ? null : mobileThemeOf(newest.defaultTheme),
+    themeId: newest === undefined || firstSightStock ? null : mobileThemeOf(newest.defaultTheme),
     applied: next,
   };
 }
