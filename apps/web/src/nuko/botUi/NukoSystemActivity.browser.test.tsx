@@ -94,9 +94,9 @@ function buildSystemActivityFixture(): FakeThread {
 
   const items: OrchestrationV2TurnItem[] = [
     {
-      ...baseItem(rHuman, "item-julio-1", 0, 10),
+      ...baseItem(rHuman, "item-owner-1", 0, 10),
       type: "user_message",
-      messageId: MessageId.make("msg-julio-1"),
+      messageId: MessageId.make("msg-owner-1"),
       text: "Check if the nightly release build is green.",
       attachments: [],
       createdBy: "user",
@@ -182,7 +182,7 @@ function buildSystemActivityFixture(): FakeThread {
       avatar: { shape: "cat", color: "#f8a01c" },
     },
     runs: [
-      makeRun(rHuman, 1, "msg-julio-1", 10),
+      makeRun(rHuman, 1, "msg-owner-1", 10),
       makeRun(rFlush, 2, flushId, 24),
       makeRun(rCompact, 3, compactId, 25),
       makeRun(rResume, 4, resumeId, 30),
