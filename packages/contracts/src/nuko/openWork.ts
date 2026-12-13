@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { nukoOwnerOr } from "./ownerValue.ts";
 
 /**
  * Open items a Bot's config carries besides the ones on the owner's list, which it always carries
@@ -62,7 +63,7 @@ export const NukoOpenWorkItem = Schema.Struct({
   dismissRound: Schema.optional(NukoOpenWorkDismissRound),
   /** For `closed`: why it needed no report, and who closed it. */
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(NUKO_OPEN_WORK_REASON_MAX_CHARS))),
-  closedBy: Schema.optional(Schema.Literals(["bot", "julio"])),
+  closedBy: Schema.optional(nukoOwnerOr(["bot"])),
 });
 export type NukoOpenWorkItem = typeof NukoOpenWorkItem.Type;
 

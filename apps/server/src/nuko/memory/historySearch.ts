@@ -19,7 +19,7 @@ const Parameters = Schema.Struct({
     }),
   ),
   role: Schema.optional(
-    Schema.Literals(["all", "julio", "assistant"]).annotate({
+    Schema.Literals(["all", "owner", "assistant"]).annotate({
       description: "Filter by speaker (default: all).",
     }),
   ),

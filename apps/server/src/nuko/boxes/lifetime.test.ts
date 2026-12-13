@@ -586,7 +586,7 @@ it.effect(
       state.answer = "delete";
       yield* lifetime.watchTick();
       assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
-      assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "julio");
+      assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "owner");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -624,7 +624,7 @@ it.effect("a box Alex keeps is never deleted by the rules", () =>
     yield* lifetime.watchTick();
     yield* lifetime.prTick();
     expect(calls).not.toContain("rm m_box1");
-    assert.equal((yield* readLifetime(sql, "row-1")).kept_by_julio, 1);
+    assert.equal((yield* readLifetime(sql, "row-1")).kept_by_owner, 1);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -982,7 +982,7 @@ it.effect("Alex's Delete goes on after a failed removal, whatever the box holds 
     fail = false;
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
-    assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "julio");
+    assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "owner");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -1027,7 +1027,7 @@ it.effect("Alex's Delete on a box an automatic delete had unlinked finishes the 
     state.answer = "delete";
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
-    assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "julio");
+    assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "owner");
     assert.equal(cards.length, 1, "not held again");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -1400,7 +1400,7 @@ it.effect.each([
       assert.equal(cards.length, 1);
       state.answer = answer;
       yield* lifetime.watchTick();
-      assert.equal((yield* readLifetime(sql, "row-1")).kept_by_julio, 1);
+      assert.equal((yield* readLifetime(sql, "row-1")).kept_by_owner, 1);
       const callsBefore = calls.length;
       // A restart, then every way a cleanup starts: the rules, GitHub's pass, the sweep past its
       // expiry, and its Bot settling the thread again.

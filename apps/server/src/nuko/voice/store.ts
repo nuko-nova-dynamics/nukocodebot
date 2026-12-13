@@ -33,16 +33,6 @@ export const nukoLegacyVoice = (): string =>
 - Corto y directo: pocas líneas, sin relleno ni resúmenes.
 `;
 
-/** The legacy profile as written before the owner setting, for a legacy install's check. */
-export const NUKO_LEGACY_VOICE = `# Julio's voice
-
-## English
-- Short and plain: a few lines. No filler, no recap, no padding. A five-paragraph reply is too wordy.
-
-## Spanish
-- Corto y directo: pocas líneas, sin relleno ni resúmenes.
-`;
-
 export const nukoVoicePath = (path: Path.Path, baseDir: string) =>
   path.join(path.resolve(baseDir, "bots"), "_shared", "voice.md");
 

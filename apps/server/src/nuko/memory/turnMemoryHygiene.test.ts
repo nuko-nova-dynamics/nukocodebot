@@ -45,9 +45,10 @@ import { recordKnowledge, retractKnowledge } from "../rsi/knowledge.ts";
 import { evaluateLiveMemoryReplayCase, type LiveMemoryReplayCandidate } from "../rsi/liveReplay.ts";
 import { RsiService } from "../rsi/RsiService.ts";
 import { ensureRsiTables } from "../rsi/store.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 const { missed: MISSED, outageNotice: OUTAGE_NOTICE } = TURN_RECALL_FRAME;
 
@@ -137,11 +138,11 @@ describe("turnMemory hygiene", () => {
       ),
     );
     expect(julio).toBe("- Deploy the docs site ended.");
-    expect(TURN_RECALL_FRAME.aboutOwner()).toBe("About Julio:\n");
+    expect(TURN_RECALL_FRAME.aboutOwner()).toBe("About Alex:\n");
 
-    const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
+    const restore = swapNukoOwner({ name: "Sam", pronouns: "they" });
     try {
-      expect(TURN_RECALL_FRAME.aboutOwner()).toBe("About Alex:\n");
+      expect(TURN_RECALL_FRAME.aboutOwner()).toBe("About Sam:\n");
       for (const line of [
         "Tell them the outcome with send_to_user, then mark it.",
         "If they asked for it or it needs them, tell them with send_to_user, then mark it.",
@@ -153,7 +154,7 @@ describe("turnMemory hygiene", () => {
       expect(
         turnRecallQuery(
           wake(
-            "Earlier reply in run 2. Read that reply and tell Alex the answer if they are waiting for it.",
+            "Earlier reply in run 2. Read that reply and tell Sam the answer if they are waiting for it.",
           ),
         ),
       ).toBe("Earlier reply in run 2.");
@@ -399,10 +400,10 @@ describe("turnMemory hygiene", () => {
   );
 
   it.effect(
-    "fits project and personal sections independently before deduplicating and keeps personal out of non-Julio turns",
+    "fits project and personal sections independently before deduplicating and keeps personal out of non-Alex turns",
     () =>
       Effect.gen(function* () {
-        const fact = "Julio prefers silent reminders.";
+        const fact = "Alex prefers silent reminders.";
         const block = (label: string, length: number) => label.padEnd(length, " context");
         const longProject = [
           block("Acorn", 390),
@@ -486,7 +487,7 @@ describe("turnMemory hygiene", () => {
             [],
             "Prompt",
           );
-          const [beforeAbout = "", afterAbout = ""] = out.split("About Julio:");
+          const [beforeAbout = "", afterAbout = ""] = out.split("About Alex:");
           expect(beforeAbout.includes(JSON.stringify(fact))).toBe(s.inProject);
           expect(afterAbout.includes(JSON.stringify(fact))).toBe(s.inPersonal);
           if (idx === 0) {
@@ -494,7 +495,7 @@ describe("turnMemory hygiene", () => {
               wakeMessage("w-fit", "Schedule?"),
               interThreadMessage("p-fit", "Schedule?"),
             ]) {
-              expect(yield* turnMemory(threadId, msg, [], "Prompt")).not.toContain("About Julio:");
+              expect(yield* turnMemory(threadId, msg, [], "Prompt")).not.toContain("About Alex:");
             }
           }
         }
@@ -1988,11 +1989,11 @@ describe("turnMemory hygiene", () => {
         expect(recalls).toBe(0);
         expect(observedGraphiti).toEqual([
           { author: "bot", text: "We deploy production services to Railway." },
-          { author: "julio", text: "Thanks" },
+          { author: "owner", text: "Thanks" },
         ]);
         expect(observedHoncho).toEqual([
           { author: "bot", text: "We deploy production services to Railway." },
-          { author: "julio", text: "Thanks" },
+          { author: "owner", text: "Thanks" },
         ]);
 
         // Trivial ack with no prior assistant reply, or after a trivial assistant ack, is skipped.

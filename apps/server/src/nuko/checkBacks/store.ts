@@ -12,7 +12,7 @@ export const CHECK_BACK_MAX_DELAY_MS = 90 * 24 * 60 * 60_000; // 90 days
 export const CHECK_BACK_LATE_THRESHOLD_MS = 2 * 60_000; // 2 minutes
 
 export type CheckBackState = "scheduled" | "starting" | "sent" | "cancelled" | "dropped";
-export type CheckBackSetBy = "julio" | "bot";
+export type CheckBackSetBy = "owner" | "bot";
 
 export interface CheckBackRecord {
   readonly checkBackId: string;
@@ -103,6 +103,8 @@ export const ensureCheckBacksTable = Effect.fn("CheckBackStore.ensureTable")(fun
         yield* sql`ALTER TABLE ${sql.literal(table)} ADD COLUMN ${sql.literal(column)} TEXT`;
       }
     }
+    // Rows from before the owner setting name the owner after the first owner.
+    yield* sql`UPDATE ${sql.literal(table)} SET set_by = 'owner' WHERE set_by = 'julio'`;
   }
 });
 
@@ -117,7 +119,7 @@ const fromRow = (row: CheckBackRow): CheckBackRecord => ({
   noSync: row.no_sync !== 0,
   state: row.state as CheckBackState,
   startingAt: row.starting_at,
-  setBy: row.set_by === "julio" ? "julio" : "bot",
+  setBy: row.set_by === "owner" ? "owner" : "bot",
   createdAt: row.created_at,
   wakeId: row.wake_id,
   sentAt: row.sent_at,

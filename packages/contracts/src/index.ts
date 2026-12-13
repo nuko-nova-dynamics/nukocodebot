@@ -66,6 +66,7 @@ export * from "./nuko/optionalServices.ts"; // nuko:
 export * from "./nuko/threadMove.ts"; // nuko:
 export * from "./nuko/rsi.ts"; // nuko:
 export * from "./nuko/boxes.ts"; // nuko:
+export * from "./nuko/ownerValue.ts"; // nuko:
 export { type NukoWorkerLastItem, type NukoWorkerToolOutcome } from "./nuko/workerActivity.ts"; // nuko:
 export * from "./threadTitle.ts";
 export * from "./t3ProjectFile.ts";

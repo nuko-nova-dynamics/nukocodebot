@@ -31,7 +31,8 @@ import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSy
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { ensureBotWakeBatch, makeBotWakeBatch } from "../../botWakeBatch.ts";
 import { makeOpenWorkStore } from "../../openWork/openWorkStore.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../../owner.ts";
+import { swapNukoOwner } from "../../owner.ts";
+import { TEST_OWNER } from "../../testOwner.ts";
 import {
   bot,
   other,
@@ -50,7 +51,7 @@ import {
   prProjection,
 } from "../../openWork/OpenWorkService.testkit.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 // Regression for #40: https://github.com/nuko-nova-dynamics/nuko/pull/40
 it.effect(

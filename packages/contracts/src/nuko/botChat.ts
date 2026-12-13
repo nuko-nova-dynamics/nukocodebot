@@ -17,6 +17,7 @@ import {
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
 import { NukoApprovalRuleId } from "./approvalRules.ts";
 import { NukoBotGroupMember } from "./botGroupChat.ts";
+import { nukoOwnerOr } from "./ownerValue.ts";
 import {
   NukoBotSecretAddInput,
   NukoBotProjectTools,
@@ -384,7 +385,7 @@ export const NukoBotQuestion = Schema.Struct({
    */
   closed: Schema.optional(
     Schema.Struct({
-      by: Schema.Literals(["julio", "bot"]),
+      by: nukoOwnerOr(["bot"]),
       reason: Schema.optional(Line),
     }),
   ),

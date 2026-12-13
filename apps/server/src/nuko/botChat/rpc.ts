@@ -154,7 +154,7 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
               botThreadId: input.threadId,
               id: input.itemId,
               reason: `Dismissed by ${ownerWords().name}.`,
-              by: "julio",
+              by: "owner",
             })
             .pipe(Effect.map((closed) => ({ closed }))),
     [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: (input: NukoListedOpenWorkDismissInput) =>

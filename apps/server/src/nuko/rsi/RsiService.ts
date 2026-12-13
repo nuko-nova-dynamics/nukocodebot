@@ -201,7 +201,17 @@ import {
 } from "./verifier.ts";
 import { ownerWords } from "../owner.ts";
 
-const decodeMemoryPolicy = Schema.decodeUnknownOption(RsiMemoryPolicy);
+const decodeMemoryPolicyStrict = Schema.decodeUnknownOption(RsiMemoryPolicy);
+/**
+ * Improvement payloads and snapshots saved before the owner setting name the owner's budget
+ * `aboutJulioBudgetChars`; the saved value wins over the one it was merged onto.
+ */
+const decodeMemoryPolicy = (value: unknown) => {
+  if (typeof value !== "object" || value === null || !("aboutJulioBudgetChars" in value))
+    return decodeMemoryPolicyStrict(value);
+  const { aboutJulioBudgetChars, ...rest } = value as Record<string, unknown>;
+  return decodeMemoryPolicyStrict({ ...rest, aboutOwnerBudgetChars: aboutJulioBudgetChars });
+};
 const decodeDreamPolicy = Schema.decodeUnknownOption(RsiDreamPolicy);
 const decodeBehaviorPolicy = Schema.decodeUnknownOption(RsiBehaviorPolicy);
 const decodeBehaviorDeltaOps = Schema.decodeUnknownOption(Schema.Array(RsiBehaviorStrategyDeltaOp));

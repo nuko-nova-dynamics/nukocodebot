@@ -28,23 +28,12 @@ export const setNukoOwner = (owner: NukoOwner): void => {
 
 /**
  * Sets the owner and returns a function that puts the previous one back. Tests use it as
- * `beforeEach(() => swapNukoOwner(JULIO_OWNER))`, which restores after each test.
+ * `beforeEach(() => swapNukoOwner(TEST_OWNER))`, which restores after each test.
  */
 export const swapNukoOwner = (owner: NukoOwner): (() => void) => {
   const previous = current;
   setNukoOwner(owner);
   return () => setNukoOwner(previous);
-};
-
-/**
- * The owner a legacy install from before the owner setting really is: Julio's, in Miami. Only
- * the legacy migration and legacy-text recognition use it. Everything else uses the configured
- * owner; a fresh install never becomes this.
- */
-export const JULIO_OWNER: NukoOwner = {
-  name: "Julio",
-  pronouns: "he",
-  timeZone: "America/New_York",
 };
 
 /** This machine's time zone, read once at startup. */
@@ -134,14 +123,14 @@ export const ownerWords = (who: NukoOwner = current) => {
 // The standing Bot messages guidance every T3 thread's provider gets (provider-core's
 // orchestration instructions) names the owner through this, read each time it is built.
 setNukoOwnerWords(() => ownerWords());
-// The sender line on a Bot's message to a worker ("acting for Julio", "in a turn Julio started"),
+// The sender line on a Bot's message to a worker ("acting for Alex", "in a turn Alex started"),
 // which that guidance quotes, names the owner the same way.
 setNukoBotTurnOwnerName(() => ownerWords().name);
 
 // Text that leaves the server names the owner with tokens, rendered by renderOwnerText:
 // {{owner}} {{Owner}} {{owner's}} {{Owner's}} {{they}} {{They}} {{them}} {{their}} {{Their}}
 // {{theirs}} {{themselves}}, {{verb:decides|decide}} after a pronoun, and {{owner-modifier}}
-// before a noun ("future Julio turns", "future user turns").
+// before a noun ("future Alex turns", "future user turns").
 const WORD_TOKENS = {
   owner: "name",
   Owner: "Name",
@@ -176,7 +165,7 @@ export const renderOwnerText = (text: string, who: NukoOwner = current): string 
 /**
  * The owner's name as a pattern for `/iu`: escaped, any whitespace, apostrophe and hyphen variant,
  * so it matches text before and after standingGuard's normalizeTypography. A letter is lowercased
- * only to one code point ("julio"); "İ" stays, since its "i̇" never matches "İ".
+ * only to one code point ("alex"); "İ" stays, since its "i̇" never matches "İ".
  * Unset, it never matches: "the user" is ordinary prose ("after the user check completes").
  */
 const ownerNameSource = (who: NukoOwner = current): string =>
@@ -194,8 +183,8 @@ const ownerNameSource = (who: NukoOwner = current): string =>
 
 /**
  * Ends the owner's name in a pattern (needs `/u`): not before a letter, digit, mark or "_" ("林2",
- * "Julio_ops", "Julioé" are other names); end of text, space, punctuation ("。") and symbols end it.
- * U+02BC counts as an apostrophe ("Julioʼs"), as in ownerNameSource.
+ * "Alex_ops", "Alexé" are other names); end of text, space, punctuation ("。") and symbols end it.
+ * U+02BC counts as an apostrophe ("Alexʼs"), as in ownerNameSource.
  */
 export const OWNER_NAME_END = String.raw`(?!(?!ʼ)[\p{L}\p{N}\p{M}_])`;
 
@@ -226,9 +215,10 @@ export const renderOwnerJson = <A>(value: A, who: NukoOwner = current): A => {
 
 /**
  * Whether text is the template itself or the template as rendered for an owner Nuko has issued it
- * for: Julio (installs from before the owner setting), no owner yet ("the user"), or today's owner.
- * Any other text, even one that differs only in the name, was edited.
+ * for: no owner yet ("the user") or today's owner. An install from before the owner setting got its
+ * owner saved, so its text rendered for that owner matches too. Any other text, even one that
+ * differs only in the name, was edited.
  */
 export const isRenderedForKnownOwner = (text: string, template: string): boolean =>
   text === template ||
-  [JULIO_OWNER, DEFAULT_NUKO_OWNER, current].some((who) => renderOwnerText(template, who) === text);
+  [DEFAULT_NUKO_OWNER, current].some((who) => renderOwnerText(template, who) === text);

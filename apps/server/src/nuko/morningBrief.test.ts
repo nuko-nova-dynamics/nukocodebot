@@ -472,7 +472,7 @@ it("formats brief sections: routine age, last night, guest waits, promises, and 
           subject: "Pricing",
           messages: [
             {
-              from: "alex@example.com",
+              from: "sam@example.com",
               to: "Ana Ruiz <ana@ruiz.test>",
               sentByOwner: true,
               at: "2026-11-30T10:00:00.000Z",
@@ -629,7 +629,7 @@ it.effect(
           priority: "high",
           due: "2026-12-04",
           state: "open",
-          setBy: "julio",
+          setBy: "owner",
           createdAt: "2026-12-01T10:00:00.000Z",
           changedAt: "2026-12-02T10:00:00.000Z",
         },
@@ -639,7 +639,7 @@ it.effect(
           priority: "normal",
           due: "2026-12-20",
           state: "open",
-          setBy: "julio",
+          setBy: "owner",
           createdAt: "2026-12-01T10:00:00.000Z",
           changedAt: "2026-12-02T10:00:00.000Z",
         },
@@ -649,7 +649,7 @@ it.effect(
           priority: "high",
           due: "2026-12-01",
           state: "done",
-          setBy: "julio",
+          setBy: "owner",
           createdAt: "2026-11-28T10:00:00.000Z",
           changedAt: "2026-12-02T10:00:00.000Z",
         },
@@ -770,7 +770,7 @@ it.effect(
         subject,
         messages: [
           {
-            from: "alex@example.com",
+            from: "sam@example.com",
             to: "recipient@example.com",
             sentByOwner: true,
             at: "2026-12-01T10:00:00.000Z",
@@ -882,7 +882,7 @@ it.effect(
                 ...thread.messages,
                 {
                   from: "partner@example.com",
-                  to: "alex@example.com",
+                  to: "sam@example.com",
                   sentByOwner: false,
                   at: "2026-12-09T14:00:00.000Z",
                   text: "Can you sign the addendum today?",
@@ -934,7 +934,7 @@ it.effect(
         subject: "Dana sync",
         messages: [
           {
-            from: "alex@example.com",
+            from: "sam@example.com",
             to: "dana@example.com",
             sentByOwner: true,
             at: "2026-12-07T10:00:00.000Z",
@@ -947,7 +947,7 @@ it.effect(
         subject: "Contract",
         messages: [
           {
-            from: "alex@example.com",
+            from: "sam@example.com",
             to: "ana@example.com",
             sentByOwner: true,
             at: "2026-12-07T11:00:00.000Z",
@@ -960,7 +960,7 @@ it.effect(
         subject: "Thanks",
         messages: [
           {
-            from: "alex@example.com",
+            from: "sam@example.com",
             to: "bob@example.com",
             sentByOwner: true,
             at: "2026-12-07T12:00:00.000Z",

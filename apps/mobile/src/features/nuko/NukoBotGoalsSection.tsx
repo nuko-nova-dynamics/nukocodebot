@@ -84,7 +84,7 @@ function GoalRow(props: {
     open && goal.waitingOn !== undefined ? gt`Waiting on ${{ blocker: goal.waitingOn }}` : null,
     goal.criteria !== undefined ? gt`Criteria: ${{ criteria: goal.criteria }}` : null,
     goal.verifyCommand !== undefined ? gt`Verify: ${{ command: goal.verifyCommand }}` : null,
-    goal.setBy === "julio"
+    goal.setBy === "owner"
       ? gt({ context: "who set a Bot's goal" })`Set by you`
       : gt({ context: "who set a Bot's goal" })`Set by the Bot`,
   ].filter((part) => part !== null);
@@ -244,7 +244,7 @@ export function NukoBotGoalsSection(props: {
         text: trimmed,
         priority: "normal",
         state: "open",
-        setBy: "julio",
+        setBy: "owner",
         createdAt: at,
         changedAt: at,
       },

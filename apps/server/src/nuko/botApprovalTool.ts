@@ -663,7 +663,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
               : [];
           if (verified.includes(false) || fs._tag === "None") {
             verdict = {
-              kind: "julio",
+              kind: "owner",
               reason: "The server could not verify the approval's paths.",
             };
           }
@@ -673,7 +673,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
           declinedPluginSecrets.has(pluginSecretsFingerprint(pluginSecrets))
         ) {
           verdict = {
-            kind: "julio",
+            kind: "owner",
             reason: "This secrets action was already declined earlier in this worker.",
           };
         }
@@ -693,7 +693,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
             },
             rules.botModel,
           );
-          if (rule.kind === "ask") verdict = { kind: "julio", reason: rule.reason };
+          if (rule.kind === "ask") verdict = { kind: "owner", reason: rule.reason };
           // Never auto-approve secrets via an Allow rule; the Bot reviews each use.
           if (rule.kind === "allow") rule = { kind: "none" };
         }
@@ -736,7 +736,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
               )
             : [];
         if (verified.includes(false) || (fs._tag === "None" && verdict.needsAuthority))
-          verdict = { kind: "julio", reason: "The server could not verify the approval's paths." };
+          verdict = { kind: "owner", reason: "The server could not verify the approval's paths." };
       }
       let outsideTargets: ReadonlyArray<string> = [];
       if (verdict.kind === "bot") {
@@ -753,7 +753,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
         });
         outsideTargets = taint.outsideOnlyTargets;
         if (taint.escalate && taint.reason !== undefined) {
-          verdict = { kind: "julio", reason: taint.reason };
+          verdict = { kind: "owner", reason: taint.reason };
         }
       }
       // the owner's rules come last, and only for what every check above left to the Bot: Ask-first
@@ -772,7 +772,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
           },
           rules.botModel,
         );
-        if (rule.kind === "ask") verdict = { kind: "julio", reason: rule.reason };
+        if (rule.kind === "ask") verdict = { kind: "owner", reason: rule.reason };
       }
       return {
         request,
@@ -1339,7 +1339,7 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
         decisions: botDecisions(verdict, item, asked !== undefined),
         feedback:
           pluginSecrets === undefined && verdict.kind !== "person" && supportsFeedback(request),
-        ...(verdict.kind === "julio" ? { onlyOwner: verdict.reason } : {}),
+        ...(verdict.kind === "owner" ? { onlyOwner: verdict.reason } : {}),
         ...(verdict.kind === "person" ? { forOwner: verdict.reason } : {}),
         ...(asked === undefined ? {} : { askedOwner: asked.question }),
         ...(outsideOnlyTargets.length === 0 ? {} : { outsideOnlyTargets: [...outsideOnlyTargets] }),
@@ -1431,7 +1431,7 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
       "capability_denied",
     );
   }
-  if (decision === "accept" && verdict.kind === "julio") {
+  if (decision === "accept" && verdict.kind === "owner") {
     const owner = ownerWords();
     if (pluginSecrets !== undefined) {
       return yield* failure(
@@ -1636,7 +1636,7 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
             ...(asked === undefined ? {} : { askedOwner: asked }),
             feedback:
               pluginSecrets === undefined && verdict.kind !== "person" && supportsFeedback(request),
-            ...(verdict.kind === "julio" ? { onlyOwner: verdict.reason } : {}),
+            ...(verdict.kind === "owner" ? { onlyOwner: verdict.reason } : {}),
             ...(verdict.kind === "person" ? { forOwner: verdict.reason } : {}),
             ...(outsideOnlyTargets.length === 0
               ? {}
@@ -1668,7 +1668,7 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
   const decision = yield* required(input.decision, "decision");
   if (decision === "accept" && asked !== undefined)
     return yield* failure(`You handed this approval to ${ownerWords().name}.`, "capability_denied");
-  if (decision === "accept" && verdict.kind === "julio") {
+  if (decision === "accept" && verdict.kind === "owner") {
     yield* question.write(verdict.reason).pipe(Effect.mapError(linkedHandoffStorageError));
     return yield* failure(verdict.reason, "capability_denied");
   }

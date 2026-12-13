@@ -113,7 +113,7 @@ export const turnSample = Effect.fn("MemoryEval.turn")(function* (
     settings,
     engines,
     BOTS[evalCase.bot],
-    { id: `memory-eval-${counter}`, text: evalCase.message, julio: evalCase.from === "julio" },
+    { id: `memory-eval-${counter}`, text: evalCase.message, julio: evalCase.from === "owner" },
     uncapped,
   );
   return {

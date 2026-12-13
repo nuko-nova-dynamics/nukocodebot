@@ -856,7 +856,7 @@ const questionOf = (row: QuestionRow): NukoBotQuestion => {
     ...(row.status === "closed"
       ? {
           closed: {
-            by: row.closed_by === "bot" ? ("bot" as const) : ("julio" as const),
+            by: row.closed_by === "bot" ? ("bot" as const) : ("owner" as const),
             ...(row.closed_reason ? { reason: nukoClip(row.closed_reason, 300) } : {}),
           },
         }
@@ -1629,7 +1629,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }
     const closed = yield* closeQuestionRow(sql, {
       questionId: row.question_id,
-      by: "julio",
+      by: "owner",
       reason: null,
       at: yield* now,
     }).pipe(Effect.mapError(() => failure("The question could not be dismissed. Try again.")));

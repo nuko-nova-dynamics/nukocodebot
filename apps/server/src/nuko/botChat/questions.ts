@@ -1084,7 +1084,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       }
       const dismissed = yield* chat.dismissQuestion(input);
       const rsiCard = parseRsiCardSourceKey(question.sourceKey);
-      if (rsiCard !== null && dismissed.closed?.by === "julio" && deps.rsiDismiss !== undefined) {
+      if (rsiCard !== null && dismissed.closed?.by === "owner" && deps.rsiDismiss !== undefined) {
         yield* deps
           .rsiDismiss({
             kind: rsiCard.kind,

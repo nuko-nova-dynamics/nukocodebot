@@ -1710,7 +1710,7 @@ it.effect("a nested box Alex chose to keep stays when its parent goes", () =>
       repository: null,
     });
     yield* ensureLifetimeTables(sql);
-    yield* updateLifetime(sql, "box-nested-6", { kept_by_julio: 1 });
+    yield* updateLifetime(sql, "box-nested-6", { kept_by_owner: 1 });
     yield* controller.retireNested("box-nested-6");
     assert.equal((yield* readBox(sql, "box-nested-6"))?.state, "ready");
     expect(instabox.calls.filter((call) => call.op === "remove")).toHaveLength(0);

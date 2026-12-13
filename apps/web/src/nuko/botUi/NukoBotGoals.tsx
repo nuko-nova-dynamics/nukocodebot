@@ -162,7 +162,7 @@ function GoalRow(props: {
       : open && goal.cadence === "heartbeat"
         ? gt({ context: "goal cadence" })`Heartbeat`
         : null,
-    goal.setBy === "julio"
+    goal.setBy === "owner"
       ? gt({ context: "who set a Bot's goal" })`Set by you`
       : gt({ context: "who set a Bot's goal" })`Set by the Bot`,
   ].filter((part): part is string => part !== null);
@@ -398,7 +398,7 @@ function AddGoalForm(props: {
         priority,
         ...(due === "" ? {} : { due }),
         state: "open",
-        setBy: "julio",
+        setBy: "owner",
         createdAt: at,
         changedAt: at,
       })

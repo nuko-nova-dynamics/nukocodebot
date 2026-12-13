@@ -15,7 +15,7 @@ const MICRO_DREAM_PREFERENCES_MAX_CHARS = 1_600;
 const MICRO_DREAM_MAX_NOTES = 6;
 
 export interface DreamSurpriseExchange {
-  readonly role: "julio" | "bot";
+  readonly role: "owner" | "bot";
   readonly ownerIndex?: number;
   readonly at?: string;
   readonly text: string;
@@ -300,7 +300,7 @@ export function scoreDreamWindow(input: DreamSurpriseInput): DreamSurpriseScore 
   let unresolvedQuestionCount = 0;
   for (let i = 0; i < input.exchanges.length; i += 1) {
     const entry = input.exchanges[i]!;
-    if (entry.role !== "julio" || isTrivialPositiveAck(entry.text)) continue;
+    if (entry.role !== "owner" || isTrivialPositiveAck(entry.text)) continue;
     if (!entry.text.includes("?")) continue;
     const tokens = tokenizeForMatching(entry.text);
     if (tokens.length < 3) continue;
@@ -478,7 +478,7 @@ export function scoreDreamWindow(input: DreamSurpriseInput): DreamSurpriseScore 
  */
 export function compactMicroDreamMaterial<
   TExchange extends {
-    readonly role: "julio" | "bot";
+    readonly role: "owner" | "bot";
     readonly ownerIndex?: number;
     readonly at: string;
     readonly text: string;
@@ -497,12 +497,12 @@ export function compactMicroDreamMaterial<
   // Drop bare positive acknowledgements and their immediate bot acks when substantive messages exist.
   // Never drop owner rejections ("no", "nope", "no thanks", "nah").
   const hasSubstantive = input.exchanges.some(
-    (entry) => entry.role === "julio" && !isTrivialPositiveAck(entry.text),
+    (entry) => entry.role === "owner" && !isTrivialPositiveAck(entry.text),
   );
   const filtered: Array<TExchange> = [];
   let skipNextBot = false;
   for (const entry of input.exchanges) {
-    if (entry.role === "julio") {
+    if (entry.role === "owner") {
       if (hasSubstantive && isTrivialPositiveAck(entry.text)) {
         skipNextBot = true;
         continue;
@@ -521,7 +521,7 @@ export function compactMicroDreamMaterial<
   let ownerIndex = 0;
   const ownerMessages: Array<string> = [];
   const reindexed = filtered.map((entry) => {
-    if (entry.role === "julio") {
+    if (entry.role === "owner") {
       ownerMessages.push(entry.text);
       ownerIndex += 1;
       return { ...entry, ownerIndex };

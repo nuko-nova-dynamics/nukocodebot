@@ -139,7 +139,7 @@ describe("Dec 6 replay eval (real production code, PR 2 Pre-Action & verifyEffec
         !incident6Claim.ok &&
           incident6Claim.code === "unverified_live_status" &&
           incident6Probe.outcome === "mismatch",
-        !incident7.ok && incident7.code === "false_julio_rule_attribution",
+        !incident7.ok && incident7.code === "false_owner_rule_attribution",
         !incident8.ok && incident8.code === "recurring_human_friction_default",
         !incident9Prescriptive.ok && incident9Prescriptive.code === "prescriptive_open_delegation",
       ].filter(Boolean).length;

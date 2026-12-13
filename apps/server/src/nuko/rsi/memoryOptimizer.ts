@@ -737,7 +737,7 @@ const clampFloat = (value: number, min: number, max: number): number =>
 
 const policiesEqual = (a: RsiMemoryPolicy, b: RsiMemoryPolicy): boolean =>
   a.promptBudgetChars === b.promptBudgetChars &&
-  a.aboutJulioBudgetChars === b.aboutJulioBudgetChars &&
+  a.aboutOwnerBudgetChars === b.aboutOwnerBudgetChars &&
   a.maxLines === b.maxLines &&
   a.minRelevanceScore === b.minRelevanceScore &&
   a.recencyWeight === b.recencyWeight &&
@@ -770,7 +770,7 @@ export function proposeAdaptiveMemoryPolicy(
     telemetry.totalTurns > 0 ? telemetry.compactionCount / telemetry.totalTurns : 0;
 
   let promptBudgetChars = current.promptBudgetChars;
-  let aboutJulioBudgetChars = current.aboutJulioBudgetChars;
+  let aboutOwnerBudgetChars = current.aboutOwnerBudgetChars;
   let maxLines = current.maxLines;
   let minRelevanceScore = current.minRelevanceScore;
   let recencyWeight = current.recencyWeight;
@@ -791,8 +791,8 @@ export function proposeAdaptiveMemoryPolicy(
 
   if (highPromptBloat) {
     promptBudgetChars = clampInt(Math.round(current.promptBudgetChars * 0.88), 400, 3_200);
-    if (budgetUtilization >= 0.9 && current.aboutJulioBudgetChars > 400) {
-      aboutJulioBudgetChars = clampInt(Math.round(current.aboutJulioBudgetChars * 0.9), 200, 1_600);
+    if (budgetUtilization >= 0.9 && current.aboutOwnerBudgetChars > 400) {
+      aboutOwnerBudgetChars = clampInt(Math.round(current.aboutOwnerBudgetChars * 0.9), 200, 1_600);
     }
     minRelevanceScore = clampFloat(current.minRelevanceScore + 0.05, 0, 0.65);
     if (budgetUtilization >= 0.9 && current.maxLines > 4) {
@@ -841,7 +841,7 @@ export function proposeAdaptiveMemoryPolicy(
 
   const candidate: RsiMemoryPolicy = {
     promptBudgetChars,
-    aboutJulioBudgetChars,
+    aboutOwnerBudgetChars,
     maxLines,
     minRelevanceScore,
     recencyWeight,

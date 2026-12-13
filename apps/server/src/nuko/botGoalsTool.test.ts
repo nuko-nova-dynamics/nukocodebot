@@ -14,7 +14,7 @@ const ownerGoal: NukoBotGoal = {
   text: "Keep the release notes current",
   priority: "normal",
   state: "open",
-  setBy: "julio",
+  setBy: "owner",
   createdAt: "2026-11-29T12:00:00.000Z",
   changedAt: "2026-11-29T12:00:00.000Z",
 };
@@ -31,7 +31,7 @@ describe("nukoBotGoalToolEdit", () => {
         priority: "normal",
         due: "2026-12-05",
         state: "open",
-        setBy: "julio",
+        setBy: "owner",
         createdAt: at,
         changedAt: at,
       },

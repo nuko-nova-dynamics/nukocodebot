@@ -46,7 +46,7 @@ const world = (start: "owner" | "onlySteered" | "notification") => {
           text: "Ship v2",
           priority: "normal",
           state: "open",
-          setBy: "julio",
+          setBy: "owner",
           createdAt: at,
           changedAt: at,
         },

@@ -379,7 +379,7 @@ describe("Nuko chat cards", () => {
       status: "answered",
       delivery: "delivered",
       unanchored: true,
-      closed: { by: "julio" },
+      closed: { by: "owner" },
     });
     const resolved = card("r", "2026-12-03T11:00:00.000Z", {
       status: "answered",
@@ -391,7 +391,7 @@ describe("Nuko chat cards", () => {
 
     expect(nukoQuestionCardView(dismissed)).toEqual({
       status: "closed",
-      by: "julio",
+      by: "owner",
       reason: null,
     });
     expect(nukoQuestionCardView(resolved)).toEqual({

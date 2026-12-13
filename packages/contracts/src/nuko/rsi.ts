@@ -238,7 +238,7 @@ export type RsiKnowledgeEntry = typeof RsiKnowledgeEntry.Type;
 
 export const RsiMemoryPolicy = Schema.Struct({
   promptBudgetChars: Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 3_200 })),
-  aboutJulioBudgetChars: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 1_600 })),
+  aboutOwnerBudgetChars: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 1_600 })),
   maxLines: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 30 })),
   minRelevanceScore: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
   recencyWeight: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
@@ -251,7 +251,7 @@ export type RsiMemoryPolicy = typeof RsiMemoryPolicy.Type;
 
 export const DEFAULT_RSI_MEMORY_POLICY: RsiMemoryPolicy = {
   promptBudgetChars: 1_600,
-  aboutJulioBudgetChars: 800,
+  aboutOwnerBudgetChars: 800,
   maxLines: 12,
   minRelevanceScore: 0.15,
   recencyWeight: 0.35,

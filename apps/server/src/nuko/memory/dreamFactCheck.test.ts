@@ -7,9 +7,10 @@ import {
   statedInOwnerMessage,
   verifyDreamClaim,
 } from "./dreamFactCheck.ts";
-import { JULIO_OWNER, swapNukoOwner } from "../owner.ts";
+import { swapNukoOwner } from "../owner.ts";
+import { TEST_OWNER } from "../testOwner.ts";
 
-beforeEach(() => swapNukoOwner(JULIO_OWNER));
+beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 describe("dreamFactCheck", () => {
   const ownerMessages = [
@@ -85,7 +86,7 @@ describe("dreamFactCheck", () => {
     }
     expect(
       verifyDreamClaim({
-        text: "Julio always wants PR summaries under 100 words.",
+        text: "Alex always wants PR summaries under 100 words.",
         evidence: [ownerMessages[1]!],
         from: [2],
         ownerMessages,
@@ -98,20 +99,20 @@ describe("dreamFactCheck", () => {
     const quote = "I always want PR summaries under 100 words.";
     const check = (text: string) =>
       verifyDreamClaim({ text, evidence: [quote], from: [2], ownerMessages }).ok;
-    expect(check("PR summaries stay under 100 words (Julio, message [2]).")).toBe(true);
+    expect(check("PR summaries stay under 100 words (Alex, message [2]).")).toBe(true);
     expect(check("PR summaries stay under 100 words (message 2).")).toBe(false);
-    expect(check("PR summaries stay under 100 words (Julio, message [ 2 ]).")).toBe(true);
-    expect(check("PR summaries stay under 100 words (Julio, message [3]).")).toBe(false);
+    expect(check("PR summaries stay under 100 words (Alex, message [ 2 ]).")).toBe(true);
+    expect(check("PR summaries stay under 100 words (Alex, message [3]).")).toBe(false);
     expect(check("PR summaries stay under 2 paragraphs [2].")).toBe(false);
     // Outside a source note, a number equal to a cited index is still a detail to ground.
     expect(check("PR summaries stay under 100 words, retry each message 2 times.")).toBe(false);
     expect(check("PR summaries stay under 100 words; set retryDelays to [2].")).toBe(false);
     expect(check("PR summaries stay under 100 words in /work/report[2].md.")).toBe(false);
-    // Only Julio's own standalone note counts, never one glued to a URL or naming someone else.
+    // Only Alex's own standalone note counts, never one glued to a URL or naming someone else.
     expect(check("PR summaries stay under 100 words, see Thread(message2).")).toBe(false);
     expect(check("PR summaries stay under 100 words (Nico, message [2]).")).toBe(false);
     // A note that ends exactly where the 300-character clip falls may not close the claim.
-    const note = " (Julio, message [2])";
+    const note = " (Alex, message [2])";
     const head = "PR summaries stay under 100 words ";
     const clipped = `${head}${"x".repeat(300 - head.length - note.length)}${note}`;
     expect(clipped.length).toBe(300);
@@ -127,7 +128,7 @@ describe("dreamFactCheck", () => {
     );
     expect(parsed?.learned ?? []).toHaveLength(0);
     expect(
-      check("PR summaries stay under 100 words, posted as (Julio, message [2]) in the thread."),
+      check("PR summaries stay under 100 words, posted as (Alex, message [2]) in the thread."),
     ).toBe(false);
   });
 
@@ -142,7 +143,7 @@ describe("dreamFactCheck", () => {
     const raw = JSON.stringify({
       learned: [
         {
-          text: "Julio wants PR summaries under 100 words.",
+          text: "Alex wants PR summaries under 100 words.",
           from: [2],
           evidence: ["I always want PR summaries under 100 words."],
           confidence: 0.9,
@@ -209,17 +210,17 @@ describe("dreamFactCheck", () => {
     expect(parsed.rejected).toHaveLength(7);
 
     const summary = formatVerifiedDreamSummary(parsed)!;
-    expect(summary).toContain("Full attested messages from Julio:");
-    expect(summary).toContain("Unverified proposal: Julio wants PR summaries under 100 words.");
+    expect(summary).toContain("Full attested messages from Alex:");
+    expect(summary).toContain("Unverified proposal: Alex wants PR summaries under 100 words.");
 
     // Another owner's summary names them; the quoted proposal (data) keeps its own words.
-    const restore = swapNukoOwner({ name: "Alex", pronouns: "they" });
-    const alex = formatVerifiedDreamSummary(parsed)!;
+    const restore = swapNukoOwner({ name: "Sam", pronouns: "they" });
+    const sam = formatVerifiedDreamSummary(parsed)!;
     restore();
-    expect(alex).toContain("cites unclipped attested message(s) sent by Alex.");
-    expect(alex).toContain("Read Alex's full message(s) below");
-    expect(alex).toContain("Full attested messages from Alex:");
-    expect(alex).toContain("Candidate memories (check Alex's full message above before saving):");
+    expect(sam).toContain("cites unclipped attested message(s) sent by Sam.");
+    expect(sam).toContain("Read Sam's full message(s) below");
+    expect(sam).toContain("Full attested messages from Sam:");
+    expect(sam).toContain("Candidate memories (check Sam's full message above before saving):");
     expect(summary).toContain("Target: ops-runbook | Cites [1]");
     expect(summary).not.toContain("unknown-note");
     expect(summary).not.toContain("closing caveat was clipped");

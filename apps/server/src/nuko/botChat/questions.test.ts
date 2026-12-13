@@ -1387,7 +1387,7 @@ it.effect(
       assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
 
       const dismissed = yield* delivery.dismiss({ threadId: botId, questionId });
-      assert.deepStrictEqual(dismissed.closed, { by: "julio" });
+      assert.deepStrictEqual(dismissed.closed, { by: "owner" });
       assert.deepStrictEqual(
         world.dispatched.map((command) => command.type),
         ["message.dispatch", "queued-run.cancel"],

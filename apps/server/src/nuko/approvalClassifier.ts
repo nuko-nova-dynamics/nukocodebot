@@ -28,7 +28,7 @@ export type ApprovalAction = Extract<
  */
 export type BotApprovalVerdict =
   | { readonly kind: "bot"; readonly needsAuthority?: true }
-  | { readonly kind: "julio"; readonly reason: string }
+  | { readonly kind: "owner"; readonly reason: string }
   | { readonly kind: "person"; readonly reason: string };
 
 export interface BotApprovalFacts {
@@ -48,7 +48,7 @@ export interface BotApprovalFacts {
   readonly secretsPaths: ReadonlyArray<string>;
 }
 
-const ownerOnly = (reason: string) => ({ kind: "julio" as const, reason });
+const ownerOnly = (reason: string) => ({ kind: "owner" as const, reason });
 
 // Paths a command may name outside its workspace without reading or writing anything there.
 const HARMLESS_PATHS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin"]);

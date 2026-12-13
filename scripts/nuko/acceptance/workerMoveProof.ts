@@ -207,10 +207,10 @@ export async function proveWorkerMove() {
         thread_id: string;
         state: string;
         outcome: string | null;
-        by_julio: number;
+        by_owner: number;
         environment_id: string;
       }>(
-        "SELECT id, thread_id, state, outcome, by_julio, environment_id FROM nuko_open_work WHERE bot_thread_id = ?",
+        "SELECT id, thread_id, state, outcome, by_owner, environment_id FROM nuko_open_work WHERE bot_thread_id = ?",
         bot,
       );
     const previous = open()[0]!;
@@ -237,7 +237,7 @@ export async function proveWorkerMove() {
     );
     await read<AgentReady>("active.ready");
     await waitRun(source, worker.threadId, busy.runId, "running");
-    const requesterBeforeMove = open()[0]?.by_julio;
+    const requesterBeforeMove = open()[0]?.by_owner;
     const moving = call("t3_bot_worker_move", move);
     await waitFor(
       "move request being served",
@@ -280,7 +280,7 @@ export async function proveWorkerMove() {
     const [rebound] = open();
     NodeAssert.equal(open().length, 1);
     NodeAssert.equal(rebound?.id, previous.id);
-    NodeAssert.equal(rebound?.by_julio, requesterBeforeMove);
+    NodeAssert.equal(rebound?.by_owner, requesterBeforeMove);
     NodeAssert.equal(rebound?.environment_id, "");
     NodeAssert.equal(rebound?.thread_id, moved.threadId);
     NodeAssert.equal(rebound?.state, "running");
