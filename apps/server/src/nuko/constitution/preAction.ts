@@ -1385,7 +1385,7 @@ const checkRedundantMergeAsk = (
   };
 };
 
-/** Checks a Bot's `t3_bot_ask` question card before showing it to Julio. */
+/** Checks a Bot's `t3_bot_ask` question card before showing it to the owner. */
 export const evaluateBotAskPreAction = (input: {
   readonly question: string;
   readonly options: ReadonlyArray<{ readonly label: string; readonly detail?: string | undefined }>;
@@ -1443,7 +1443,7 @@ export const evaluateBotAskPreAction = (input: {
   return checkRsiHardGuards(combined, "bot_ask", input.botThreadId, rsiStore, input.ownerMessage);
 };
 
-/** Checks a Bot's `send_to_user` message before delivering it to Julio. */
+/** Checks a Bot's `send_to_user` message before delivering it to the owner. */
 export const evaluateSendToUserPreAction = (input: {
   readonly message: string;
   readonly botThreadId?: ThreadId | undefined;
@@ -1871,7 +1871,7 @@ export const shouldAttachOwnerVerbatimMessage = (input: {
   return false;
 };
 
-/** Prepends Julio's verbatim prompt on Bot-to-Bot forwards when clean and not already quoted. */
+/** Prepends the owner's verbatim prompt on Bot-to-Bot forwards when clean and not already quoted. */
 export const attachOwnerVerbatimMessage = (
   botMessage: string,
   ownerMessage: string | undefined,

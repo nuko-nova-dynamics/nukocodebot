@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 /**
- * What Julio promised other people in a Bot's chat, until it is done. Promises in his sent mail
+ * What the owner promised other people in a Bot's chat, until it is done. Promises in his sent mail
  * are read fresh by the morning brief and never stored; a note that one is done is.
  */
 export const ensurePromisesTable = (sql: SqlClient.SqlClient) =>
@@ -28,7 +28,7 @@ export interface PromiseRow {
   readonly bot_thread_id: string;
   readonly text: string;
   readonly who: string;
-  /** `chat`: Julio said it to a Bot; `mail`: a note that a promise in his sent mail is done. */
+  /** `chat`: the owner said it to a Bot; `mail`: a note that a promise in his sent mail is done. */
   readonly source: "chat" | "mail";
   readonly source_ref: string;
   readonly made_at: string;

@@ -233,11 +233,11 @@ export const makeNukoAskSourcePort = (deps: {
         return;
       }
       // Never forward a chief-answered card over NUKO_BOT_REPLY_NAMESPACE (which strips Bot
-      // provenance as Julio's own answer); let the asking Bot pass it on instead.
+      // provenance as the owner's own answer); let the asking Bot pass it on instead.
       if (sender !== undefined) return yield* Effect.fail("refused" as const);
       const bot = yield* deps.scopeFor(botThreadId);
       if (bot === undefined) return yield* Effect.fail("unreachable" as const);
-      // Julio's answer, not a turn of the Bot's: sent like an automatic reply, so the worker's
+      // the owner's answer, not a turn of the Bot's: sent like an automatic reply, so the worker's
       // server passes his answer on as given, with no Bot note in it.
       const scope = { ...bot, requestNamespace: `${NUKO_BOT_REPLY_NAMESPACE}${botThreadId}` };
       yield* forwarding

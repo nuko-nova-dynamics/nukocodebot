@@ -73,7 +73,7 @@ const routineRunTextUncapped = (input: {
   readonly builtIn?: string | undefined;
   /** Checklist parts extracted from the saved template before outside webhook data is rendered. */
   readonly checklistParts?: ReadonlyArray<string> | undefined;
-  /** The routine's own model is gone and the run uses the Bot's: what to tell Julio. */
+  /** The routine's own model is gone and the run uses the Bot's: what to tell the owner. */
   readonly modelFallback?: string | undefined;
   /** Built-in structured runs (e.g. nightly dream) reply with JSON or NOTHING TO REPORT, never prose. */
   readonly structuredJsonOnly?: boolean | undefined;

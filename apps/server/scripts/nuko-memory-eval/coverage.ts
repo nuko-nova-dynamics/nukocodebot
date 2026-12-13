@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- Reads a copy of Nuko's database and the engines' stores.
 /**
- * Which of Julio's messages to each Bot reached Honcho and Graphiti. Pass a copy of
+ * Which of the owner's messages to each Bot reached Honcho and Graphiti. Pass a copy of
  * `statev2.sqlite` (never the live file); the engines' stores are read with read-only queries.
  */
 import * as NodeSqlite from "node:sqlite";
@@ -105,7 +105,7 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
     }
   }
   database.close();
-  lines.push(`Messages Julio typed from ${since} to ${until}.`, "");
+  lines.push(`Messages the owner typed from ${since} to ${until}.`, "");
   lines.push(
     "The recorded route is not proof of provider delivery. Unknown routes still count toward coverage.",
     "",

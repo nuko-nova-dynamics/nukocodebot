@@ -676,7 +676,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
         const endItems = Option.getOrUndefined(end)?.items ?? [];
         const lastAnswer = endItems.findLast((entry) => entry.type === "assistant_message");
         // A linked read carries no attestation fields: a person's own web or mobile message
-        // that no thread sent stands in for Julio's.
+        // that no thread sent stands in for the owner's.
         const julio = endItems
           .filter(
             (entry) =>

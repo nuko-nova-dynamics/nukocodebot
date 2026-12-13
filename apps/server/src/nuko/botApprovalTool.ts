@@ -162,7 +162,7 @@ export const NukoBotApproval = Tool.make("t3_bot_approval", {
   success: Schema.Union([
     Schema.Struct({
       approvals: Schema.Array(Approval),
-      /** Approved without the Bot by one of Julio's saved Allow rules; nothing left to answer. */
+      /** Approved without the Bot by one of the owner's saved Allow rules; nothing left to answer. */
       autoApproved: Schema.optional(
         Schema.Array(
           Schema.Struct({
@@ -229,7 +229,7 @@ const supportsFeedback = (request: OrchestrationV2RuntimeRequest) =>
 const clip = (text: string, max: number) =>
   text.length <= max ? text : `${text.slice(0, max)}… (${text.length - max} more characters)`;
 
-/** Julio's saved approval rules for one Bot, and the model its rule checks fall back to. */
+/** the owner's saved approval rules for one Bot, and the model its rule checks fall back to. */
 interface ApprovalRules {
   readonly botId: ThreadId;
   readonly rules: ReadonlyArray<NukoApprovalRule>;
@@ -259,7 +259,7 @@ const cwdInAction = (action: string | undefined) =>
 
 /**
  * `questions` with `question` added or replaced. Unchanged when the list is full: an open question
- * is what makes a request Julio's, so none is ever dropped to make room.
+ * is what makes a request the owner's, so none is ever dropped to make room.
  */
 const withQuestion = (
   questions: ReadonlyArray<NukoApprovalQuestion>,
@@ -735,7 +735,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
           verdict = { kind: "julio", reason: taint.reason };
         }
       }
-      // Julio's rules come last, and only for what every check above left to the Bot: Ask-first
+      // the owner's rules come last, and only for what every check above left to the Bot: Ask-first
       // makes it his, Allow lets the server approve it. They never reopen a gate.
       let rule: NukoRuleDecision = { kind: "none" };
       if (verdict.kind === "bot" && rules !== undefined && rules.rules.length > 0) {
@@ -1266,7 +1266,7 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
           continue;
         }
       }
-      // An Ask-first rule hands it to Julio at once, with the rule as the reason.
+      // An Ask-first rule hands it to the owner at once, with the rule as the reason.
       if (pluginSecrets === undefined && rule.kind === "ask" && asked === undefined) {
         const what = item?.prompt?.split("\n")[0]?.trim();
         const question = {
@@ -1452,7 +1452,7 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const random = yield* SecureRandom.SecureRandom;
   // The orchestrator checks again, under the lock grouping changes take, that the worker is still
-  // this Bot's and that Julio was not asked before it accepts (botChain.ts).
+  // this Bot's and that the owner was not asked before it accepts (botChain.ts).
   yield* threads
     .dispatch({
       type: "runtime-request.respond",
@@ -1485,7 +1485,7 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
   return { answered: true as const };
 });
 
-const ask = Effect.fn("Nuko.askJulioAboutApproval")(function* (input: Parameters) {
+const ask = Effect.fn("Nuko.askOwnerAboutApproval")(function* (input: Parameters) {
   const botId = yield* callerBot;
   if (input.environmentId !== undefined)
     return yield* linkedCall(botId, input.environmentId, input);

@@ -93,7 +93,7 @@ export const NukoBotProjectLookup = Tool.make("t3_bot_project_lookup", {
 const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-const notFromJulio = () =>
+const notFromOwner = () =>
   failure(
     renderOwnerText(
       "Only a turn {{owner's}} own message started can change a Bot's projects. Ask {{owner}}, and change it when {{they}} {{verb:says|say}} so.",
@@ -169,7 +169,7 @@ export const nukoBotProjectsUpdateAction = Effect.fn("Nuko.botProjectsUpdate")(f
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
   const turn = yield* nukoCallerTurn(threads, callerId);
-  if (!turn.byJulio) return yield* notFromJulio();
+  if (!turn.byJulio) return yield* notFromOwner();
 
   const targetId = input.botThreadId ?? callerId;
   if (targetId !== callerId) {

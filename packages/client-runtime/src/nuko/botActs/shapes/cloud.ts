@@ -12,7 +12,7 @@ import {
 /**
  * The cloud: it drifts, naps, rains and lets the sun out. Three raindrops wait behind its flat
  * bottom and fall from it while it works; a sun sits hidden behind its top right and rises when the
- * cloud is happy; a puffy arm hides behind its right side and comes up to wave at Julio.
+ * cloud is happy; a puffy arm hides behind its right side and comes up to wave at the owner.
  */
 
 const WATER = "#3d8ef0";
@@ -218,7 +218,7 @@ const waiting: BotAct = {
   // The arm at the top of its wave.
   still: 0.125,
   frame(p) {
-    // Needs Julio: puts up a puffy arm and waves it at him, leaning his way.
+    // Needs the owner: puts up a puffy arm and waves it at him, leaning his way.
     return {
       look: { x: 0, y: 0.05 },
       body: { rotate: -4 },

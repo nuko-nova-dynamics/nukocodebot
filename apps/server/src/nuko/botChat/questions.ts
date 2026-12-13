@@ -73,7 +73,7 @@ const SCAN_EVERY_MS = 30_000;
 /** Bursts of events from one running turn become one look. */
 const LOOK_SPACING_MS = 250;
 /**
- * How long Julio's answer tries to reach a relayed worker question before the Bot answers it:
+ * How long the owner's answer tries to reach a relayed worker question before the Bot answers it:
  * room for a machine that wakes up, inside the Bot's own wait for the answer.
  */
 const NUKO_SOURCE_ANSWER_WAIT_MS = 10 * 60_000;
@@ -93,7 +93,7 @@ const quote = (text: string) =>
     .join("\n");
 
 /**
- * The draft Julio sent from a card, quoted after his answer: the Bot wrote most of it, so none of
+ * The draft the owner sent from a card, quoted after his answer: the Bot wrote most of it, so none of
  * it may read as his words, and the Bot sends it as written.
  */
 function nukoSentDraftText(
@@ -190,7 +190,7 @@ const nukoMailOutcome = (question: NukoStoredQuestion): NukoMailOutcome | null =
 };
 
 /**
- * Julio's message to the Bot. Everything the Bot wrote (the question and the options he picked) is
+ * the owner's message to the Bot. Everything the Bot wrote (the question and the options he picked) is
  * quoted, so none of it reads as his words; only the options' letters or what he typed are his.
  */
 export function nukoQuestionAnswerText(
@@ -209,7 +209,7 @@ export function nukoQuestionAnswerText(
     return `${quote(question)}\n\n${answer.text.trim()}${noted}`;
   }
   const indexes = "option" in answer ? [answer.option] : answer.options;
-  // The detail is part of what Julio chose, such as "Staging only".
+  // The detail is part of what the owner chose, such as "Staging only".
   const picked = indexes.map((index) => {
     const letter = nukoOptionLetter(index);
     const option = options[index];
@@ -227,7 +227,7 @@ export function nukoQuestionAnswerText(
   return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}${sent}${noted}`;
 }
 
-/** What became of the worker question a card relays, for the Bot that hears Julio's answer. */
+/** What became of the worker question a card relays, for the Bot that hears the owner's answer. */
 function nukoSourceNote(question: NukoStoredQuestion): string | undefined {
   const { shared } = question;
   if (shared !== null) {
@@ -281,7 +281,7 @@ interface Deps {
   readonly sources?: () => NukoAskSourcePort | undefined;
   /** A Bot's name, for its cards offered to linked machines. */
   readonly titleOf?: (botThreadId: ThreadId) => Effect.Effect<string>;
-  /** Sends the emails Julio approves on draft cards through Behest; absent without it. */
+  /** Sends the emails the owner approves on draft cards through Behest; absent without it. */
   readonly mail?: () => NukoDraftMailPort | undefined;
   /** Applies or rejects/rolls back an RSI approval or rollback card answer before informing the Bot. */
   readonly rsiApproval?: (input: {
@@ -317,7 +317,7 @@ const cannotAnswer = () =>
   new NukoBotChatError({ message: "This Bot can no longer take answers." });
 
 /**
- * Delivers Julio's answers to question cards. Each look reads the card's row and the Bot's thread
+ * Delivers the owner's answers to question cards. Each look reads the card's row and the Bot's thread
  * and acts on what is stored, never on what a send returned, so a look after a restart continues
  * where the last one stopped. See docs/internals/bots.md for when it looks.
  */
@@ -403,7 +403,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             creationSource: question.answerSource,
           }
         : {
-            // Delivered as a server-attested chief-of-staff Bot turn, never as Julio's own message.
+            // Delivered as a server-attested chief-of-staff Bot turn, never as the owner's own message.
             createdBy: "agent" as const,
             creationSource: "server" as const,
             senderThreadId: question.answeredBy.botThreadId,
@@ -428,13 +428,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     };
   });
 
-  /** A held message on an idle Bot starts, unless the Bot's backup model or Julio has the queue. */
+  /** A held message on an idle Bot starts, unless the Bot's backup model or the owner has the queue. */
   const mayStart = Effect.fn("Nuko.questionDelivery.mayStart")(function* (
     threadId: ThreadId,
     latest: OrchestrationV2Run | null,
   ) {
     if (latest === null) return true;
-    // A failed turn holds the queue for the Bot's backup model or for Julio.
+    // A failed turn holds the queue for the Bot's backup model or for the owner.
     if (latest.status === "failed") return false;
     return !(yield* projections.hasRunInterruptRequest(threadId, latest.id));
   });
@@ -482,12 +482,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     },
   );
 
-  /** Julio pressed Stop after he answered or pressed Send again: Stop held this answer too. */
+  /** The owner pressed Stop after he answered or pressed Send again: Stop held this answer too. */
   const stoppedSince = (question: NukoStoredQuestion) =>
     deps.stopRequestedSince(question.botThreadId, question.deliverySince);
 
   /**
-   * Julio's answer to a card that relays a worker question goes to that worker first, so the Bot
+   * the owner's answer to a card that relays a worker question goes to that worker first, so the Bot
    * hears what became of it. Null: the worker's machine did not answer yet; the next look tries.
    */
   const forward = Effect.fn("Nuko.questionDelivery.forward")(function* (
@@ -544,7 +544,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   });
 
   /**
-   * The email Julio approved goes out through Behest before the Bot hears of it, one step per
+   * The email the owner approved goes out through Behest before the Bot hears of it, one step per
    * look: saved as a draft, then that draft sent. A step with no answer is never repeated once it
    * may have sent mail. Null: not settled yet; the next look tries again.
    */
@@ -695,7 +695,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         return yield* lookSoon;
       }
       case "starting":
-        // A failed card's message runs after all, for example once Julio resumed the queue.
+        // A failed card's message runs after all, for example once the owner resumed the queue.
         return yield* chat.delivery.move(question, ["pending", "failed"], "sent");
       case "queued": {
         if (!live) return;
@@ -786,7 +786,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
 
   /**
    * A Bot whose card about a subject was refused for another Bot's card follows that card: once
-   * Julio answers it, his answer goes to this Bot too; once it ends unanswered, nothing does.
+   * The owner answers it, his answer goes to this Bot too; once it ends unanswered, nothing does.
    * `here` follows cards on this server; otherwise those on linked machines, which may sleep.
    */
   const followShared = Effect.fn("Nuko.questionDelivery.followShared")(function* (here: boolean) {
@@ -918,7 +918,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   /** Cards on linked machines that Bots here follow; an answer found there is delivered now. */
   /**
    * Offers this server's cards about a subject to every linked machine, so their Bots follow them
-   * and get Julio's answer with no link back here; a card a machine there answers with comes
+   * and get the owner's answer with no link back here; a card a machine there answers with comes
    * first, and this one gives way to it.
    */
   const offerSubjects = Effect.gen(function* () {
@@ -1035,7 +1035,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     Effect.uninterruptible,
   );
 
-  /** Julio dismisses an open or failed card; cancels a still-queued failed answer before closing. */
+  /** The owner dismisses an open or failed card; cancels a still-queued failed answer before closing. */
   const dismiss = Effect.fn("Nuko.questionDelivery.dismiss")(
     function* (input: NukoQuestionDismissInput) {
       const question = yield* chat.delivery.find(input.questionId);
@@ -1156,7 +1156,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   };
 });
 
-/** Julio's answers to question cards, and their delivery to the Bots that asked. */
+/** the owner's answers to question cards, and their delivery to the Bots that asked. */
 export class NukoQuestionDelivery extends Context.Service<
   NukoQuestionDelivery,
   Effect.Success<ReturnType<typeof makeNukoQuestionDelivery>>

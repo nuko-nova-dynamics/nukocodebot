@@ -11,7 +11,7 @@ import {
 
 /**
  * The chat bubble: it talks. Three typing dots (only while it works) and a round mouth sit under
- * its eyes, and a small white speech bubble waits behind its top right corner, held up to Julio
+ * its eyes, and a small white speech bubble waits behind its top right corner, held up to the owner
  * only when it needs him. All rest hidden.
  */
 
@@ -169,7 +169,7 @@ const waiting: BotAct = {
   // The little bubble at the top of its bob, fully clear of the outline.
   still: 0.25,
   frame(p) {
-    // Needs Julio: leans his way and holds up a little white speech bubble from its corner,
+    // Needs the owner: leans his way and holds up a little white speech bubble from its corner,
     // bobbing it at him like a raised hand.
     const bob = Math.sin(2 * Math.PI * p);
     return {

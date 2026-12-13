@@ -748,7 +748,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     });
   }
 
-  // 2. Linked-machine threads (e.g. orchestrator or project threads steered by Julio on another Mac).
+  // 2. Linked-machine threads (e.g. orchestrator or project threads steered by the owner on another Mac).
   if (deps.linked === undefined) return { synced };
   const linked = deps.linked;
   const allLinks = yield* linked.links.list.pipe(Effect.orElseSucceed(() => []));

@@ -104,7 +104,7 @@ export function standbyMissingMachine(
   return machines.some((entry) => entry.environmentId === standby) ? null : standby;
 }
 
-/** A linked machine Julio can pick as a standby. */
+/** A linked machine the owner can pick as a standby. */
 export interface StandbyCandidate {
   readonly environmentId: EnvironmentId;
   readonly label: string;

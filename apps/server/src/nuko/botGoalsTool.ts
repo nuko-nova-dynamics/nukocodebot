@@ -99,14 +99,14 @@ const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 /**
- * The chain update one call makes, or why it is refused. A turn Julio's own message did not start
+ * The chain update one call makes, or why it is refused. A turn the owner's own message did not start
  * may complete a goal he set, but not reword, reschedule, drop, reopen or remove it.
  */
 export function nukoBotGoalToolEdit(input: {
   readonly params: GoalsUpdateInput;
   readonly goals: ReadonlyArray<NukoBotGoal>;
   readonly byJulio: boolean;
-  /** Julio's message and another thread's share the turn, so who asked is unclear. */
+  /** the owner's message and another thread's share the turn, so who asked is unclear. */
   readonly mixed?: boolean;
   readonly at: string;
   readonly newId: string;

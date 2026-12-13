@@ -9,13 +9,13 @@ import {
 } from "../baseSchemas.ts";
 
 /**
- * Plain-English approval rules: a tier between "the Bot decides" and "Julio decides". They apply
- * only to an action the server already lets the Bot decide. An Ask-first rule hands it to Julio;
+ * Plain-English approval rules: a tier between "the Bot decides" and "the owner decides". They apply
+ * only to an action the server already lets the Bot decide. An Ask-first rule hands it to the owner;
  * an Allow rule approves it without the Bot. Ask-first wins, and any doubt means ask.
  */
 export const NUKO_APPROVAL_RULES_MAX = 30;
 export const NUKO_APPROVAL_RULE_TEXT_MAX_CHARS = 300;
-/** Approvals that ran out of time, kept for the Bot's chat until Julio dismisses them. */
+/** Approvals that ran out of time, kept for the Bot's chat until the owner dismisses them. */
 export const NUKO_APPROVAL_LAPSES_MAX = 10;
 
 const OneLine = Schema.isPattern(/^[^\r\n\u0085\u2028\u2029]*$/u, {
@@ -28,7 +28,7 @@ export const NukoApprovalRuleText = TrimmedNonEmptyString.check(
   Schema.isMaxLength(NUKO_APPROVAL_RULE_TEXT_MAX_CHARS),
   OneLine,
 );
-/** `allow`: approve without asking. `ask`: always hand to Julio first. */
+/** `allow`: approve without asking. `ask`: always hand to the owner first. */
 export const NukoApprovalRuleKind = Schema.Literals(["allow", "ask"]);
 export type NukoApprovalRuleKind = typeof NukoApprovalRuleKind.Type;
 
@@ -86,7 +86,7 @@ export interface NukoApprovalRulesUpdate {
   readonly removeApprovalLapse?: RuntimeRequestId | undefined;
 }
 
-/** Whether `update` changes the Bot's rules, which only Julio may do. */
+/** Whether `update` changes the Bot's rules, which only the owner may do. */
 export const nukoChangesApprovalRules = (update: NukoApprovalRulesUpdate): boolean =>
   update.addApprovalRule !== undefined ||
   update.changeApprovalRule !== undefined ||
@@ -178,7 +178,7 @@ const clipWords = (text: string, max: number) =>
 
 /**
  * The Allow rule "Always allow next time" adds for an approval: the program and its first plain
- * word for a command, file edits for a file change. Shown to Julio before it is saved.
+ * word for a command, file edits for a file change. Shown to the owner before it is saved.
  */
 export function nukoAlwaysAllowRuleText(approval: {
   readonly requestKind: string;

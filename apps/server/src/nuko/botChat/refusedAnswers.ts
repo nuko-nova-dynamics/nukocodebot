@@ -9,7 +9,7 @@ const ENDED: ReadonlyArray<OrchestrationV2Run["status"]> = ["failed", "interrupt
 
 /**
  * Rebuilt history without a card answer no provider took, which would hand the Bot the answer
- * twice once Julio sends it again. An answer that a run continuing its cut turn took stays in:
+ * twice once the owner sends it again. An answer that a run continuing its cut turn took stays in:
  * that run's own message has no text. `sameSession` is the session those turns ran on, which got
  * the answer as that run's prompt, so there only the answer's own run counts.
  */

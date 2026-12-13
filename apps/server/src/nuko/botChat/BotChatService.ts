@@ -154,7 +154,7 @@ export interface NukoAskedQuestion {
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
   readonly multiSelect: boolean;
-  /** The email or message the card asks to send; Send answers it with the text Julio left. */
+  /** The email or message the card asks to send; Send answers it with the text the owner left. */
   readonly draft: NukoBotDraft | null;
   readonly status: NukoBotQuestion["status"];
   /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
@@ -171,7 +171,7 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly deliverySince: number;
   readonly askedRunId: string | null;
   readonly anchor: "timeline" | "composer" | null;
-  /** Julio pressed Send again: a held answer starts whatever ran before it. */
+  /** The owner pressed Send again: a held answer starts whatever ran before it. */
   readonly startRequested: boolean;
   /** The worker question this card relays, if any. */
   readonly source: NukoStoredAskSource | null;
@@ -182,11 +182,11 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly sourceState: QuestionSourceState | null;
   /** The subject the card is about (`nukoSubjectKey`), if any. */
   readonly subjectKey: string | null;
-  /** No card: the row carries Julio's answer on this other Bot's card about the same subject. */
+  /** No card: the row carries the owner's answer on this other Bot's card about the same subject. */
   readonly shared: NukoSharedCard | null;
   /** Closed in favor of this other Bot's card about the same subject. */
   readonly movedTo: NukoSharedCard | null;
-  /** When Julio answered or the card closed. */
+  /** When the owner answered or the card closed. */
   readonly answeredAt: string | null;
   /** After Send on an email the server sends through Behest; null otherwise. */
   readonly mailState: QuestionMailState | null;
@@ -199,14 +199,14 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   readonly announcePending: boolean;
 }
 
-/** A Bot keeps at most this many question cards open; Julio answers before it asks more. */
+/** A Bot keeps at most this many question cards open; the owner answers before it asks more. */
 const NUKO_OPEN_QUESTIONS_MAX = 20;
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const isBotChatError = Schema.is(NukoBotChatError);
 
 /**
- * The cards in a Bot's chat that wait on Julio: a change to its instructions it proposed, and
- * what it saved to memory in a turn he started. Only Julio's clients decide them, through RPCs;
+ * The cards in a Bot's chat that wait on the owner: a change to its instructions it proposed, and
+ * what it saved to memory in a turn he started. Only the owner's clients decide them, through RPCs;
  * no Bot tool can apply a proposal or undo a save.
  */
 export class NukoBotChat extends Context.Service<
@@ -223,14 +223,14 @@ export class NukoBotChat extends Context.Service<
       readonly proposed: string;
       readonly reason: string;
       readonly forAllBots?: boolean;
-      /** `voice`: a change to Julio's voice profile, which every Bot reads. */
+      /** `voice`: a change to the owner's voice profile, which every Bot reads. */
       readonly target?: NukoProposalTarget;
     }) => Effect.Effect<string, NukoBotChatError>;
     readonly decide: (
       input: NukoProposalDecideInput,
     ) => Effect.Effect<NukoInstructionsProposal, NukoBotChatError>;
     /**
-     * Stores a question card for Julio and returns its id. A Bot that asks an open question again
+     * Stores a question card for the owner and returns its id. A Bot that asks an open question again
      * gets that card back; `drawn` says the chat already shows it, so the result must not draw a
      * second one.
      */
@@ -238,7 +238,7 @@ export class NukoBotChat extends Context.Service<
       readonly botThreadId: ThreadId;
       readonly question: string;
       readonly options: ReadonlyArray<NukoBotQuestionOption>;
-      /** Julio may pick several options. */
+      /** The owner may pick several options. */
       readonly multiSelect?: boolean;
       /** An email or message to send; the options must then be Send and Discard. */
       readonly draft?: NukoBotDraft;
@@ -278,7 +278,7 @@ export class NukoBotChat extends Context.Service<
     >;
     /** Each question a Bot asks, as it is stored; for notifications. */
     readonly asked: Stream.Stream<NukoAskedQuestion>;
-    /** Notifies Julio of a card asked with `holdAnnounce`, if it is still open, once. */
+    /** Notifies the owner of a card asked with `holdAnnounce`, if it is still open, once. */
     readonly announce: (questionId: string) => Effect.Effect<void, NukoBotChatError>;
     /** Announces cards held longer than two minutes, such as by an ask that was cut off. */
     readonly announceStale: Effect.Effect<void, NukoBotChatError>;
@@ -286,7 +286,7 @@ export class NukoBotChat extends Context.Service<
       questionId: string,
     ) => Effect.Effect<NukoAskedQuestion | null, NukoBotChatError>;
     /**
-     * Julio's answer and the intent to deliver it, stored by one statement, once per card. The
+     * the owner's answer and the intent to deliver it, stored by one statement, once per card. The
      * first answer stays: `accepted` is false for a different one that came later.
      */
     readonly recordAnswer: (input: {
@@ -303,7 +303,7 @@ export class NukoBotChat extends Context.Service<
     readonly questionState: (
       questionId: string,
     ) => Effect.Effect<NukoBotQuestion | null, NukoBotChatError>;
-    /** Julio dismisses an open or failed question card without messaging the Bot. */
+    /** The owner dismisses an open or failed question card without messaging the Bot. */
     readonly dismissQuestion: (
       input: NukoQuestionDismissInput,
     ) => Effect.Effect<NukoBotQuestion, NukoBotChatError>;
@@ -338,7 +338,7 @@ export class NukoBotChat extends Context.Service<
       }>,
       NukoBotChatError
     >;
-    /** Per Bot, the cards that wait on Julio, now and after every change. */
+    /** Per Bot, the cards that wait on the owner, now and after every change. */
     readonly questionsWaiting: Stream.Stream<ReadonlyArray<NukoQuestionsWaiting>, NukoBotChatError>;
     /** Every Bot's open proposals, oldest first, now and after every change. */
     readonly proposalsWaiting: Stream.Stream<
@@ -376,7 +376,7 @@ export class NukoBotChat extends Context.Service<
       ) => Effect.Effect<void, NukoBotChatError>;
       /** Open cards that relay a worker question. */
       readonly openSourced: Effect.Effect<ReadonlyArray<NukoStoredQuestion>, NukoBotChatError>;
-      /** Julio's answer moved on with the worker; false when it had already moved. */
+      /** the owner's answer moved on with the worker; false when it had already moved. */
       readonly sourceMove: (
         question: NukoStoredQuestion,
         to: Exclude<QuestionSourceState, "open" | "pending">,
@@ -408,7 +408,7 @@ export class NukoBotChat extends Context.Service<
       readonly cardById: (
         questionId: string,
       ) => Effect.Effect<NukoStoredQuestion | null, NukoBotChatError>;
-      /** The Bot gets Julio's answer on another Bot's card about the subject; once per subject. */
+      /** The Bot gets the owner's answer on another Bot's card about the subject; once per subject. */
       readonly follow: (
         botThreadId: ThreadId,
         subjectKey: string,
@@ -422,9 +422,9 @@ export class NukoBotChat extends Context.Service<
         questionId: string,
         shared: NukoSharedCard,
       ) => Effect.Effect<boolean, NukoBotChatError>;
-      /** Rows that still wait for Julio's answer on the card they follow. */
+      /** Rows that still wait for the owner's answer on the card they follow. */
       readonly waiting: Effect.Effect<ReadonlyArray<NukoStoredQuestion>, NukoBotChatError>;
-      /** Julio answered the followed card: its answer goes to this row's Bot. */
+      /** The owner answered the followed card: its answer goes to this row's Bot. */
       readonly share: (
         question: NukoStoredQuestion,
         card: {
@@ -464,7 +464,7 @@ export class NukoBotChat extends Context.Service<
     };
     /** The Bot's instructions were saved: cards proposed against other text become outdated. */
     readonly instructionsChanged: (botThreadId: ThreadId) => Effect.Effect<void, NukoBotChatError>;
-    /** A new id for a save, to pass to the engines and, when Julio can undo it, to record. */
+    /** A new id for a save, to pass to the engines and, when the owner can undo it, to record. */
     readonly newSaveId: Effect.Effect<string, NukoBotChatError>;
     readonly recordSave: (input: {
       readonly saveId: string;
@@ -588,7 +588,7 @@ const clipLines = (entries: ReadonlyArray<string>) =>
   entries.slice(0, MAX_CARD_LINES).map((line) => nukoClip(line, MAX_CARD_LINE_CHARS));
 
 /**
- * An open proposal carries every changed line in full, so Julio reads all of what Update would
+ * An open proposal carries every changed line in full, so the owner reads all of what Update would
  * write. A decided one can no longer change anything; its card shows the start of the change.
  */
 const proposalOf = (row: ProposalRow): NukoInstructionsProposal => {
@@ -715,7 +715,7 @@ const sameAnswer = (left: NukoBotQuestionAnswer, right: NukoBotQuestionAnswer) =
 };
 
 /**
- * Julio's answer to a card, checked against the draft it asks to send. Send carries the draft as
+ * the owner's answer to a card, checked against the draft it asks to send. Send carries the draft as
  * he left it; Send from an app that cannot edit drafts carries the Bot's draft unchanged. Only
  * the subject and body change: the recipient stays. Returns why an answer is refused.
  */
@@ -730,7 +730,7 @@ const draftAnswer = (
   if (answer.option !== NUKO_DRAFT_SEND_OPTION) {
     return sent === null ? answer : "Only Send carries the draft.";
   }
-  // An app that cannot show an email's mail fields would approve what Julio never saw.
+  // An app that cannot show an email's mail fields would approve what the owner never saw.
   if (draft.mail !== undefined && sent?.mail === undefined) {
     return "This app can't show every field of this email. Update Nuko to send it.";
   }
@@ -757,12 +757,12 @@ const draftAnswer = (
   return { option: answer.option, draft: nukoDraftWithEdit(draft, edit) };
 };
 
-/** A file Julio added on the card: an upload this server holds and no thread has claimed. */
+/** A file the owner added on the card: an upload this server holds and no thread has claimed. */
 const nukoIsPendingAttachmentId = (attachmentId: string) =>
   parseThreadSegmentFromAttachmentId(attachmentId) === PENDING_ATTACHMENT_THREAD_SEGMENT;
 
 /**
- * Why the mail fields Julio sent are refused: what it replies to stays, and the only files it
+ * Why the mail fields the owner sent are refused: what it replies to stays, and the only files it
  * may carry are the Bot's own and ones he added on the card.
  */
 const nukoDraftMailRefusal = (asked: NukoBotDraftMail, sent: NukoBotDraftMail): string | null => {
@@ -793,7 +793,7 @@ const normalAnswer = (answer: NukoBotQuestionAnswer): NukoBotQuestionAnswer => {
   return answer.text === undefined ? { options } : { options, text: answer.text };
 };
 
-/** The draft Julio sent with Send, or null. */
+/** The draft the owner sent with Send, or null. */
 const sentDraftOf = (answer: NukoBotQuestionAnswer | null): NukoBotDraft | null =>
   answer !== null && "option" in answer ? (answer.draft ?? null) : null;
 
@@ -928,7 +928,7 @@ const parseMailRecord = (json: string | null): QuestionMailRecord => {
   }
 };
 
-/** What Julio's app shows of a Send's email in Behest. */
+/** What the owner's app shows of a Send's email in Behest. */
 const mailStateOf = (row: QuestionRow): NukoBotDraftMailState | null => {
   if (row.mail_state === null) return null;
   const reason = parseMailRecord(row.mail_json).reason;
@@ -1026,7 +1026,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       Effect.gen(function* () {
         // Subscribe before the first read so a change in between is not lost.
         const subscription = yield* PubSub.subscribe(changed);
-        // Catches saves made where no hook runs, such as Julio's own editor or an older server.
+        // Catches saves made where no hook runs, such as the owner's own editor or an older server.
         yield* instructionsChanged(threadId).pipe(Effect.ignore);
         return Stream.concat(
           Stream.make(threadId),
@@ -1036,7 +1036,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     );
 
   // One Bot's proposals and decisions run one at a time, so a card decided on two devices, or a
-  // newer proposal filed while Julio decides, cannot write instructions its row no longer allows.
+  // newer proposal filed while the owner decides, cannot write instructions its row no longer allows.
   const botLocks = new Map<ThreadId, Semaphore.Semaphore>();
   const oneAtATime =
     (botThreadId: ThreadId) =>
@@ -1410,7 +1410,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     yield* PubSub.publish(askedHub, askedOf(announced));
   });
 
-  /** An answered card holds its subject when Julio answered it at or after this time. */
+  /** An answered card holds its subject when the owner answered it at or after this time. */
   const subjectHeldSince = DateTime.now.pipe(
     Effect.map((at) =>
       DateTime.formatIso(DateTime.subtract(at, { milliseconds: NUKO_SUBJECT_ANSWER_HOLD_MS })),

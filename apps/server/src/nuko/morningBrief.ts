@@ -68,7 +68,7 @@ import { listRoutineOwners } from "./routines/routineStore.ts";
 import { listCleanupRunsSince } from "./memory/nightlyCleanup/store.ts";
 
 const MORNING_BRIEF_TITLE = "Morning brief";
-/** Server-local time; Nuko's home server runs on Julio's time zone. Julio changes it on the tab. */
+/** Server-local time; Nuko's home server runs on the owner's time zone. The owner changes it on the tab. */
 const MORNING_BRIEF_TIME = "08:00";
 /** The brief's saved prompt, naming the owner; a run renders it for the owner at that time. */
 export const MORNING_BRIEF_PROMPT = "Write {{owner's}} morning brief.";
@@ -86,7 +86,7 @@ const promisesInstructions = () =>
   );
 
 /**
- * One row once the chief's brief was set up, so a brief Julio deleted is never made again.
+ * One row once the chief's brief was set up, so a brief the owner deleted is never made again.
  * A Nuko table like the routine ones, not a numbered migration. Also ensures the additive
  * content-addressed mail extraction cache tables.
  */
@@ -126,7 +126,7 @@ export const isMorningBrief = (sql: SqlClient.SqlClient, taskId: string) =>
     Effect.map((rows) => rows.length > 0),
   );
 
-/** When the last brief the chief received started: what Julio last heard. */
+/** When the last brief the chief received started: what the owner last heard. */
 export const lastBriefAt = (sql: SqlClient.SqlClient, taskId: string) =>
   sql<{ started_at: string | null }>`
     SELECT MAX(started_at) AS started_at FROM nuko_routine_runs
@@ -174,7 +174,7 @@ export interface MorningBriefFacts {
   readonly since: string | null;
   readonly bots: ReadonlyArray<{
     readonly name: string;
-    /** A request in the Bot's own chat: an approval or a question for Julio. */
+    /** A request in the Bot's own chat: an approval or a question for the owner. */
     readonly waiting: { readonly kind: string; readonly since: string } | null;
     readonly guestMessages: number;
     readonly approvalQuestions: ReadonlyArray<Pick<NukoApprovalQuestion, "question" | "askedAt">>;
@@ -183,14 +183,14 @@ export interface MorningBriefFacts {
     readonly overdueGoals?: ReadonlyArray<
       Pick<NukoBotGoal, "id" | "text" | "due" | "priority" | "waitingOn">
     >;
-    /** Work that ended and was reported to Julio since the previous brief. */
+    /** Work that ended and was reported to the owner since the previous brief. */
     readonly reported: ReadonlyArray<{
       readonly title: string;
       readonly outcome: string | null;
       readonly at: string;
     }>;
   }>;
-  /** Julio's open pull requests, read from GitHub when the run starts; absent when not read. */
+  /** the owner's open pull requests, read from GitHub when the run starts; absent when not read. */
   readonly openPullRequests?:
     | { readonly open: ReadonlyArray<OpenPullRequest>; readonly total: number }
     | { readonly error: string };
@@ -204,10 +204,10 @@ export interface MorningBriefFacts {
     readonly lastResult: Pick<RoutineResult, "kind" | "text" | "at"> | null;
     /** A heartbeat's result is a status snapshot that later ones replace. */
     readonly heartbeat?: boolean;
-    /** A faster schedule that waits for Julio's approval, since when. */
+    /** A faster schedule that waits for the owner's approval, since when. */
     readonly waitsSince: string | null;
   }>;
-  /** What Julio promised in Bots' chats and has not done, and promises recently settled. */
+  /** What the owner promised in Bots' chats and has not done, and promises recently settled. */
   readonly promises?: {
     readonly open: ReadonlyArray<{
       readonly id: string;
@@ -223,7 +223,7 @@ export interface MorningBriefFacts {
     /** Open promises past the ones listed. */
     readonly notListed?: number;
   };
-  /** Julio's sent mail of the last two weeks, read by the server through Behest; absent when not read. */
+  /** the owner's sent mail of the last two weeks, read by the server through Behest; absent when not read. */
   readonly sentMail?: SentMail;
   /** Content-addressed cached mail extractions keyed by `(threadId, contentHash)`. */
   readonly mailExtractionCache?: ReadonlyMap<string, BriefMailThreadExtraction>;
@@ -935,7 +935,7 @@ const fit = (text: string) =>
     : `${text.slice(0, SEND_TO_USER_MAX_LENGTH - 1).trimEnd()}…`;
 
 /**
- * A brief run that found nothing still sends Julio one line, and a failed one still carries the
+ * A brief run that found nothing still sends the owner one line, and a failed one still carries the
  * server's gap lines and yesterday's box spend. The result always fits one send_to_user message.
  */
 export const morningBriefText = (

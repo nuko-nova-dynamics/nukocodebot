@@ -198,7 +198,7 @@ const sameFallback = (left: ModelSelection | null, right: ModelSelection | null)
 /**
  * Who asks. The user saves anything from the Bot's page (`by` says where they approved a Bot's
  * change). A Bot's save that would run faster than hourly waits for the user's approval instead
- * of taking effect, unless the user's own message (`julioMessageId`) started the Bot's turn.
+ * of taking effect, unless the user's own message (`julioMessageId`, the owner's message) started the Bot's turn.
  */
 export type RoutineActor =
   | { readonly kind: "user"; readonly by?: "page" | "card" | undefined }
@@ -1026,7 +1026,7 @@ const make = Effect.gen(function* () {
 
   /**
    * Marks a Bot's delivered wakes handled once the turn each one started ends: completed, or
-   * interrupted because Julio stepped in. A failed turn leaves its wake waiting on him.
+   * interrupted because the owner stepped in. A failed turn leaves its wake waiting on him.
    */
   const settleHandledWakes = Effect.fn("RoutineService.settleHandledWakes")(function* (
     botThreadId: ThreadId,
@@ -1322,7 +1322,7 @@ const make = Effect.gen(function* () {
       failureSig = failureSignature(rawDiagnostic);
     }
     const classified = withModelFallback(rawClassified, runPromptText);
-    // Julio gets a brief every day, even a run that found nothing; a failed one keeps the gaps.
+    // The owner gets a brief every day, even a run that found nothing; a failed one keeps the gaps.
     // A dream run verifies the full unclipped reply against persisted launch evidence and never leaks raw failures.
     let result: RoutineRunOutcome = classified;
     if (brief) {
@@ -1358,7 +1358,7 @@ const make = Effect.gen(function* () {
       }
     }
     const title = shell?.title ?? "A routine";
-    // What a Bot raises on its own waits on Julio's list unless the run says he is needed now. A
+    // What a Bot raises on its own waits on the owner's list unless the run says he is needed now. A
     // heartbeat that fails is a failure too, but only its first failure in a row interrupts him.
     const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
     const heartbeat =

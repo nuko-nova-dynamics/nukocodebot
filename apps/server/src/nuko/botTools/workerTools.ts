@@ -6,7 +6,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 /**
  * The entries of its own list a Bot handed each worker when it started it, by kind and source. A
  * worker gets these and nothing else of the Bot's: workers read text from repos and pages that can
- * steer them, and a Bot's servers carry Julio's accounts. Names only; values stay in the vault.
+ * steer them, and a Bot's servers carry the owner's accounts. Names only; values stay in the vault.
  * Nuko's own table, created here rather than by a numbered migration, like `nuko_routines`.
  */
 export const ensureWorkerToolsTable = (sql: SqlClient.SqlClient) =>

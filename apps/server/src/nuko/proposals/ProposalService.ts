@@ -48,9 +48,9 @@ export interface CreateProposalInput {
 }
 
 /**
- * Proactive Bot proposals that wait on Julio. Matches `NukoBotChat`'s invariant: only Julio's
+ * Proactive Bot proposals that wait on the owner. Matches `NukoBotChat`'s invariant: only the owner's
  * clients decide proposals (`accept` / `dismiss`); the Bot MCP tool can only `propose`, `list`,
- * and `withdraw` pending rows without forging Julio's consent or permanently suppressing a key.
+ * and `withdraw` pending rows without forging the owner's consent or permanently suppressing a key.
  */
 export class ProposalService extends Context.Service<
   ProposalService,
@@ -125,7 +125,7 @@ export class ProposalService extends Context.Service<
 
 // Validated strictly as ASCII before lowercasing so Unicode case-folding (e.g. U+212A `K` -> `k`) cannot collide.
 const ASCII_DEDUP_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{2,79}$/u;
-// Owner-only Bot tools require a turn started by Julio's own message, not an autonomous wake turn.
+// Owner-only Bot tools require a turn started by the owner's own message, not an autonomous wake turn.
 const OWNER_ONLY_TOOL_PATTERN =
   /\b(?:t3_bot_create|t3_bot_projects_update|t3_bot_tools_update|t3_bot_notifications_update)\b/iu;
 

@@ -113,14 +113,14 @@ const make = Effect.gen(function* () {
   const nukoChatLine = makeNukoBotChatLine(engine, projections); // nuko: the list's latest line
   const nukoUserDelivery = Option.isSome(sql)
     ? makeNukoUserDeliveryProcessor({ sql: sql.value, engine, projections })
-    : null; // nuko: durable delivery outbox for Bot replies to Julio
-  // nuko: what each Bot owes Julio. Optional, so tests built without it still wake Bots.
+    : null; // nuko: durable delivery outbox for Bot replies to the owner
+  // nuko: what each Bot owes the owner. Optional, so tests built without it still wake Bots.
   const nukoOpenWork = yield* Effect.serviceOption(NukoOpenWork.OpenWork);
   const nukoOpenWorkOn = (
     run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
 
-  // nuko: Julio's answers to question cards reach their Bots. Optional, for the same tests.
+  // nuko: the owner's answers to question cards reach their Bots. Optional, for the same tests.
   const nukoQuestions = yield* Effect.serviceOption(NukoQuestionDelivery);
 
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
@@ -225,7 +225,7 @@ const make = Effect.gen(function* () {
     yield* forkParked(nukoHomeMoves.follow); // nuko:
     yield* forkParked(nukoBackup.follow); // nuko:
     if (Option.isSome(nukoQuestions)) yield* forkParked(nukoQuestions.value.follow); // nuko:
-    // nuko: a Bot whose own tools need Julio gets one Needs you item, list only.
+    // nuko: a Bot whose own tools need the owner gets one Needs you item, list only.
     if (Option.isSome(nukoBotTools)) {
       // nuko: a tool tried again starts in the Bot's next session, after any turn it is in.
       yield* forkParked(

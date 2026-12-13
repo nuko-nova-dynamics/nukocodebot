@@ -198,7 +198,7 @@ const greet: BotAct = {
   id: "hello-lift",
   seconds: 1.6,
   frame(p) {
-    // Hops up toward Julio and rocks hello.
+    // Hops up toward the owner and rocks hello.
     const jump = hop(p, 0, 0.55, 7);
     return {
       happy: p > 0.12 && p < 0.9,
@@ -242,7 +242,7 @@ const waiting: BotAct = {
   seconds: 2.4,
   still: 0.375,
   frame(p) {
-    // Needs Julio: stands a water bottle up on one end, raises that end like a hand, and waggles
+    // Needs the owner: stands a water bottle up on one end, raises that end like a hand, and waggles
     // it at him, "break time?"
     const wave = Math.sin(2 * Math.PI * 2 * p);
     const bottle = { opacity: 1, rotate: 8 - 8 * wave };

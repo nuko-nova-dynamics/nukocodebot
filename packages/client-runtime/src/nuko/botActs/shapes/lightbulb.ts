@@ -11,7 +11,7 @@ import {
 
 /**
  * The lightbulb: it lights up. While it works, a warm glow and a fan of rays snap on around its
- * globe; while it waits, a pull chain swings out for Julio. At rest it has its own small moves: a
+ * globe; while it waits, a pull chain swings out for the owner. At rest it has its own small moves: a
  * spark of an idea, a glint polished across the glass, and screwing itself in.
  */
 
@@ -222,7 +222,7 @@ const greet: BotAct = {
   id: "light-up",
   seconds: 1.8,
   frame(p) {
-    // Lights up at Julio with a hop and a fan of rays.
+    // Lights up at the owner with a hop and a fan of rays.
     const jump = hop(p, 0, 0.5, 5);
     const on = keys(p, [
       [0.08, 0],
@@ -281,7 +281,7 @@ const waiting: BotAct = {
   seconds: 2.4,
   still: 0.25,
   frame(p) {
-    // Needs Julio: its pull chain hangs out and swings toward him, "pull me", the bulb leaning
+    // Needs the owner: its pull chain hangs out and swings toward him, "pull me", the bulb leaning
     // after it. Unlit: it is waiting for his hand.
     const swing = Math.sin(2 * Math.PI * p);
     return {

@@ -480,7 +480,7 @@ interface LiveCorrectionPattern {
 const SERVER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /**
- * The owner's local time as the retired UTC rule names it: "Miami ET" on America/New_York (Julio's
+ * The owner's local time as the retired UTC rule names it: "Miami ET" on America/New_York (the owner's
  * installs, as before), else Intl's generic zone name ("PT", "Spain Time"), or "local time" on a
  * server kept in UTC.
  */
@@ -503,13 +503,13 @@ export const localTimeLabelSrc = (zone: string = SERVER_TIME_ZONE): string =>
         .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
         .replace(/\s+/gu, String.raw`\s+`)}${String.raw`(?:\s+time)?`}`;
 
-// The UTC rule as main wrote it. Tombstones match rule text exactly, so Julio's installs and any
+// The UTC rule as main wrote it. Tombstones match rule text exactly, so the owner's installs and any
 // America/New_York server keep this literal text (and its pattern) on every host zone.
 const UTC_RETIRED_TEXT_MIAMI = "Report timestamps in UTC instead of Miami ET";
 const keepsMiamiUtcRule = (zone: string): boolean =>
   zone === "America/New_York" || nukoOwner().name === "Julio";
 
-/** The retired UTC rule's text: main's literal text for Julio or America/New_York, else the zone's. */
+/** The retired UTC rule's text: main's literal text for the owner or America/New_York, else the zone's. */
 export const utcRetiredText = (zone: string = SERVER_TIME_ZONE): string =>
   keepsMiamiUtcRule(zone)
     ? UTC_RETIRED_TEXT_MIAMI
@@ -659,7 +659,7 @@ const LIVE_CORRECTION_PATTERNS: ReadonlyArray<LiveCorrectionPattern> = [
   },
 ];
 
-// General bot-behavior standing correction fallback for new operational rules Julio gives
+// General bot-behavior standing correction fallback for new operational rules the owner gives
 // (e.g. "dude stop leaving simulators running after tests", "never restart for every single pr").
 // Requires an explicit Bot-workflow target noun so generic code/app-setting commands stay fail-closed.
 const GENERAL_BOT_TARGET_RE =
@@ -696,7 +696,7 @@ const extractOwnerOwnText = (raw: string): string | null => {
     if (inFence || trimmed === "" || trimmed.startsWith(">")) continue;
     // Any pasted mail/log/wake/tool-output line anywhere in the message fails closed.
     if (FOREIGN_SOURCE_PREFIX_RE.test(trimmed)) return null;
-    // Strip quoted links while preserving any comment Julio typed inside a t3-citation link.
+    // Strip quoted links while preserving any comment the owner typed inside a t3-citation link.
     const withoutLinks = trimmed
       .replace(INLINE_QUOTED_LINK_RE, (_match, href: string) => {
         if (!href.startsWith("t3-citation://")) return " ";
@@ -763,7 +763,7 @@ const matchGeneralStandingCorrection = (
 };
 
 /**
- * Detects an affirmative standing correction in Julio's own words.
+ * Detects an affirmative standing correction in the owner's own words.
  * Fails closed on questions, conditionals, temporary overrides, preservation/mixed clauses,
  * quoted or foreign-source text, and secrets.
  */
@@ -830,7 +830,7 @@ export const detectLiveOwnerCorrection = (
   return null;
 };
 
-/** Returns true when Julio's message carries a live owner correction that RSI will record on commit. */
+/** Returns true when the owner's message carries a live owner correction that RSI will record on commit. */
 export const hasLiveOwnerCorrection = (messageText: string): boolean =>
   detectLiveOwnerCorrection(messageText) !== null;
 
@@ -1186,7 +1186,7 @@ const capturePriorOffendingBotOutput = Effect.fn("NukoRsi.capturePriorOffendingB
 const MAX_SEEN_CORRECTION_MESSAGES = 500;
 const seenCorrectionMessages = new Set<string>();
 
-/** Records a live owner correction from an accepted Julio turn, deduplicated by messageId. */
+/** Records a live owner correction from an accepted owner turn, deduplicated by messageId. */
 export const nukoRecordLiveOwnerCorrection = Effect.fn("NukoRsi.recordLiveOwnerCorrection")(
   function* (
     botThreadId: ThreadId,

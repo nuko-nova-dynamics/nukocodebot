@@ -1,5 +1,5 @@
 /**
- * When open work and links wake a Bot or reach Julio. Change them here.
+ * When open work and links wake a Bot or reach the owner. Change them here.
  *
  * `NUKO_OPEN_WORK_TIME_SCALE` divides every time below, for a manual test with two servers
  * (60 turns ten minutes into ten seconds). Never set it on a real server.
@@ -17,7 +17,7 @@ const scaled = (ms: number) => Math.max(1_000, Math.round(ms / scale));
 export const OPEN_WORK_THRESHOLDS = {
   /** An item that ended and was not reported wakes its Bot once, naming it. */
   unreportedWakeMs: scaled(10 * MINUTE),
-  /** Still unreported this long after it ended: it goes on Julio's list as finished, not reported. */
+  /** Still unreported this long after it ended: it goes on the owner's list as finished, not reported. */
   unreportedEscalateMs: scaled(60 * MINUTE),
   /** Running with no activity on its thread this long: it wakes its Bot once as stalled. */
   stalledMs: scaled(45 * MINUTE),

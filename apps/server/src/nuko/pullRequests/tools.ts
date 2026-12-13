@@ -253,7 +253,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       : undefined;
   if (callerId === undefined) return undefined;
 
-  // 1. Active Bot turn started by Julio: an explicit hold always wins immediately.
+  // 1. Active Bot turn started by the owner: an explicit hold always wins immediately.
   const activeDerived = yield* nukoDeriveBotTurnTaskGrant(callerId);
   const activeTurnGrant = activeDerived?.grant;
   if (activeTurnGrant?.mergeWithheld === true) {
@@ -370,7 +370,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     return { kind: "unrequested" };
   }
 
-  // Compare timestamps when both bundle and OpenWork carry a Julio-derived grant so a newer
+  // Compare timestamps when both bundle and OpenWork carry an owner-derived grant so a newer
   // follow-up ("go ahead and merge" or "don't merge") wins; ties fail closed to withheld.
   const grantTs = (grant: MergeTaskGrant | null | undefined): number =>
     grant !== undefined && grant !== null && "grantedAtMs" in grant ? (grant.grantedAtMs ?? 0) : 0;
@@ -379,14 +379,14 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       bundleGrant?.kind === "withheld" ? grantTs(bundleGrant) : -1,
       openWorkGrant?.kind === "withheld" ? grantTs(openWorkGrant) : -1,
     );
-    const newerJulio = [bundleGrant, openWorkGrant].find(
+    const newerOwner = [bundleGrant, openWorkGrant].find(
       (grant): grant is Extract<MergeTaskGrant, { readonly kind: "julio" }> =>
         grant !== undefined &&
         grant !== null &&
         grant.kind === "julio" &&
         grantTs(grant) > withheldTs,
     );
-    return newerJulio ?? { kind: "withheld", grantedAtMs: withheldTs };
+    return newerOwner ?? { kind: "withheld", grantedAtMs: withheldTs };
   }
   if (bundleGrant?.kind === "julio" || openWorkGrant?.kind === "julio") {
     const turnMatchesPr =
@@ -448,7 +448,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     environmentId: input.environmentId,
     callerIsChief,
   });
-  // A pull request Nuko cannot read cannot pass the gate: it goes to Julio with the proof.
+  // A pull request Nuko cannot read cannot pass the gate: it goes to the owner with the proof.
   if (read._tag === "Failure") {
     return {
       pullRequest: { url: input.pullRequestUrl, title: "", headSha: "", baseRef: "", baseSha: "" },

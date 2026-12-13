@@ -149,7 +149,7 @@ export interface HeartbeatSnapshot {
     | undefined;
   /** Null when this Bot does not see Nuko's nightly jobs, or nothing could be read. */
   readonly nuko: ReadonlyArray<string> | null;
-  /** The chief's view of Julio's open pull requests; null for other Bots. */
+  /** The chief's view of the owner's open pull requests; null for other Bots. */
   readonly pullRequests?:
     | { readonly open: ReadonlyArray<OpenPullRequest>; readonly total: number }
     | { readonly error: string }
@@ -492,7 +492,7 @@ const capHeartbeatText = (text: string, max: number): string => {
   return `${text.slice(0, lineEnd > 0 ? lineEnd : budget)}${notice}`;
 };
 
-/** What the server adds to a heartbeat run: how to work, when Julio hears now, and the snapshot. */
+/** What the server adds to a heartbeat run: how to work, when the owner hears now, and the snapshot. */
 export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string =>
   capHeartbeatText(heartbeatRunTextUncapped(snapshot), HEARTBEAT_TEXT_MAX_CHARS);
 
@@ -820,7 +820,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     ...(lastReportedHeartbeat === null ? {} : { lastReportedHeartbeat }),
     nuko: maintenance?.lines ?? null,
     ...(rsiSummary === null ? {} : { rsiSummary }),
-    // The chief watches every repository Julio works in, so only its heartbeat reads them.
+    // The chief watches every repository the owner works in, so only its heartbeat reads them.
     pullRequests:
       config?.chief === true
         ? yield* openPullRequests.pipe(

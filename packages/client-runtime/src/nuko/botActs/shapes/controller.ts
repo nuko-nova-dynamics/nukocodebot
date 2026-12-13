@@ -138,7 +138,7 @@ const greet: BotAct = {
   id: "press-hello",
   seconds: 1.6,
   frame(p) {
-    // Taps A twice, hello, with a hop toward Julio.
+    // Taps A twice, hello, with a hop toward the owner.
     const jump = hop(p, 0, 0.46, 5);
     return {
       happy: p > 0.12 && p < 0.88,
@@ -194,7 +194,7 @@ const waiting: BotAct = {
   still: 0.125,
   frame(p) {
     // Player two, over here: it holds its cable up out of its top, plug and all, waving it at
-    // Julio, its right grip lifted like a hand and its A button offered.
+    // The owner, its right grip lifted like a hand and its A button offered.
     const wave = Math.sin(2 * Math.PI * 2 * p);
     return {
       look: { x: 0, y: 0 },

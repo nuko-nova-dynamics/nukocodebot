@@ -265,7 +265,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     Effect.orElseSucceed(() => false),
   );
 
-  // A card answer is Julio's words once it reached the Bot; one no provider took waits on Send
+  // A card answer is the owner's words once it reached the Bot; one no provider took waits on Send
   // again. Unknown: leave every card answer out.
   const deliveredAnswers = yield* deliveredAnswerMessageIds(sql, input.botThreadId).pipe(
     Effect.orElseSucceed(() => new Set<string>()),
@@ -301,7 +301,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
         )`
       : sql`messages.thread_id = ${input.botThreadId}`;
 
-  // Apply nukoIsJulioMessage to the stored provenance before either search spends its candidate
+  // Apply nukoIsJulioMessage (the owner's-message check) to the stored provenance before either search spends its candidate
   // budget. The projection codec omits absent optional fields; an explicit JSON null is invalid.
   // A missing source alone is allowed for legacy rows that explicitly record the owner.
   const julioMessage = sql`(
@@ -332,7 +332,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
         ? sql`messages.role = 'assistant'`
         : sql`(messages.role = 'assistant' OR ${julioMessage})`;
 
-  // Flag worker/routine threads, server wakes, and assistant replies to automated wakes so they demote below Julio's interactive turns.
+  // Flag worker/routine threads, server wakes, and assistant replies to automated wakes so they demote below the owner's interactive turns.
   const automatedExpr = sql`
     CASE
       WHEN messages.thread_id <> ${input.botThreadId} THEN 1

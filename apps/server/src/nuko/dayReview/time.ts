@@ -1,4 +1,4 @@
-/** Julio is in Miami: every time the day review shows a person is Eastern time, labeled ET. */
+/** The owner is in Miami: every time the day review shows a person is Eastern time, labeled ET. */
 const MIAMI = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
   month: "short",

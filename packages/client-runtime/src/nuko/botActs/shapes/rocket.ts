@@ -292,7 +292,7 @@ const greet: BotAct = {
   id: "hello-hop",
   seconds: 1.8,
   frame(p) {
-    // A quick puff of the engine lifts it toward Julio, rocking hello.
+    // A quick puff of the engine lifts it toward the owner, rocking hello.
     const lift = hop(p, 0.02, 0.8, 6);
     const power = 0.8 * bump(p, 0.08, 0.5);
     return {
@@ -330,7 +330,7 @@ const waiting: BotAct = {
   seconds: 2.4,
   still: 0.375,
   frame(p) {
-    // Needs Julio: engine off, it raises a fin like a hand and waves it at him, leaning his way.
+    // Needs the owner: engine off, it raises a fin like a hand and waves it at him, leaning his way.
     const wave = Math.sin(2 * Math.PI * 2 * p);
     return {
       look: { x: 0, y: 0 },

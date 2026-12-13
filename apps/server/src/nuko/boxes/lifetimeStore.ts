@@ -17,10 +17,10 @@ export interface BoxLifetimeRow {
   readonly turn_ended_at: string | null;
   readonly settled_at: string | null;
   readonly last_pr_check_at: string | null;
-  /** Why the box is kept against the rules (work that would be lost), until Julio decides. */
+  /** Why the box is kept against the rules (work that would be lost), until the owner decides. */
   readonly held_reason: string | null;
   readonly held_question_id: string | null;
-  /** Julio said keep it: no automatic delete, the sweep included. */
+  /** The owner said keep it: no automatic delete, the sweep included. */
   readonly kept_by_julio: number;
   readonly delete_reason: string | null;
   readonly archive_path: string | null;

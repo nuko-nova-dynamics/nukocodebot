@@ -23,7 +23,7 @@ const rect = (x: number, y: number, w: number, h: number, r: number) =>
   `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
 
 const FLASH: readonly [number, number] = [79, 24];
-/** A wedge of cheese, two holes cut through it: what it holds up for Julio, "say cheese". */
+/** A wedge of cheese, two holes cut through it: what it holds up for the owner, "say cheese". */
 const hole = (x: number, y: number, r: number) =>
   `M${x - r} ${y}A${r} ${r} 0 1 0 ${x + r} ${y}A${r} ${r} 0 1 0 ${x - r} ${y}Z`;
 const CHEESE = `M67 23L89 7.5Q93 5.5 93 9.5V23.5Q93 27 89.5 27H70Q66 27 67 23Z${hole(85, 19, 2.6)}${hole(76, 22.5, 1.9)}`;
@@ -135,7 +135,7 @@ const pan: BotAct = {
   id: "pan-focus",
   seconds: 3.8,
   frame(p) {
-    // Pans left and focuses, pans right and focuses, and comes back to Julio.
+    // Pans left and focuses, pans right and focuses, and comes back to the owner.
     const yaw = keys(p, [
       [0.04, 0],
       [0.16, -0.5],
@@ -183,7 +183,7 @@ const greet: BotAct = {
   id: "selfie",
   seconds: 1.6,
   frame(p) {
-    // Hops up and snaps Julio.
+    // Hops up and snaps the owner.
     const jump = hop(p, 0, 0.4, 5);
     return {
       happy: p > 0.36 && p < 0.9,
@@ -234,7 +234,7 @@ const waiting: BotAct = {
   seconds: 2.4,
   still: 0.375,
   frame(p) {
-    // Needs Julio: holds up a wedge of cheese from behind its corner and waggles it, leaning in
+    // Needs the owner: holds up a wedge of cheese from behind its corner and waggles it, leaning in
     // toward him with a wink, "say cheese".
     const rock = Math.sin(2 * Math.PI * 2 * p);
     return {

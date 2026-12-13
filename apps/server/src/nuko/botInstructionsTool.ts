@@ -105,7 +105,7 @@ const Version = Schema.Struct({
 const Success = Schema.Struct({
   instructions: Schema.optional(Schema.String),
   versions: Schema.optional(Schema.Array(Version)),
-  /** Shown to Julio in the chat as the Bot's message, like send_to_user. */
+  /** Shown to the owner in the chat as the Bot's message, like send_to_user. */
   sentMessage: Schema.optional(Schema.String),
   next: Schema.optional(Schema.String),
   ...NukoChatOutputFields,
@@ -154,7 +154,7 @@ const section = (title: string, mark: string, entries: ReadonlyArray<string>, bu
 };
 
 /**
- * What a turn Julio did not start changed, as the Bot's message to him: such a turn may come from
+ * What a turn the owner did not start changed, as the Bot's message to him: such a turn may come from
  * a worker's or a web page's text, so he always sees the change and how to undo it.
  */
 export const nukoInstructionsChangeNotice = (before: string, after: string): string => {
@@ -196,7 +196,7 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
   );
   const unreadable = () => failure("Your instructions could not be read.");
   const turn = yield* callerTurn(threads, callerId);
-  /** What Julio is told about a saved change: by the Bot in his own turn, else by a notice. */
+  /** What the owner is told about a saved change: by the Bot in his own turn, else by a notice. */
   const saved = (before: string, next: string) =>
     callerTurn(threads, callerId).pipe(
       Effect.map((now): typeof Success.Type =>

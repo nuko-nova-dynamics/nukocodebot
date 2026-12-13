@@ -181,7 +181,7 @@ export const evaluateTier0 = (
   if (candidate.isBot) {
     return leave("is_bot_thread");
   }
-  // Never settle threads Julio / a human started himself, including user-created forks.
+  // Never settle threads the owner / a human started himself, including user-created forks.
   if (candidate.createdBy === "user" && candidate.deliveryKind !== "routine") {
     return leave("user_started");
   }

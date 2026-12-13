@@ -49,7 +49,7 @@ export interface DayReviewThread {
   readonly brief: string;
   /** Last answer, masked and truncated. */
   readonly finalReport: string;
-  /** Julio's own attested messages inside the thread after its brief, masked and truncated. */
+  /** the owner's own attested messages inside the thread after its brief, masked and truncated. */
   readonly julioMessages: ReadonlyArray<string>;
   readonly isCodexReview: boolean;
   /** Raw (unmasked) texts never leave the collector; this flags that one held a secret. */

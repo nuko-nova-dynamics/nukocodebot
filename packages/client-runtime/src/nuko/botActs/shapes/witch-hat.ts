@@ -11,8 +11,8 @@ import {
 
 /**
  * The witch hat: a pointed hat with a dark band and a gold buckle. It floats up on its own magic,
- * casts sparkles from its bent tip, waves its broom at Julio when it needs him, and works its
- * magic with a ring of stars circling it. It never turns far, so its face stays on Julio; as it turns a little, the band
+ * casts sparkles from its bent tip, waves its broom at the owner when it needs him, and works its
+ * magic with a ring of stars circling it. It never turns far, so its face stays on the owner; as it turns a little, the band
  * narrows with the body and the buckle slides round with the front.
  */
 
@@ -30,7 +30,7 @@ const SPARKS: ReadonlyArray<{ id: string; at: readonly [number, number]; r: numb
   { id: "sparkRight", at: [91, 48], r: 7.5 },
 ];
 
-// The broom it waves at Julio while it waits, drawn upright and leaned out past the brim's left end.
+// The broom it waves at the owner while it waits, drawn upright and leaned out past the brim's left end.
 const BROOM_HANDLE = "M13.8 30H18.2V84H13.8Z";
 const BROOM_BRISTLES = "M16 33C10 33 6 23 7 9L11 15L13 7L16 14L19 7L21 15L25 9C26 23 22 33 16 33Z";
 const BROOM_LEAN = -14;
@@ -242,7 +242,7 @@ const waiting: BotAct = {
   still: 0.125,
   seconds: 2.8,
   frame(p) {
-    // Needs Julio: tips its brim toward him and waves its broom up beside it, "over here".
+    // Needs the owner: tips its brim toward him and waves its broom up beside it, "over here".
     const wave = Math.sin(2 * Math.PI * 2 * p);
     const broom = { opacity: 1, rotate: 8 * wave };
     return {

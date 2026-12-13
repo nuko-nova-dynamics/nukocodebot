@@ -3,11 +3,11 @@ import * as Schema from "effect/Schema";
 import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "../baseSchemas.ts";
 
 /**
- * Open items a Bot's config carries besides the ones on Julio's list, which it always carries
+ * Open items a Bot's config carries besides the ones on the owner's list, which it always carries
  * (Dismiss and reports bound them); the server keeps the rest.
  */
 export const NUKO_OPEN_WORK_SHOWN_MAX = 20;
-/** Recently closed items it carries, so Julio sees what a Bot waived. */
+/** Recently closed items it carries, so the owner sees what a Bot waived. */
 export const NUKO_OPEN_WORK_CLOSED_SHOWN_MAX = 5;
 const NUKO_OPEN_WORK_REASON_MAX_CHARS = 200;
 const NUKO_OPEN_WORK_TITLE_MAX_CHARS = 120;
@@ -17,7 +17,7 @@ export const NukoOpenWorkDismissRound = Schema.Int.check(Schema.isGreaterThanOrE
 
 /**
  * Where an item stands. `ended`: the work stopped (completed, failed, interrupted or cancelled)
- * and the Bot has not told Julio the outcome yet. `closed`: closed without a report, with a
+ * and the Bot has not told the owner the outcome yet. `closed`: closed without a report, with a
  * reason, shown for a while. Reported items leave the list.
  */
 export const NukoOpenWorkState = Schema.Literals(["running", "needsInput", "ended", "closed"]);
@@ -34,7 +34,7 @@ export const NukoOpenWorkOutcome = Schema.Literals([
 export type NukoOpenWorkOutcome = typeof NukoOpenWorkOutcome.Type;
 
 /**
- * One thread a Bot started or handed work to, which the Bot owes Julio a result for. Only the
+ * One thread a Bot started or handed work to, which the Bot owes the owner a result for. Only the
  * server writes it.
  */
 export const NukoOpenWorkItem = Schema.Struct({
@@ -54,9 +54,9 @@ export const NukoOpenWorkItem = Schema.Struct({
   changedAt: IsoDateTime,
   /** Running with no activity for a long time. */
   stalled: Schema.optional(Schema.Literal(true)),
-  /** Ended long ago and still not reported: it is on Julio's list. */
+  /** Ended long ago and still not reported: it is on the owner's list. */
   unreported: Schema.optional(Schema.Literal(true)),
-  /** When it went on Julio's list. */
+  /** When it went on the owner's list. */
   listedAt: Schema.optional(IsoDateTime),
   /** An exact listed round this server can dismiss, absent on older servers and other rows. */
   dismissRound: Schema.optional(NukoOpenWorkDismissRound),

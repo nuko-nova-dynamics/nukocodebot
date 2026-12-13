@@ -3,7 +3,7 @@ import { type BotAct, type BotRig, type RigPart, bump, span, wobble } from "../t
 
 /**
  * The brain: it thinks. Thought bubbles rise from its top corner as it ponders, rays burst over it
- * when it has an idea, sparks crackle at its sides while it works, and when it needs Julio it holds
+ * when it has an idea, sparks crackle at its sides while it works, and when it needs the owner it holds
  * up a speech bubble with a question mark. Every prop rests hidden.
  */
 
@@ -27,7 +27,7 @@ const ray = (cx: number, cy: number, angle: number, from: number, to: number, wi
 const SPARK = "#f59e0b";
 const RAY_CENTER: readonly [number, number] = [50, 36];
 
-// The question Julio is asked: a speech bubble held up at its top corner, with a "?" in it.
+// The question the owner is asked: a speech bubble held up at its top corner, with a "?" in it.
 const ASK_BUBBLE =
   "M80 -4H94A6 6 0 0 1 100 2V17A6 6 0 0 1 94 23H84L77 29L78.5 23A6 6 0 0 1 74 17V2A6 6 0 0 1 80 -4Z";
 const ASK_MARK =
@@ -235,7 +235,7 @@ const waiting: BotAct = {
   still: 0.25,
   seconds: 2.8,
   frame(p) {
-    // Needs Julio: leans toward him and holds up a speech bubble with a question for him, which
+    // Needs the owner: leans toward him and holds up a speech bubble with a question for him, which
     // bobs gently.
     const bob = Math.sin(2 * Math.PI * p);
     const held = { opacity: 1, y: -1.5 * bob, rotate: 3 * bob };

@@ -68,7 +68,7 @@ export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, 
 
 /**
  * Bots whose routine runs wake them only when needed, the routines they own, the cards in their
- * chats that wait on Julio, the open work each one owes him, and the outside sources that start
+ * chats that wait on the owner, the open work each one owes him, and the outside sources that start
  * routines.
  */
 export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R>) =>

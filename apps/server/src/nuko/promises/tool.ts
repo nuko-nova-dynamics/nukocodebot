@@ -130,7 +130,7 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
       : { promises };
   }
 
-  // Text from a worker, a web page or mail must not put words in Julio's mouth, so only his own
+  // Text from a worker, a web page or mail must not put words in the owner's mouth, so only his own
   // message records or settles a promise. A brief that read mail is such text too.
   const turn = yield* nukoCallerTurn(threads, callerId);
   if (turn.runId === null) return yield* failure("This turn could not be read.");

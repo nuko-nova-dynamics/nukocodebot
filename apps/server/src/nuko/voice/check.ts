@@ -21,13 +21,13 @@ const VOICE_CHECK_TITLE = "Voice check";
 /** The check's saved prompt, naming the owner; a run renders it for the owner at that time. */
 export const VOICE_CHECK_PROMPT = "Compare this week's drafts with what {{owner}} sent.";
 const voiceCheckPrompt = () => renderOwnerText(VOICE_CHECK_PROMPT);
-/** Sunday evening, server-local time. Julio changes it on the Routines tab. */
+/** Sunday evening, server-local time. The owner changes it on the Routines tab. */
 const VOICE_CHECK_SCHEDULE = { type: "fixed_time", timeOfDay: "18:00", weekdays: [0] } as const;
 const LOOKBACK_DAYS = 7;
 const RECENT_RUNS = 200;
 const MAX_DRAFTS = 15;
 
-/** One row once the chief's voice check was made, so one Julio deleted is never made again. */
+/** One row once the chief's voice check was made, so one the owner deleted is never made again. */
 export const ensureVoiceCheckTable = (sql: SqlClient.SqlClient) =>
   sql`
     CREATE TABLE IF NOT EXISTS nuko_voice_check (
@@ -248,12 +248,12 @@ export const VOICE_CHECK_INSUFFICIENT_PAIRS_REASON = "Fewer than 2 edited draft 
 /**
  * Deterministic pre-gate for weekly voice checks: the prompt requires at least two edited pairs to
  * propose any style update, so when fewer than two pairs exist and no gap must be surfaced to
- * Julio, skip launching a worker LLM entirely.
+ * The owner, skip launching a worker LLM entirely.
  */
 export const shouldSkipVoiceCheck = (replies: DraftReplies): string | null =>
   replies.pairs.length < 2 && replies.gap === null ? VOICE_CHECK_INSUFFICIENT_PAIRS_REASON : null;
 
-/** A run with nothing to compare reports why, so Julio learns the check was skipped. */
+/** A run with nothing to compare reports why, so the owner learns the check was skipped. */
 export const voiceCheckSkippedText = (reason: string) => {
   const why = reason.trim().replace(/\.$/, "");
   return [

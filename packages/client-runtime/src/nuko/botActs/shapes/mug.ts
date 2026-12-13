@@ -66,7 +66,7 @@ const parts: ReadonlyArray<RigPart> = [
     origin: [50, 30],
     rest: { opacity: 0 },
   },
-  // A tea bag's string and tag, held up over the rim for Julio while it waits.
+  // A tea bag's string and tag, held up over the rim for the owner while it waits.
   {
     id: "teaString",
     layer: "back",
@@ -157,7 +157,7 @@ const greet: BotAct = {
   id: "cheers",
   seconds: 1.8,
   frame(p) {
-    // A hop and a tip toward Julio, with a puff of steam.
+    // A hop and a tip toward the owner, with a puff of steam.
     const jump = hop(p, 0, 0.5, 6);
     return {
       happy: p > 0.1 && p < 0.88,
@@ -192,7 +192,7 @@ const waiting: BotAct = {
   seconds: 2.4,
   still: 0.125,
   frame(p) {
-    // A cup ready for Julio: it holds its tea bag's tag up over the rim and waggles it, turns its
+    // A cup ready for the owner: it holds its tea bag's tag up over the rim and waggles it, turns its
     // handle his way, leans in, and nudges toward him twice.
     const nudge = Math.max(0, Math.sin(2 * Math.PI * 2 * p));
     const tag = { opacity: 1, rotate: -8 * Math.sin(2 * Math.PI * 2 * p) };

@@ -105,7 +105,7 @@ const isEnded = Schema.is(Schema.Struct({ ended: Schema.Boolean }));
 // Graphiti reads each episode with several model calls, and may queue it behind others first.
 const WRITE_TIMEOUT_MS = 300_000;
 const OUTBOX_LIMIT = 50;
-// What a Bot wrote matters less than what Julio said, and each character costs model time.
+// What a Bot wrote matters less than what the owner said, and each character costs model time.
 const BOT_LINE_LIMIT = 4_000;
 const LINE_LIMIT = 12_000;
 

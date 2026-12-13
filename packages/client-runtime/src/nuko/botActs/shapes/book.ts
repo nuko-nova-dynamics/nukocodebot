@@ -13,7 +13,7 @@ import {
 /**
  * The open book: it reads, dozes, and turns its pages while it works. A white page lies hidden
  * over the right half and turns over the spine to the left, showing only while it is lifted; a red
- * ribbon bookmark hides at the top of the spine and is held up to Julio when it needs him. The book
+ * ribbon bookmark hides at the top of the spine and is held up to the owner when it needs him. The book
  * snaps shut and open by squeezing toward its spine.
  */
 
@@ -178,10 +178,10 @@ const working: BotAct = {
 const waiting: BotAct = {
   id: "bookmark",
   seconds: 2.2,
-  // The ribbon up and swung toward Julio.
+  // The ribbon up and swung toward the owner.
   still: 0.25,
   frame(p) {
-    // Needs Julio: holds its red ribbon bookmark up from the spine and waves it at him, leaning his
+    // Needs the owner: holds its red ribbon bookmark up from the spine and waves it at him, leaning his
     // way.
     const wave = Math.sin(2 * Math.PI * p);
     return {

@@ -347,7 +347,7 @@ export function botAvatarThinkingBadge(state: AvatarState, size: number): boolea
 const PERK_S = 3.2;
 
 /**
- * A Bot that needs Julio: eyes open and on him, head a little tilted, and every few seconds a
+ * A Bot that needs the owner: eyes open and on him, head a little tilted, and every few seconds a
  * small perk up onto its toes, like a raised hand. It replaces the renderer's `waiting` pose, whose
  * slit eyes and sighs read as bored.
  */

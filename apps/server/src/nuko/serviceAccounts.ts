@@ -17,7 +17,7 @@ export const SERVICE_ACCOUNTS_DEFAULT_SUMMARY =
 
 /**
  * Shared service-to-account-to-browser map read by every Bot before browser or desktop work.
- * Empty until a Bot records a mapping; an install from before the owner setting gets Julio's
+ * Empty until a Bot records a mapping; an install from before the owner setting gets the owner's
  * rows written to the note once (ownerMigration.ts).
  */
 const NUKO_DEFAULT_SERVICE_ACCOUNTS_BODY = `# Service Accounts and Browsers

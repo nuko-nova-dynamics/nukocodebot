@@ -185,7 +185,7 @@ const waiting: BotAct = {
   // Its arm at the top of a wave.
   still: 0.125,
   frame(p) {
-    // Needs Julio: holds an arm up and waves it at him, leaning his way.
+    // Needs the owner: holds an arm up and waves it at him, leaning his way.
     return {
       look: { x: 0, y: 0.05 },
       body: { rotate: -4 },

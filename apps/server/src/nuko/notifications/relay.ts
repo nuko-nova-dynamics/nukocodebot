@@ -86,7 +86,7 @@ const forPerson = (threads: Threads, threadId: ThreadId, request: { id: string; 
           Effect.catchCause(() => Effect.succeed(false)),
         );
 
-/** The newest routine change of a Bot's that waits for Julio, if any. */
+/** The newest routine change of a Bot's that waits for the owner, if any. */
 const pendingRoutine = Effect.fnUntraced(function* (botId: ThreadId) {
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   if (Option.isNone(sql)) return null;
@@ -101,7 +101,7 @@ const pendingRoutine = Effect.fnUntraced(function* (botId: ThreadId) {
   );
 });
 
-// Republishes already asked for, so each approval is republished once when it becomes Julio's.
+// Republishes already asked for, so each approval is republished once when it becomes the owner's.
 const republishing = new Set<string>();
 let watchingRoutines = false;
 
@@ -162,7 +162,7 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
   const ownConfig = nukoIsBot(source) ? source.botConfig : undefined;
   const now = yield* Clock.currentTimeMillis;
   if (ownConfig != null) {
-    // A Bot that asked Julio about a worker's approval: that worker's card can show now.
+    // A Bot that asked the owner about a worker's approval: that worker's card can show now.
     for (const question of ownConfig.approvalQuestions ?? []) {
       if ("environmentId" in question && question.environmentId !== undefined) continue;
       const key = `asked:${question.threadId}:${question.requestId}`;

@@ -12,9 +12,9 @@ import { chooseToolFreeModel } from "./standby/generation.ts";
 import { ownerWords } from "./owner.ts";
 
 /**
- * What Julio's saved rules say about one action the server already lets the Bot decide.
+ * What the owner's saved rules say about one action the server already lets the Bot decide.
  * `none`: no rule covers it, so the Bot decides as before. `allow`: approve it without the Bot.
- * `ask`: only Julio may accept it. Rules never see an action a hard gate kept for Julio.
+ * `ask`: only the owner may accept it. Rules never see an action a hard gate kept for the owner.
  */
 export type NukoRuleDecision =
   | { readonly kind: "none" }

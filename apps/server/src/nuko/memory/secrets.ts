@@ -148,7 +148,7 @@ export const quotesHoldSecretValue = (text: string): boolean =>
 
 /**
  * Text that shows a secret's value. Text that only names a credential file or command holds
- * none, so what Julio reads (a preview, an alert, a progress line) and the quote of his words a
+ * none, so what the owner reads (a preview, an alert, a progress line) and the quote of his words a
  * worker receives are judged by this, not by `holdsSecret`.
  */
 export function holdsSecretValue(text: string): boolean {

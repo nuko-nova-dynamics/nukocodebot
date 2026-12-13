@@ -1,6 +1,6 @@
 import { nukoBotTurnMarkers } from "@t3tools/contracts";
 
-/** The owner's words this guidance needs: "Julio's" and "his", or "Alex's" and "their". */
+/** The owner's words this guidance needs: "the owner's" and "his", or "Alex's" and "their". */
 export interface NukoOwnerWords {
   readonly possessive: string;
   readonly their: string;

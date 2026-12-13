@@ -395,7 +395,7 @@ const waiting: BotAct = {
   seconds: 2.8,
   still: 0.4,
   frame(p) {
-    // Needs Julio: raises a paw toward him, like a hand up, and taps it twice before putting it
+    // Needs the owner: raises a paw toward him, like a hand up, and taps it twice before putting it
     // down. Its tail tip twitches.
     const up = keys(p, [
       [0.06, 0],

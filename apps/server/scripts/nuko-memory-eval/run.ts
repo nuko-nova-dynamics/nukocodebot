@@ -281,7 +281,7 @@ if (suites.has("coverage")) {
   if (args["state-db"] === undefined) throw new Error("--suite coverage needs --state-db <copy>.");
   const coverage = await coverageReport(args["state-db"], args.since);
   say();
-  say("## Write coverage (Julio's messages that reached the learning engines)");
+  say("## Write coverage (the owner's messages that reached the learning engines)");
   say();
   for (const line of coverage.lines) say(line);
   report.coverage = coverage.data;

@@ -54,7 +54,7 @@ const NUKO_BOT_QUESTION_OPTION_DETAIL_MAX_CHARS = 200;
 export const NUKO_BOT_QUESTION_ANSWER_MAX_CHARS = 4_000;
 export const NUKO_BOT_QUESTION_OPTIONS_MAX = 6;
 
-// One line each: the answer quotes the label, and a line break could pass for Julio's own words.
+// One line each: the answer quotes the label, and a line break could pass for the owner's own words.
 const OneLine = Schema.isPattern(/^[^\r\n\u0085\u2028\u2029]*$/u, {
   message: "Keep it on one line.",
 });
@@ -105,14 +105,14 @@ export const NukoBotDraftAttachment = Schema.Struct({
     }),
     /** A file the Bot sent to a Behest upload link. */
     Schema.Struct({ type: Schema.Literal("behest-upload"), uploadId: DraftRef }),
-    /** A file Julio added on the card, held by this server until the email goes. */
+    /** A file the owner added on the card, held by this server until the email goes. */
     Schema.Struct({ type: Schema.Literal("nuko"), attachmentId: DraftRef }),
   ]),
 });
 export type NukoBotDraftAttachment = typeof NukoBotDraftAttachment.Type;
 
 /**
- * The mail fields of an email the server sends through Behest when Julio presses Send. Julio can
+ * The mail fields of an email the server sends through Behest when the owner presses Send. The owner can
  * change the mailbox it goes from, the recipients and the files; never what it replies to.
  */
 export const NukoBotDraftMail = Schema.Struct({
@@ -148,13 +148,13 @@ export const NukoBotDraftMail = Schema.Struct({
 export type NukoBotDraftMail = typeof NukoBotDraftMail.Type;
 
 /**
- * An email or message a Bot wants to send, shown on its question card for Julio to edit. Send on
+ * An email or message a Bot wants to send, shown on its question card for the owner to edit. Send on
  * the card is his approval: it answers the card with the draft as he left it.
  */
 export const NukoBotDraft = Schema.Struct({
   kind: Schema.Literals(["email", "message"]),
   /**
-   * Who gets it, as one line. With `mail`, the server writes it from `mail.to`; without, Julio
+   * Who gets it, as one line. With `mail`, the server writes it from `mail.to`; without, the owner
    * cannot change it on the card.
    */
   to: Schema.String.check(
@@ -213,26 +213,26 @@ export const NukoBotChatEvent = Schema.Union([
     members: Schema.Array(NukoBotGroupMember),
     text: Schema.String.check(Schema.isMaxLength(4_000)),
   }),
-  /** `saveId` only when Julio started the turn: then the chat offers Undo. */
+  /** `saveId` only when the owner started the turn: then the chat offers Undo. */
   Schema.Struct({
     kind: Schema.Literal("memory"),
     memory: Schema.Literals(["own", "shared"]),
     text: Schema.String.check(Schema.isMaxLength(1_000)),
     saveId: Schema.optional(NukoMemorySaveId),
   }),
-  /** A change to its own instructions that waits for Julio's Update or Not now. */
+  /** A change to its own instructions that waits for the owner's Update or Not now. */
   Schema.Struct({
     kind: Schema.Literal("instructions"),
     proposalId: NukoInstructionsProposalId,
     reason: Line,
-    /** Julio's own words each time he corrected the Bot on this point, oldest first. */
+    /** the owner's own words each time he corrected the Bot on this point, oldest first. */
     corrections: Schema.optional(Schema.Array(Line).check(Schema.isMaxLength(3))),
     /** Update also saves the added lines to shared memory, for every Bot. */
     forAllBots: Schema.optional(Schema.Boolean),
-    /** A change to Julio's voice profile, which every Bot reads, instead of the Bot's instructions. */
+    /** A change to the owner's voice profile, which every Bot reads, instead of the Bot's instructions. */
     target: Schema.optional(Schema.Literal("voice")),
   }),
-  /** A proactive suggestion the Bot queued for Julio's Accept or Dismiss. */
+  /** A proactive suggestion the Bot queued for the owner's Accept or Dismiss. */
   Schema.Struct({
     kind: Schema.Literal("proactive_proposal"),
     proposalId: TrimmedNonEmptyString,
@@ -241,7 +241,7 @@ export const NukoBotChatEvent = Schema.Union([
     rationale: Schema.String.check(Schema.isMaxLength(600)),
     proposedAction: Schema.String.check(Schema.isMaxLength(500)),
   }),
-  /** A question for Julio with 2 to 6 options; he picks one (or several) or types his own answer. */
+  /** A question for the owner with 2 to 6 options; he picks one (or several) or types his own answer. */
   Schema.Struct({
     kind: Schema.Literal("question"),
     questionId: NukoBotQuestionId,
@@ -254,7 +254,7 @@ export const NukoBotChatEvent = Schema.Union([
     /** An email or message to send: the card shows it to edit, with Send and Discard. */
     draft: Schema.optional(NukoBotDraft),
   }),
-  /** Workers' actions that one of Julio's saved approval rules approved, with the rule each used. */
+  /** Workers' actions that one of the owner's saved approval rules approved, with the rule each used. */
   Schema.Struct({
     kind: Schema.Literal("approval_rule"),
     approvals: Schema.Array(
@@ -264,7 +264,7 @@ export const NukoBotChatEvent = Schema.Union([
 ]);
 export type NukoBotChatEvent = typeof NukoBotChatEvent.Type;
 
-/** The result field Nuko's Bot tools add; absent when the call changed nothing Julio sees. */
+/** The result field Nuko's Bot tools add; absent when the call changed nothing the owner sees. */
 export const NukoChatOutputFields = {
   [NUKO_CHAT_OUTPUT_KEY]: Schema.optional(NukoBotChatEvent),
 };
@@ -312,7 +312,7 @@ const AnswerText = Schema.String.check(
 );
 
 /**
- * Julio's answer to a Bot's question card: an option he tapped (its index), his own words, or on a
+ * the owner's answer to a Bot's question card: an option he tapped (its index), his own words, or on a
  * multiple-choice card the options he ticked, with any words he typed.
  */
 export const NukoBotQuestionAnswer = Schema.Union([
@@ -325,7 +325,7 @@ export const NukoBotQuestionAnswer = Schema.Union([
     text: Schema.optional(AnswerText),
   }),
   /**
-   * One option. On a draft card, Send carries the draft as Julio left it, which the Bot sends as
+   * One option. On a draft card, Send carries the draft as the owner left it, which the Bot sends as
    * written; one field, so an invalid draft is refused rather than read as plain Send.
    */
   Schema.Struct({ option: OptionIndex, draft: Schema.optional(NukoBotDraft) }),
@@ -334,7 +334,7 @@ export const NukoBotQuestionAnswer = Schema.Union([
 export type NukoBotQuestionAnswer = typeof NukoBotQuestionAnswer.Type;
 
 /**
- * Whether Julio's answer reached the Bot. `pending`: recorded, his message not in the Bot's thread
+ * Whether the owner's answer reached the Bot. `pending`: recorded, his message not in the Bot's thread
  * yet. `sent`: the message waits there. `delivered`: the Bot's provider took the turn that carries
  * it. `failed`: it did not arrive, and the card offers to send it again.
  */
@@ -352,7 +352,7 @@ export const NukoBotQuestion = Schema.Struct({
   options: Schema.Array(NukoBotQuestionOption),
   /** Options E and F. Absent from older servers. */
   moreOptions: Schema.optional(Schema.Array(NukoBotQuestionOption)),
-  /** Julio may pick several options. */
+  /** The owner may pick several options. */
   multiSelect: Schema.optional(Schema.Boolean),
   status: Schema.Literals(["open", "answered"]),
   /**
@@ -364,11 +364,11 @@ export const NukoBotQuestion = Schema.Struct({
   ),
   /** The email or message the card asks to send, as the Bot wrote it. */
   draft: Schema.optional(NukoBotDraft),
-  /** After Send: the draft as Julio sent it, edited or not. */
+  /** After Send: the draft as the owner sent it, edited or not. */
   sentDraft: Schema.optional(NukoBotDraft),
   /** After Send on an email the server sends: where it stands in Behest. */
   mail: Schema.optional(NukoBotDraftMailState),
-  /** Every option Julio picked, in card order. Absent from older servers: read `answer.option`. */
+  /** Every option the owner picked, in card order. Absent from older servers: read `answer.option`. */
   picked: Schema.optional(Schema.Array(OptionIndex)),
   /** When the chief-of-staff Bot answered the card for the owner. Absent when the owner answered. */
   answeredBy: Schema.optional(
@@ -388,7 +388,7 @@ export const NukoBotQuestion = Schema.Struct({
   /** True when the chat holds no tool result for the card. Absent from older servers. */
   aboveComposer: Schema.optional(Schema.Boolean),
   /**
-   * Closed without an answer: dismissed by Julio or resolved by the Bot (with a short reason).
+   * Closed without an answer: dismissed by the owner or resolved by the Bot (with a short reason).
    * On the wire `status` stays `"answered"` and `delivery` `"delivered"` so older apps still
    * decode the chat state and stop treating the card as open.
    */
@@ -408,7 +408,7 @@ export const nukoQuestionOptions = (
     ? question.options
     : [...question.options, ...question.moreOptions];
 
-/** A Bot whose question cards wait on Julio: open ones, and answers that did not reach it. */
+/** A Bot whose question cards wait on the owner: open ones, and answers that did not reach it. */
 export const NukoQuestionsWaiting = Schema.Struct({
   threadId: ThreadId,
   count: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -436,7 +436,7 @@ export const NukoQuestionsWaiting = Schema.Struct({
 export type NukoQuestionsWaiting = typeof NukoQuestionsWaiting.Type;
 
 /**
- * A Bot whose proposals wait on Julio, oldest first: open changes to its instructions or voice,
+ * A Bot whose proposals wait on the owner, oldest first: open changes to its instructions or voice,
  * and pending suggestions. Ids only, so a client can count them without opening the Bot's chat.
  */
 export const NukoProposalsWaiting = Schema.Struct({
@@ -451,7 +451,7 @@ export type NukoProposalsWaiting = typeof NukoProposalsWaiting.Type;
 export const NukoBotChatStateInput = Schema.Struct({ threadId: ThreadId });
 export type NukoBotChatStateInput = typeof NukoBotChatStateInput.Type;
 
-/** What the cards in one Bot's chat need: its proposals and the saves Julio can undo. */
+/** What the cards in one Bot's chat need: its proposals and the saves the owner can undo. */
 export const NukoBotChatState = Schema.Struct({
   threadId: ThreadId,
   proposals: Schema.Array(NukoInstructionsProposal),
@@ -465,7 +465,7 @@ export const NukoQuestionAnswerInput = Schema.Struct({
   threadId: ThreadId,
   questionId: NukoBotQuestionId,
   answer: NukoBotQuestionAnswer,
-  /** The app Julio answered from; the answer reaches the Bot as his own message from it. */
+  /** The app the owner answered from; the answer reaches the Bot as his own message from it. */
   client: Schema.Literals(["desktop", "web", "ios", "android"]),
 });
 export type NukoQuestionAnswerInput = typeof NukoQuestionAnswerInput.Type;
@@ -495,7 +495,7 @@ export const NukoDraftMailboxes = Schema.Struct({
 });
 export type NukoDraftMailboxes = typeof NukoDraftMailboxes.Type;
 
-/** Contacts in the sending mailbox that match what Julio types in To, Cc or Bcc. */
+/** Contacts in the sending mailbox that match what the owner types in To, Cc or Bcc. */
 export const NukoDraftContactsInput = Schema.Struct({
   threadId: ThreadId,
   questionId: NukoBotQuestionId,
@@ -516,7 +516,7 @@ export const NukoQuestionRetryInput = Schema.Struct({
 });
 export type NukoQuestionRetryInput = typeof NukoQuestionRetryInput.Type;
 
-/** Julio dismisses an open or failed question card without sending a message to the Bot. */
+/** The owner dismisses an open or failed question card without sending a message to the Bot. */
 export const NukoQuestionDismissInput = Schema.Struct({
   threadId: ThreadId,
   questionId: NukoBotQuestionId,
@@ -534,7 +534,7 @@ export const NukoProposalDecideInput = Schema.Struct({
   threadId: ThreadId,
   proposalId: NukoInstructionsProposalId,
   decision: Schema.Literals(["update", "dismiss"]),
-  /** The card told Julio that Update also saves the rule to shared memory, for every Bot. */
+  /** The card told the owner that Update also saves the rule to shared memory, for every Bot. */
   sharedMemory: Schema.optional(Schema.Boolean),
 });
 export type NukoProposalDecideInput = typeof NukoProposalDecideInput.Type;
@@ -545,7 +545,7 @@ export const NukoMemoryUndoInput = Schema.Struct({
 });
 export type NukoMemoryUndoInput = typeof NukoMemoryUndoInput.Type;
 
-/** Julio dismisses one item of a Bot's open work from his list: it closes without a report. */
+/** The owner dismisses one item of a Bot's open work from his list: it closes without a report. */
 export const NukoOpenWorkDismissInput = Schema.Struct({
   threadId: ThreadId,
   itemId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
@@ -614,14 +614,14 @@ export const NukoSidebarSection = Schema.Struct({
 export type NukoSidebarSection = typeof NukoSidebarSection.Type;
 
 /**
- * How Julio arranged the Bot roster: his sections, the order of Bots outside any section, and
+ * How the owner arranged the Bot roster: his sections, the order of Bots outside any section, and
  * the Bots he hid. Pins are the threads' own pins. Every server with a Bot keeps a copy and
  * clients show the newest, so a machine that is offline does not lose the arrangement.
  */
 export const NukoSidebarLayout = Schema.Struct({
   updatedAt: IsoDateTime,
   sections: Schema.Array(NukoSidebarSection).check(Schema.isMaxLength(50)),
-  /** Bots outside any section, in Julio's order. Bots missing here follow in reporting order. */
+  /** Bots outside any section, in the owner's order. Bots missing here follow in reporting order. */
   unassigned: NukoSidebarBotKeys,
   hidden: NukoSidebarBotKeys,
 });

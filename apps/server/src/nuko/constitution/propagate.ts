@@ -49,7 +49,7 @@ const orchestrationError = (message: string) => () =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message });
 
 /**
- * Derives a server-attested task merge grant for a Bot's active turn when Julio's own message(s)
+ * Derives a server-attested task merge grant for a Bot's active turn when the owner's own message(s)
  * started the turn (direct chat or picked card option). Preserves merge holds across steers in the
  * same turn and timestamps the grant using the latest owner message's recorded creation time.
  */
@@ -96,7 +96,7 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
         ? undefined
         : { grant, ownerText: ownerMsgs.map((msg) => msg.text).join("\n") };
     }
-    // In a non-Julio-started turn (e.g. a CI/watch wake), an attested Julio steer never mints new
+    // In a non-the owner-started turn (e.g. a CI/watch wake), an attested the owner steer never mints new
     // approval, but an explicit veto ("don't merge") must take effect immediately.
     if (turn.steers.length > 0) {
       const latestSteer = turn.steers.at(-1)!;
@@ -244,7 +244,7 @@ export const nukoReconcileLinkedWorkerBundle = Effect.fn(
   );
 });
 
-/** Synchronously updates a local worker's task grant when its Bot sends a follow-up in a Julio turn. */
+/** Synchronously updates a local worker's task grant when its Bot sends a follow-up in a turn the owner started. */
 export const nukoReconcileLocalWorkerTaskGrant = Effect.fn(
   "NukoConstitution.reconcileLocalWorkerTaskGrant",
 )(function* (workerThreadId: ThreadId, store: ConstitutionStore = activeConstitutionStore()) {

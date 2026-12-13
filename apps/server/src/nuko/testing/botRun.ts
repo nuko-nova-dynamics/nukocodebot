@@ -3,12 +3,12 @@ import * as DateTime from "effect/DateTime";
 /** Before any call a test makes, so the attestation counts the run's messages as earlier. */
 const EARLIER = DateTime.makeUnsafe(-60_000);
 
-/** Fields of a message Julio typed in the Bot's chat. */
-const JULIO = { createdBy: "user", creationSource: "web" } as const;
+/** Fields of a message the owner typed in the Bot's chat. */
+const OWNER = { createdBy: "user", creationSource: "web" } as const;
 
 /**
- * A Bot run's records as `nukoAttestedTurn` reads them, plus Julio's steer when given. `start`: a
- * message's fields (Julio's by default); "notification", a server-dispatched wake (the agent's
+ * A Bot run's records as `nukoAttestedTurn` reads them, plus the owner's steer when given. `start`: a
+ * message's fields (the owner's by default); "notification", a server-dispatched wake (the agent's
  * message, whose notification item the query leaves out); or null, so his steer is the only one.
  */
 export const nukoTestBotRun = (input: {
@@ -55,11 +55,11 @@ export const nukoTestBotRun = (input: {
             creationSource: "provider",
             text: "Background task completed.",
           })
-        : part("user_message", "turn_start", 1, input.start ?? JULIO);
+        : part("user_message", "turn_start", 1, input.start ?? OWNER);
   const steer =
     input.steer === undefined
       ? undefined
-      : part("user_message", "steer", 2, { ...JULIO, ...input.steer });
+      : part("user_message", "steer", 2, { ...OWNER, ...input.steer });
   const parts = [start, steer].filter((part) => part !== undefined);
   return {
     messages: parts.map((part) => part.message),

@@ -24,7 +24,7 @@ import {
 } from "../state/runtime.ts";
 
 /**
- * The cards in a Bot's chat that wait on Julio, live, and his answers to them: Update or Not now
+ * The cards in a Bot's chat that wait on the owner, live, and his answers to them: Update or Not now
  * on a proposed change to its instructions, an answer to its question, Undo on something it saved
  * to memory, and Dismiss on work it never reported.
  */
@@ -69,7 +69,7 @@ export function createBotChatEnvironmentAtoms<R, E>(
       Atom.keepAlive,
       Atom.withLabel("environment-data:nuko:bot-chat:proactive-proposal-card-states"),
     ),
-    /** Julio's answer to a question card: an option or his own words. */
+    /** the owner's answer to a question card: an option or his own words. */
     answerQuestion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:answer-question",
       tag: NUKO_BOT_CHAT_WS_METHODS.answerQuestion,
@@ -91,7 +91,7 @@ export function createBotChatEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
       },
     }),
-    /** Julio dismisses an open or failed question card without messaging the Bot. */
+    /** The owner dismisses an open or failed question card without messaging the Bot. */
     dismissQuestion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:dismiss-question",
       tag: NUKO_BOT_CHAT_WS_METHODS.dismissQuestion,

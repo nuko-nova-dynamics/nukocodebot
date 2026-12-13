@@ -64,7 +64,7 @@ export const NukoBotCreate = Tool.make("t3_bot_create", {
     threadId: ThreadId,
     /** As the new Bot's page shows them on this machine; absent when the check failed. */
     checks: Schema.optional(Schema.Array(NukoBotToolCheck)),
-    /** Its home project's MCP servers: it gets one only when Julio adds it on its page. */
+    /** Its home project's MCP servers: it gets one only when the owner adds it on its page. */
     offered: Schema.optional(Schema.Array(Schema.String)),
   }),
 })
@@ -80,7 +80,7 @@ const failure = (message: string) =>
 
 export { nukoIsJulioMessage };
 
-const notFromJulio = () =>
+const notFromOwner = () =>
   failure(
     renderOwnerText(
       "Only a turn {{owner's}} own message started can create a Bot. Ask {{owner}} in your reply, and create it when {{they}} {{verb:says|say}} yes.",
@@ -103,7 +103,7 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
   const unreadable = () => failure("Your thread could not be read.");
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
-  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio();
+  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromOwner();
   const homeProject =
     input.homeProjectId === undefined
       ? undefined
@@ -136,7 +136,7 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
       },
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
-  // The page's own check, so what Julio hears is what the new Bot gets.
+  // The page's own check, so what the owner hears is what the new Bot gets.
   const service = yield* Effect.serviceOption(NukoBotToolsService);
   const inspection = Option.isNone(service)
     ? Option.none()

@@ -288,7 +288,7 @@ function waitingOn(
 
 /**
  * A message the Bot sent that the user has not read; a Bot never opened has read nothing. A kind
- * of message Julio turned off for this Bot is not listed.
+ * of message the owner turned off for this Bot is not listed.
  */
 function nukoUnreadBotMessage(
   bot: Pick<EnvironmentThreadShell, "botConfig" | "lastVisitedAt">,
@@ -383,7 +383,7 @@ export function nukoUnreportedWork<T extends EnvironmentThreadShell>(
   groups: BotGroups<T>,
 ): ReadonlyArray<NukoNeedsYouItem<T>> {
   return groups.bots.flatMap((bot) =>
-    // It is news from the Bot: a Bot whose messages Julio turned off keeps it on its own page.
+    // It is news from the Bot: a Bot whose messages the owner turned off keeps it on its own page.
     (nukoNotifyLevel(bot.botConfig?.notifications, "message") === "off"
       ? []
       : (bot.botConfig?.openWork ?? [])
@@ -535,7 +535,7 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
               thread: request.thread,
               requestId: approval.requestId,
               live: approval.responseCapability === "live",
-              // A request that offers no one-time accept (only "always allow") gets no Yes: Julio
+              // A request that offers no one-time accept (only "always allow") gets no Yes: the owner
               // answers it on the worker, where every choice it offers is shown.
               yes: nukoApprovalOffers(approval.options, "accept"),
               no: nukoApprovalOffers(approval.options, "decline"),

@@ -4,7 +4,7 @@ const INLINE_QUOTED_LINK_RE = /\[[^\]]*\]\(((?:t3-citation|t3-context):\/\/[^)]+
 const QUOTED_SPEECH_SPAN_RE =
   /(?:^|[\s,:(])"(?:[^"\n]|\n(?!\n)){8,}"(?=$|[\s.,!?;:)])|(?:^|[\s,:(])'(?:[^'\n]|\n(?!\n)|(?<=[a-z])'(?=[a-z])){8,}'(?=$|[\s.,!?;:)])/giu;
 // The wrappers preAction's attachOwnerVerbatimMessage puts around the owner's quoted message,
-// such as [Julio's verbatim message: "..."], for the current owner. They are matched against
+// such as [the owner's verbatim message: "..."], for the current owner. They are matched against
 // typography-normalized text, so the label is normalized the same way.
 const ownerVerbatimPatterns = () => {
   const label = normalizeTypography(`${ownerWords().possessive} verbatim message`).replace(

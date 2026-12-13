@@ -557,7 +557,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
     const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
     const ownLink = { runtimeMode: "full-access", interactionMode: "default" } as const;
 
-    /** The caller when it is a Bot, else the chief: the chat that holds a card for Julio. */
+    /** The caller when it is a Bot, else the chief: the chat that holds a card for the owner. */
     const cardBot = Effect.fn("Nuko.boxCardBot")(function* (callerThreadId: string | null) {
       if (Option.isNone(projections)) return null;
       const store = projections.value;
@@ -718,7 +718,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           ),
           Effect.orElseSucceed(() => false),
         ),
-      raiseNeedsJulio: Effect.fn("Nuko.boxRaiseNeedsJulio")(function* (input) {
+      raiseNeedsJulio: Effect.fn("Nuko.boxRaiseNeedsOwner")(function* (input) {
         if (Option.isNone(botChat)) return null;
         const bot = yield* cardBot(input.callerThreadId);
         if (bot === null) return null;

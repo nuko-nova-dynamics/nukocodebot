@@ -218,7 +218,7 @@ const isTruncatedMessage = (text: string): boolean => {
 
 /**
  * Deterministic provenance and punctuation/conditional pre-filter for a quote inside an attested
- * owner message. Unpunctuated questions and subtler caveats are judged by the Bot from Julio's
+ * owner message. Unpunctuated questions and subtler caveats are judged by the Bot from the owner's
  * full attested message included in the wake summary.
  */
 export function statedInOwnerMessage(ownerMessage: string, quote: string): boolean {
@@ -648,7 +648,7 @@ const formatAttestedMessageLine = (idx: number, message: string): string =>
 
 /**
  * Formats filtered dream proposals for the Bot's wake turn; null when nothing survived checks.
- * Includes each cited attested message from Julio once (referenced by index) and keeps total
+ * Includes each cited attested message from the owner once (referenced by index) and keeps total
  * output well below the 120,000-char orchestrator message cap without truncating messages.
  */
 export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): string | null {

@@ -12,7 +12,7 @@ import {
 /**
  * The palette: an artist's board with dabs of paint on it. The dabs are always there, in the paint's
  * own colors; they hop, slide when the board tilts, swirl round the board while it mixes, and one is
- * held up to Julio when it needs him.
+ * held up to the owner when it needs him.
  */
 
 const circle = (cx: number, cy: number, r: number) =>
@@ -175,7 +175,7 @@ const waiting: BotAct = {
   still: 0.375,
   seconds: 2.8,
   frame(p) {
-    // Needs Julio: tips the board toward him and holds its yellow dab up off it, bobbing it, as if
+    // Needs the owner: tips the board toward him and holds its yellow dab up off it, bobbing it, as if
     // offering him the paint.
     const bob = Math.sin(2 * Math.PI * 2 * p);
     return {

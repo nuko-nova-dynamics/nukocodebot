@@ -64,7 +64,7 @@ export const NUKO_DREAM_CHECKLIST = `Nightly dream reflection. Review the snapsh
 5. For every learned or outdated item, quote {{owner's}} exact words from the numbered messages below and keep every number, path, and URL grounded in those quotes.
 If nothing durable emerged, end with NOTHING TO REPORT.`;
 
-/** The checklist a new heartbeat starts with. The Bot and Julio can change it like any prompt. */
+/** The checklist a new heartbeat starts with. The Bot and the owner can change it like any prompt. */
 export const NUKO_HEARTBEAT_CHECKLIST = `Heartbeat checklist. Check each line. Report only what changed since the last heartbeat and needs doing or telling.
 1. Open work: an item that ended and was not reported, needs input, or is running with no activity.
 2. Workers: a thread under the Bot that is stuck, failed, or waits on a question or approval (t3_thread_list, t3_thread_read).
@@ -76,7 +76,7 @@ export const NUKO_HEARTBEAT_CHECKLIST = `Heartbeat checklist. Check each line. R
 /**
  * The first line of a heartbeat's result when the owner must hear now: a failure, a decision that
  * is theirs, or a result they asked for. Without it, what the heartbeat raises only goes on their
- * list. This is Julio's marker, which results saved before the owner setting carry; see
+ * list. This is the owner's marker, which results saved before the owner setting carry; see
  * {@link routineNeedsNowMarker} for the owner's.
  */
 export const ROUTINE_NEEDS_JULIO_NOW = "NEEDS JULIO NOW";
@@ -88,7 +88,7 @@ const PLAIN_MARKER_NAME = /^[A-Z]+(?: [A-Z]+)*$/u;
 
 /**
  * The needs-now marker for an owner: NEEDS <NAME> NOW with the name uppercased (NEEDS JULIO NOW for
- * Julio), or NEEDS OWNER NOW when no name is set or the uppercased name is not plain letters.
+ * The owner), or NEEDS OWNER NOW when no name is set or the uppercased name is not plain letters.
  */
 export const routineNeedsNowMarker = (ownerName: string): string => {
   const name = ownerName.trim().toUpperCase();

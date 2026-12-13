@@ -9,7 +9,7 @@ import { NukoBotChat } from "./BotChatService.ts";
 import { nukoClip } from "./clip.ts";
 
 /**
- * Runs a memory save and returns the chat line for it. In a turn Julio started, the save gets an
+ * Runs a memory save and returns the chat line for it. In a turn the owner started, the save gets an
  * id the chat's Undo can find it by in every engine; other turns show the line without Undo.
  */
 export const nukoMemorySaved = Effect.fn("Nuko.memorySaved")(function* <E, R>(

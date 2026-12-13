@@ -115,7 +115,7 @@ const normalizeMachineLabel = (label: string): string =>
 export const isLightWorkOnlyMachine = (label: string): boolean =>
   /\bvostro\b/u.test(normalizeMachineLabel(label));
 
-/** Lower tier wins: buypower (0) -> hopper (1) -> other/light vostro (2) -> hermes-home (3). */
+/** Lower tier wins: preferred host (0) -> second host (1) -> other/light host (2) -> last host (3). */
 export const fleetPreferenceTier = (label: string): number => {
   const normalized = normalizeMachineLabel(label);
   if (/\bbuypower\b/u.test(normalized)) return 0;
@@ -126,8 +126,8 @@ export const fleetPreferenceTier = (label: string): number => {
 
 /**
  * Ranks reachable, writable worker hosts so launches prefer confirmed calm machines under the
- * load threshold in fleet order (`buypower` -> `hopper` -> `vostro` for light work only -> `hermes-home`),
- * ahead of unmeasured hosts and overloaded hosts. Heavy work excludes `vostro`.
+ * load threshold in fleet order (preferred host first, then the second host, the light-work-only host, then the last host),
+ * ahead of unmeasured hosts and overloaded hosts. Heavy work excludes the light-work-only host.
  */
 export const rankWorkerMachines = (
   candidates: ReadonlyArray<WorkerMachineCandidate>,

@@ -19,7 +19,7 @@ export interface NukoRosterSection<T> {
   readonly entries: ReadonlyArray<NukoRosterEntry<T>>;
 }
 
-/** The Bot roster as Julio arranged it. Each Bot shows in exactly one place. */
+/** The Bot roster as the owner arranged it. Each Bot shows in exactly one place. */
 export interface NukoRoster<T> {
   readonly pinned: ReadonlyArray<NukoRosterEntry<T>>;
   readonly sections: ReadonlyArray<NukoRosterSection<T>>;
@@ -49,7 +49,7 @@ export function nukoNewestSidebarLayout(
 }
 
 /**
- * Splits Bots in reporting order into the pinned row, Julio's sections, the rest and the hidden
+ * Splits Bots in reporting order into the pinned row, the owner's sections, the rest and the hidden
  * ones. Pinned and hidden Bots keep their section, so unpinning or showing one puts it back.
  * Without an order of his own, the rest keep the reporting tree's indent.
  */
@@ -142,7 +142,7 @@ const touch = (
   change: Partial<Omit<NukoSidebarLayout, "updatedAt">>,
 ): NukoSidebarLayout => ({ ...layout, ...change, updatedAt: now });
 
-/** Trims a name Julio typed to what a section can hold. Null when nothing is left. */
+/** Trims a name the owner typed to what a section can hold. Null when nothing is left. */
 export function nukoSectionName(name: string): string | null {
   const trimmed = name.replace(/\s+/g, " ").trim().slice(0, NUKO_SIDEBAR_SECTION_NAME_MAX).trim();
   return trimmed.length === 0 ? null : trimmed;
@@ -250,7 +250,7 @@ export function nukoMoveBot(
       ? { ...section, bots: insert(section.bots) }
       : { ...section, bots: withoutKey(section.bots, key) },
   );
-  // The list outside sections keeps every shown Bot once Julio orders it, so the order holds;
+  // The list outside sections keeps every shown Bot once the owner orders it, so the order holds;
   // Bots only other clients see stay listed after them.
   const unassigned =
     to.kind === "unassigned"

@@ -13,7 +13,7 @@ import {
 /**
  * The watering can: it waters. While it works it tips onto its spout and drops fall from the rose,
  * leaving the spout where it was when they fell and dropping straight down, however the can moves
- * after. While it waits it holds up a flower for Julio. At rest it sloshes, waddles, and peeks up
+ * after. While it waits it holds up a flower for the owner. At rest it sloshes, waddles, and peeks up
  * at the sky.
  */
 
@@ -43,7 +43,7 @@ const stem = (x: number, top: number, bottom: number, width: number) => {
   return `M${x - r} ${top + r}A${r} ${r} 0 0 1 ${x + r} ${top + r}V${bottom - r}A${r} ${r} 0 0 1 ${x - r} ${bottom - r}Z`;
 };
 
-// A flower it holds up out of its top for Julio while it waits; it turns about where it leaves the can.
+// A flower it holds up out of its top for the owner while it waits; it turns about where it leaves the can.
 const BLOOM: readonly [number, number] = [47, 9];
 const FLOWER_ROOT: readonly [number, number] = [47, 42];
 const petals = Array.from({ length: 5 }, (_, i) => {
@@ -219,7 +219,7 @@ const greet: BotAct = {
   id: "tip-hat",
   seconds: 1.8,
   frame(p) {
-    // Hops and lifts its spout to Julio, like tipping a hat.
+    // Hops and lifts its spout to the owner, like tipping a hat.
     const jump = hop(p, 0, 0.5, 6);
     return {
       happy: p > 0.12 && p < 0.9,
@@ -265,7 +265,7 @@ const waiting: BotAct = {
   seconds: 2.4,
   still: 0.375,
   frame(p) {
-    // Needs Julio: holds a flower up out of its top for him and waggles it, its spout raised like a
+    // Needs the owner: holds a flower up out of its top for him and waggles it, its spout raised like a
     // hand.
     const wave = Math.sin(2 * Math.PI * 2 * p);
     const flower = { opacity: 1, rotate: 9 + 10 * wave };

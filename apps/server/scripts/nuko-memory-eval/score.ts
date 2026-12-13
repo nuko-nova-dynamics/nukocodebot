@@ -15,7 +15,7 @@ const {
 export interface Injected {
   /** Hindsight and Graphiti lines, in the order the turn shows them. */
   readonly memory: ReadonlyArray<string>;
-  /** Honcho's "About Julio" lines. */
+  /** Honcho's "About the owner" lines. */
   readonly julio: ReadonlyArray<string>;
   /** Banks and graphs the turn named as not answering in time. */
   readonly missed: ReadonlyArray<string>;

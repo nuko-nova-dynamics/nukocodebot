@@ -72,7 +72,7 @@ const peerSender = (scope: McpInvocationContext.McpInvocationScope | undefined) 
 };
 
 /**
- * One card per outside subject across linked machines. A linked machine's Bot about to ask Julio
+ * One card per outside subject across linked machines. A linked machine's Bot about to ask the owner
  * about an email or issue finds or reads a card here; a machine with a card offers it here, so
  * Bots here follow it even with no link back, and one of two cards asked at once gives way.
  */
@@ -159,7 +159,7 @@ export const nukoPeerSharedAskAction = Effect.fn("Nuko.peerSharedAsk")(function*
         ? Option.none()
         : yield* links.value.get(from).pipe(Effect.orElseSucceed(Option.none));
       const machine = Option.isSome(link) ? link.value.label : peer.client.label;
-      // A kept copy can carry Julio's answer to Bots here, so only a link that may change this
+      // A kept copy can carry the owner's answer to Bots here, so only a link that may change this
       // machine leaves one; a read-only link only learns which card stands.
       const readOnly = peer.client.access === "read-only";
       if (!readOnly) {

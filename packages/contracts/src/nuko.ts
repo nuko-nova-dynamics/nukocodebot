@@ -62,7 +62,7 @@ export * from "./nuko/openWork.ts";
 export const NUKO_BOT_TITLE_MAX_CHARS = 80;
 const NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS = 140;
 
-/** One plain line from the start of what a Bot last told Julio, for lists of Bots. */
+/** One plain line from the start of what a Bot last told the owner, for lists of Bots. */
 export const NukoBotMessagePreview = TrimmedNonEmptyString.check(
   Schema.isMaxLength(NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS),
 );
@@ -119,19 +119,19 @@ export type NukoBotProgress = typeof NukoBotProgress.Type;
 
 /**
  * The newest line the Bot's chat shows, whoever wrote it and whether or not its turn ended:
- * Julio's or another agent's message, a steer included, what the Bot sent with `send_to_user`,
+ * the owner's or another agent's message, a steer included, what the Bot sent with `send_to_user`,
  * or a turn's final reply. Its time is the line's own. A list of Bots shows it. No `text` when
  * the line looked like it held a secret.
  */
 export const NukoBotChatLine = Schema.Struct({
   at: IsoDateTime,
   text: Schema.optional(NukoBotMessagePreview),
-  /** Julio wrote it. */
+  /** The owner wrote it. */
   byUser: Schema.optional(Schema.Literal(true)),
 });
 export type NukoBotChatLine = typeof NukoBotChatLine.Type;
 
-/** The newest line of a Bot's chat a list shows: its time, its start, and whether Julio wrote it. */
+/** The newest line of a Bot's chat a list shows: its time, its start, and whether the owner wrote it. */
 export interface NukoBotLatestLine {
   readonly at: string;
   readonly text: string | undefined;
@@ -142,7 +142,7 @@ export interface NukoBotLatestLine {
  * The chat's newest line: `chatLine`, which the server keeps current from both sides, or for a Bot
  * written before it existed, the last message a run's end stamped (`messagedAt`). That stamp is
  * the run's end, not the message's time, so it never outranks `chatLine`. Undefined when the Bot
- * has told Julio nothing and he wrote nothing.
+ * has told the owner nothing and he wrote nothing.
  */
 export function nukoBotLatestLine(
   config:
@@ -163,7 +163,7 @@ export function nukoBotLatestLine(
   return { at: line.at, text: line.text, byUser: line.byUser === true };
 }
 
-/** A label Julio gives a Bot, such as "Head of security". It carries no built-in powers. */
+/** A label the owner gives a Bot, such as "Head of security". It carries no built-in powers. */
 export const NukoBotTitle = TrimmedNonEmptyString.check(
   Schema.isMaxLength(NUKO_BOT_TITLE_MAX_CHARS),
 );
@@ -174,22 +174,22 @@ export const NukoBotTitle = TrimmedNonEmptyString.check(
  */
 export const NukoBotChainFields = {
   actsForMe: Schema.optional(Schema.Literal(true)),
-  /** Julio gave the Bot its name when he created it, so it keeps that name. */
+  /** The owner gave the Bot its name when he created it, so it keeps that name. */
   named: Schema.optional(Schema.Literal(true)),
-  /** Julio picked the Bot's look when he created it, so it keeps that look. */
+  /** The owner picked the Bot's look when he created it, so it keeps that look. */
   avatarPicked: Schema.optional(Schema.Literal(true)),
   /** The Bot this one reports to. Absent: it reports to the chief, if there is one. */
   reportsTo: Schema.optional(ThreadId),
   title: Schema.optional(NukoBotTitle),
   /** The one Bot at the top. It reports to no one. */
   chief: Schema.optional(Schema.Literal(true)),
-  /** What reaches Julio from this Bot and how. Absent: everything as before these settings. */
+  /** What reaches the owner from this Bot and how. Absent: everything as before these settings. */
   notifications: Schema.optional(NukoBotNotifications),
   /** Set with `messagedAt` when that message reported a failed night. */
   messagedKind: Schema.optional(Schema.Literal("failedNight")),
   /** Set with `messagedAt` when that message came from a heartbeat and only goes on the list. */
   messagedListOnly: Schema.optional(Schema.Literal(true)),
-  /** Set with `messagedAt`: the Bot flagged that message urgent, or it answered Julio's own message. */
+  /** Set with `messagedAt`: the Bot flagged that message urgent, or it answered the owner's own message. */
   messagedPriority: Schema.optional(NukoBotMessagePriority),
   /** Set with `messagedAt`: the start of that message, so a list of Bots can show it. */
   messagePreview: Schema.optional(NukoBotMessagePreview),
@@ -208,7 +208,7 @@ export const NukoBotChainFields = {
   progress: Schema.optional(NukoBotProgress),
   /** Only the server sets it: the newest line its chat shows. */
   chatLine: Schema.optional(NukoBotChatLine),
-  /** Only the server sets it: the threads the Bot owes Julio a result for. */
+  /** Only the server sets it: the threads the Bot owes the owner a result for. */
   openWork: Schema.optional(NukoOpenWorkList),
   /** Only the server sets it: open items left off `openWork` for room. */
   openWorkHidden: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -218,7 +218,7 @@ export const NukoBotChainFields = {
   onBackup: Schema.optional(NukoBotOnBackup),
   /** Only the server sets it: some of its own skills or tools need the user. */
   toolsNeedYou: Schema.optional(NukoBotToolsNeedYou),
-  /** Julio's plain-English approval rules, and approvals that lapsed unanswered. */
+  /** the owner's plain-English approval rules, and approvals that lapsed unanswered. */
   ...NukoApprovalRulesFields,
 };
 
@@ -640,12 +640,12 @@ export function nukoRestoreRepair(
 }
 
 export const NUKO_APPROVAL_QUESTION_MAX_CHARS = 1_000;
-/** A Bot keeps at most this many approval questions open for Julio; the oldest go first. */
+/** A Bot keeps at most this many approval questions open for the owner; the oldest go first. */
 export const NUKO_APPROVAL_QUESTIONS_MAX = 20;
 
 /**
- * An approval of one of a Bot's workers that the Bot asked Julio about. The worker keeps waiting,
- * and the needs-Julio list shows the approval with the Bot's question until it is answered.
+ * An approval of one of a Bot's workers that the Bot asked the owner about. The worker keeps waiting,
+ * and the needs-the owner list shows the approval with the Bot's question until it is answered.
  */
 export const NukoApprovalQuestion = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId),

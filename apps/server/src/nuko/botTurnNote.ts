@@ -66,7 +66,7 @@ export const nukoUnattestedBotTurn = (bot: string): NukoBotTurn => ({
 });
 
 /**
- * A Bot's choice to quote Julio to a worker (t3_thread_launch and t3_thread_send's
+ * A Bot's choice to quote the owner to a worker (t3_thread_launch and t3_thread_send's
  * `includeOwnerMessage`). True quotes the turn his own message started, or from a later turn
  * carries his latest turn's words; otherwise the worker gets only the line, as before.
  */
@@ -74,13 +74,13 @@ export interface NukoOwnerQuoteChoice {
   readonly includeOwnerMessage?: boolean | undefined;
 }
 
-/** How long after Julio's own message a Bot may carry it to a worker from a later turn. */
+/** How long after the owner's own message a Bot may carry it to a worker from a later turn. */
 const NUKO_OWNER_CARRY_WINDOW_MS = 30 * 60_000;
-/** Enough of the Bot's newest user messages to reach Julio's latest across a busy half hour. */
+/** Enough of the Bot's newest user messages to reach the owner's latest across a busy half hour. */
 const OWNER_CARRY_SCAN_LIMIT = 64;
 
 /**
- * Julio's messages as one verbatim quote, or nothing when it is empty, too long or shows a secret.
+ * the owner's messages as one verbatim quote, or nothing when it is empty, too long or shows a secret.
  * `cardAnswer`: one is his answer to the Bot's card, whose text quotes the card he answered.
  */
 const ownerQuote = (
@@ -101,7 +101,7 @@ const ownerQuote = (
 };
 
 /**
- * When Julio answered the card a card-answer message carries, from the card itself: a resend of the
+ * When the owner answered the card a card-answer message carries, from the card itself: a resend of the
  * answer is a new message. Without the card store (some tests), the message's own time.
  */
 const cardAnsweredAt = Effect.fn("Nuko.cardAnsweredAt")(function* (
@@ -128,7 +128,7 @@ const cardAnsweredAt = Effect.fn("Nuko.cardAnsweredAt")(function* (
 });
 
 /**
- * For a Bot's call from a turn Julio did not start: his answer to the Bot's card, with his other
+ * For a Bot's call from a turn the owner did not start: his answer to the Bot's card, with his other
  * messages in the turn it started, when they are still his latest word to the Bot. His latest
  * message must be recent and belong to that turn, which must have started before the call; a
  * steer of his into another turn, or a chat message, never carries.
@@ -199,7 +199,7 @@ const ownerFields = (quote: { readonly text: string; readonly cardAnswer: boolea
 });
 
 /**
- * The provenance of a Bot's call, from server state alone: which Bot, whether Julio's standing
+ * The provenance of a Bot's call, from server state alone: which Bot, whether the owner's standing
  * grant covers this target (`worker`), and the run his own message started, when the call came
  * from that run while it is still the active one. A worker also gets his own words: the turn's,
  * or, when the Bot asks (`includeOwnerMessage: true`) from a later turn, his latest turn's.
@@ -221,7 +221,7 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
   const quoting = attested && worker && choice?.includeOwnerMessage === true;
   const turnWords =
     quoting && turn.starter !== undefined ? ownerQuote([turn.starter, ...turn.steers]) : undefined;
-  // Carry only from a turn with no word of Julio's in it: a steer of his here is newer.
+  // Carry only from a turn with no word of the owner's in it: a steer of his here is newer.
   const carriedWords =
     quoting && turn.starter === undefined && !turn.someByJulio
       ? yield* carriedOwnerQuote(threads, caller.id, captured)
@@ -344,7 +344,7 @@ export const nukoIncomingBotTurn = Effect.fn("Nuko.incomingBotTurn")(function* (
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   if (scope._tag === "Some" && (yield* nukoIsLinkedWorker(threads, target, scope.value)))
     return { nukoBotTurn: turn, linkedSender };
-  // Julio's standing grant and his quoted words go only to the Bot's own workers, as they do on
+  // the owner's standing grant and his quoted words go only to the Bot's own workers, as they do on
   // the Bot's server.
   const {
     actsForMe: _grant,
@@ -485,7 +485,7 @@ export function nukoReadPeerTurnHeader(
   const turn = decodeHeader(headers[BOT_TURN_HEADER], decodeBotTurn);
   if (Option.isSome(turn)) return { ...bot, nukoBotTurn: turn.value };
   // A server from before the metadata sends only prose. It shows the call is its Bot's, and
-  // nothing more: prose never carries Julio's authority.
+  // nothing more: prose never carries the owner's authority.
   const legacy = decodeHeader(headers[LEGACY_BOT_TURN_HEADER], Option.some);
   return Option.isSome(legacy) ? { ...bot, nukoBotTurn: nukoUnattestedBotTurn(title) } : bot;
 }
@@ -513,10 +513,10 @@ const before = (message: { readonly createdAt: DateTime.Utc }, time: number) =>
   DateTime.toEpochMillis(message.createdAt) < time;
 
 /**
- * A direct local MCP message from another Bot whose server-attested turn was started by Julio's
+ * A direct local MCP message from another Bot whose server-attested turn was started by the owner's
  * own message. Excludes linked relays, Bot group chats, wakes, and unattested sends.
  */
-const nukoIsAttestedJulioBotMessage = (
+const nukoIsAttestedOwnerBotMessage = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     | "createdBy"
@@ -674,7 +674,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
   const steers: Array<OrchestrationV2ConversationMessage> = [];
   // A server continuation (restart, usage-limit, or backup retry) resumes the interrupted turn:
   // walk back trusted continuation links to recover the original starter and verify that every
-  // non-continuation message across the chain came from Julio (or the same attested Bot).
+  // non-continuation message across the chain came from the owner (or the same attested Bot).
   let cursorId = trustedContinuationSourceRunId(run, original);
   if (cursorId !== undefined) {
     const continuationMessageIds = new Set<string>([original!.id]);
@@ -772,7 +772,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     }
   }
   const julio = effectiveUserMessages.filter(nukoIsJulioMessage);
-  // Julio's turn: his own message started the run, and every other message in it (if any) is only
+  // the owner's turn: his own message started the run, and every other message in it (if any) is only
   // a server-generated status notice (such as a Bot reply notice, delegated completion, or system
   // notification) rather than another person, guest, group, or MCP thread steer. A steer of his
   // into a run something else started does not make it his.
@@ -781,17 +781,17 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     effectiveUserMessages.every(
       (message) => nukoIsJulioMessage(message) || isServerNoticeMessage(message),
     );
-  // A single-source attested Bot turn: one Bot's server-attested Julio-turn message started the
+  // A single-source attested Bot turn: one Bot's server-attested the owner-turn message started the
   // run before the call, and every message in the run came from that same Bot with the same
   // attestation (no mixed-source steers). Callers still verify the sender is a live manager Bot.
   const attestedBotSender: ThreadId | null =
     !byJulio &&
     original !== undefined &&
     before(original, enteredAt) &&
-    nukoIsAttestedJulioBotMessage(original) &&
+    nukoIsAttestedOwnerBotMessage(original) &&
     effectiveUserMessages.every(
       (message) =>
-        nukoIsAttestedJulioBotMessage(message) &&
+        nukoIsAttestedOwnerBotMessage(message) &&
         message.senderThreadId === original.senderThreadId,
     )
       ? original.senderThreadId
@@ -800,16 +800,16 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
   return {
     runId,
     previousRunId: previous?.id,
-    /** Julio's message that started the run, when he typed it before the call. */
+    /** the owner's message that started the run, when he typed it before the call. */
     starter,
     /** His steers into the run before the call. */
     steers,
-    /** Julio's own message started the run, before the call, and he typed every message in it. */
+    /** the owner's own message started the run, before the call, and he typed every message in it. */
     byJulio,
     someByJulio: julio.length > 0,
     /** When he typed them all: his latest. */
     julioMessageId: byJulio ? (julio.at(-1)?.id ?? null) : null,
-    /** Sender of an attested Julio-turn Bot message that started and solely drove this run. */
+    /** Sender of an attested the owner-turn Bot message that started and solely drove this run. */
     attestedBotSender,
   };
 });

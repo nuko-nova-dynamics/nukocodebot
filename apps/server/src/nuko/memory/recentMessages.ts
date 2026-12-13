@@ -13,7 +13,7 @@ const decodeMessage = Schema.decodeUnknownEffect(
 
 /**
  * The last messages before `messageId`, oldest first. A turn's own context holds only its message,
- * and memory needs the exchange before it: Julio's previous message and the Bot's reply to it.
+ * and memory needs the exchange before it: the owner's previous message and the Bot's reply to it.
  */
 export const recentMessagesBefore = Effect.fn("NukoMemory.recentMessagesBefore")(
   function* (sql: SqlClient, threadId: ThreadId, messageId: MessageId, limit = 20) {

@@ -67,7 +67,7 @@ export const LINKED_WORKER_WATCH_INTERVAL = "5 seconds";
 
 /**
  * The Bot that launched a linked worker this Bot only watches by hand, if another Bot here did:
- * that Bot brings the worker's questions to Julio, so this one is told it has them.
+ * that Bot brings the worker's questions to the owner, so this one is told it has them.
  */
 export const nukoLinkedWorkerOwner = (
   watches: ReadonlyMap<ThreadId, ReadonlyArray<BotWatch>>,
@@ -107,7 +107,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   checked: { ordinal: number; pending?: boolean } = { ordinal: 0 },
   readWithCursor: ReturnType<typeof makeWorkerReplyCursor> = makeWorkerReplyCursor(),
   stallTracker?: WorkerStallTracker,
-  /** The Bot that launched this worker, when this Bot only watches it: that Bot asks Julio. */
+  /** The Bot that launched this worker, when this Bot only watches it: that Bot asks the owner. */
   owner?: string,
 ) {
   const read = (afterPosition: number, checkReplies = false) =>

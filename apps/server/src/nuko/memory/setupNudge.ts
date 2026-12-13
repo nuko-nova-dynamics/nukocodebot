@@ -75,7 +75,7 @@ export const nukoSharedMemoryNotice = (
   tellOwner = false,
 ) =>
   sharedMemoryOff(settings)
-    ? // One field, so the tool's output schema (and Julio's prompt surface) stays as it was.
+    ? // One field, so the tool's output schema (and the owner's prompt surface) stays as it was.
       { sharedMemory: renderOwnerText(tellOwner ? `${MEMORY_OFF} ${TELL_OWNER}` : MEMORY_OFF) }
     : {};
 

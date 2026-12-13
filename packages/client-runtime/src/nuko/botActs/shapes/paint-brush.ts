@@ -13,7 +13,7 @@ import {
 
 /**
  * The paint brush: it paints. Its bristle tip, at the lower left, lays a stroke along the ground,
- * dabs dots, and flicks drops of paint, all in the brush's own color; when it needs Julio it holds up
+ * dabs dots, and flicks drops of paint, all in the brush's own color; when it needs the owner it holds up
  * a red heart painted in the air. Paint left on the ground holds
  * still while the brush moves on, so those parts undo the body's travel. Every prop rests hidden.
  */
@@ -26,7 +26,7 @@ const TIP_X = 23;
 const STROKE_START = 5;
 const STROKE_LENGTH = 35;
 const DAB_STEPS = [-7, 2, 11];
-// The red heart it paints in the air beside it while it waits for Julio.
+// The red heart it paints in the air beside it while it waits for the owner.
 const HEART =
   "M22 31C11.5 23.5 7.5 18 9.5 12.5C11.5 7.5 19 7.5 22 12.8C25 7.5 32.5 7.5 34.5 12.5C36.5 18 32.5 23.5 22 31Z";
 
@@ -269,7 +269,7 @@ const waiting: BotAct = {
   still: 0.125,
   seconds: 2.8,
   frame(p) {
-    // Needs Julio: lifts itself up and holds a red heart it painted in the air beside it, leaning
+    // Needs the owner: lifts itself up and holds a red heart it painted in the air beside it, leaning
     // toward him and waving slowly while the heart beats.
     const wave = Math.sin(2 * Math.PI * 2 * p);
     const beat = bump(p, 0.1, 0.24) + bump(p, 0.26, 0.4);

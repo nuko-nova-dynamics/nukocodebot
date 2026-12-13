@@ -12,7 +12,7 @@ import {
 
 /**
  * The bunny: long ears of its own, big hind feet out at its sides and two small front paws under
- * it, so it can hop, sit up and listen, scratch, dig, and hold up a carrot when it needs Julio. The ears come off the gallery
+ * it, so it can hop, sit up and listen, scratch, dig, and hold up a carrot when it needs the owner. The ears come off the gallery
  * silhouette and twitch, perk and flop as parts; the front paws are drawn over the body in its own
  * color with a thin outline, and the cotton tail shows only when it turns away.
  */
@@ -36,7 +36,7 @@ const TAIL_ACROSS = 38;
 // Dirt kicked up while digging keeps a dark earthy brown in either theme.
 const DIRT = "#7c4a1e";
 const DIRT_EDGE = "#c08a52";
-// The carrot it holds up to Julio while it waits: orange root, green top, drawn upright.
+// The carrot it holds up to the owner while it waits: orange root, green top, drawn upright.
 const CARROT = "M81 45Q86 42.5 91 45L86.9 67Q86 68.6 85.1 67Z";
 const CARROT_TOP =
   "M84 45C80 39 80 35 82 32.5C84 36 85.5 40 86.2 45ZM86.2 45C86 39 87 34 89.2 31.5C90.4 35.5 89.6 40.5 87.8 45ZM88 45.5C90 41 93 38 95.5 37.8C94.6 41 91.6 44 89.2 46Z";
@@ -136,7 +136,7 @@ const hopAbout: BotAct = {
   big: true,
   seconds: 4,
   frame(p) {
-    // Turns to its right, two hops over, turns round, two hops home, faces Julio again.
+    // Turns to its right, two hops over, turns round, two hops home, faces the owner again.
     const yaw = keys(p, [
       [0, 0],
       [0.1, 0.45],
@@ -322,7 +322,7 @@ const waiting: BotAct = {
   still: 0.375,
   seconds: 2.8,
   frame(p) {
-    // Needs Julio: holds a carrot up and out at its side in one paw, waving it slowly, ears perked
+    // Needs the owner: holds a carrot up and out at its side in one paw, waving it slowly, ears perked
     // his way, one twitching.
     const wave = Math.sin(2 * Math.PI * 2 * p);
     const carrot = { opacity: 1, rotate: 10 * wave };

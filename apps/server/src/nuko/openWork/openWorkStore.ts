@@ -88,12 +88,12 @@ export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(functi
 
 /**
  * `reported` and `closed` are settled: the Bot owes nothing. The others are open; `ended` is
- * open until the Bot tells Julio the outcome and marks it, or closes it.
+ * open until the Bot tells the owner the outcome and marks it, or closes it.
  */
 /** `by_julio`: who asked for the work. Rows from before 2 existed hold only 0 and 1. */
 export const OPEN_WORK_NOT_JULIO = 0;
 export const OPEN_WORK_BY_JULIO = 1;
-/** The attestation could not tell, so it may be Julio's request. */
+/** The attestation could not tell, so it may be the owner's request. */
 export const OPEN_WORK_ORIGIN_UNKNOWN = 2;
 export type OpenWorkOrigin =
   | typeof OPEN_WORK_NOT_JULIO
@@ -210,7 +210,7 @@ export interface OpenWorkRow {
    * is what puts an ended item back to running. Null on rows from before it existed.
    */
   readonly ended_run_id: string | null;
-  /** Server-attested LineageTaskGrant JSON captured when Julio initiated or followed up the task. */
+  /** Server-attested LineageTaskGrant JSON captured when the owner initiated or followed up the task. */
   readonly merge_grant_json: string | null;
   /** Incremented only on fresh assignments, so old PR bindings never inherit a later task's grant. */
   readonly assignment_generation: number;
@@ -556,7 +556,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         continue;
       }
       // Same run again (e.g. a follow-up steering the running worker, including during its first
-      // run): keep the round as-is, but still reconcile any newer Julio merge grant or hold.
+      // run): keep the round as-is, but still reconcile any newer the owner merge grant or hold.
       if (input.runId !== null && existing.run_id === input.runId) {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
@@ -569,7 +569,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         return false;
       }
       if (kind === "followUp" && !OPEN.includes(existing.state)) {
-        // Even after an item settled (reported/closed), reconcile any newer Julio hold/grant on
+        // Even after an item settled (reported/closed), reconcile any newer the owner hold/grant on
         // the same assignment generation so canonical PR bindings see post-report holds.
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
@@ -581,7 +581,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         }
         return false;
       }
-      // A follow-up keeps who asked for the work; Julio's own follow-up makes it his.
+      // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
       const byJulio =
         kind === "assignment" || input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
       const mergeGrantJson =

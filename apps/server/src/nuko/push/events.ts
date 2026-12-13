@@ -139,7 +139,7 @@ type Candidate =
       readonly questionId: string;
       readonly at: string;
     }
-  // nuko: a Bot's work that went on Julio's list unreported; it travels as a `message`.
+  // nuko: a Bot's work that went on the owner's list unreported; it travels as a `message`.
   | {
       readonly type: "openWork";
       readonly threadId: ThreadId;

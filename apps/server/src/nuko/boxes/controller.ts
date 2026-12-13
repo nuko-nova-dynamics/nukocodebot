@@ -1191,7 +1191,7 @@ export const makeBoxController = (deps: BoxControllerDeps) => {
     const life = (yield* sql<BoxLifetimeRow>`
       SELECT * FROM nuko_box_lifetime WHERE box_row_id = ${id}
     `)[0];
-    // Julio said keep it, or it waits for his answer: the fallback never removes it.
+    // The owner said keep it, or it waits for his answer: the fallback never removes it.
     if (life !== undefined && (life.kept_by_julio === 1 || life.held_reason !== null)) return;
     // The guarded delete stopped after it closed the box (its checkpoint): from here the box
     // stays closed and is never opened again. It may have restarted since, which opens it, so it

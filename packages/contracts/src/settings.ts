@@ -1577,18 +1577,18 @@ export const ServerSettings = Schema.Struct({
   providerDisplayNamesMigrated: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  // nuko: the Bots' owner, and whether an install that had Bots before this setting got Julio once.
+  // nuko: the Bots' owner, and whether an install that had Bots before this setting got the owner once.
   nukoOwner: NukoOwner.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_NUKO_OWNER))),
   nukoOwnerMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** nuko: more names for the owner's machines in memory scope, beside NUKO_KNOWN_MACHINES. */
   nukoKnownMachines: Schema.Array(TrimmedString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
-  /** nuko: an install from before nukoOwner got Julio's machine names once. */
+  /** nuko: an install from before nukoOwner got the owner's machine names once. */
   nukoLegacyMachinesMigrated: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  /** nuko: an install from before nukoOwner got Julio's service-accounts note once. */
+  /** nuko: an install from before nukoOwner got the owner's service-accounts note once. */
   nukoLegacyInfraMigrated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),

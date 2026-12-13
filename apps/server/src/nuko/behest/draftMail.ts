@@ -1,7 +1,7 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Reads a file Julio added on a card from the attachment store.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads a file the owner added on a card from the attachment store.
 /**
  * Emails a Bot drafts on a question card go out through Behest from this server, not from the
- * Bot: when Julio presses Send, the server saves the draft as he left it in the mailbox and sends
+ * Bot: when the owner presses Send, the server saves the draft as he left it in the mailbox and sends
  * that draft, signed with an owner instruction for that Send. The Bot never holds the text again,
  * so what he approved is what goes, and a send that Behest did not answer is never repeated.
  */
@@ -44,7 +44,7 @@ const INLINE_TOTAL = 1024 * 1024;
 interface BehestEndpoint {
   readonly apiBase: string;
   readonly headers: Readonly<Record<string, string>>;
-  /** Only Behest itself is sent Julio's words. */
+  /** Only Behest itself is sent the owner's words. */
   readonly official: boolean;
 }
 
@@ -382,7 +382,7 @@ export const make = Effect.gen(function* () {
     const mailboxId = text(read.thread.mailboxId) || text(read.latest.mailboxId);
     const mailbox = yield* fromMailbox(botThreadId, mailboxId);
     const date = typeof read.latest.date === "number" ? DateTime.make(read.latest.date) : undefined;
-    // As Behest's reply does: to the sender (or its Reply-To), or for mail Julio sent, to its To.
+    // As Behest's reply does: to the sender (or its Reply-To), or for mail the owner sent, to its To.
     const list = (value: unknown) => (Array.isArray(value) ? value : []);
     const replyTo = list(read.latest.replyTo);
     const to = (
@@ -406,7 +406,7 @@ export const make = Effect.gen(function* () {
     } satisfies NukoPinnedReply;
   });
 
-  /** Julio's Send, signed for Behest, when the key is set and the server is Behest itself. */
+  /** the owner's Send, signed for Behest, when the key is set and the server is Behest itself. */
   const instructionFor = Effect.fn("NukoDraftMail.instruction")(function* (
     endpoint: BehestEndpoint,
     agentId: string,

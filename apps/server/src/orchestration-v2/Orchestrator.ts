@@ -14700,7 +14700,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Automatic completion deliveries cannot be edited.",
       });
     }
-    // nuko: the card stores Julio's answer; an edit would send the Bot other words under it.
+    // nuko: the card stores the owner's answer; an edit would send the Bot other words under it.
     if (nukoIsQuestionAnswerMessage(queuedMessage.id)) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,

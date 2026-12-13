@@ -189,7 +189,7 @@ export function formatNukoSenderDevice(input: NukoSenderDeviceInput): string {
   return "unknown";
 }
 
-/** Single-line context note appended to Julio's Bot turn prompts. */
+/** Single-line context note appended to the owner's Bot turn prompts. */
 export function nukoFormatSenderDeviceContext(device: string | undefined): string {
   const label = device === undefined ? "unknown" : clampDeviceLabel(device);
   return `[Message context: sent from: ${label}]`;

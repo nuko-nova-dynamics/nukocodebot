@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import type { ProviderApprovalOption } from "../providerPolicy.ts";
 
 /**
- * What can reach Julio from a Bot, one per kind of row the needs-you list holds: a message from
+ * What can reach the owner from a Bot, one per kind of row the needs-you list holds: a message from
  * the Bot (routine results arrive this way), a question, an approval it passed up, a routine
  * change waiting for his OK, and a failed night the chief reports.
  */
@@ -12,7 +12,7 @@ export type NukoNotifyKind = "message" | "question" | "approval" | "routine" | "
 export const NukoNotifyLevel = Schema.Literals(["notify", "list", "off"]);
 export type NukoNotifyLevel = typeof NukoNotifyLevel.Type;
 
-/** Something waiting on Julio is never invisible, so these kinds stop at the list. */
+/** Something waiting on the owner is never invisible, so these kinds stop at the list. */
 export const NukoWaitingNotifyLevel = Schema.Literals(["notify", "list"]);
 
 const isWaitingKind = (kind: NukoNotifyKind) =>
@@ -72,12 +72,12 @@ export const nukoUrgentAlerts = (settings: NukoBotNotifications | null | undefin
 
 /**
  * Why a Bot's message matters now: `urgent` when the Bot flagged it (`send_to_user` with
- * `urgent: true`), `reply` when it answers a message Julio wrote and is waiting on.
+ * `urgent: true`), `reply` when it answers a message the owner wrote and is waiting on.
  */
 export const NukoBotMessagePriority = Schema.Literals(["urgent", "reply"]);
 export type NukoBotMessagePriority = typeof NukoBotMessagePriority.Type;
 
-/** The level Julio chose for `kind`, or its default, never below the list for a waiting kind. */
+/** The level the owner chose for `kind`, or its default, never below the list for a waiting kind. */
 export function nukoNotifyLevel(
   settings: NukoBotNotifications | null | undefined,
   kind: NukoNotifyKind,
@@ -113,7 +113,7 @@ export function nukoInQuietHours(quietHours: NukoQuietHours | undefined, now: nu
 
 /**
  * How long a Bot has to answer or ask about its worker's approval before the approval reaches
- * Julio anyway, as when its wake failed or it is busy.
+ * The owner anyway, as when its wake failed or it is busy.
  */
 export const NUKO_BOT_APPROVAL_GRACE_MS = 3 * 60_000;
 
@@ -128,7 +128,7 @@ export const nukoApprovalOffers = (
 ) => options === undefined || options.some((option) => option.decision === decision);
 
 /**
- * When a worker's approval becomes Julio's (epoch milliseconds): at once when its Bot asked him or
+ * When a worker's approval becomes the owner's (epoch milliseconds): at once when its Bot asked him or
  * it is meant for a person, otherwise once the grace period passes. Until then it is the Bot's.
  */
 export function nukoApprovalSurfacesAt(input: {
@@ -143,7 +143,7 @@ export function nukoApprovalSurfacesAt(input: {
 
 /**
  * Only a failure and what a Bot flags urgent break through its quiet hours, and only while urgent
- * alerts are on. They never raise a kind above the level Julio chose for it.
+ * alerts are on. They never raise a kind above the level the owner chose for it.
  */
 export const nukoBreaksQuietHours = (input: {
   readonly settings: NukoBotNotifications | null | undefined;
@@ -152,10 +152,10 @@ export const nukoBreaksQuietHours = (input: {
 }) => (input.kind === "failedNight" || input.urgent === true) && nukoUrgentAlerts(input.settings);
 
 /**
- * Whether an event of `kind` from a Bot or its workers notifies Julio, only lists, or neither,
+ * Whether an event of `kind` from a Bot or its workers notifies the owner, only lists, or neither,
  * at `now` (epoch milliseconds). Every place that raises a notification for a Bot asks this. A
  * worker's approval passes `surfacesAt` (`nukoApprovalSurfacesAt`): before then it is the Bot's
- * to answer, so nothing reaches Julio.
+ * to answer, so nothing reaches the owner.
  */
 export function nukoNotifyDecision(input: {
   readonly settings: NukoBotNotifications | null | undefined;
@@ -180,7 +180,7 @@ export type NukoInterruptionLevel = "active" | "time-sensitive";
 
 /**
  * How an alert interrupts on iOS (APNs `interruption-level`) and where it ranks in the notification
- * summary (`relevance-score`, 0 to 1). Time Sensitive is for what needs Julio now: a failure, his
+ * summary (`relevance-score`, 0 to 1). Time Sensitive is for what needs the owner now: a failure, his
  * decision, or a message the Bot flagged urgent. A reply to his message ranks higher but can wait.
  * Focus can still hold it back with the iPhone's per-app Time Sensitive switch.
  */
@@ -214,8 +214,8 @@ export interface NukoNotifyBotConfig {
 
 /**
  * A Bot's last message raises no notification when a heartbeat started the turn and the
- * heartbeat did not say Julio is needed now: what a Bot raises on its own waits on the list.
- * A message the Bot flagged urgent notifies anyway, unless Julio turned urgent alerts off.
+ * heartbeat did not say the owner is needed now: what a Bot raises on its own waits on the list.
+ * A message the Bot flagged urgent notifies anyway, unless the owner turned urgent alerts off.
  */
 export function nukoBotMessageListOnly(botConfig: NukoNotifyBotConfig | null | undefined): boolean {
   return (

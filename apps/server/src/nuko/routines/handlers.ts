@@ -80,7 +80,7 @@ const reportsUpTo = Effect.fn("RoutineTools.reportsUpTo")(function* (
 });
 
 /**
- * A Bot's save: applies a faster rate or enables a nightly dream at once only in a turn Julio's
+ * A Bot's save: applies a faster rate or enables a nightly dream at once only in a turn the owner's
  * own message started.
  */
 const botActor = Effect.fn("RoutineTools.botActor")(function* (botThreadId: ThreadId) {
@@ -194,7 +194,7 @@ export const layer = McpToolAccess.toLayer(
         const routines = yield* RoutineService.RoutineService;
         const { routines: all } = yield* routines.list().pipe(Effect.mapError(routineFailure));
         // A heartbeat does not get the catch-up result its snapshot leaves out; the routine stays,
-        // since a change can still wait for Julio.
+        // since a change can still wait for the owner.
         const hidden =
           targetBotId === callerId ? (yield* seenByHeartbeat(thread))?.hiddenRuns : undefined;
         const own = all.filter((routine) => routine.botThreadId === targetBotId);
@@ -356,7 +356,7 @@ export const layer = McpToolAccess.toLayer(
   })),
 );
 
-/** The line the Bot's chat shows for a save: what changed, as Julio would ask about it. */
+/** The line the Bot's chat shows for a save: what changed, as the owner would ask about it. */
 export const routineChatEvent = (
   before: Routine | undefined,
   after: Routine & { readonly createdRequestId?: string },

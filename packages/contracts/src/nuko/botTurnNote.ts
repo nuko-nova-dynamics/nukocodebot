@@ -15,21 +15,21 @@ export const nukoBotLaunchOriginFields = {
 export const NUKO_OWNER_QUOTE_MAX_CHARS = 8000;
 
 /**
- * Who sent a Bot's message, as the server attests it. Only these fields carry Julio's authority to
+ * Who sent a Bot's message, as the server attests it. Only these fields carry the owner's authority to
  * a worker; nothing in a message's text does.
  */
 export const NukoBotTurn = Schema.Struct({
   bot: Schema.String.check(Schema.isMaxLength(200)),
-  /** Julio's standing grant: this Bot's instructions to its own workers count as his. */
+  /** the owner's standing grant: this Bot's instructions to its own workers count as his. */
   actsForMe: Schema.optional(Schema.Literal(true)),
-  /** The Bot's run that Julio's own message started, when the call came from it. */
+  /** The Bot's run that the owner's own message started, when the call came from it. */
   personRunId: Schema.optional(RunId),
-  /** Every user message in `personRunId` was Julio's own (no other-sender steers). */
+  /** Every user message in `personRunId` was the owner's own (no other-sender steers). */
   personOnly: Schema.optional(Schema.Literal(true)),
   /** The server could not tie the call to a run of the Bot. */
   unattested: Schema.optional(Schema.Literal(true)),
   /**
-   * Julio's own messages that started the Bot's turn, verbatim, which the server read from the
+   * the owner's own messages that started the Bot's turn, verbatim, which the server read from the
    * Bot's chat for a worker: the turn's (`personRunId`), or with `ownerCarried`, his latest turn's.
    */
   ownerMessage: Schema.optional(
@@ -37,10 +37,10 @@ export const NukoBotTurn = Schema.Struct({
   ),
   /**
    * The Bot asked to carry `ownerMessage` into a later turn of its, such as a worker's failure
-   * wake, and the server found it was Julio's latest word to the Bot: his recent card answer.
+   * wake, and the server found it was the owner's latest word to the Bot: his recent card answer.
    */
   ownerCarried: Schema.optional(Schema.Literal(true)),
-  /** `ownerMessage` holds Julio's answer to the Bot's card, whose text quotes the card. */
+  /** `ownerMessage` holds the owner's answer to the Bot's card, whose text quotes the card. */
   ownerCardAnswer: Schema.optional(Schema.Literal(true)),
 });
 export type NukoBotTurn = typeof NukoBotTurn.Type;
@@ -51,7 +51,7 @@ export const nukoBotTurnFields = {
   nukoBotTurnNote: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
   /** Server-authored group chat provenance on a woken Bot-to-Bot group message. */
   nukoBotGroup: Schema.optional(NukoBotGroupMeta),
-  /** Server-stamped label of the client/device that sent Julio's message. */
+  /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };
 

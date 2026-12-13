@@ -98,7 +98,7 @@ export const makeNukoBotChatLine = (
     return runs.some((run) => run.id === firstRunId && run.ordinal === 1);
   });
 
-  /** A user message once the chat shows it: in its turn, and from Julio or another agent. */
+  /** A user message once the chat shows it: in its turn, and from the owner or another agent. */
   const userLine = Effect.fnUntraced(function* (item: OrchestrationV2TurnItem) {
     if (item.type !== "user_message" || item.status !== "completed") return null;
     const sender = { ...item, id: item.messageId, createdBy: item.createdBy ?? "user" };

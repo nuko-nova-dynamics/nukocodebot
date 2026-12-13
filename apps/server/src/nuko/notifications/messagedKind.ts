@@ -27,20 +27,20 @@ const PREVIEW_SECRET_SCAN_CHARS = 600;
 /** Starts the id of the message that wakes the chief about a failed night. */
 export const NUKO_MAINTENANCE_MESSAGE_PREFIX = "nuko-maintenance:";
 
-/** Starts the id of a wake whose turn's message only goes on Julio's list, such as a heartbeat's. */
+/** Starts the id of a wake whose turn's message only goes on the owner's list, such as a heartbeat's. */
 export const NUKO_LIST_ONLY_MESSAGE_PREFIX = "nuko-list-only:";
 
 const DREAM_WAKE_PREFIX = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:`;
 
 /**
- * Marks how a Bot's message notifies: a failed-night report, list only, urgent, or a reply to Julio.
+ * Marks how a Bot's message notifies: a failed-night report, list only, urgent, or a reply to the owner.
  * It rides on the same command as `messagedAt`, so no client sees one without the other.
  */
 export const nukoMessagedKind = (
   startedBy: OrchestrationV2ConversationMessage | undefined,
   messagePreview: string | null = null,
   urgent = false,
-  /** Julio's own message joined the run after something else started it. */
+  /** the owner's own message joined the run after something else started it. */
   julioJoined = false,
 ) => {
   const isDreamWake = startedBy?.id.startsWith(DREAM_WAKE_PREFIX) === true;
@@ -74,8 +74,8 @@ interface ShownText {
 }
 
 /**
- * What the chat showed Julio last from one run, the same way the Bot's chat picks its rows: what
- * it sent with `send_to_user`, and its final reply only when Julio's or another agent's message
+ * What the chat showed the owner last from one run, the same way the Bot's chat picks its rows: what
+ * it sent with `send_to_user`, and its final reply only when the owner's or another agent's message
  * started the turn. A routine's or a wake's reply stays private, so it never becomes the preview.
  */
 export function nukoShownText(input: {
@@ -747,7 +747,7 @@ const latestShownText = Effect.fnUntraced(function* (
           },
         ];
   });
-  // When the run last showed Julio something: a reply to his steer must come after it.
+  // When the run last showed the owner something: a reply to his steer must come after it.
   const lastAt = Math.max(
     -Infinity,
     ...sent.map((entry) => entry.at),
@@ -829,7 +829,7 @@ export const nukoRunContinuationChain = Effect.fnUntraced(function* <E>(
   );
 });
 
-/** `nukoMessagedKind` with the start of the message the run showed Julio. */
+/** `nukoMessagedKind` with the start of the message the run showed the owner. */
 export const nukoMessaged = Effect.fnUntraced(function* (
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
   threadId: ThreadId,
@@ -837,7 +837,7 @@ export const nukoMessaged = Effect.fnUntraced(function* (
   startedBy: OrchestrationV2ConversationMessage | undefined,
 ) {
   // If this run continues an interrupted turn, inherit its root wake/human message so list-only
-  // wakes stay list-only and resumed Julio turns keep their reply attribution.
+  // wakes stay list-only and resumed the owner turns keep their reply attribution.
   const { chain, effectiveStartedBy, inheritedOwner } = yield* nukoResolveRunContinuationContext(
     projectionStore,
     threadId,

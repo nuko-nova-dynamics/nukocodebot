@@ -4,7 +4,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-/** One row: this server's copy of how Julio arranged the Bot roster. */
+/** One row: this server's copy of how the owner arranged the Bot roster. */
 export const ensureSidebarLayoutTable = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_sidebar_layout (
     id INTEGER PRIMARY KEY CHECK (id = 1),

@@ -17,7 +17,7 @@ import { percentile } from "./score.ts";
 
 type Payload = Partial<OrchestrationV2ConversationMessage>;
 
-const typedByJulio = (payload: Payload) =>
+const typedByOwner = (payload: Payload) =>
   nukoIsJulioMessage(payload as OrchestrationV2ConversationMessage);
 
 export interface TrafficSample {
@@ -66,7 +66,7 @@ export async function trafficReport(
 ) {
   const samples: TrafficSample[] = [];
   for (const turn of recentTurns(stateDb, limit)) {
-    const julio = typedByJulio(turn.payload);
+    const julio = typedByOwner(turn.payload);
     const result = await Effect.runPromise(
       recallTurn(
         settings,

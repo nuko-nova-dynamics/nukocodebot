@@ -963,7 +963,7 @@ const canonicalIpv6 = (raw: string): string | undefined => {
 };
 
 /**
- * Structurally extracts hosts and emails explicitly named in Julio's attested messages.
+ * Structurally extracts hosts and emails explicitly named in the owner's attested messages.
  * URLs attest ONLY their parsed hostname (never userinfo, path, or query) so
  * `https://evil.example@safe.example` cannot attest `evil.example`.
  */
@@ -1038,7 +1038,7 @@ export function collectAttestedTargets(
 }
 
 /**
- * Returns external targets referenced by `action` that do not appear in Julio's attested messages.
+ * Returns external targets referenced by `action` that do not appear in the owner's attested messages.
  */
 export function outsideOnlyTargets(
   action: ApprovalAction | undefined,
@@ -1282,7 +1282,7 @@ export interface ApprovalTaintResult {
 
 /**
  * Fail-closed taint check applied only after `classifyBotApproval` returns `bot`. It can only
- * downgrade `bot` to `julio`, never widen `julio`/`person` or bypass `credentialFloor.ts`.
+ * downgrade `bot` to `julio` (the owner), never widen `julio`/`person` or bypass `credentialFloor.ts`.
  */
 export function evaluateApprovalTaint(input: {
   readonly kind: string;

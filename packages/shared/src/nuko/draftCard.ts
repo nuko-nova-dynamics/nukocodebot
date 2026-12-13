@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts";
 import { nukoQuestionCardView } from "./chatCards.ts";
 
-/** The mail fields Julio can change on an email the server sends: never what it replies to. */
+/** The mail fields the owner can change on an email the server sends: never what it replies to. */
 export interface NukoDraftMailEdit {
   readonly from: NukoBotDraftMail["from"];
   readonly to: ReadonlyArray<string>;
@@ -24,7 +24,7 @@ export interface NukoDraftMailEdit {
   readonly attachments: ReadonlyArray<NukoBotDraftAttachment>;
 }
 
-/** What Julio can change on a draft card: the subject, when the draft has one, the body, and the mail fields. */
+/** What the owner can change on a draft card: the subject, when the draft has one, the body, and the mail fields. */
 export interface NukoDraftEdit {
   readonly subject?: string;
   readonly body: string;
@@ -37,7 +37,7 @@ export type NukoDraftCardView =
   | { readonly status: "open" }
   | {
       readonly status: "sent";
-      /** The draft as Julio sent it. */
+      /** The draft as the owner sent it. */
       readonly draft: NukoBotDraft;
       readonly edited: boolean;
       readonly delivery: "waiting" | "delivered" | "failed";
@@ -57,7 +57,7 @@ export type NukoDraftCardView =
 const BARE_ADDRESS = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/u;
 const NAMED_ADDRESS = /^(.*?)\s*<([^<>]+)>$/u;
 
-/** An address Julio typed or picked, as it goes out: `a@b.c` or `Name <a@b.c>`; null if it is not one. */
+/** An address the owner typed or picked, as it goes out: `a@b.c` or `Name <a@b.c>`; null if it is not one. */
 export function nukoDraftAddress(text: string): string | null {
   const trimmed = text.trim();
   if (trimmed.length < 3 || trimmed.length > 320 || /[\r\n]/u.test(trimmed)) return null;
@@ -80,7 +80,7 @@ export const nukoDraftAddressLabel = (address: string): string => {
 };
 
 /**
- * What Julio pasted or typed into a recipient field, split at commas, semicolons and line
+ * What the owner pasted or typed into a recipient field, split at commas, semicolons and line
  * breaks: the addresses it holds, and the text that is not one.
  */
 export function nukoDraftSplitAddresses(text: string): {
@@ -132,7 +132,7 @@ export const nukoDraftEditOf = (draft: NukoBotDraft): NukoDraftEdit => ({
   ...(draft.mail === undefined ? {} : { mail: mailEditOf(draft.mail) }),
 });
 
-/** The mail fields with Julio's edits; what it replies to never changes. */
+/** The mail fields with the owner's edits; what it replies to never changes. */
 const mailWithEdit = (mail: NukoBotDraftMail, edit: NukoDraftMailEdit): NukoBotDraftMail => ({
   from: edit.from,
   to: [...edit.to],
@@ -142,7 +142,7 @@ const mailWithEdit = (mail: NukoBotDraftMail, edit: NukoDraftMailEdit): NukoBotD
   ...(mail.context === undefined ? {} : { context: mail.context }),
 });
 
-/** The draft with Julio's edits. Without mail fields, the kind and recipient never change. */
+/** The draft with the owner's edits. Without mail fields, the kind and recipient never change. */
 export const nukoDraftWithEdit = (draft: NukoBotDraft, edit: NukoDraftEdit): NukoBotDraft => {
   const mail =
     draft.mail === undefined
@@ -220,7 +220,7 @@ export const nukoDraftSendBlock = (
   return null;
 };
 
-/** Send answers the card with the draft as Julio left it; the server or the Bot sends that. */
+/** Send answers the card with the draft as the owner left it; the server or the Bot sends that. */
 export const nukoDraftSendAnswer = (
   draft: NukoBotDraft,
   edit: NukoDraftEdit,

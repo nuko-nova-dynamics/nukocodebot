@@ -293,7 +293,7 @@ export function dreamSaveInput(
 
 /**
  * What one run of a routine came to. `nothing`: it found nothing to tell. `reported`: it passed a
- * result to the Bot. `needsYou`: Julio has to look, because the result says NEEDS JULIO NOW or the
+ * result to the Bot. `needsYou`: the owner has to look, because the result says NEEDS JULIO NOW or the
  * run waits on his answer. `abandoned`: it stopped before it had a result.
  */
 export type RoutineRunStatus =
@@ -308,13 +308,13 @@ export type RoutineRunStatus =
 
 export interface RoutineRunView {
   readonly status: RoutineRunStatus;
-  /** Why it needs Julio: a question the run waits on, or a result marked NEEDS JULIO NOW. */
+  /** Why it needs the owner: a question the run waits on, or a result marked NEEDS JULIO NOW. */
   readonly needsYou: "question" | "result" | null;
   /** Nothing waits on the Bot for this run any more. */
   readonly handled: boolean;
   /** A later run of the same routine did its job, so this run's failure no longer matters. */
   readonly superseded: boolean;
-  /** Shown in the warning color: it needs Julio, or failed and the Bot has not dealt with it. */
+  /** Shown in the warning color: it needs the owner, or failed and the Bot has not dealt with it. */
   readonly attention: boolean;
   /** The result or reason, cut to its first line. */
   readonly summary: string | null;
@@ -350,7 +350,7 @@ function routineRunSummary(run: RoutineRun): string | null {
 
 /**
  * How the run list shows a run. A result the Bot already dealt with (it finished the turn the
- * result started) no longer needs Julio: a NEEDS JULIO NOW result reads as reported, and a failure
+ * result started) no longer needs the owner: a NEEDS JULIO NOW result reads as reported, and a failure
  * keeps its label without the warning color. A failure followed by a run that did its job is over
  * too. A NEEDS JULIO NOW result is not: a later quiet run only means nothing changed since.
  */
@@ -406,7 +406,7 @@ export function routineRunLabel(status: RoutineRunStatus, resolve: M = mFallback
   return resolve(RUN_STATUS_LABELS[status]);
 }
 
-/** One plain sentence on what a run's status means and whether Julio has anything to do. */
+/** One plain sentence on what a run's status means and whether the owner has anything to do. */
 export function routineRunHelp(view: RoutineRunView, resolve: M = mFallback): string {
   switch (view.status) {
     case "running":

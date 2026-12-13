@@ -601,7 +601,7 @@ const act = (access: BehestAccess, taskId: string, action: ReadAction) =>
   );
 
 /**
- * Julio's sent mail of the last two weeks and his calendars over it, read through Behest's API.
+ * the owner's sent mail of the last two weeks and his calendars over it, read through Behest's API.
  * Every read shares one deadline: what finished by then is kept, and the rest is a gap note.
  */
 export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: BehestAccess | null) {
@@ -658,7 +658,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
         else mailNotes.push(`Sent mail was read only in part (${found.failure.message})`);
         break;
       }
-      // Behest leaves out mailboxes whose read policy asks Julio first; say so once.
+      // Behest leaves out mailboxes whose read policy asks the owner first; say so once.
       const asking = found.success.mailboxesNeedingApproval;
       if (page === 0 && typeof asking === "number" && asking > 0) {
         mailNotes.push(
@@ -690,7 +690,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
             Effect.map((answer) => {
               answered++;
               // A recent reply can wake an old thread: only messages from the last 14 days count,
-              // and a thread with none of Julio's in them holds no promise or ask to list.
+              // and a thread with none of the owner's in them holds no promise or ask to list.
               const recent = (Array.isArray(answer.messages) ? answer.messages : [])
                 .map(record)
                 .filter((message) => typeof message.date === "number" && message.date >= since);
@@ -854,11 +854,11 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
 });
 
 const PAIR_MAX_CHARS = 1_500;
-// Line breaks and sign-offs are part of how Julio writes, so they stay.
+// Line breaks and sign-offs are part of how the owner writes, so they stay.
 const keepLines = (value: string) =>
   value.length <= PAIR_MAX_CHARS ? value.trim() : `${value.slice(0, PAIR_MAX_CHARS - 1).trim()}…`;
 
-/** A Bot's draft and the message Julio sent in its thread after it. */
+/** A Bot's draft and the message the owner sent in its thread after it. */
 export interface DraftReply {
   readonly bot: string;
   readonly thread: string;
@@ -906,7 +906,7 @@ const ownWords = (value: string) => {
 };
 
 /**
- * Pairs each draft with the message Julio sent in its thread after it, read here so the voice
+ * Pairs each draft with the message the owner sent in its thread after it, read here so the voice
  * check run needs no mail tool. A sent message answers the latest draft before it, and each message
  * and each draft pairs at most once; a draft whose message also follows a later draft is ambiguous.
  */

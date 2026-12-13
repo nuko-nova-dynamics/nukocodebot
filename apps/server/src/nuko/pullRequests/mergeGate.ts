@@ -4,7 +4,7 @@ import type { ConvexSchemaSafety } from "./convexSchemaSafety.ts";
 import { renderOwnerText } from "../owner.ts";
 
 /**
- * Julio's standing approval lets a worker's pull request merge without him when Codex approved it
+ * the owner's standing approval lets a worker's pull request merge without him when Codex approved it
  * at its current head, its checks and proof passed, and it touches no area only he approves. Its
  * size does not matter. Anything else waits for his Yes / No with the proof attached.
  */
@@ -35,7 +35,7 @@ export interface VerifiedFlakeEvidence {
   readonly suiteFileCount: number;
 }
 
-/** Server-attested task-lineage merge grant resolved from Julio's originating turn / worker bundle. */
+/** Server-attested task-lineage merge grant resolved from the owner's originating turn / worker bundle. */
 export type MergeTaskGrant =
   | {
       readonly kind: "julio";
@@ -88,7 +88,7 @@ export interface MergeGateInput {
   readonly proof: MergeProof;
   /** Fail-closed clearance for a single verified CI flake in a >=500-file suite (>=3/3 reruns). */
   readonly verifiedFlake?: VerifiedFlakeEvidence | undefined;
-  /** Server-attested merge grant from the originating Julio task lineage, when known. */
+  /** Server-attested merge grant from the originating the owner task lineage, when known. */
   readonly taskGrant?: MergeTaskGrant | undefined;
   /** Verified screenshot/recording URLs extracted directly from the GitHub pull request body. */
   readonly bodyVisualProofs?: ReadonlyArray<string> | undefined;
@@ -107,9 +107,9 @@ export interface MergeProof {
 
 export interface MergeGateResult {
   readonly autoMerge: boolean;
-  /** Why it waits for Julio; empty when it may merge. */
+  /** Why it waits for the owner; empty when it may merge. */
   readonly reasons: ReadonlyArray<string>;
-  /** Changed files that touch an area only Julio approves. */
+  /** Changed files that touch an area only the owner approves. */
   readonly sensitive: ReadonlyArray<{ readonly path: string; readonly area: string }>;
 }
 
@@ -436,7 +436,7 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (!input.codexApproved) reasons.push("The Codex review has not approved it.");
   // A base moved since the review (a stacked pull request retargeted) brings changes nobody reviewed.
   // GitHub's merge pins the head commit but not the base, so only the default branch—or a release/hotfix
-  // branch explicitly targeted in Julio's granted task lineage—qualifies.
+  // branch explicitly targeted in the owner's granted task lineage—qualifies.
   const grantedBaseBranch =
     input.taskGrant?.kind === "julio" &&
     input.baseRef !== "" &&

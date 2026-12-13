@@ -10,7 +10,7 @@ import type * as ThreadManagement from "../orchestration-v2/ThreadManagementServ
 import { renderOwnerText } from "./owner.ts";
 
 /**
- * Julio typed it: not a wake, a scheduled task, a message from another thread or machine, or one
+ * The owner typed it: not a wake, a scheduled task, a message from another thread or machine, or one
  * the server wrote in his name, such as a new Bot's first message (`creationSource: "server"`).
  */
 export const nukoIsJulioMessage = (
@@ -34,12 +34,12 @@ export const nukoIsJulioMessage = (
   message.nukoBotGroup === undefined;
 
 /**
- * Refuses an agent's edit of a queued message Julio wrote. An edit replaces the text and keeps
+ * Refuses an agent's edit of a queued message the owner wrote. An edit replaces the text and keeps
  * who sent it, so a Bot would read the agent's words as his, approvals included. An agent can
  * still cancel or reorder the message, which changes no words. Fails when the message cannot be
  * read, so an unknown sender is never edited.
  */
-export const nukoKeepJulioWords = Effect.fn("Nuko.keepJulioWords")(function* (
+export const nukoKeepOwnerWords = Effect.fn("Nuko.keepOwnerWords")(function* (
   threads: Pick<
     ThreadManagement.ThreadManagementServiceShape,
     "getThreadRecords" | "getMessagesById"

@@ -14,7 +14,7 @@ import type { NukoSharedCard, NukoStoredAskSource } from "./askSource.ts";
 import { ensureMessageSeenTable } from "./seen.ts";
 
 /**
- * A Bot's proposed instructions waiting for Julio, and the memory saves he can undo. Nuko's own
+ * A Bot's proposed instructions waiting for the owner, and the memory saves he can undo. Nuko's own
  * tables, created here rather than by a numbered migration, like the routine tables.
  */
 export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(function* (
@@ -131,7 +131,7 @@ export interface ProposalRow {
   readonly for_all_bots: number;
   /** After Update on a card for every Bot: `{ saved, note? }`. */
   readonly shared_json: string | null;
-  /** `voice`: a change to Julio's voice profile every Bot reads, not the Bot's instructions. */
+  /** `voice`: a change to the owner's voice profile every Bot reads, not the Bot's instructions. */
   readonly target: NukoProposalTarget;
 }
 
@@ -305,7 +305,7 @@ const QUESTION_COLUMNS = [
 ] as const;
 
 /**
- * Where an email the server sends through Behest stands after Julio's Send: `pending` until its
+ * Where an email the server sends through Behest stands after the owner's Send: `pending` until its
  * files are in Behest, `sending` once the one send went out with no answer yet, then `sent`,
  * `held` for an approval in Behest, `failed` (it did not go) or `unsure` (no answer, so it may
  * have gone). Null for every other card.
@@ -320,7 +320,7 @@ export interface QuestionMailRecord {
 }
 
 /**
- * Where Julio's answer to a card that relays a worker's question stands with that worker: `open`
+ * Where the owner's answer to a card that relays a worker's question stands with that worker: `open`
  * until he answers, then `pending`, and `tried` once a send to another machine went out with no
  * known result. It ends sent (`sent`), found already answered there (`settled`), answered with no
  * way to tell whether by this answer (`unsure`), or left to the Bot (`manual`).
@@ -337,7 +337,7 @@ export type QuestionSourceState =
 export type QuestionDelivery = "pending" | "sent" | "delivered" | "failed";
 
 /**
- * One question card. The row is the only record of Julio's answer and of whether it still has to
+ * One question card. The row is the only record of the owner's answer and of whether it still has to
  * reach the Bot: `answer_json`, `answer_source` and `delivery` are written by one statement.
  */
 export interface QuestionRow {
@@ -347,7 +347,7 @@ export interface QuestionRow {
   readonly question: string;
   readonly options_json: string;
   /**
-   * `shared`: no card. A Bot asked about a subject another Bot's card already asks Julio about,
+   * `shared`: no card. A Bot asked about a subject another Bot's card already asks the owner about,
    * and the row only carries his answer on that card to this Bot (`shared_json`). `remote`: no
    * card either, but a linked machine's card about a subject as that machine last offered it
    * (`shared_json`, a `NukoRemoteSubjectCard`), for a machine that cannot reach it to read it.
@@ -355,7 +355,7 @@ export interface QuestionRow {
   readonly status: "open" | "answered" | "closed" | "shared" | "remote";
   readonly answer_json: string | null;
   readonly answered_at: string | null;
-  /** The app Julio answered from; his message to the Bot carries it. */
+  /** The app the owner answered from; his message to the Bot carries it. */
   readonly answer_source: "web" | "mobile" | null;
   readonly delivery: QuestionDelivery | null;
   /** Counts Send again: each attempt is its own message in the Bot's thread. */
@@ -366,15 +366,15 @@ export interface QuestionRow {
   readonly asked_run_id: string | null;
   /** `timeline`: that tool result exists. `composer`: it never will. Null: not known yet. */
   readonly anchor: "timeline" | "composer" | null;
-  /** Julio pressed Send again: a held answer starts whatever ran before it. */
+  /** The owner pressed Send again: a held answer starts whatever ran before it. */
   readonly start_requested: number;
   /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
   readonly list_only: number;
-  /** Julio may pick several options. */
+  /** The owner may pick several options. */
   readonly multi_select: number;
   /** Who closed the card without an answer, when `status` is `'closed'`. */
   readonly closed_by: "julio" | "bot" | null;
-  /** Short reason recorded when the Bot closed the card; null when dismissed by Julio. */
+  /** Short reason recorded when the Bot closed the card; null when dismissed by the owner. */
   readonly closed_reason: string | null;
   /**
    * The worker question the card relays (`nukoAskSourceKey`) or the outside subject it is about
@@ -391,7 +391,7 @@ export interface QuestionRow {
    */
   readonly shared_json: string | null;
   /**
-   * A card about a subject that may still give way to a linked machine's card: Julio is not told
+   * A card about a subject that may still give way to a linked machine's card: the owner is not told
    * of it, and Needs you leaves it out, until it stands.
    */
   readonly announce_pending: number;
@@ -516,7 +516,7 @@ export const insertSharedRow = (
     Effect.map((rows) => rows[0] ?? null),
   );
 
-/** Rows still waiting for Julio's answer on the card they follow. */
+/** Rows still waiting for the owner's answer on the card they follow. */
 export const listWaitingSharedRows = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
@@ -525,7 +525,7 @@ export const listWaitingSharedRows = (sql: SqlClient.SqlClient) =>
   `;
 
 /**
- * Julio answered the card a `shared` row follows: the row takes that card's question and his
+ * The owner answered the card a `shared` row follows: the row takes that card's question and his
  * answer, to deliver as on any card. False when the row already settled.
  */
 export const shareAnswerRow = (
@@ -556,7 +556,7 @@ export const shareAnswerRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-/** The card stands: Julio may be told of it. False when it was told already. */
+/** The card stands: the owner may be told of it. False when it was told already. */
 export const clearAnnounceRow = (sql: SqlClient.SqlClient, questionId: string) =>
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions SET announce_pending = 0
@@ -678,7 +678,7 @@ export const endSharedRow = (sql: SqlClient.SqlClient, questionId: string, follo
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-/** Moves Julio's answer on with the worker; false when it was already moved. */
+/** Moves the owner's answer on with the worker; false when it was already moved. */
 export const setSourceStateRow = (
   sql: SqlClient.SqlClient,
   questionId: string,
@@ -735,7 +735,7 @@ export const reaskQuestionRow = (sql: SqlClient.SqlClient, questionId: string, r
   `.pipe(Effect.asVoid);
 
 /**
- * Julio's answer and the intent to deliver it, in one statement, once per card: false when the
+ * the owner's answer and the intent to deliver it, in one statement, once per card: false when the
  * card already had an answer.
  */
 export const recordAnswerRow = (
@@ -795,7 +795,7 @@ export const setMailStateRow = (
   `.pipe(Effect.map((rows) => rows.length > 0));
 
 /**
- * Closes an open question card (or, when Julio dismisses, a failed-delivery card) without sending
+ * Closes an open question card (or, when the owner dismisses, a failed-delivery card) without sending
  * a message to the Bot. Returns false when the card is already settled.
  */
 export const closeQuestionRow = (
@@ -884,7 +884,7 @@ export const setAnchorRow = (
 
 /**
  * Answers that have not reached their Bot. A failed one is listed too: its message may still
- * arrive, for example when Julio resumes the Bot's queue himself.
+ * arrive, for example when the owner resumes the Bot's queue himself.
  */
 export const listUndeliveredQuestions = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
@@ -902,7 +902,7 @@ export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
     ORDER BY created_at ASC
   `;
 
-/** Per Bot, the cards that wait on Julio: open ones, and answers that did not reach the Bot. */
+/** Per Bot, the cards that wait on the owner: open ones, and answers that did not reach the Bot. */
 export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
   sql<{ bot_thread_id: string; count: number; failed: number; since: string }>`
     SELECT bot_thread_id, COUNT(*) AS count,
@@ -973,7 +973,7 @@ export const listOpenQuestionsForBots = (sql: SqlClient.SqlClient, bots: Readonl
   `;
 
 /**
- * Every card that still needs Julio or the server (open, or answered and not delivered), then
+ * Every card that still needs the owner or the server (open, or answered and not delivered), then
  * the newest delivered or closed ones.
  */
 export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>

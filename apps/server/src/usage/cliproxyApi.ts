@@ -290,7 +290,7 @@ interface HubProvider {
 }
 
 // nuko: Anthropic throttles its usage endpoint per account, and every environment polling it
-// kept Julio's accounts at HTTP 429. One environment reads upstream, at most once per account per
+// kept the owner's accounts at HTTP 429. One environment reads upstream, at most once per account per
 // interval, and backs off on a 429; between its reads, and on every other environment, readings come
 // from the quota headers the hub saw on real traffic.
 const UPSTREAM_READ_INTERVAL_MS = 30 * 60_000;

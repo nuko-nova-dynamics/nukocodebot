@@ -60,7 +60,7 @@ const composeWorkerLineageRules = (
 };
 
 /**
- * Each adapter puts a Bot's rules in its session channel, with Julio's attested rules above
+ * Each adapter puts a Bot's rules in its session channel, with the owner's attested rules above
  * NUKO_BOT_RULES, re-injected on start, resume, and after compaction. A fork of a Bot gets
  * FORK_NOTE. A worker with a verified HMAC-signed lineage bundle receives its inherited rules.
  */

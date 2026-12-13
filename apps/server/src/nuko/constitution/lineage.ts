@@ -23,7 +23,7 @@ export interface AttestedRuleRecord {
 export interface LineageRuleEntry {
   readonly id: string;
   readonly scope: AttestedRuleScope;
-  /** Only Julio sets rules in a bundle; a Bot-invented restriction never carries this origin. */
+  /** Only the owner sets rules in a bundle; a Bot-invented restriction never carries this origin. */
   readonly origin: "julio";
   readonly text: string;
 }
@@ -39,11 +39,11 @@ export interface LineageTaskGrant {
   readonly originBotThreadId: ThreadId;
   readonly originRunId: string;
   readonly grantedAtMs: number;
-  /** True when Julio's prompt or answered card explicitly withheld automatic merging. */
+  /** True when the owner's prompt or answered card explicitly withheld automatic merging. */
   readonly mergeWithheld: boolean;
-  /** True only when Julio explicitly authorized lifting an earlier merge hold ("yes, merge it"). */
+  /** True only when the owner explicitly authorized lifting an earlier merge hold ("yes, merge it"). */
   readonly explicitMergeLift?: boolean | undefined;
-  /** Non-default release/hotfix base branches explicitly targeted by Julio's task. */
+  /** Non-default release/hotfix base branches explicitly targeted by the owner's task. */
   readonly allowedBaseBranches: ReadonlyArray<string>;
 }
 
@@ -143,7 +143,7 @@ const extractTargetGrantBranches = (text: string): ReadonlyArray<string> => {
 
 /**
  * Splits a `nukoQuestionAnswerText` message (`> question\n>\n> A. label\n\nA`) into its quoted
- * question, the picked option labels/details, and Julio's own reply text.
+ * question, the picked option labels/details, and the owner's own reply text.
  */
 const splitCardAnswer = (
   text: string,
@@ -231,7 +231,7 @@ const evaluateSingleOwnerMessage = (
     return { mergeWithheld: true, explicitLift: false, allowedBaseBranches: [] };
   }
 
-  // Only accept exact release/hotfix target directives from Julio's own typed text, or from a
+  // Only accept exact release/hotfix target directives from the owner's own typed text, or from a
   // card whose picked option / question explicitly directed merging/porting into that branch.
   const branches = new Set<string>(extractTargetGrantBranches(typedReply));
   if (isCardAnswer) {
@@ -240,7 +240,7 @@ const evaluateSingleOwnerMessage = (
       AFFIRMATIVE_CHOICE_RE.test(typedReply);
     if (pickedExplicitlyApproves) {
       for (const b of extractTargetGrantBranches(pickedJoined)) branches.add(b);
-      // If the question itself asked "Merge PR #... into release/..." and Julio picked Yes, honor it.
+      // If the question itself asked "Merge PR #... into release/..." and the owner picked Yes, honor it.
       if (branches.size === 0 && /\b(?:merge|port|backport)\b/iu.test(quotedQuestion)) {
         for (const b of extractTargetGrantBranches(quotedQuestion)) branches.add(b);
       }
@@ -258,9 +258,9 @@ export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
 
 /**
- * Derives a server-attested task merge grant from a Bot turn that Julio started (typed messages
+ * Derives a server-attested task merge grant from a Bot turn that the owner started (typed messages
  * including steers, or a picked card option). Preserves any hold across later steers in the same
- * turn unless Julio explicitly lifts it.
+ * turn unless the owner explicitly lifts it.
  */
 export const deriveTaskGrantFromOwnerTurn = (input: {
   readonly byJulio: boolean;

@@ -18,7 +18,7 @@ import { ownerWords } from "./owner.ts";
 
 /**
  * The watch update a Bot gets when one of its workers waits on a permission approval. Upstream's
- * says Julio answers it in the Bot's chat; in Nuko the Bot answers it with t3_bot_approval.
+ * says the owner answers it in the Bot's chat; in Nuko the Bot answers it with t3_bot_approval.
  */
 export const nukoWorkerApprovalWake = (thread: string | null, threadId: string | null): string => {
   const owner = ownerWords();
@@ -32,7 +32,7 @@ export const NUKO_WAKE_MILESTONES = ["thread.input_resolved"] as const satisfies
 
 type InputResolved = Extract<MilestoneEvent, { readonly type: "thread.input_resolved" }>;
 
-/** The watch update for an approval the Bot handed to Julio, once it is answered or lapses. */
+/** The watch update for an approval the Bot handed to the owner, once it is answered or lapses. */
 export const nukoAnsweredWake = (
   thread: string | null,
   event: InputResolved,
@@ -66,7 +66,7 @@ export const nukoAnsweredNotification = (
 });
 
 /**
- * Whether `event` is an approval a Bot asked Julio about being answered, lapsing or cancelled.
+ * Whether `event` is an approval a Bot asked the owner about being answered, lapsing or cancelled.
  * Such an event wakes the Bot, which waits for it; its question closes here, so the list never
  * labels a later request with it.
  */
@@ -108,7 +108,7 @@ export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
       return questions.filter((question) => !isAnswered(question));
     },
   ).pipe(Effect.ignoreCause({ log: true }));
-  // Nobody answered before it lapsed: the Bot's chat says so plainly until Julio clears it.
+  // Nobody answered before it lapsed: the Bot's chat says so plainly until the owner clears it.
   if (event.resolution === "expired" && worker !== null && (event.kind === "approval" || asked))
     yield* recordLapse(threads, botId, {
       threadId: event.threadId,

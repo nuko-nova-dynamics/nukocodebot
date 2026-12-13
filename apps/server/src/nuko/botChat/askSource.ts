@@ -11,7 +11,7 @@ import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 
-/** A worker's pending question that a Bot's card relays to Julio. */
+/** A worker's pending question that a Bot's card relays to the owner. */
 export interface NukoAskSource {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -33,7 +33,7 @@ export interface NukoStoredAskSource extends NukoAskSource {
 }
 
 /**
- * The card another Bot asks Julio on about the same subject, which a `shared` row follows: on
+ * The card another Bot asks the owner on about the same subject, which a `shared` row follows: on
  * this machine when `environmentId` is absent.
  */
 export interface NukoSharedCard {
@@ -60,7 +60,7 @@ export interface NukoSubjectCard {
   readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string };
   /** Closed in favor of this card, as its own machine names it. */
   readonly movedTo?: NukoSharedCard;
-  /** When Julio answered it or it closed. */
+  /** When the owner answered it or it closed. */
   readonly answeredAt?: string;
 }
 
@@ -72,7 +72,7 @@ export interface NukoSubjectCardThere {
 }
 
 /**
- * How long a card Julio answered keeps its subject: another Bot asking about the same email or
+ * How long a card the owner answered keeps its subject: another Bot asking about the same email or
  * issue within this time gets his answer, not a new card.
  */
 export const NUKO_SUBJECT_ANSWER_HOLD_MS = 24 * 60 * 60_000;
@@ -106,7 +106,7 @@ export const nukoSubjectOfKey = (key: string) =>
 
 /**
  * The key of a card that asks to send a draft about a subject. Bots asking to send the same draft
- * share one card; Julio's answer about the mail itself, or about another draft of it, does not
+ * share one card; the owner's answer about the mail itself, or about another draft of it, does not
  * hold it. FNV-1a over the draft, so every machine makes the same key.
  */
 export const nukoDraftSubjectKey = (subjectKey: string, draft: NukoBotDraft): string => {
@@ -233,7 +233,7 @@ export const nukoAskSourceKey = (source: NukoAskSource) =>
   JSON.stringify([source.environmentId, source.threadId, source.requestId]);
 
 /**
- * Julio's answer on the card in the worker's own terms, or why it cannot be: a picked option goes
+ * the owner's answer on the card in the worker's own terms, or why it cannot be: a picked option goes
  * as the worker's option with the same label, and typed words as the worker's own answer text.
  */
 export const nukoAnswersForSource = (

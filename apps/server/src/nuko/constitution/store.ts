@@ -39,7 +39,7 @@ import {
 } from "./lineage.ts";
 
 const SIGNING_KEY_ID = "lineage-hmac-v1";
-// A tombstone's default reason, shown in session rules as "(Reason: Retired by Julio)".
+// A tombstone's default reason, shown in session rules as "(Reason: Retired by the owner)".
 const retiredByOwner = () => `Retired by ${ownerWords().name}`;
 
 interface StoredThreadBundle {
@@ -70,14 +70,14 @@ export interface ConstitutionStore {
     readonly text: string;
     readonly reason: string;
   }) => Effect.Effect<AttestedRuleRecord | null, SqlError.SqlError>;
-  /** Julio saved preferences.md directly: attest it and tombstone the lines he removed. */
+  /** The owner saved preferences.md directly: attest it and tombstone the lines he removed. */
   readonly attestPreferencesSnapshot: (
     botThreadId: ThreadId,
     beforeText: string,
     afterText: string,
   ) => Effect.Effect<void, SqlError.SqlError>;
   /**
-   * Julio picked Update on an instructions card: apply only the card's diff to the attested
+   * The owner picked Update on an instructions card: apply only the card's diff to the attested
    * snapshot (so earlier unapproved Bot edits never become his), share or retire shared rules when
    * the card is for all Bots, and run `onCommitInTransaction` in the same transaction.
    */
@@ -101,7 +101,7 @@ export interface ConstitutionStore {
   ) => ReadonlyArray<LineageTombstoneEntry>;
   readonly isAttestedSharedRule: (text: string) => boolean;
   readonly retiresAttestedSharedRule: (removedLines: ReadonlyArray<string>) => boolean;
-  /** True only for an active Julio-attested shared rule or a line of the Bot's attested preferences. */
+  /** True only for an active the owner-attested shared rule or a line of the Bot's attested preferences. */
   readonly hasJulioAttestedRule: (text: string, botThreadId?: ThreadId | undefined) => boolean;
   readonly isTombstonedRule: (text: string, botThreadId?: ThreadId | undefined) => boolean;
   /** A strictly increasing capture time for a bundle sent to a linked peer. */
@@ -475,7 +475,7 @@ function makeInternalConstitutionStore(
     for (const line of input.added.filter(isRuleLine)) {
       const text = ruleKey(line);
       if (holdsSecret(text)) continue;
-      // Julio adding a line back un-retires it.
+      // The owner adding a line back un-retires it.
       const botTombstone = ruleIdFor("bot", input.botThreadId, text);
       if (rules.has(botTombstone)) deletes.add(botTombstone);
       if (input.shareAdded) upsert("shared", text, "active", null);

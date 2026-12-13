@@ -1,6 +1,6 @@
 import { nukoQuestionDispatch } from "../../../nuko/botQuestionAnswer.ts"; // nuko:
 import { nukoMcpPendingQuestions } from "../../../nuko/pluginUserInput.ts"; // nuko:
-import { nukoIsJulioMessage, nukoKeepJulioWords } from "../../../nuko/julioMessage.ts"; // nuko:
+import { nukoIsJulioMessage, nukoKeepOwnerWords } from "../../../nuko/julioMessage.ts"; // nuko:
 import { hasHeldWorkerEnd, hasPendingThreadReminder } from "../../../nuko/autoSettle/dbGuards.ts"; // nuko:
 import {
   type CommandId,
@@ -460,7 +460,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           case "edit": {
             const text = yield* required(input.text, "text");
             const { threads, projection } = yield* readThread(input.threadId);
-            yield* nukoKeepJulioWords(threads, projection.thread.id, runId); // nuko:
+            yield* nukoKeepOwnerWords(threads, projection.thread.id, runId); // nuko:
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",

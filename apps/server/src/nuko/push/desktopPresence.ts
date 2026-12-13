@@ -68,7 +68,7 @@ export function createDesktopPresenceTracker(
 }
 
 /**
- * Only non-urgent ordinary Bot messages downgrade to silent background pushes while Julio is
+ * Only non-urgent ordinary Bot messages downgrade to silent background pushes while the owner is
  * actively viewing that Bot on desktop/web. Urgent messages, failed-night alerts, and pending
  * approvals/questions/routine decisions still alert normally.
  */

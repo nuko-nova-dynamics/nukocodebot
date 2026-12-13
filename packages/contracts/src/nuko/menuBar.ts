@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-/** A Bot on the menu bar: resting, working, or waiting on Julio (it asked, or it stopped). */
+/** A Bot on the menu bar: resting, working, or waiting on the owner (it asked, or it stopped). */
 export const NukoMenuBarBotState = Schema.Literals(["idle", "working", "attention"]);
 export type NukoMenuBarBotState = typeof NukoMenuBarBotState.Type;
 
@@ -14,7 +14,7 @@ export const NukoMenuBarBot = Schema.Struct({
   threadId: Schema.String.check(Schema.isMaxLength(256)),
   title: Schema.String.check(Schema.isMaxLength(NUKO_MENU_BAR_TITLE_MAX_CHARS)),
   state: NukoMenuBarBotState,
-  /** Requests waiting on Julio: the Bot's own and its workers'. */
+  /** Requests waiting on the owner: the Bot's own and its workers'. */
   needsYou: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000 })),
   /** The avatar as a PNG data URL, with the needs-you dot drawn on; null until it is drawn. */
   icon: Schema.NullOr(
@@ -36,7 +36,7 @@ export interface NukoMenuBarBridge {
   readonly setBots: (bots: NukoMenuBarBots) => Promise<void>;
 }
 
-/** The icon's state: any Bot waiting on Julio, else any Bot working, else idle. */
+/** The icon's state: any Bot waiting on the owner, else any Bot working, else idle. */
 export function nukoMenuBarOverallState(
   bots: ReadonlyArray<{ readonly state: NukoMenuBarBotState }>,
 ): NukoMenuBarBotState {

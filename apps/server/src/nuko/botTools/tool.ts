@@ -222,7 +222,7 @@ export const NukoBotToolsUpdate = Tool.make("t3_bot_tools_update", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-const notFromJulio = () =>
+const notFromOwner = () =>
   failure(
     renderOwnerText(
       "Only a turn {{owner's}} own message started can change a Bot's skills and tools. Ask {{owner}}, and change them when {{they}} {{verb:says|say}} so.",
@@ -286,7 +286,7 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
   if (input.action !== "check") {
     const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
     if (caller === null || !nukoIsBot(caller)) return yield* unreadable();
-    if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio();
+    if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromOwner();
     const target =
       targetId === callerId
         ? caller

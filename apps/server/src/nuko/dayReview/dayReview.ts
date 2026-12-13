@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { isManagedBox } from "../boxes/registry.ts";
+import { ownerWords } from "../owner.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { tokenizeForMatching } from "../rsi/knowledge.ts";
 import { ensureRsiTables, upsertWeakness } from "../rsi/store.ts";
@@ -506,7 +507,10 @@ const listWithin = (items: ReadonlyArray<string>, separator: string, max: number
   return `${shown.join(separator)} +${items.length - shown.length} more`;
 };
 
-const KIND_LABELS: Record<string, string> = {
+// Persisted RSI titles keep the legacy label byte-for-byte (rule 1: never change a persisted value); display labels follow the owner.
+const LEGACY_REPEATED_CORRECTION_LABEL = "repeated correction from Julio";
+
+const kindLabels = (): Record<string, string> => ({
   no_merged_pr: "finished work without a merged PR",
   pr_left_open: "PR left open",
   pr_open_unwatched: "open PR nobody watches",
@@ -520,9 +524,9 @@ const KIND_LABELS: Record<string, string> = {
   wrong_model_or_effort: "model or effort against the rules",
   left_running: "resource left running after a worker ended",
   standing_rule_broken: "standing rule broken",
-  repeated_correction: "repeated correction from Julio",
+  repeated_correction: `repeated correction from ${ownerWords().Name}`,
   other: "other",
-};
+});
 
 const SOFTWARE_KINDS = new Set([
   "routine_failed",
@@ -572,7 +576,7 @@ export const dayReviewSection = (record: DayReviewRecord): string => {
   let shown = 0;
   for (const finding of record.findings) {
     const where = finding.threadTitle === null ? "" : ` · "${clip(finding.threadTitle, 80)}"`;
-    const line = `- [${finding.severity}] ${KIND_LABELS[finding.kind] ?? finding.kind} · ${finding.machine}${where}: ${clip(finding.evidence, 220)}`;
+    const line = `- [${finding.severity}] ${kindLabels()[finding.kind] ?? finding.kind} · ${finding.machine}${where}: ${clip(finding.evidence, 220)}`;
     if (used + line.length + 1 > DAY_REVIEW_SECTION_MAX_CHARS - 80) break;
     lines.push(line);
     used += line.length + 1;
@@ -761,7 +765,10 @@ const sendFinding = Effect.fn("DayReview.sendFinding")(function* (
 ) {
   const sent = new Set(yield* readRsiSent(sql, record.occurrenceId));
   if (sent.has(finding.fingerprint)) return;
-  const label = KIND_LABELS[finding.kind] ?? finding.kind;
+  const label =
+    finding.kind === "repeated_correction"
+      ? LEGACY_REPEATED_CORRECTION_LABEL
+      : (kindLabels()[finding.kind] ?? finding.kind);
   const where = finding.threadTitle === null ? "" : ` · "${clip(finding.threadTitle, 80)}"`;
   yield* upsertWeakness(sql, {
     id: `wk-dr-${stableHash(`${record.occurrenceId}\n${finding.fingerprint}`)}`,

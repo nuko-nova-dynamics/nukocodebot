@@ -221,7 +221,7 @@ const waiting: BotAct = {
   still: 0.375,
   seconds: 2.8,
   frame(p) {
-    // Needs Julio: leans toward him and holds its right leaf up like a hand, waving it slowly.
+    // Needs the owner: leans toward him and holds its right leaf up like a hand, waving it slowly.
     return {
       look: { x: 0, y: 0 },
       body: { rotate: -2.5 },

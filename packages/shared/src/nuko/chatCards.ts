@@ -55,7 +55,7 @@ export function nukoKeyedLines(side: string, lines: ReadonlyArray<string>) {
 
 /**
  * Which card an empty composer will target: only the one whose "Something else" (or "Answer next")
- * Julio explicitly picked, while it is open. Once text is in the composer, `NukoDraftAnswerBinding`
+ * The owner explicitly picked, while it is open. Once text is in the composer, `NukoDraftAnswerBinding`
  * owns the draft instead.
  */
 export type NukoAnswerChoice = { readonly kind: "card"; readonly questionId: string };
@@ -156,7 +156,7 @@ export function nukoNextDraftAnswerBinding(
 
 /**
  * Shared state for both the composer bar and Send: `answering` an open card, `answered` (holding a
- * draft whose card closed elsewhere until Julio picks `next` or a message), `loading` (holding a
+ * draft whose card closed elsewhere until the owner picks `next` or a message), `loading` (holding a
  * question-bound non-text-eligible draft until live card state arrives), or `none`.
  */
 export type NukoComposerAnswerState =
@@ -218,7 +218,7 @@ export function nukoComposerAnswerState(input: {
   };
 }
 
-/** What a new draft locks to when Julio begins typing from an empty composer. */
+/** What a new draft locks to when the owner begins typing from an empty composer. */
 export function nukoAnswerOnDraftStart(
   state: NukoComposerAnswerState | null,
 ): NukoDraftAnswerBinding {
@@ -263,7 +263,7 @@ function newestOpenQuestion(
   return newest;
 }
 
-/** The card typed words answer: only the open card Julio explicitly picked, or null for a plain message. */
+/** The card typed words answer: only the open card the owner explicitly picked, or null for a plain message. */
 export function nukoAnswerTarget(
   questions: ReadonlyArray<NukoBotQuestion> | undefined,
   choice: NukoAnswerChoice | undefined,
@@ -283,7 +283,7 @@ export function nukoAnswerTarget(
 export const nukoOptionLetter = (index: number) => String.fromCharCode(65 + index);
 
 /**
- * Card display state: `open`, `closed` (dismissed by Julio or resolved by the Bot), `answered`
+ * Card display state: `open`, `closed` (dismissed by the owner or resolved by the Bot), `answered`
  * (with delivery state), or `unknown` while state has not loaded.
  */
 export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
@@ -325,7 +325,7 @@ export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
 }
 
 /**
- * The options ticked on each open multiple-choice card, by question id, until Julio sends them.
+ * The options ticked on each open multiple-choice card, by question id, until the owner sends them.
  * Module state, so the message box's Send can add his typed words to the card's ticks. Clients
  * save it beside their drafts: a typed answer restored after a restart keeps its ticks.
  */
@@ -379,7 +379,7 @@ export const nukoTypedAnswer = (
 
 /**
  * The cards the chat cannot draw at the Bot's tool result, because the result was never saved:
- * clients show them above the composer while they still need Julio or wait for the Bot.
+ * clients show them above the composer while they still need the owner or wait for the Bot.
  */
 export const nukoComposerQuestions = (questions: ReadonlyArray<NukoBotQuestion> | undefined) =>
   (questions ?? [])
@@ -391,7 +391,7 @@ export const nukoComposerQuestions = (questions: ReadonlyArray<NukoBotQuestion> 
     )
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 
-/** Starts the id of the message that carries Julio's answer to a question card. */
+/** Starts the id of the message that carries the owner's answer to a question card. */
 const NUKO_QUESTION_ANSWER_MESSAGE_PREFIX = "nuko-question-answer:";
 
 /**
@@ -451,7 +451,7 @@ function nukoQuestionCardAnswerText(question: NukoBotQuestion | undefined): stri
 
 /**
  * Compact display text for a queued card-answer message: prefers the structured `question` state
- * when loaded; otherwise strips only the leading quoted question block and keeps Julio's own text
+ * when loaded; otherwise strips only the leading quoted question block and keeps the owner's own text
  * without copying any Bot-authored lines out of the quote.
  */
 export function nukoQuestionAnswerDisplayText(text: string, question?: NukoBotQuestion): string {

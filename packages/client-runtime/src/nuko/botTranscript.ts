@@ -338,7 +338,7 @@ export function nukoMessageTurnItemId(messageId: string): string {
 export type NukoWorkerLineState = "working" | "needs-you" | "finished" | "failed" | "stopped";
 
 /**
- * Where a worker stands, read from its shell: waiting on Julio, still running, or how its last run
+ * Where a worker stands, read from its shell: waiting on the owner, still running, or how its last run
  * ended. Null when this client has not loaded the worker, or it has not run yet.
  */
 export function nukoWorkerLineState(

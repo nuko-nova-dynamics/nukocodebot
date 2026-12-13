@@ -994,7 +994,7 @@ const make = Effect.gen(function* () {
         return yield* new ThreadHandoffError({ reason: "refused", message: NUKO_BOT_STAYS });
       }
       if (yield* nukoToolFreeThreadStays(thread.id)) {
-        // nuko: its transcript holds Julio's mail
+        // nuko: its transcript holds the owner's mail
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: nukoToolFreeRefused(),
@@ -1073,7 +1073,7 @@ const make = Effect.gen(function* () {
         return yield* new ThreadHandoffError({ reason: "refused", message: NUKO_BOT_STAYS });
       }
       if (yield* nukoToolFreeThreadStays(thread.id)) {
-        // nuko: its transcript holds Julio's mail
+        // nuko: its transcript holds the owner's mail
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: nukoToolFreeRefused(),

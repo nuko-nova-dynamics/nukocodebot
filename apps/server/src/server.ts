@@ -1016,7 +1016,7 @@ const layerMakeRoutes = Layer.mergeAll(
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
-    NukoBehestMcpProxy.routeLayer, // nuko: a Bot's Behest MCP calls, with Julio's owner instruction
+    NukoBehestMcpProxy.routeLayer, // nuko: a Bot's Behest MCP calls, with the owner's instruction
     openWorkTaskCallbackRouteLayer, // nuko: one-way linked worker open-work task callbacks
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,

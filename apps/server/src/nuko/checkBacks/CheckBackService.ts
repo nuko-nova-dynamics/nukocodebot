@@ -84,7 +84,7 @@ export const parseStrictIsoTimestampMs = (raw: string): number | null => {
 /**
  * Returns true when `runId` on a non-Bot worker `threadId` was started by a silent (`noSync: true`)
  * thread reminder with no human steer. Bot main-thread runs always return false so `noteMessaged`
- * still stamps `messagedAt` if the Bot explicitly alerts Julio via `send_to_user`.
+ * still stamps `messagedAt` if the Bot explicitly alerts the owner via `send_to_user`.
  */
 export const isSilentThreadReminderRun = Effect.fn("CheckBackService.isSilentThreadReminderRun")(
   function* (
@@ -148,7 +148,7 @@ export interface ScheduleCheckBackInput {
   readonly delayMinutes?: number | undefined;
   readonly at?: string | undefined;
   readonly runAt?: string | undefined;
-  /** Keep the wake silent to Julio (default true). */
+  /** Keep the wake silent to the owner (default true). */
   readonly noSync?: boolean | undefined;
   readonly setBy: "julio" | "bot";
 }

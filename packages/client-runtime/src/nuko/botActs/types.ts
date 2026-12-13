@@ -92,7 +92,7 @@ export interface BotRig {
   readonly greet?: BotAct;
   /** Loops while it works. */
   readonly working?: BotAct;
-  /** Loops while it waits on Julio. */
+  /** Loops while it waits on the owner. */
   readonly waiting?: BotAct;
   /** Played once when it finishes, instead of the renderer's own celebration. */
   readonly done?: BotAct;

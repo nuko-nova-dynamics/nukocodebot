@@ -54,7 +54,7 @@ export const nukoBackupStarterOrigin = (
   // Another agent's message keeps its sender so replies still deliver back and stay in the peer lane.
   return {
     createdBy: message.createdBy,
-    // A guest's message Julio forwarded is never his own request; written by the server, the
+    // A guest's message the owner forwarded is never his own request; written by the server, the
     // continuation is not taken for his.
     creationSource: message.context?.guest === undefined ? message.creationSource : "server",
     ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
@@ -187,11 +187,11 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     const main = find(providers, run.modelSelection);
     const trouble = nukoProviderTrouble(main, run.modelSelection.model, failure);
     if (trouble === null) return;
-    // Once: a turn after which another ran is left for Julio. A follow-up still queued is not a
+    // Once: a turn after which another ran is left for the owner. A follow-up still queued is not a
     // later turn; it waits behind the continuation.
     if (latestExecutedRun(runs)?.id !== run.id) return;
     if (nukoProviderTrouble(find(providers, backup), backup.model) !== null) return;
-    // The check can take a while; a backup or model Julio changed meanwhile wins.
+    // The check can take a while; a backup or model the owner changed meanwhile wins.
     const current = yield* projections.findThread(threadId);
     if (
       !nukoIsBot<NukoChainConfig>(current) ||
@@ -200,7 +200,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       !modelSelectionsEqual(current.modelSelection, thread.modelSelection)
     )
       return;
-    // Julio pressed Stop on the failed turn: it stays stopped.
+    // The owner pressed Stop on the failed turn: it stays stopped.
     if (yield* projections.hasRunInterruptRequest(threadId, run.id)) return;
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageIds: [run.userMessageId],
@@ -212,7 +212,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       commandId: nukoBackupRetryCommandId(runId),
       threadId,
       messageId: nukoBackupMessageId(runId),
-      // It continues the same request: Julio's own stays his, and a turn a wake or routine
+      // It continues the same request: the owner's own stays his, and a turn a wake or routine
       // started stays out of the chat.
       ...nukoBackupStarterOrigin(run, messages),
       text: "",
@@ -248,7 +248,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     const onBackup = thread.botConfig.onBackup;
     if (onBackup === undefined) return;
     const onMain = modelSelectionsEqual(thread.modelSelection, onBackup.main);
-    // Julio picked another model since: his choice stands.
+    // The owner picked another model since: his choice stands.
     if (!onMain && !modelSelectionsEqual(thread.modelSelection, onBackup.backup)) {
       yield* setOnBackup(threadId, `${key}:moved`, undefined);
       return;
@@ -277,7 +277,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     }
     const providers = known ?? (yield* providersNow(onBackup.main.instanceId));
     if (nukoProviderTrouble(find(providers, onBackup.main), onBackup.main.model) !== null) return;
-    // The check can take a while; a model Julio picked meanwhile stands.
+    // The check can take a while; a model the owner picked meanwhile stands.
     const current = yield* projections.findThread(threadId);
     if (
       !nukoIsBot<NukoChainConfig>(current) ||
@@ -285,7 +285,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       !modelSelectionsEqual(current.modelSelection, thread.modelSelection)
     )
       return;
-    // Already back on its main model, as Julio's own switch leaves it.
+    // Already back on its main model, as the owner's own switch leaves it.
     if (onMain) {
       yield* setOnBackup(threadId, `${key}:main`, undefined);
       return;
@@ -317,12 +317,12 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     const held = queued.filter((candidate) => candidate.queueHeld === true);
     if (held.length === 0) return;
     // Send again starts one card alone past a queue Stop holds. Another card's answer that Stop
-    // holds is not the failure's, so the queue waits for Julio.
+    // holds is not the failure's, so the queue waits for the owner.
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageIds: held.map((candidate) => candidate.userMessageId),
     });
     if ((yield* nukoAnswersHeldByStop(projections, threadId, messages)).size > 0) return;
-    // A card's answer starts alone past messages Julio held with Stop; those holds are his.
+    // A card's answer starts alone past messages the owner held with Stop; those holds are his.
     const continued =
       backupRun.manualContinuationOfRunId === undefined
         ? undefined

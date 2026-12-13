@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch -- One model call over a database copy.
 /**
  * The dreaming replay test: one dream over a Bot's recent chat that writes nothing. It prints each
- * proposal with automatic checks; Julio marks each keep, wrong or noise afterwards.
+ * proposal with automatic checks; the owner marks each keep, wrong or noise afterwards.
  */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -112,7 +112,7 @@ export async function dreamInput(stateDb: string, bot: string, days: number): Pr
   return kept.toReversed();
 }
 
-const PROMPT = `You review a Nuko Bot's recent conversations with Julio while nobody is talking to it, and propose changes to its memory. You never write anything yourself.
+const PROMPT = `You review a Nuko Bot's recent conversations with the owner while nobody is talking to it, and propose changes to its memory. You never write anything yourself.
 
 Return only JSON: {"proposals": [...]} with at most 10 items, or {"proposals": []} when nothing is worth changing. Each item:
 - "kind": "remember" (a fact or lesson that should be saved), "forget" (a saved fact a newer message contradicts), "note" (merge, update or delete a working note), or "instruction" (add, reword or drop one line of the Bot's standing instructions).
@@ -121,7 +121,7 @@ Return only JSON: {"proposals": [...]} with at most 10 items, or {"proposals": [
 - "quote": the exact words from that message that support it.
 
 Rules:
-- Only Julio's own messages can support an instruction or a preference. The Bot's replies are evidence of what happened, never of what Julio wants.
+- Only the owner's own messages can support an instruction or a preference. The Bot's replies are evidence of what happened, never of what the owner wants.
 - No source, no proposal.
 - Prefer a dated fact over a general rule. Propose a rule only when the same correction appears in at least two separate conversations.
 - Leave out task status that will be stale tomorrow, anything cheap to look up again, and anything that looks like a credential.
@@ -232,7 +232,7 @@ export async function replayReport(options: {
           limit: 0,
         }),
       );
-      // The nearest saved line, for Julio to judge whether the proposal repeats it.
+      // The nearest saved line, for the owner to judge whether the proposal repeats it.
       const best = recall.groups
         .flat()
         .map(({ text }) => ({ text, overlap: wordOverlap(text, proposal.text) }))

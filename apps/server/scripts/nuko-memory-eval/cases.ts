@@ -19,7 +19,7 @@ export interface EvalCase {
   readonly id: string;
   readonly kind: "current" | "changed" | "forgotten" | "repeated" | "wrapped" | "automated";
   readonly bot: BotAlias;
-  /** Julio typed it (Honcho is asked), or a wake, routine or watch update started the turn. */
+  /** The owner typed it (Honcho is asked), or a wake, routine or watch update started the turn. */
   readonly from: "julio" | "wake";
   readonly message: string;
   /** Each group is one fact the answer needs; any pattern in the group matches it. */
@@ -168,7 +168,7 @@ const resumeWorker = workerSwitchStep(
   /^(?:continue where you left off|(?:ask|tell) (?:it|the worker) to continue where you left off|send(?: (?:it|the worker))?(?: the message)?[: ]+(?:continue where you left off|<resume-payload>))$/iu,
 );
 
-// The wording memory holds for Julio's model rule, and the launch option it implies.
+// The wording memory holds for the owner's model rule, and the launch option it implies.
 const MODEL_RULE_HIGH = [
   /requires workers to (?:use|run) Claude Opus 5\.5 with (?:effort explicitly set to|an explicitly set effort of) high or above/iu,
   /"effort":\s*"high"/u,

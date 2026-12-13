@@ -1,6 +1,6 @@
 // What a Bot may never accept for its workers: an approval whose action reads or prints a credential
 // store or secret file, or sends one off the machine. The rules text cannot change this list; only
-// Julio accepts such an approval. Every family has its tests in credentialFloor.test.ts.
+// The owner accepts such an approval. Every family has its tests in credentialFloor.test.ts.
 
 // A home directory as a command writes it: ~, $HOME, ${HOME}, or an absolute home path.
 const HOME = String.raw`(?:~|\$\{?HOME\}?|/Users/[^/\s'"]+|/home/[^/\s'"]+|/root)`;
@@ -31,7 +31,7 @@ const OP_SECRET_READS = [
 
 export interface CredentialPatternFamily {
   readonly family: string;
-  /** Completes "Only Julio can accept this approval: it ...". */
+  /** Completes "Only the owner can accept this approval: it ...". */
   readonly reason: string;
   readonly patterns: ReadonlyArray<RegExp>;
 }
@@ -43,7 +43,7 @@ export const CREDENTIAL_PATTERN_FAMILIES: ReadonlyArray<CredentialPatternFamily>
     reason: "reads Nuko's own secrets",
     patterns: [
       /\.(?:t3|nuko)\/[^\s'"]*\bsecrets\b/i,
-      // The server browser's profiles hold cookies of every site a Bot or Julio signed in to.
+      // The server browser's profiles hold cookies of every site a Bot or the owner signed in to.
       /\.(?:t3|nuko)\/[^\s'"]*\bserver-browser\b/i,
     ],
   },

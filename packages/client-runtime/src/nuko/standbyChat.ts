@@ -212,7 +212,7 @@ export interface PendingSend {
   readonly status: "sending" | "retrying" | "uncertain";
 }
 
-/** What Julio has typed and sent for one bot on the standby; it outlives the view. */
+/** What the owner has typed and sent for one bot on the standby; it outlives the view. */
 export interface StandbyComposer {
   readonly draft: string;
   readonly chosen: boolean;
@@ -317,7 +317,7 @@ export function resumeStandbySend(
   };
 }
 
-/** An uncertain send back into the draft, for Julio to edit or send again as a new message. */
+/** An uncertain send back into the draft, for the owner to edit or send again as a new message. */
 export function discardStandbySend(
   composer: StandbyComposer,
   messageId: MessageId,

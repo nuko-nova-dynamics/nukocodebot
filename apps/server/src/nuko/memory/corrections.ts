@@ -210,7 +210,7 @@ const ONE_OFF_OVERRIDE_RE =
 
 const INLINE_CONTEXT_LINK = /\[([^\]]*)\]\(t3-context:\/\/[^)]+\)/gu;
 
-/** Splits a message (including question-card answers `> quote\n\nreply`) into Julio's own words and quoted context. */
+/** Splits a message (including question-card answers `> quote\n\nreply`) into the owner's own words and quoted context. */
 function splitOwnerMessage(raw: string): {
   readonly ownText: string;
   readonly quotedContext: string;
@@ -344,7 +344,7 @@ function extractAccountHint(
   };
   const formatAccount = (found: string): string => canonicalAccountName(found, mappings);
   // Only skip rejected handle echoes on bare email/handle tokens; explicit named accounts like
-  // "in the JWC account" stay intact even when the rejected handle shares the same stem ("jwc@").
+  // "in the Acme account" stay intact even when the rejected handle shares the same stem ("acme@").
   for (const found of extractAccountTokens(text)) {
     if (!matchesRejectedToken(found)) return formatAccount(found);
   }
@@ -523,7 +523,7 @@ export function parseMemoryCorrection(
   if (retireTarget === undefined && concreteReplacement === undefined) return null;
   if (retireTarget === undefined) narrowScope = undefined;
 
-  // Infer scope for the replacement fact from Julio's words first, then quoted card / prior Bot reply.
+  // Infer scope for the replacement fact from the owner's words first, then quoted card / prior Bot reply.
   const narrowServiceSet = new Set(
     narrowScope?.service === undefined ? [] : splitScopeList(narrowScope.service),
   );
@@ -714,7 +714,7 @@ export function memoryContradictsCorrection(
 
   const effectiveScope = parsed.scope ?? inferNaturalScope(body);
 
-  // If the memory is ALREADY narrowed to the exact narrowScope Julio just stated, do not re-retire it.
+  // If the memory is ALREADY narrowed to the exact narrowScope the owner just stated, do not re-retire it.
   if (effectiveScope?.service !== undefined && correction.narrowScope?.service !== undefined) {
     const memServices = splitScopeList(effectiveScope.service);
     const narrowServices = splitScopeList(correction.narrowScope.service);
@@ -1027,7 +1027,7 @@ export const reconcileOwnerMemoryCorrection = Effect.fn("NukoMemory.reconcileOwn
     }
 
     if (correction.correctedFact !== undefined) {
-      // If Julio did not repeat the machine name, inherit it when contradicted lines unanimously name one.
+      // If the owner did not repeat the machine name, inherit it when contradicted lines unanimously name one.
       let replacementScope = correction.replacementScope;
       if (replacementScope?.machine === undefined && contradicted.length > 0) {
         const inheritedMachines = new Set(

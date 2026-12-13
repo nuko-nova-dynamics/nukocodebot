@@ -25,7 +25,7 @@ export type DayReviewGenerate = (input: {
 
 /**
  * Characters of thread material one call carries. Ember reads far more, but a 160,000-character
- * call took about 2 minutes on hermes-home; this size keeps each call near 1 minute.
+ * call took about 2 minutes on the slower home host; this size keeps each call near 1 minute.
  */
 export const DAY_REVIEW_DEFAULT_CHUNK_CHARS = 60_000;
 /** Model calls in flight at once, so a normal day finishes well inside the stage's cap. */
@@ -712,7 +712,7 @@ const MODEL_KINDS = new Set(["standing_rule_broken", "repeated_correction", "oth
 
 const normalizeSpace = (text: string) => text.replace(/\s+/gu, " ").trim();
 
-/** The excerpt fields a thread's block sent the model: its brief, its report, each Julio message. */
+/** The excerpt fields a thread's block sent the model: its brief, its report, each the owner message. */
 const sentExcerpts = (block: string | undefined): ReadonlyArray<string> => {
   if (block === undefined) return [];
   try {

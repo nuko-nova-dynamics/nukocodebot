@@ -29,7 +29,7 @@ export interface TurnSample {
   readonly injectedChars: number;
 }
 
-const BASE_PROMPT = "Answer Julio.";
+const BASE_PROMPT = "Answer the owner.";
 const UNCAPPED_MS = 20_000;
 
 /** Times each recall; `uncapped` lifts the deadline to see how long an engine really takes. */
@@ -57,7 +57,7 @@ function timed(engine: MemoryEngine, sink: EngineSample[], uncapped: boolean): M
 export interface EvalTurn {
   readonly id: string;
   readonly text: string;
-  /** Julio typed it; otherwise a wake, routine or watch update started the turn. */
+  /** The owner typed it; otherwise a wake, routine or watch update started the turn. */
   readonly julio: boolean;
 }
 

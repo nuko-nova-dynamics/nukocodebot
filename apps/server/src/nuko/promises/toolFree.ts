@@ -11,7 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { renderOwnerText } from "../owner.ts";
 
 /**
- * Threads whose transcript holds Julio's mail, such as a morning-brief run. A row outlives the
+ * Threads whose transcript holds the owner's mail, such as a morning-brief run. A row outlives the
  * routine that made it, because the mail stays in the transcript: every session on the thread
  * gets no tool, and nothing continues or copies it into a session that could have some.
  */
@@ -41,7 +41,7 @@ export const markToolFreeThread = Effect.fn("Nuko.markToolFreeThread")(function*
   `;
 });
 
-/** The thread's routine task and provider when it read Julio's mail; null for any other thread. */
+/** The thread's routine task and provider when it read the owner's mail; null for any other thread. */
 const toolFreeMark = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
   ensureTable(sql).pipe(
     Effect.andThen(
@@ -58,7 +58,7 @@ export const isToolFreeThread = (sql: SqlClient.SqlClient, threadId: ThreadId) =
 
 /**
  * A client's dispatch never carries the fields only the server sets: a scheduled task's prompt and
- * a restart's continuation. A thread that read Julio's mail trusts those two alone.
+ * a restart's continuation. A thread that read the owner's mail trusts those two alone.
  */
 export const nukoWithoutServerOnlyFields = (
   command: OrchestrationV2Command,

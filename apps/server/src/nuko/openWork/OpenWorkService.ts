@@ -68,7 +68,7 @@ import {
   type OpenWorkTaskState,
   type OpenWorkTaskView,
 } from "./openWorkStore.ts";
-import { reachedJulioAfter, type SentToJulio } from "./reported.ts";
+import { reachedOwnerAfter, type SentToOwner } from "./reported.ts";
 import { workerStillWorking } from "./stillWorking.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 
@@ -76,10 +76,10 @@ import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 type CallerRun = { readonly id: RunId; readonly enteredAt: number } | null;
 
 /**
- * The work each Bot owes Julio a result for: every thread it starts or hands work to, here or on
+ * The work each Bot owes the owner a result for: every thread it starts or hands work to, here or on
  * a linked machine. The record lives on the Bot's home server, so a missed wake, a restart or a
  * compacted Bot context loses nothing: an item that ended unreported wakes the Bot again and then
- * reaches Julio's list, and one that stalls wakes the Bot.
+ * reaches the owner's list, and one that stalls wakes the Bot.
  */
 export class OpenWork extends Context.Service<
   OpenWork,
@@ -145,7 +145,7 @@ export class OpenWork extends Context.Service<
     >;
     /**
      * The worker of an ended linked item kept working: the item runs again as a new round, so its
-     * reminder and Julio's list start over. False when the item changed meanwhile.
+     * reminder and the owner's list start over. False when the item changed meanwhile.
      */
     readonly linkedResumed: (input: {
       readonly id: string;
@@ -153,7 +153,7 @@ export class OpenWork extends Context.Service<
     }) => Effect.Effect<boolean>;
     /**
      * The Bot marks an ended item reported. It counts only when something from the Bot reached
-     * Julio after the item ended: a send_to_user, or the reply of a completed turn he started. In
+     * The owner after the item ended: a send_to_user, or the reply of a completed turn he started. In
      * his turn that is still running, the reply settles it at the end.
      */
     readonly markReported: (input: {
@@ -198,7 +198,7 @@ export class OpenWork extends Context.Service<
       readonly lastActivityAtMs: number;
     }) => Effect.Effect<boolean>;
     /**
-     * Resolves a PR's canonical binding (if recorded) and/or a Bot worker's server-attested Julio
+     * Resolves a PR's canonical binding (if recorded) and/or a Bot worker's server-attested the owner
      * task merge grant from open work. Fails closed if a supplied worker disagrees with a recorded
      * PR binding or if the PR's open-work row has moved on to a newer assignment generation.
      */
@@ -217,7 +217,7 @@ export class OpenWork extends Context.Service<
     }>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
-    /** Fires due wakes, moves long-unreported items to Julio's list and prunes. */
+    /** Fires due wakes, moves long-unreported items to the owner's list and prunes. */
     readonly sweep: Effect.Effect<void>;
     /** Creates one ordered task or an atomic step chain with `needs` dependencies. */
     readonly createTasks: (input: {
@@ -315,7 +315,7 @@ export class OpenWork extends Context.Service<
 /** The environment id stored for the Bot's own machine. */
 const HOME = "";
 const SEEN_LIMIT = 5_000;
-/** nuko: how many of the Bot's newest runs a "has Julio heard since" check reads. */
+/** nuko: how many of the Bot's newest runs a "has the owner heard since" check reads. */
 const HEARD_RUNS_READ = 100;
 const LIVE: ReadonlyArray<"running" | "needsInput"> = ["running", "needsInput"];
 
@@ -394,7 +394,7 @@ const sameItem = (left: NukoOpenWorkItem, right: NukoOpenWorkItem) => {
   return a.every((value, i) => value === b[i]);
 };
 
-// Julio's list first, then what waits on the Bot, then what still runs.
+// the owner's list first, then what waits on the Bot, then what still runs.
 const rank = (row: OpenWorkRow) =>
   row.state === "ended" && row.escalated_at !== null
     ? 0
@@ -454,7 +454,7 @@ const make = Effect.gen(function* () {
   );
   yield* refreshLocalOpen.pipe(Effect.ignoreCause({ log: true }));
 
-  /** Puts the Bot's open items on its config, for its panel, Julio's list and the standby. */
+  /** Puts the Bot's open items on its config, for its panel, the owner's list and the standby. */
   const syncConfig = Effect.fn("OpenWork.syncConfig")(function* (botThreadId: ThreadId) {
     const shell = yield* threads.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null));
     if (!nukoIsBot(shell) || shell.deletedAt !== null) return;
@@ -462,7 +462,7 @@ const make = Effect.gen(function* () {
     const rows = (yield* store.openForBot(botThreadId)).toSorted(
       (left, right) => rank(left) - rank(right) || right.changed_at.localeCompare(left.changed_at),
     );
-    // Julio's list is never cut for room: it is what he must not lose.
+    // the owner's list is never cut for room: it is what he must not lose.
     const listed = rows.filter((row) => rank(row) === 0);
     const others = rows.filter((row) => rank(row) > 0).slice(0, NUKO_OPEN_WORK_SHOWN_MAX);
     const hidden = rows.length - listed.length - others.length;
@@ -704,7 +704,7 @@ const make = Effect.gen(function* () {
       readonly runId: RunId | null;
       readonly title: string;
       readonly machine: string | undefined;
-      /** Absent: the Bot's active run now. Null: unknown, so it may be Julio's. */
+      /** Absent: the Bot's active run now. Null: unknown, so it may be the owner's. */
       readonly callerRun?: CallerRun;
       /**
        * Dispatch-time Bot turn provenance stamped synchronously on a local worker message, so
@@ -889,7 +889,7 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * What reached Julio in the Bot's run: completed send_to_user calls, and, once the run has
+   * What reached the owner in the Bot's run: completed send_to_user calls, and, once the run has
    * completed, the finished replies of a run his own message started.
    */
   const sentInRun = Effect.fn("OpenWork.sentInRun")(function* (
@@ -899,7 +899,7 @@ const make = Effect.gen(function* () {
     // nuko: false reads only the replies.
     sends = true,
   ) {
-    const sent: Array<SentToJulio> = [];
+    const sent: Array<SentToOwner> = [];
     if (replies) {
       const startedBy = yield* projections
         .getRunMessage(botThreadId, runId)
@@ -929,9 +929,9 @@ const make = Effect.gen(function* () {
     return sent;
   });
 
-  // nuko: Julio's own message started or joined the Bot's run (including across continuations),
+  // nuko: the owner's own message started or joined the Bot's run (including across continuations),
   // so its human-owned finished reply was shown to him.
-  const reachesJulio = Effect.fn("OpenWork.reachesJulio")(
+  const reachesOwner = Effect.fn("OpenWork.reachesOwner")(
     function* (botThreadId: ThreadId, runId: RunId) {
       const startedBy = yield* projections.getRunMessage(botThreadId, runId);
       if (startedBy !== undefined && nukoIsJulioMessage(startedBy)) return true;
@@ -953,7 +953,7 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * nuko: whether anything from the Bot reached Julio after `endedAtMs`, in any of its recent runs
+   * nuko: whether anything from the Bot reached the owner after `endedAtMs`, in any of its recent runs
    * but `skipRunId`: a completed send_to_user, or a finished reply of a completed turn his own
    * message started or joined.
    */
@@ -968,19 +968,19 @@ const make = Effect.gen(function* () {
     for (const run of runs) {
       if (run.id === skipRunId || run.startedAt === null) continue;
       if (run.completedAt != null && DateTime.toEpochMillis(run.completedAt) < endedAtMs) continue;
-      const replies = run.status === "completed" && (yield* reachesJulio(botThreadId, run.id));
-      if (reachedJulioAfter(endedAtMs, yield* sentInRun(botThreadId, run.id, replies))) return true;
+      const replies = run.status === "completed" && (yield* reachesOwner(botThreadId, run.id));
+      if (reachedOwnerAfter(endedAtMs, yield* sentInRun(botThreadId, run.id, replies))) return true;
     }
     return false;
   });
 
   /**
-   * nuko: a delegated task's result reached the Bot in a completed turn Julio's own message
+   * nuko: a delegated task's result reached the Bot in a completed turn the owner's own message
    * started, and that turn's finished reply reached him after the work ended ("heard"), or that
    * turn still runs ("pending"). The result reaches the Bot through the completion notice,
    * task_status, or t3_thread_read of the final result; each records the Bot run that saw it.
    */
-  const heardInJulioTurn = Effect.fn("OpenWork.heardInJulioTurn")(function* (
+  const heardInOwnerTurn = Effect.fn("OpenWork.heardInOwnerTurn")(function* (
     row: OpenWorkRow,
   ): Effect.fn.Return<"heard" | "pending" | "no", ProjectionStore.ProjectionStoreV2Error> {
     if (row.environment_id !== HOME || row.state !== "ended" || row.ended_at === null) return "no";
@@ -1011,7 +1011,7 @@ const make = Effect.gen(function* () {
       runIds: [...seenIn].map((id) => RunId.make(id)),
     });
     // Nuko sees a delegate end only at the next sweep, after a reply that may already have
-    // reached Julio; the delivered result proves the work ended when its run completed.
+    // reached the owner; the delivered result proves the work ended when its run completed.
     const endedRun = yield* projections
       .getRun(ThreadId.make(row.thread_id), RunId.make(row.ended_run_id ?? row.run_id ?? ""))
       .pipe(Effect.orElseSucceed(() => undefined));
@@ -1021,18 +1021,18 @@ const make = Effect.gen(function* () {
     );
     let pending = false;
     for (const run of runs) {
-      if (!seenIn.has(run.id) || !(yield* reachesJulio(botThreadId, run.id))) continue;
+      if (!seenIn.has(run.id) || !(yield* reachesOwner(botThreadId, run.id))) continue;
       if (runOutcome(run.status) === null) pending = true;
       if (run.status !== "completed") continue;
       // The turn's reply, not an unrelated send_to_user in it, carries the result to him.
-      if (reachedJulioAfter(endedAtMs, yield* sentInRun(botThreadId, run.id, true, false)))
+      if (reachedOwnerAfter(endedAtMs, yield* sentInRun(botThreadId, run.id, true, false)))
         return "heard";
     }
     return pending ? "pending" : "no";
   });
 
   /**
-   * nuko: the Bot is in a turn Julio's own message started or joined. A reminder queued now would
+   * nuko: the Bot is in a turn the owner's own message started or joined. A reminder queued now would
    * run after it, even when that turn tells him.
    */
   const julioTurnRuns = Effect.fn("OpenWork.julioTurnRuns")(
@@ -1043,18 +1043,18 @@ const make = Effect.gen(function* () {
       return (
         run !== undefined &&
         runOutcome(run.status) === null &&
-        (yield* reachesJulio(botThreadId, active))
+        (yield* reachesOwner(botThreadId, active))
       );
     },
     Effect.orElseSucceed(() => false),
   );
 
   /**
-   * nuko: marks `row` reported when Julio already heard its result in his own turn. The answer
+   * nuko: marks `row` reported when the owner already heard its result in his own turn. The answer
    * holds even if the row changed meanwhile (another path already reported it), so no reminder.
    */
   const reportIfHeard = (row: OpenWorkRow) =>
-    heardInJulioTurn(row).pipe(
+    heardInOwnerTurn(row).pipe(
       Effect.tap((heard) =>
         heard === "heard"
           ? nowIso.pipe(
@@ -1066,7 +1066,7 @@ const make = Effect.gen(function* () {
     );
 
   /**
-   * Items the Bot marked in Julio's turn that just settled: reported only if the turn completed
+   * Items the Bot marked in the owner's turn that just settled: reported only if the turn completed
    * and a finished reply or a send_to_user reached him after the item ended.
    */
   const settlePendingReports = Effect.fn("OpenWork.settlePendingReports")(function* (
@@ -1079,7 +1079,7 @@ const make = Effect.gen(function* () {
     const sent = outcome === "completed" ? yield* sentInRun(botThreadId, runId, true) : [];
     const at = yield* nowIso;
     for (const row of pending) {
-      const reached = row.ended_at !== null && reachedJulioAfter(ms(row.ended_at), sent);
+      const reached = row.ended_at !== null && reachedOwnerAfter(ms(row.ended_at), sent);
       const moved =
         reached &&
         (yield* store.transition(
@@ -1109,7 +1109,7 @@ const make = Effect.gen(function* () {
       if (event.type === "thread.run_settled" && (yield* bots.isBot(threadId))) {
         if (yield* settlePendingReports(threadId, event.runId, event.outcome))
           touched.add(threadId);
-        // nuko: a delegate's result Julio's turn just gave him needs no "tell him" reminder.
+        // nuko: a delegate's result the owner's turn just gave him needs no "tell him" reminder.
         if (event.outcome === "completed") {
           // A delegate's own settle never reaches here, so catch up on its end first.
           for (const row of yield* store.openForBot(threadId)) {
@@ -1262,7 +1262,7 @@ const make = Effect.gen(function* () {
       if (input.callerRun === null)
         return { refused: "This turn could not be attested, so the mark cannot be checked." };
       const row = yield* store.byId(input.id);
-      // nuko: already reported, for example by Julio's turn that gave him a delegate's result.
+      // nuko: already reported, for example by the owner's turn that gave him a delegate's result.
       if (row?.state === "reported" && row.bot_thread_id === input.botThreadId)
         return { status: "reported" as const };
       if (row === undefined || row.bot_thread_id !== input.botThreadId || !isOpen(row))
@@ -1274,19 +1274,19 @@ const make = Effect.gen(function* () {
           ),
         };
       const run = input.callerRun;
-      // While the turn runs, only a completed send_to_user has surely reached Julio.
+      // While the turn runs, only a completed send_to_user has surely reached the owner.
       const sent = yield* sentInRun(input.botThreadId, run.id, false);
       // nuko: or something reached him from the Bot in an earlier turn since the work ended.
       const endedAtMs = ms(row.ended_at);
       if (
-        reachedJulioAfter(endedAtMs, sent) ||
+        reachedOwnerAfter(endedAtMs, sent) ||
         (yield* heardSince(input.botThreadId, endedAtMs, run.id))
       ) {
         const moved = yield* store.transition(row.id, expectRead(row), "reported", yield* nowIso);
         if (moved) yield* changed([input.botThreadId]);
         return moved ? { status: "reported" as const } : { refused: "It changed meanwhile." };
       }
-      // In a turn Julio's own message started or joined, the reply reaches him if the turn completes.
+      // In a turn the owner's own message started or joined, the reply reaches him if the turn completes.
       const reachesPerson = yield* nukoBotTurnReachesPerson(
         threads,
         input.botThreadId,
@@ -1375,7 +1375,7 @@ const make = Effect.gen(function* () {
     kind: "unreported" | "stalled",
     now: number,
   ) {
-    // nuko: the server knows whether anything reached Julio since the item ended, not what it said.
+    // nuko: the server knows whether anything reached the owner since the item ended, not what it said.
     const heard =
       kind === "unreported" &&
       (yield* heardSince(ThreadId.make(row.bot_thread_id), ms(row.ended_at!), null).pipe(
@@ -1459,14 +1459,14 @@ const make = Effect.gen(function* () {
       if (row.state === "ended" && row.ended_at !== null) {
         const since = now - ms(row.ended_at);
         if (row.unreported_woken === 0 && since >= OPEN_WORK_THRESHOLDS.unreportedWakeMs) {
-          // nuko: also catches a result that reached Julio before its item was seen to end.
-          // A turn of Julio's that still runs can tell him, so the reminder waits for it to end.
+          // nuko: also catches a result that reached the owner before its item was seen to end.
+          // A turn of the owner's that still runs can tell him, so the reminder waits for it to end.
           // Read first: a turn that replies after this read is seen by the delivery check.
           const turnRuns = yield* julioTurnRuns(ThreadId.make(row.bot_thread_id));
           const heard = yield* reportIfHeard(row);
           if (heard === "heard") touched.add(row.bot_thread_id);
           else if (heard === "no" && !turnRuns) yield* wake(row, "unreported", now);
-          // A turn held past the escalation time still puts the item on Julio's list.
+          // A turn held past the escalation time still puts the item on the owner's list.
           else if (
             row.escalated_at === null &&
             since >= OPEN_WORK_THRESHOLDS.unreportedEscalateMs &&
@@ -1629,23 +1629,23 @@ const make = Effect.gen(function* () {
                 : { kind: "withheld" };
             return { source: "pr_binding" as const, grant: withheld, localThreadIds };
           }
-          // Only the caller's own PR bindings can supply Julio-only merge exemptions; another
-          // Bot's Julio grant is downgraded to unrequested so the chief never inherits them.
-          const ownJulio = currentRows
+          // Only the caller's own PR bindings can supply the owner-only merge exemptions; another
+          // Bot's the owner grant is downgraded to unrequested so the chief never inherits them.
+          const ownOwner = currentRows
             .filter((row) => row.bot_thread_id === input.botThreadId)
             .map(grantFromRow)
             .filter(
               (grant): grant is Extract<MergeTaskGrant, { readonly kind: "julio" }> =>
                 grant !== null && grant.kind === "julio",
             );
-          if (ownJulio.length > 0) {
-            const latestJulioMs = Math.max(...ownJulio.map((grant) => grant.grantedAtMs ?? 0));
+          if (ownOwner.length > 0) {
+            const latestOwnerMs = Math.max(...ownOwner.map((grant) => grant.grantedAtMs ?? 0));
             const allowed: MergeTaskGrant = {
               kind: "julio",
               allowedBaseBranches: [
-                ...new Set(ownJulio.flatMap((grant) => grant.allowedBaseBranches ?? [])),
+                ...new Set(ownOwner.flatMap((grant) => grant.allowedBaseBranches ?? [])),
               ].toSorted(),
-              ...(latestJulioMs > 0 ? { grantedAtMs: latestJulioMs } : {}),
+              ...(latestOwnerMs > 0 ? { grantedAtMs: latestOwnerMs } : {}),
             };
             return { source: "pr_binding" as const, grant: allowed, localThreadIds };
           }

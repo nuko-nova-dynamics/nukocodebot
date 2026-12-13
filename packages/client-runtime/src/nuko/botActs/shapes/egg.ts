@@ -5,7 +5,7 @@ import { type BotAct, type BotRig, type RigPart, bump, wobble } from "../types.t
  * The egg: a round-bottomed shell that rocks like a weeble, gets kicked from inside, and cracks
  * open at the top. The lid is the shell's top above a zigzag crack; under it sits the shell's
  * inside, a shade darker, so lifting the lid shows the egg open. A yellow chick wing hides behind
- * its right side and pokes out to wave at Julio when the egg needs him. All rest hidden.
+ * its right side and pokes out to wave at the owner when the egg needs him. All rest hidden.
  */
 
 // The lid's zigzag edge, well above the eyes, then the shell's own outline over the top (the
@@ -219,7 +219,7 @@ const waiting: BotAct = {
   // The wing raised at the top of its wave.
   still: 0.25,
   frame(p) {
-    // Needs Julio: the chick inside pokes a wing out of its side and waves it at him, the egg
+    // Needs the owner: the chick inside pokes a wing out of its side and waves it at him, the egg
     // leaning his way.
     return {
       look: { x: 0.1, y: 0.05 },

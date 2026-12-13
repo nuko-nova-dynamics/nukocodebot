@@ -112,7 +112,7 @@ const decodeModelSelection = Schema.decodeUnknownOption(ModelSelectionJson);
 
 export interface DreamExchange {
   readonly role: "julio" | "bot";
-  /** 1-based index among Julio's retained messages (undefined for Bot replies). */
+  /** 1-based index among the owner's retained messages (undefined for Bot replies). */
   readonly ownerIndex?: number;
   readonly at: string;
   readonly text: string;
@@ -439,7 +439,7 @@ export const completedRunsInWindow = (
   `;
 
 /**
- * The answer of each turn Julio started whose run completed in the window, even one he started
+ * The answer of each turn the owner started whose run completed in the window, even one he started
  * before it, since the last dream could not read a run still going. A failed or rewound run, an
  * automated turn he steered, and commentary or progress text are not a reply to him. Reads go by
  * run, so a Bot's older history is never scanned.
@@ -547,7 +547,7 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
 });
 
 /**
- * Reads attested Julio messages and final Bot replies on `botThreadId` in `window`,
+ * Reads attested the owner messages and final Bot replies on `botThreadId` in `window`,
  * querying user and final-per-run assistant rows separately so tool-heavy turns cannot crowd out
  * owner messages. Counts owner messages from the retained window.
  */

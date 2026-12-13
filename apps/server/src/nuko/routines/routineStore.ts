@@ -1189,7 +1189,7 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
           ? (row.skip_reason ?? "")
           : (row.result_text ?? ""),
       threadId: row.thread_id === null ? null : ThreadId.make(row.thread_id),
-      // A result with no wake never waited on the Bot: it found nothing, or went to Julio directly.
+      // A result with no wake never waited on the Bot: it found nothing, or went to the owner directly.
       handled: row.handled_at !== null || (row.state === "settled" && row.wake_state === "none"),
       ...(row.needs_owner_now === null ? {} : { needsOwnerNow: row.needs_owner_now === 1 }),
     });

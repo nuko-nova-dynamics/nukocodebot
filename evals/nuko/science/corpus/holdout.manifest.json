@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "algorithm": "sha256",
-  "sealedAt": "2026-12-12T19:55:03.145Z",
+  "sealedAt": "2026-12-13T01:53:55.457Z",
   "entries": {
     "apps/server/src/nuko/memory/dec7MemoryCorrectionsReplay.test.ts": "b80912f98520c6c6fc29c9f3adc2071e58d2e666fda2d5d328c273b9597060a2",
-    "apps/server/src/nuko/memory/dreamFactCheck.ts": "64ab901ec39868b5b70995afa7a4c7e25a1406a3bb6c6d5fa61f44db4651e9b4",
+    "apps/server/src/nuko/memory/dreamFactCheck.ts": "e78a5603eac8efeddde955753a6a9f7b41d6f099c8e238bd4898835d49b71bc4",
     "apps/server/src/nuko/promptSurfaceGolden.test.ts": "d6ff2785ffac7877da5829ed9ee97dd06318461e781bdbec494b9dcdd0cf0048",
     "apps/server/src/nuko/rsi/evaluator.ts": "fe518538bfbfe9407b1f7c713ae282eab0f4d5c8cd6fb102adfac06129f19dad",
     "apps/server/src/nuko/rsi/experimentLedger.ts": "05f0883358a2f33f191d7ee5feabd26df687f4f4d9d3473eb72553eb52e777b9",

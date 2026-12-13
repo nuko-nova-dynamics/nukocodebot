@@ -45,7 +45,7 @@ const RAYS = [-54, 18, 90, 162, 234]
 
 const parts: ReadonlyArray<RigPart> = [
   { id: "point", layer: "back", d: POINT, fill: "body", origin: [71.7, 47] },
-  // A white cartoon mitt on the point's tip, shown only when the point waves at Julio.
+  // A white cartoon mitt on the point's tip, shown only when the point waves at the owner.
   {
     id: "mitt",
     layer: "front",
@@ -248,7 +248,7 @@ const waiting: BotAct = {
   // The point raised high, at the top of its wave.
   still: 0.25,
   frame(p) {
-    // Needs Julio: lifts its right point like an arm, a white mitt on its tip, and waves it at
+    // Needs the owner: lifts its right point like an arm, a white mitt on its tip, and waves it at
     // him, leaning his way.
     return {
       look: { x: 0.1, y: 0.05 },

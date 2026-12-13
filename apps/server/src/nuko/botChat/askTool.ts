@@ -196,7 +196,7 @@ const flat = (text: string | undefined, max: number) =>
 const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (callerId: ThreadId, ask: AskDraft) {
   const subject = ask.subject;
   if (ask.mail === undefined) {
-    // Only Nuko sends an email exactly as Julio left it: one through Behest must say how.
+    // Only Nuko sends an email exactly as the owner left it: one through Behest must say how.
     const behest = yield* Effect.serviceOption(NukoDraftMail);
     if (
       ask.kind === "email" &&
@@ -287,7 +287,7 @@ const nukoAskDraft = Effect.fn("Nuko.botAsk.draft")(function* (callerId: ThreadI
           ...(reply.sentAt === "" ? {} : { sentAt: reply.sentAt }),
           ...(reply.excerpt === "" ? {} : { excerpt: reply.excerpt.trim().slice(0, 1_000) }),
         };
-  // Behest's reply subject, which the card shows and Julio cannot change.
+  // Behest's reply subject, which the card shows and the owner cannot change.
   const replySubject =
     reply === null
       ? null
@@ -537,7 +537,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       listOnly,
       ...(source === undefined ? {} : { source }),
       ...(subject === undefined ? {} : { subject }),
-      // Julio hears of a card about a subject once linked machines did not make it give way.
+      // The owner hears of a card about a subject once linked machines did not make it give way.
       ...(subject === undefined ? {} : { holdAnnounce: true }),
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
@@ -655,7 +655,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       ),
     };
   }
-  // A card asked before draws as it was stored: Julio's tap is read against those options.
+  // A card asked before draws as it was stored: the owner's tap is read against those options.
   const shown = card ?? {
     question: input.question,
     options,

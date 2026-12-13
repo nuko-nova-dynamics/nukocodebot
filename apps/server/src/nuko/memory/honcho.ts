@@ -53,7 +53,7 @@ const honchoName = (prefix: string, threadId: ThreadId) =>
   (prefix + threadId.replace(/[^A-Za-z0-9_-]/gu, "-")).slice(0, 100);
 /** Each Bot is its own peer in the one workspace. */
 const botPeer = (threadId: ThreadId) => honchoName("bot-", threadId);
-/** Each Bot's chat with Julio is one session. */
+/** Each Bot's chat with the owner is one session. */
 const botSession = (threadId: ThreadId) => honchoName("chat-", threadId);
 
 export function honchoEngine(config: HonchoConfig): MemoryEngine {
@@ -90,7 +90,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
     budget: RecallBudget,
   ) {
     const botsBySession = new Map(scope.own.map((bot) => [botSession(bot), bot]));
-    // What Honcho knows about Julio is shared by every Bot; a Bot's chat narrows it to that chat.
+    // What Honcho knows about the owner is shared by every Bot; a Bot's chat narrows it to that chat.
     const sessions: ReadonlyArray<string | undefined> = scope.shared
       ? [undefined]
       : [...botsBySession.keys()];
@@ -130,7 +130,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
       { id: peer, configuration: { observe_me: false } },
       WRITE_TIMEOUT_MS,
     );
-    // Honcho models Julio from every chat; it does not model the Bots.
+    // Honcho models the owner from every chat; it does not model the Bots.
     yield* call(
       `/${workspace}/sessions`,
       {

@@ -87,7 +87,7 @@ const failure = (message: string) =>
 const denied = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
 
-const notFromJulio = () =>
+const notFromOwner = () =>
   failure(
     renderOwnerText(
       "Only a turn {{owner's}} own message started can change notification settings. Tell {{them}} what you would change and change it when {{they}} {{verb:asks|ask}}.",
@@ -144,7 +144,7 @@ export const nukoBotNotificationsAction = Effect.fn("Nuko.botNotifications")(fun
   const changes = Object.entries(change).filter(([, value]) => value !== undefined);
   if (changes.length === 0) return settingsOf(targetId, target.title, chief, current, now);
 
-  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio();
+  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromOwner();
   if (change.failedNight !== undefined && !chief)
     return yield* failure("Only the chief reports failed nights.");
 

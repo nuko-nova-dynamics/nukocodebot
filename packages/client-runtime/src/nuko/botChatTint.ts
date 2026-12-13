@@ -2,7 +2,7 @@
 export type Rgb = readonly [number, number, number];
 type Oklab = readonly [number, number, number];
 
-/** The share of the Bot's color in Julio's bubble when contrast allows all of it. */
+/** The share of the Bot's color in the owner's bubble when contrast allows all of it. */
 const TINT_WEIGHT = 0.22;
 const TINT_STEP = 0.01;
 /** WCAG AA for body text. */
@@ -125,7 +125,7 @@ export function compositeOver(rgb: Rgb, alpha: number, surface: Rgb): Rgb {
 }
 
 /**
- * Julio's bubble in a Bot's chat: the bubble color with as much of the Bot's color as keeps every
+ * the owner's bubble in a Bot's chat: the bubble color with as much of the Bot's color as keeps every
  * foreground drawn on it (text, muted text, links) at 4.5:1 or better, or no worse than on the
  * theme's own bubble, up to `TINT_WEIGHT`. A gray, white or black Bot, or colors that cannot be
  * read, leave the bubble as it is (null).

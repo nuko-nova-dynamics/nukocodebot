@@ -184,7 +184,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
         renderOwnerText("Only {{owner}} can change Acts for me from the Bot page."),
       );
   }
-  // Rules widen what is approved without the Bot, so like Acts for me only Julio's page sets them.
+  // Rules widen what is approved without the Bot, so like Acts for me only the owner's page sets them.
   if (nukoChangesApprovalRules(update)) {
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "None" || !editor.value)
@@ -211,7 +211,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     }
   }
   // Its names pick vault items and servers; a client needs the settings grant. Server-side
-  // callers (the Bot's own tool, in Julio's turn) carry no grant at all.
+  // callers (the Bot's own tool, in the owner's turn) carry no grant at all.
   // With `toolsChange`, `tools` and `toolsBase` are only for an older server, which refuses a
   // base without the set: a page sends that when the set would be over a limit.
   if (update.toolsBase !== undefined && update.toolsChange === undefined) {
@@ -442,7 +442,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
 
 /**
  * Nuko's checks for a metadata update: the reporting chain, and the approval questions a Bot keeps
- * open for Julio. Each changes the Bot's config on its own, so no other config field is lost.
+ * open for the owner. Each changes the Bot's config on its own, so no other config field is lost.
  */
 export const nukoCheckUpdate = Effect.fn("Nuko.checkUpdate")(function* (
   command: MetadataUpdate,
@@ -644,7 +644,7 @@ const approvingBot = (command: OrchestrationV2ServerCommand) => {
 
 /**
  * Why a Bot's answer cannot go through now: the worker left it, the Bot is gone, or the Bot asked
- * Julio about this request, which makes accepting it his alone. Null when it can.
+ * The owner about this request, which makes accepting it his alone. Null when it can.
  */
 const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
   command: Extract<OrchestrationV2ServerCommand, { readonly type: "runtime-request.respond" }>,
@@ -714,7 +714,7 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
       "The Bot asked {{owner}} about this approval, so only {{they}} can accept it.",
     );
   }
-  // Julio's rules may have changed while they were checked: an accept stands only under the set
+  // the owner's rules may have changed while they were checked: an accept stands only under the set
   // it was decided with. One decided before any rule existed carries no stamp.
   const rules = bot.botConfig.approvalRules ?? [];
   const stamp = approvalRulesStampOf(command.commandId, botId);
@@ -731,7 +731,7 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
 
 /**
  * One lock, check to commit, for every command that changes the chain or a Bot's workers, and for
- * a Bot's answer to a worker's approval: a moved worker or a request handed to Julio cannot be
+ * a Bot's answer to a worker's approval: a moved worker or a request handed to the owner cannot be
  * answered by the old Bot in between. A restored Bot gives up what would break the chain.
  */
 export const nukoWithChainLock = <A, E, R, E2>(
@@ -808,7 +808,7 @@ export const nukoBotConfigPatch = (
 ): { readonly botConfig?: ThreadBotConfig } => {
   if (!nukoIsBot(thread, true)) return {};
   const patch = nukoChainOrApprovalPatch(thread, command);
-  // A Bot's title changes only to a name Julio gave: his rename, or the Bot setting the name he
+  // A Bot's title changes only to a name the owner gave: his rename, or the Bot setting the name he
   // told it. Renames carry only the title, so no avatar or mute change is dropped here.
   if (command.title === undefined || thread.botConfig.named === true) return patch;
   return { botConfig: { ...(patch.botConfig ?? thread.botConfig), named: true } };
@@ -864,9 +864,9 @@ export const NukoMemoryReadFields = {
   actsForMe: Schema.optional(Schema.Literal(true)),
   /** Your own name. */
   name: Schema.optional(Schema.String),
-  /** Julio gave you `name` when he created you: keep it. */
+  /** The owner gave you `name` when he created you: keep it. */
   named: Schema.optional(Schema.Literal(true)),
-  /** Julio picked your look when he created you: keep it. */
+  /** The owner picked your look when he created you: keep it. */
   avatarPicked: Schema.optional(Schema.Literal(true)),
   title: Schema.optional(Schema.String),
   chief: Schema.optional(Schema.Boolean),
@@ -876,9 +876,9 @@ export const NukoMemoryReadFields = {
   sharedMemory: Schema.optional(Schema.String),
   ...NukoMemoryReadProjectFields,
   ...NukoMemoryReadGoalFields,
-  /** Threads you started or handed work to that you still owe Julio a result for. */
+  /** Threads you started or handed work to that you still owe the owner a result for. */
   openWork: Schema.optional(Schema.Array(NukoOpenWorkItem)),
-  /** Your open question cards waiting on Julio; close one with t3_bot_question_close if answered in chat or obsolete. */
+  /** Your open question cards waiting on the owner; close one with t3_bot_question_close if answered in chat or obsolete. */
   openQuestions: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -903,7 +903,7 @@ export const NukoMemoryReadFields = {
       }),
     ),
   ),
-  /** Julio's voice: write anything he sends as his own (mail drafts, messages) this way. */
+  /** The owner's voice: write anything they send as their own (mail drafts, messages) this way. */
   voice: Schema.optional(Schema.String),
   /** Shared map of service -> account -> machine -> browser/profile (`service-accounts` note). */
   serviceAccounts: Schema.optional(Schema.String),
@@ -935,7 +935,7 @@ const chainBot = (bot: NukoNamedChainBot) => ({
   ...(bot.botConfig?.title === undefined ? {} : { title: bot.botConfig.title }),
 });
 
-/** The Bot's open items, without the ones it closed, which are shown only to Julio. */
+/** The Bot's open items, without the ones it closed, which are shown only to the owner. */
 const nukoMemoryReadOpenWork = (items: ReadonlyArray<NukoOpenWorkItem> | undefined) => {
   const open = items?.filter((item) => item.state !== "closed") ?? [];
   return open.length === 0 ? {} : { openWork: open };

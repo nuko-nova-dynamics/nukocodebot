@@ -31,7 +31,7 @@ export const nukoStopRequestedSince =
 
 /**
  * The card answers among `messages` that a Stop holds: one pressed on any of the Bot's turns since
- * the answer was queued. They wait for Send again or for Julio to resume the queue, whatever turn
+ * the answer was queued. They wait for Send again or for the owner to resume the queue, whatever turn
  * completes in the meantime.
  */
 export const nukoAnswersHeldByStop = Effect.fn("Nuko.answersHeldByStop")(function* (

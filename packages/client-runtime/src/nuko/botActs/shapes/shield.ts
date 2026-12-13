@@ -11,7 +11,7 @@ import {
 
 /**
  * The shield: it stands guard and blocks. While it works, pebbles fly in from the side and bounce
- * off it; a white glint catches on its upper corner when it is proud; and when it needs Julio it
+ * off it; a white glint catches on its upper corner when it is proud; and when it needs the owner it
  * raises a gold pennant from behind its shoulder. All rest hidden.
  */
 
@@ -223,7 +223,7 @@ const waiting: BotAct = {
   // The pennant up and flying out.
   still: 0.25,
   frame(p) {
-    // Needs Julio: raises a gold pennant from behind its shoulder and waves it at him.
+    // Needs the owner: raises a gold pennant from behind its shoulder and waves it at him.
     const wave = Math.sin(2 * Math.PI * p);
     const up = { opacity: 1, y: -16, rotate: 8 + 8 * wave };
     return {

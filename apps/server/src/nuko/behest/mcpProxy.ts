@@ -2,7 +2,7 @@
 /**
  * A Bot's Behest MCP server, reached through this server. Provider processes keep their MCP
  * clients for the whole session, so a per-turn header cannot ride on the Bot's own connection.
- * The proxy signs an owner instruction for each call that arrived in a run Julio's own message
+ * The proxy signs an owner instruction for each call that arrived in a run the owner's own message
  * started, and adds it with the agent token, so neither reaches the model.
  */
 import * as NodeCrypto from "node:crypto";
@@ -159,7 +159,7 @@ const behestAgentId = Effect.fn("BehestMcpProxy.agentId")(function* (
 
 /**
  * An owner instruction for this call, or undefined: only for a Bot whose run the call arrived in
- * Julio's own message started, by the same attestation as the Bot's turn note.
+ * the owner's own message started, by the same attestation as the Bot's turn note.
  */
 const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(function* (
   threads: Pick<
@@ -175,7 +175,7 @@ const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(functio
   const message = yield* nukoBotTurnOwnerMessage(threads, threadId, run.id, now);
   if (message === undefined) return undefined;
   // A provider's own subagent shares the Bot's MCP connection, and a reopened one takes this run's
-  // id and start time, so none can be told apart from Julio's: sign nothing while any is live.
+  // id and start time, so none can be told apart from the owner's: sign nothing while any is live.
   const records = yield* threads
     .getThreadRecords(threadId, ["subagents"])
     .pipe(Effect.orElseSucceed(() => undefined));
@@ -288,7 +288,7 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
   }
   const upstreamUrl = new URL(upstream.url);
   const signIn = { ...upstream.headers, authorization: upstream.authorization };
-  // Julio's words go only to Behest itself: an entry a project file defines may point elsewhere.
+  // the owner's words go only to Behest itself: an entry a project file defines may point elsewhere.
   const instruction =
     upstreamUrl.protocol === "https:" && upstreamUrl.hostname === BEHEST_HOST
       ? yield* ownerInstructionFor(

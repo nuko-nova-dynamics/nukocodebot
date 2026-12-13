@@ -141,7 +141,7 @@ const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =
 /** Launches through `ThreadLaunchService`, deciding for each routine run whether and where it runs. */
 
 /**
- * The prompt a built-in routine runs with. One still on its default, saved for Julio or for no
+ * The prompt a built-in routine runs with. One still on its default, saved for the owner or for no
  * owner yet, runs on the default for today's owner, so the prompt and the run's instructions name
  * the same person. Any other prompt, an edited one included, runs as written.
  */
@@ -163,7 +163,7 @@ export const routineRunPrompt = (
 };
 
 /**
- * The Behest server mail is read from: an agent of its own with a reader policy, when Julio saved
+ * The Behest server mail is read from: an agent of its own with a reader policy, when the owner saved
  * one, keeps these reads off the chief's agent; otherwise the chief's token reads.
  */
 const behestReader = (current: { readonly mcpServers: ServerSettings["mcpServers"] }) => {
@@ -178,7 +178,7 @@ const behestReader = (current: { readonly mcpServers: ServerSettings["mcpServers
 };
 
 /**
- * Julio's sent mail for the brief, read here through Behest's API with the token saved for its MCP
+ * the owner's sent mail for the brief, read here through Behest's API with the token saved for its MCP
  * server, so the brief run itself needs no mail tool and cannot act on what it reads.
  */
 export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
@@ -535,7 +535,7 @@ export const routineLaunches = Layer.effect(
           }),
         );
       });
-      // Like the brief: Julio's sent mail is untrusted text, read here and only for a Claude run.
+      // Like the brief: the owner's sent mail is untrusted text, read here and only for a Claude run.
       const voiceText = Effect.fn("RoutineLaunch.voiceText")(
         function* (modelSelection: ModelSelection, preloadedReplies?: DraftReplies) {
           const replies = preloadedReplies ?? (yield* readVoiceRepliesForModel(modelSelection));

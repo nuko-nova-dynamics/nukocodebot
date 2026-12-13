@@ -121,14 +121,14 @@ export interface ChatLine {
  */
 export interface MemoryEngine {
   readonly name: EngineName;
-  /** Read before a turn only when Julio typed the message: what this engine holds is about him. */
+  /** Read before a turn only when the owner typed the message: what this engine holds is about him. */
   readonly julioTurnsOnly?: boolean | undefined;
   readonly recall: (
     scope: RecallScope,
     query: string,
     budget: RecallBudget,
   ) => Effect.Effect<EngineRecall>;
-  /** A Bot's exchange with Julio, for engines that learn from conversations. */
+  /** A Bot's exchange with the owner, for engines that learn from conversations. */
   readonly observe?:
     | ((bot: ThreadId, lines: ReadonlyArray<ChatLine>) => Effect.Effect<void>)
     | undefined;

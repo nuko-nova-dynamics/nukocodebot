@@ -4,7 +4,7 @@ import { IsoDateTime, TrimmedNonEmptyString } from "../baseSchemas.ts";
 
 /** The list rides on every update of the Bot's thread, so it stays small. */
 export const NUKO_BOT_GOALS_OPEN_MAX = 20;
-/** Done and dropped goals kept for Julio and the Bot to see; older ones fall off. */
+/** Done and dropped goals kept for the owner and the Bot to see; older ones fall off. */
 export const NUKO_BOT_GOALS_SETTLED_KEPT = 5;
 export const NUKO_BOT_GOAL_TEXT_MAX_CHARS = 200;
 const NUKO_BOT_GOAL_CRITERIA_MAX_CHARS = 400;
@@ -34,7 +34,7 @@ export type NukoBotGoalPriority = typeof NukoBotGoalPriority.Type;
 /** `open` is still to do; `done` and `dropped` are settled and can be reopened. */
 export const NukoBotGoalState = Schema.Literals(["open", "done", "dropped"]);
 export type NukoBotGoalState = typeof NukoBotGoalState.Type;
-/** Julio, on the Bot's page or in a turn his own message started, or the Bot on its own. */
+/** The owner, on the Bot's page or in a turn his own message started, or the Bot on its own. */
 export const NukoBotGoalSetter = Schema.Literals(["julio", "bot"]);
 export type NukoBotGoalSetter = typeof NukoBotGoalSetter.Type;
 const isCalendarDay = (day: string) => {
@@ -46,7 +46,7 @@ const isCalendarDay = (day: string) => {
   return days !== undefined && date >= 1 && date <= days;
 };
 
-/** A calendar day in Julio's time zone, such as 2026-12-05. */
+/** A calendar day in the owner's time zone, such as 2026-12-05. */
 export const NukoBotGoalDue = Schema.String.check(
   Schema.makeFilter(isCalendarDay, { expected: "a calendar day as YYYY-MM-DD" }),
 );

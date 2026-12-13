@@ -852,7 +852,7 @@ const parseOpenPullRequestVisibilities = (
   return visibilities;
 };
 
-/** Julio's open pull requests across his repositories, newest change first. */
+/** the owner's open pull requests across his repositories, newest change first. */
 export const openPullRequests = Effect.gen(function* () {
   const gh = yield* NukoGh;
   const stdout = yield* gh.run(["api", "graphql", "-f", `query=${OPEN_PRS_QUERY}`]);

@@ -72,7 +72,7 @@ export interface McpProviderSessionTools {
    */
   readonly nukoNoFolderServers?: true | undefined;
   /**
-   * nuko: the morning brief's run, which reads Julio's mail. Its data comes in the prompt, so it
+   * nuko: the morning brief's run, which reads the owner's mail. Its data comes in the prompt, so it
    * gets no tool at all: no shell, no file writes, no MCP server, T3's included.
    */
   readonly nukoNoTools?: true | undefined;

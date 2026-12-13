@@ -751,7 +751,7 @@ export function make(
       } satisfies SaveReceipt;
     }
     // Hindsight merges facts only within a save, so an older save in the same words is retired.
-    // Not when Julio can Undo this save: Undo must leave the earlier one standing.
+    // Not when the owner can Undo this save: Undo must leave the earlier one standing.
     if (saveId === undefined && hindsightDocument !== undefined) {
       yield* background(
         retireInBank(hindsightBank.config, hindsightBank.bank, text, REPLACED, {

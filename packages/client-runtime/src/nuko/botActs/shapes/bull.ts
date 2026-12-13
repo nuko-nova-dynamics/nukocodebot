@@ -13,7 +13,7 @@ import {
 /**
  * The bull: a big head with horns, ears of its own (cut from the gallery silhouette) and a darker
  * muzzle. It snorts steam, flicks its ears, charges, throws dirt as it paws the ground while it
- * works, and rings a bell under its chin when it needs Julio.
+ * works, and rings a bell under its chin when it needs the owner.
  */
 
 // The gallery bull (packages/client-runtime/src/state/botAvatar.ts) without its ears.
@@ -33,7 +33,7 @@ const puff = (cx: number, cy: number) =>
 const STEAM = "#94a3b8";
 const DIRT = "#7c4a1e";
 const DIRT_EDGE = "#c08a52";
-// The bell it rings for Julio, hung under its chin only while it waits.
+// The bell it rings for the owner, hung under its chin only while it waits.
 const BELL = "M50 81C55 81 57 85 57 89L59.5 95H40.5L43 89C43 85 45 81 50 81Z";
 
 const parts: ReadonlyArray<RigPart> = [
@@ -282,7 +282,7 @@ const waiting: BotAct = {
   still: 0.125,
   seconds: 2.8,
   frame(p) {
-    // Needs Julio: leans in toward him with both ears pricked up, and swings the bell under its
+    // Needs the owner: leans in toward him with both ears pricked up, and swings the bell under its
     // chin to ring for him.
     const wiggle = Math.sin(2 * Math.PI * 2 * p);
     const swing = Math.sin(2 * Math.PI * 2 * p);

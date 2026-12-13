@@ -165,7 +165,7 @@ const julioSays = (text: string, tag = "turn") => {
 };
 
 const BOT = ThreadId.make("reliability-bot");
-const PROMPT = "Answer Julio.";
+const PROMPT = "Answer the owner.";
 
 export interface ReliabilityRow {
   readonly scenario: string;

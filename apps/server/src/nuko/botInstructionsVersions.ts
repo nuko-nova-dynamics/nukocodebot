@@ -6,7 +6,7 @@ import * as Semaphore from "effect/Semaphore";
 
 /**
  * Earlier texts of a Bot's preferences.md, one file each in `preferences-versions/` beside it,
- * named by the time it was replaced. Versions are never pruned: they are small and Julio's.
+ * named by the time it was replaced. Versions are never pruned: they are small and the owner's.
  */
 export interface NukoInstructionsVersion {
   /** The file name without `.md`; pass it back to restore. */
@@ -103,7 +103,7 @@ const replaceHoldingLock = Effect.fn("Nuko.replacePreferences")(function* (
 
 /**
  * Writes `next` only when preferences.md still holds `expected`, under the same lock, so a change
- * Julio approves cannot overwrite one made after it was proposed. False when it held other text.
+ * The owner approves cannot overwrite one made after it was proposed. False when it held other text.
  */
 export const nukoStorePreferencesIf = (
   files: Files,

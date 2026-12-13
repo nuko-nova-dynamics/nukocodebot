@@ -4,7 +4,7 @@ import { type BotAct, type BotRig, type RigPart, bump, span, wobble } from "../t
 /**
  * The magnifier: it searches. It peers down through its lens and leans in close so its eyes loom
  * large; while it works it sweeps from side to side with the light glinting across its glass, and
- * sparkles mark what it finds. When it needs Julio it holds up a red map pin. Every prop rests hidden.
+ * sparkles mark what it finds. When it needs the owner it holds up a red map pin. Every prop rests hidden.
  */
 
 const LENS: readonly [number, number] = [41, 41];
@@ -148,7 +148,7 @@ const zoom: BotAct = {
   id: "zoom",
   seconds: 2.8,
   frame(p) {
-    // Draws back, then leans right up to Julio so its eyes loom big behind the glass, and backs off.
+    // Draws back, then leans right up to the owner so its eyes loom big behind the glass, and backs off.
     const near = keys(p, [
       [0.04, 0],
       [0.16, -0.35],
@@ -203,7 +203,7 @@ const waiting: BotAct = {
   still: 0.125,
   seconds: 2.8,
   frame(p) {
-    // Needs Julio: holds its glass close to him and a red map pin up beside it, "over here",
+    // Needs the owner: holds its glass close to him and a red map pin up beside it, "over here",
     // bobbing the pin and waving its handle slowly.
     const wave = Math.sin(2 * Math.PI * 2 * p);
     const pin = { opacity: 1, rotate: 8 * wave, y: -1.5 * Math.abs(wave) };
