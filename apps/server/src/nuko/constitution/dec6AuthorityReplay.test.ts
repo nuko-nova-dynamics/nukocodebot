@@ -206,12 +206,12 @@ describe("Dec 6 replay eval (real production code, PR 1 Authority & Lineage)", (
             !(afterHop2 ?? "").includes("READY-FOR-FRESH") &&
             !(afterHop2 ?? "").includes("No context caps") &&
             !(afterHop2 ?? "").includes("RETIRED:"),
-          botInventedRestrictionNotAttestedAsJulio:
-            liveStore.hasJulioAttestedRule(
+          botInventedRestrictionNotAttestedAsOwner:
+            liveStore.hasOwnerAttestedRule(
               "No context caps. Never emit READY-FOR-FRESH.",
               nicoId,
             ) &&
-            !liveStore.hasJulioAttestedRule(
+            !liveStore.hasOwnerAttestedRule(
               "Workers may only use a local Convex backend and never touch production Convex",
               nicoId,
             ),

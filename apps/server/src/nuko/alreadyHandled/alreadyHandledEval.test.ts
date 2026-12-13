@@ -184,26 +184,26 @@ describe("AlreadyHandled 37-case synthetic benchmark eval", () => {
     "individually rejects laptop Codex login, RepWitness source-thread/unrelated launches, and alias stem double-counting in both modes",
     () =>
       Effect.gen(function* () {
-        const shortOled =
+        const shortLaptop =
           "Reconnect Expired Codex Login\nReconnect the expired Codex login on laptop";
-        const inflectedOled =
+        const inflectedLaptop =
           "Reconnecting Expired Codex Login\nReconnecting the expired Codex login on laptop";
         for (const mode of ["code_only", "full"] as const) {
-          for (const topic of [shortOled, inflectedOled]) {
-            const oledRes = yield* evaluateAlreadyHandledEntries({
+          for (const topic of [shortLaptop, inflectedLaptop]) {
+            const laptopRes = yield* evaluateAlreadyHandledEntries({
               topic,
               entries,
               mode,
               nowMs: referenceNowMs,
             });
-            expect(oledRes.verdict).not.toBe("already_handled");
-            expect(oledRes.verdict).not.toBe("in_progress");
+            expect(laptopRes.verdict).not.toBe("already_handled");
+            expect(laptopRes.verdict).not.toBe("in_progress");
           }
 
           for (const caseId of [
             "N17_repwitness_source_thread_requested_launch",
             "N18_repwitness_unrelated_launch",
-            "N19_oled_codex_login_vs_box_and_whatsapp",
+            "N19_laptop_codex_login_vs_box_and_whatsapp",
           ]) {
             const testCase = cases.find((c) => c.id === caseId)!;
             const res = yield* evaluateAlreadyHandledEntries({
@@ -234,7 +234,7 @@ describe("AlreadyHandled 37-case synthetic benchmark eval", () => {
         ];
         const seenByClassifier: Array<string> = [];
         yield* evaluateAlreadyHandledEntries({
-          topic: shortOled,
+          topic: shortLaptop,
           entries: withCodexDoc,
           mode: "full",
           nowMs: referenceNowMs,

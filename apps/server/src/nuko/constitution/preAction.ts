@@ -981,7 +981,7 @@ const checkRuleAttribution = (
   ];
   for (const sentence of sentences) {
     if (!OWNER_ATTRIBUTION_RE.test(sentence) || ATTRIBUTION_RETRACTION_RE.test(sentence)) continue;
-    if (constitution.hasJulioAttestedRule(sentence, botThreadId)) continue;
+    if (constitution.hasOwnerAttestedRule(sentence, botThreadId)) continue;
     const claimed = distinctiveTokens(sentence);
     if (claimed.size === 0) continue;
     const supported = attestedTexts.some((ruleText) => {

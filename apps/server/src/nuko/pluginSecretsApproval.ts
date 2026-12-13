@@ -962,7 +962,7 @@ export interface PluginSecretsApprovalFacts {
 /**
  * Classifies a `secrets-env` prompt for a Bot's worker: requires launch provenance, owned project
  * membership, and every tool-call secret tagged for that project in 1Password. Outside secrets,
- * unlaunched/unowned threads, and account/auth/billing/production commands stay `julio`.
+ * unlaunched/unowned threads, and account/auth/billing/production commands stay `owner`.
  */
 export function classifyPluginSecretsApproval(
   facts: PluginSecretsApprovalFacts,

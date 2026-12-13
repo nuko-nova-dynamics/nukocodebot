@@ -25,20 +25,20 @@ import {
 
 // Regression for #630: https://github.com/nuko-nova-dynamics/nuko/pull/630
 it.effect(
-  "#630 keeps the Bot's sidebar line on its reply to Julio when a worker steers into an unanswered human run",
+  "#630 keeps the Bot's sidebar line on its reply to Alex when a worker steers into an unanswered human run",
   () =>
     Effect.gen(function* () {
       const { reactor, config } = world({
         turnItems: [
-          userItem("julio-1441", 1_000, "Figure it out - who is it", { ordinal: 1 }),
+          userItem("alex-1441", 1_000, "Figure it out - who is it", { ordinal: 1 }),
           userItem("worker-1441", 2_000, "No. No reader signed in.", {
             ordinal: 2,
             createdBy: "agent",
             creationSource: "mcp",
             linkedSender: {
-              environmentId: EnvironmentId.make("env:buypower"),
+              environmentId: EnvironmentId.make("env:build-box"),
               threadId: ThreadId.make("mcp:launch:audit-lead"),
-              title: "JWC facts audit",
+              title: "Example Church facts audit",
             },
           }),
           assistantItem("reply-1441", 3_000, "It's Google Play reviewing the new Android build.", {
@@ -56,7 +56,7 @@ it.effect(
       const resumedRunId = RunId.make("run-1441-resumed");
       const resumedWorld = world({
         runs: [
-          { id: runId, ordinal: 2, userMessageId: MessageId.make("julio-1441") },
+          { id: runId, ordinal: 2, userMessageId: MessageId.make("alex-1441") },
           {
             id: resumedRunId,
             ordinal: 3,
@@ -66,15 +66,15 @@ it.effect(
         ],
         turnItemsByRun: {
           [runId]: [
-            userItem("julio-1441", 1_000, "Figure it out - who is it", { ordinal: 1 }),
+            userItem("alex-1441", 1_000, "Figure it out - who is it", { ordinal: 1 }),
             userItem("worker-1441", 2_000, "No. No reader signed in.", {
               ordinal: 2,
               createdBy: "agent",
               creationSource: "mcp",
               linkedSender: {
-                environmentId: EnvironmentId.make("env:buypower"),
+                environmentId: EnvironmentId.make("env:build-box"),
                 threadId: ThreadId.make("mcp:launch:audit-lead"),
-                title: "JWC facts audit",
+                title: "Example Church facts audit",
               },
             }),
           ],
@@ -104,13 +104,13 @@ it.effect(
         text: "It's Google Play reviewing the new Android build.",
       });
 
-      // When Julio was already answered via send_to_user before a restart, a linked worker steer in
-      // the resumed run must NOT overwrite Julio's sidebar line with a private worker wrap-up.
+      // When Alex was already answered via send_to_user before a restart, a linked worker steer in
+      // the resumed run must NOT overwrite Alex's sidebar line with a private worker wrap-up.
       const answeredCutRun = RunId.make("run-answered-cut");
       const answeredResumedRun = RunId.make("run-answered-resumed");
       const answeredWorld = world({
         runs: [
-          { id: answeredCutRun, ordinal: 4, userMessageId: MessageId.make("julio-answered") },
+          { id: answeredCutRun, ordinal: 4, userMessageId: MessageId.make("alex-answered") },
           {
             id: answeredResumedRun,
             ordinal: 5,
@@ -121,7 +121,7 @@ it.effect(
         initialChatLine: { at: iso(2_000), text: "Both items are moving." },
         turnItemsByRun: {
           [answeredCutRun]: [
-            userItem("julio-answered", 1_000, "Did you get it?", {
+            userItem("alex-answered", 1_000, "Did you get it?", {
               runId: answeredCutRun,
               ordinal: 1,
             }),
@@ -149,9 +149,9 @@ it.effect(
               createdBy: "agent",
               creationSource: "mcp",
               linkedSender: {
-                environmentId: EnvironmentId.make("env:buypower"),
+                environmentId: EnvironmentId.make("env:build-box"),
                 threadId: ThreadId.make("mcp:launch:audit-lead"),
-                title: "JWC facts audit",
+                title: "Example Church facts audit",
               },
             }),
             assistantItem("private-worker-wrap", 5_000, "Logged reader 13 internally.", {
@@ -178,7 +178,7 @@ it.effect(
       const bgResumedRun = RunId.make("run-bg-resumed");
       const bgWorld = world({
         runs: [
-          { id: bgHumanRun, ordinal: 6, userMessageId: MessageId.make("julio-bg") },
+          { id: bgHumanRun, ordinal: 6, userMessageId: MessageId.make("alex-bg") },
           {
             id: bgWakeRun,
             ordinal: 7,
@@ -194,7 +194,7 @@ it.effect(
         initialChatLine: { at: iso(2_000), text: "Watching the deploy." },
         turnItemsByRun: {
           [bgHumanRun]: [
-            userItem("julio-bg", 1_000, "Watch the deploy.", {
+            userItem("alex-bg", 1_000, "Watch the deploy.", {
               runId: bgHumanRun,
               ordinal: 1,
             }),
@@ -227,9 +227,9 @@ it.effect(
               createdBy: "agent",
               creationSource: "mcp",
               linkedSender: {
-                environmentId: EnvironmentId.make("env:buypower"),
+                environmentId: EnvironmentId.make("env:build-box"),
                 threadId: ThreadId.make("mcp:launch:audit-lead"),
-                title: "JWC facts audit",
+                title: "Example Church facts audit",
               },
             }),
             assistantItem("private-bg-worker-wrap", 6_000, "Logged audit chunk 2 internally.", {
@@ -255,7 +255,7 @@ it.effect(
       const repairSettledRestartRun = RunId.make("run-repair-settled-restart");
       const repairWorld = world({
         runs: [
-          { id: repairHumanRun, ordinal: 1, userMessageId: MessageId.make("julio-install") },
+          { id: repairHumanRun, ordinal: 1, userMessageId: MessageId.make("alex-install") },
           {
             id: repairBgRun,
             ordinal: 2,
@@ -271,11 +271,11 @@ it.effect(
         ],
         initialChatLine: {
           at: iso(5_000),
-          text: "I'd already told Julio it was installing, so I'm not sending a separate message.",
+          text: "I'd already told Alex it was installing, so I'm not sending a separate message.",
         },
         turnItemsByRun: {
           [repairHumanRun]: [
-            userItem("julio-install", 1_000, "Install the update.", {
+            userItem("alex-install", 1_000, "Install the update.", {
               runId: repairHumanRun,
               ordinal: 1,
             }),
@@ -289,7 +289,7 @@ it.effect(
               runId: repairBgRun,
               ordinal: 1,
             }),
-            assistantItem("bg-private-note", 3_500, "Private check note about Julio.", {
+            assistantItem("bg-private-note", 3_500, "Private check note about Alex.", {
               runId: repairBgRun,
               ordinal: 2,
             }),
@@ -307,7 +307,7 @@ it.effect(
             assistantItem(
               "restart-private-note",
               5_000,
-              "I'd already told Julio it was installing, so I'm not sending a separate message.",
+              "I'd already told Alex it was installing, so I'm not sending a separate message.",
               {
                 runId: repairSettledRestartRun,
                 ordinal: 2,
@@ -340,7 +340,7 @@ it.effect(
           {
             id: repairHumanRun,
             ordinal: 1,
-            userMessageId: MessageId.make("julio-install"),
+            userMessageId: MessageId.make("alex-install"),
             requestedAt: DateTime.makeUnsafe(1_000),
             startedAt: DateTime.makeUnsafe(1_000),
             completedAt: DateTime.makeUnsafe(2_000),
@@ -358,11 +358,11 @@ it.effect(
         ],
         initialChatLine: {
           at: iso(5_000),
-          text: "I'd already told Julio it was installing, so I'm not sending a separate message.",
+          text: "I'd already told Alex it was installing, so I'm not sending a separate message.",
         },
         turnItemsByRun: {
           [repairHumanRun]: [
-            userItem("julio-install", 1_000, "Install the update.", {
+            userItem("alex-install", 1_000, "Install the update.", {
               runId: repairHumanRun,
               ordinal: 1,
             }),
@@ -384,7 +384,7 @@ it.effect(
             assistantItem(
               "restart-private-note",
               5_000,
-              "I'd already told Julio it was installing, so I'm not sending a separate message.",
+              "I'd already told Alex it was installing, so I'm not sending a separate message.",
               {
                 runId: repairSettledRestartRun,
                 ordinal: 2,
@@ -418,7 +418,7 @@ it.effect(
           {
             id: repairHumanRun,
             ordinal: 1,
-            userMessageId: MessageId.make("julio-install"),
+            userMessageId: MessageId.make("alex-install"),
             requestedAt: DateTime.makeUnsafe(1_000),
             startedAt: DateTime.makeUnsafe(1_000),
             completedAt: DateTime.makeUnsafe(2_000),
@@ -440,7 +440,7 @@ it.effect(
         },
         turnItemsByRun: {
           [repairHumanRun]: [
-            userItem("julio-install", 1_000, "Install the update.", {
+            userItem("alex-install", 1_000, "Install the update.", {
               runId: repairHumanRun,
               ordinal: 1,
             }),
@@ -477,7 +477,7 @@ it.effect(
           {
             id: repairHumanRun,
             ordinal: 1,
-            userMessageId: MessageId.make("julio-install"),
+            userMessageId: MessageId.make("alex-install"),
             requestedAt: DateTime.makeUnsafe(1_000),
             startedAt: DateTime.makeUnsafe(1_000),
             completedAt: DateTime.makeUnsafe(2_000),
@@ -509,7 +509,7 @@ it.effect(
         },
         turnItemsByRun: {
           [repairHumanRun]: [
-            userItem("julio-install", 1_000, "Install the update.", {
+            userItem("alex-install", 1_000, "Install the update.", {
               runId: repairHumanRun,
               ordinal: 1,
             }),

@@ -1,7 +1,7 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- Moved as-is from a Nuko test that predates the mock ban.
 // oxlint-disable effecttsgo/node-builtin-import -- Verifies the token the way Behest does, with Node's crypto.
 /**
- * Protected regression tests: a Bot acts on Julio's own requests in Behest without Behest holding
+ * Protected regression tests: a Bot acts on Alex's own requests in Behest without Behest holding
  * them for a second approval, and no other call borrows his run.
  * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
@@ -55,14 +55,14 @@ const SEED = new Uint8Array(32).fill(7);
 const PUBLIC_KEY = ownerInstructionKeyFromSeed(SEED).publicKey;
 const AGENT_TOKEN = "pm_agent_secret_token";
 const SESSION_TOKEN = "t3-session-token";
-const AGENT_ID = "agt__NQn1rYpFNht3fGL";
+const AGENT_ID = "agt_example0000000000";
 const bot = ThreadId.make("nico");
 const runId = RunId.make("active");
 const at = DateTime.makeUnsafe("2026-11-29T12:00:00Z");
 const earlier = DateTime.makeUnsafe("2026-11-29T11:00:00Z");
 
-const julio: OrchestrationV2ConversationMessage = {
-  id: MessageId.make("julio-message"),
+const alex: OrchestrationV2ConversationMessage = {
+  id: MessageId.make("alex-message"),
   threadId: bot,
   runId,
   nodeId: null,
@@ -143,7 +143,7 @@ const fixture = (input: {
   readonly isBot?: boolean;
   readonly subagents?: ReadonlyArray<{ runId: RunId; status: string; startedAt: DateTime.Utc }>;
   readonly upstreamUrl?: string;
-  /** Julio's next run takes over while the agent lookup is under way. */
+  /** Alex's next run takes over while the agent lookup is under way. */
   readonly runChangesDuringLookup?: boolean;
   /** Behest's answers stream without end. */
   readonly endlessAnswers?: boolean;
@@ -154,7 +154,7 @@ const fixture = (input: {
 }) => {
   const thread = input.thread ?? bot;
   let activeRunId = runId;
-  const starter = input.starter ?? julio;
+  const starter = input.starter ?? alex;
   const messages = input.steer === undefined ? [starter] : [starter, input.steer];
   const session = nukoProxyBehest(
     true,
@@ -296,7 +296,7 @@ const fixture = (input: {
 
 describe("Behest owner instruction through Nuko's proxy", () => {
   // Regression for #175: https://github.com/nuko-nova-dynamics/nuko/pull/175
-  it("#175 Julio's own request reaches Behest signed, so Behest does not hold it", async () => {
+  it("#175 Alex's own request reaches Behest signed, so Behest does not hold it", async () => {
     const { call, mcpCall, upstream } = fixture({});
     const response = await call();
     expect(response.status).toBe(200);
@@ -311,7 +311,7 @@ describe("Behest owner instruction through Nuko's proxy", () => {
     const checked = behestVerify(token, issuedAtOf(token));
     expect(checked).toMatchObject({
       ok: true,
-      claims: { agentId: AGENT_ID, channel: "nuko", messageId: "julio-message", text: julio.text },
+      claims: { agentId: AGENT_ID, channel: "nuko", messageId: "alex-message", text: alex.text },
     });
     expect(body).not.toContain(token.split(".")[1]);
     expect(body).not.toContain(AGENT_TOKEN);
@@ -319,17 +319,17 @@ describe("Behest owner instruction through Nuko's proxy", () => {
 
   // Regression for #175: https://github.com/nuko-nova-dynamics/nuko/pull/175
   effectIt.effect(
-    "#175 Julio's next request in a Claude Bot's chat is signed once the last turn ended",
+    "#175 Alex's next request in a Claude Bot's chat is signed once the last turn ended",
     () =>
       Effect.gen(function* () {
-        // The adapter's own signals, as a Claude Bot gives them over two of Julio's messages.
+        // The adapter's own signals, as a Claude Bot gives them over two of Alex's messages.
         const thread = ThreadId.make("claude-bot-second-request");
         const providerThread = ProviderThreadId.make("claude-native-thread");
         const session = nukoOpenSession("claude-session-second-request");
         const { call, upstream } = fixture({
           thread,
           liveByAdapter: true,
-          starter: { ...julio, threadId: thread },
+          starter: { ...alex, threadId: thread },
         });
         const signed = Effect.promise(() => call()).pipe(
           Effect.map(
@@ -339,7 +339,7 @@ describe("Behest owner instruction through Nuko's proxy", () => {
               ] !== undefined,
           ),
         );
-        // Julio's first message: its turn went live, then Claude ended it.
+        // Alex's first message: its turn went live, then Claude ended it.
         yield* nukoTurnHanded(session, thread, providerThread, 0);
         yield* nukoTurnTaken(thread, RunId.make("first"), 0);
         yield* nukoProviderStartedRun(thread, RunId.make("first"));
@@ -357,9 +357,9 @@ describe("Behest owner instruction through Nuko's proxy", () => {
   );
 
   // Regression for #175: https://github.com/nuko-nova-dynamics/nuko/pull/175
-  it("#175 Julio's latest steer on a run he started is what Behest gets signed", async () => {
+  it("#175 Alex's latest steer on a run he started is what Behest gets signed", async () => {
     const { call, mcpCall } = fixture({
-      steer: { ...julio, id: MessageId.make("steer"), text: "Also accept the Monday one." },
+      steer: { ...alex, id: MessageId.make("steer"), text: "Also accept the Monday one." },
     });
     await call();
     const token = mcpCall()!.headers["x-postmaster-owner-instruction"]!;
@@ -371,10 +371,10 @@ describe("Behest owner instruction through Nuko's proxy", () => {
   });
 
   // Regression for #175: https://github.com/nuko-nova-dynamics/nuko/pull/175
-  it("#175 a steer of Julio's does not sign a run a routine started", async () => {
+  it("#175 a steer of Alex's does not sign a run a routine started", async () => {
     const { call, mcpCall } = fixture({
-      starter: { ...julio, id: MessageId.make("routine"), scheduledTaskId: "task" as never },
-      steer: { ...julio, id: MessageId.make("steer") },
+      starter: { ...alex, id: MessageId.make("routine"), scheduledTaskId: "task" as never },
+      steer: { ...alex, id: MessageId.make("steer") },
     });
     await call();
     expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
@@ -422,14 +422,14 @@ describe("Behest owner instruction through Nuko's proxy", () => {
     ["a watch update", { creationSource: "server" as const }],
     ["another thread's message", { senderThreadId: ThreadId.make("worker") }],
   ])("#175 nothing is signed for %s", async (_label, origin) => {
-    const { call, mcpCall } = fixture({ starter: { ...julio, ...origin } });
+    const { call, mcpCall } = fixture({ starter: { ...alex, ...origin } });
     expect((await call()).status).toBe(200);
     expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
     expect(mcpCall()!.headers.authorization).toBe(`Bearer ${AGENT_TOKEN}`);
   });
 
   // Regression for #256: https://github.com/nuko-nova-dynamics/nuko/pull/256
-  it("#256 a call does not borrow Julio's next run when it starts during the agent lookup", async () => {
+  it("#256 a call does not borrow Alex's next run when it starts during the agent lookup", async () => {
     const { call, mcpCall } = fixture({ runChangesDuringLookup: true });
     expect((await call()).status).toBe(200);
     expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
@@ -460,11 +460,11 @@ describe("Behest owner instruction through Nuko's proxy", () => {
 
   // Regression for #256: https://github.com/nuko-nova-dynamics/nuko/pull/256
   effectIt.effect(
-    "#256 a Codex call is signed only when it names the turn Codex gave Julio's run",
+    "#256 a Codex call is signed only when it names the turn Codex gave Alex's run",
     () =>
       Effect.gen(function* () {
         const { call, upstream } = fixture({});
-        yield* nukoBindProviderTurn(bot, runId, "julio-turn");
+        yield* nukoBindProviderTurn(bot, runId, "alex-turn");
         const signed = (stamp: string) =>
           Effect.promise(() => call(undefined, stamp)).pipe(
             Effect.map((response) => {
@@ -479,12 +479,12 @@ describe("Behest owner instruction through Nuko's proxy", () => {
           );
         // The run is live, but this call names the turn a Stop left running.
         expect(yield* signed("turn-before-the-stop")).toBe(false);
-        expect(yield* signed("julio-turn")).toBe(true);
+        expect(yield* signed("alex-turn")).toBe(true);
       }),
   );
 
   // Regression for #175: https://github.com/nuko-nova-dynamics/nuko/pull/175
-  it("#175 Julio's words never go to an entry outside Behest", async () => {
+  it("#175 Alex's words never go to an entry outside Behest", async () => {
     const { call, mcpCall, upstream } = fixture({ upstreamUrl: "https://mail.example.com/mcp" });
     expect((await call()).status).toBe(200);
     expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();

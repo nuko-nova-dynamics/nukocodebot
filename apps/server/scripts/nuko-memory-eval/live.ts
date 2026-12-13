@@ -58,7 +58,7 @@ export interface EvalTurn {
   readonly id: string;
   readonly text: string;
   /** The owner typed it; otherwise a wake, routine or watch update started the turn. */
-  readonly julio: boolean;
+  readonly owner: boolean;
 }
 
 /** One turn's pre-turn recall, through the same code a Bot turn runs. Nothing is written. */
@@ -84,8 +84,8 @@ export const recallTurn = Effect.fn("MemoryEval.recallTurn")(function* (
       text: turn.text,
       runId: RunId.make(`memory-eval-run-${turn.id}`),
       streaming: false,
-      createdBy: turn.julio ? ("user" as const) : ("system" as const),
-      creationSource: turn.julio ? ("web" as const) : ("server" as const),
+      createdBy: turn.owner ? ("user" as const) : ("system" as const),
+      creationSource: turn.owner ? ("web" as const) : ("server" as const),
     },
     [],
     BASE_PROMPT,
@@ -113,7 +113,7 @@ export const turnSample = Effect.fn("MemoryEval.turn")(function* (
     settings,
     engines,
     BOTS[evalCase.bot],
-    { id: `memory-eval-${counter}`, text: evalCase.message, julio: evalCase.from === "owner" },
+    { id: `memory-eval-${counter}`, text: evalCase.message, owner: evalCase.from === "owner" },
     uncapped,
   );
   return {
@@ -166,7 +166,7 @@ export const toolSample = Effect.fn("MemoryEval.tool")(function* (
     path: "tool",
     ms,
     engines: samples,
-    score: scoreCase(evalCase, { memory: current, julio: [], missed: [], outage: false }),
+    score: scoreCase(evalCase, { memory: current, owner: [], missed: [], outage: false }),
     missed: result.unavailable,
     query: evalCase.message,
     injectedChars: result.matches.reduce((sum, { text }) => sum + text.length, 0),

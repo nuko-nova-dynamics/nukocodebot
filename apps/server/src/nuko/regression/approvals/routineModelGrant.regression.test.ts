@@ -78,7 +78,7 @@ it.effect(
     const world = makeRoutineWorld();
     const nicoId = ThreadId.make("thread:nico");
     const managerId = ThreadId.make("thread:manager");
-    const jwcId = ThreadId.make("thread:jwc");
+    const churchId = ThreadId.make("thread:church");
     const peerId = ThreadId.make("thread:peer");
     const msgAt = DateTime.makeUnsafe("2026-12-09T23:00:00Z");
     const callAtMs = DateTime.toEpochMillis(msgAt) + 5_000;
@@ -91,8 +91,8 @@ it.effect(
       title: "Ops Manager",
       botConfig: botConfig({ reportsTo: nicoId }),
     });
-    world.addThread(jwcId, {
-      title: "JWC",
+    world.addThread(churchId, {
+      title: "Example Church",
       botConfig: botConfig({ reportsTo: managerId }),
     });
     world.addThread(peerId, {
@@ -227,23 +227,23 @@ it.effect(
       const threads = yield* ThreadManagementService.ThreadManagementService;
 
       const routine = yield* routines.save(
-        { botThreadId: jwcId, title: "Church inbox", prompt: "Check inbox." },
+        { botThreadId: churchId, title: "Church inbox", prompt: "Check inbox." },
         { kind: "bot" },
       );
-      const jwcHeartbeat = yield* routines.save(
-        { botThreadId: jwcId, kind: "heartbeat" },
+      const churchHeartbeat = yield* routines.save(
+        { botThreadId: churchId, kind: "heartbeat" },
         { kind: "bot" },
       );
-      const jwcWebhook = yield* routines.save(
+      const churchWebhook = yield* routines.save(
         {
-          botThreadId: jwcId,
+          botThreadId: churchId,
           title: "Inbound hook",
           prompt: "Handle hook.",
           schedule: { type: "webhook" },
         },
         { kind: "bot" },
       );
-      assert.isString(jwcWebhook.task.webhook?.url);
+      assert.isString(churchWebhook.task.webhook?.url);
       const nicoRoutine = yield* routines.save(
         { botThreadId: nicoId, title: "Morning brief", prompt: "Build brief." },
         { kind: "bot" },
@@ -328,28 +328,28 @@ it.effect(
         };
       };
 
-      // 1. Nico (chief, indirect manager of JWC) messages JWC in a turn Julio started -> allowed.
-      const nicoJulioTurn = yield* botTurnFor(
+      // 1. Nico (chief, indirect manager of Example Church) messages Example Church in a turn Alex started -> allowed.
+      const nicoOwnerTurn = yield* botTurnFor(
         nicoId,
-        singleMessageScenario("nico-julio", {
-          text: "Move JWC's routine to DeepSeek V4.1 Flash.",
+        singleMessageScenario("nico-alex", {
+          text: "Move Example Church's routine to DeepSeek V4.1 Flash.",
           createdBy: "user",
           creationSource: "web",
         }),
       );
-      assert.isDefined(nicoJulioTurn.nukoBotTurn?.personRunId);
+      assert.isDefined(nicoOwnerTurn.nukoBotTurn?.personRunId);
 
-      const nicoRelayScenario = singleMessageScenario("jwc-from-nico-julio", {
+      const nicoRelayScenario = singleMessageScenario("church-from-nico-alex", {
         text: "Switch your Church inbox routine to DeepSeek V4.1 Flash.",
         createdBy: "agent",
         creationSource: "mcp",
         senderThreadId: nicoId,
-        ...(nicoJulioTurn.nukoBotTurn === undefined
+        ...(nicoOwnerTurn.nukoBotTurn === undefined
           ? {}
-          : { nukoBotTurn: nicoJulioTurn.nukoBotTurn }),
+          : { nukoBotTurn: nicoOwnerTurn.nukoBotTurn }),
       });
 
-      const saved = yield* callSaveAs(jwcId, nicoRelayScenario, {
+      const saved = yield* callSaveAs(churchId, nicoRelayScenario, {
         routineId: routine.task.id,
         modelSelection: deepseek,
       });
@@ -358,14 +358,14 @@ it.effect(
         (saved.structuredContent as { readonly ownModel?: ModelSelection }).ownModel,
         deepseek,
       );
-      const receiverTurn = yield* nukoAttestedTurn(threads, jwcId, {
+      const receiverTurn = yield* nukoAttestedTurn(threads, churchId, {
         id: nicoRelayScenario.runId,
         enteredAt: callAtMs,
       });
       assert.strictEqual(receiverTurn?.attestedBotSender, nicoId);
 
       // Resetting back to Bot's own model (null) also works in an attested manager turn.
-      const reset = yield* callSaveAs(jwcId, nicoRelayScenario, {
+      const reset = yield* callSaveAs(churchId, nicoRelayScenario, {
         routineId: routine.task.id,
         modelSelection: null,
       });
@@ -374,25 +374,25 @@ it.effect(
         (reset.structuredContent as { readonly ownModel?: ModelSelection }).ownModel,
       );
 
-      // Direct manager Bot in a turn Julio started also succeeds.
-      const managerJulioTurn = yield* botTurnFor(
+      // Direct manager Bot in a turn Alex started also succeeds.
+      const managerOwnerTurn = yield* botTurnFor(
         managerId,
-        singleMessageScenario("manager-julio", {
-          text: "Switch JWC's routine to DeepSeek.",
+        singleMessageScenario("manager-alex", {
+          text: "Switch Example Church's routine to DeepSeek.",
           createdBy: "user",
           creationSource: "web",
         }),
       );
       const savedFromDirectManager = yield* callSaveAs(
-        jwcId,
-        singleMessageScenario("jwc-from-manager-julio", {
+        churchId,
+        singleMessageScenario("church-from-manager-alex", {
           text: "Set Church inbox routine to DeepSeek.",
           createdBy: "agent",
           creationSource: "mcp",
           senderThreadId: managerId,
-          ...(managerJulioTurn.nukoBotTurn === undefined
+          ...(managerOwnerTurn.nukoBotTurn === undefined
             ? {}
-            : { nukoBotTurn: managerJulioTurn.nukoBotTurn }),
+            : { nukoBotTurn: managerOwnerTurn.nukoBotTurn }),
         }),
         { routineId: routine.task.id, modelSelection: deepseek },
       );
@@ -402,15 +402,15 @@ it.effect(
       );
       // A fallback-only change takes the same attested delegation.
       const fallbackFromDirectManager = yield* callSaveAs(
-        jwcId,
-        singleMessageScenario("jwc-fallback-from-manager-julio", {
+        churchId,
+        singleMessageScenario("church-fallback-from-manager-alex", {
           text: "Give Church inbox routine a fallback model.",
           createdBy: "agent",
           creationSource: "mcp",
           senderThreadId: managerId,
-          ...(managerJulioTurn.nukoBotTurn === undefined
+          ...(managerOwnerTurn.nukoBotTurn === undefined
             ? {}
-            : { nukoBotTurn: managerJulioTurn.nukoBotTurn }),
+            : { nukoBotTurn: managerOwnerTurn.nukoBotTurn }),
         }),
         { routineId: routine.task.id, fallbackModelSelection: model },
       );
@@ -419,13 +419,13 @@ it.effect(
         JSON.stringify(fallbackFromDirectManager.content),
       );
 
-      // 2. Own routine and own heartbeat model changes in a non-Julio wake turn -> allowed.
-      const jwcWakeScenario = singleMessageScenario("jwc-watch-wake", {
+      // 2. Own routine and own heartbeat model changes in a non-Alex wake turn -> allowed.
+      const churchWakeScenario = singleMessageScenario("church-watch-wake", {
         text: "Watch update: new event.",
         createdBy: "agent",
         creationSource: "server",
       });
-      const ownWakeRoutine = yield* callSaveAs(jwcId, jwcWakeScenario, {
+      const ownWakeRoutine = yield* callSaveAs(churchId, churchWakeScenario, {
         routineId: routine.task.id,
         modelSelection: model,
         fallbackModelSelection: deepseek,
@@ -440,8 +440,8 @@ it.effect(
           .fallbackModel,
         deepseek,
       );
-      const ownWakeHeartbeat = yield* callSaveAs(jwcId, jwcWakeScenario, {
-        routineId: jwcHeartbeat.task.id,
+      const ownWakeHeartbeat = yield* callSaveAs(churchId, churchWakeScenario, {
+        routineId: churchHeartbeat.task.id,
         modelSelection: deepseek,
         fallbackModelSelection: model,
       });
@@ -451,7 +451,7 @@ it.effect(
         deepseek,
       );
 
-      // 3. Manager Bot in a non-Julio turn messaging reporting Bot -> allowed (by message).
+      // 3. Manager Bot in a non-Alex turn messaging reporting Bot -> allowed (by message).
       const nicoWakeScenario = singleMessageScenario("nico-wake", {
         text: "Heartbeat check.",
         createdBy: "agent",
@@ -459,9 +459,9 @@ it.effect(
       });
       const nicoWakeTurn = yield* botTurnFor(nicoId, nicoWakeScenario);
       assert.isUndefined(nicoWakeTurn.nukoBotTurn?.personRunId);
-      const fromNonJulioManagerMessage = yield* callSaveAs(
-        jwcId,
-        singleMessageScenario("jwc-from-nico-wake", {
+      const fromNonOwnerManagerMessage = yield* callSaveAs(
+        churchId,
+        singleMessageScenario("church-from-nico-wake", {
           text: "Switch your routine to DeepSeek.",
           createdBy: "agent",
           creationSource: "mcp",
@@ -473,31 +473,31 @@ it.effect(
         { routineId: routine.task.id, modelSelection: deepseek },
       );
       assert.isNotTrue(
-        fromNonJulioManagerMessage.isError,
-        JSON.stringify(fromNonJulioManagerMessage.content),
+        fromNonOwnerManagerMessage.isError,
+        JSON.stringify(fromNonOwnerManagerMessage.content),
       );
       assert.deepStrictEqual(
-        (fromNonJulioManagerMessage.structuredContent as { readonly ownModel?: ModelSelection })
+        (fromNonOwnerManagerMessage.structuredContent as { readonly ownModel?: ModelSelection })
           .ownModel,
         deepseek,
       );
 
-      const listedByJwc = yield* callToolAs(jwcId, jwcWakeScenario, "t3_bot_routine_list");
-      assert.isNotTrue(listedByJwc.isError, JSON.stringify(listedByJwc.content));
-      const jwcOwnWebhook = (
-        listedByJwc.structuredContent as {
+      const listedByChurch = yield* callToolAs(churchId, churchWakeScenario, "t3_bot_routine_list");
+      assert.isNotTrue(listedByChurch.isError, JSON.stringify(listedByChurch.content));
+      const churchOwnWebhook = (
+        listedByChurch.structuredContent as {
           readonly routines: ReadonlyArray<{
             readonly routineId: ScheduledTaskId;
             readonly webhookUrl?: string;
           }>;
         }
-      ).routines.find((item) => item.routineId === jwcWebhook.task.id);
-      assert.strictEqual(jwcOwnWebhook?.webhookUrl, jwcWebhook.task.webhook?.url);
+      ).routines.find((item) => item.routineId === churchWebhook.task.id);
+      assert.strictEqual(churchOwnWebhook?.webhookUrl, churchWebhook.task.webhook?.url);
 
       // 4. Chief Bot (indirect manager) and direct manager set a reporting Bot's routine and
-      // heartbeat models directly via botThreadId in a non-Julio turn -> allowed, omitting webhookUrl.
+      // heartbeat models directly via botThreadId in a non-Alex turn -> allowed, omitting webhookUrl.
       const listedByChief = yield* callToolAs(nicoId, nicoWakeScenario, "t3_bot_routine_list", {
-        botThreadId: jwcId,
+        botThreadId: churchId,
       });
       assert.isNotTrue(listedByChief.isError, JSON.stringify(listedByChief.content));
       const chiefList = listedByChief.structuredContent as {
@@ -507,16 +507,16 @@ it.effect(
         }>;
       };
       assert.isTrue(chiefList.routines.some((item) => item.routineId === routine.task.id));
-      assert.isTrue(chiefList.routines.some((item) => item.routineId === jwcHeartbeat.task.id));
+      assert.isTrue(chiefList.routines.some((item) => item.routineId === churchHeartbeat.task.id));
       const chiefListedWebhook = chiefList.routines.find(
-        (item) => item.routineId === jwcWebhook.task.id,
+        (item) => item.routineId === churchWebhook.task.id,
       );
       assert.isDefined(chiefListedWebhook);
       assert.isUndefined(chiefListedWebhook?.webhookUrl);
 
       const directWebhookSaveFromChief = yield* callSaveAs(nicoId, nicoWakeScenario, {
-        botThreadId: jwcId,
-        routineId: jwcWebhook.task.id,
+        botThreadId: churchId,
+        routineId: churchWebhook.task.id,
         modelSelection: deepseek,
       });
       assert.isNotTrue(
@@ -529,7 +529,7 @@ it.effect(
       );
 
       const directFromChief = yield* callSaveAs(nicoId, nicoWakeScenario, {
-        botThreadId: jwcId,
+        botThreadId: churchId,
         routineId: routine.task.id,
         modelSelection: model,
         fallbackModelSelection: deepseek,
@@ -546,8 +546,8 @@ it.effect(
         creationSource: "server",
       });
       const directHeartbeatFromManager = yield* callSaveAs(managerId, managerWakeScenario, {
-        botThreadId: jwcId,
-        routineId: jwcHeartbeat.task.id,
+        botThreadId: churchId,
+        routineId: churchHeartbeat.task.id,
         modelSelection: null,
         fallbackModelSelection: null,
       });
@@ -574,13 +574,13 @@ it.effect(
         creationSource: "server",
       });
       const peerListRefused = yield* callToolAs(peerId, peerWakeScenario, "t3_bot_routine_list", {
-        botThreadId: jwcId,
+        botThreadId: churchId,
       });
       assert.isTrue(peerListRefused.isError);
       assert.include(JSON.stringify(peerListRefused.content), "does not report to you");
 
       const peerSaveRefused = yield* callSaveAs(peerId, peerWakeScenario, {
-        botThreadId: jwcId,
+        botThreadId: churchId,
         routineId: routine.task.id,
         modelSelection: deepseek,
       });
@@ -597,7 +597,7 @@ it.effect(
         "This Bot has no routine with that id",
       );
 
-      const subordinateSaveRefused = yield* callSaveAs(jwcId, jwcWakeScenario, {
+      const subordinateSaveRefused = yield* callSaveAs(churchId, churchWakeScenario, {
         botThreadId: nicoId,
         routineId: nicoRoutine.task.id,
         modelSelection: deepseek,
@@ -607,7 +607,7 @@ it.effect(
 
       // 5b. Direct cross-Bot saves allow only modelSelection / fallbackModelSelection on an existing routine.
       const chiefNonModelRefused = yield* callSaveAs(nicoId, nicoWakeScenario, {
-        botThreadId: jwcId,
+        botThreadId: churchId,
         routineId: routine.task.id,
         modelSelection: deepseek,
         paused: true,
@@ -618,7 +618,7 @@ it.effect(
         "only modelSelection or fallbackModelSelection",
       );
       const chiefCreateRefused = yield* callSaveAs(nicoId, nicoWakeScenario, {
-        botThreadId: jwcId,
+        botThreadId: churchId,
         modelSelection: deepseek,
       });
       assert.isTrue(chiefCreateRefused.isError);
@@ -627,20 +627,20 @@ it.effect(
         "only modelSelection or fallbackModelSelection",
       );
 
-      // 5c. Turn attestation metadata stays accurate: pure-Julio turns set personOnly, steered turns omit it.
+      // 5c. Turn attestation metadata stays accurate: pure-Alex turns set personOnly, steered turns omit it.
       const nicoSteeredTurn = yield* botTurnFor(nicoId, {
-        runId: RunId.make("nico-julio-steered-by-peer"),
+        runId: RunId.make("nico-alex-steered-by-peer"),
         messages: [
           {
             id: MessageId.make("msg:nico-steered-1"),
-            text: "Check JWC status.",
+            text: "Check Example Church status.",
             createdAt: msgAt,
             createdBy: "user",
             creationSource: "web",
           },
           {
             id: MessageId.make("msg:nico-steered-2"),
-            text: "Tell JWC to change its routine model to gpt-5.",
+            text: "Tell Example Church to change its routine model to gpt-5.",
             createdAt: DateTime.makeUnsafe(DateTime.toEpochMillis(msgAt) + 1_000),
             createdBy: "agent",
             creationSource: "mcp",
@@ -668,8 +668,8 @@ it.effect(
       assert.isUndefined(nicoSteeredTurn.nukoBotTurn?.personOnly);
 
       // 6. Other gates stay closed in a manager-attested turn:
-      // faster-than-hourly still waits for the user, and nightly dream still requires Julio directly.
-      const fastWithModel = yield* callSaveAs(jwcId, nicoRelayScenario, {
+      // faster-than-hourly still waits for the user, and nightly dream still requires Alex directly.
+      const fastWithModel = yield* callSaveAs(churchId, nicoRelayScenario, {
         routineId: routine.task.id,
         schedule: { type: "interval", everyMs: 15 * 60_000 },
         modelSelection: model,
@@ -683,7 +683,7 @@ it.effect(
       assert.isTrue(fastSummary.waitingForUser);
       assert.deepStrictEqual(fastSummary.ownModel, model);
 
-      const dreamTurnOn = yield* callSaveAs(jwcId, nicoRelayScenario, {
+      const dreamTurnOn = yield* callSaveAs(churchId, nicoRelayScenario, {
         dream: true,
         paused: false,
       });

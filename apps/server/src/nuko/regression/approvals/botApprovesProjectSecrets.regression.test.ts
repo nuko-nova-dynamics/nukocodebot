@@ -78,12 +78,12 @@ import {
 } from "../../pluginSecretsApproval.ts";
 
 const HOME_ENV_ID = EnvironmentId.make("env-hermeshome");
-const PEER_ENV_ID = EnvironmentId.make("env-buypower");
-const JWC_PROJECT_ID = ProjectId.make("project:jesus-worship-center");
+const PEER_ENV_ID = EnvironmentId.make("env-build-box");
+const CHURCH_PROJECT_ID = ProjectId.make("project:jesus-worship-center");
 const OTHER_PROJECT_ID = ProjectId.make("project:other-app");
 const INSTANCE_ID = ProviderInstanceId.make("claude_px");
 const MODEL_SELECTION = { instanceId: INSTANCE_ID, model: "claude-opus-5-5" };
-const BOT_ID = ThreadId.make("bot-jwc");
+const BOT_ID = ThreadId.make("bot-church");
 const WORKER_ID = ThreadId.make("worker-resi-sync");
 const OTHER_WORKER_ID = ThreadId.make("worker-other-project");
 const USER_GROUPED_THREAD_ID = ThreadId.make("user-grouped-thread");
@@ -155,9 +155,9 @@ const makeLayer = (
   const projects = Layer.succeed(Project.ProjectService, {
     getById: (id: ProjectId) =>
       Effect.succeed(
-        id === JWC_PROJECT_ID
+        id === CHURCH_PROJECT_ID
           ? Option.some({
-              id: JWC_PROJECT_ID,
+              id: CHURCH_PROJECT_ID,
               title: "jesus-worship-center",
               workspaceRoot: "/code/jesus-worship-center",
             })
@@ -179,7 +179,7 @@ const makeLayer = (
     thread: {
       threadId: BOT_ID,
       bot: true,
-      providerSessionId: "session:bot-jwc",
+      providerSessionId: "session:bot-church",
       providerInstanceId: INSTANCE_ID,
     },
     client: undefined,
@@ -245,8 +245,8 @@ const setupLocalThreads = (botConfig: ThreadBotConfig) =>
       type: "thread.create",
       commandId: CommandId.make("create:bot"),
       threadId: BOT_ID,
-      projectId: JWC_PROJECT_ID,
-      title: "JWC Bot",
+      projectId: CHURCH_PROJECT_ID,
+      title: "Example Church Bot",
       modelSelection: MODEL_SELECTION,
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -258,7 +258,7 @@ const setupLocalThreads = (botConfig: ThreadBotConfig) =>
     });
 
     for (const [id, projectId, workspace] of [
-      [WORKER_ID, JWC_PROJECT_ID, managedWorktree],
+      [WORKER_ID, CHURCH_PROJECT_ID, managedWorktree],
       [OTHER_WORKER_ID, OTHER_PROJECT_ID, "/code/other-app"],
     ] as const) {
       yield* orchestrator.dispatch({
@@ -295,7 +295,7 @@ const setupLocalThreads = (botConfig: ThreadBotConfig) =>
       type: "thread.create",
       commandId: CommandId.make("create:user-grouped"),
       threadId: USER_GROUPED_THREAD_ID,
-      projectId: JWC_PROJECT_ID,
+      projectId: CHURCH_PROJECT_ID,
       title: "User thread moved under Bot",
       modelSelection: MODEL_SELECTION,
       runtimeMode: "full-access",
@@ -516,7 +516,7 @@ it.effect(
       yield* setupLocalThreads({
         enabled: true,
         muteChildren: false,
-        projects: [{ environmentId: HOME_ENV_ID, projectId: JWC_PROJECT_ID }],
+        projects: [{ environmentId: HOME_ENV_ID, projectId: CHURCH_PROJECT_ID }],
       });
 
       // 1. Managed-worktree worker + separate Claude event ordering (request before question item)
@@ -725,7 +725,7 @@ it.effect(
       const listedSpoof = yield* nukoApprovalActions.list();
       expect(listedSpoof.approvals.some((entry) => entry.requestId === spoofedReqId)).toBe(false);
 
-      // 8. Asking Julio about an eligible secrets approval locks out later Bot accept.
+      // 8. Asking Alex about an eligible secrets approval locks out later Bot accept.
       const askLockReqId = RuntimeRequestId.make("req:ask-locks-accept");
       const askLockCmd = "curl -s https://api.resi.io/v1/channels";
       yield* emitPluginPrompt({
@@ -762,7 +762,7 @@ it.effect(
         {
           id: "milestone:secrets-answered" as never,
           occurredAt: resolvedAt,
-          projectId: JWC_PROJECT_ID,
+          projectId: CHURCH_PROJECT_ID,
           threadId: WORKER_ID,
           parentThreadId: null,
           actor: { type: "user" },
@@ -800,7 +800,7 @@ it.effect(
         commandId: CommandId.make("update:remove-bot-project"),
         threadId: BOT_ID,
         nukoBotChain: {
-          removeProject: { environmentId: HOME_ENV_ID, projectId: JWC_PROJECT_ID },
+          removeProject: { environmentId: HOME_ENV_ID, projectId: CHURCH_PROJECT_ID },
         },
       });
       const acceptAfterProjectRemoval = yield* orchestrator
@@ -842,7 +842,7 @@ it.effect(
       yield* setupLocalThreads({
         enabled: true,
         muteChildren: false,
-        projects: [{ environmentId: HOME_ENV_ID, projectId: JWC_PROJECT_ID }],
+        projects: [{ environmentId: HOME_ENV_ID, projectId: CHURCH_PROJECT_ID }],
       });
       const milestones = yield* OrchestrationMilestones.OrchestrationMilestones;
       const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -976,7 +976,7 @@ it.effect(
         senderThread: {
           environmentId: HOME_ENV_ID,
           threadId: BOT_ID,
-          title: "JWC Bot",
+          title: "Example Church Bot",
         },
       },
       issuedAt: 0,
@@ -996,8 +996,8 @@ it.effect(
         type: "thread.create",
         commandId: CommandId.make("create:home-bot"),
         threadId: BOT_ID,
-        projectId: JWC_PROJECT_ID,
-        title: "JWC Bot",
+        projectId: CHURCH_PROJECT_ID,
+        title: "Example Church Bot",
         modelSelection: MODEL_SELECTION,
         runtimeMode: "full-access",
         interactionMode: "default",
@@ -1008,14 +1008,14 @@ it.effect(
         botConfig: {
           enabled: true,
           muteChildren: false,
-          projects: [{ environmentId: PEER_ENV_ID, projectId: JWC_PROJECT_ID }],
+          projects: [{ environmentId: PEER_ENV_ID, projectId: CHURCH_PROJECT_ID }],
         },
       });
       yield* orchestrator.dispatch({
         type: "thread.create",
         commandId: CommandId.make("create:linked-worker"),
         threadId: WORKER_ID,
-        projectId: JWC_PROJECT_ID,
+        projectId: CHURCH_PROJECT_ID,
         title: "Mensajes: sync Resi playlists",
         modelSelection: MODEL_SELECTION,
         runtimeMode: "full-access",
@@ -1043,8 +1043,8 @@ it.effect(
         linkedSender: {
           environmentId: HOME_ENV_ID,
           threadId: BOT_ID,
-          title: "JWC Bot",
-          nukoBotTurn: { bot: "JWC Bot" },
+          title: "Example Church Bot",
+          nukoBotTurn: { bot: "Example Church Bot" },
         },
         dispatchMode: { type: "defer_start" },
       });

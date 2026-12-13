@@ -1,3 +1,4 @@
+import { nukoOwner } from "../owner.ts";
 import { factWords, stripRecallMetaSuffix } from "./hygiene.ts";
 import {
   type MemoryScope,
@@ -78,7 +79,6 @@ const GENERIC_CI_TOKENS = new Set([
   "their",
   "there",
   "owner",
-  "julio",
   "private",
   "internal",
   "public",
@@ -319,9 +319,11 @@ const extractSensitiveTokens = (text: string): ReadonlyArray<string> => {
   const body = stripMemoryEnvelope(stripRecallMetaSuffix(text));
   const tokens: string[] = [];
   const seen = new Set<string>();
+  const ownerName = nukoOwner().name.toLowerCase();
   for (const raw of factWords(body)) {
     const token = raw.toLowerCase().trim();
-    if (token.length < 4 || GENERIC_CI_TOKENS.has(token) || seen.has(token)) continue;
+    if (token.length < 4 || GENERIC_CI_TOKENS.has(token) || token === ownerName || seen.has(token))
+      continue;
     seen.add(token);
     tokens.push(token);
   }

@@ -31,8 +31,8 @@ import {
   setupWorker,
 } from "../../../bots/BotService.testkit.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 // Regression for #103: https://github.com/nuko-nova-dynamics/nuko/pull/103
 it.effect.each(["finished", "archived", "deleted"] as const)(
@@ -92,7 +92,7 @@ it.effect.each(["finished", "archived", "deleted"] as const)(
   },
 );
 
-// Dec 8 2026: the JWC Bot was woken 10 times in two hours by "replied and is still working"
+// Dec 8 2026: the Example Church Bot was woken 10 times in two hours by "replied and is still working"
 // updates and acted on 2.
 // Regression for #505: https://github.com/nuko-nova-dynamics/nuko/pull/505
 it.effect(
@@ -162,7 +162,7 @@ it.effect(
         yield* record(
           2,
           "delegated",
-          "Nico, the Neon sign-in for boxes is ready. Please pass this to Julio:\nhttps://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fexample.test",
+          "Nico, the Neon sign-in for boxes is ready. Please pass this to Alex:\nhttps://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fexample.test",
         ),
       );
       assert.lengthOf(orchestration.sent, 1);
@@ -178,7 +178,7 @@ it.effect(
       assert.strictEqual(orchestration.sent[1]!.threadId, leader.id);
       assert.include(orchestration.sent[1]!.text, "Read run 3");
 
-      // Julio-started reply addressed to the owning Bot wakes only the named Bot, keeping an
+      // Alex-started reply addressed to the owning Bot wakes only the named Bot, keeping an
       // unrelated manual observer quiet (S5 + S9).
       yield* TestClock.adjust("10 seconds");
       yield* bots.handleMilestone(yield* record(4, "owner", "Nico, the report is ready."));

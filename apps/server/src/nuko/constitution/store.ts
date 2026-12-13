@@ -102,7 +102,7 @@ export interface ConstitutionStore {
   readonly isAttestedSharedRule: (text: string) => boolean;
   readonly retiresAttestedSharedRule: (removedLines: ReadonlyArray<string>) => boolean;
   /** True only for an active the owner-attested shared rule or a line of the Bot's attested preferences. */
-  readonly hasJulioAttestedRule: (text: string, botThreadId?: ThreadId | undefined) => boolean;
+  readonly hasOwnerAttestedRule: (text: string, botThreadId?: ThreadId | undefined) => boolean;
   readonly isTombstonedRule: (text: string, botThreadId?: ThreadId | undefined) => boolean;
   /** A strictly increasing capture time for a bundle sent to a linked peer. */
   readonly nextSnapshotIssuedAtMs: (nowMs: number) => number;
@@ -386,7 +386,7 @@ function makeInternalConstitutionStore(
         reason: record.tombstoneReason ?? retiredByOwner(),
       }));
 
-  const hasJulioAttestedRule = (text: string, botThreadId?: ThreadId): boolean => {
+  const hasOwnerAttestedRule = (text: string, botThreadId?: ThreadId): boolean => {
     if (isAttestedSharedRule(text)) return true;
     const k = ruleKey(text);
     return (
@@ -902,7 +902,7 @@ function makeInternalConstitutionStore(
     isAttestedSharedRule,
     retiresAttestedSharedRule: (removedLines) =>
       removedLines.some((line) => isRuleLine(line) && isAttestedSharedRule(line)),
-    hasJulioAttestedRule,
+    hasOwnerAttestedRule,
     isTombstonedRule,
     nextSnapshotIssuedAtMs: (nowMs) => {
       lastSnapshotIssuedAtMs = Math.max(nowMs, lastSnapshotIssuedAtMs + 1);

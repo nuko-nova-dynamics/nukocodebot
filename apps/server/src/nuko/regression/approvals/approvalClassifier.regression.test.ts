@@ -21,9 +21,9 @@ const commandFacts = (input: string): BotApprovalFacts => ({
     prompt: input,
   } as unknown as ApprovalItem,
   action: { type: "command_execution", input } as unknown as ApprovalAction,
-  workspace: "/Users/julio/code/app",
-  home: "/Users/julio",
-  secretsPaths: ["/Users/julio/.nuko/userdata/secrets"],
+  workspace: "/Users/alex/code/app",
+  home: "/Users/alex",
+  secretsPaths: ["/Users/alex/.nuko/userdata/secrets"],
 });
 
 // Regression for #100: https://github.com/nuko-nova-dynamics/nuko/pull/100

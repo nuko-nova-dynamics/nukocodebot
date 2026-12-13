@@ -72,13 +72,13 @@ it.effect(
       yield* ensureBotWakeBatch(sql);
       const batches = makeBotWakeBatch(sql);
       const worker = {
-        environmentId: EnvironmentId.make("env:hopper"),
+        environmentId: EnvironmentId.make("env:spare-box"),
         threadId: ThreadId.make("thread:worker-1"),
       };
       yield* batches.queue(
         bot,
         {
-          key: "linked:env:hopper:worker-1:run:1",
+          key: "linked:env:spare-box:worker-1:run:1",
           text: "Linked worker's turn completed.",
           notification: { source: { kind: "system" }, outcome: "completed", summary: "run:1" },
         },
@@ -88,13 +88,13 @@ it.effect(
         worker,
         false,
       );
-      assert.isTrue(yield* batches.hasAny(["linked:env:hopper:worker-1:run:1"]));
-      assert.isFalse(yield* batches.sentAny(["linked:env:hopper:worker-1:run:1"]));
+      assert.isTrue(yield* batches.hasAny(["linked:env:spare-box:worker-1:run:1"]));
+      assert.isFalse(yield* batches.sentAny(["linked:env:spare-box:worker-1:run:1"]));
 
       yield* batches.queue(
         bot,
         {
-          key: "linked:env:hopper:worker-1:run:1@after:5",
+          key: "linked:env:spare-box:worker-1:run:1@after:5",
           text: "Linked worker's turn completed (newer snapshot).",
           notification: { source: { kind: "system" }, outcome: "completed", summary: "run:1" },
         },
@@ -107,8 +107,8 @@ it.effect(
       const batch = yield* batches.next(bot, "batch-1", new Set());
       assert.isDefined(batch);
       assert.deepStrictEqual(batch?.keys, [
-        "linked:env:hopper:worker-1:run:1",
-        "linked:env:hopper:worker-1:run:1@after:5",
+        "linked:env:spare-box:worker-1:run:1",
+        "linked:env:spare-box:worker-1:run:1@after:5",
       ]);
       assert.strictEqual(batch?.supersededCount, 1);
       assert.strictEqual(batch?.text, "Linked worker's turn completed (newer snapshot).");
@@ -140,10 +140,10 @@ it.effect(
       yield* batches.queue(
         bot,
         {
-          key: "linked:env:hopper:worker-1:run:5",
+          key: "linked:env:spare-box:worker-1:run:5",
           text: [
             "Linked worker's turn completed.",
-            "Earlier reply in run 1. The worker replied to your message. Read that reply and tell Julio the answer if he is waiting for it.",
+            "Earlier reply in run 1. The worker replied to your message. Read that reply and tell Alex the answer if he is waiting for it.",
           ].join("\n"),
           notification: { source: { kind: "system" }, outcome: "completed", summary: "run:5" },
         },
@@ -156,7 +156,7 @@ it.effect(
       yield* batches.queue(
         bot,
         {
-          key: "linked:env:hopper:worker-1:run:5@after:9",
+          key: "linked:env:spare-box:worker-1:run:5@after:9",
           text: "Linked worker's turn completed.",
           notification: { source: { kind: "system" }, outcome: "completed", summary: "run:5" },
         },
@@ -182,8 +182,8 @@ it.effect(
       const perOutcome = yield* batches.next(bot, "batch-3", new Set());
       assert.isDefined(perOutcome);
       assert.deepStrictEqual(perOutcome!.keys, [
-        "linked:env:hopper:worker-1:run:5",
-        "linked:env:hopper:worker-1:run:5@after:9",
+        "linked:env:spare-box:worker-1:run:5",
+        "linked:env:spare-box:worker-1:run:5@after:9",
         "run:7-failed",
       ]);
       assert.strictEqual(perOutcome!.supersededCount, 1);
@@ -198,7 +198,7 @@ it.effect(
         bot,
         {
           key: `run:run:thread:worker-1:ordinal:1:${bot}`,
-          text: "Run 1 finished: fixed auth. Julio corrected: use OAuth2.",
+          text: "Run 1 finished: fixed auth. Alex corrected: use OAuth2.",
           notification: { source: { kind: "system" }, outcome: "completed", summary: "run:1" },
         },
         11,
@@ -222,7 +222,7 @@ it.effect(
       );
       const distinctRuns = yield* batches.next(bot, "batch-4", new Set());
       assert.isDefined(distinctRuns);
-      assert.include(distinctRuns!.text, "Julio corrected: use OAuth2.");
+      assert.include(distinctRuns!.text, "Alex corrected: use OAuth2.");
       assert.include(distinctRuns!.text, "Run 2 finished: updated tests.");
       assert.strictEqual(distinctRuns!.supersededCount ?? 0, 0);
       yield* batches.sent(distinctRuns!.id, 13);
@@ -232,7 +232,12 @@ it.effect(
       yield* batches.queue(
         bot,
         {
-          key: JSON.stringify(["env:hopper", "thread:worker-1", bot, "run:run:thread:w:ordinal:3"]),
+          key: JSON.stringify([
+            "env:spare-box",
+            "thread:worker-1",
+            bot,
+            "run:run:thread:w:ordinal:3",
+          ]),
           text: sameText,
           notification: { source: { kind: "system" }, outcome: "completed", summary: "done" },
         },
@@ -245,7 +250,12 @@ it.effect(
       yield* batches.queue(
         bot,
         {
-          key: JSON.stringify(["env:hopper", "thread:worker-1", bot, "run:run:thread:w:ordinal:4"]),
+          key: JSON.stringify([
+            "env:spare-box",
+            "thread:worker-1",
+            bot,
+            "run:run:thread:w:ordinal:4",
+          ]),
           text: sameText,
           notification: { source: { kind: "system" }, outcome: "completed", summary: "done" },
         },

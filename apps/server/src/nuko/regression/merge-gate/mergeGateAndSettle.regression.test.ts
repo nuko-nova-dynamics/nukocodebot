@@ -41,8 +41,8 @@ import { large, lowRisk } from "../../pullRequests/mergeGate.testkit.ts";
 import { nukoBotMergeCheckAction } from "../../pullRequests/tools.ts";
 import { answers, BASE, facts, HEAD, input, withGh } from "../../pullRequests/tools.testkit.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 // Regression for #451: https://github.com/nuko-nova-dynamics/nuko/pull/451
 it("#451 a large, approved, fully checked pull request is not held on size", () => {
@@ -79,7 +79,7 @@ it.effect("#321 a base merge policy GitHub cannot read requires review", () =>
 );
 
 // Regression for #530: https://github.com/nuko-nova-dynamics/nuko/pull/530
-it("#530 a test-only file named for access is not held on a Julio task with test proof", () => {
+it("#530 a test-only file named for access is not held on a Alex task with test proof", () => {
   const accessTest = {
     ...lowRisk,
     files: [{ path: "convex/pco/vinculosAccess.test.ts", additions: 30, deletions: 5 }],
@@ -94,7 +94,7 @@ it("#530 a test-only file named for access is not held on a Julio task with test
     reasons: [],
     sensitive: [],
   });
-  // Without Julio's task grant, or in an auth folder, it still waits for him.
+  // Without Alex's task grant, or in an auth folder, it still waits for him.
   expect(nukoMergeGate(accessTest).autoMerge).toBe(false);
   expect(
     nukoMergeGate({
@@ -107,20 +107,20 @@ it("#530 a test-only file named for access is not held on a Julio task with test
 
 // Regression for #525: https://github.com/nuko-nova-dynamics/nuko/pull/525
 it.effect(
-  "#525 a Julio task merge grant reaches its worker's subagent, and unrequested or held work waits",
+  "#525 a Alex task merge grant reaches its worker's subagent, and unrequested or held work waits",
   () =>
     Effect.gen(function* () {
-      const botId = ThreadId.make("bot-jwc");
+      const botId = ThreadId.make("bot-church");
       const workerId = ThreadId.make("worker-release-ota");
       const subagentId = ThreadId.make("subagent-release-ota");
-      const remoteEnv = EnvironmentId.make("env-buypower");
+      const remoteEnv = EnvironmentId.make("env-build-box");
       const store = createConstitutionStore();
       setConstitutionStoreForTest(store);
       try {
         const releaseGrant = deriveTaskGrantFromOwnerTurn({
           byOwner: true,
           originBotThreadId: botId,
-          originRunId: "run-julio-1",
+          originRunId: "run-alex-1",
           grantedAtMs: 1_000,
           ownerMessage: "Yes, port the fix into release/16.0.0-ota-2 and ship it.",
         })!;
@@ -128,7 +128,7 @@ it.effect(
           childThreadId: workerId,
           parentThreadId: botId,
           parentIsBot: true,
-          parentName: "JWC",
+          parentName: "Example Church",
           taskGrant: releaseGrant,
         });
         yield* store.issueChildBundle({
@@ -198,7 +198,7 @@ it.effect(
           thread: { threadId: botId, bot: true, subagent: false },
         } as unknown as McpInvocationContext.McpInvocationScope;
 
-        // Subagent inherits Julio's release branch grant -> autoMerge = true!
+        // Subagent inherits Alex's release branch grant -> autoMerge = true!
         const allowed = yield* nukoBotMergeCheckAction({
           ...input,
           pullRequestUrl: "https://github.com/acme/web/pull/685",
@@ -229,7 +229,7 @@ it.effect(
         );
         assert.isFalse(routineRefused.autoMerge);
         assert.strictEqual(routineRefused.grantStatus, "unrequested");
-        assert.match(routineRefused.reasons.join(" "), /Julio did not ask/);
+        assert.match(routineRefused.reasons.join(" "), /Alex did not ask/);
 
         // Canonical PR binding mismatch (unrelated worker supplied) -> refused fail-closed!
         const mismatchRefused = yield* nukoBotMergeCheckAction({
@@ -396,7 +396,7 @@ it.effect(
           Effect.provideService(OpenWork, options.openWork ?? unrequestedOpenWork),
         );
 
-      // 1. Chief passes when "Julio did not ask for this work" is the only reason left.
+      // 1. Chief passes when "Alex did not ask for this work" is the only reason left.
       const chiefAllowed = yield* runCheck({ scope: chiefScope });
       assert.isTrue(chiefAllowed.autoMerge);
       assert.strictEqual(chiefAllowed.grantStatus, "chief_of_staff");
@@ -404,14 +404,14 @@ it.effect(
       assert.include(chiefAllowed.next, "chief of staff");
       assert.isTrue(seenIncludeAllBots[0]);
 
-      // 2. Non-chief Bot still gets Julio's Yes / No for the same unrequested PR.
+      // 2. Non-chief Bot still gets Alex's Yes / No for the same unrequested PR.
       const regularBlocked = yield* runCheck({ scope: regularScope });
       assert.isFalse(regularBlocked.autoMerge);
       assert.strictEqual(regularBlocked.grantStatus, "unrequested");
-      assert.match(regularBlocked.reasons.join(" "), /Julio did not ask/);
+      assert.match(regularBlocked.reasons.join(" "), /Alex did not ask/);
       assert.isFalse(seenIncludeAllBots[1]);
 
-      // 3. Every sensitive area still blocks the chief, including Julio-only exemptions.
+      // 3. Every sensitive area still blocks the chief, including Alex-only exemptions.
       const sensitivePaths = [
         "apps/server/src/auth/login.ts",
         "apps/server/src/billing/savedCards.ts",
@@ -510,7 +510,7 @@ it.effect(
           childThreadId: heldWorkerId,
           parentThreadId: regularBotId,
           parentIsBot: true,
-          parentName: "Miami Web AI",
+          parentName: "Example Studio",
           taskGrant: holdGrant,
         });
         const liveHoldBlocked = yield* runCheck({
@@ -541,7 +541,7 @@ it.effect(
                       childThreadId: midReadWorkerId,
                       parentThreadId: regularBotId,
                       parentIsBot: true,
-                      parentName: "Miami Web AI",
+                      parentName: "Example Studio",
                       taskGrant: holdGrant,
                     })
                     .pipe(Effect.orDie);

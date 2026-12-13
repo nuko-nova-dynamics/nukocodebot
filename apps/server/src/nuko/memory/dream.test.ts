@@ -68,7 +68,7 @@ import {
   insertProjectionMessage,
   insertProjectionRun,
   insertProjectionTurnItem,
-  insertJulioRun,
+  insertOwnerRun,
   startDreamRoutine,
   dreamPrompt,
 } from "./dream.testkit.ts";
@@ -545,7 +545,7 @@ describe("nightly dream routine", () => {
                 isDreamRun
                   ? { id: wakeId, runId: rootRunId, createdBy: "agent", creationSource: "server" }
                   : {
-                      id: MessageId.make("msg:julio"),
+                      id: MessageId.make("msg:alex"),
                       runId: rootRunId,
                       createdBy: "user",
                       creationSource: "web",
@@ -719,8 +719,8 @@ describe("nightly dream routine", () => {
 
 it.effect("a turn Alex started stays his after a restart continuation", () =>
   Effect.gen(function* () {
-    const rootRunId = RunId.make("run:julio-root");
-    const continuedRunId = RunId.make("run:julio-continued");
+    const rootRunId = RunId.make("run:alex-root");
+    const continuedRunId = RunId.make("run:alex-continued");
     let rootStarter: "owner" | "server" = "owner";
     const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: () => Effect.succeed({ activeRunId: continuedRunId } as never),
@@ -732,7 +732,7 @@ it.effect("a turn Alex started stays his after a restart continuation", () =>
           ],
           messages: [
             rootStarter === "owner"
-              ? { id: "msg:julio", runId: rootRunId, createdBy: "user", creationSource: "web" }
+              ? { id: "msg:alex", runId: rootRunId, createdBy: "user", creationSource: "web" }
               : { id: "msg:wake", runId: rootRunId, createdBy: "agent", creationSource: "server" },
             {
               id: "msg:resume",
@@ -1014,7 +1014,7 @@ describe("nightly dream snapshot", () => {
             ["run:live", "running", "Still writing."],
           ] as const
         ).entries()) {
-          yield* insertJulioRun(sql, {
+          yield* insertOwnerRun(sql, {
             id,
             status,
             at: `2026-12-03T1${i}:00:00.000Z`,
@@ -1025,7 +1025,7 @@ describe("nightly dream snapshot", () => {
         }
 
         // 2. Labelled final_answer vs closing commentary & unlabelled progress before tool call.
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:labelled",
           status: "completed",
           at: "2026-12-03T14:00:00.000Z",
@@ -1061,7 +1061,7 @@ describe("nightly dream snapshot", () => {
             phase: "commentary",
           },
         });
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:unlabelled",
           status: "completed",
           at: "2026-12-03T15:00:00.000Z",
@@ -1116,7 +1116,7 @@ describe("nightly dream snapshot", () => {
         });
 
         // 4. Secret-tainted turn: reply withheld too.
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:secret",
           status: "completed",
           at: "2026-12-03T17:00:00.000Z",
@@ -1126,7 +1126,7 @@ describe("nightly dream snapshot", () => {
         });
 
         // 5. Restart-resumed turn: keep resumed reply, drop interrupted progress.
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:cut",
           status: "interrupted",
           at: "2026-12-03T18:00:00.000Z",
@@ -1151,7 +1151,7 @@ describe("nightly dream snapshot", () => {
 
         // 6. Long answer with Stop-hook follow-up preserves end of answer + follow-up.
         const long = `Audit found: ${"one more issue, ".repeat(40)}and that is all.`;
-        yield* insertJulioRun(sql, {
+        yield* insertOwnerRun(sql, {
           id: "run:hook",
           status: "completed",
           at: "2026-12-03T19:00:00.000Z",
@@ -1231,7 +1231,7 @@ describe("nightly dream snapshot", () => {
         text: "Run DB migration tonight.",
         createdAt: "2026-12-04T02:20:00.000Z",
       });
-      yield* insertJulioRun(sql, {
+      yield* insertOwnerRun(sql, {
         id: "run:edge",
         status: "completed",
         at: "2026-12-04T02:00:00.000Z",

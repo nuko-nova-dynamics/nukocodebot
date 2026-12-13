@@ -81,7 +81,7 @@ export const makeProjectTitleResolver = (input: {
   };
 };
 
-/** What the Bot-level AHF check reads of one Bot: name, title, and its projects' ids and names. */
+/** What the Bot-level skip-term check reads of one Bot: name, title, and its projects' ids and names. */
 export const describeCleanupBot = Effect.fn("NightlyCleanup.describeBot")(function* (
   bot: { readonly id: string; readonly name: string; readonly config: ThreadBotConfig | undefined },
   resolveTitle: ProjectTitleResolver,
@@ -102,8 +102,8 @@ export const describeCleanupBot = Effect.fn("NightlyCleanup.describeBot")(functi
 
 /**
  * For the hand-run script's `--allow-bot` only, never the nightly stage: each allowed Bot's
- * projects whose title could not be read count as classified, not AHF. Its name, title and every
- * project id and readable title still go through the AHF check. Returns the Bots allowed this way.
+ * projects whose title could not be read count as classified, not restricted. Its name, title and every
+ * project id and readable title still go through the skip-term check. Returns the Bots allowed this way.
  */
 export const allowUnclassifiedProjects = <T extends CleanupBotDescription>(
   described: ReadonlyArray<T>,

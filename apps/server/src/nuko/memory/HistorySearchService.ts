@@ -304,7 +304,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
   // Apply nukoIsOwnerMessage (the owner's-message check) to the stored provenance before either search spends its candidate
   // budget. The projection codec omits absent optional fields; an explicit JSON null is invalid.
   // A missing source alone is allowed for legacy rows that explicitly record the owner.
-  const julioMessage = sql`(
+  const ownerMessage = sql`(
     messages.role = 'user'
     AND json_extract(messages.payload_json, '$.createdBy') = 'user'
     AND (
@@ -327,10 +327,10 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
   )`;
   const roleClause =
     roleFilter === "owner"
-      ? julioMessage
+      ? ownerMessage
       : roleFilter === "assistant"
         ? sql`messages.role = 'assistant'`
-        : sql`(messages.role = 'assistant' OR ${julioMessage})`;
+        : sql`(messages.role = 'assistant' OR ${ownerMessage})`;
 
   // Flag worker/routine threads, server wakes, and assistant replies to automated wakes so they demote below the owner's interactive turns.
   const automatedExpr = sql`

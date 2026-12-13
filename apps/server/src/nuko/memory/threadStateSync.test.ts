@@ -35,23 +35,23 @@ import {
 import { makeTurnMemory } from "./turnMemory.ts";
 
 const homeEnvId = EnvironmentId.make("env-laptop");
-const oledEnvId = EnvironmentId.make("3cdf30b3-3ffb-4ead-95b6-a759a6713e40");
-const jwcProjectId = ProjectId.make("9b32d812-97ce-44ca-8d3e-8f64feb1ff57");
-const jwcBotId = ThreadId.make("16ea5bc3-f842-4606-8add-83a663b155ef");
+const laptopEnvId = EnvironmentId.make("00000000-0000-4000-8000-000000000001");
+const churchProjectId = ProjectId.make("00000000-0000-4000-8000-000000000002");
+const churchBotId = ThreadId.make("00000000-0000-4000-8000-000000000003");
 const nicoBotId = ThreadId.make("bot-82051165");
 const orchestratorThreadId = ThreadId.make("mcp:launch:training-orchestrator-468");
 
-const jwcBotConfig: ThreadBotConfig = {
+const churchBotConfig: ThreadBotConfig = {
   enabled: true,
   muteChildren: false,
-  projects: [{ environmentId: oledEnvId, projectId: jwcProjectId }],
+  projects: [{ environmentId: laptopEnvId, projectId: churchProjectId }],
 };
 
 const nicoBotConfig: ThreadBotConfig = {
   enabled: true,
   muteChildren: true,
   chief: true,
-  projects: [{ environmentId: oledEnvId, projectId: jwcProjectId }],
+  projects: [{ environmentId: laptopEnvId, projectId: churchProjectId }],
 };
 
 describe("stateTransition superseding", () => {
@@ -226,7 +226,7 @@ describe("stateTransition superseding", () => {
               {
                 engine: "hindsight",
                 memory: "own",
-                bot: jwcBotId,
+                bot: churchBotId,
                 text: mixedNote,
                 observedAt: Date.parse("2026-12-07T23:33:00.000Z"),
                 reportedAt: Date.parse("2026-12-07T23:33:00.000Z"),
@@ -234,7 +234,7 @@ describe("stateTransition superseding", () => {
               {
                 engine: "hindsight",
                 memory: "own",
-                bot: jwcBotId,
+                bot: churchBotId,
                 text: "Cloudflare Spectrum live ingest at live.training.example.org is live.",
                 observedAt: Date.parse("2026-12-08T01:58:00.000Z"),
                 reportedAt: Date.parse("2026-12-08T01:58:00.000Z"),
@@ -269,7 +269,7 @@ describe("stateTransition superseding", () => {
               {
                 engine: "hindsight",
                 memory: "own",
-                bot: jwcBotId,
+                bot: churchBotId,
                 text: "Cloudflare Spectrum live ingest is not yet set up after rollback.",
                 observedAt: Date.parse("2026-12-08T01:15:00.000Z"),
                 reportedAt: Date.parse("2026-12-08T01:15:00.000Z"),
@@ -277,7 +277,7 @@ describe("stateTransition superseding", () => {
               {
                 engine: "hindsight",
                 memory: "own",
-                bot: jwcBotId,
+                bot: churchBotId,
                 text: "Cloudflare Spectrum live ingest is live.",
                 observedAt: Date.parse("2026-12-08T01:00:00.000Z"),
                 reportedAt: Date.parse("2026-12-08T02:30:00.000Z"),
@@ -305,7 +305,7 @@ describe("stateTransition superseding", () => {
               {
                 engine: "graphiti",
                 memory: "own",
-                bot: jwcBotId,
+                bot: churchBotId,
                 text: "Cloudflare Spectrum live ingest is not yet set up.",
                 observedAt: Date.parse("2026-12-08T01:00:00.000Z"),
                 reportedAt: Date.parse("2026-12-08T01:00:00.000Z"),
@@ -313,7 +313,7 @@ describe("stateTransition superseding", () => {
               {
                 engine: "graphiti",
                 memory: "own",
-                bot: jwcBotId,
+                bot: churchBotId,
                 text: "Cloudflare Spectrum live ingest is live.",
                 validFrom: Date.parse("2026-12-10T00:00:00.000Z"),
                 observedAt: Date.parse("2026-12-10T00:00:00.000Z"),
@@ -479,28 +479,28 @@ describe("extractRunStateChange & thread ownership", () => {
           botConfig: nicoBotConfig,
         },
         {
-          id: jwcBotId,
+          id: churchBotId,
           title: "Acme",
           providerInstanceId: ProviderInstanceId.make("claude"),
-          botConfig: jwcBotConfig,
+          botConfig: churchBotConfig,
         },
       ],
-      environmentId: oledEnvId,
+      environmentId: laptopEnvId,
       homeEnvironmentId: homeEnvId,
-      projectId: jwcProjectId,
+      projectId: churchProjectId,
     });
-    expect(owners.map((b) => b.id)).toEqual([jwcBotId]);
+    expect(owners.map((b) => b.id)).toEqual([churchBotId]);
 
     expect(
       shouldSkipSyncedThread({
-        environmentId: oledEnvId,
+        environmentId: laptopEnvId,
         threadId: ThreadId.make("sol-r1"),
         title: "Sol review round 1: PR #639",
       }),
     ).toBe(true);
     expect(
       shouldSkipSyncedThread({
-        environmentId: oledEnvId,
+        environmentId: laptopEnvId,
         threadId: ThreadId.make("sub-1"),
         title: "Wire Formación events",
         relationshipToParent: "subagent",
@@ -508,7 +508,7 @@ describe("extractRunStateChange & thread ownership", () => {
     ).toBe(true);
     expect(
       shouldSkipSyncedThread({
-        environmentId: oledEnvId,
+        environmentId: laptopEnvId,
         threadId: ThreadId.make("remote-bot-1"),
         title: "Remote Bot",
         nukoBot: true,
@@ -530,7 +530,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
           {
             engine: "graphiti",
             memory: "own",
-            bot: jwcBotId,
+            bot: churchBotId,
             text: "The Training orchestrator owns the setup of Cloudflare Spectrum for live ingest, which is not yet set up and costs $1 per GB with no usage included. (true since 2026-12-07 23:33 UTC)",
             reportedAt: Date.parse("2026-12-07T23:33:36.000Z"),
             observedAt: Date.parse("2026-12-07T23:33:21.000Z"),
@@ -539,7 +539,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
           {
             engine: "graphiti",
             memory: "own",
-            bot: jwcBotId,
+            bot: churchBotId,
             text: "The approved acme-media-server-sandbox deployment excludes Cloudflare Spectrum, live ingest and Pro. (true since 2026-12-07 21:38 UTC)",
             reportedAt: Date.parse("2026-12-07T21:39:13.000Z"),
             observedAt: Date.parse("2026-12-07T21:38:40.000Z"),
@@ -550,7 +550,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
           {
             engine: "hindsight",
             memory: "own",
-            bot: jwcBotId,
+            bot: churchBotId,
             text: "Worker acme-media-server-sandbox will not handle live ingest.",
             reportedAt: Date.parse("2026-12-07T21:38:29.000Z"),
             observedAt: Date.parse("2026-12-07T21:38:29.000Z"),
@@ -600,15 +600,15 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             }),
         };
 
-        const memory = BotMemory.make({}, () => Effect.succeed(jwcBotConfig), {
+        const memory = BotMemory.make({}, () => Effect.succeed(churchBotConfig), {
           engines: [hindsightEngine, graphitiEngine],
           background: (write) => write,
         });
 
         // BEFORE sync: the old pending/excluded lines appear as current.
         const before = yield* memory.recall(
-          jwcBotId,
-          "Cloudflare Pro jwctraining Spectrum purchased live",
+          churchBotId,
+          "Cloudflare Pro churchtraining Spectrum purchased live",
         );
         expect(before.matches.every((m) => m.stale === undefined)).toBe(true);
         expect(before.matches[0]?.text).toContain("will not handle live ingest");
@@ -618,12 +618,12 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const forwarding = {
           call: () =>
             Effect.succeed({
-              projectId: jwcProjectId,
+              projectId: churchProjectId,
               currentThreadId: null,
               threads: [
                 {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Acme Training orchestrator: build the courses module (issue #468)",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   relationshipToParent: null,
@@ -638,7 +638,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             return Effect.succeed({
               thread: {
                 threadId: orchestratorThreadId,
-                projectId: jwcProjectId,
+                projectId: churchProjectId,
                 title: "Acme Training orchestrator: build the courses module (issue #468)",
                 updatedAt: "2026-12-08T01:58:40.000Z",
                 activeRunId: null,
@@ -680,22 +680,22 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
-                      botConfig: jwcBotConfig,
+                      botConfig: churchBotConfig,
                     } as never)
                   : null,
               ),
@@ -713,7 +713,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             links: {
               list: Effect.succeed([
                 {
-                  environmentId: oledEnvId,
+                  environmentId: laptopEnvId,
                   label: "Alex's MacBook Pro laptop Touch",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
@@ -738,8 +738,8 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         // 1. Explicit t3_bot_recall ranks the synced go-live fact FIRST as current,
         //    and demotes all three stale pending/excluded lines to stale: "ended" at the bottom.
         const after = yield* memory.recall(
-          jwcBotId,
-          "Cloudflare Pro jwctraining Spectrum purchased live",
+          churchBotId,
+          "Cloudflare Pro churchtraining Spectrum purchased live",
         );
         expect(after.matches[0]?.stale).toBeUndefined();
         expect(after.matches[0]?.text).toContain("live.training.example.org is live");
@@ -751,8 +751,8 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
 
         // With includeStale: false, only the current go-live fact is returned.
         const currentOnly = yield* memory.recall(
-          jwcBotId,
-          "Cloudflare Pro jwctraining Spectrum purchased live",
+          churchBotId,
+          "Cloudflare Pro churchtraining Spectrum purchased live",
           undefined,
           { includeStale: false },
         );
@@ -774,7 +774,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
           {},
           { engines: [hindsightEngine, graphitiEngine], background: (w) => w },
         );
-        const defaultPrompt = yield* turnDefault(jwcBotId, turnMsg, [turnMsg], "Base prompt");
+        const defaultPrompt = yield* turnDefault(churchBotId, turnMsg, [turnMsg], "Base prompt");
         expect(defaultPrompt).toContain("live.training.example.org is live");
         expect(defaultPrompt).not.toContain("not yet set up");
         expect(defaultPrompt).not.toContain("excludes Cloudflare Spectrum");
@@ -787,7 +787,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             policy: DEFAULT_RSI_MEMORY_POLICY,
           },
         );
-        const rsiPrompt = yield* turnRsi(jwcBotId, turnMsg, [turnMsg], "Base prompt");
+        const rsiPrompt = yield* turnRsi(churchBotId, turnMsg, [turnMsg], "Base prompt");
         expect(rsiPrompt).toContain("live.training.example.org is live");
         expect(rsiPrompt).not.toContain("not yet set up");
         expect(rsiPrompt).not.toContain("excludes Cloudflare Spectrum");
@@ -806,12 +806,12 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const forwarding = {
           call: () =>
             Effect.succeed({
-              projectId: jwcProjectId,
+              projectId: churchProjectId,
               currentThreadId: null,
               threads: [
                 {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   relationshipToParent: null,
@@ -825,7 +825,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             Effect.succeed({
               thread: {
                 threadId: orchestratorThreadId,
-                projectId: jwcProjectId,
+                projectId: churchProjectId,
                 title: "Acme Training orchestrator",
                 updatedAt: "2026-12-08T01:58:40.000Z",
                 activeRunId: null,
@@ -857,22 +857,22 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
-                      botConfig: jwcBotConfig,
+                      botConfig: churchBotConfig,
                     } as never)
                   : null,
               ),
@@ -889,7 +889,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             links: {
               list: Effect.succeed([
                 {
-                  environmentId: oledEnvId,
+                  environmentId: laptopEnvId,
                   label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
@@ -968,19 +968,19 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const pass = yield* syncBotThreadStatesPass({
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
                       botConfig: localBotConfig,
@@ -1010,19 +1010,19 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const failedReadPass = yield* syncBotThreadStatesPass({
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
                       botConfig: localBotConfig,
@@ -1053,12 +1053,12 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const forwarding = {
           call: () =>
             Effect.succeed({
-              projectId: jwcProjectId,
+              projectId: churchProjectId,
               currentThreadId: null,
               threads: [
                 {
                   threadId: remoteBotThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Remote Acme Bot",
                   updatedAt: "2026-12-08T01:59:00.000Z",
                   nukoBot: true,
@@ -1066,7 +1066,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
                 },
                 {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   relationshipToParent: null,
@@ -1081,7 +1081,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
               return Effect.succeed({
                 thread: {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   activeRunId: null,
@@ -1108,7 +1108,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
               return Effect.succeed({
                 thread: {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   activeRunId: null,
@@ -1133,7 +1133,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             return Effect.succeed({
               thread: {
                 threadId: orchestratorThreadId,
-                projectId: jwcProjectId,
+                projectId: churchProjectId,
                 title: "Acme Training orchestrator",
                 updatedAt: "2026-12-08T01:58:40.000Z",
                 activeRunId: null,
@@ -1173,22 +1173,22 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
-                      botConfig: jwcBotConfig,
+                      botConfig: churchBotConfig,
                     } as never)
                   : null,
               ),
@@ -1204,7 +1204,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             links: {
               list: Effect.succeed([
                 {
-                  environmentId: oledEnvId,
+                  environmentId: laptopEnvId,
                   label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
@@ -1247,19 +1247,19 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
           url: new URL("http://127.0.0.1:1/"),
           key: Redacted.make("test-key"),
         });
-        const memory = BotMemory.make({}, () => Effect.succeed(jwcBotConfig), {
+        const memory = BotMemory.make({}, () => Effect.succeed(churchBotConfig), {
           engines: [gEngine],
         });
 
         const forwarding = {
           call: () =>
             Effect.succeed({
-              projectId: jwcProjectId,
+              projectId: churchProjectId,
               currentThreadId: null,
               threads: [
                 {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Acme Training orchestrator",
                   updatedAt: "2026-12-08T01:58:40.000Z",
                   relationshipToParent: null,
@@ -1272,7 +1272,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             Effect.succeed({
               thread: {
                 threadId: orchestratorThreadId,
-                projectId: jwcProjectId,
+                projectId: churchProjectId,
                 title: "Acme Training orchestrator",
                 updatedAt: "2026-12-08T01:58:40.000Z",
                 activeRunId: null,
@@ -1304,22 +1304,22 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
-                      botConfig: jwcBotConfig,
+                      botConfig: churchBotConfig,
                     } as never)
                   : null,
               ),
@@ -1347,7 +1347,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             links: {
               list: Effect.succeed([
                 {
-                  environmentId: oledEnvId,
+                  environmentId: laptopEnvId,
                   label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
@@ -1369,7 +1369,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         failOutboxAdd = false;
         const okPass = yield* syncBotThreadStatesPass(deps, state);
         expect(okPass.synced).toBe(1);
-        const expectedEpisodeId = `saved-${jwcBotId}-${syncSaveId(jwcBotId, oledEnvId, orchestratorThreadId, 340)}`;
+        const expectedEpisodeId = `saved-${churchBotId}-${syncSaveId(churchBotId, laptopEnvId, orchestratorThreadId, 340)}`;
         const outboxRows = yield* sql<{ readonly id: string; readonly item_json: string }>`
           SELECT id, item_json FROM nuko_memory_outbox WHERE id = ${expectedEpisodeId}
         `;
@@ -1381,7 +1381,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         expect(wmAfter[0]?.last_run_ordinal).toBe(340);
 
         // 3. Even when another saver succeeds, durable remember MUST fail if any saver rejects staging.
-        const dualMemory = BotMemory.make({}, () => Effect.succeed(jwcBotConfig), {
+        const dualMemory = BotMemory.make({}, () => Effect.succeed(churchBotConfig), {
           engines: [
             {
               name: "hindsight",
@@ -1397,7 +1397,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         });
         const dualResult = yield* dualMemory
           .remember(
-            jwcBotId,
+            churchBotId,
             "Cloudflare Spectrum live ingest is live.",
             "dual-save-1",
             undefined,
@@ -1424,7 +1424,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
           muteChildren: false,
           projects: [
             { environmentId: hungEnvId, projectId: projA },
-            { environmentId: oledEnvId, projectId: projB },
+            { environmentId: laptopEnvId, projectId: projB },
           ],
         };
 
@@ -1503,19 +1503,19 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
                       botConfig: multiProjectBot,
@@ -1540,7 +1540,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
                 {
-                  environmentId: oledEnvId,
+                  environmentId: laptopEnvId,
                   label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
@@ -1585,12 +1585,12 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const forwarding = {
           call: () =>
             Effect.succeed({
-              projectId: jwcProjectId,
+              projectId: churchProjectId,
               currentThreadId: null,
               threads: [
                 {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Long deploy reply",
                   updatedAt: "2026-12-08T01:58:00.000Z",
                   relationshipToParent: null,
@@ -1606,7 +1606,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
               return Effect.succeed({
                 thread: {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Long deploy reply",
                   updatedAt: "2026-12-08T01:58:00.000Z",
                   activeRunId: null,
@@ -1631,7 +1631,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             return Effect.succeed({
               thread: {
                 threadId: orchestratorThreadId,
-                projectId: jwcProjectId,
+                projectId: churchProjectId,
                 title: "Long deploy reply",
                 updatedAt: "2026-12-08T01:58:00.000Z",
                 activeRunId: null,
@@ -1666,22 +1666,22 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
-                      botConfig: jwcBotConfig,
+                      botConfig: churchBotConfig,
                     } as never)
                   : null,
               ),
@@ -1697,7 +1697,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             links: {
               list: Effect.succeed([
                 {
-                  environmentId: oledEnvId,
+                  environmentId: laptopEnvId,
                   label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,
@@ -1760,12 +1760,12 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const forwarding = {
           call: () =>
             Effect.succeed({
-              projectId: jwcProjectId,
+              projectId: churchProjectId,
               currentThreadId: null,
               threads: [
                 {
                   threadId: orchestratorThreadId,
-                  projectId: jwcProjectId,
+                  projectId: churchProjectId,
                   title: "Six large runs",
                   updatedAt: maxRun === 6 ? "2026-12-08T01:56:00.000Z" : "2026-12-08T01:59:00.000Z",
                   relationshipToParent: null,
@@ -1781,7 +1781,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             return Effect.succeed({
               thread: {
                 threadId: orchestratorThreadId,
-                projectId: jwcProjectId,
+                projectId: churchProjectId,
                 title: "Six large runs",
                 updatedAt: maxRun === 6 ? "2026-12-08T01:56:00.000Z" : "2026-12-08T01:59:00.000Z",
                 activeRunId: null,
@@ -1799,22 +1799,22 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
         const deps = {
           sql,
           projections: {
-            listBots: () => Effect.succeed([{ threadId: jwcBotId, title: "Acme" }]),
+            listBots: () => Effect.succeed([{ threadId: churchBotId, title: "Acme" }]),
             findThread: (id: ThreadId) =>
               Effect.succeed(
-                id === jwcBotId
+                id === churchBotId
                   ? ({
-                      id: jwcBotId,
+                      id: churchBotId,
                       title: "Acme",
                       providerInstanceId: ProviderInstanceId.make("claude_sec"),
                       deletedAt: null,
                       archivedAt: null,
                       lineage: {
                         parentThreadId: null,
-                        rootThreadId: jwcBotId,
+                        rootThreadId: churchBotId,
                         relationshipToParent: null,
                       },
-                      botConfig: jwcBotConfig,
+                      botConfig: churchBotConfig,
                     } as never)
                   : null,
               ),
@@ -1830,7 +1830,7 @@ describe("end-to-end unwatched orchestrator sync + recall superseding (Dec 7-8 A
             links: {
               list: Effect.succeed([
                 {
-                  environmentId: oledEnvId,
+                  environmentId: laptopEnvId,
                   label: "laptop Mac",
                   expiresAt: DateTime.makeUnsafe(Date.parse("2027-01-07T00:00:00.000Z")),
                 } as never,

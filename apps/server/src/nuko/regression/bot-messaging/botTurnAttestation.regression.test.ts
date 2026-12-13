@@ -40,8 +40,8 @@ import {
   personTurn,
 } from "../../botTurnNote.testkit.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 // Regression for #434: https://github.com/nuko-nova-dynamics/nuko/pull/434
 it.effect(
@@ -51,14 +51,14 @@ it.effect(
       const metadata = yield* capture(nukoBotTurn(threads(typed), actsForMe));
       expect(metadata).toEqual({ nukoBotTurn: { ...personTurn, actsForMe: true } });
       expect(render(metadata)).toBe(
-        '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Julio (verified by Nuko).]\n\nUse the Example Church colors.',
+        '[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Alex (verified by Nuko).]\n\nUse the Example Church colors.',
       );
     }),
 );
 
 // Regression for #623: https://github.com/nuko-nova-dynamics/nuko/pull/623
 it.effect(
-  "#623 keeps Julio turn attestation for status-only server notices, while dropping it for Bot reply bodies and peer MCP steers",
+  "#623 keeps Alex turn attestation for status-only server notices, while dropping it for Bot reply bodies and peer MCP steers",
   () =>
     Effect.gen(function* () {
       const delegatedNotice: OrchestrationV2ConversationMessage = {
@@ -135,7 +135,7 @@ it.effect(
 
 // Regression for #623: https://github.com/nuko-nova-dynamics/nuko/pull/623
 it.effect(
-  "#623 nukoBotTurnReachesPerson is true when Julio steered into another turn before the call",
+  "#623 nukoBotTurnReachesPerson is true when Alex steered into another turn before the call",
   () =>
     Effect.gen(function* () {
       const wake = {
@@ -145,10 +145,10 @@ it.effect(
         creationSource: "server" as const,
         text: "Example Studio answered.",
       };
-      const julioSteer = { ...typed, id: MessageId.make("msg:julio-steer") };
+      const ownerSteer = { ...typed, id: MessageId.make("msg:alex-steer") };
       expect(
         yield* nukoBotTurnReachesPerson(
-          threads(wake, julioSteer),
+          threads(wake, ownerSteer),
           caller.id,
           scope.nukoCallerRun.id,
           scope.nukoCallerRun.enteredAt,
@@ -165,7 +165,7 @@ it.effect(
       // A steer that arrived at or after enteredAt does not count for the earlier call.
       expect(
         yield* nukoBotTurnReachesPerson(
-          threads(wake, julioSteer),
+          threads(wake, ownerSteer),
           caller.id,
           scope.nukoCallerRun.id,
           DateTime.toEpochMillis(at),
@@ -183,7 +183,7 @@ it.effect(
       const wakeRunId = scope.nukoCallerRun.id;
       const starterMsg = {
         ...typed,
-        id: MessageId.make("msg:julio-install"),
+        id: MessageId.make("msg:alex-install"),
         runId: settledRunId,
         text: "Install the update.",
       };
@@ -234,15 +234,15 @@ it.effect(
 
 // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
 it.effect(
-  "#563 keeps Julio turn attestation across notification-only restart and usage-limit continuations",
+  "#563 keeps Alex turn attestation across notification-only restart and usage-limit continuations",
   () =>
     Effect.gen(function* () {
       const cutRunId = RunId.make("run:cut-1");
       const limitRunId = RunId.make("run:limit-2");
       const resumedRunId = scope.nukoCallerRun.id;
-      const julioMsg = {
+      const ownerMsg = {
         ...typed,
-        id: MessageId.make("msg:julio-cut"),
+        id: MessageId.make("msg:alex-cut"),
         runId: cutRunId,
         text: "Check the proxy.",
       };
@@ -267,12 +267,12 @@ it.effect(
         getThreadRecords: (_threadId, _fields, filter) => {
           if (filter?.runIds?.includes(cutRunId)) {
             return Effect.succeed({
-              runs: [{ id: cutRunId, ordinal: 1, userMessageId: julioMsg.id, startedAt: at }],
-              messages: [julioMsg],
+              runs: [{ id: cutRunId, ordinal: 1, userMessageId: ownerMsg.id, startedAt: at }],
+              messages: [ownerMsg],
               turnItems: [
                 {
                   type: "user_message",
-                  messageId: julioMsg.id,
+                  messageId: ownerMsg.id,
                   ordinal: 0,
                   inputIntent: "turn_start",
                 },
@@ -324,19 +324,19 @@ it.effect(
       const resumedRunId = RunId.make("active");
       const starterMsg = {
         ...typed,
-        id: MessageId.make("msg:julio-start"),
+        id: MessageId.make("msg:alex-start"),
         runId: cutRunId,
         text: "Start work.",
       };
       const steerA = {
         ...typed,
-        id: MessageId.make("msg:julio-steer-a"),
+        id: MessageId.make("msg:alex-steer-a"),
         runId: cutRunId,
         text: "plan A",
       };
       const steerB = {
         ...typed,
-        id: MessageId.make("msg:julio-steer-b"),
+        id: MessageId.make("msg:alex-steer-b"),
         runId: cutRunId,
         text: "plan B",
       };
@@ -496,19 +496,19 @@ it.effect(
     }),
 );
 
-// Dec 11 2026, Example Studio: Julio answered the Bot's card, the Bot's first worker failed, and the
-// Bot relaunched it from the failure's wake turn. That worker saw neither Nuko's line for Julio nor
+// Dec 11 2026, Example Studio: Alex answered the Bot's card, the Bot's first worker failed, and the
+// Bot relaunched it from the failure's wake turn. That worker saw neither Nuko's line for Alex nor
 // his words, so it refused the work and asked him to approve again.
 // Regression for #667: https://github.com/nuko-nova-dynamics/nuko/pull/667
-describe("#667 a worker the Bot relays Julio's card answer to", () => {
+describe("#667 a worker the Bot relays Alex's card answer to", () => {
   const answeredAt = DateTime.makeUnsafe("2026-11-29T12:00:00Z");
   const wokeAt = DateTime.add(answeredAt, { minutes: 3 });
-  const julioRun = RunId.make("julio-run");
+  const ownerRun = RunId.make("alex-run");
   const wakeRun = RunId.make("wake-run");
   const answer: OrchestrationV2ConversationMessage = {
     ...typed,
     id: MessageId.make("nuko-question-answer:card"),
-    runId: julioRun,
+    runId: ownerRun,
     createdAt: answeredAt,
     updatedAt: answeredAt,
     text: "> How do you want the sign-ins done?\n>\n> A. Drive it on my Mac\n\nA",
@@ -524,7 +524,7 @@ describe("#667 a worker the Bot relays Julio's card answer to", () => {
     text: "Linked worker's turn failed.",
   };
   const runs = [
-    { id: julioRun, ordinal: 1, startedAt: answeredAt, userMessageId: answer.id },
+    { id: ownerRun, ordinal: 1, startedAt: answeredAt, userMessageId: answer.id },
     { id: wakeRun, ordinal: 2, startedAt: wokeAt, userMessageId: wake.id },
   ];
   const chat = (
@@ -591,7 +591,7 @@ describe("#667 a worker the Bot relays Julio's card answer to", () => {
       expect(metadata.nukoBotTurn).toEqual(carried);
       const line = render(metadata, "Run the four sign-in tasks.").split("\n\n")[0]!;
       expect(line).toBe(
-        `[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Julio on Julio's card answer below; Julio's card answer from an earlier turn, verbatim (its "> " lines quote the Bot's card): ${JSON.stringify(answer.text)} (verified by Nuko).]`,
+        `[T3 Code: Bot "Nico" in T3 thread "nico" sent this message, acting for Alex on Alex's card answer below; Alex's card answer from an earlier turn, verbatim (its "> " lines quote the Bot's card): ${JSON.stringify(answer.text)} (verified by Nuko).]`,
       );
       expect(line).toContain(nukoBotTurnMarkers().actingFor);
       // A Bot that does not ask sends what it always did.
@@ -697,7 +697,7 @@ describe("#667 a worker the Bot relays Julio's card answer to", () => {
       const metadata = yield* capture(nukoBotTurn(threads(typed), caller, true, include));
       expect(metadata.nukoBotTurn).toEqual({ ...personTurn, ownerMessage: typed.text });
       expect(render(metadata)).toContain(
-        `sent this message, in a turn Julio started; Julio's own message from this turn, verbatim: ${JSON.stringify(typed.text)} (verified by Nuko).]`,
+        `sent this message, in a turn Alex started; Alex's own message from this turn, verbatim: ${JSON.stringify(typed.text)} (verified by Nuko).]`,
       );
     }),
   );

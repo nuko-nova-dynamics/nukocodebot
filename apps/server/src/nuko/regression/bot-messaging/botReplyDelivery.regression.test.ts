@@ -223,21 +223,21 @@ describe("nukoDeliverBotReply", () => {
   it.effect(
     "d5d4be75a7 tells a Bot only that the turn ended when its message joined someone else's",
     () => {
-      const julio = world({
-        messages: [fromOwner, fromBot(chief, { id: "message-steer" }), answer("Filed, Julio.")],
+      const alex = world({
+        messages: [fromOwner, fromBot(chief, { id: "message-steer" }), answer("Filed, Alex.")],
       });
       const byWorker = world({
         messages: [fromBot(worker), fromBot(chief, { id: "message-steer" }), answer("Built it.")],
       });
       return Effect.gen(function* () {
-        yield* reply(julio.threads);
+        yield* reply(alex.threads);
         yield* reply(byWorker.threads);
-        for (const sent of [julio.sent, byWorker.sent]) {
+        for (const sent of [alex.sent, byWorker.sent]) {
           assert.strictEqual(sent.length, 1);
           assert.strictEqual(sent[0]?.threadId, chief);
           assert.include(sent[0]!.text, "SH Example Health finished the turn your message joined.");
         }
-        assert.notInclude(julio.sent[0]!.text, "Filed, Julio.");
+        assert.notInclude(alex.sent[0]!.text, "Filed, Alex.");
         assert.notInclude(byWorker.sent[0]!.text, "Built it.");
       });
     },
@@ -245,7 +245,7 @@ describe("nukoDeliverBotReply", () => {
 
   // Regression for 01fc817127: https://github.com/nuko-nova-dynamics/nuko/commit/01fc817127
   it.effect(
-    "01fc817127 tells the Bot that started a turn Julio joined that its message started it",
+    "01fc817127 tells the Bot that started a turn Alex joined that its message started it",
     () => {
       const answered = world({ messages: [fromBot(chief), fromOwner, answer("Done, both.")] });
       const toolsOnly = world({

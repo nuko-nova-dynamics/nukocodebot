@@ -497,7 +497,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
           yield* runReply("Checked at 2026-12-08T10:30:00Z: PR #99 is still waiting on CI");
           assert.strictEqual(world.sent.length, 1);
 
-          // Urgent NEEDS JULIO NOW always wakes immediately even if text repeats.
+          // Urgent NEEDS OWNER NOW always wakes immediately even if text repeats.
           yield* runReply(`${ROUTINE_NEEDS_OWNER_NOW}\nProduction DB disk at 96%.`);
           assert.strictEqual(world.sent.length, 2);
 

@@ -74,7 +74,7 @@ import {
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 
 /** Minimum retained attested owner messages since the last dream before spending a dream turn. */
-const DREAM_MIN_JULIO_MESSAGES = 3;
+const DREAM_MIN_OWNER_MESSAGES = 3;
 const DREAM_FIRST_LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 const DREAM_MAX_EXCHANGES = 40;
 const DREAM_OWNER_LINE_MAX_CHARS = 1_200;
@@ -488,7 +488,7 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
     if (message !== undefined) asked.set(row.run_id, [...(asked.get(row.run_id) ?? []), message]);
   }
   // A secret anywhere in the turn keeps its answer out, since the Bot may repeat it bare.
-  const julioRuns = completed.filter((run) => {
+  const ownerRuns = completed.filter((run) => {
     const turn = turns.get(run.run_id) ?? [];
     const starter = asked.get(turn.at(-1) ?? "")?.[0];
     return (
@@ -501,8 +501,8 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
       )
     );
   });
-  if (julioRuns.length === 0) return [];
-  const runIds = julioRuns.map((run) => run.run_id);
+  if (ownerRuns.length === 0) return [];
+  const runIds = ownerRuns.map((run) => run.run_id);
   // The not-an-answer rule reads only the last tool call of a run, so the rest stay unread.
   const lastToolCallIds = yield* sql<{ readonly turn_item_id: string }>`
     SELECT turn_item_id FROM (
@@ -533,7 +533,7 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
     WHERE ${sql.in("run_id", runIds)} AND role = 'assistant'
     ORDER BY created_at ASC, message_id ASC
   `).flatMap((row) => Option.toArray(decodeMessage(row.payload_json)));
-  return julioRuns.flatMap((run) => {
+  return ownerRuns.flatMap((run) => {
     const answer = nukoRunAnswerText(
       RunId.make(run.run_id),
       messages,
@@ -734,7 +734,7 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
   const botName = bot?.title ?? "your Bot";
   const minOwnerMessages = Math.max(
     1,
-    input.minOwnerMessages ?? dreamPolicy.minOwnerMessages ?? DREAM_MIN_JULIO_MESSAGES,
+    input.minOwnerMessages ?? dreamPolicy.minOwnerMessages ?? DREAM_MIN_OWNER_MESSAGES,
   );
   // Read window exchanges first so zero-message windows skip without touching Bot files,
   // RSI context, or off-host self-play.
@@ -1267,7 +1267,7 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   const { policy: dreamPolicy } = yield* getActiveDreamPolicy(input.sql, input.botThreadId).pipe(
     Effect.orElseSucceed(() => ({ version: 0, policy: DEFAULT_RSI_DREAM_POLICY })),
   );
-  const minOwnerMessages = Math.max(1, dreamPolicy.minOwnerMessages ?? DREAM_MIN_JULIO_MESSAGES);
+  const minOwnerMessages = Math.max(1, dreamPolicy.minOwnerMessages ?? DREAM_MIN_OWNER_MESSAGES);
 
   const snapshot = yield* dreamSnapshot({
     ...input,

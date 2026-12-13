@@ -50,7 +50,7 @@ it.effect("#264 two Bots watch Behest, each with its own routine and mailbox", (
   const { world, state, run } = setup();
   const otherBot = ThreadId.make("thread:bot-two");
   world.addThread(otherBot, {
-    title: "SH AHF",
+    title: "SH Example Health",
     botConfig: { enabled: true, muteChildren: false },
   });
   return run(

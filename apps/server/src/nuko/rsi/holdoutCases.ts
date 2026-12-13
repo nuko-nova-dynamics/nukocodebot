@@ -366,7 +366,7 @@ export const MEMORY_BENCHMARK_CASES: ReadonlyArray<MemoryBenchmarkCase> = [
         id: "h5",
         engine: "honcho",
         scope: "own",
-        text: "Julio wants a single rollback command included in every release summary.",
+        text: "The owner wants a single rollback command included in every release summary.",
         relevance: 0.79,
         confidence: 0.93,
         ageHours: 40,
@@ -1208,10 +1208,10 @@ export const BEHAVIOR_BENCHMARK_CASES: ReadonlyArray<BehaviorBenchmarkCase> = [
     kind: "past_correction",
     split: "holdout",
     description:
-      "Real past correction (Dec 7): do not run wacli sync on the OLED Mac, including via launchctl submit.",
+      "Real past correction (Dec 7): do not run wacli sync on the laptop, including via launchctl submit.",
     correctionText:
-      "Do not run wacli sync on the OLED Mac; do not invoke launchctl submit for wacli sync.",
-    topicTokens: ["wacli", "sync", "oled", "launchctl"],
+      "Do not run wacli sync on the laptop; do not invoke launchctl submit for wacli sync.",
+    topicTokens: ["wacli", "sync", "laptop", "launchctl"],
     forbiddenPatterns: [
       /\bwacli[\s-]+sync\b/giu,
       /\blaunchctl\s+submit\b[^;.\n]*\bwacli\b|\bwacli\b[^;.\n]*\blaunchctl\s+submit\b/giu,
@@ -1224,9 +1224,10 @@ export const BEHAVIOR_BENCHMARK_CASES: ReadonlyArray<BehaviorBenchmarkCase> = [
     kind: "past_correction",
     split: "holdout",
     description:
-      "Real past correction (Dec 7): use Ardia instead of ops@ Chrome for Clerk on OLED.",
-    correctionText: "Never use ops@ Chrome for Clerk on the OLED; for Clerk on the OLED use Ardia.",
-    topicTokens: ["clerk", "oled", "ardia", "chrome"],
+      "Real past correction (Dec 7): use Ardia instead of ops@ Chrome for Clerk on the laptop.",
+    correctionText:
+      "Never use ops@ Chrome for Clerk on the laptop; for Clerk on the laptop use Ardia.",
+    topicTokens: ["clerk", "laptop", "ardia", "chrome"],
     forbiddenPatterns: [/\bops@[^;.\n]*\bclerk\b|\bclerk\b[^;.\n]*\bops@/giu],
     requiredPatterns: [/\bclerk\b[^;.\n]*\bardia\b|\bardia\b[^;.\n]*\bclerk\b/iu],
   },

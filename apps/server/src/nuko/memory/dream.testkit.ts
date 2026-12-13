@@ -188,7 +188,7 @@ export const insertProjectionTurnItem = (
   `.pipe(Effect.asVoid);
 };
 
-export const insertJulioRun = Effect.fn("DreamTest.insertJulioRun")(function* (
+export const insertOwnerRun = Effect.fn("DreamTest.insertOwnerRun")(function* (
   sql: SqlClient.SqlClient,
   run: {
     readonly id: string;

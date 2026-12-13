@@ -45,7 +45,7 @@ const prompt = frame(
   JSON.stringify("Behest's iPhone app is TestFlight build 6 for Internal Testers."),
   JSON.stringify("Hindsight used GPT 6.1 Sol."),
   "About Alex:",
-  JSON.stringify("julio considers Fable Medium generally not worth using."),
+  JSON.stringify("alex considers Fable Medium generally not worth using."),
   "Not searched this turn (no answer in time): hindsight: nuko-nico, graphiti: nuko-shared",
 );
 
@@ -74,7 +74,7 @@ describe("memory eval scoring", () => {
     );
     expect(parseInjected(rendered, base)).toEqual({
       memory: [retrieved],
-      julio: [about],
+      owner: [about],
       missed: ["hindsight: example"],
       outage: false,
     });
@@ -82,13 +82,13 @@ describe("memory eval scoring", () => {
     const notice = "[Bot memory is unavailable for this turn.]";
     expect(parseInjected(`${base}\n\n${notice}`, base)).toEqual({
       memory: [],
-      julio: [],
+      owner: [],
       missed: [],
       outage: true,
     });
     expect(parseInjected(`${base}\n${JSON.stringify("Behest build 6")}`, base)).toEqual({
       memory: [],
-      julio: [],
+      owner: [],
       missed: [],
       outage: false,
     });

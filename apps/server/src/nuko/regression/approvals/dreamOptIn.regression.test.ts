@@ -1,6 +1,6 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- Moved as-is from a Nuko test that predates the mock ban.
 /**
- * Protected regression tests: Julio can turn on a Bot's nightly dream in a turn his own message or card answer
+ * Protected regression tests: Alex can turn on a Bot's nightly dream in a turn his own message or card answer
  * started.
  * See docs/nuko/regression-suite/approvals-behest-merge-gate.md.
  */
@@ -37,12 +37,12 @@ import * as HistorySearchService from "../../memory/HistorySearchService.ts";
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../../owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 // Regression for #453: https://github.com/nuko-nova-dynamics/nuko/pull/453
 it.effect(
-  "#453 nightly dream turns on in a turn Julio started, and stays off for Bot-only, routine, other-thread and mixed turns",
+  "#453 nightly dream turns on in a turn Alex started, and stays off for Bot-only, routine, other-thread and mixed turns",
   () => {
     const world = makeRoutineWorld();
     const nowMs = Date.parse("2026-12-06T06:20:00.000Z");
@@ -171,15 +171,15 @@ it.effect(
         "Only the user can turn on",
       );
 
-      // 2. Creating with { dream: true } (no paused flag) still starts paused even in Julio's turn.
+      // 2. Creating with { dream: true } (no paused flag) still starts paused even in Alex's turn.
       const created = yield* routines.save(
         { botThreadId: botId, kind: "dream" },
-        { kind: "bot", ownerMessageId: "msg:julio-create" },
+        { kind: "bot", ownerMessageId: "msg:alex-create" },
       );
       assert.strictEqual(created.task.enabled, false);
       assert.isNull(created.task.nextRunAt);
 
-      // 3. Non-Julio turns via t3_bot_routine_save are refused (routine wake, other thread, mixed steer).
+      // 3. Non-Alex turns via t3_bot_routine_save are refused (routine wake, other thread, mixed steer).
       const refusedScenarios: ReadonlyArray<AttestedScenario> = [
         {
           runId: RunId.make("run:wake"),
@@ -293,15 +293,15 @@ it.effect(
       assert.strictEqual(stillPaused?.task.enabled, false);
       assert.isNull(stillPaused?.task.nextRunAt);
 
-      // 4. Turn started by Julio's question-card answer (t3_bot_ask -> mobile user message) enables and schedules it.
+      // 4. Turn started by Alex's question-card answer (t3_bot_ask -> mobile user message) enables and schedules it.
       const answerId = nukoQuestionAnswerMessageId("q-dream-optin", 0);
       activeScenario = {
-        runId: RunId.make("run:julio-card"),
+        runId: RunId.make("run:alex-card"),
         messages: [
           {
             id: answerId,
             threadId: botId,
-            runId: RunId.make("run:julio-card"),
+            runId: RunId.make("run:alex-card"),
             role: "user",
             text: "> Turn on my nightly dream?\n>\n> A. Yes, turn it on\n\nA",
             createdAt: msgAt,
@@ -311,8 +311,8 @@ it.effect(
         ],
         turnItems: [
           {
-            id: TurnItemId.make("ti:julio-card"),
-            runId: RunId.make("run:julio-card"),
+            id: TurnItemId.make("ti:alex-card"),
+            runId: RunId.make("run:alex-card"),
             ordinal: 1,
             type: "user_message",
             messageId: answerId,
@@ -335,12 +335,12 @@ it.effect(
       assert.strictEqual(persisted?.task.enabled, true);
       assert.isNotNull(persisted?.task.nextRunAt);
 
-      // 5. Creating and enabling in a single call in Julio's own turn also enables and schedules it.
+      // 5. Creating and enabling in a single call in Alex's own turn also enables and schedules it.
       const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
       yield* scheduled.delete({ id: created.task.id });
       const createdEnabled = yield* routines.save(
         { botThreadId: botId, kind: "dream", enabled: true },
-        { kind: "bot", ownerMessageId: "msg:julio-direct" },
+        { kind: "bot", ownerMessageId: "msg:alex-direct" },
       );
       assert.strictEqual(createdEnabled.task.enabled, true);
       assert.isNotNull(createdEnabled.task.nextRunAt);

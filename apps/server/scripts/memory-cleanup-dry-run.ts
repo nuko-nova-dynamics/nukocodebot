@@ -3,7 +3,7 @@
  * The nightly memory cleanup by hand, Hindsight only; a masked read-only dry run by default. Flags:
  * --env-file --db --bot --shared --out; --apply --limit N; --restore <entry id>; --seed-proof <bot>
  * writes three proof lines; --allow-bot <bot> (repeatable) counts its unreadable linked projects
- * as non-AHF for this run only (see `allowUnclassifiedProjects`).
+ * as unrestricted for this run only (see `allowUnclassifiedProjects`).
  */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -90,6 +90,10 @@ const readEnvFile = (path: string): NodeJS.ProcessEnv => {
   return env;
 };
 const env = flags["env-file"] === undefined ? process.env : readEnvFile(flags["env-file"]);
+// The cleanup reads its skip terms from process.env, so the env file's terms must reach it there.
+if (flags["env-file"] !== undefined) {
+  process.env.NUKO_MEMORY_CLEANUP_SKIP_TERMS = env.NUKO_MEMORY_CLEANUP_SKIP_TERMS ?? "";
+}
 // Hindsight only: the cleanup reads, removes and restores nothing in any other engine.
 const settings: MemorySettings = { hindsight: readMemoryConfig(env, console.warn) };
 if (!cleanupCanList(settings)) {
@@ -236,7 +240,9 @@ const outcome = await Effect.runPromise(
 );
 
 for (const name of allowedBots) {
-  console.log(`allowed Bot: ${name} (--allow-bot: unreadable linked projects counted as non-AHF)`);
+  console.log(
+    `allowed Bot: ${name} (--allow-bot: unreadable linked projects counted as unrestricted)`,
+  );
 }
 if (outcome.kind === "seed-refused") {
   console.error(`--seed-proof refused: ${outcome.reason}.`);

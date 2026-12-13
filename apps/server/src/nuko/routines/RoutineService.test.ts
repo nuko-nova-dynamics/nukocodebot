@@ -205,7 +205,7 @@ it.effect(
         // Resuming runs at hourly default while the faster clock waits; edits/pauses keep it separate.
         const resumed = yield* routines.save(
           { botThreadId: botId, id: created.task.id, enabled: true, title: "Deploy queue" },
-          { kind: "bot", ownerMessageId: "message:julio" },
+          { kind: "bot", ownerMessageId: "message:alex" },
         );
         assert.isTrue(resumed.task.enabled);
         assert.deepStrictEqual(resumed.task.schedule, { type: "interval", everyMs: 3_600_000 });
@@ -241,7 +241,7 @@ it.effect(
         assert.isNull(declined.pendingChange);
         assert.deepStrictEqual(declined.task.schedule, fifteenMinutes);
 
-        // Webhook rate: held from non-Julio turn, stale card rejected, Julio turn & user immediate.
+        // Webhook rate: held from non-Alex turn, stale card rejected, Alex turn & user immediate.
         const hook = yield* routines.save(
           {
             botThreadId: botId,
@@ -271,13 +271,13 @@ it.effect(
         );
         assert.include(stale.message, "newer one");
 
-        const julioFast = yield* routines.save(
+        const ownerFast = yield* routines.save(
           { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
-          { kind: "bot", ownerMessageId: "message:julio" },
+          { kind: "bot", ownerMessageId: "message:alex" },
         );
-        assert.isNull(julioFast.pendingChange);
-        assert.strictEqual(julioFast.webhookEveryMs, fiveMinutes);
-        assert.strictEqual(julioFast.approval?.by, "message");
+        assert.isNull(ownerFast.pendingChange);
+        assert.strictEqual(ownerFast.webhookEveryMs, fiveMinutes);
+        assert.strictEqual(ownerFast.approval?.by, "message");
 
         const own = yield* routines.save(
           {
@@ -296,7 +296,7 @@ it.effect(
           (yield* Effect.flip(
             routines.save(
               { botThreadId: botId, id: hook.task.id, webhookEveryMs: 30_000 },
-              { kind: "bot", ownerMessageId: "message:julio" },
+              { kind: "bot", ownerMessageId: "message:alex" },
             ),
           )).message,
           "once a minute",
@@ -310,7 +310,7 @@ it.effect(
                 prompt: "Check.",
                 schedule: { type: "interval", everyMs: 30_000 },
               },
-              { kind: "bot", ownerMessageId: "message:julio" },
+              { kind: "bot", ownerMessageId: "message:alex" },
             ),
           )).message,
           "once a minute",
@@ -374,7 +374,7 @@ it.effect(
 
       yield* routines.save(
         { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
-        { kind: "bot", ownerMessageId: "message:julio" },
+        { kind: "bot", ownerMessageId: "message:alex" },
       );
       yield* TestClock.adjust("2 minutes");
       yield* Effect.flip(fire("four"));
@@ -597,7 +597,7 @@ it.effect("pauses a Bot's routines while it is archived and turns them off when 
       assert.isFalse(paused.pausedWithBot);
       assert.isTrue(paused.pendingChange?.enabled);
 
-      // A pause Julio makes while the Bot is archived survives its restore.
+      // A pause Alex makes while the Bot is archived survives its restore.
       world.bot.archivedAt = "2026-11-29T00:00:00.000Z";
       yield* routines.reconcile();
       yield* (yield* ScheduledTaskService.ScheduledTaskService).setEnabled({
@@ -747,7 +747,7 @@ it.effect("counts a run handled once the Bot finishes the turn its wake started"
       yield* routines.handleRunSettled({ threadId: botId, runId: botRun.id, outcome: "completed" });
       assert.isFalse(yield* handled);
 
-      world.finishRun(botId, "completed", "Told Julio CI is red.");
+      world.finishRun(botId, "completed", "Told Alex CI is red.");
       assert.isFalse(
         yield* routines.handleRunSettled({
           threadId: botId,
@@ -758,7 +758,7 @@ it.effect("counts a run handled once the Bot finishes the turn its wake started"
       assert.isTrue(yield* handled);
 
       const report = world.startReportRun(runThread, "delegated");
-      world.finishRun(runThread, "completed", "NEEDS JULIO NOW\nCI is still red after the retry.");
+      world.finishRun(runThread, "completed", "NEEDS ALEX NOW\nCI is still red after the retry.");
       yield* routines.handleRunSettled({
         threadId: runThread,
         runId: report.id,
@@ -987,7 +987,7 @@ it.effect(
         yield* scheduled.runNow({ id: routine.task.id });
         assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, cheaper);
 
-        // A Bot can set modelSelection and fallbackModelSelection from a non-Julio turn.
+        // A Bot can set modelSelection and fallbackModelSelection from a non-Alex turn.
         const own = yield* routines.save(
           {
             id: routine.task.id,
@@ -1004,7 +1004,7 @@ it.effect(
         yield* scheduled.runNow({ id: routine.task.id });
         assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, model);
 
-        // Model changes apply and reset failures in a non-Julio turn without widening rate or dream gates.
+        // Model changes apply and reset failures in a non-Alex turn without widening rate or dream gates.
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE nuko_routines SET consecutive_failures = 4 WHERE task_id = ${routine.task.id}`;
         const fastWithModel = yield* routines.save(
@@ -1036,7 +1036,7 @@ it.effect(
         assert.isFalse(reset.ownModel);
         assert.deepStrictEqual(reset.pendingChange?.schedule, fifteenMinutes);
 
-        // A heartbeat takes a model and fallback of its own from a non-Julio turn, and gives them back.
+        // A heartbeat takes a model and fallback of its own from a non-Alex turn, and gives them back.
         world.bot.modelSelection = model;
         const heartbeat = yield* routines.save(
           { botThreadId: botId, kind: "heartbeat" },
@@ -1119,7 +1119,7 @@ it.effect(
         const refused = yield* routines
           .save(
             { id: hook.task.id, botThreadId: botId, botServers: true },
-            { kind: "bot", ownerMessageId: "message:julio" },
+            { kind: "bot", ownerMessageId: "message:alex" },
           )
           .pipe(Effect.flip);
         assert.include(refused.message, "Only the user");

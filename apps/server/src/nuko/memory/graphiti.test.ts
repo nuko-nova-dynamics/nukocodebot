@@ -28,7 +28,7 @@ const chief: ThreadBotConfig = { enabled: true, muteChildren: true, chief: true 
 const inline = (write: Effect.Effect<void>) => write;
 
 let messageCount = 0;
-function julioSays(text: string, runId: string | null = null) {
+function ownerSays(text: string, runId: string | null = null) {
   messageCount += 1;
   return {
     id: MessageId.make(`message-${messageCount}`),
@@ -225,24 +225,24 @@ it.live("sends Alex's message and the Bot's reply as dated episodes, never a sec
   Effect.gen(function* () {
     const graphiti = yield* graphitiFixture;
     const turnMemory = makeTurnMemory({ graphiti: graphiti.config }, { background: inline });
-    const previous = julioSays("Where do we deploy?", "run-1");
+    const previous = ownerSays("Where do we deploy?", "run-1");
     const reply = {
-      ...julioSays("We deploy to Fly.io.", "run-1"),
+      ...ownerSays("We deploy to Fly.io.", "run-1"),
       role: "assistant" as const,
       createdBy: "agent" as const,
     };
-    const now = julioSays("We moved to Railway today.");
+    const now = ownerSays("We moved to Railway today.");
 
     yield* turnMemory(threadId, now, [previous, reply, now], "Prompt");
     yield* turnMemory(threadId, now, [previous, reply, now], "Prompt");
 
-    const flagged = julioSays("Use this token: ghp_abcdefghijklmnop1234", "run-2");
+    const flagged = ownerSays("Use this token: ghp_abcdefghijklmnop1234", "run-2");
     const answer = {
-      ...julioSays("Saved the token ending 1234.", "run-2"),
+      ...ownerSays("Saved the token ending 1234.", "run-2"),
       role: "assistant" as const,
       createdBy: "agent" as const,
     };
-    const next = julioSays("Thanks.");
+    const next = ownerSays("Thanks.");
     yield* turnMemory(threadId, flagged, [flagged], "Prompt");
     yield* turnMemory(threadId, next, [flagged, answer, next], "Prompt");
 
@@ -261,7 +261,7 @@ it.effect("keeps a write through an outage and retries it on a timer, once and i
       background: inline,
     });
     const turnMemory = makeTurnMemory({ graphiti: graphiti.config }, { background: inline });
-    const first = julioSays("First, while Graphiti is down.");
+    const first = ownerSays("First, while Graphiti is down.");
 
     graphiti.setMode("down");
     yield* turnMemory(threadId, first, [first], "Prompt");
@@ -332,7 +332,7 @@ it.live("never searches with a query that holds a credential", () =>
     const turnMemory = makeTurnMemory({ graphiti: graphiti.config }, { background: inline });
     const query = "Is ghp_abcdefghijklmnop1234 still valid?";
 
-    expect(yield* turnMemory(threadId, julioSays(query), [], "Prompt")).toBe("Prompt");
+    expect(yield* turnMemory(threadId, ownerSays(query), [], "Prompt")).toBe("Prompt");
     expect((yield* Effect.flip(memory.recall(threadId, query))).message).toBe(
       "Memory is not searched with text that looks like a credential.",
     );
@@ -347,11 +347,11 @@ it.effect("adds Graphiti's facts to the turn and gives up on it after its budget
     const graphiti = yield* graphitiFixture;
     const turnMemory = makeTurnMemory({ graphiti: graphiti.config });
 
-    const prompt = yield* turnMemory(threadId, julioSays("Deploy?"), [], "Prompt");
+    const prompt = yield* turnMemory(threadId, ownerSays("Deploy?"), [], "Prompt");
     expect(prompt).toContain(String.raw`"The deploy target is Railway. (true since 2026-11-20)"`);
 
     graphiti.setMode("stalled");
-    const turn = yield* turnMemory(threadId, julioSays("Deploy?"), [], "Prompt").pipe(
+    const turn = yield* turnMemory(threadId, ownerSays("Deploy?"), [], "Prompt").pipe(
       Effect.forkChild,
     );
     yield* Effect.promise(() => graphiti.requested);

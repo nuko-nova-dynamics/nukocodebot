@@ -113,15 +113,15 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
 
     // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
     it.effect(
-      "#563 preserves Julio attribution on a restart-continued Bot turn and delivers its final reply exactly once",
+      "#563 preserves Alex attribution on a restart-continued Bot turn and delivers its final reply exactly once",
       () =>
         Effect.gen(function* () {
           yield* TestClock.setTime(baseMs + 300_000);
           const sql = yield* SqlClient.SqlClient;
           const run1 = RunId.make("run:1");
           const run2 = RunId.make("run:2");
-          const julioMsg = makeMessage(
-            MessageId.make("msg:julio-1"),
+          const ownerMsg = makeMessage(
+            MessageId.make("msg:alex-1"),
             run1,
             "user",
             "What's wrong? Check the proxy.",
@@ -142,7 +142,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             "Proxy port 8080 was down; restarted it and verified health.",
             300_000,
           );
-          const r1 = makeRun(run1, 1, julioMsg.id, { status: "cancelled" });
+          const r1 = makeRun(run1, 1, ownerMsg.id, { status: "cancelled" });
           const r2Running = makeRun(run2, 2, resumeMsg.id, {
             status: "running",
             completedAt: null,
@@ -156,7 +156,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
 
           yield* seedProjectionTables(sql, {
             runs: [r1, r2Running],
-            messages: [julioMsg, resumeMsg, finalReply],
+            messages: [ownerMsg, resumeMsg, finalReply],
           });
 
           // 1. Server snapshot `nukoChatRunIds` includes the restart continuation run so clients render its final reply.
@@ -202,16 +202,16 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
 
           const store = makeMemoryProjectionStore({
             runs: [r1, r2Completed],
-            messages: [julioMsg, resumeMsg, finalReply],
+            messages: [ownerMsg, resumeMsg, finalReply],
             turnItems: [
-              makeUserItem(julioMsg, 1),
+              makeUserItem(ownerMsg, 1),
               makeUserItem(resumeMsg, 1),
               makeAssistantItem(finalReply, 2),
             ],
             botConfig: { enabled: true, muteChildren: false },
           });
 
-          // 3. Human reply loader & messaged attribution inherit Julio's original message across restart.
+          // 3. Human reply loader & messaged attribution inherit Alex's original message across restart.
           const replies = yield* nukoLoadRunHumanReplies(store as never, botId, run2, resumeMsg);
           assert.lengthOf(replies, 1);
           assert.strictEqual(
@@ -310,11 +310,11 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           const runDream = RunId.make("run:bg-vis:dream");
           const runDreamWake = RunId.make("run:bg-vis:dream-wake");
 
-          const julioMsg = makeMessage(
-            MessageId.make("msg:bg-vis:julio"),
+          const ownerMsg = makeMessage(
+            MessageId.make("msg:bg-vis:alex"),
             runHuman,
             "user",
-            "Test ACE Music on my OLED",
+            "Test ACE Music on my laptop",
             0,
             { createdBy: "user", creationSource: "web" },
           );
@@ -330,7 +330,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             MessageId.make("msg:bg-vis:human-wake-reply"),
             runHumanWake,
             "assistant",
-            "ACE Music works on Julio's OLED, and I've told him.",
+            "ACE Music works on Alex's laptop, and I've told him.",
             120_000,
           );
           const interruptedRestartMsg = {
@@ -374,7 +374,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             MessageId.make("msg:bg-vis:settled-restart-flagged-reply"),
             runSettledRestartFlagged,
             "assistant",
-            "I'd already told Julio it was installing, so I'm not sending a separate message.",
+            "I'd already told Alex it was installing, so I'm not sending a separate message.",
             145_000,
           );
           const settledRestartLegacyMsg = {
@@ -396,14 +396,14 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             MessageId.make("msg:bg-vis:settled-restart-legacy-reply"),
             runSettledRestartLegacy,
             "assistant",
-            "Legacy pre-fix cancelled-work closing note about Julio.",
+            "Legacy pre-fix cancelled-work closing note about Alex.",
             155_000,
           );
           const routineMsg = makeMessage(
             MessageId.make("routine-wake:sentry:1"),
             runRoutine,
             "user",
-            "Routine JWC Sentry watch needs attention",
+            "Routine Example Church Sentry watch needs attention",
             180_000,
             { createdBy: "agent", creationSource: "server" },
           );
@@ -439,7 +439,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
             { createdBy: "agent", creationSource: "provider" },
           );
 
-          const rHuman = makeRun(runHuman, 1, julioMsg.id, { status: "completed" });
+          const rHuman = makeRun(runHuman, 1, ownerMsg.id, { status: "completed" });
           const rHumanWake = makeRun(runHumanWake, 2, humanWakeMsg.id, {
             status: "completed",
             completedAt: at(120_000),
@@ -495,7 +495,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
               rRoutineWake,
             ],
             messages: [
-              julioMsg,
+              ownerMsg,
               humanWakeMsg,
               humanWakeClosingNote,
               interruptedRestartMsg,
@@ -534,7 +534,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
               rDreamWake,
             ],
             messages: [
-              julioMsg,
+              ownerMsg,
               humanWakeMsg,
               humanWakeClosingNote,
               interruptedRestartMsg,
@@ -550,7 +550,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
               dreamWakeMsg,
             ],
             turnItems: [
-              makeUserItem(julioMsg, 1),
+              makeUserItem(ownerMsg, 1),
               {
                 id: TurnItemId.make("turn-item:bg-vis:human-notice"),
                 threadId: botId,
@@ -568,7 +568,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
               makeSendToUserItem(
                 TurnItemId.make("turn-item:bg-vis:send-to-user"),
                 runHumanWake,
-                "ACE Music works on your OLED.",
+                "ACE Music works on your laptop.",
                 110_000,
               ),
               makeAssistantItem(humanWakeClosingNote, 3),
@@ -597,10 +597,10 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           assert.strictEqual(bgWakeMessaged.nukoBotChain.messagedPriority, null);
           assert.strictEqual(
             bgWakeMessaged.nukoBotChain.messagePreview,
-            "ACE Music works on your OLED.",
+            "ACE Music works on your laptop.",
           );
 
-          // Interrupted mid-turn restart continues Julio's turn and delivers its reply.
+          // Interrupted mid-turn restart continues Alex's turn and delivers its reply.
           const resumedReplies = yield* nukoLoadRunHumanReplies(
             store as never,
             botId,

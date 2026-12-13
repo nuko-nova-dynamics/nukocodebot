@@ -214,13 +214,13 @@ describe("dreamFactCheck", () => {
     expect(summary).toContain("Unverified proposal: Alex wants PR summaries under 100 words.");
 
     // Another owner's summary names them; the quoted proposal (data) keeps its own words.
-    const restore = swapNukoOwner({ name: "Sam", pronouns: "they" });
-    const sam = formatVerifiedDreamSummary(parsed)!;
+    const restore = swapNukoOwner({ name: "Riley", pronouns: "they" });
+    const riley = formatVerifiedDreamSummary(parsed)!;
     restore();
-    expect(sam).toContain("cites unclipped attested message(s) sent by Sam.");
-    expect(sam).toContain("Read Sam's full message(s) below");
-    expect(sam).toContain("Full attested messages from Sam:");
-    expect(sam).toContain("Candidate memories (check Sam's full message above before saving):");
+    expect(riley).toContain("cites unclipped attested message(s) sent by Riley.");
+    expect(riley).toContain("Read Riley's full message(s) below");
+    expect(riley).toContain("Full attested messages from Riley:");
+    expect(riley).toContain("Candidate memories (check Riley's full message above before saving):");
     expect(summary).toContain("Target: ops-runbook | Cites [1]");
     expect(summary).not.toContain("unknown-note");
     expect(summary).not.toContain("closing caveat was clipped");

@@ -6,24 +6,24 @@ import { shouldAttachOwnerVerbatimMessage } from "../../constitution/preAction.t
 import { beforeEach } from "vite-plus/test";
 import { setNukoOwner } from "../../owner.ts";
 
-// These tests assert the text Julio's installs get.
-beforeEach(() => setNukoOwner({ name: "Julio", pronouns: "he" }));
+// These tests assert the text Alex's installs get.
+beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
 // Regression for #624: https://github.com/nuko-nova-dynamics/nuko/pull/624
 it("#624 attaches owner verbatim quotes only when the Bot handoff is about that message", () => {
-  // Exact incident: Julio's unrelated Bot-setup steer must not attach to a message for MWA Ecuador.
+  // Exact incident: Alex's unrelated Bot-setup steer must not attach to a message for Example Studio Ecuador.
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Full permissions put it under remi",
-      targetBotName: "MWA Ecuador",
+      targetBotName: "Example Studio Ecuador",
       botMessage: "Welcome! Check your client inbox and report anything urgent.",
     }),
   ).toBe(false);
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Full permissions put it under remi",
-      targetBotName: "MWA Ecuador",
-      botMessage: "Julio created you to handle MWA Ecuador clients and websites.",
+      targetBotName: "Example Studio Ecuador",
+      botMessage: "Alex created you to handle Example Studio Ecuador clients and websites.",
     }),
   ).toBe(false);
   // Coincidental shared words without an explicit link to the owner's request stay false (S1).
@@ -46,7 +46,7 @@ it("#624 attaches owner verbatim quotes only when the Bot handoff is about that 
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Check PR #61",
-      targetBotName: "MWA",
+      targetBotName: "Example Studio",
       botMessage: "Can you inspect PR #615 and summarize what broke?",
     }),
   ).toBe(false);
@@ -60,42 +60,42 @@ it("#624 attaches owner verbatim quotes only when the Bot handoff is about that 
   ).toBe(false);
   expect(
     shouldAttachOwnerVerbatimMessage({
-      ownerMessage: "Don't tell JWC about #615 yet",
-      targetBotName: "JWC",
-      botMessage: "Julio asked about #615 progress.",
+      ownerMessage: "Don't tell Example Church about #615 yet",
+      targetBotName: "Example Church",
+      botMessage: "Alex asked about #615 progress.",
     }),
   ).toBe(false);
   expect(
     shouldAttachOwnerVerbatimMessage({
-      ownerMessage: "Don\u2019t tell JWC about #615 yet",
-      targetBotName: "JWC",
-      botMessage: "Julio asked about #615 progress.",
+      ownerMessage: "Don\u2019t tell Example Church about #615 yet",
+      targetBotName: "Example Church",
+      botMessage: "Alex asked about #615 progress.",
     }),
   ).toBe(false);
   // Bare acknowledgments and unrelated multi-topic handoffs do not attach.
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Yes, go ahead!",
-      targetBotName: "JWC",
+      targetBotName: "Example Church",
       botMessage: "Deploy the staging branch and verify health checks.",
     }),
   ).toBe(false);
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Fix PR #615 CI failure and merge it",
-      targetBotName: "MWA",
-      botMessage: "Hey MWA, what is the status of the client onboarding deck?",
+      targetBotName: "Example Studio",
+      botMessage: "Hey Example Studio, what is the status of the client onboarding deck?",
     }),
   ).toBe(false);
 
-  // Genuine handoffs about Julio's message DO attach:
+  // Genuine handoffs about Alex's message DO attach:
   // 1. Explicit owner attribution + topic overlap
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Check the church's emails and contract and say how close the project is",
-      targetBotName: "JWC",
+      targetBotName: "Example Church",
       botMessage:
-        "Julio asked us to review the church emails and contract and report project progress.",
+        "Alex asked us to review the church emails and contract and report project progress.",
     }),
   ).toBe(true);
   // 2. Direct addressing of the target Bot with anaphoric forward or topic alignment
@@ -108,8 +108,8 @@ it("#624 attaches owner verbatim quotes only when the Bot handoff is about that 
   ).toBe(true);
   expect(
     shouldAttachOwnerVerbatimMessage({
-      ownerMessage: "Ask MWA Ecuador to check the website SSL cert",
-      targetBotName: "MWA Ecuador",
+      ownerMessage: "Ask Example Studio Ecuador to check the website SSL cert",
+      targetBotName: "Example Studio Ecuador",
       botMessage: "Please inspect the SSL certificate expiry on the client site.",
     }),
   ).toBe(true);
@@ -118,22 +118,22 @@ it("#624 attaches owner verbatim quotes only when the Bot handoff is about that 
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Full permissions put it under remi",
       targetBotName: "Remi",
-      botMessage: "Julio asked for full permissions putting MWA Ecuador under you.",
+      botMessage: "Alex asked for full permissions putting Example Studio Ecuador under you.",
     }),
   ).toBe(true);
   // 4. Complete PR/issue identifier match
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Check why #615 failed",
-      targetBotName: "MWA",
+      targetBotName: "Example Studio",
       botMessage: "Can you inspect PR #615 and summarize what broke?",
     }),
   ).toBe(true);
   // 5. Spanish request directed to target Bot with accented/unaccented overlap
   expect(
     shouldAttachOwnerVerbatimMessage({
-      ownerMessage: "Pregúntale a JWC sobre los correos del contrato",
-      targetBotName: "JWC",
+      ownerMessage: "Pregúntale a Example Church sobre los correos del contrato",
+      targetBotName: "Example Church",
       botMessage: "Revisa los correos del contrato de la iglesia.",
     }),
   ).toBe(true);
@@ -141,7 +141,7 @@ it("#624 attaches owner verbatim quotes only when the Bot handoff is about that 
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Fix CI",
-      targetBotName: "MWA",
+      targetBotName: "Example Studio",
       botMessage: "Repair the build pipeline.",
       includeOwnerMessage: true,
     }),
@@ -149,14 +149,14 @@ it("#624 attaches owner verbatim quotes only when the Bot handoff is about that 
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "请检查证书",
-      targetBotName: "JWC",
-      botMessage: "Julio asked: 请检查网站证书。",
+      targetBotName: "Example Church",
+      botMessage: "Alex asked: 请检查网站证书。",
     }),
   ).toBe(true);
   expect(
     shouldAttachOwnerVerbatimMessage({
-      ownerMessage: "Dile a JWC que revise el contrato de arrendamiento",
-      targetBotName: "JWC",
+      ownerMessage: "Dile a Example Church que revise el contrato de arrendamiento",
+      targetBotName: "Example Church",
       botMessage: "Please check the lease expiry dates.",
       includeOwnerMessage: true,
     }),
@@ -164,7 +164,7 @@ it("#624 attaches owner verbatim quotes only when the Bot handoff is about that 
   expect(
     shouldAttachOwnerVerbatimMessage({
       ownerMessage: "Check why #615 failed",
-      targetBotName: "MWA",
+      targetBotName: "Example Studio",
       botMessage: "Can you inspect PR #615 and summarize what broke?",
       includeOwnerMessage: false,
     }),

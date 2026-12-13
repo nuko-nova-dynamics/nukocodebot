@@ -1,3 +1,4 @@
+import { nukoOwner } from "../owner.ts";
 import { isStatusLine, stripRecallMetaSuffix } from "./hygiene.ts";
 import {
   type MemoryScope,
@@ -289,7 +290,6 @@ const NON_ANCHOR_TOKENS = new Set([
   "agent",
   "thread",
   "assistant",
-  "julio",
   "user",
   "team",
   "project",
@@ -428,6 +428,8 @@ const hasConflictingQualifier = (a: ReadonlySet<string>, b: ReadonlySet<string>)
 
 const extractDomainAnchors = (clause: string): ReadonlySet<string> => {
   const anchors = new Set<string>();
+  // The owner's name, like "owner", says who and nothing about what.
+  const ownerName = stripDiacritics(nukoOwner().name.toLowerCase());
   for (const rawPart of clause.split(/[\s/,:;()[\]{}]+/u)) {
     const clean = stripDiacritics(rawPart.toLowerCase())
       .replace(EDGE_PUNCT, "")
@@ -438,6 +440,7 @@ const extractDomainAnchors = (clause: string): ReadonlySet<string> => {
     if (
       NON_ANCHOR_TOKENS.has(clean) ||
       NON_ANCHOR_TOKENS.has(stemmed) ||
+      clean === ownerName ||
       SCOPE_QUALIFIERS.has(clean) ||
       SCOPE_QUALIFIERS.has(stemmed)
     ) {

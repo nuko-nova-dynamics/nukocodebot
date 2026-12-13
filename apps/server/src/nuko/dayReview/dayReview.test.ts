@@ -165,7 +165,7 @@ const seedDay = Effect.fn("DayReviewTest.seedDay")(function* (sql: SqlClient.Sql
     at: IN_WINDOW,
   });
   yield* insertMessage(sql, {
-    id: "m:julio",
+    id: "m:alex",
     threadId: "thread:worker",
     runId: "run:worker",
     role: "user",
@@ -243,7 +243,7 @@ const thread = (overrides: Partial<DayReviewThread>): DayReviewThread => ({
   ],
   brief: "Do it.",
   finalReport: "Done.",
-  julioMessages: [],
+  ownerMessages: [],
   isCodexReview: false,
   secretsMasked: false,
   ...overrides,
@@ -286,7 +286,7 @@ describe("day review collector", () => {
       assert.notInclude(worker!.brief, SECRET);
       assert.isTrue(worker!.secretsMasked);
       assert.include(worker!.finalReport, "PR open");
-      assert.deepStrictEqual(worker!.julioMessages, [
+      assert.deepStrictEqual(worker!.ownerMessages, [
         "Again: run the suite on instabox, not here.",
       ]);
       assert.strictEqual(worker!.launchedBy, "bot");
@@ -1189,7 +1189,7 @@ describe("day review stage", () => {
 
   it("keeps the dream's section within its budget however many findings there are", () => {
     // Pin an Eastern owner so the section's window label is ET on any host zone.
-    setNukoOwner({ name: "Julio", pronouns: "he", timeZone: "America/New_York" });
+    setNukoOwner({ name: "Alex", pronouns: "he", timeZone: "America/New_York" });
     const findings: Array<DayReviewFinding> = Array.from({ length: 500 }, (_, index) => ({
       kind: "unsettled_thread",
       severity: 1,
@@ -1273,7 +1273,7 @@ describe("day review stage", () => {
       thread({ threadId: "sig-failed", runStatus: "failed" }),
       thread({ threadId: "sig-retry", finalReport: "Retried deployment 3 times after timeout." }),
       thread({ threadId: "sig-wait", finalReport: "Still waiting on upstream API response." }),
-      thread({ threadId: "sig-owner", julioMessages: ["Stop using max effort on small tasks."] }),
+      thread({ threadId: "sig-owner", ownerMessages: ["Stop using max effort on small tasks."] }),
       thread({ threadId: "sig-stalled", runStatus: "running", endedAt: null }),
     ];
     const cleanThreads: Array<DayReviewThread> = Array.from({ length: 40 }, (_, idx) =>

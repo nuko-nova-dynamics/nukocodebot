@@ -23,7 +23,7 @@ export type ApprovalAction = Extract<
 >;
 
 /**
- * Who may answer an approval. `bot`: the Bot may accept or decline it. `julio` (the owner): only the owner accepts
+ * Who may answer an approval. `bot`: the Bot may accept or decline it. `owner`: only the owner accepts
  * it; the Bot may decline. `person`: it asks for a person, so the Bot may not answer it at all.
  */
 export type BotApprovalVerdict =
