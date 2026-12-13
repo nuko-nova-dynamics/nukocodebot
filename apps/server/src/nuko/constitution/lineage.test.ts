@@ -478,7 +478,7 @@ describe("Nuko constitution authority and lineage", () => {
         const alpha = "- Shared rule alpha.\n";
         yield* shareCard(source, "", alpha);
         const token = "peer-token";
-        const senderEnv = EnvironmentId.make("env-hermes");
+        const senderEnv = EnvironmentId.make("env-home-server");
         const peerHeaders = (
           bundle: Parameters<typeof nukoPeerRuleBundleHeader>[0],
           tool: string,

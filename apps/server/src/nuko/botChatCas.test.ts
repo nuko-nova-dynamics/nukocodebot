@@ -35,7 +35,7 @@ const mac = EnvironmentId.make("env-mac");
 const projectId = ProjectId.make("proj-cas");
 const nicoId = ThreadId.make("bot-nico");
 const jwcId = ThreadId.make("bot-acme");
-const miamiId = ThreadId.make("bot-miami");
+const acmeWebId = ThreadId.make("bot-acme-web");
 const helperId = ThreadId.make("bot-helper");
 
 const makeBotShell = (id: ThreadId, title: string, activeRunId: RunId | null = null) => ({
@@ -110,7 +110,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
       Effect.gen(function* () {
         const now = DateTime.makeUnsafe(Date.parse("2026-12-09T19:00:00.000Z"));
         const jwcRunId = RunId.make("run-acme-wake");
-        const miamiRunId = RunId.make("run-miami-wake");
+        const acmeWebRunId = RunId.make("run-acme-web-wake");
         const turnItemsByThread = new Map<ThreadId, Array<unknown>>();
         const localDeliveries: Array<{
           readonly env: EnvironmentId;
@@ -129,7 +129,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         const shells = new Map<ThreadId, ReturnType<typeof makeBotShell>>([
           [nicoId, makeBotShell(nicoId, "Nico", null)],
           [jwcId, makeBotShell(jwcId, "Acme", jwcRunId)],
-          [miamiId, makeBotShell(miamiId, "Acme Web", miamiRunId)],
+          [acmeWebId, makeBotShell(acmeWebId, "Acme Web", acmeWebRunId)],
         ]);
 
         const makeEnvLayer = (env: EnvironmentId) =>
@@ -152,7 +152,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                         { threadId: nicoId, name: "Nico" },
                         { threadId: jwcId, name: "Acme" },
                       ]
-                    : [{ threadId: miamiId, name: "Acme Web" }]
+                    : [{ threadId: acmeWebId, name: "Acme Web" }]
                   ).filter((b) => b.threadId !== excludeId),
                 ),
             } as never),
@@ -162,7 +162,11 @@ describe("Bot chat compare-and-swap (B2)", () => {
                 Effect.succeed({
                   turnItems: turnItemsByThread.get(id) ?? [],
                   runs:
-                    id === jwcId ? [{ id: jwcRunId }] : id === miamiId ? [{ id: miamiRunId }] : [],
+                    id === jwcId
+                      ? [{ id: jwcRunId }]
+                      : id === acmeWebId
+                        ? [{ id: acmeWebRunId }]
+                        : [],
                   messages: [],
                 }),
               dispatch: () => Effect.succeed({ sequence: 1 }),
@@ -199,7 +203,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                   links: [
                     env === home
                       ? { environmentId: mac, label: "Mac" }
-                      : { environmentId: home, label: "Hermes" },
+                      : { environmentId: home, label: "Home-Server" },
                   ],
                 }),
               call: (
@@ -215,7 +219,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                         ? [
                             {
                               name: "Acme Web",
-                              threadId: miamiId,
+                              threadId: acmeWebId,
                               environmentId: mac,
                               machine: "Mac",
                             },
@@ -225,13 +229,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
                               name: "Nico",
                               threadId: nicoId,
                               environmentId: home,
-                              machine: "Hermes",
+                              machine: "Home-Server",
                             },
                             {
                               name: "Acme",
                               threadId: jwcId,
                               environmentId: home,
-                              machine: "Hermes",
+                              machine: "Home-Server",
                             },
                           ],
                   });
@@ -276,7 +280,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
 
         for (const [botId, runId] of [
           [jwcId, jwcRunId],
-          [miamiId, miamiRunId],
+          [acmeWebId, acmeWebRunId],
         ] as const) {
           turnItemsByThread.set(botId, [
             {
@@ -303,9 +307,9 @@ describe("Bot chat compare-and-swap (B2)", () => {
         // Include a webhook URL token + API key in Acme's reply to prove conflict redaction (S5).
         const jwcText =
           "Checking hook https://example.com/v1/hooks/0123456789abcdef/task-1/secretTok123 with sk-ant-api03-1234567890abcdef1234567890abcdef";
-        const miamiText = "Acme is checking too.";
+        const acmeWebText = "Acme is checking too.";
 
-        const [jwcExit, miamiExit] = yield* Effect.all(
+        const [jwcExit, acmeWebExit] = yield* Effect.all(
           [
             nukoSendGroupMessage({
               group: "Ops chat",
@@ -321,13 +325,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
             ),
             nukoSendGroupMessage({
               group: "Ops chat",
-              message: miamiText,
+              message: acmeWebText,
               ifLatestMessageId: opener.messageId,
             }).pipe(
               Effect.provide(macLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(mac, miamiId, miamiRunId),
+                localScopeFor(mac, acmeWebId, acmeWebRunId),
               ),
               Effect.exit,
             ),
@@ -336,8 +340,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
         );
 
         // Exactly one succeeds and one fails with newer_message; no deadlock and no double delivery.
-        const successes = [jwcExit, miamiExit].filter(Exit.isSuccess);
-        const failures = [jwcExit, miamiExit].filter(Exit.isFailure);
+        const successes = [jwcExit, acmeWebExit].filter(Exit.isSuccess);
+        const failures = [jwcExit, acmeWebExit].filter(Exit.isFailure);
         assert.strictEqual(successes.length, 1);
         assert.strictEqual(failures.length, 1);
 
@@ -361,13 +365,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
           ...peerDeliveries.map((d) => (d.params as { text?: string }).text),
         ];
         assert.isAbove(deliveredTexts.length, 0);
-        const winnerText = Exit.isSuccess(jwcExit) ? jwcText : miamiText;
+        const winnerText = Exit.isSuccess(jwcExit) ? jwcText : acmeWebText;
         for (const text of deliveredTexts) {
           assert.strictEqual(text, winnerText);
         }
 
         // 3. After seeing the winner's reply, the loser can intentionally reply with the new ifLatestMessageId.
-        const loserReply = Exit.isFailure(miamiExit)
+        const loserReply = Exit.isFailure(acmeWebExit)
           ? nukoSendGroupMessage({
               group: "Ops chat",
               message: "Got it, standing by.",
@@ -376,7 +380,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               Effect.provide(macLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(mac, miamiId, miamiRunId),
+                localScopeFor(mac, acmeWebId, acmeWebRunId),
               ),
             )
           : nukoSendGroupMessage({
@@ -404,12 +408,12 @@ describe("Bot chat compare-and-swap (B2)", () => {
           members: [
             { threadId: nicoId, environmentId: home, name: "Nico" },
             { threadId: jwcId, environmentId: home, name: "Acme" },
-            { threadId: miamiId, environmentId: mac, name: "Acme Web" },
+            { threadId: acmeWebId, environmentId: mac, name: "Acme Web" },
           ],
         };
         for (const [botId, runId] of [
           [jwcId, jwcRunId],
-          [miamiId, miamiRunId],
+          [acmeWebId, acmeWebRunId],
         ] as const) {
           turnItemsByThread.set(botId, [
             {
@@ -422,7 +426,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               createdBy: "agent",
               creationSource: "mcp",
               senderThreadId: botId === jwcId ? nicoId : undefined,
-              ...(botId === miamiId
+              ...(botId === acmeWebId
                 ? { linkedSender: { environmentId: home, threadId: nicoId, title: "Nico" } }
                 : {}),
               nukoBotGroup: legacyMeta,
@@ -432,7 +436,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             },
           ]);
         }
-        const [legacyJwc, legacyMiami] = yield* Effect.all(
+        const [legacyJwc, legacyAcmeWeb] = yield* Effect.all(
           [
             nukoSendGroupMessage({ group: "Legacy Ops", message: "Acme legacy reply" }).pipe(
               Effect.provide(homeLayer),
@@ -442,18 +446,18 @@ describe("Bot chat compare-and-swap (B2)", () => {
               ),
               Effect.exit,
             ),
-            nukoSendGroupMessage({ group: "Legacy Ops", message: "Miami legacy reply" }).pipe(
+            nukoSendGroupMessage({ group: "Legacy Ops", message: "Acme Web legacy reply" }).pipe(
               Effect.provide(macLayer),
               Effect.provideService(
                 McpInvocationContext.McpInvocationContext,
-                localScopeFor(mac, miamiId, miamiRunId),
+                localScopeFor(mac, acmeWebId, acmeWebRunId),
               ),
               Effect.exit,
             ),
           ],
           { concurrency: "unbounded" },
         );
-        assert.strictEqual([legacyJwc, legacyMiami].filter(Exit.isSuccess).length, 2);
+        assert.strictEqual([legacyJwc, legacyAcmeWeb].filter(Exit.isSuccess).length, 2);
       }).pipe(Effect.provide(BotChatCas.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
   );
 
@@ -465,7 +469,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         const now = "2026-12-09T19:00:00.000Z";
         const nicoKey = nukoBotGroupMemberKey(nicoId, home);
         const jwcKey = nukoBotGroupMemberKey(jwcId, home);
-        const miamiKey = nukoBotGroupMemberKey(miamiId, home);
+        const acmeWebKey = nukoBotGroupMemberKey(acmeWebId, home);
         const helperKey = nukoBotGroupMemberKey(helperId, home);
 
         // Two independent groups both named "Ops" use distinct conversationIds.
@@ -487,8 +491,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupId: "ops",
           groupName: "Ops",
           authorityEnvironmentId: home,
-          callerKey: miamiKey,
-          memberKeys: [miamiKey, helperKey],
+          callerKey: acmeWebKey,
+          memberKeys: [acmeWebKey, helperKey],
           requireMatchOnEmpty: false,
           messageId: "m-ops2-1",
           senderName: "Acme",
@@ -520,8 +524,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
             groupId: "ops",
             groupName: "Ops",
             authorityEnvironmentId: home,
-            callerKey: miamiKey,
-            memberKeys: [miamiKey, helperKey],
+            callerKey: acmeWebKey,
+            memberKeys: [acmeWebKey, helperKey],
             expectedLatestMessageId: "m-wrong",
             requireMatchOnEmpty: true,
             messageId: "m-spoof",
@@ -636,7 +640,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
               if (tool.name === "t3_bot_list") {
                 return Effect.succeed({
                   bots: [
-                    { name: "Acme Web", threadId: miamiId, environmentId: mac, machine: "Mac" },
+                    { name: "Acme Web", threadId: acmeWebId, environmentId: mac, machine: "Mac" },
                   ],
                 });
               }
@@ -778,7 +782,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
         assert.strictEqual(staleConflict.code, "newer_message");
         assert.include(staleConflict.message, crossed.at(-1)!);
 
-        // Without one, the reply goes to the ORIGINAL conversation's members (Nico + Miami), NOT
+        // Without one, the reply goes to the ORIGINAL conversation's members (Nico + Acme Web), NOT
         // Helper from the unrelated passive update (S4), and lists every follow-up it crossed.
         localDeliveries.length = 0;
         const unguarded = yield* nukoSendGroupMessage({
@@ -846,13 +850,13 @@ describe("Bot chat compare-and-swap (B2)", () => {
                 if (tool.name === "t3_bot_list") {
                   return {
                     bots: [
-                      { name: "Acme Web", threadId: miamiId, environmentId: mac, machine: "Mac" },
+                      { name: "Acme Web", threadId: acmeWebId, environmentId: mac, machine: "Mac" },
                     ],
                   };
                 }
                 remoteInputs.push(params as { readonly ifLatestMessageId?: string });
                 return {
-                  threadId: miamiId,
+                  threadId: acmeWebId,
                   messageId: MessageId.make("m-43"),
                   runId: RunId.make("r-43"),
                   status: "running",
@@ -899,17 +903,17 @@ describe("Bot chat compare-and-swap (B2)", () => {
     () =>
       Effect.gen(function* () {
         const jwcRunId = RunId.make("run-acme-ack");
-        const miamiRunId = RunId.make("run-miami-ack");
+        const acmeWebRunId = RunId.make("run-acme-web-ack");
         const convId = "grp_ack_loss_conv";
         const cas = yield* BotChatCas.BotChatCasService;
         const nicoKey = nukoBotGroupMemberKey(nicoId, home);
         const jwcKey = nukoBotGroupMemberKey(jwcId, home);
-        const miamiKey = nukoBotGroupMemberKey(miamiId, home);
+        const acmeWebKey = nukoBotGroupMemberKey(acmeWebId, home);
 
         const members = [
           { threadId: nicoId, environmentId: home, name: "Nico" },
           { threadId: jwcId, environmentId: home, name: "Acme" },
-          { threadId: miamiId, environmentId: home, name: "Acme Web" },
+          { threadId: acmeWebId, environmentId: home, name: "Acme Web" },
         ];
         const openerId = "grpmsg_ack_open";
         yield* cas.commitGroupMessage({
@@ -918,7 +922,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
           groupName: "Ops",
           authorityEnvironmentId: home,
           callerKey: nicoKey,
-          memberKeys: [nicoKey, jwcKey, miamiKey],
+          memberKeys: [nicoKey, jwcKey, acmeWebKey],
           members,
           requireMatchOnEmpty: false,
           messageId: openerId,
@@ -942,7 +946,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
             members: [
               members[0]!,
               members[1]!,
-              { threadId: miamiId, environmentId: mac, name: "Acme" },
+              { threadId: acmeWebId, environmentId: mac, name: "Acme" },
             ],
             messageId: openerId,
             conversationId: convId,
@@ -966,7 +970,7 @@ describe("Bot chat compare-and-swap (B2)", () => {
                 makeBotShell(
                   id,
                   id === jwcId ? "Acme" : id === nicoId ? "Nico" : "Acme",
-                  id === jwcId ? jwcRunId : id === miamiId ? miamiRunId : null,
+                  id === jwcId ? jwcRunId : id === acmeWebId ? acmeWebRunId : null,
                 ),
               ),
             getThreadRecords: (id: ThreadId) =>
@@ -974,8 +978,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
                 turnItems:
                   id === jwcId
                     ? [wakeItem(jwcRunId)]
-                    : id === miamiId
-                      ? [wakeItem(miamiRunId)]
+                    : id === acmeWebId
+                      ? [wakeItem(acmeWebRunId)]
                       : [],
                 runs: [],
                 messages: [],
@@ -1031,8 +1035,8 @@ describe("Bot chat compare-and-swap (B2)", () => {
             groupId: "ops",
             groupName: "Ops",
             authorityEnvironmentId: home,
-            callerKey: miamiKey,
-            memberKeys: [nicoKey, jwcKey, miamiKey],
+            callerKey: acmeWebKey,
+            memberKeys: [nicoKey, jwcKey, acmeWebKey],
             expectedLatestMessageId: openerId,
             requireMatchOnEmpty: false,
             messageId: "grpmsg_racer",

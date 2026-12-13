@@ -77,9 +77,9 @@ import {
   SECRETS_ENV_RUN_TOOL,
 } from "../../pluginSecretsApproval.ts";
 
-const HOME_ENV_ID = EnvironmentId.make("env-hermeshome");
+const HOME_ENV_ID = EnvironmentId.make("env-home-server");
 const PEER_ENV_ID = EnvironmentId.make("env-build-box");
-const CHURCH_PROJECT_ID = ProjectId.make("project:jesus-worship-center");
+const CHURCH_PROJECT_ID = ProjectId.make("project:example-church");
 const OTHER_PROJECT_ID = ProjectId.make("project:other-app");
 const INSTANCE_ID = ProviderInstanceId.make("claude_px");
 const MODEL_SELECTION = { instanceId: INSTANCE_ID, model: "claude-opus-5-5" };
@@ -158,8 +158,8 @@ const makeLayer = (
         id === CHURCH_PROJECT_ID
           ? Option.some({
               id: CHURCH_PROJECT_ID,
-              title: "jesus-worship-center",
-              workspaceRoot: "/code/jesus-worship-center",
+              title: "example-church",
+              workspaceRoot: "/code/example-church",
             })
           : id === OTHER_PROJECT_ID
             ? Option.some({
@@ -239,7 +239,7 @@ const setupLocalThreads = (botConfig: ThreadBotConfig) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const config = yield* ServerConfig.ServerConfig;
-    const managedWorktree = `${config.worktreesDir}/jesus-worship-center/t3-resi-sync`;
+    const managedWorktree = `${config.worktreesDir}/example-church/t3-resi-sync`;
 
     yield* orchestrator.dispatch({
       type: "thread.create",
@@ -301,7 +301,7 @@ const setupLocalThreads = (botConfig: ThreadBotConfig) =>
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
-      worktreePath: "/code/jesus-worship-center",
+      worktreePath: "/code/example-church",
       createdBy: "user",
       creationSource: "web",
       groupedUnderThreadId: BOT_ID,
@@ -372,7 +372,7 @@ const emitPluginPrompt = (input: {
           providerInstanceId: INSTANCE_ID,
           driver: ProviderDriverKind.make("claudeAgent"),
           status: "running",
-          cwd: TrimmedNonEmptyString.make("/code/jesus-worship-center"),
+          cwd: TrimmedNonEmptyString.make("/code/example-church"),
           model: TrimmedNonEmptyString.make(MODEL_SELECTION.model),
           capabilities: ClaudeProviderCapabilitiesV2,
           createdAt: now,
@@ -508,7 +508,7 @@ it.effect(
   "#685 Bot approves its managed-worktree worker's project secrets once (delivered to provider), and keeps outside-project, unlaunched, spoofed, and prod/billing secrets owner-only",
   () => {
     const projectSecrets = new Map<string, ReadonlySet<string>>([
-      ["jesus-worship-center", new Set(["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"])],
+      ["example-church", new Set(["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"])],
       ["other-app", new Set(["OTHER_APP_KEY"])],
     ]);
     const recordedResponses: Array<RecordedProviderResponse> = [];
@@ -522,7 +522,7 @@ it.effect(
       // 1. Managed-worktree worker + separate Claude event ordering (request before question item)
       //    + full delivery to provider double with a single "Allow once" answer.
       const resiCommand =
-        'printf \'client_id=%s&client_secret=%s\' "$RESI_CLIENT_ID" "$RESI_CLIENT_SECRET" | curl -s -X POST --data-binary @- https://api.resi.io/oauth/token';
+        'printf \'client_id=%s&client_secret=%s\' "$STREAM_CLIENT_ID" "$STREAM_CLIENT_SECRET" | curl -s -X POST --data-binary @- https://api.resi.io/oauth/token';
       const resiRequestId = RuntimeRequestId.make("req:resi-read");
       let wakeBeforeItem: string | undefined;
       const resiQuestionId = yield* emitPluginPrompt({
@@ -530,10 +530,10 @@ it.effect(
         requestId: resiRequestId,
         nativeId: "toolu_plugin_2be9778b0fe44ad6a109eda10aef5c0a",
         header: "Secrets",
-        question: `Let Claude use RESI_CLIENT_ID, RESI_CLIENT_SECRET for this? \n\n${resiCommand}`,
+        question: `Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\n${resiCommand}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: resiCommand, secrets: ["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"] },
+          input: { command: resiCommand, secrets: ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"] },
         },
         onBeforeItem: () =>
           Effect.gen(function* () {
@@ -580,12 +580,12 @@ it.effect(
         requestId: hiddenGlobalId,
         nativeId: "toolu_plugin_hidden_global_01",
         header: "Secrets",
-        question: `Let Claude use RESI_CLIENT_ID for this? \n\n${hiddenCmd}`,
+        question: `Let Claude use STREAM_CLIENT_ID for this? \n\n${hiddenCmd}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
           input: {
             command: hiddenCmd,
-            secrets: ["RESI_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"],
+            secrets: ["STREAM_CLIENT_ID", "EXPO_TOKEN_NUKO_NOVA"],
           },
         },
       });
@@ -634,16 +634,16 @@ it.effect(
 
       // 4. Project secret used to mutate production / billing: stays owner-only.
       const prodRequestId = RuntimeRequestId.make("req:prod-mutation");
-      const prodCmd = "vercel env add RESI_CLIENT_SECRET production";
+      const prodCmd = "vercel env add STREAM_CLIENT_SECRET production";
       yield* emitPluginPrompt({
         threadId: WORKER_ID,
         requestId: prodRequestId,
         nativeId: "toolu_plugin_6aa063e933cd4e7c952903647f8cb84d",
         header: "Secrets",
-        question: `Let Claude use RESI_CLIENT_SECRET for this? \n\n${prodCmd}`,
+        question: `Let Claude use STREAM_CLIENT_SECRET for this? \n\n${prodCmd}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: prodCmd, secrets: ["RESI_CLIENT_SECRET"] },
+          input: { command: prodCmd, secrets: ["STREAM_CLIENT_SECRET"] },
         },
       });
       const acceptProd = yield* nukoApprovalActions
@@ -684,10 +684,10 @@ it.effect(
         requestId: userGroupedReqId,
         nativeId: "toolu_plugin_user_grouped_01",
         header: "Secrets",
-        question: "Let Claude use RESI_CLIENT_ID for this? \n\necho ok",
+        question: "Let Claude use STREAM_CLIENT_ID for this? \n\necho ok",
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: "echo ok", secrets: ["RESI_CLIENT_ID"] },
+          input: { command: "echo ok", secrets: ["STREAM_CLIENT_ID"] },
         },
       });
       const acceptUserGrouped = yield* nukoApprovalActions
@@ -720,7 +720,7 @@ it.effect(
         requestId: spoofedReqId,
         nativeId: "toolu_plugin_spoofed_01",
         header: "Secrets",
-        question: "Let Claude use RESI_CLIENT_ID for this? \n\necho spoof",
+        question: "Let Claude use STREAM_CLIENT_ID for this? \n\necho spoof",
       });
       const listedSpoof = yield* nukoApprovalActions.list();
       expect(listedSpoof.approvals.some((entry) => entry.requestId === spoofedReqId)).toBe(false);
@@ -733,10 +733,10 @@ it.effect(
         requestId: askLockReqId,
         nativeId: "toolu_plugin_ask_lock_01",
         header: "Secrets",
-        question: `Let Claude use RESI_CLIENT_ID for this? \n\n${askLockCmd}`,
+        question: `Let Claude use STREAM_CLIENT_ID for this? \n\n${askLockCmd}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: askLockCmd, secrets: ["RESI_CLIENT_ID"] },
+          input: { command: askLockCmd, secrets: ["STREAM_CLIENT_ID"] },
         },
       });
       const asked = yield* nukoApprovalActions.ask({
@@ -789,10 +789,10 @@ it.effect(
         requestId: removedProjReqId,
         nativeId: "toolu_plugin_removed_proj_01",
         header: "Secrets",
-        question: "Let Claude use RESI_CLIENT_ID for this? \n\necho ok",
+        question: "Let Claude use STREAM_CLIENT_ID for this? \n\necho ok",
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: "echo ok", secrets: ["RESI_CLIENT_ID"] },
+          input: { command: "echo ok", secrets: ["STREAM_CLIENT_ID"] },
         },
       });
       yield* orchestrator.dispatch({
@@ -824,7 +824,7 @@ it.effect(
   "#685 OrchestrationMilestones defers Claude plugin needs_input until the user_input_request card arrives, emitting once with bot_approval",
   () => {
     const projectSecrets = new Map<string, ReadonlySet<string>>([
-      ["jesus-worship-center", new Set(["RESI_CLIENT_ID"])],
+      ["example-church", new Set(["STREAM_CLIENT_ID"])],
     ]);
     const published: Array<{ readonly type: string; readonly requestId?: string }> = [];
     const hubLayer = Layer.succeed(MilestoneHub.MilestoneHub, {
@@ -903,10 +903,12 @@ it.effect(
           requestId: reqId,
           questions: [
             {
-              id: TrimmedNonEmptyString.make("Let Claude use RESI_CLIENT_ID for this? \n\necho ok"),
+              id: TrimmedNonEmptyString.make(
+                "Let Claude use STREAM_CLIENT_ID for this? \n\necho ok",
+              ),
               header: TrimmedNonEmptyString.make("Secrets"),
               question: TrimmedNonEmptyString.make(
-                "Let Claude use RESI_CLIENT_ID for this? \n\necho ok",
+                "Let Claude use STREAM_CLIENT_ID for this? \n\necho ok",
               ),
               options: [
                 {
@@ -946,7 +948,7 @@ it.effect(
   "#685 Bot approves a linked worker's project secrets through linkedCall + PeerForwarding, respects Ask-first rules, and locks out accept after ask",
   () => {
     const projectSecrets = new Map<string, ReadonlySet<string>>([
-      ["jesus-worship-center", new Set(["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"])],
+      ["example-church", new Set(["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"])],
     ]);
     const recordedResponses: Array<RecordedProviderResponse> = [];
     const peerCalls: Array<Record<string, unknown>> = [];
@@ -989,7 +991,7 @@ it.effect(
     return Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const serverConfig = yield* ServerConfig.ServerConfig;
-      const linkedWorktree = `${serverConfig.worktreesDir}/jesus-worship-center/t3-linked`;
+      const linkedWorktree = `${serverConfig.worktreesDir}/example-church/t3-linked`;
 
       // Create the home Bot and the peer worker in the shared test orchestrator.
       yield* orchestrator.dispatch({
@@ -1079,10 +1081,10 @@ it.effect(
         requestId: peerReqId,
         nativeId: "toolu_plugin_2be9778b0fe44ad6a109eda10aef5c0a",
         header: "Secrets",
-        question: `Let Claude use RESI_CLIENT_ID, RESI_CLIENT_SECRET for this? \n\n${resiCmd}`,
+        question: `Let Claude use STREAM_CLIENT_ID, STREAM_CLIENT_SECRET for this? \n\n${resiCmd}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: resiCmd, secrets: ["RESI_CLIENT_ID", "RESI_CLIENT_SECRET"] },
+          input: { command: resiCmd, secrets: ["STREAM_CLIENT_ID", "STREAM_CLIENT_SECRET"] },
         },
       });
 
@@ -1120,10 +1122,10 @@ it.effect(
         requestId: linkedAskId,
         nativeId: "toolu_plugin_linked_ask_01",
         header: "Secrets",
-        question: `Let Claude use RESI_CLIENT_ID for this? \n\n${linkedAskCmd}`,
+        question: `Let Claude use STREAM_CLIENT_ID for this? \n\n${linkedAskCmd}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: linkedAskCmd, secrets: ["RESI_CLIENT_ID"] },
+          input: { command: linkedAskCmd, secrets: ["STREAM_CLIENT_ID"] },
         },
       });
       const asked = yield* nukoApprovalActions
@@ -1171,10 +1173,10 @@ it.effect(
         requestId: ruledReqId,
         nativeId: "toolu_plugin_linked_rule_01",
         header: "Secrets",
-        question: `Let Claude use RESI_CLIENT_ID for this? \n\n${ruledCmd}`,
+        question: `Let Claude use STREAM_CLIENT_ID for this? \n\n${ruledCmd}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: ruledCmd, secrets: ["RESI_CLIENT_ID"] },
+          input: { command: ruledCmd, secrets: ["STREAM_CLIENT_ID"] },
         },
       });
       const askRuleLayer = Layer.merge(
@@ -1215,10 +1217,10 @@ it.effect(
         requestId: clippedReqId,
         nativeId: "toolu_plugin_linked_clipped_01",
         header: "Secrets",
-        question: `Let Claude use RESI_CLIENT_ID for this? \n\n${clippedCmd}`,
+        question: `Let Claude use STREAM_CLIENT_ID for this? \n\n${clippedCmd}`,
         dynamicTool: {
           toolName: SECRETS_ENV_RUN_TOOL,
-          input: { command: clippedCmd, secrets: ["RESI_CLIENT_ID"] },
+          input: { command: clippedCmd, secrets: ["STREAM_CLIENT_ID"] },
         },
       });
       const allowNoMatchLayer = Layer.merge(

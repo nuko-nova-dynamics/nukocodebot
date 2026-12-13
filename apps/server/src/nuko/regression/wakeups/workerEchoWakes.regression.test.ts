@@ -129,7 +129,7 @@ it.effect(
       const sql = yield* SqlClient;
       const threadId = ThreadId.make("thread:echo-worker");
       const botId = ThreadId.make("bot:nico");
-      const botEnv = EnvironmentId.make("env:hermes");
+      const botEnv = EnvironmentId.make("env:home-server");
       const scope = makeLinkedScope({
         environmentId: botEnv,
         threadId: botId,

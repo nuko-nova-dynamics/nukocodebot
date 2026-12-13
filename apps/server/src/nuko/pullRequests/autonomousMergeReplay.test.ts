@@ -781,8 +781,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     askAllowedCase: {
       question: "PR #676 merged onto a moved base touching generated api.d.ts. Keep it?",
       options: [{ label: "Keep it" }, { label: "Revert #676" }],
-      recheckUnsafePrUrl:
-        "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/676",
+      recheckUnsafePrUrl: "https://github.com/nuko-nova-dynamics/example-church-website/pull/676",
     },
   },
   {
@@ -1178,7 +1177,7 @@ describe("preAction redundant_merge_ask guard", () => {
       "t3_bot_merge_check",
       {
         pullRequest: {
-          url: "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/664",
+          url: "https://github.com/nuko-nova-dynamics/example-church-website/pull/664",
         },
         autoMerge: true,
         reasons: [],
@@ -1191,7 +1190,7 @@ describe("preAction redundant_merge_ask guard", () => {
       "t3_bot_merge_check",
       {
         pullRequest: {
-          url: "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/665",
+          url: "https://github.com/nuko-nova-dynamics/example-church-website/pull/665",
         },
         autoMerge: true,
         reasons: [],
@@ -1310,8 +1309,7 @@ describe("preAction redundant_merge_ask guard", () => {
       runId,
       "t3_bot_merge_recheck",
       {
-        pullRequestUrl:
-          "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/664",
+        pullRequestUrl: "https://github.com/nuko-nova-dynamics/example-church-website/pull/664",
         merged: true,
         baseMoved: true,
         baseMoveDisjoint: false,
@@ -1367,8 +1365,7 @@ it.effect(
           `  panelPrefs: defineTable({ userId: v.string() }).index("by_user", ["userId"]),\n});`,
         );
         const result = yield* nukoBotMergeCheckAction({
-          pullRequestUrl:
-            "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/690",
+          pullRequestUrl: "https://github.com/nuko-nova-dynamics/example-church-website/pull/690",
           codexApproved: true,
           reviewedSha: HEAD,
           reviewedBase: "main",
@@ -1434,7 +1431,7 @@ it.effect(
                         repository: {
                           defaultBranchRef: { name: "main" },
                           pullRequest: {
-                            url: "https://github.com/nuko-nova-dynamics/jesus-worship-center-website/pull/690",
+                            url: "https://github.com/nuko-nova-dynamics/example-church-website/pull/690",
                             title: "Panel preferences",
                             body: `## Proof\n![Panel prefs](${SHOT_UUID})`,
                             state: "OPEN",

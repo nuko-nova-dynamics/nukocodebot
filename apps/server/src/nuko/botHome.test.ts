@@ -180,7 +180,10 @@ it.layer(NodeServices.layer)("A Bot's home project", (it) => {
 
   it.effect("falls back to scratch when the home is not on this machine or not there", () =>
     Effect.gen(function* () {
-      const elsewhere = bot({ environmentId: EnvironmentId.make("env:hermes"), projectId: homeId });
+      const elsewhere = bot({
+        environmentId: EnvironmentId.make("env:home-server"),
+        projectId: homeId,
+      });
       const gone = bot({ environmentId: here, projectId: goneId });
       const noFolder = bot({ environmentId: here, projectId: emptyId });
       // A stand-in on a standby carries the copy's fields but is never this machine's Bot.

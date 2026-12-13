@@ -375,7 +375,7 @@ describe("AlreadyHandled external session scanner", () => {
           `);
           officialDb
             .prepare("INSERT INTO projection_projects VALUES (?, ?, NULL)")
-            .run("p-hotel", "Stadium Hotel");
+            .run("p-hotel", "Example Hotel");
           officialDb
             .prepare(
               "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, NULL, ?)",
@@ -425,7 +425,7 @@ describe("AlreadyHandled external session scanner", () => {
                 id: "m-dvr-a",
                 role: "assistant",
                 runId: "r-dvr",
-                text: "Ruled out sthocctv01; thermal shutdown on the DVR unit.",
+                text: "Ruled out dvr01; thermal shutdown on the DVR unit.",
                 streaming: false,
                 createdAt: recentIso,
                 updatedAt: recentIso,
@@ -546,7 +546,7 @@ describe("AlreadyHandled external session scanner", () => {
         expect(t3).toBeDefined();
         expect(t3?.source).toBe("t3_official");
         expect(t3?.link).toBeNull();
-        expect(t3?.project).toBe("Stadium Hotel");
+        expect(t3?.project).toBe("Example Hotel");
         expect(t3?.pullRequests).toEqual(["https://github.com/org/repo/pull/12 (open)"]);
         expect(t3?.firstUser).toContain("[email]");
         expect(t3?.firstUser).not.toContain("ops@hotel.example");

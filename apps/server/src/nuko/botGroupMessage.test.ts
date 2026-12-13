@@ -24,7 +24,7 @@ const home = EnvironmentId.make("env-home");
 const mac = EnvironmentId.make("env-mac");
 const nicoId = ThreadId.make("bot-nico");
 const jwcId = ThreadId.make("bot-acme");
-const miamiId = ThreadId.make("bot-miami");
+const acmeWebId = ThreadId.make("bot-acme-web");
 const projectId = ProjectId.make("project-1");
 
 const makeBotShell = (id: ThreadId, title: string, activeRunId: RunId | null = null) => ({
@@ -189,7 +189,9 @@ describe("nukoSendGroupMessage", () => {
       Effect.gen(function* () {
         const { layer, localSends, dispatched, remoteCalls } = makeHarness({
           callerId: nicoId,
-          remoteBots: [{ name: "Acme Web", threadId: miamiId, environmentId: mac, machine: "Mac" }],
+          remoteBots: [
+            { name: "Acme Web", threadId: acmeWebId, environmentId: mac, machine: "Mac" },
+          ],
         });
         const result = yield* nukoSendGroupMessage({
           group: "Life chat",
@@ -224,7 +226,7 @@ describe("nukoSendGroupMessage", () => {
         );
         assert.strictEqual(
           (remoteDeliver?.params as { threadId?: ThreadId } | undefined)?.threadId,
-          miamiId,
+          acmeWebId,
         );
         assert.deepStrictEqual(dispatched, []);
       }),
@@ -237,11 +239,11 @@ describe("nukoSendGroupMessage", () => {
         const runId = RunId.make("run-group-reply");
         const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
         const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
-        const miamiMember = { threadId: miamiId, environmentId: mac, name: "Acme Web" };
-        const members = [nicoMember, jwcMember, miamiMember];
+        const acmeWebMember = { threadId: acmeWebId, environmentId: mac, name: "Acme Web" };
+        const members = [nicoMember, jwcMember, acmeWebMember];
         const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
 
-        // First group post (Nico, hop 1) + a steered second group post (Miami, hop 0) in the same run.
+        // First group post (Nico, hop 1) + a steered second group post (Acme Web, hop 0) in the same run.
         const callerTurnItems = [
           {
             id: TurnItemId.make("ti-1"),
@@ -274,13 +276,13 @@ describe("nukoSendGroupMessage", () => {
             text: "Patio looks open!",
             createdBy: "agent",
             creationSource: "mcp",
-            linkedSender: { environmentId: mac, threadId: miamiId, title: "Acme Web" },
+            linkedSender: { environmentId: mac, threadId: acmeWebId, title: "Acme Web" },
             nukoBotGroup: {
               groupId: "life-chat",
               groupName: "Life chat",
               hop: 0,
-              recentSpeakers: [nukoBotGroupMemberKey(miamiId, mac)],
-              sender: miamiMember,
+              recentSpeakers: [nukoBotGroupMemberKey(acmeWebId, mac)],
+              sender: acmeWebMember,
               members,
             } satisfies NukoBotGroupMeta,
             startedAt: now,
@@ -300,7 +302,7 @@ describe("nukoSendGroupMessage", () => {
           message: "1pm works great!",
         }).pipe(Effect.provide(layer));
 
-        // Max hop preserved (1 + 1 = 2) and BOTH Nico and Miami are record-only (neither re-woken!).
+        // Max hop preserved (1 + 1 = 2) and BOTH Nico and Acme Web are record-only (neither re-woken!).
         assert.strictEqual(result.hop, 2);
         assert.deepStrictEqual(
           result.delivered.map((d) => [d.bot, d.delivery]),
@@ -430,7 +432,7 @@ describe("nukoSendGroupMessage", () => {
         const resumedRunId = RunId.make("run-resumed");
         const nicoMember = { threadId: nicoId, environmentId: home, name: "Nico" };
         const jwcMember = { threadId: jwcId, environmentId: home, name: "Acme" };
-        const miamiMember = { threadId: miamiId, environmentId: mac, name: "Acme Web" };
+        const acmeWebMember = { threadId: acmeWebId, environmentId: mac, name: "Acme Web" };
         const now = DateTime.makeUnsafe(Date.parse("2026-12-08T18:00:00.000Z"));
 
         const { layer, localSends, dispatched, remoteCalls } = makeHarness({
@@ -474,7 +476,7 @@ describe("nukoSendGroupMessage", () => {
                 groupId: "life-chat",
                 groupName: "Life chat",
                 sender: nicoMember,
-                members: [nicoMember, jwcMember, miamiMember],
+                members: [nicoMember, jwcMember, acmeWebMember],
               },
               outcome: "completed",
               summary: "Added Acme Web.",

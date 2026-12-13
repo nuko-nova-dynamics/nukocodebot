@@ -156,7 +156,8 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
       const remote = yield* runGit(["remote", "get-url", "origin"], repo);
       if (
         !sandbox &&
-        !/^(https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)nuko-nova-dynamics\/nuko(\.git)?$/.test(
+        // The public repository, or the private one it was published from until the fleet switches.
+        !/^(https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)nuko-nova-dynamics\/nuko(codebot)?(\.git)?$/.test(
           remote,
         )
       ) {

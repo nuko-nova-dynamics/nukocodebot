@@ -127,6 +127,16 @@ describe(RULE, () => {
   );
 
   rule.invalid(
+    "reports a tag followed by something other than a link",
+    `
+      import { expect, it } from "@effect/vitest";
+      // Regression for #7: htp://example.com/pull/7
+      it("#7 keeps the approval card", () => { expect(1).toBe(1); });
+    `,
+    expectMessage(/Regression for #563` \(this test's tag/),
+  );
+
+  rule.invalid(
     "reports a comment that names another tag",
     `
       import { expect, it } from "@effect/vitest";

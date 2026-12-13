@@ -13,7 +13,7 @@ import * as Effect from "effect/Effect";
 import { makeNukoBotProgress } from "./botProgress.ts";
 
 const botId = ThreadId.make("bot-ada");
-const peerId = ThreadId.make("bot-miami");
+const peerId = ThreadId.make("bot-acme-web");
 const workerId = ThreadId.make("worker-1");
 const runId = RunId.make("run-1");
 

@@ -8,11 +8,11 @@ const REGRESSION_FILE_PATTERN = /\.regression\.test\.[cm]?[jt]sx?$/u;
 const TAG_SOURCE = String.raw`#\d+|[0-9a-f]{7,40}`;
 const TITLE_TAG = new RegExp(String.raw`^(${TAG_SOURCE})(?![0-9A-Za-z])`, "u");
 const REGRESSION_COMMENT = new RegExp(
-  String.raw`^\s*Regression for (${TAG_SOURCE})(?![0-9A-Za-z])`,
+  String.raw`^\s*Regression for (${TAG_SOURCE})(?![0-9A-Za-z])(?::\s*https?://\S+)?\s*$`,
   "u",
 );
 const KNOWN_FAILURE_COMMENT = new RegExp(
-  String.raw`^\s*Known failure:.*?originally fixed by (${TAG_SOURCE})(?![0-9A-Za-z])`,
+  String.raw`^\s*Known failure:.*?originally fixed by (${TAG_SOURCE})(?![0-9A-Za-z])(?:\s+https?://\S+)?\s*$`,
   "u",
 );
 const KNOWN_FAILURE_TITLE = /known failure/iu;

@@ -841,7 +841,7 @@ This comment shows the latest Codex review activity on this pull request.
     ]);
   });
 
-  it("replays nuko-nova-dynamics/jesus-worship-center-website#641 with only its running Codex summaries quiet", () => {
+  it("replays nuko-nova-dynamics/example-church-website#641 with only its running Codex summaries quiet", () => {
     const toStatus = (conclusion: string | null): PullRequestCheck["status"] =>
       conclusion === "success" || conclusion === "skipped" || conclusion === "cancelled"
         ? conclusion

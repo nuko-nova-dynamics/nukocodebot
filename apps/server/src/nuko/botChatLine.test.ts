@@ -175,24 +175,24 @@ it.effect(
   "keeps Acme's sidebar line on Alex's human lane when Acme Web steers and finishes the run",
   () =>
     Effect.gen(function* () {
-      const miamiId = ThreadId.make("bot-miami");
+      const acmeWebId = ThreadId.make("bot-acme-web");
       const { reactor, config } = world({
         turnItems: [
           notificationItem("wake", 1_000, "Command finished", { ordinal: 1 }),
           userItem("owner", 2_000, "did you get it?", { ordinal: 2 }),
           sendItem("sent-1", 3_000, "Both items are moving."),
-          userItem("miami-1", 4_000, "For you, from my mail watch.", {
+          userItem("acme-web-1", 4_000, "For you, from my mail watch.", {
             ordinal: 4,
             createdBy: "agent",
             creationSource: "mcp",
-            senderThreadId: miamiId,
+            senderThreadId: acmeWebId,
           }),
           assistantItem("a-1", 5_000, "So far Q6-Q7...", { ordinal: 5 }),
-          userItem("miami-2", 6_000, "Acme Web's answer to your message:\n\nAll good.", {
+          userItem("acme-web-2", 6_000, "Acme Web's answer to your message:\n\nAll good.", {
             ordinal: 6,
             createdBy: "agent",
             creationSource: "server",
-            senderThreadId: miamiId,
+            senderThreadId: acmeWebId,
           }),
           assistantItem(
             "a-2",
@@ -291,14 +291,14 @@ it.effect(
   "does not let an answered async question card retroactively publish an earlier peer reply",
   () =>
     Effect.gen(function* () {
-      const miamiId = ThreadId.make("bot-miami");
+      const acmeWebId = ThreadId.make("bot-acme-web");
       const { lines, reactor } = world({
         turnItems: [
           userItem("peer-start", 1_000, "Check my mail watch.", {
             ordinal: 1,
             createdBy: "agent",
             creationSource: "mcp",
-            senderThreadId: miamiId,
+            senderThreadId: acmeWebId,
           }),
           {
             id: TurnItemId.make("item-card"),
@@ -334,7 +334,7 @@ it.effect(
   "repairs an existing pre-fix peer reply or raw 'Assistant quote' chatLine during startup backfill",
   () =>
     Effect.gen(function* () {
-      const miamiId = ThreadId.make("bot-miami");
+      const acmeWebId = ThreadId.make("bot-acme-web");
       const run978 = RunId.make("run-978");
       const run979 = RunId.make("run-979");
       const { config, reactor } = world({
@@ -350,12 +350,12 @@ it.effect(
           [run978]: [
             userItem("owner", 2_000, "did you get it?", { runId: run978, ordinal: 1 }),
             sendItem("sent-1", 3_000, "Both items are moving."),
-            userItem("miami-2", 6_000, "Acme Web's answer", {
+            userItem("acme-web-2", 6_000, "Acme Web's answer", {
               runId: run978,
               ordinal: 3,
               createdBy: "agent",
               creationSource: "server",
-              senderThreadId: miamiId,
+              senderThreadId: acmeWebId,
             }),
             assistantItem(
               "a-2",
@@ -412,10 +412,10 @@ it.effect(
           [runId]: [
             userItem("owner", 1_000, "status?", { ordinal: 1 }),
             assistantItem("human-1", 2_000, "All good on staging.", { ordinal: 2 }),
-            userItem("peer-1", 9_000, "Ping from Miami", {
+            userItem("peer-1", 9_000, "Ping from Acme Web", {
               ordinal: 3,
               createdBy: "agent",
-              senderThreadId: miamiId,
+              senderThreadId: acmeWebId,
             }),
             assistantItem("peer-reply", 17_000, "Peer reply from a long turn.", {
               ordinal: 4,
@@ -446,7 +446,7 @@ it.effect(
               runId: run978,
               ordinal: 1,
               createdBy: "agent",
-              senderThreadId: miamiId,
+              senderThreadId: acmeWebId,
             }),
             assistantItem("peer-old-reply", 2_000, "Action needed.", {
               runId: run978,

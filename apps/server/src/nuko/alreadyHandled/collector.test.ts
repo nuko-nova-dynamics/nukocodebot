@@ -297,7 +297,7 @@ describe("AlreadyHandled user-activity collector", () => {
         const aggregator = makeUserActivityAggregator({
           sql,
           localMachine: "laptop",
-          localEnvironmentId: "env-hermes",
+          localEnvironmentId: "env-home-server",
           cacheTtlMs: 60_000,
           listPeers: Effect.succeed(peers),
           fetchPeer: ({ lookbackDays }) => {
@@ -346,7 +346,7 @@ describe("AlreadyHandled user-activity collector", () => {
         const afterRestart = makeUserActivityAggregator({
           sql,
           localMachine: "laptop",
-          localEnvironmentId: "env-hermes",
+          localEnvironmentId: "env-home-server",
           cacheTtlMs: 60_000,
           listPeers: Effect.succeed(peers),
           fetchPeer: () => Effect.fail({ message: "offline" }),
@@ -429,11 +429,11 @@ describe("AlreadyHandled user-activity collector", () => {
         environmentId: EnvironmentId.make("env-laptop"),
         client: {
           linked: true,
-          peerEnvironmentId: EnvironmentId.make("env-hermes"),
+          peerEnvironmentId: EnvironmentId.make("env-home-server"),
           label: "laptop",
           access: "read-only",
           senderThread: {
-            environmentId: EnvironmentId.make("env-hermes"),
+            environmentId: EnvironmentId.make("env-home-server"),
             threadId: ThreadId.make("nico-bot"),
             nukoBotTurn: { bot: "Nico", unattested: true },
           },
@@ -448,11 +448,11 @@ describe("AlreadyHandled user-activity collector", () => {
         environmentId: EnvironmentId.make("env-laptop"),
         client: {
           linked: true,
-          peerEnvironmentId: EnvironmentId.make("env-hermes"),
+          peerEnvironmentId: EnvironmentId.make("env-home-server"),
           label: "laptop",
           access: "full-access",
           senderThread: {
-            environmentId: EnvironmentId.make("env-hermes"),
+            environmentId: EnvironmentId.make("env-home-server"),
             threadId: ThreadId.make("worker-thread"),
             nukoBot: {},
           },
@@ -467,11 +467,11 @@ describe("AlreadyHandled user-activity collector", () => {
         environmentId: EnvironmentId.make("env-laptop"),
         client: {
           linked: true,
-          peerEnvironmentId: EnvironmentId.make("env-hermes"),
+          peerEnvironmentId: EnvironmentId.make("env-home-server"),
           label: "laptop",
           access: "full-access",
           senderThread: {
-            environmentId: EnvironmentId.make("env-hermes"),
+            environmentId: EnvironmentId.make("env-home-server"),
             threadId: ThreadId.make("nico-bot"),
             nukoBotTurn: { bot: "Nico", unattested: true },
           },

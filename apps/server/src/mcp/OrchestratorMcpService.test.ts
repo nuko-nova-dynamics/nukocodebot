@@ -4626,14 +4626,14 @@ describe("OrchestratorMcpService thread lookup", () => {
         const linkedScope: McpInvocationScope = {
           ...client,
           // PeerForwarding hashes clientRequestId to `fwd:<sha256>` and arrives under `client:<session>`.
-          requestNamespace: "client:link-hermes",
+          requestNamespace: "client:link-home-server",
           client: {
-            sessionId: "link-hermes",
+            sessionId: "link-home-server",
             label: "T3 Code · laptop",
             access: "full-access",
             linked: true,
             senderThread: {
-              environmentId: EnvironmentId.make("env:hermes"),
+              environmentId: EnvironmentId.make("env:home-server"),
               threadId: botId,
               title: "Nico",
               nukoBot: {},
