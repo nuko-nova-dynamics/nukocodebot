@@ -12,14 +12,14 @@ A file named `*.regression.test.ts` (or `.tsx`). Server ones live in `apps/serve
 - Directly above each test, or above its `describe`, one comment line links the fix:
 
   ```ts
-  // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+  // Regression for #563
   it("#563 keeps the approval card after a restart", () => { ... });
   ```
 
 - A test for a bug that is back on `main` is a known failure. It uses `it.fails`, says "known failure" in its title, and has this comment instead:
 
   ```ts
-  // Known failure: regressed on main; originally fixed by #580 https://github.com/nuko-nova-dynamics/nuko/pull/580
+  // Known failure: regressed on main; originally fixed by #580
   it.fails("#580 known failure: drops the queued message", () => { ... });
   ```
 

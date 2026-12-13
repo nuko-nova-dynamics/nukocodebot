@@ -116,7 +116,7 @@ describe("AlreadyHandled user-activity collector", () => {
               modelSelection: { model: "claude-opus-5-5" },
               pullRequests: [
                 {
-                  url: "https://github.com/nuko-nova-dynamics/nuko/pull/594",
+                  url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/594",
                   snapshot: { state: "merged" },
                 },
               ],

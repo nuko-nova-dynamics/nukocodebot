@@ -793,13 +793,14 @@ describe("DesktopUpdates under a managed policy", () => {
     {
       name: "an embedded GitHub feed for this fork",
       platform: "darwin",
-      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n",
+      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nukocodebot\n",
       recoverySource: "github-feed",
     },
     {
       name: "an embedded private GitHub feed",
       platform: "darwin",
-      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\nprivate: true\n",
+      appUpdateYml:
+        "provider: github\nowner: nuko-nova-dynamics\nrepo: nukocodebot\nprivate: true\n",
       recoverySource: "unknown",
     },
     {

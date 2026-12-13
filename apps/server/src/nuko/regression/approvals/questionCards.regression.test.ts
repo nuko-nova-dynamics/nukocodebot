@@ -42,7 +42,7 @@ const botId = ThreadId.make("bot-nico");
 // These tests assert the text Alex's installs get.
 beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-// Regression for #537: https://github.com/nuko-nova-dynamics/nuko/pull/537
+// Regression for #537
 // Alex's card answer reached a Claude Bot while its background command ran, was refused as a
 // setting change, and the card never sent it again.
 it.effect(
@@ -84,7 +84,7 @@ it.effect(
     }).pipe(Effect.provide(chatLayer())),
 );
 
-// Regression for #470: https://github.com/nuko-nova-dynamics/nuko/pull/470
+// Regression for #470
 it.effect("#470 Alex can dismiss an open or failed card without messaging the Bot", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
@@ -171,7 +171,7 @@ it.effect("#470 Alex can dismiss an open or failed card without messaging the Bo
   }).pipe(Effect.provide(chatLayer())),
 );
 
-// Regression for #676: https://github.com/nuko-nova-dynamics/nuko/pull/676
+// Regression for #676
 it.effect(
   "#676 the chief of staff answers reporting Bots' cards for Alex, never cards only Alex may answer",
   () =>
@@ -525,7 +525,7 @@ it.effect(
     }).pipe(Effect.provide(chatLayer())),
 );
 
-// Regression for #460: https://github.com/nuko-nova-dynamics/nuko/pull/460
+// Regression for #460
 it("#460 a typed answer goes only to the card Alex picked, never to another open card", () => {
   const card = (questionId: string, createdAt: string) =>
     ({

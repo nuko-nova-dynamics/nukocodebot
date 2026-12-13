@@ -17,7 +17,7 @@ import {
 } from "../../routines/routineStore.ts";
 import { run, services, routineOf } from "../../routines/RoutineService.testkit.ts";
 
-// Regression for #664: https://github.com/nuko-nova-dynamics/nuko/pull/664
+// Regression for #664
 it.effect(
   "#664 a routine that keeps failing to start wakes its Bot from the second failure",
   () => {
@@ -104,7 +104,7 @@ const verifiedResult = "Fixture validation exited 1; review the failing case.";
 const quietResult = "Fixture validation passed.\nNOTHING TO REPORT";
 const progressText = "Still checking optional fixture notes.";
 
-// Regression for #405: https://github.com/nuko-nova-dynamics/nuko/pull/405
+// Regression for #405
 it.effect.each([
   {
     name: "preserves the completed result despite a same-time commentary quiet marker",
@@ -253,7 +253,7 @@ it.effect.each([
   );
 });
 
-// Regression for #397: https://github.com/nuko-nova-dynamics/nuko/pull/397
+// Regression for #397
 it.effect.each(["read failed", "missing Bot", "archived Bot"] as const)(
   "#397 settles a routine without sending to an unverified Bot owner: %s",
   (owner) => {

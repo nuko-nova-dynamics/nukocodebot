@@ -251,12 +251,12 @@ const cardOf = (result: object) => {
 };
 
 it("writes one key for each way a Bot may write the same item's id", () => {
-  const pr = nukoSubjectKey("github.com/nuko-nova-dynamics/nuko#486");
-  assert.strictEqual(pr, "subject:github.com/nuko-nova-dynamics/nuko#486");
+  const pr = nukoSubjectKey("github.com/nuko-nova-dynamics/nukocodebot#486");
+  assert.strictEqual(pr, "subject:github.com/nuko-nova-dynamics/nukocodebot#486");
   for (const id of [
-    "https://github.com/Nuko-Nova-Dynamics/Nuko/pull/486/files?w=1#diff",
-    "https://www.github.com/nuko-nova-dynamics/nuko/issues/486/",
-    "Nuko-Nova-Dynamics/Nuko#486",
+    "https://github.com/Nuko-Nova-Dynamics/NukoCodeBot/pull/486/files?w=1#diff",
+    "https://www.github.com/nuko-nova-dynamics/nukocodebot/issues/486/",
+    "Nuko-Nova-Dynamics/NukoCodeBot#486",
   ]) {
     assert.strictEqual(nukoSubjectKey(id), pr, id);
   }
@@ -491,7 +491,7 @@ it.effect("Bots on two machines asking at the same moment keep the first card", 
     assert.lengthOf(yield* onOled.openQuestions(acme), 1);
 
     // Saved at the same moment: both machines pick the same card, here laptop's.
-    const issue = "https://github.com/nuko-nova-dynamics/nuko/issues/510";
+    const issue = "https://github.com/nuko-nova-dynamics/nukocodebot/issues/510";
     const there = cardOf(
       yield* asBot(
         laptop,

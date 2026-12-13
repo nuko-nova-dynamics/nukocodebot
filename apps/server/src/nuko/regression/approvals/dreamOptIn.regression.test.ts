@@ -40,7 +40,7 @@ import { setNukoOwner } from "../../owner.ts";
 // These tests assert the text Alex's installs get.
 beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-// Regression for #453: https://github.com/nuko-nova-dynamics/nuko/pull/453
+// Regression for #453
 it.effect(
   "#453 nightly dream turns on in a turn Alex started, and stays off for Bot-only, routine, other-thread and mixed turns",
   () => {

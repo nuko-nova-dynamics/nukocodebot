@@ -43,7 +43,7 @@ import {
 // These tests assert the text Alex's installs get.
 beforeEach(() => setNukoOwner({ name: "Alex", pronouns: "he" }));
 
-// Regression for #434: https://github.com/nuko-nova-dynamics/nuko/pull/434
+// Regression for #434
 it.effect(
   "#434 sends a worker one verified line, not the slash command that started the turn",
   () =>
@@ -56,7 +56,7 @@ it.effect(
     }),
 );
 
-// Regression for #623: https://github.com/nuko-nova-dynamics/nuko/pull/623
+// Regression for #623
 it.effect(
   "#623 keeps Alex turn attestation for status-only server notices, while dropping it for Bot reply bodies and peer MCP steers",
   () =>
@@ -133,7 +133,7 @@ it.effect(
     }),
 );
 
-// Regression for #623: https://github.com/nuko-nova-dynamics/nuko/pull/623
+// Regression for #623
 it.effect(
   "#623 nukoBotTurnReachesPerson is true when Alex steered into another turn before the call",
   () =>
@@ -174,7 +174,7 @@ it.effect(
     }),
 );
 
-// Regression for #655: https://github.com/nuko-nova-dynamics/nuko/pull/655
+// Regression for #655
 it.effect(
   "#655 nukoAttestedTurn does not inherit personOnly across a settled-turn cancelled-background-work restart notice",
   () =>
@@ -232,7 +232,7 @@ it.effect(
     }),
 );
 
-// Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+// Regression for #563
 it.effect(
   "#563 keeps Alex turn attestation across notification-only restart and usage-limit continuations",
   () =>
@@ -315,7 +315,7 @@ it.effect(
     }),
 );
 
-// Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+// Regression for #563
 it.effect(
   "#563 preserves ancestor steer order across a restart continuation so the latest steer wins",
   () =>
@@ -402,7 +402,7 @@ it.effect(
     }),
 );
 
-// Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+// Regression for #563
 it.effect(
   "#563 keeps chronological effectiveUserMessages order across multi-hop continuations for ownerMessageId",
   () =>
@@ -499,7 +499,7 @@ it.effect(
 // Dec 11 2026, Example Studio: Alex answered the Bot's card, the Bot's first worker failed, and the
 // Bot relaunched it from the failure's wake turn. That worker saw neither Nuko's line for Alex nor
 // his words, so it refused the work and asked him to approve again.
-// Regression for #667: https://github.com/nuko-nova-dynamics/nuko/pull/667
+// Regression for #667
 describe("#667 a worker the Bot relays Alex's card answer to", () => {
   const answeredAt = DateTime.makeUnsafe("2026-11-29T12:00:00Z");
   const wokeAt = DateTime.add(answeredAt, { minutes: 3 });
@@ -745,7 +745,7 @@ describe("#667 a worker the Bot relays Alex's card answer to", () => {
   );
 });
 
-// Regression for #123: https://github.com/nuko-nova-dynamics/nuko/pull/123
+// Regression for #123
 it("#123 tells a linked server its sender is a Bot, with the avatar, whatever the link's access", () => {
   const avatar = { shape: "cat", color: "#ff8800" } as const;
   const sender = nukoLinkedBot({ ...caller, botConfig: { avatar } });

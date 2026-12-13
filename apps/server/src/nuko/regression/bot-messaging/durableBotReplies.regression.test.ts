@@ -51,7 +51,7 @@ import {
 it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
   "durable Bot replies across server restarts",
   (it) => {
-    // Regression for #678: https://github.com/nuko-nova-dynamics/nuko/pull/678
+    // Regression for #678
     it.effect(
       "#678 keeps the owner relay in chat history and delivers the requesting Bot's answer to Home",
       () =>
@@ -111,7 +111,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
         }),
     );
 
-    // Regression for #563: https://github.com/nuko-nova-dynamics/nuko/pull/563
+    // Regression for #563
     it.effect(
       "#563 preserves Alex attribution on a restart-continued Bot turn and delivers its final reply exactly once",
       () =>
@@ -294,7 +294,7 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
         }),
     );
 
-    // Regression for #655: https://github.com/nuko-nova-dynamics/nuko/pull/655
+    // Regression for #655
     it.effect(
       "#655 keeps background-task wakes and settled-turn cancelled-work restart notices private while delivering send_to_user and interrupted-turn restarts",
       () =>

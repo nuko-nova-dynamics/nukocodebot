@@ -416,7 +416,7 @@ await job(
             save(prepared);
             result.botPaths = collisions;
             if (collisions.length > 0) {
-              const message = `Ignored upstream changes at Nuko-owned Bot paths. Report to Julio: ${JSON.stringify(collisions)}`;
+              const message = `Ignored upstream changes at Nuko-owned Bot paths. Report to the owner: ${JSON.stringify(collisions)}`;
               note(message);
               console.log(message);
             }

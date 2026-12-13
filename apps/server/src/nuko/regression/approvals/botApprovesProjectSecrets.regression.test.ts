@@ -503,7 +503,7 @@ const emitPluginPrompt = (input: {
     return questionId;
   });
 
-// Regression for #685: https://github.com/nuko-nova-dynamics/nuko/pull/685
+// Regression for #685
 it.effect(
   "#685 Bot approves its managed-worktree worker's project secrets once (delivered to provider), and keeps outside-project, unlaunched, spoofed, and prod/billing secrets owner-only",
   () => {
@@ -819,7 +819,7 @@ it.effect(
   },
 );
 
-// Regression for #685: https://github.com/nuko-nova-dynamics/nuko/pull/685
+// Regression for #685
 it.effect(
   "#685 OrchestrationMilestones defers Claude plugin needs_input until the user_input_request card arrives, emitting once with bot_approval",
   () => {
@@ -941,7 +941,7 @@ it.effect(
   },
 );
 
-// Regression for #685: https://github.com/nuko-nova-dynamics/nuko/pull/685
+// Regression for #685
 it.effect(
   "#685 Bot approves a linked worker's project secrets through linkedCall + PeerForwarding, respects Ask-first rules, and locks out accept after ask",
   () => {

@@ -39,7 +39,7 @@ const workerRules = (store: ReturnType<typeof createConstitutionStore>) =>
     { constitution: store },
   );
 
-// Regression for #687: https://github.com/nuko-nova-dynamics/nuko/pull/687
+// Regression for #687
 it.effect("#687 a worker inherits shared owner rules but not its Bot's role and jobs", () =>
   Effect.gen(function* () {
     const store = createConstitutionStore({ readPreferences: () => botPreferences });
@@ -88,7 +88,7 @@ it.effect("#687 a worker inherits shared owner rules but not its Bot's role and 
   }),
 );
 
-// Regression for #687: https://github.com/nuko-nova-dynamics/nuko/pull/687
+// Regression for #687
 it.effect("#687 a merge hold still reaches a worker whose bundle has no rules", () =>
   Effect.gen(function* () {
     const store = createConstitutionStore({ readPreferences: () => botPreferences });

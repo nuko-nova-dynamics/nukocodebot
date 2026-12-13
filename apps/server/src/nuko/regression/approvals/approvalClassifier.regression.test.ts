@@ -26,7 +26,7 @@ const commandFacts = (input: string): BotApprovalFacts => ({
   secretsPaths: ["/Users/alex/.nuko/userdata/secrets"],
 });
 
-// Regression for #100: https://github.com/nuko-nova-dynamics/nuko/pull/100
+// Regression for #100
 describe.each([false, true])("#100 approvals in the workspace with Acts for me %s", (actsForMe) => {
   const scope = {
     actsForMe,

@@ -17,7 +17,7 @@ import {
   setup,
 } from "../../watchers/WatcherService.testkit.ts";
 
-// Regression for #154: https://github.com/nuko-nova-dynamics/nuko/pull/154
+// Regression for #154
 it("#154 a Bot finds Behest's agent token on its MCP server, by name or by host", () => {
   const server = (url: string, value: string) => ({
     enabled: true,
@@ -45,7 +45,7 @@ it("#154 a Bot finds Behest's agent token on its MCP server, by name or by host"
   );
 });
 
-// Regression for #264: https://github.com/nuko-nova-dynamics/nuko/pull/264
+// Regression for #264
 it.effect("#264 two Bots watch Behest, each with its own routine and mailbox", () => {
   const { world, state, run } = setup();
   const otherBot = ThreadId.make("thread:bot-two");

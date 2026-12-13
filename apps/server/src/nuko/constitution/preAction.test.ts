@@ -44,17 +44,17 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       const store = yield* createHydratedWorldFactStore(sql);
       yield* TestClock.setTime(10_000);
       yield* store.setRepoVisibility(
-        "https://github.com/Nuko-Nova-Dynamics/nuko.git",
+        "https://github.com/Nuko-Nova-Dynamics/nukocodebot.git",
         "public",
         "gh-api",
       );
-      expect(store.getRepoVisibility("nuko-nova-dynamics/nuko")).toBe("public");
+      expect(store.getRepoVisibility("nuko-nova-dynamics/nukocodebot")).toBe("public");
 
       yield* TestClock.setTime(99_000);
       const reloaded = yield* createHydratedWorldFactStore(sql);
-      expect(reloaded.getRepoVisibility("nuko-nova-dynamics/nuko")).toBe("public");
+      expect(reloaded.getRepoVisibility("nuko-nova-dynamics/nukocodebot")).toBe("public");
       const rows = yield* sql<{ readonly source: string; readonly updated_at_ms: number }>`
-        SELECT source, updated_at_ms FROM nuko_world_facts WHERE fact_key = 'repo:nuko-nova-dynamics/nuko'
+        SELECT source, updated_at_ms FROM nuko_world_facts WHERE fact_key = 'repo:nuko-nova-dynamics/nukocodebot'
       `;
       expect(rows).toEqual([{ source: "gh-api", updated_at_ms: 10_000 }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -141,7 +141,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
         pullRequests: [
           {
             number: 472,
-            url: "https://github.com/nuko-nova-dynamics/nuko/pull/472",
+            url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/472",
             checksState: "passing",
           },
           {
@@ -151,7 +151,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
           },
           {
             number: 473,
-            url: "https://github.com/nuko-nova-dynamics/nuko/pull/473",
+            url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/473",
             checksState: "failing",
           },
         ],
@@ -292,7 +292,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     ).toBe(false);
     expect(
       evaluateSendToUserPreAction({
-        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nukocodebot/pull/473.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(false);
@@ -304,12 +304,12 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       {
         pullRequests: [
           {
-            url: "https://github.com/nuko-nova-dynamics/nuko/pull/473",
+            url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/473",
             state: "ready",
             why: "no checks",
           },
           {
-            url: "https://github.com/nuko-nova-dynamics/nuko/pull/474",
+            url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/474",
             state: "blocked",
             why: "merge conflicts",
           },
@@ -322,7 +322,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       ciRun,
       "t3_bot_merge_check",
       {
-        pullRequest: { url: "https://github.com/nuko-nova-dynamics/nuko/pull/473" },
+        pullRequest: { url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/473" },
         autoMerge: true,
         reasons: [],
       },
@@ -330,7 +330,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     );
     expect(
       evaluateSendToUserPreAction({
-        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nukocodebot/pull/473.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(false);
@@ -348,7 +348,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
       {
         structuredContent: {
           host: "github.com",
-          repository: "nuko-nova-dynamics/nuko",
+          repository: "nuko-nova-dynamics/nukocodebot",
           number: 473,
           checks: { passed: 4, pending: 0, failed: [], incomplete: false },
         },
@@ -358,7 +358,7 @@ describe("Nuko pre-action checks & verifyEffect", () => {
     );
     expect(
       evaluateSendToUserPreAction({
-        message: "CI is green for https://github.com/nuko-nova-dynamics/nuko/pull/473.",
+        message: "CI is green for https://github.com/nuko-nova-dynamics/nukocodebot/pull/473.",
         observations: getTurnObservations(ciBot, ciRun),
       }).ok,
     ).toBe(true);

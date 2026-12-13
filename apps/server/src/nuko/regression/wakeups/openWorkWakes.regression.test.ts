@@ -53,7 +53,7 @@ import {
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
-// Regression for #40: https://github.com/nuko-nova-dynamics/nuko/pull/40
+// Regression for #40
 it.effect(
   "#40 keeps a local worker running while background work holds it and reopens if it runs again",
   () =>
@@ -88,7 +88,7 @@ it.effect(
     }).pipe(provideSql),
 );
 
-// Regression for #374: https://github.com/nuko-nova-dynamics/nuko/pull/374
+// Regression for #374
 it.effect.each(["merged", "relinked"] as const)(
   "#374 wakes the reporting owner when the worker PR is %s after its final settled refresh",
   (scenario) =>

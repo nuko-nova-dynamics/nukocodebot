@@ -46,7 +46,7 @@ describe("NukoBotPresenceRow", () => {
         structuredPayload: {
           type: "dynamic_tool",
           toolName: "mcp__t3-code__preview_open",
-          input: { url: "https://github.com/nuko-nova-dynamics/nuko/pull/512" },
+          input: { url: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/512" },
         } as never,
       })!,
       nukoBotStepOf("s4", {

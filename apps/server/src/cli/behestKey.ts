@@ -1,4 +1,4 @@
-// nuko: the public key Behest checks owner instructions with (nuko-nova-dynamics/nuko#170).
+// nuko: the public key Behest checks owner instructions with.
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

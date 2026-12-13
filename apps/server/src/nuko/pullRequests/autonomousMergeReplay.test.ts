@@ -867,7 +867,7 @@ const DEC_5_TO_9_CORPUS: ReadonlyArray<CorpusCard> = [
     askAllowedCase: {
       question: "PR #513 merged onto a moved base with package.json. Keep #513 merged?",
       options: [{ label: "Keep it" }, { label: "Revert it" }],
-      recheckUnsafePrUrl: "https://github.com/nuko-nova-dynamics/nuko/pull/513",
+      recheckUnsafePrUrl: "https://github.com/nuko-nova-dynamics/nukocodebot/pull/513",
     },
   },
   {

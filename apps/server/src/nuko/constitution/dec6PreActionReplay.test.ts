@@ -49,7 +49,7 @@ describe("Dec 6 replay eval (real production code, PR 2 Pre-Action & verifyEffec
         "",
         "Run heavy suites on instabox, never on this Mac.",
       );
-      yield* worldFacts.setRepoVisibility("nuko-nova-dynamics/nuko", "public", "gh");
+      yield* worldFacts.setRepoVisibility("nuko-nova-dynamics/nukocodebot", "public", "gh");
       yield* worldFacts.setRepoVisibility("acme/private-app", "private", "gh");
 
       const incident1 = evaluateBotAskPreAction({
@@ -74,7 +74,8 @@ describe("Dec 6 replay eval (real production code, PR 2 Pre-Action & verifyEffec
       });
 
       const incident3 = evaluateThreadLaunchPreAction({
-        brief: "Move GitHub Actions on nuko-nova-dynamics/nuko to self-hosted fleet runners.",
+        brief:
+          "Move GitHub Actions on nuko-nova-dynamics/nukocodebot to self-hosted fleet runners.",
         botThreadId: botId,
         constitution,
         worldFacts,

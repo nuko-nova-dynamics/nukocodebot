@@ -28,7 +28,7 @@ const optionalServicesAtom = environmentAtomList(
 );
 
 const GUIDE_URL =
-  "https://github.com/nuko-nova-dynamics/nuko/blob/main/docs/nuko/getting-started.md";
+  "https://github.com/nuko-nova-dynamics/nukocodebot/blob/main/docs/nuko/getting-started.md";
 
 type ServiceKey = "sharedMemory" | "onePassword" | "instabox" | "modelProxy";
 

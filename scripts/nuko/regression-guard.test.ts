@@ -11,7 +11,7 @@ import { extractTests, parseWaivers } from "./regression-tests.ts";
 
 const FILE = "apps/server/src/nuko/regression/bots/relay.regression.test.ts";
 const test = (title: string, modifier = "") => `
-// Regression for ${title.split(" ")[0]}: https://github.com/nuko-nova-dynamics/nuko/pull/1
+// Regression for ${title.split(" ")[0]}: https://github.com/nuko-nova-dynamics/nukocodebot/pull/1
 it${modifier}("${title}", () => {
   expect(1).toBe(1);
 });

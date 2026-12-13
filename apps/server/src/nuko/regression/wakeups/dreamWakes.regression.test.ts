@@ -24,7 +24,7 @@ import {
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
-// Regression for #408: https://github.com/nuko-nova-dynamics/nuko/pull/408
+// Regression for #408
 it.effect.each(["removed", "mixed", "unreadable", "expired-shadow"] as const)(
   "#408 rechecks captured dream note targets at settlement: %s",
   (scenario) => {
