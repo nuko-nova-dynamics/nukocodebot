@@ -1,5 +1,6 @@
 import type { RunId } from "@t3tools/contracts"; // nuko:
 import type { VerifiedPeerLineageBundle } from "../nuko/constitution/lineage.ts"; // nuko:
+import { nukoScriptEnabled } from "../nuko/script/switch.ts"; // nuko:
 import {
   type AgentFeedbackMode,
   type AuthMcpClientAccess,
@@ -289,6 +290,16 @@ export const botOrMemoryRoutine = (): boolean => {
 
 export const botOrMemoryReader = (): boolean =>
   hiddenFromNonBotsExceptHeartbeats() || botOrMemoryRoutine();
+
+/**
+ * nuko: `McpSchema.EnabledWhen` for NukoScript's Bot tool: listed only to a Bot whose programs are
+ * switched on (`NUKO_SCRIPT_BOTS`), so no other Bot's tool list grows. The handler checks again.
+ */
+export const hiddenFromNonScriptBots = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return isBotCaller(thread) && nukoScriptEnabled(process.env, thread!.threadId);
+};
 
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {

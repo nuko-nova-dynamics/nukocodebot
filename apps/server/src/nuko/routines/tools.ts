@@ -28,6 +28,7 @@ import { NukoBotIntent } from "../intents/tool.ts";
 import { NukoBotHistorySearch } from "../memory/historySearch.ts";
 import { NukoBotPropose } from "../proposals/tool.ts";
 import { NukoBotKnowledge, NukoBotRecipe, NukoBotRsi } from "../rsi/tools.ts";
+import { NukoBotRoutineProgram } from "../script/tool.ts";
 import { NukoBotWait } from "../waits/tool.ts";
 import { WatchSource } from "../watchers/sources.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
@@ -274,4 +275,5 @@ export const RoutineToolkit = Toolkit.make(
   NukoBotRsi,
   NukoBotKnowledge,
   NukoBotRecipe,
+  NukoBotRoutineProgram,
 );

@@ -8885,6 +8885,139 @@ Check the login screen.
   }
 }
 
+=== tool t3_bot_routine_program ===
+{
+  "name": "t3_bot_routine_program",
+  "title": "Program a heartbeat",
+  "description": "Give your heartbeat a program that runs on every tick with no model. It reads the snapshot and returns null when nothing needs your checklist, which skips the model for that tick, or any other value to run the model as today. It cannot report, send or change anything. A new program runs next to the model and only starts skipping it after 10 ticks where it and the model both found nothing, with no miss (the model reported something the program called nothing). It stops after 3 failures in a row, or when the checklist changes. With a custom checklist it only runs next to the model, because the snapshot may lack what the checklist asks for. 1 in 12 skipped ticks still runs the model as a check. Write it once; do not use this on ordinary turns.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "status",
+          "set",
+          "clear"
+        ]
+      },
+      "routineId": {
+        "type": "string"
+      },
+      "source": {
+        "type": "string",
+        "maxLength": 32000,
+        "description": "set: the program, the body of an async JavaScript function. `nuko.snapshot()` returns the heartbeat snapshot as data; `nuko.state.get()` and `nuko.state.set(json)` keep up to 64 KB between ticks. Return null when nothing in the snapshot needs your checklist's attention, or any other value (such as a short reason) to run the model. Ending without a return runs the model."
+      }
+    },
+    "required": [
+      "action",
+      "routineId"
+    ]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "routineId": {
+        "type": "string"
+      },
+      "switchedOn": {
+        "type": "boolean"
+      },
+      "program": {
+        "anyOf": [
+          {
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "compared": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+            ]
+          }
+        ]
+      },
+      "agreements": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+            ]
+          }
+        ]
+      },
+      "misses": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+            ]
+          }
+        ]
+      },
+      "extraModelRuns": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+            ]
+          }
+        ]
+      },
+      "skipsModel": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "routineId",
+      "switchedOn",
+      "program",
+      "compared",
+      "agreements",
+      "misses",
+      "extraModelRuns",
+      "skipsModel"
+    ]
+  },
+  "annotations": {
+    "title": "Program a heartbeat",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  }
+}
+
 === tool t3_bot_nuko_status ===
 {
   "name": "t3_bot_nuko_status",
