@@ -16,7 +16,7 @@ useDefault = true
 # and memory hygiene tests feed them `ghp_`, `sk_live_`, `sk_test_`, `sk-`, `api_key=`, PEM
 # headers and similar canaries, then assert that the code masks or refuses them. None is a
 # working credential. Each entry allows only the exact fake values in that one file (a private
-# key by its first characters), so a new secret added to the same file is still reported. Every
+# key by its whole text), so a new secret added to the same file is still reported. Every
 # entry names its rules (`targetRules`): gitleaks skips a whole file for a global allowlist that
 # has paths and no `targetRules`, whatever its `condition`.
 [[allowlists]]
@@ -88,8 +88,7 @@ targetRules = ["github-pat", "private-key"]
 condition = "AND"
 paths = ['''^apps/server/src/nuko/efficiency/contextAndPayloads\.test\.ts$''']
 regexes = [
-  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-",\
-\ \ \ \ \ \ \ \ \ \ "MIIBVQIBADANBgkqhki''',
+  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-",\n\ \ \ \ \ \ \ \ \ \ "MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA",\n\ \ \ \ \ \ \ \ \ \ "\-\-\-\-\-END\ PRIVATE\ KEY\-\-\-\-\-$''',
   '''^ghp_1234567890abcdefghijklmnop1234567890$''',
 ]
 
@@ -141,8 +140,7 @@ targetRules = ["private-key", "stripe-access-token"]
 condition = "AND"
 paths = ['''^apps/server/src/nuko/memory/turnMemoryHygiene\.test\.ts$''']
 regexes = [
-  '''^\-\-\-\-\-BEGIN\ OPENSSH\ PRIVATE\ KEY\-\-\-\-\-",\
-\ \ \ \ \ \ "b3BlbnNzaC1rZXk''',
+  '''^\-\-\-\-\-BEGIN\ OPENSSH\ PRIVATE\ KEY\-\-\-\-\-",\n\ \ \ \ \ \ "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",\n\ \ \ \ \ \ "\-\-\-\-\-END\ OPENSSH\ PRIVATE\ KEY\-\-\-\-\-$''',
   '''^sk_live_1234567890abcdef$''',
 ]
 
@@ -215,8 +213,7 @@ targetRules = ["private-key"]
 condition = "AND"
 paths = ['''^apps/server/src/outboundHttp\.test\.ts$''']
 regexes = [
-  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-\
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49''',
+  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg3EwCztQysKTvzdcR\ng0LWq\+axzUd4tHi9PyMdqh7PlGShRANCAARfQpoLgv/tOsHWCLriDza7Ruaey2b7\nmR/nS6mLu6W7\+agkEqDm0mE3F/ngpPjL4Jj0IGadeMcKNKFRSBgiLdfn\n\-\-\-\-\-END\ PRIVATE\ KEY\-\-\-\-\-$''',
 ]
 
 [[allowlists]]
@@ -225,8 +222,7 @@ targetRules = ["private-key"]
 condition = "AND"
 paths = ['''^apps/server/src/peer/fixtures/localhost\-key\.pem$''']
 regexes = [
-  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-\
-MIIEvgIBADANBgkqhkiG9w0BAQEFAASC''',
+  '''^\-\-\-\-\-BEGIN\ PRIVATE\ KEY\-\-\-\-\-\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDR3ScPPMS7o0rQ\nj280YvREnkOvHix2zmAlhIFYjQJs1OB7zCDUcS7SBXCGyhPAGfs0WrjUiU20HbwS\n8WJm85kGW/bc0GdvFapZGlw0bxMS4WyXvXLMW0RMXMBGzbQV4chM7ZUoCUhj/mtt\nhmLBgZYwiGjguh7aWyaNfxgcISpSX7nBrsK9mk/541Gm8gTRWmptTOOIwiKpkNVo\nn8TGcQ85XoIymwXorOqv9mgPhMoEODsXY2gAxY\+vmULMZjKBGzSp4uJhETyn0zPY\nq4fFKGQwkxRyx6k1EJMyK\+nUztdJY2TiwsQppiosnlFx\+kPiBSWMV5N5OTmft6qN\nf0ajkHpXAgMBAAECggEBAMrmKBdhR0uqinCt3HQnn8afxQyP/ak3ylk7jNqSKmAS\nSJ8oMi1y6DOBstN\+mC3IcMijVcOWpBuaC/W8jsi\+h5pQW5INo5MQvUu8Yp0HLse4\nToc\+ULknHBdALV3HD2\+AhWlq4iR9JRIYLsELhntT0GNH3y42hBHUwqdW03aO0h4k\nUHPDtXBA0qWEwLUxtDt6dMWblaBc679FVpQflmj1zjVvcir8hgU5jE8B52zXo0AW\n2QtrKZe0ND1TwCmAg61Ox2mZ1MUBFR6pLuKAwTpob6lFoN9OV1x5QETEN6Cz8/db\nsgEw9YbVLMY3Gpk379POTd8Bq\+CG7ryjdXm6voJDhUECgYEA/wXcR1dv4FLG\+i52\nutGL2Uc2B4iLzGkVpzm49mpI8yYr7pJ/PBNgkHLEwLzMp6Rybm5tbEWdK3EF\+A\+b\nmZ\+KeO6rLcc6QityvkhXL3QfmVX0QFA0DDYRVMJw99fLJgVsR\+5FU\+angqD/zskp\njKS\+iH4CKk3DINbalsMPpHwUmnECgYEA0qr/cgisNtpqpC32CPQ/ud3Oq7pSQ0tL\n8S1dmJ0wJzaLFaXZ3Pofgd81S9Lx/ZvTsYQveO17\+h/aZyKzWk5YC5smIPdCdyln\niiVu7Ep/n\+5njIuxDlzqMvpoIEcyEnYO2SfWiCP8oLpVVnMNn21QbsPp4RvOVuS7\njPZBin2EdUcCgYAx/8MlVZZAo9oRGOT8UbMagWSta28FP6EYLS//V\+0/hr9cQeqi\nK6ZmC6pZo2p4f7xTvGDFtoxPBRTHgr/eCbKLbTewfPwGFyCi/\+ngCuNbG8gMh\+z8\na\+lP9eNSJEPXC38kRynefj1fVhNxRm1X/sDAX/wqsR5NpPIsVsgNVqpvcQKBgQCq\nCj\+5KWrns5BUCI0IWS1\+tpv0XKW9j28yse1UG7wcSpgk1wNsq672wtVf6FpO25IZ\nPJqcvwNMtp0wlf\+yKn5Cj\+5MuYc6a38ZMHHB47fzvRhzhuVYtIKMtzWIqC6wW/5M\nJS2yIWntybjL2H3sau17GkMS4cDAvkrr0nDAeeOKTQKBgHJKIpkP7fjowXIaO70N\nOqajkGxaeuhhfGPLJlmroi15hlijNiTBNtcMzm8K\+Wo5kHDp4efG\+2As8bS3cXBW\narc3zQVEqEEi9dluVfWc1yb2jeUw\+W\+b\+ZohZqAkIih6Fb3wllk522zRDQLY0Yz9\nyGsIbsE2QjJ\+w5GzVul7zaix\n\-\-\-\-\-END\ PRIVATE\ KEY\-\-\-\-\-$''',
 ]
 
 [[allowlists]]
