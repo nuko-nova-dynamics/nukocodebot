@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "algorithm": "sha256",
-  "sealedAt": "2026-12-13T09:32:08.071Z",
+  "sealedAt": "2026-12-13T17:05:29.877Z",
   "entries": {
     "apps/server/src/nuko/memory/dec7MemoryCorrectionsReplay.test.ts": "aeb18090ff9e5cd9ba6949d68dfd03a2760787fcd41bcbf461286bdfcc302770",
     "apps/server/src/nuko/memory/dreamFactCheck.ts": "e78a5603eac8efeddde955753a6a9f7b41d6f099c8e238bd4898835d49b71bc4",
@@ -10,7 +10,7 @@
     "apps/server/src/nuko/rsi/experimentLedger.ts": "05f0883358a2f33f191d7ee5feabd26df687f4f4d9d3473eb72553eb52e777b9",
     "apps/server/src/nuko/rsi/guardrails.ts": "307dfed2c7724873511a843e91d91cf75b585c694c3a22795ce2c17da9a3b9a1",
     "apps/server/src/nuko/rsi/holdoutCases.ts": "9878fd8951ea972d8196e2b0d16347463c35e2cccbd4aebee5447d117a5c5386",
-    "evals/mcp-tool-use/cases/nuko.ndjson": "05a54826d1adf8a956e68787c5bce43e579fdc2c230dc9a27ff8926982b2fb04",
+    "evals/mcp-tool-use/cases/nuko.ndjson": "df9842d7eb62498dc4b84b3821cca62805de925d8e3c3566023010b8a495e89f",
     "evals/nuko/approval-rules/cases.ts": "04e4f634b2ba3c1f537477ed85164fb554355995f6dabdf9d5ccf2086f05ee07",
     "evals/nuko/approval-rules/grade.ts": "e4f8d2d6de35ac5c01e2b53809d683e32e16ccdac39c18b77c2fb0195b220357",
     "evals/nuko/science/corpus/approval-security-floor.holdout.json": "2d14d091ef134b11ae5a344ba454c2b0a843a2d8cfa2940e237adb79a77f2224",
